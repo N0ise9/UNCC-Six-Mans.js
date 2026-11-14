@@ -83,12 +83,16 @@ export class DiscordWorkScheduler {
       }
 
       this.queue.push(task as ScheduledTask<unknown>);
-      this.queue.sort((left, right) => {
-        const priorityDiff = PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority];
-        if (priorityDiff !== 0) return priorityDiff;
-        return left.createdAt - right.createdAt;
-      });
+      this.sortQueue();
       this.pump();
+    });
+  }
+
+  private sortQueue(): void {
+    this.queue.sort((left, right) => {
+      const priorityDiff = PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority];
+      if (priorityDiff !== 0) return priorityDiff;
+      return left.createdAt - right.createdAt || left.id - right.id;
     });
   }
 
@@ -103,7 +107,8 @@ export class DiscordWorkScheduler {
       }
       task.attempts += 1;
       task.onRateLimit?.(retry);
-      this.queue.unshift(task);
+      this.queue.push(task);
+      this.sortQueue();
       console.warn(`[DiscordWorkScheduler] ${task.label} rate limited; retrying in ${retry.retryAfterMs}ms`);
       this.pump();
       return;

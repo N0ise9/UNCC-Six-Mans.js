@@ -32,6 +32,12 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
 
   const clearCommand = new SlashCommandBuilder().setName("clear").setDescription("Clears the queue.").toJSON();
 
+  const sixMansCommand = new SlashCommandBuilder()
+    .setName("6mans")
+    .setDescription("Toggle the 6 Mans role to receive queue notifications.")
+    .setDefaultMemberPermissions(null)
+    .toJSON();
+
   const prismaCommand = new SlashCommandBuilder()
     .setName("prisma")
     .setDescription("Launch Prisma Studio for this guild's database on the host machine.")
@@ -102,6 +108,12 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
             .setDescription("Optional existing OpenAI conversation ID to reuse")
             .setRequired(false)
         )
+        .addBooleanOption((option) =>
+          option
+            .setName("enable_role_ping")
+            .setDescription("Enable the 6 Mans role command and queue pings (Bot Admin only)")
+            .setRequired(false)
+        )
       );
     })
     .toJSON();
@@ -110,6 +122,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     setup,
     kickCommand,
     clearCommand,
+    sixMansCommand,
     prismaCommand,
     norm,
   ];

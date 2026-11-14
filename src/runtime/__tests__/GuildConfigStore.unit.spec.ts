@@ -52,6 +52,7 @@ describe("GuildConfigStore", () => {
       expect(config?.chatChannelId).toBe("chat-1");
       expect(config?.databaseUrl).toBe("postgres://user:pass@localhost:5432/guild_one");
       expect(config?.enabledMatchSizes).toEqual([2, 3]);
+      expect(config?.enableRolePing).toBe(false);
       expect(config?.queueChannelId).toBe("queue-1");
       expect(config?.enabled).toBe(true);
     } finally {
@@ -99,6 +100,61 @@ describe("GuildConfigStore", () => {
 
       expect(config).not.toBeNull();
       expect(config?.enabledMatchSizes).toEqual([1, 4, 8, 12]);
+    } finally {
+      cleanup(filePath);
+    }
+  });
+
+  it("defaults legacy configs to disabled role pings and persists the default", () => {
+    const { filePath, store } = createStore();
+
+    try {
+      store.setGuildConfig({
+        databaseUrl: "postgres://guild-one",
+        guildId: "guild-1",
+        leaderboardChannelId: "leaderboard-1",
+        queueChannelId: "queue-1",
+      });
+      const rawConfig = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      delete rawConfig.guilds[0].enableRolePing;
+      fs.writeFileSync(filePath, JSON.stringify(rawConfig), "utf8");
+
+      expect(store.getGuildConfig("guild-1")?.enableRolePing).toBe(false);
+      expect(JSON.parse(fs.readFileSync(filePath, "utf8")).guilds[0].enableRolePing).toBe(false);
+    } finally {
+      cleanup(filePath);
+    }
+  });
+
+  it("preserves role ping settings and cooldown across updates, reloads, and disabling the guild", () => {
+    const { filePath, store } = createStore();
+    const input = {
+      databaseUrl: "postgres://guild-one",
+      guildId: "guild-1",
+      leaderboardChannelId: "leaderboard-1",
+      queueChannelId: "queue-1",
+    };
+    const lastRolePingAt = "2026-11-13T10:00:00.000Z";
+
+    try {
+      store.setGuildConfig({ ...input, enableRolePing: true });
+      store.updateGuildRuntimeFields("guild-1", { lastRolePingAt });
+      store.updateGuildRuntimeFields("guild-1", { queueMessageId: "queue-message-1" });
+      store.setGuildConfig(input);
+      store.disableGuild("guild-1");
+
+      const reloadedStore = new GuildConfigStore(filePath);
+      expect(reloadedStore.getGuildConfig("guild-1")).toEqual(
+        expect.objectContaining({ enableRolePing: true, enabled: false, lastRolePingAt })
+      );
+      expect(reloadedStore.setGuildConfig({ ...input, enableRolePing: false })).toEqual(
+        expect.objectContaining({ enableRolePing: false, enabled: true, lastRolePingAt })
+      );
+      expect(reloadedStore.setGuildConfig({ ...input, enableRolePing: true })).toEqual(
+        expect.objectContaining({ enableRolePing: true, lastRolePingAt })
+      );
+      expect(reloadedStore.updateGuildRuntimeFields("guild-1", { lastRolePingAt: null }).lastRolePingAt)
+        .toBeUndefined();
     } finally {
       cleanup(filePath);
     }

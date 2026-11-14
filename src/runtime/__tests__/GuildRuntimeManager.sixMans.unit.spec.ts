@@ -10,6 +10,7 @@ import { MenuCustomID } from "../../utils/MessageHelper/MessageBuilder";
 import { GuildRuntimeManager } from "../GuildRuntimeManager";
 import { DiscordWorkScheduler } from "../DiscordWorkScheduler";
 import { GuildConfigStore } from "../GuildConfigStore";
+import { QueueRolePing } from "../QueueRolePing";
 import { GuildContext } from "../types";
 import {
   createButtonInteraction,
@@ -275,6 +276,70 @@ describe("GuildRuntimeManager six mans interactions", () => {
   afterEach(async () => {
     jest.useRealTimers();
     infoSpy.mockRestore();
+  });
+
+  it("requests a role ping only after a successful join starts an empty queue", async () => {
+    jest.useFakeTimers();
+    const manager = createManager();
+    const repositories = createInMemoryRepositories();
+    const context = createGuildRuntimeTestContext(repositories);
+    context.config.enableRolePing = true;
+    const message = context.queueMessage!;
+    allowQueueSurface(context, message, [ButtonCustomID.JoinQueue, ButtonCustomID.LeaveQueue]);
+    const notify = jest.spyOn(QueueRolePing.prototype, "notify").mockImplementation(() => undefined);
+    const click = async (action: ButtonCustomID, userId: string) =>
+      manager.handleButtonInteraction(context, createButtonInteraction(action, message, userId));
+
+    try {
+      await click(ButtonCustomID.JoinQueue, "player-1");
+      expect(notify).toHaveBeenCalledWith(context, "player-1");
+      expect((repositories.queue.addBallChaserToQueue as jest.Mock).mock.invocationCallOrder[0])
+        .toBeLessThan(notify.mock.invocationCallOrder[0]!);
+      expect(await repositories.queue.isPlayerInQueue("player-1")).toBe(true);
+
+      await click(ButtonCustomID.JoinQueue, "player-1");
+      await click(ButtonCustomID.JoinQueue, "player-2");
+      await click(ButtonCustomID.LeaveQueue, "player-1");
+      await click(ButtonCustomID.JoinQueue, "player-1");
+      expect(notify).toHaveBeenCalledTimes(1);
+
+      await click(ButtonCustomID.LeaveQueue, "player-1");
+      await click(ButtonCustomID.LeaveQueue, "player-2");
+      await Promise.all([
+        click(ButtonCustomID.JoinQueue, "player-1"),
+        click(ButtonCustomID.JoinQueue, "player-2"),
+      ]);
+      expect(notify).toHaveBeenCalledTimes(2);
+    } finally {
+      notify.mockRestore();
+      await manager.dispose();
+    }
+  });
+
+  it("does not request a role ping when disabled or when adding the player fails", async () => {
+    jest.useFakeTimers();
+    const manager = createManager();
+    const repositories = createInMemoryRepositories();
+    const context = createGuildRuntimeTestContext(repositories);
+    const message = context.queueMessage!;
+    allowQueueSurface(context, message, [ButtonCustomID.JoinQueue, ButtonCustomID.LeaveQueue]);
+    const notify = jest.spyOn(QueueRolePing.prototype, "notify").mockImplementation(() => undefined);
+
+    try {
+      await manager.handleButtonInteraction(context, createButtonInteraction(ButtonCustomID.JoinQueue, message, "player-1"));
+      expect(notify).not.toHaveBeenCalled();
+
+      await manager.handleButtonInteraction(context, createButtonInteraction(ButtonCustomID.LeaveQueue, message, "player-1"));
+      context.config.enableRolePing = true;
+      (repositories.queue.addBallChaserToQueue as jest.Mock).mockRejectedValueOnce(new Error("Database unavailable"));
+      await expect(manager.handleButtonInteraction(context,
+        createButtonInteraction(ButtonCustomID.JoinQueue, message, "player-1")))
+        .rejects.toThrow("Database unavailable");
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      notify.mockRestore();
+      await manager.dispose();
+    }
   });
 
   it("joins the queue when it is open", async () => {

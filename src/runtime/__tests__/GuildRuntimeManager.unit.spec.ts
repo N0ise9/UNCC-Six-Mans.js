@@ -194,7 +194,7 @@ function createSetupInteraction(options?: {
     id: `setup-${options?.subcommand ?? "set"}`,
     member: options?.missingMember ? null : {
       roles: options?.memberRoleIds ?? {
-        cache: new Collection((options?.memberRoleNames ?? []).map((name, index) => [
+        cache: new Collection((options?.memberRoleNames ?? ["Bot Admin"]).map((name, index) => [
           `role-${index}`,
           { id: `role-${index}`, name },
         ])),
@@ -838,12 +838,12 @@ describe("GuildRuntimeManager", () => {
 
     it.each([
       { label: "Bot Admin role", memberRoleNames: ["Bot Admin"], subcommand: "set" as const },
-      ...(["set", "show", "disable"] as const).flatMap((subcommand) => [
+      ...(["show", "disable"] as const).flatMap((subcommand) => [
         { hasManageGuild: true, label: "Manage Server", subcommand },
         { hasAdministrator: true, label: "Administrator", subcommand },
       ]),
     ])("allows $label to use /setup $subcommand", async (options) => {
-      const interaction = createSetupInteraction({ hasManageGuild: false, ...options });
+      const interaction = createSetupInteraction({ hasManageGuild: false, memberRoleNames: [], ...options });
 
       await manager.handleSetupCommand(interaction);
 
@@ -878,6 +878,22 @@ describe("GuildRuntimeManager", () => {
         subcommand: "set" as const,
       })),
       { label: "missing member", missingMember: true, subcommand: "set" as const },
+      { hasManageGuild: true, label: "Manage Server without Bot Admin", subcommand: "set" as const },
+      { hasAdministrator: true, label: "Administrator without Bot Admin", subcommand: "set" as const },
+      ...[true, false].flatMap((enableRolePing) => [
+        {
+          booleans: { enable_role_ping: enableRolePing },
+          hasManageGuild: true,
+          label: `Manage Server changing role pings to ${enableRolePing}`,
+          subcommand: "set" as const,
+        },
+        {
+          booleans: { enable_role_ping: enableRolePing },
+          hasAdministrator: true,
+          label: `Administrator changing role pings to ${enableRolePing}`,
+          subcommand: "set" as const,
+        },
+      ]),
       {
         guildRoles: [{ id: "bot-admin-id", name: "Bot Admin" }],
         label: "role name supplied as a raw role ID",
@@ -891,13 +907,13 @@ describe("GuildRuntimeManager", () => {
         subcommand: "set" as const,
       },
     ])("denies $label /setup $subcommand before accessing configuration", async (options) => {
-      const interaction = createSetupInteraction({ hasManageGuild: false, ...options });
+      const interaction = createSetupInteraction({ hasManageGuild: false, memberRoleNames: [], ...options });
 
       await manager.handleSetupCommand(interaction);
 
       expect(interaction.editReply).toHaveBeenCalledWith(
         options.subcommand === "set"
-          ? "You need Manage Server permissions or the Bot Admin role to run /setup set."
+          ? "You need the Bot Admin role to run /setup set."
           : `You need Manage Server permissions to run /setup ${options.subcommand}.`
       );
       expect(configStore.getGuildConfigResult).not.toHaveBeenCalled();
@@ -942,7 +958,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(interaction.editReply).toHaveBeenCalledWith(
-        "You need Manage Server permissions or the Bot Admin role to run /setup set."
+        "You need the Bot Admin role to run /setup set."
       );
       expect(configStore.getGuildConfigResult).not.toHaveBeenCalled();
       expect(configStore.setGuildConfig).not.toHaveBeenCalled();
@@ -974,6 +990,7 @@ describe("GuildRuntimeManager", () => {
 
       expect(configStore.getGuildConfigResult).toHaveBeenCalledWith("guild-1");
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat-new",
         databaseUrl: "postgres:///guild-1-new",
@@ -1012,6 +1029,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: undefined,
         databaseUrl: "postgres:///guild-1-new",
@@ -1081,6 +1099,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: "guild-1-status-old",
         chatChannelId: "guild-1-chat",
         databaseUrl: "postgres:///guild-1",
@@ -1123,6 +1142,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: "guild-1-status-old",
         chatChannelId: "guild-1-chat",
         databaseUrl: "postgres:///guild-1-replacement",
@@ -1163,6 +1183,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: "guild-1-status-new",
         chatChannelId: "guild-1-chat",
         databaseUrl: "postgres:///guild-1",
@@ -1207,6 +1228,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat",
         databaseUrl: "postgres:///guild-1",
@@ -1247,6 +1269,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat",
         databaseUrl: "postgres:///guild-1",
@@ -1256,6 +1279,36 @@ describe("GuildRuntimeManager", () => {
         openAiConversationId: undefined,
         queueChannelId: "guild-1-queue-new",
       });
+    } finally {
+      reloadSpy.mockRestore();
+      await manager.dispose();
+    }
+  });
+
+  it.each([
+    { stored: undefined, requested: undefined, expected: false },
+    { stored: false, requested: true, expected: true },
+    { stored: true, requested: false, expected: false },
+    { stored: true, requested: undefined, expected: true },
+    { stored: false, requested: undefined, expected: false },
+  ])("merges role ping setting $stored with $requested as $expected", async ({ stored, requested, expected }) => {
+    const existingConfig = { ...createConfig("guild-1"), enableRolePing: stored };
+    const configStore = {
+      getGuildConfigResult: jest.fn(() => ({ config: existingConfig, enabled: true, guildId: "guild-1" })),
+      setGuildConfig: jest.fn(() => existingConfig),
+    } as unknown as GuildConfigStore;
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, configStore, new DiscordWorkScheduler(1, 0));
+    const interaction = createSetupInteraction({
+      booleans: requested === undefined ? {} : { enable_role_ping: requested },
+      hasManageGuild: false,
+    });
+    const reloadSpy = jest.spyOn(manager, "reloadContext").mockResolvedValue(null);
+
+    try {
+      await manager.handleSetupCommand(interaction);
+
+      expect(configStore.setGuildConfig).toHaveBeenCalledWith(expect.objectContaining({ enableRolePing: expected }));
+      expect(reloadSpy).toHaveBeenCalledWith("guild-1");
     } finally {
       reloadSpy.mockRestore();
       await manager.dispose();
@@ -1320,6 +1373,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat",
         databaseUrl: "postgres:///guild-1",
@@ -1367,12 +1421,13 @@ describe("GuildRuntimeManager", () => {
     }
   });
 
-  it("shows the current guild configuration in /setup show", async () => {
+  it.each([true, false, undefined])("shows the current guild configuration and role ping setting %s", async (enableRolePing) => {
     const configStore = {
       getGuildConfigResult: jest.fn(() => ({
         config: {
           ...createConfig("guild-1"),
           apiStatusChannelId: "guild-1-status",
+          enableRolePing,
           openAiConversationId: "conversation-1",
           queueMessageId: "queue-message-1",
         },
@@ -1389,10 +1444,43 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining("Match types: 2v2, 3v3"));
+      expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining(`Role pings: ${enableRolePing ?? false}`));
       expect(interaction.editReply).toHaveBeenCalledWith(
         expect.stringContaining("Chat channel: guild-1-chat")
       );
     } finally {
+      await manager.dispose();
+    }
+  });
+
+  it("acknowledges disabled /6mans privately without loading the queue database", async () => {
+    const configStore = {
+      getGuildConfigResult: jest.fn(() => ({
+        config: { ...createConfig("guild-1"), enableRolePing: false },
+        enabled: true,
+        guildId: "guild-1",
+      })),
+    } as unknown as GuildConfigStore;
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, configStore, new DiscordWorkScheduler(1, 0));
+    const interaction = {
+      commandName: "6mans",
+      deferReply: jest.fn(async () => undefined),
+      editReply: jest.fn(async () => undefined),
+      guild: { id: "guild-1" },
+      guildId: "guild-1",
+      id: "6mans-interaction",
+      user: { id: "ordinary-member", username: "Player" },
+    } as unknown as Parameters<GuildRuntimeManager["handleSlashCommand"]>[0];
+    const ensureContextSpy = jest.spyOn(manager, "ensureContext");
+
+    try {
+      await manager.handleSlashCommand(interaction);
+
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining("6 Mans role notifications are disabled"));
+      expect(ensureContextSpy).not.toHaveBeenCalled();
+    } finally {
+      ensureContextSpy.mockRestore();
       await manager.dispose();
     }
   });
@@ -1453,7 +1541,7 @@ describe("GuildRuntimeManager", () => {
     await manager.handleSlashCommand(interaction);
 
     expect(interaction.reply).toHaveBeenCalledWith({
-      content: "This guild is missing its OpenAI chat channel. A server admin needs to rerun /setup set.",
+      content: "This guild is missing its OpenAI chat channel. A Bot Admin needs to rerun /setup set.",
       flags: MessageFlags.Ephemeral,
     });
   });

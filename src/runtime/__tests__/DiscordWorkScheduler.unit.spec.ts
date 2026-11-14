@@ -1,6 +1,32 @@
 import { DiscordWorkScheduler } from "../DiscordWorkScheduler";
 
 describe("DiscordWorkScheduler", () => {
+  it("keeps cleanup retries behind higher priority work after a global rate limit", async () => {
+    jest.useFakeTimers();
+    const scheduler = new DiscordWorkScheduler(1, 0);
+    const order: string[] = [];
+    let attempts = 0;
+    const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    try {
+      const cleanup = scheduler.enqueue(async () => {
+        if (++attempts === 1) throw { rawError: { global: true, retry_after: 1 } };
+        order.push("cleanup");
+      }, { priority: "low", rateLimitKey: "message:ping:delete" });
+      const normal = scheduler.enqueue(async () => { order.push("queue-update"); }, { priority: "normal" });
+      const high = scheduler.enqueue(async () => { order.push("command-reply"); }, { priority: "high" });
+
+      await jest.advanceTimersByTimeAsync(999);
+      expect(order).toEqual([]);
+      await jest.advanceTimersByTimeAsync(1);
+      await Promise.all([cleanup, normal, high]);
+      expect(order).toEqual(["command-reply", "queue-update", "cleanup"]);
+    } finally {
+      warnSpy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it("replaces queued edits that share a dedupe key", async () => {
     const scheduler = new DiscordWorkScheduler(1, 0);
     const blockerSignal: { release?: () => void } = {};

@@ -54,6 +54,9 @@ function createSetupInteraction(
     editReply: jest.fn(async () => undefined),
     guildId: "guild-1",
     id: "setup-status-regression",
+    member: {
+      roles: { cache: new Collection([["bot-admin", { id: "bot-admin", name: "Bot Admin" }]]) },
+    },
     memberPermissions: new PermissionsBitField(PermissionFlagsBits.ManageGuild),
     options: {
       getBoolean: jest.fn(() => null),

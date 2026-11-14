@@ -128,7 +128,7 @@ After the bot is online in a guild, configure that server with `/setup set`.
 
 Setup commands only work inside a server. Access depends on the subcommand:
 
-- `/setup set`: requires **Manage Server** permission (including **Administrator**) or a role named exactly `Bot Admin` (case-sensitive).
+- `/setup set`: requires a role named exactly `Bot Admin` (case-sensitive). **Manage Server** or **Administrator** alone does not grant access.
 - `/setup show` and `/setup disable`: require **Manage Server** permission (including **Administrator**). The `Bot Admin` role alone does not grant access to these subcommands.
 
 Discord applies command permissions to `/setup` as a whole, so the command picker may show all setup subcommands even when a member cannot run them. Norm checks access for each subcommand when it runs. Existing restrictions under **Server Settings > Integrations** can still prevent access. Restart the bot after updating it so `/setup` is registered again with the current permissions.
@@ -143,6 +143,7 @@ database_url:<postgres connection string>
 [chat_channel:<text channel>]
 [api_status_channel:<text channel>]
 [conversation_id:<existing OpenAI conversation id>]
+[enable_role_ping:true|false]
 [enable_1v1:true|false] ... [enable_12v12:true|false]
 ```
 
@@ -159,6 +160,7 @@ Optional fields:
 - `chat_channel`
 - `api_status_channel`
 - `conversation_id`
+- `enable_role_ping` (disabled by default)
 - `enable_1v1` through `enable_12v12`
 
 Match tier defaults and behavior:
@@ -187,6 +189,18 @@ Other setup commands:
 
 `/setup show` displays the stored guild config with secrets masked.
 
+## Optional Queue Role Notifications
+
+Role notifications and `/6mans` are disabled by default for both new and existing guilds. A member with the `Bot Admin` role can enable them with `/setup set enable_role_ping:true`, or disable them with `/setup set enable_role_ping:false`. Omitted options preserve the current setting, and `/setup show` displays it.
+
+Create a server role named exactly `6 Mans` before enabling this feature; Norm does not create the role. The bot needs **Manage Roles**, and the `6 Mans` role must be below the bot's highest role and editable by the bot. To send a notification, the role must be mentionable or the bot must have **Mention Everyone** in the queue channel. The ping explicitly allows only the selected role mention.
+
+When enabled, anyone in the server can run `/6mans` to give themselves the `6 Mans` role. Running it again removes the role. Each response is ephemeral and confirms whether the member will receive queue notifications.
+
+When a player successfully joins an empty queue, Norm sends a separate message mentioning `6 Mans` after adding the player to the queue. Later joins and queue timer refreshes do not send notifications. Each guild can send at most one notification every 15 minutes; leaving and rejoining, restarting the bot, or toggling the setting does not reset the stored cooldown.
+
+The bot schedules deletion of its notification as low-priority work through the shared Discord work scheduler. Cleanup waits behind more urgent work and respects rate-limit pauses and retries. Disabling the setting stops future notifications and disables `/6mans`; cleanup of an already sent notification can still finish.
+
 ## Commands
 
 Queue/admin commands:
@@ -195,6 +209,7 @@ Queue/admin commands:
 - `/setup disable`
 - `/kick`
 - `/clear`
+- `/6mans` (when role notifications are enabled)
 - `/prisma password:<value>`
 
 OpenAI commands:

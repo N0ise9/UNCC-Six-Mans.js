@@ -30,6 +30,8 @@ import { PrismaStudioManager } from "./PrismaStudioManager";
 import { PrismaStudioAccessGate } from "./PrismaStudioAccessGate";
 import { reconcileTrackedMessages } from "./reconcileTrackedMessages";
 import { createScheduledCommandResponder } from "./createScheduledCommandResponder";
+import { handleSixMansRoleCommand } from "./SixMansRole";
+import { QueueRolePing } from "./QueueRolePing";
 import {
   calculateMMR,
   calculateProbability,
@@ -109,6 +111,7 @@ type SetupConfigMergeInput = {
   chatChannelId?: string;
   databaseUrl?: string;
   enabledMatchSizes?: number[];
+  enableRolePing?: boolean;
   guildId: string;
   leaderboardChannelId?: string;
   openAiConversationId?: string;
@@ -117,6 +120,7 @@ type SetupConfigMergeInput = {
 
 type QueueInteractionAuditResult = InteractionAuditResult & {
   players: ReadonlyArray<PlayerInQueue> | null;
+  startedEmptyQueue?: boolean;
 };
 
 class GuildRuntimeInitializationError extends Error {
@@ -139,6 +143,7 @@ export class GuildRuntimeManager {
   private readonly queueMessageCreates = new Map<string, Promise<Message | undefined>>();
   private readonly renderCoordinators = new Map<string, RenderCoordinator>();
   private readonly startupQueueSurfaceSnapshots = new Map<string, StartupQueueSurfaceSnapshot>();
+  private readonly queueRolePing: QueueRolePing;
 
   constructor(
     private readonly client: Client,
@@ -148,7 +153,9 @@ export class GuildRuntimeManager {
     private readonly apiStatusRuntime?: ApiStatusRuntime,
     private readonly prismaStudioManager: PrismaStudioManager = new PrismaStudioManager(),
     private readonly prismaStudioAccessGate: PrismaStudioAccessGate = new PrismaStudioAccessGate()
-  ) {}
+  ) {
+    this.queueRolePing = new QueueRolePing(configStore, scheduler);
+  }
 
   private formatGuildLogLabel(guildId: string, guildName?: string): string {
     return formatGuildLogLabel(
@@ -252,6 +259,12 @@ export class GuildRuntimeManager {
       return;
     }
 
+    if (interaction.commandName === "6mans") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await handleSixMansRoleCommand(interaction, this.scheduler, this.configStore);
+      return;
+    }
+
     const context = await this.ensureContext(interaction.guildId);
     if (!context) {
       const configResult = this.configStore.getGuildConfigResult(interaction.guildId);
@@ -329,7 +342,7 @@ export class GuildRuntimeManager {
           username: interaction.user.username,
         });
         await interaction.reply({
-          content: "This guild is missing its OpenAI chat channel. A server admin needs to rerun /setup set.",
+          content: "This guild is missing its OpenAI chat channel. A Bot Admin needs to rerun /setup set.",
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -423,10 +436,11 @@ export class GuildRuntimeManager {
 
     const subcommand = interaction.options.getSubcommand();
     const hasManageGuild = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ?? false;
-    if (!hasManageGuild && (subcommand !== "set" || !(await this.hasSetupBotAdminRole(interaction)))) {
+    const authorized = subcommand === "set" ? await this.hasSetupBotAdminRole(interaction) : hasManageGuild;
+    if (!authorized) {
       await responder.edit(
         subcommand === "set"
-          ? "You need Manage Server permissions or the Bot Admin role to run /setup set."
+          ? "You need the Bot Admin role to run /setup set."
           : `You need Manage Server permissions to run /setup ${subcommand}.`
       );
       return;
@@ -453,6 +467,7 @@ export class GuildRuntimeManager {
           [
             `Guild: ${config.guildId}`,
             `Enabled: ${config.enabled}`,
+            `Role pings: ${config.enableRolePing ?? false}`,
             `Match types: ${config.enabledMatchSizes.map((matchSize) => formatMatchSizeLabel(matchSize)).join(", ")}`,
             `Queue channel: ${config.queueChannelId}`,
             `Leaderboard channel: ${config.leaderboardChannelId}`,
@@ -513,6 +528,7 @@ export class GuildRuntimeManager {
           apiStatusChannelId: apiStatusChannel?.id ?? existingConfig?.apiStatusChannelId,
           chatChannelId: chatChannel?.id ?? existingConfig?.chatChannelId,
           databaseUrl: databaseUrl ?? existingConfig?.databaseUrl,
+          enableRolePing: interaction.options.getBoolean("enable_role_ping") ?? existingConfig?.enableRolePing ?? false,
           enabledMatchSizes: mergeEnabledMatchSizes(existingConfig?.enabledMatchSizes, matchSizeOverrides),
           guildId: interaction.guildId,
           leaderboardChannelId: leaderboardChannel?.id ?? existingConfig?.leaderboardChannelId,
@@ -537,6 +553,7 @@ export class GuildRuntimeManager {
           apiStatusChannelId: mergedInput.apiStatusChannelId,
           chatChannelId: mergedInput.chatChannelId,
           databaseUrl: mergedInput.databaseUrl!,
+          enableRolePing: mergedInput.enableRolePing,
           enabledMatchSizes: mergedInput.enabledMatchSizes,
           guildId: mergedInput.guildId,
           leaderboardChannelId: mergedInput.leaderboardChannelId!,
@@ -1004,6 +1021,9 @@ export class GuildRuntimeManager {
               if (result.players) {
                 const players = result.players;
                 postCommitEffects.push(() => this.refreshQueueSurface(context, players));
+              }
+              if (result.startedEmptyQueue && context.config.enableRolePing) {
+                postCommitEffects.push(() => this.queueRolePing.notify(context, interaction.user.id));
               }
               auditResult = {
                 reason: result.reason,
@@ -2276,6 +2296,7 @@ async function joinQueue(
   return {
     players: await context.repositories.queue.getAllBallChasersInQueue(),
     reason: queueMember ? "refreshed queue timer" : "joined the queue",
+    startedEmptyQueue: !queueMember && queue.length === 0,
     status: "processed",
   };
 }

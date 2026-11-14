@@ -18,6 +18,7 @@ export interface GuildConfigReadResult {
 }
 
 type GuildRuntimeFieldUpdates = {
+  lastRolePingAt?: string | null;
   leaderboardMessageIds?: string[] | null;
   openAiConversationId?: string | null;
   queueMessageId?: string | null;
@@ -85,9 +86,11 @@ export class GuildConfigStore {
       chatChannelId: input.chatChannelId,
       createdAt: previous?.createdAt ?? now,
       databaseUrl: this.encryptValue(input.databaseUrl),
+      enableRolePing: input.enableRolePing ?? previous?.enableRolePing ?? false,
       enabled: true,
       enabledMatchSizes: normalizeEnabledMatchSizes(input.enabledMatchSizes ?? previous?.enabledMatchSizes),
       guildId: input.guildId,
+      lastRolePingAt: previous?.lastRolePingAt,
       leaderboardChannelId: input.leaderboardChannelId,
       leaderboardMessageIds: previous?.leaderboardMessageIds,
       openAiConversationId: input.openAiConversationId ?? previous?.openAiConversationId,
@@ -117,6 +120,7 @@ export class GuildConfigStore {
 
     const updated: GuildInstanceStoredConfig = {
       ...existing,
+      lastRolePingAt: this.resolveOptionalStringField(fields.lastRolePingAt, existing.lastRolePingAt),
       leaderboardMessageIds: this.resolveOptionalArrayField(
         fields.leaderboardMessageIds,
         existing.leaderboardMessageIds
@@ -255,7 +259,8 @@ function hasLegacyGuildConfigEntries(entries: GuildInstanceStoredConfig[]): bool
     const normalized = normalizeLegacyGuildEntry(entry);
     return (
       Object.keys(entry).some((key) => !Object.prototype.hasOwnProperty.call(normalized, key)) ||
-      entry.enabledMatchSizes === undefined
+      entry.enabledMatchSizes === undefined ||
+      entry.enableRolePing === undefined
     );
   });
 }
@@ -267,9 +272,11 @@ function normalizeLegacyGuildEntry(entry: GuildInstanceStoredConfig): GuildInsta
     chatChannelId: entry.chatChannelId,
     createdAt: entry.createdAt,
     databaseUrl: entry.databaseUrl,
+    enableRolePing: entry.enableRolePing === true,
     enabled: entry.enabled,
     enabledMatchSizes: normalizeEnabledMatchSizes(entry.enabledMatchSizes ?? [...DEFAULT_ENABLED_MATCH_SIZES]),
     guildId: entry.guildId,
+    lastRolePingAt: entry.lastRolePingAt,
     leaderboardChannelId: entry.leaderboardChannelId,
     leaderboardMessageIds: entry.leaderboardMessageIds,
     openAiConversationId: entry.openAiConversationId,

@@ -30,8 +30,10 @@ export interface GuildInstanceStoredConfig {
   createdAt: string;
   databaseUrl: EncryptedValue;
   enabledMatchSizes: number[];
+  enableRolePing?: boolean;
   enabled: boolean;
   guildId: string;
+  lastRolePingAt?: string;
   leaderboardChannelId: string;
   leaderboardMessageIds?: string[];
   openAiConversationId?: string;
@@ -46,8 +48,10 @@ export interface GuildInstanceConfig {
   createdAt: string;
   databaseUrl: string;
   enabledMatchSizes: number[];
+  enableRolePing?: boolean;
   enabled: boolean;
   guildId: string;
+  lastRolePingAt?: string;
   leaderboardChannelId: string;
   leaderboardMessageIds?: string[];
   openAiConversationId?: string;
@@ -61,6 +65,7 @@ export interface GuildConfigUpsertInput {
   chatChannelId?: string;
   databaseUrl: string;
   enabledMatchSizes?: number[];
+  enableRolePing?: boolean;
   guildId: string;
   leaderboardChannelId: string;
   openAiConversationId?: string;

@@ -1,4 +1,4 @@
-import { REST, Routes } from "discord.js";
+import { ApplicationCommandOptionType, REST, Routes } from "discord.js";
 import { registerAllSlashCommands, registerGuildSlashCommands } from "../CommandRegistry";
 
 describe("registerAllSlashCommands", () => {
@@ -65,7 +65,7 @@ describe("registerAllSlashCommands", () => {
     const [, payload] = put.mock.calls[0] ?? [];
     const commands = (payload as { body: Array<{ name: string }> }).body;
 
-    expect(commands.map((command) => command.name)).toEqual(["setup", "kick", "clear", "prisma", "norm"]);
+    expect(commands.map((command) => command.name)).toEqual(["setup", "kick", "clear", "6mans", "prisma", "norm"]);
   });
 
   it.each(["startup", "guild join"])("clears the default /setup permission restriction on %s", async (registration) => {
@@ -107,6 +107,18 @@ describe("registerAllSlashCommands", () => {
     expect(options).toEqual(expect.not.arrayContaining([expect.objectContaining({ name: "image1" })]));
   });
 
+  it("makes /6mans available without a member permission restriction", async () => {
+    const put = jest.spyOn(REST.prototype, "put").mockResolvedValue(undefined as never);
+
+    await registerGuildSlashCommands("client-1", "token-1", "guild-c");
+
+    const [, payload] = put.mock.calls[0] ?? [];
+    const commands = (payload as { body: Array<Record<string, unknown>> }).body;
+    expect(commands.find((command) => command.name === "6mans")).toEqual(
+      expect.objectContaining({ default_member_permissions: null, options: [] })
+    );
+  });
+
   it("registers the guild configuration and all match tier options on /setup set", async () => {
     const put = jest.spyOn(REST.prototype, "put").mockResolvedValue(undefined as never);
 
@@ -127,7 +139,11 @@ describe("registerAllSlashCommands", () => {
       "database_url",
       "api_status_channel",
       "conversation_id",
+      "enable_role_ping",
       ...Array.from({ length: 12 }, (_, index) => `enable_${index + 1}v${index + 1}`),
     ]);
+    expect(setOptions.find((option) => option.name === "enable_role_ping")).toEqual(
+      expect.objectContaining({ required: false, type: ApplicationCommandOptionType.Boolean })
+    );
   });
 });
