@@ -67,6 +67,9 @@ type OpenAIResponseError = {
   status?: number;
 };
 
+type AttachmentInputType = "input_file" | "input_image";
+type AttachmentDownloadFailure = { url: string } | { type: AttachmentInputType };
+
 function chunkMessage(text: string, max = 1999): string[] {
   const chunks: string[] = [];
   for (let i = 0; i < text.length; i += max) {
@@ -81,10 +84,6 @@ function sanitizeDiscordText(text: string): string {
 
 function isImageAttachment(attachment: NormAttachment): boolean {
   return attachment.contentType?.startsWith("image/") === true;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function normalizeExtractedUrl(url: string): string {
@@ -117,48 +116,68 @@ function getOpenAIErrorDetails(error: unknown): OpenAIErrorDetails {
   };
 }
 
-function extractFailedDiscordAttachmentUrl(error: unknown): string | null {
-  const details = getOpenAIErrorDetails(error);
+function getAttachmentDownloadFailure(details: OpenAIErrorDetails): AttachmentDownloadFailure | null {
   if (details.status !== 400) return null;
   if (details.code && details.code !== "invalid_value") return null;
   if (!/error while downloading/i.test(details.searchableMessage)) return null;
 
   const match = details.searchableMessage.match(DISCORD_ATTACHMENT_URL_PATTERN);
-  if (!match) return null;
+  if (match) return { url: normalizeExtractedUrl(match[0]) };
 
-  const url = normalizeExtractedUrl(match[0]);
-  return isDiscordAttachmentUrl(url) ? url : null;
+  const unnamed = details.searchableMessage.match(
+    /error while downloading (file|image)\.\s*upstream status code:\s*404\b/i
+  );
+  if (!unnamed) return null;
+  return { type: unnamed[1].toLowerCase() === "file" ? "input_file" : "input_image" };
 }
 
-function messageItemHasDiscordAttachmentReference(item: unknown): boolean {
-  if (!isRecord(item) || item.type !== "message" || !Array.isArray(item.content)) {
+async function isMissingAttachment(
+  failure: AttachmentDownloadFailure,
+  type: AttachmentInputType,
+  url: unknown
+): Promise<boolean> {
+  if (!isDiscordAttachmentUrl(url)) return false;
+  if ("url" in failure) return areSameUrl(url, failure.url);
+  if (type !== failure.type) return false;
+
+  // An unnamed upstream 404 can come from either the new prompt or an older conversation item.
+  try {
+    const response = await fetch(url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000) });
+    return response.status === 404 || response.status === 410;
+  } catch {
     return false;
   }
-
-  return item.content.some((content) => {
-    if (!isRecord(content)) return false;
-    return (
-      (content.type === "input_file" && isDiscordAttachmentUrl(content.file_url)) ||
-      (content.type === "input_image" && isDiscordAttachmentUrl(content.image_url))
-    );
-  });
 }
 
-async function deleteDiscordAttachmentConversationItems(
+async function deleteMissingAttachmentItems(
   context: GuildContext,
-  conversationId: string
+  conversationId: string,
+  failure: AttachmentDownloadFailure
 ): Promise<number> {
-  let deletedCount = 0;
-
-  for await (const item of context.openai.conversations.items.list(conversationId, { order: "asc" })) {
-    if (!messageItemHasDiscordAttachmentReference(item)) continue;
-    if (!isRecord(item) || typeof item.id !== "string") continue;
-
-    await context.openai.conversations.items.delete(item.id, { conversation_id: conversationId });
-    deletedCount += 1;
+  const missingItemIds: string[] = [];
+  const items = context.openai.conversations.items.list(conversationId, {
+    include: ["message.input_image.image_url"],
+    limit: 100,
+    order: "asc",
+  });
+  for await (const item of items) {
+    if (item.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (part.type !== "input_file" && part.type !== "input_image") continue;
+      const url = part.type === "input_file" ? part.file_url : part.image_url;
+      if (await isMissingAttachment(failure, part.type, url)) {
+        missingItemIds.push(item.id);
+        break;
+      }
+    }
   }
 
-  return deletedCount;
+  // Finish paging before deleting items that may be used as pagination cursors.
+  for (const id of missingItemIds) {
+    await context.openai.conversations.items.delete(id, { conversation_id: conversationId });
+  }
+
+  return missingItemIds.length;
 }
 
 function getKnownNonImageFileBytes(attachments: NormAttachment[]): number {
@@ -337,7 +356,7 @@ async function runNormPrompt(
   const conversationId = await ensureConversation(context);
   let activeAttachments = attachments.slice(0, 3);
   let completion: OpenAIResponsePayload | undefined;
-  let staleConversationCleanupAttempted = false;
+  const checkedHistory = new Set<string>();
 
   while (!completion) {
     const request = buildNormResponseRequest(conversationId, actor, prompt, activeAttachments);
@@ -351,18 +370,23 @@ async function runNormPrompt(
         `[${context.guildId}] OpenAI responses.create failed (${details.status ?? "no-status"} ${details.code ?? ""}): ${details.message}`
       );
 
-      const failedDiscordUrl = extractFailedDiscordAttachmentUrl(error);
-      if (failedDiscordUrl) {
-        const nextAttachments = activeAttachments.filter((attachment) => !areSameUrl(attachment.url, failedDiscordUrl));
-        if (nextAttachments.length < activeAttachments.length) {
-          activeAttachments = nextAttachments;
+      const failure = getAttachmentDownloadFailure(details);
+      if (failure) {
+        const missing = await Promise.all(
+          activeAttachments.map((attachment) =>
+            isMissingAttachment(failure, isImageAttachment(attachment) ? "input_image" : "input_file", attachment.url)
+          )
+        );
+        if (missing.some(Boolean)) {
+          activeAttachments = activeAttachments.filter((_, index) => !missing[index]);
           continue;
         }
 
-        if (!staleConversationCleanupAttempted) {
-          staleConversationCleanupAttempted = true;
+        const historyKey = "url" in failure ? failure.url : failure.type;
+        if (!checkedHistory.has(historyKey)) {
+          checkedHistory.add(historyKey);
           try {
-            const deletedCount = await deleteDiscordAttachmentConversationItems(context, conversationId);
+            const deletedCount = await deleteMissingAttachmentItems(context, conversationId, failure);
             if (deletedCount > 0) {
               continue;
             }
@@ -372,10 +396,12 @@ async function runNormPrompt(
         }
       }
 
-      const reply =
-        hasAttachmentInputs || attachments.length > 0
-          ? `<@${actor.id}> I couldn't read one or more attached files. The file link may have expired, or OpenAI may not support that file type. Try reattaching it or sending a PDF/text file.`
-          : `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
+      let reply = `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
+      if (failure) {
+        reply = `<@${actor.id}> OpenAI couldn't download a file from this conversation. Try attaching a fresh copy.`;
+      } else if (hasAttachmentInputs || attachments.length > 0) {
+        reply = `<@${actor.id}> I couldn't read one or more attached files. The file link may have expired, or OpenAI may not support that file type. Try reattaching it or sending a PDF/text file.`;
+      }
       await respond.edit(reply);
       return;
     }

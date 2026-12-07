@@ -17,8 +17,18 @@ type TestAttachment = {
 type TestConversationItem = {
   content: Array<Record<string, unknown>>;
   id: string;
+  role?: "user";
   type: "message";
 };
+
+function createUnattributedFileDownloadError() {
+  return new OpenAI.BadRequestError(
+    400,
+    { code: "invalid_value", message: "Error while downloading file. Upstream status code: 404." },
+    undefined,
+    new Headers()
+  );
+}
 
 function createOpenAIDownloadError(url: string) {
   const error = new Error(`400 Error while downloading ${url}. Upstream status code: 404.`) as Error & {
@@ -281,7 +291,11 @@ describe("handleEasterEggSlashInteraction", () => {
     });
 
     expect(responsesCreate).toHaveBeenCalledTimes(2);
-    expect(conversationsItemsList).toHaveBeenCalledWith("conversation-1", { order: "asc" });
+    expect(conversationsItemsList).toHaveBeenCalledWith(
+      "conversation-1",
+      expect.objectContaining({ include: ["message.input_image.image_url"], order: "asc" })
+    );
+    expect(global.fetch).not.toHaveBeenCalled();
     expect(conversationsItemsDelete).toHaveBeenCalledWith("item-stale-file", { conversation_id: "conversation-1" });
     expect(editReply).toHaveBeenCalledWith("Hello from clean history.");
     expect(followUp).not.toHaveBeenCalled();
@@ -357,6 +371,94 @@ describe("handleEasterEggSlashInteraction", () => {
     expect(followUp).not.toHaveBeenCalled();
   });
 
+  it("drops a confirmed missing current file when OpenAI omits the URL", async () => {
+    const missingUrl = "https://cdn.discordapp.com/attachments/1/2/expired.pdf?ex=1";
+    const healthyUrl = "https://cdn.discordapp.com/attachments/1/3/rules.pdf?ex=2";
+    const probe = jest.mocked(global.fetch).mockImplementation(async (url) => {
+      return new Response(null, { status: String(url) === missingUrl ? 404 : 200 });
+    });
+    const { context, conversationsItemsDelete, conversationsItemsList, responsesCreate } = createNormContext();
+    responsesCreate.mockRejectedValueOnce(createUnattributedFileDownloadError());
+    const { interaction, editReply } = createNormInteraction({
+      file1: { contentType: "application/pdf", size: 1024, url: missingUrl },
+      file2: { contentType: "application/pdf", size: 1024, url: healthyUrl },
+    });
+
+    await withMutedConsoleError(() => handleEasterEggSlashInteraction(context, interaction));
+
+    expect(probe).toHaveBeenCalledWith(missingUrl, expect.objectContaining({ method: "HEAD" }));
+    expect(responsesCreate).toHaveBeenCalledTimes(2);
+    expect(responsesCreate.mock.calls[1][0].input).toEqual([
+      {
+        content: [
+          { text: "user-1 Destroyer: summarize this", type: "input_text" },
+          { file_url: healthyUrl, type: "input_file" },
+        ],
+        role: "user",
+      },
+    ]);
+    expect(conversationsItemsList).not.toHaveBeenCalled();
+    expect(conversationsItemsDelete).not.toHaveBeenCalled();
+    expect(editReply).toHaveBeenCalledWith("I read it.");
+  });
+
+  it.each([false, true])("removes only confirmed missing history (current attachment: %s)", async (withAttachment) => {
+    const missingUrl = "https://cdn.discordapp.com/ephemeral-attachments/1/2/old.pdf?ex=1";
+    const currentUrl = "https://cdn.discordapp.com/attachments/1/3/current.pdf?ex=2";
+    const historyUrl = "https://cdn.discordapp.com/attachments/1/4/other.pdf?ex=3";
+    const unknownUrl = "https://cdn.discordapp.com/attachments/1/5/unavailable.pdf?ex=4";
+    const externalUrl = "https://example.com/attachments/1/2/external.pdf";
+    const probe = jest.mocked(global.fetch).mockImplementation(async (url) => {
+      if (String(url) === unknownUrl) throw new Error("CDN temporarily unavailable");
+      return new Response(null, { status: String(url) === missingUrl ? 410 : 200 });
+    });
+    const { context, conversationsItemsDelete, responsesCreate } = createNormContext(
+      { output_text: "Current file read." },
+      [historyUrl, missingUrl, unknownUrl, externalUrl].map((url, index) => ({
+        content: [{ file_url: url, type: "input_file" }],
+        id: `message-${index}`,
+        role: "user",
+        type: "message",
+      }))
+    );
+    responsesCreate.mockRejectedValueOnce(createUnattributedFileDownloadError());
+    const { interaction, editReply } = createNormInteraction(
+      withAttachment ? { file1: { contentType: "application/pdf", size: 1024, url: currentUrl } } : {}
+    );
+
+    await withMutedConsoleError(() => handleEasterEggSlashInteraction(context, interaction));
+
+    if (withAttachment) {
+      expect(probe).toHaveBeenCalledWith(currentUrl, expect.objectContaining({ method: "HEAD" }));
+    }
+    expect(probe).toHaveBeenCalledWith(missingUrl, expect.objectContaining({ method: "HEAD" }));
+    expect(probe.mock.calls.map(([url]) => String(url))).not.toContain(externalUrl);
+    expect(conversationsItemsDelete).toHaveBeenCalledTimes(1);
+    expect(conversationsItemsDelete).toHaveBeenCalledWith("message-1", { conversation_id: "conversation-1" });
+    expect(responsesCreate).toHaveBeenCalledTimes(2);
+    expect(responsesCreate.mock.calls[1][0]).toEqual(responsesCreate.mock.calls[0][0]);
+    expect(editReply).toHaveBeenCalledWith("Current file read.");
+  });
+
+  it.each([
+    ["inconclusive CDN probe", createUnattributedFileDownloadError(), 1],
+    ["unrelated OpenAI 404", new OpenAI.NotFoundError(404, { code: "model_not_found" }, undefined, new Headers()), 0],
+  ] as const)("does not drop files or retry on %s", async (_label, error, expectedProbes) => {
+    const probe = jest.mocked(global.fetch).mockRejectedValue(new Error("timeout"));
+    const { context, conversationsItemsDelete, responsesCreate } = createNormContext();
+    responsesCreate.mockRejectedValue(error);
+    const { interaction, editReply } = createNormInteraction({
+      file1: { contentType: "application/pdf", size: 1024, url: "https://cdn.discordapp.com/attachments/1/2/file.pdf" },
+    });
+
+    await withMutedConsoleError(() => handleEasterEggSlashInteraction(context, interaction));
+
+    expect(probe).toHaveBeenCalledTimes(expectedProbes);
+    expect(responsesCreate).toHaveBeenCalledTimes(1);
+    expect(conversationsItemsDelete).not.toHaveBeenCalled();
+    expect(editReply).toHaveBeenCalledTimes(1);
+  });
+
   it("does not retry forever when stale conversation cleanup fails", async () => {
     const staleUrl = "https://cdn.discordapp.com/ephemeral-attachments/1/2/chapter.pdf?ex=1&hm=gone";
     const { context, conversationsItemsDelete, conversationsItemsList, responsesCreate } = createNormContext();
@@ -372,7 +474,7 @@ describe("handleEasterEggSlashInteraction", () => {
 
     expect(responsesCreate).toHaveBeenCalledTimes(1);
     expect(conversationsItemsDelete).not.toHaveBeenCalled();
-    expect(editReply).toHaveBeenCalledWith("<@user-1> I couldn't reach OpenAI right now. Please try again in a bit.");
+    expect(editReply).toHaveBeenCalledWith(expect.stringContaining("file"));
   });
 
   it("rejects known non-image file attachments over the OpenAI request limit", async () => {

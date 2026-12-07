@@ -342,6 +342,8 @@ If `/norm` refuses to run:
 - make sure you are running the command in the configured `chat_channel`
 - rerun `/setup set` if the stored `chat_channel` is missing or points to the wrong channel
 
+If OpenAI logs `Error while downloading file. Upstream status code: 404.`, a Discord attachment may have expired in an earlier turn. On this error, `/norm` checks Discord file links, skips missing files in the current prompt, and removes stored messages containing a confirmed missing file before retrying. Attach a fresh copy if the bot needs that file to answer.
+
 If `/prisma` fails:
 - make sure the guild has already been configured with `/setup set`
 - make sure the user running `/prisma` has the `Bot Admin` role
