@@ -30,23 +30,14 @@ function createUnattributedFileDownloadError() {
   );
 }
 
-function createOpenAIDownloadError(url: string) {
-  const error = new Error(`400 Error while downloading ${url}. Upstream status code: 404.`) as Error & {
+function createOpenAIDownloadError(url: string, upstreamStatus = 404) {
+  const error = new Error(`400 Error while downloading ${url}. Upstream status code: ${upstreamStatus}.`) as Error & {
     code: string;
     status: number;
   };
   error.code = "invalid_value";
   error.status = 400;
   return error;
-}
-
-async function withMutedConsoleError(task: () => Promise<void>): Promise<void> {
-  const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
-  try {
-    await task();
-  } finally {
-    errorSpy.mockRestore();
-  }
 }
 
 function createNormContext(
@@ -129,6 +120,11 @@ function createNormInteraction(attachments: Partial<Record<string, TestAttachmen
 }
 
 describe("handleEasterEggSlashInteraction", () => {
+  beforeEach(() => {
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
+    jest.spyOn(console, "info").mockImplementation(() => undefined);
+  });
+
   it.each([false, true])(
     "serializes compatible model parameters through the SDK (attachments: %s)",
     async (withAttachments) => {
@@ -220,6 +216,53 @@ describe("handleEasterEggSlashInteraction", () => {
     }
   });
 
+  it("keeps the stored conversation and replies when its lookup fails temporarily", async () => {
+    const { context, conversationsRetrieve, responsesCreate } = createNormContext();
+    conversationsRetrieve.mockRejectedValueOnce(new OpenAI.InternalServerError(503, {}, "unavailable", new Headers()));
+    const { editReply, interaction } = createNormInteraction({});
+
+    await handleEasterEggSlashInteraction(context, interaction);
+
+    expect(context.openai.conversations.create).not.toHaveBeenCalled();
+    expect(context.configStore.updateGuildRuntimeFields).not.toHaveBeenCalled();
+    expect(responsesCreate).not.toHaveBeenCalled();
+    expect(editReply).toHaveBeenCalledWith(expect.stringContaining("try again"));
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("503"));
+  });
+
+  it("replaces a missing conversation and uses its new ID for the response", async () => {
+    const { context, conversationsRetrieve, responsesCreate } = createNormContext();
+    conversationsRetrieve.mockRejectedValueOnce(new OpenAI.NotFoundError(404, {}, "missing", new Headers()));
+    const { editReply, interaction } = createNormInteraction({});
+
+    await handleEasterEggSlashInteraction(context, interaction);
+
+    expect(context.config.openAiConversationId).toBe("conversation-2");
+    expect(responsesCreate).toHaveBeenCalledWith(expect.objectContaining({ conversation: "conversation-2" }));
+    expect(editReply).toHaveBeenCalledWith("I read it.");
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("answers the deferred command when a new conversation cannot be created", async () => {
+    const { context, responsesCreate } = createNormContext();
+    context.config.openAiConversationId = undefined;
+    jest
+      .mocked(context.openai.conversations.create)
+      .mockRejectedValueOnce(
+        new OpenAI.AuthenticationError(401, { code: "invalid_api_key" }, undefined, new Headers())
+      );
+    const { editReply, interaction } = createNormInteraction({});
+
+    await handleEasterEggSlashInteraction(context, interaction);
+
+    expect(context.configStore.updateGuildRuntimeFields).not.toHaveBeenCalled();
+    expect(responsesCreate).not.toHaveBeenCalled();
+    expect(editReply).toHaveBeenCalledWith(expect.stringContaining("try again"));
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("invalid_api_key"));
+  });
+
   it("sends mixed images and files to OpenAI as multimodal input", async () => {
     const { context, responsesCreate } = createNormContext();
     const { editReply, interaction } = createNormInteraction({
@@ -286,11 +329,11 @@ describe("handleEasterEggSlashInteraction", () => {
     });
     const { editReply, followUp, interaction } = createNormInteraction({}, "hi");
 
-    await withMutedConsoleError(async () => {
-      await handleEasterEggSlashInteraction(context, interaction);
-    });
+    await handleEasterEggSlashInteraction(context, interaction);
 
     expect(responsesCreate).toHaveBeenCalledTimes(2);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(console.info).toHaveBeenCalledWith(expect.stringContaining("History items removed: 1"));
     expect(conversationsItemsList).toHaveBeenCalledWith(
       "conversation-1",
       expect.objectContaining({ include: ["message.input_image.image_url"], order: "asc" })
@@ -321,9 +364,7 @@ describe("handleEasterEggSlashInteraction", () => {
       },
     });
 
-    await withMutedConsoleError(async () => {
-      await handleEasterEggSlashInteraction(context, interaction);
-    });
+    await handleEasterEggSlashInteraction(context, interaction);
 
     expect(responsesCreate).toHaveBeenCalledTimes(2);
     const retryPayload = responsesCreate.mock.calls[1]?.[0] as {
@@ -359,11 +400,13 @@ describe("handleEasterEggSlashInteraction", () => {
       },
     });
 
-    await withMutedConsoleError(async () => {
-      await handleEasterEggSlashInteraction(context, interaction);
-    });
+    await handleEasterEggSlashInteraction(context, interaction);
 
     expect(responsesCreate).toHaveBeenCalledTimes(3);
+    expect(console.error).not.toHaveBeenCalled();
+    expect(console.info).toHaveBeenCalledTimes(1);
+    expect(console.info).toHaveBeenCalledWith(expect.stringContaining("Current attachments skipped: 2"));
+    expect(jest.mocked(console.info).mock.calls.flat().join(" ")).not.toContain("discordapp.com");
     expect(responsesCreate.mock.calls[2]?.[0]).toEqual(
       expect.objectContaining({ input: "user-1 Destroyer: summarize this" })
     );
@@ -384,7 +427,7 @@ describe("handleEasterEggSlashInteraction", () => {
       file2: { contentType: "application/pdf", size: 1024, url: healthyUrl },
     });
 
-    await withMutedConsoleError(() => handleEasterEggSlashInteraction(context, interaction));
+    await handleEasterEggSlashInteraction(context, interaction);
 
     expect(probe).toHaveBeenCalledWith(missingUrl, expect.objectContaining({ method: "HEAD" }));
     expect(responsesCreate).toHaveBeenCalledTimes(2);
@@ -426,7 +469,7 @@ describe("handleEasterEggSlashInteraction", () => {
       withAttachment ? { file1: { contentType: "application/pdf", size: 1024, url: currentUrl } } : {}
     );
 
-    await withMutedConsoleError(() => handleEasterEggSlashInteraction(context, interaction));
+    await handleEasterEggSlashInteraction(context, interaction);
 
     if (withAttachment) {
       expect(probe).toHaveBeenCalledWith(currentUrl, expect.objectContaining({ method: "HEAD" }));
@@ -451,12 +494,51 @@ describe("handleEasterEggSlashInteraction", () => {
       file1: { contentType: "application/pdf", size: 1024, url: "https://cdn.discordapp.com/attachments/1/2/file.pdf" },
     });
 
-    await withMutedConsoleError(() => handleEasterEggSlashInteraction(context, interaction));
+    await handleEasterEggSlashInteraction(context, interaction);
 
     expect(probe).toHaveBeenCalledTimes(expectedProbes);
     expect(responsesCreate).toHaveBeenCalledTimes(1);
     expect(conversationsItemsDelete).not.toHaveBeenCalled();
     expect(editReply).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps attachments on temporary upstream download failures", async () => {
+    const url = "https://cdn.discordapp.com/attachments/1/2/rules.pdf?hm=signed";
+    const { context, conversationsItemsList, responsesCreate } = createNormContext();
+    responsesCreate.mockRejectedValueOnce(createOpenAIDownloadError(url, 503));
+    const { editReply, interaction } = createNormInteraction({
+      file1: { contentType: "application/pdf", size: 1024, url },
+    });
+
+    await handleEasterEggSlashInteraction(context, interaction);
+
+    expect(responsesCreate).toHaveBeenCalledTimes(1);
+    expect(conversationsItemsList).not.toHaveBeenCalled();
+    expect(editReply).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(console.error).mock.calls[0].join(" ")).not.toContain("rules.pdf");
+  });
+
+  it("stops after three history cleanup passes even if each response reports a different missing URL", async () => {
+    const urls = ["one", "two", "three", "four"].map(
+      (name) => `https://cdn.discordapp.com/attachments/1/2/${name}.pdf`
+    );
+    const history = urls.map((url, index) => ({
+      content: [{ file_url: url, type: "input_file" }],
+      id: `item-${index}`,
+      type: "message" as const,
+    }));
+    const { context, conversationsItemsList, responsesCreate } = createNormContext({}, history);
+    for (const url of urls) responsesCreate.mockRejectedValueOnce(createOpenAIDownloadError(url));
+    const { editReply, interaction } = createNormInteraction({});
+
+    await handleEasterEggSlashInteraction(context, interaction);
+
+    expect(conversationsItemsList).toHaveBeenCalledTimes(3);
+    expect(responsesCreate).toHaveBeenCalledTimes(4);
+    expect(editReply).toHaveBeenCalledWith(expect.stringContaining("fresh copy"));
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.info).not.toHaveBeenCalled();
   });
 
   it("does not retry forever when stale conversation cleanup fails", async () => {
@@ -468,11 +550,15 @@ describe("handleEasterEggSlashInteraction", () => {
     responsesCreate.mockRejectedValueOnce(createOpenAIDownloadError(staleUrl));
     const { editReply, interaction } = createNormInteraction({}, "hi");
 
-    await withMutedConsoleError(async () => {
-      await handleEasterEggSlashInteraction(context, interaction);
-    });
+    await handleEasterEggSlashInteraction(context, interaction);
 
     expect(responsesCreate).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("History cleanup failed"));
+    const loggedError = jest.mocked(console.error).mock.calls[0].join(" ");
+    expect(loggedError).not.toContain("chapter.pdf");
+    expect(loggedError).not.toContain("hm=gone");
+    expect(console.info).not.toHaveBeenCalled();
     expect(conversationsItemsDelete).not.toHaveBeenCalled();
     expect(editReply).toHaveBeenCalledWith(expect.stringContaining("file"));
   });

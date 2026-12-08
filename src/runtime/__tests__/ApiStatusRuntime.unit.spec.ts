@@ -241,6 +241,175 @@ describe("ApiStatusRuntime", () => {
     }
   });
 
+  it("retries only failed publications during unchanged polls and reports recovery once", async () => {
+    const service = createService({ id: "test", name: "Test", pageUrl: "https://example.com", type: "generic" });
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
+      catalog: createCatalog([{ name: "Services", services: [service] }], [{ categoryName: "Services", service }]),
+      checkService: async () => createStatus(service, { status: "operational" }),
+      generalSweepMs: 10,
+      retryMs: 100,
+    });
+    const healthy = createChannel("healthy");
+    const offline = createChannel("offline");
+    const error = new Error("Discord offline");
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const infoSpy = jest.spyOn(console, "info").mockImplementation(() => undefined);
+    const send = (offline.send as jest.Mock).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+
+    try {
+      await runtime.registerGuild("healthy", healthy);
+      await runtime.registerGuild("offline", offline);
+      const healthyMessage = healthy.__sentMessages[0]!;
+      healthyMessage.edit.mockClear();
+
+      await jest.advanceTimersByTimeAsync(99);
+      expect(send).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(100);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(infoSpy).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(301);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+      expect(healthyMessage.edit).not.toHaveBeenCalled();
+      expect(offline.__sentMessages[0]!.edit).not.toHaveBeenCalled();
+
+      send.mockRejectedValue(error);
+      runtime.unregisterGuild("offline");
+      await runtime.registerGuild("offline", offline);
+      runtime.unregisterGuild("offline");
+      await jest.advanceTimersByTimeAsync(500);
+      expect(send).toHaveBeenCalledTimes(4);
+    } finally {
+      await runtime.dispose();
+      errorSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("reports a thrown service check once and recovers only after a usable poll", async () => {
+    const service = createService({ id: "test", name: "Test", pageUrl: "https://example.com", type: "generic" });
+    const timeout = new Error("Request timeout");
+    const checkService = jest.fn()
+      .mockRejectedValueOnce(timeout)
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(createStatus(service, { status: "unknown" }))
+      .mockResolvedValue(createStatus(service, { status: "operational" }));
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
+      catalog: createCatalog([{ name: "Services", services: [service] }], [{ categoryName: "Services", service }]),
+      checkService,
+      generalSweepMs: 50,
+    });
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const infoSpy = jest.spyOn(console, "info").mockImplementation(() => undefined);
+
+    try {
+      await runtime.registerGuild("guild", createChannel("channel"));
+      await jest.advanceTimersByTimeAsync(100);
+      expect(checkService).toHaveBeenCalledTimes(3);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(infoSpy).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(100);
+      expect(checkService).toHaveBeenCalledTimes(5);
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.dispose();
+      errorSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+  });
+
+  it("backs off failed snapshot construction on a pending Discord retry and publishes the repaired snapshot", async () => {
+    const service = createService({ id: "test", name: "Test", pageUrl: "https://example.com", type: "generic" });
+    const healthy = createStatus(service, { status: "operational" });
+    let status = healthy;
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
+      catalog: createCatalog([{ name: "Services", services: [service] }], [{ categoryName: "Services", service }]),
+      checkService: async () => status,
+      generalSweepMs: 50,
+      publishDebounceMs: 1,
+      retryMs: 100,
+    });
+    const build = jest.spyOn(runtime as unknown as { buildDisplayCategories(): unknown[] }, "buildDisplayCategories");
+    const channel = createChannel("channel");
+    const send = (channel.send as jest.Mock).mockRejectedValueOnce(new Error("Discord unavailable"));
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const infoSpy = jest.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      await runtime.registerGuild("guild", channel);
+      status = createStatus(service, {
+        incidents: [{ id: "incident", name: "Incident", shortlink: "invalid URL", status: "identified" }],
+        status: "partial_outage",
+      });
+      await jest.advanceTimersByTimeAsync(199);
+      expect(build).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(build).toHaveBeenCalledTimes(3);
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+
+      status = healthy;
+      await jest.advanceTimersByTimeAsync(200);
+      expect(build).toHaveBeenCalledTimes(4);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(infoSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      await runtime.dispose();
+      errorSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+  });
+
+  it.each(["unregister", "dispose"])("does not revive a pending registration after %s", async (operation) => {
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), { catalog: createCatalog([], []) });
+    const channel = createChannel("channel");
+    const pending = runtime.registerGuild("guild", channel);
+    if (operation === "unregister") runtime.unregisterGuild("guild");
+    else await runtime.dispose();
+    await pending;
+
+    expect(runtime.isGuildRegistered("guild", channel.id)).toBe(false);
+    expect(channel.messages.fetch).not.toHaveBeenCalled();
+    expect(channel.send).not.toHaveBeenCalled();
+    await runtime.dispose();
+  });
+
+  it("waits for startup history and stale message cleanup to succeed before posting", async () => {
+    const service = createService({ id: "test", name: "Test", pageUrl: "https://example.com", type: "generic" });
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
+      catalog: createCatalog([{ name: "Services", services: [service] }], [{ categoryName: "Services", service }]),
+      checkService: async () => createStatus(service, { status: "operational" }),
+      retryMs: 100,
+    });
+    const stale = createManagedMessage("old-summary", "channel");
+    const channel = createChannel("channel", [stale]);
+    const timeout = new Error("Discord request timed out");
+    (channel.messages.fetch as jest.Mock).mockRejectedValueOnce(timeout);
+    stale.delete.mockRejectedValueOnce(timeout).mockRejectedValueOnce(Object.assign(new Error(), { code: 10008 }));
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const infoSpy = jest.spyOn(console, "info").mockImplementation(() => undefined);
+
+    try {
+      await runtime.registerGuild("guild", channel);
+      expect(stale.delete).not.toHaveBeenCalled();
+      expect(channel.send).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(100);
+      expect(stale.delete).toHaveBeenCalledTimes(1);
+      expect(channel.send).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(100);
+      expect(channel.messages.fetch).toHaveBeenCalledTimes(3);
+      expect(stale.delete).toHaveBeenCalledTimes(2);
+      expect(channel.send).toHaveBeenCalledTimes(1);
+      expect(infoSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.dispose();
+      errorSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+  });
+
   it("self-heals stale API status messages on startup before publishing a clean set", async () => {
     const service = createService({
       id: "openai",
@@ -939,20 +1108,17 @@ describe("ApiStatusRuntime", () => {
       const record = (
         runtime as unknown as {
           recordsById: Map<string, { displayed: ServiceStatus }>;
-          refreshLatestPayloads: () => void;
           publishAllGuilds: () => Promise<void>;
         }
       ).recordsById.get(service.id);
       expect(record).toBeDefined();
 
       record!.displayed = secondStatus;
-      (runtime as unknown as { refreshLatestPayloads: () => void }).refreshLatestPayloads();
       const firstPublish = (runtime as unknown as { publishAllGuilds: () => Promise<void> }).publishAllGuilds();
       await flushScheduler();
       expect(summaryMessage!.edit).toHaveBeenCalledTimes(1);
 
       record!.displayed = thirdStatus;
-      (runtime as unknown as { refreshLatestPayloads: () => void }).refreshLatestPayloads();
       await (runtime as unknown as { publishAllGuilds: () => Promise<void> }).publishAllGuilds();
 
       summaryEditReleased = true;

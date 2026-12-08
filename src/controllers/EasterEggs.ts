@@ -5,6 +5,7 @@ import * as fs from "fs";
 import { GuildContext } from "../runtime/types";
 import { createScheduledCommandResponder } from "../runtime/createScheduledCommandResponder";
 import { buildGeneratedMediaPath } from "../runtime/generatedMediaRetention";
+import { describeOperationalError } from "../runtime/OperationalErrorReporter";
 
 export const EASTER_EGG_SLASH_COMMANDS = {
   Norm: "norm",
@@ -48,6 +49,7 @@ type NormInputContent =
     };
 
 const MAX_OPENAI_FILE_INPUT_BYTES = 50 * 1024 * 1024;
+const MAX_HISTORY_CLEANUP_PASSES = 3;
 const DISCORD_ATTACHMENT_URL_PATTERN =
   /https:\/\/cdn\.discordapp\.com\/(?:attachments|ephemeral-attachments)\/[^\s"'<>]+/i;
 const DISCORD_ATTACHMENT_URL_PREFIX_PATTERN =
@@ -55,7 +57,6 @@ const DISCORD_ATTACHMENT_URL_PREFIX_PATTERN =
 
 type OpenAIErrorDetails = {
   code?: string;
-  message: string;
   searchableMessage: string;
   status?: number;
 };
@@ -68,7 +69,11 @@ type OpenAIResponseError = {
 };
 
 type AttachmentInputType = "input_file" | "input_image";
-type AttachmentDownloadFailure = { url: string } | { type: AttachmentInputType };
+type AttachmentDownloadFailure = { reportedMissing: boolean; url: string } | { type: AttachmentInputType };
+
+function normLogPrefix(context: GuildContext): string {
+  return `[${new Date().toISOString()}] [${context.guildId}] /norm`;
+}
 
 function chunkMessage(text: string, max = 1999): string[] {
   const chunks: string[] = [];
@@ -99,19 +104,17 @@ function areSameUrl(left: string, right: string): boolean {
 }
 
 function getOpenAIErrorDetails(error: unknown): OpenAIErrorDetails {
-  const candidate = error as OpenAIResponseError;
+  const candidate = (error ?? {}) as OpenAIResponseError;
   const status = candidate.status ?? candidate.response?.status;
   const code = candidate.code ?? candidate.response?.data?.error?.code;
   const responseMessage = candidate.response?.data?.error?.message;
-  const message = candidate.message ?? responseMessage ?? "Unknown error";
   const searchableMessages = [candidate.message, responseMessage].filter(
     (value, index, values): value is string => typeof value === "string" && values.indexOf(value) === index
   );
 
   return {
     code,
-    message,
-    searchableMessage: searchableMessages.length > 0 ? searchableMessages.join(" ") : message,
+    searchableMessage: searchableMessages.join(" "),
     status,
   };
 }
@@ -120,12 +123,14 @@ function getAttachmentDownloadFailure(details: OpenAIErrorDetails): AttachmentDo
   if (details.status !== 400) return null;
   if (details.code && details.code !== "invalid_value") return null;
   if (!/error while downloading/i.test(details.searchableMessage)) return null;
+  const upstreamStatus = details.searchableMessage.match(/upstream status code:\s*(\d{3})\b/i)?.[1];
+  if (upstreamStatus && upstreamStatus !== "404" && upstreamStatus !== "410") return null;
 
   const match = details.searchableMessage.match(DISCORD_ATTACHMENT_URL_PATTERN);
-  if (match) return { url: normalizeExtractedUrl(match[0]) };
+  if (match) return { reportedMissing: Boolean(upstreamStatus), url: normalizeExtractedUrl(match[0]) };
 
   const unnamed = details.searchableMessage.match(
-    /error while downloading (file|image)\.\s*upstream status code:\s*404\b/i
+    /error while downloading (file|image)\.\s*upstream status code:\s*(404|410)\b/i
   );
   if (!unnamed) return null;
   return { type: unnamed[1].toLowerCase() === "file" ? "input_file" : "input_image" };
@@ -137,10 +142,14 @@ async function isMissingAttachment(
   url: unknown
 ): Promise<boolean> {
   if (!isDiscordAttachmentUrl(url)) return false;
-  if ("url" in failure) return areSameUrl(url, failure.url);
-  if (type !== failure.type) return false;
+  if ("url" in failure) {
+    if (!areSameUrl(url, failure.url)) return false;
+    if (failure.reportedMissing) return true;
+  } else if (type !== failure.type) {
+    return false;
+  }
 
-  // An unnamed upstream 404 can come from either the new prompt or an older conversation item.
+  // Confirm ambiguous download failures before discarding an attachment or deleting history.
   try {
     const response = await fetch(url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000) });
     return response.status === 404 || response.status === 410;
@@ -265,8 +274,8 @@ async function ensureConversation(context: GuildContext): Promise<string> {
     try {
       await context.openai.conversations.retrieve(existingConversationId);
       return existingConversationId;
-    } catch {
-      console.warn(`[${context.guildId}] Stored OpenAI conversation missing; creating a new one.`);
+    } catch (error) {
+      if (getOpenAIErrorDetails(error).status !== 404) throw error;
     }
   }
 
@@ -284,6 +293,9 @@ async function ensureConversation(context: GuildContext): Promise<string> {
     openAiConversationId: conversation.id,
   });
 
+  if (existingConversationId) {
+    console.info(`${normLogPrefix(context)} Replaced the missing OpenAI conversation (HTTP 404).`);
+  }
   return conversation.id;
 }
 
@@ -300,7 +312,7 @@ async function enqueueNormTask(context: GuildContext, task: () => Promise<void>)
       try {
         await next();
       } catch (error) {
-        console.error(`[${context.guildId}] Error running queued Norm task:`, error);
+        console.error(`${normLogPrefix(context)} Queued command failed: ${describeOperationalError(error)}`);
       }
     }
   } finally {
@@ -353,10 +365,19 @@ async function runNormPrompt(
     return;
   }
 
-  const conversationId = await ensureConversation(context);
+  const unavailableReply = `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
+  let conversationId: string;
+  try {
+    conversationId = await ensureConversation(context);
+  } catch (error) {
+    console.error(`${normLogPrefix(context)} OpenAI conversation setup failed: ${describeOperationalError(error)}`);
+    await respond.edit(unavailableReply);
+    return;
+  }
   let activeAttachments = attachments.slice(0, 3);
   let completion: OpenAIResponsePayload | undefined;
   const checkedHistory = new Set<string>();
+  let removedHistoryItems = 0;
 
   while (!completion) {
     const request = buildNormResponseRequest(conversationId, actor, prompt, activeAttachments);
@@ -366,11 +387,8 @@ async function runNormPrompt(
       completion = (await context.openai.responses.create(request.request)) as OpenAIResponsePayload;
     } catch (error: unknown) {
       const details = getOpenAIErrorDetails(error);
-      console.error(
-        `[${context.guildId}] OpenAI responses.create failed (${details.status ?? "no-status"} ${details.code ?? ""}): ${details.message}`
-      );
-
       const failure = getAttachmentDownloadFailure(details);
+      let cleanupFailure = "";
       if (failure) {
         const missing = await Promise.all(
           activeAttachments.map((attachment) =>
@@ -383,28 +401,39 @@ async function runNormPrompt(
         }
 
         const historyKey = "url" in failure ? failure.url : failure.type;
-        if (!checkedHistory.has(historyKey)) {
+        if (!checkedHistory.has(historyKey) && checkedHistory.size < MAX_HISTORY_CLEANUP_PASSES) {
           checkedHistory.add(historyKey);
           try {
             const deletedCount = await deleteMissingAttachmentItems(context, conversationId, failure);
             if (deletedCount > 0) {
+              removedHistoryItems += deletedCount;
               continue;
             }
           } catch (cleanupError) {
-            console.error(`[${context.guildId}] Failed to remove stale OpenAI conversation attachments:`, cleanupError);
+            cleanupFailure = ` History cleanup failed: ${describeOperationalError(cleanupError)}`;
           }
         }
       }
 
-      let reply = `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
+      console.error(
+        `${normLogPrefix(context)} OpenAI responses.create failed: ${describeOperationalError(error)}${cleanupFailure}`
+      );
+      let reply = unavailableReply;
       if (failure) {
         reply = `<@${actor.id}> OpenAI couldn't download a file from this conversation. Try attaching a fresh copy.`;
-      } else if (hasAttachmentInputs || attachments.length > 0) {
+      } else if (details.status === 400 && hasAttachmentInputs) {
         reply = `<@${actor.id}> I couldn't read one or more attached files. The file link may have expired, or OpenAI may not support that file type. Try reattaching it or sending a PDF/text file.`;
       }
       await respond.edit(reply);
       return;
     }
+  }
+
+  const skippedAttachments = attachments.length - activeAttachments.length;
+  if (skippedAttachments || removedHistoryItems) {
+    console.info(
+      `${normLogPrefix(context)} Recovered from an attachment download failure. Current attachments skipped: ${skippedAttachments}. History items removed: ${removedHistoryItems}.`
+    );
   }
 
   const outputText = sanitizeDiscordText((completion.output_text || "").trim());

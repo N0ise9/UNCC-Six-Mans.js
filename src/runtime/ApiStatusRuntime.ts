@@ -12,6 +12,7 @@ import {
 } from "../services/ApiStatusService";
 import AsyncMutex from "../utils/AsyncMutex";
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
+import { isUnknownDiscordMessage, OperationalErrorReporter } from "./OperationalErrorReporter";
 import { reconcileKeyedTrackedMessages } from "./reconcileTrackedMessages";
 
 type StatusCategory = {
@@ -32,6 +33,8 @@ type KeyedTrackedMessage = {
 type RegisteredChannel = {
   channel: TextChannel;
   messages: KeyedTrackedMessage[];
+  publishRetryAt: number | null;
+  startupCleanupPending: boolean;
 };
 
 type PollBranch = "aws" | "general";
@@ -92,14 +95,14 @@ export class ApiStatusRuntime {
   private readonly awsRecords: PollRecord[];
   private readonly recordsById = new Map<string, PollRecord>();
   private readonly registrationLocks = new Map<string, AsyncMutex>();
+  private readonly errors = new OperationalErrorReporter();
   private disposed = false;
-  private latestPayloads: KeyedStatusPayload[] | null = null;
-  private latestSnapshotAt = 0;
   private pollInFlight = false;
   private pollTimer: NodeJS.Timeout | null = null;
   private publishInFlight = false;
   private publishQueued = false;
   private publishTimer: NodeJS.Timeout | null = null;
+  private publishRetryTimer: NodeJS.Timeout | null = null;
   private startupSnapshotReady = false;
   private startupSnapshotPromise: Promise<void> | null = null;
 
@@ -109,7 +112,7 @@ export class ApiStatusRuntime {
     this.now = options.now ?? Date.now;
     this.awsSweepMs = options.awsSweepMs ?? 15 * 60 * 1000;
     this.generalSweepMs = options.generalSweepMs ?? 15 * 60 * 1000;
-    this.retryMs = options.retryMs ?? 2 * 60 * 1000;
+    this.retryMs = Math.max(1, options.retryMs ?? 2 * 60 * 1000);
     this.hotPollMs = options.hotPollMs ?? 5 * 60 * 1000;
     this.hotSpreadMs = options.hotSpreadMs ?? 60 * 1000;
     this.publishDebounceMs = options.publishDebounceMs ?? 1_000;
@@ -126,8 +129,6 @@ export class ApiStatusRuntime {
     for (const record of [...this.generalRecords, ...this.awsRecords]) {
       this.recordsById.set(record.service.id, record);
     }
-
-    this.refreshLatestPayloads();
   }
 
   async dispose(): Promise<void> {
@@ -140,10 +141,12 @@ export class ApiStatusRuntime {
       clearTimeout(this.publishTimer);
       this.publishTimer = null;
     }
+    if (this.publishRetryTimer) clearTimeout(this.publishRetryTimer);
     while (this.pollInFlight || this.publishInFlight) {
       await delay(10);
     }
-    this.registrations.clear();
+    for (const guildId of this.registrations.keys()) this.unregisterGuild(guildId);
+    this.registrationLocks.clear();
   }
 
   isGuildRegistered(guildId: string, channelId: string): boolean {
@@ -151,26 +154,27 @@ export class ApiStatusRuntime {
   }
 
   async registerGuild(guildId: string, channel: TextChannel): Promise<void> {
-    const release = await this.getRegistrationLock(guildId).acquire();
+    if (this.disposed) return;
+    const lock = this.getRegistrationLock(guildId);
+    const release = await lock.acquire();
     try {
+      if (this.disposed || this.registrationLocks.get(guildId) !== lock) return;
       const registration = this.registrations.get(guildId);
-      if (registration) {
+      if (registration?.channel.id === channel.id) {
+        registration.publishRetryAt = null;
         registration.channel = channel;
-        if (!registration.messages.every((trackedMessage) => trackedMessage.message.channelId === channel.id)) {
-          const existingMessages = await this.fetchManagedStatusMessages(channel);
-          await this.deleteManagedStatusMessages(existingMessages, guildId);
-          registration.messages = [];
-        }
       } else {
-        const existingMessages = await this.fetchManagedStatusMessages(channel);
-        await this.deleteManagedStatusMessages(existingMessages, guildId);
+        this.errors.clear(`publish:${guildId}`);
         this.registrations.set(guildId, {
           channel,
           messages: [],
+          publishRetryAt: null,
+          startupCleanupPending: true,
         });
       }
 
       await this.ensureStartupSnapshot();
+      if (this.disposed || this.registrationLocks.get(guildId) !== lock) return;
       await this.publishAllGuilds();
       this.scheduleNextPoll();
     } finally {
@@ -181,6 +185,8 @@ export class ApiStatusRuntime {
   unregisterGuild(guildId: string): void {
     this.registrations.delete(guildId);
     this.registrationLocks.delete(guildId);
+    this.errors.clear(`publish:${guildId}`);
+    this.schedulePublishRetry();
     if (this.registrations.size === 0) {
       if (this.pollTimer) {
         clearTimeout(this.pollTimer);
@@ -192,7 +198,7 @@ export class ApiStatusRuntime {
       }
       this.publishQueued = false;
       this.startupSnapshotReady = false;
-      this.startupSnapshotPromise = null;
+      this.errors.clearAll();
     }
   }
 
@@ -219,7 +225,7 @@ export class ApiStatusRuntime {
         })
         .finally(() => {
           this.startupSnapshotPromise = null;
-          this.startupSnapshotReady = true;
+          this.startupSnapshotReady = !this.disposed && this.registrations.size > 0;
         });
     }
 
@@ -228,17 +234,13 @@ export class ApiStatusRuntime {
 
   private async refreshAllServicesImmediately(): Promise<void> {
     const records = Array.from(this.recordsById.values());
-    if (records.length === 0) {
-      this.refreshLatestPayloads();
-      return;
-    }
+    if (records.length === 0) return;
 
     this.pollInFlight = true;
     try {
       await Promise.allSettled(records.map((record) => this.pollRecordImmediately(record)));
       this.restaggerBranchPollsAfterStartup(this.generalRecords, this.generalSweepMs);
       this.restaggerBranchPollsAfterStartup(this.awsRecords, this.awsSweepMs);
-      this.refreshLatestPayloads();
     } finally {
       this.pollInFlight = false;
     }
@@ -247,15 +249,15 @@ export class ApiStatusRuntime {
   private async fetchManagedStatusMessages(channel: TextChannel): Promise<Message[]> {
     const currentUserId = channel.client.user?.id;
     if (!currentUserId) {
-      return [];
+      throw new Error("Discord bot identity unavailable during status channel cleanup");
     }
 
     const managedMessages: Message[] = [];
     let beforeMessageId: string | undefined;
 
     while (true) {
-      const messages = await channel.messages.fetch({ before: beforeMessageId, limit: 100 }).catch(() => null);
-      if (!messages || messages.size === 0) {
+      const messages = await channel.messages.fetch({ before: beforeMessageId, limit: 100 });
+      if (messages.size === 0) {
         break;
       }
 
@@ -288,7 +290,7 @@ export class ApiStatusRuntime {
   private async deleteManagedStatusMessages(messages: Message[], guildId: string): Promise<void> {
     for (const message of messages) {
       try {
-        await this.scheduler.enqueue(async () => await message.delete().catch(() => undefined), {
+        await this.scheduler.enqueue(async () => await message.delete(), {
           coalesce: "replace",
           dedupeKey: `message-delete:${message.id}`,
           label: `api-status:${guildId}:startup-delete:${message.id}`,
@@ -296,7 +298,7 @@ export class ApiStatusRuntime {
           rateLimitKey: `message:${message.id}:delete`,
         });
       } catch (error) {
-        console.warn(`[ApiStatusRuntime] Failed to delete stale API status message ${message.id}:`, error);
+        if (!isUnknownDiscordMessage(error)) throw error;
       }
     }
   }
@@ -372,22 +374,8 @@ export class ApiStatusRuntime {
 
   private async pollRecordImmediately(record: PollRecord): Promise<void> {
     const now = this.now();
-    const previousVisible = record.branch === "aws" ? this.getAwsDisplayStatus() : cloneServiceStatus(record.displayed);
-
-    let result: ServiceStatus;
-    try {
-      result = await this.checkService(record.service);
-    } catch (error) {
-      console.warn(`[ApiStatusRuntime] Startup service poll failed for ${record.service.id}:`, error);
-      result = createFailureStatus(record.service, now);
-    }
-
+    const result = await this.readServiceStatus(record.service, now);
     this.applyPollResult(record, "normal", result, now);
-
-    const nextVisible = record.branch === "aws" ? this.getAwsDisplayStatus() : record.displayed;
-    if (!areServiceStatusesEquivalent(previousVisible, nextVisible)) {
-      this.refreshLatestPayloads();
-    }
   }
 
   private restaggerBranchPollsAfterStartup(records: PollRecord[], sweepMs: number): void {
@@ -408,19 +396,26 @@ export class ApiStatusRuntime {
     const previousVisible =
       candidate.record.branch === "aws" ? this.getAwsDisplayStatus() : cloneServiceStatus(candidate.record.displayed);
 
-    let result: ServiceStatus;
-    try {
-      result = await this.checkService(candidate.record.service);
-    } catch (error) {
-      console.warn(`[ApiStatusRuntime] Service poll failed for ${candidate.record.service.id}:`, error);
-      result = createFailureStatus(candidate.record.service, now);
-    }
-
+    const result = await this.readServiceStatus(candidate.record.service, now);
     this.applyPollResult(candidate.record, candidate.kind, result, now);
 
     const nextVisible = candidate.record.branch === "aws" ? this.getAwsDisplayStatus() : candidate.record.displayed;
     if (!areServiceStatusesEquivalent(previousVisible, nextVisible)) {
       this.schedulePublish();
+    }
+  }
+
+  private async readServiceStatus(service: ServiceConfig, now: number): Promise<ServiceStatus> {
+    const key = `service:${service.id}`;
+    try {
+      const result = await this.checkService(service);
+      if (!isFailedCheck(result)) this.errors.recovered(key);
+      return result;
+    } catch (error) {
+      if (!this.disposed && this.registrations.size > 0) {
+        this.errors.failure(key, `[ApiStatusRuntime] Polling ${service.id}`, error);
+      }
+      return createFailureStatus(service, now);
     }
   }
 
@@ -506,40 +501,66 @@ export class ApiStatusRuntime {
     }, this.publishDebounceMs);
   }
 
-  private async publishAllGuilds(): Promise<void> {
-    if (this.disposed || this.registrations.size === 0) {
+  private schedulePublishRetry(): void {
+    if (this.publishRetryTimer) clearTimeout(this.publishRetryTimer);
+    this.publishRetryTimer = null;
+    if (this.disposed || this.publishInFlight) return;
+
+    let nextRetryAt = Infinity;
+    for (const registration of this.registrations.values()) {
+      if (registration.publishRetryAt !== null) nextRetryAt = Math.min(nextRetryAt, registration.publishRetryAt);
+    }
+    if (nextRetryAt === Infinity) return;
+
+    this.publishRetryTimer = setTimeout(() => {
+      this.publishRetryTimer = null;
+      void this.publishAllGuilds(true);
+    }, Math.max(0, nextRetryAt - this.now()));
+  }
+
+  private async publishAllGuilds(retriesOnly = false): Promise<void> {
+    if (!retriesOnly && this.publishTimer) {
+      clearTimeout(this.publishTimer);
       this.publishTimer = null;
+    }
+    if (this.disposed || this.registrations.size === 0) {
       return;
     }
 
     if (this.publishInFlight) {
-      this.publishQueued = true;
-      this.publishTimer = null;
+      if (!retriesOnly) this.publishQueued = true;
       return;
     }
 
-    this.publishTimer = null;
     this.publishInFlight = true;
     try {
-      this.refreshLatestPayloads();
-
-      for (const [guildId, registration] of this.registrations.entries()) {
-        await this.publishRegistration(guildId, registration);
+      const now = this.now();
+      const due = [...this.registrations].filter(([, registration]) =>
+        registration.publishRetryAt === null ? !retriesOnly : registration.publishRetryAt <= now
+      );
+      if (due.length === 0) return;
+      let payloads: KeyedStatusPayload[];
+      try {
+        payloads = buildStatusPayloads(this.buildDisplayCategories(), now);
+        this.errors.recovered("payloads");
+      } catch (error) {
+        for (const [, registration] of due) registration.publishRetryAt = now + this.retryMs;
+        this.errors.failure("payloads", "[ApiStatusRuntime] Building API status messages", error);
+        return;
+      }
+      for (const [guildId, registration] of due) {
+        if (this.disposed || this.registrations.get(guildId) !== registration) continue;
+        await this.publishRegistration(guildId, registration, payloads);
       }
     } finally {
       this.publishInFlight = false;
+      this.schedulePublishRetry();
 
       if (this.publishQueued && !this.disposed && this.registrations.size > 0) {
         this.publishQueued = false;
         this.schedulePublish();
       }
     }
-  }
-
-  private refreshLatestPayloads(): void {
-    const snapshotAt = this.now();
-    this.latestPayloads = buildStatusPayloads(this.buildDisplayCategories(), snapshotAt);
-    this.latestSnapshotAt = snapshotAt;
   }
 
   private buildDisplayCategories(): StatusCategory[] {
@@ -586,22 +607,37 @@ export class ApiStatusRuntime {
     return branch === "aws" ? this.awsSweepMs : this.generalSweepMs;
   }
 
-  private async publishRegistration(guildId: string, registration: RegisteredChannel): Promise<void> {
-    if (!this.latestPayloads) {
-      return;
-    }
-
+  private async publishRegistration(
+    guildId: string,
+    registration: RegisteredChannel,
+    payloads: KeyedStatusPayload[]
+  ): Promise<void> {
+    const channel = registration.channel;
+    const key = `publish:${guildId}`;
     try {
-      registration.messages = await reconcileKeyedTrackedMessages({
-        channel: registration.channel,
+      if (registration.startupCleanupPending) {
+        const oldMessages = await this.fetchManagedStatusMessages(channel);
+        if (this.disposed || this.registrations.get(guildId) !== registration) return;
+        await this.deleteManagedStatusMessages(oldMessages, guildId);
+        registration.startupCleanupPending = false;
+      }
+      if (this.disposed || this.registrations.get(guildId) !== registration) return;
+      const messages = await reconcileKeyedTrackedMessages({
+        channel,
         labelPrefix: `api-status:${guildId}`,
-        payloads: this.latestPayloads,
+        payloads,
         priority: "low",
         scheduler: this.scheduler,
         trackedMessages: registration.messages,
       });
+      if (this.disposed || this.registrations.get(guildId) !== registration) return;
+      registration.messages = messages;
+      registration.publishRetryAt = null;
+      this.errors.recovered(key);
     } catch (error) {
-      console.error(`[ApiStatusRuntime] Failed to publish API status for guild ${guildId}:`, error);
+      if (this.disposed || this.registrations.get(guildId) !== registration) return;
+      registration.publishRetryAt = this.now() + this.retryMs;
+      this.errors.failure(key, `[ApiStatusRuntime] Publishing API status for guild ${guildId}`, error);
     }
   }
 }

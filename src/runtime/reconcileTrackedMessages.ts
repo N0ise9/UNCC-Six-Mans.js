@@ -1,5 +1,6 @@
 import { BaseMessageOptions, Message, TextChannel } from "discord.js";
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
+import { isUnknownDiscordMessage } from "./OperationalErrorReporter";
 
 interface ReconcileTrackedMessagesOptions {
   channel: TextChannel;
@@ -24,14 +25,49 @@ interface ReconcileKeyedTrackedMessagesOptions {
   trackedMessages: KeyedTrackedMessage[];
 }
 
-export async function reconcileTrackedMessages({
-  channel,
-  labelPrefix,
-  payloads,
-  priority = "normal",
-  scheduler,
-  trackedMessages,
-}: ReconcileTrackedMessagesOptions): Promise<Message[]> {
+async function updateTrackedMessage(
+  {
+    scheduler,
+    channel,
+    labelPrefix,
+    priority = "normal",
+  }: Pick<ReconcileTrackedMessagesOptions, "scheduler" | "channel" | "labelPrefix" | "priority">,
+  message: Message | undefined,
+  payload: BaseMessageOptions,
+  key: string
+): Promise<Message | undefined> {
+  if (message) {
+    try {
+      const edited = await scheduler.enqueue(async () => await message.edit(payload), {
+        coalesce: "replace",
+        dedupeKey: `message-edit:${message.id}`,
+        label: `${labelPrefix}-edit-${key}`,
+        priority,
+        rateLimitKey: `message:${message.id}:edit`,
+      });
+      return edited ?? message;
+    } catch (error) {
+      if (!isUnknownDiscordMessage(error)) throw error;
+    }
+  }
+
+  return await scheduler.enqueue(async () => await channel.send(payload), {
+    label: `${labelPrefix}-create-${key}`,
+    priority,
+    rateLimitKey: `channel:${channel.id}:send`,
+  });
+}
+
+async function deleteTrackedMessage(message: Message): Promise<void> {
+  try {
+    await message.delete();
+  } catch (error) {
+    if (!isUnknownDiscordMessage(error)) throw error;
+  }
+}
+
+export async function reconcileTrackedMessages(options: ReconcileTrackedMessagesOptions): Promise<Message[]> {
+  const { labelPrefix, payloads, priority = "normal", scheduler, trackedMessages } = options;
   const nextMessages: Message[] = [];
   const total = Math.max(trackedMessages.length, payloads.length);
 
@@ -39,34 +75,17 @@ export async function reconcileTrackedMessages({
     const message = trackedMessages[index];
     const payload = payloads[index];
 
-    if (message && payload) {
-      const edited = await scheduler.enqueue(async () => await message.edit(payload), {
-        coalesce: "replace",
-        dedupeKey: `message-edit:${message.id}`,
-        label: `${labelPrefix}-edit-${index}`,
-        priority,
-        rateLimitKey: `message:${message.id}:edit`,
-      });
-
-      nextMessages.push(edited ?? message);
-      continue;
-    }
-
-    if (!message && payload) {
-      const created = await scheduler.enqueue(async () => await channel.send(payload), {
-        label: `${labelPrefix}-create-${index}`,
-        priority,
-        rateLimitKey: `channel:${channel.id}:send`,
-      });
-
-      if (created) {
-        nextMessages.push(created);
+    if (payload) {
+      const updated = await updateTrackedMessage(options, message, payload, String(index));
+      if (updated) {
+        trackedMessages[index] = updated;
+        nextMessages.push(updated);
       }
       continue;
     }
 
     if (message) {
-      await scheduler.enqueue(async () => await message.delete().catch(() => undefined), {
+      await scheduler.enqueue(() => deleteTrackedMessage(message), {
         coalesce: "replace",
         dedupeKey: `message-delete:${message.id}`,
         label: `${labelPrefix}-delete-${index}`,
@@ -79,14 +98,10 @@ export async function reconcileTrackedMessages({
   return nextMessages;
 }
 
-export async function reconcileKeyedTrackedMessages({
-  channel,
-  labelPrefix,
-  payloads,
-  priority = "normal",
-  scheduler,
-  trackedMessages,
-}: ReconcileKeyedTrackedMessagesOptions): Promise<KeyedTrackedMessage[]> {
+export async function reconcileKeyedTrackedMessages(
+  options: ReconcileKeyedTrackedMessagesOptions
+): Promise<KeyedTrackedMessage[]> {
+  const { labelPrefix, payloads, priority = "normal", scheduler, trackedMessages } = options;
   const normalizedPayloads = normalizeKeyedPayloads(payloads);
   const trackedByKey = new Map<string, KeyedTrackedMessage>();
   const duplicateTrackedMessages: KeyedTrackedMessage[] = [];
@@ -104,42 +119,24 @@ export async function reconcileKeyedTrackedMessages({
 
   for (const keyedPayload of normalizedPayloads) {
     const trackedMessage = trackedByKey.get(keyedPayload.key);
-    if (trackedMessage) {
-      const edited = await scheduler.enqueue(async () => await trackedMessage.message.edit(keyedPayload.payload), {
-        coalesce: "replace",
-        dedupeKey: `message-edit:${trackedMessage.message.id}`,
-        label: `${labelPrefix}-edit-${keyedPayload.key}`,
-        priority,
-        rateLimitKey: `message:${trackedMessage.message.id}:edit`,
-      });
-
+    const updated = await updateTrackedMessage(
+      options,
+      trackedMessage?.message,
+      keyedPayload.payload,
+      keyedPayload.key
+    );
+    if (updated) {
       nextMessages.push({
         key: keyedPayload.key,
-        message: edited ?? trackedMessage.message,
+        message: updated,
       });
-      checkpointKeyedTrackedMessage(trackedMessages, keyedPayload.key, edited ?? trackedMessage.message);
-      usedKeys.add(keyedPayload.key);
-      continue;
-    }
-
-    const created = await scheduler.enqueue(async () => await channel.send(keyedPayload.payload), {
-      label: `${labelPrefix}-create-${keyedPayload.key}`,
-      priority,
-      rateLimitKey: `channel:${channel.id}:send`,
-    });
-
-    if (created) {
-      nextMessages.push({
-        key: keyedPayload.key,
-        message: created,
-      });
-      checkpointKeyedTrackedMessage(trackedMessages, keyedPayload.key, created);
+      checkpointKeyedTrackedMessage(trackedMessages, keyedPayload.key, updated);
     }
     usedKeys.add(keyedPayload.key);
   }
 
   for (const duplicateTrackedMessage of duplicateTrackedMessages) {
-    await scheduler.enqueue(async () => await duplicateTrackedMessage.message.delete().catch(() => undefined), {
+    await scheduler.enqueue(() => deleteTrackedMessage(duplicateTrackedMessage.message), {
       coalesce: "replace",
       dedupeKey: `message-delete:${duplicateTrackedMessage.message.id}`,
       label: `${labelPrefix}-delete-duplicate-${duplicateTrackedMessage.key}`,
@@ -161,7 +158,7 @@ export async function reconcileKeyedTrackedMessages({
       continue;
     }
 
-    await scheduler.enqueue(async () => await trackedMessage.message.delete().catch(() => undefined), {
+    await scheduler.enqueue(() => deleteTrackedMessage(trackedMessage.message), {
       coalesce: "replace",
       dedupeKey: `message-delete:${trackedMessage.message.id}`,
       label: `${labelPrefix}-delete-${trackedMessage.key}`,
@@ -173,11 +170,7 @@ export async function reconcileKeyedTrackedMessages({
   return nextMessages;
 }
 
-function checkpointKeyedTrackedMessage(
-  trackedMessages: KeyedTrackedMessage[],
-  key: string,
-  message: Message
-): void {
+function checkpointKeyedTrackedMessage(trackedMessages: KeyedTrackedMessage[], key: string, message: Message): void {
   const existingIndex = trackedMessages.findIndex((trackedMessage) => trackedMessage.key === key);
   const checkpoint = { key, message };
 

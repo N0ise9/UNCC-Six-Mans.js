@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import { Message, PermissionFlagsBits } from "discord.js";
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
+import { describeOperationalError, isUnknownDiscordMessage } from "./OperationalErrorReporter";
 import { GuildConfigStore } from "./GuildConfigStore";
 import { resolveSixMansRole } from "./SixMansRole";
 import { GuildContext, GuildInstanceConfig } from "./types";
@@ -21,7 +22,9 @@ export class QueueRolePing {
 
     this.pendingGuilds.add(context.guildId);
     void this.publish(context, joiningUserId)
-      .catch((error) => console.warn(`[${context.guildId}] Could not send the 6 Mans queue ping.`, error))
+      .catch((error) => {
+        console.warn(`[${context.guildId}] Could not send the 6 Mans queue ping:`, describeOperationalError(error));
+      })
       .finally(() => this.pendingGuilds.delete(context.guildId));
   }
 
@@ -109,13 +112,14 @@ export class QueueRolePing {
       try {
         await message.delete();
       } catch (error) {
-        if (typeof error === "object" && error !== null && "code" in error && Number(error.code) === 10008) return;
+        if (isUnknownDiscordMessage(error)) return;
         throw error;
       }
     }, {
       label: "queue-role-ping-delete",
       priority: "low",
       rateLimitKey: `message:${message.id}:delete`,
-    }).catch((error) => console.warn(`[${guildId}] Could not delete the 6 Mans queue ping.`, error));
+    }).catch((error) => console.warn(`[${guildId}] Could not delete the 6 Mans queue ping:`,
+      describeOperationalError(error)));
   }
 }

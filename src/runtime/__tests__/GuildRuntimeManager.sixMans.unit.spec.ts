@@ -1221,6 +1221,90 @@ describe("GuildRuntimeManager six mans interactions", () => {
     expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining("Skipped hot-surface render"));
   });
 
+  it("backs off failed queue edits, keeps the latest roster and resets after a successful edit", async () => {
+    jest.useFakeTimers();
+    const manager = createManager();
+    const queueMessage = createDiscordMessage();
+    const edit = queueMessage.edit as jest.Mock;
+    const error = new Error("Discord connection closed");
+    edit.mockRejectedValue(error);
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const context = createGuildRuntimeTestContext(createInMemoryRepositories(), { queueMessage });
+    allowQueueSurface(context, queueMessage, [ButtonCustomID.JoinQueue, ButtonCustomID.LeaveQueue]);
+    const click = (action: ButtonCustomID) =>
+      manager.handleButtonInteraction(context, createButtonInteraction(action, queueMessage, "player-1"));
+
+    await click(ButtonCustomID.JoinQueue);
+    await flushSurfaceWindow(context);
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining("queue message"));
+
+    await click(ButtonCustomID.LeaveQueue);
+    const delays = [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000];
+    for (const [index, delay] of delays.entries()) {
+      await flushSurfaceWindow(context, delay - 1);
+      expect(edit).toHaveBeenCalledTimes(index + 1);
+      if (index === delays.length - 1) edit.mockResolvedValue(queueMessage);
+      await flushSurfaceWindow(context, 1);
+      expect(edit).toHaveBeenCalledTimes(index + 2);
+    }
+    expect(asEmbedSummary(edit.mock.calls.at(-1)?.[0])).toContain("Queue is Empty");
+    expect(errors).toHaveBeenCalledTimes(1);
+
+    edit.mockRejectedValue(error);
+    await click(ButtonCustomID.JoinQueue);
+    await flushSurfaceWindow(context, 1250);
+    const attemptsAfterRecovery = edit.mock.calls.length;
+    expect(errors).toHaveBeenCalledTimes(2);
+    await flushSurfaceWindow(context, 1999);
+    expect(edit).toHaveBeenCalledTimes(attemptsAfterRecovery);
+    await flushSurfaceWindow(context, 1);
+    expect(edit).toHaveBeenCalledTimes(attemptsAfterRecovery + 1);
+
+    await manager.dispose();
+    await flushSurfaceWindow(context, 60_000);
+    expect(edit).toHaveBeenCalledTimes(attemptsAfterRecovery + 1);
+  });
+
+  it("replaces a deleted queue message once and persists the new ID", async () => {
+    jest.useFakeTimers();
+    const manager = createManager();
+    const queueMessage = createDiscordMessage({ id: "deleted-message" });
+    const context = createGuildRuntimeTestContext(createInMemoryRepositories(), { queueMessage });
+    allowQueueSurface(context, queueMessage, [ButtonCustomID.JoinQueue]);
+    (queueMessage.edit as jest.Mock).mockRejectedValue({ code: 10008 });
+
+    await manager.handleButtonInteraction(
+      context, createButtonInteraction(ButtonCustomID.JoinQueue, queueMessage, "player-1")
+    );
+    await flushSurfaceWindow(context);
+    expect(context.queueMessage).toBeNull();
+    expect(context.surfaceRegistry.get(queueMessage.id)?.state).toBe("closed");
+    await flushSurfaceWindow(context, 2000);
+    expect(context.channels.queueChannel.send).toHaveBeenCalledTimes(1);
+    expect(context.config.queueMessageId).toBe("queue-message-1");
+    expect(context.surfaceRegistry.isInteractionAllowed("queue-message-1", ButtonCustomID.JoinQueue)).toBe(true);
+    await flushSurfaceWindow(context, 60_000);
+    expect(queueMessage.edit).toHaveBeenCalledTimes(1);
+    expect(context.channels.queueChannel.send).toHaveBeenCalledTimes(1);
+    await manager.dispose();
+  });
+
+  it("closes a deleted match message and cancels its edits", async () => {
+    jest.useFakeTimers();
+    const manager = createManager();
+    const context = createGuildRuntimeTestContext(createMockRepositories());
+    const message = createDiscordMessage({ id: "deleted-match" });
+    (message.edit as jest.Mock).mockRejectedValue({ code: 10008 });
+
+    manager["editMatchSurface"](context, message, { content: "Updated match" });
+    await flushSurfaceWindow(context, 60_000);
+    expect(message.edit).toHaveBeenCalledTimes(1);
+    expect(context.surfaceRegistry.get(message.id)?.state).toBe("closed");
+    expect(context.configStore.updateGuildRuntimeFields).not.toHaveBeenCalled();
+    await manager.dispose();
+  });
+
   it("supersedes a queued retry with the latest queue state after a lane-local rate limit", async () => {
     jest.useFakeTimers({ now: new Date("2026-04-04T12:00:00.000Z").getTime() });
     const manager = createManager();

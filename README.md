@@ -330,6 +330,15 @@ GitHub Actions behavior:
 
 ## Troubleshooting
 
+Recurring failures to edit Discord messages, publish status updates, or reach a guild database have UTC timestamps.
+Norm logs each distinct cause once per operation and guild in a five-minute window. A successful attempt logs
+the failure count and elapsed time. For example, `ENOTFOUND` means the
+host could not resolve a name, while `UND_ERR_CONNECT_TIMEOUT` means it could not establish a connection in time.
+
+Queue and match message edits retry after two seconds, doubling the delay up to one minute. Pending edits use the
+latest state. A failed API status publication retries for the affected guild after two minutes, even when the monitored
+services have no updates. A queue join can therefore reach the database before the roster displayed in Discord updates.
+
 If a guild fails to initialize:
 - verify the `database_url` from `/setup set`
 - verify the Postgres endpoint is reachable from the machine running Norm
@@ -342,7 +351,9 @@ If `/norm` refuses to run:
 - make sure you are running the command in the configured `chat_channel`
 - rerun `/setup set` if the stored `chat_channel` is missing or points to the wrong channel
 
-If OpenAI logs `Error while downloading file. Upstream status code: 404.`, a Discord attachment may have expired in an earlier turn. On this error, `/norm` checks Discord file links, skips missing files in the current prompt, and removes stored messages containing a confirmed missing file before retrying. Attach a fresh copy if the bot needs that file to answer.
+When an OpenAI file download fails because a Discord attachment expired, `/norm` checks the file links and retries.
+A successful recovery logs how many current attachments were skipped and how many stored messages were removed.
+Attach a fresh copy if the bot needs that file to answer.
 
 If `/prisma` fails:
 - make sure the guild has already been configured with `/setup set`

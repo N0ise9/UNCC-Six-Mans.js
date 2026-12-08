@@ -3,6 +3,7 @@ import AsyncMutex from "../utils/AsyncMutex";
 import { createScheduledCommandResponder } from "./createScheduledCommandResponder";
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
 import { GuildConfigStore } from "./GuildConfigStore";
+import { describeOperationalError } from "./OperationalErrorReporter";
 
 export const SIX_MANS_ROLE_NAME = "6 Mans";
 
@@ -114,7 +115,7 @@ export async function handleSixMansRoleCommand(
       : DISABLED_MESSAGE);
   } catch (error) {
     if (!(error instanceof RoleSetupError)) {
-      console.warn(`[${guild.id}] Could not update the 6 Mans notification role.`, error);
+      console.warn(`[${guild.id}] Could not update the 6 Mans notification role:`, describeOperationalError(error));
     }
     await responder.edit(error instanceof RoleSetupError
       ? error.message

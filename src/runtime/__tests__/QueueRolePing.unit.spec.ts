@@ -264,7 +264,7 @@ describe("QueueRolePing", () => {
     await settle(scheduler);
 
     expect(channel.send).toHaveBeenCalledTimes(1);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Could not send"), expect.any(Error));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Could not send"), "connection lost");
   });
 
   it("does not send if saving the durable cooldown fails", async () => {

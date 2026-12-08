@@ -11,6 +11,7 @@ import {
   logInteractionAudit,
 } from "./runtime/GuildRuntimeManager";
 import { ensurePackagedRuntimeSupportFiles } from "./runtime/PackagedRuntimeSupport";
+import { OperationalErrorReporter } from "./runtime/OperationalErrorReporter";
 import { startGeneratedMediaPruner } from "./runtime/generatedMediaRetention";
 import { ensurePrismaStudioAssetsExtracted } from "./runtime/PrismaStudioAssets";
 import { pauseForPackagedFailure } from "./runtime/packagedFailurePause";
@@ -23,6 +24,7 @@ loadRuntimeEnv();
 const consoleFileLogger = startConsoleFileLogger();
 
 const scheduler = new DiscordWorkScheduler(2, 75);
+const discordErrors = new OperationalErrorReporter();
 const apiStatusRuntime = new ApiStatusRuntime(scheduler);
 const configStore = new GuildConfigStore();
 let generatedMediaPruner: NodeJS.Timeout | null = null;
@@ -33,8 +35,9 @@ let shutdownInFlight: Promise<void> | null = null;
 async function runSafely(label: string, handler: () => Promise<void>): Promise<void> {
   try {
     await handler();
+    discordErrors.recovered(label);
   } catch (error) {
-    console.error(`${label} failed:`, error);
+    discordErrors.failure(label, label, error);
   }
 }
 
@@ -74,6 +77,7 @@ async function shutdown(code: number, reason: string, error?: unknown): Promise<
       console.error("[Shutdown] Failed to destroy Discord client:", destroyError);
     }
 
+    discordErrors.clearAll();
     try {
       await consoleFileLogger.dispose();
     } catch {
@@ -128,11 +132,13 @@ function registerDiscordHandlers(client: Client, discordToken: string): void {
   });
 
   client.on("interactionCreate", async (interaction) => {
-    await runSafely("interactionCreate", async () => {
-      if (!interaction.inCachedGuild()) {
-        return;
-      }
-
+    if (!interaction.inCachedGuild()) return;
+    const action = interaction.isCommand()
+      ? `/${interaction.commandName}`
+      : interaction.isMessageComponent()
+        ? interaction.customId
+        : `interaction ${interaction.type}`;
+    await runSafely(`[Discord guild ${interaction.guildId}] ${action}`, async () => {
       if (interaction.isButton()) {
         if (!runtimeManager) {
           logInteractionAudit({
@@ -182,11 +188,24 @@ function registerDiscordHandlers(client: Client, discordToken: string): void {
   });
 
   client.on("error", (error) => {
-    console.error("Discord client error:", error);
+    discordErrors.failure("client", "Discord client", error);
   });
+  client.on("shardError", (error, shardId) => {
+    discordErrors.failure(`shard:${shardId}`, `Discord gateway shard ${shardId}`, error);
+  });
+  client.on("shardDisconnect", (event, shardId) => {
+    if (!shutdownInFlight) {
+      discordErrors.failure(`shard:${shardId}`, `Discord gateway shard ${shardId}`, {
+        code: event.code,
+        message: event.reason || "Gateway disconnected",
+      });
+    }
+  });
+  client.on("shardResume", (shardId) => discordErrors.recovered(`shard:${shardId}`));
+  client.on("shardReady", (shardId) => discordErrors.recovered(`shard:${shardId}`));
 
   client.on("guildCreate", async (guild) => {
-    await runSafely("guildCreate", async () => {
+    await runSafely(`[Discord guild ${guild.id}] register commands`, async () => {
       if (!client.user) {
         return;
       }

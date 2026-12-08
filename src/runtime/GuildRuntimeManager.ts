@@ -26,6 +26,11 @@ import { GuildConfigReadResult, GuildConfigStore, maskSecret } from "./GuildConf
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
 import { GuildRepositories } from "./GuildRepositories";
 import { InteractiveSurfaceRegistry } from "./InteractiveSurfaceRegistry";
+import {
+  describeOperationalError,
+  isUnknownDiscordMessage,
+  OperationalErrorReporter,
+} from "./OperationalErrorReporter";
 import { PrismaStudioManager } from "./PrismaStudioManager";
 import { PrismaStudioAccessGate } from "./PrismaStudioAccessGate";
 import { reconcileTrackedMessages } from "./reconcileTrackedMessages";
@@ -84,6 +89,8 @@ type RenderCoordinator = {
   pendingDispatchId: number | null;
   pendingVersion: number | null;
   render: ((version: number, dispatchId: number) => Promise<boolean>) | null;
+  retryAt: number;
+  retryDelayMs: number;
   scheduledTimer: NodeJS.Timeout | null;
 };
 
@@ -136,12 +143,15 @@ class GuildRuntimeInitializationError extends Error {
 
 export class GuildRuntimeManager {
   private static readonly HOT_SURFACE_RENDER_INTERVAL_MS = 1250;
+  private static readonly INITIAL_RENDER_RETRY_MS = 2_000;
+  private static readonly MAX_RENDER_RETRY_MS = 60_000;
 
   private readonly contexts = new Map<string, GuildContext>();
   private readonly contextLoads = new Map<string, Promise<GuildRuntimeLoadResult>>();
   private readonly queueTimers = new Map<string, NodeJS.Timeout>();
   private readonly queueMessageCreates = new Map<string, Promise<Message | undefined>>();
   private readonly renderCoordinators = new Map<string, RenderCoordinator>();
+  private readonly operationalErrors = new OperationalErrorReporter();
   private readonly startupQueueSurfaceSnapshots = new Map<string, StartupQueueSurfaceSnapshot>();
   private readonly queueRolePing: QueueRolePing;
 
@@ -167,12 +177,22 @@ export class GuildRuntimeManager {
   }
 
   private formatRenderLogLabel(key: string): string {
-    const [, guildId] = key.split(":");
+    const [surface, guildId, matchMessageId] = key.split(":");
     if (!guildId) {
       return key;
     }
 
-    return this.formatGuildLogLabel(guildId);
+    const messageId = matchMessageId ?? this.contexts.get(guildId)?.queueMessage?.id;
+    return `${this.formatGuildLogLabel(guildId)} | ${surface} message${messageId ? ` ${messageId}` : ""}`;
+  }
+
+  private reportInitializationError(guildId: string, stage: GuildRuntimeFailureCode, error: unknown): void {
+    const reason = stage === "config" ? "Cannot decrypt guild configuration (check CONFIG_ENCRYPTION_KEY)" : stage;
+    this.operationalErrors.failure(
+      `guild-init:${guildId}`,
+      `[${this.formatGuildLogLabel(guildId)}] Guild initialization`,
+      `${reason}: ${describeOperationalError(error)}`
+    );
   }
 
   async dispose(): Promise<void> {
@@ -180,12 +200,10 @@ export class GuildRuntimeManager {
       clearInterval(timer);
     }
     this.queueTimers.clear();
-    for (const coordinator of this.renderCoordinators.values()) {
-      if (coordinator.scheduledTimer) {
-        clearTimeout(coordinator.scheduledTimer);
-      }
+    for (const key of this.renderCoordinators.keys()) {
+      this.cancelCollapsedRender(key);
     }
-    this.renderCoordinators.clear();
+    this.operationalErrors.clearAll();
     this.queueMessageCreates.clear();
     this.contextLoads.clear();
     this.startupQueueSurfaceSnapshots.clear();
@@ -209,20 +227,18 @@ export class GuildRuntimeManager {
 
     const configResult = this.configStore.getGuildConfigResult(guildId);
     if (!configResult) {
+      this.operationalErrors.clear(`guild-init:${guildId}`);
       return null;
     }
 
     if (configResult.error) {
-      console.error(
-        `[${this.formatGuildLogLabel(guildId)}] Failed to decrypt stored guild configuration. ` +
-          "Check CONFIG_ENCRYPTION_KEY and config file integrity.",
-        configResult.error
-      );
+      this.reportInitializationError(guildId, "config", configResult.error);
       return null;
     }
 
     const config = configResult.config;
     if (!config || !config.enabled) {
+      this.operationalErrors.clear(`guild-init:${guildId}`);
       return null;
     }
 
@@ -598,11 +614,7 @@ export class GuildRuntimeManager {
     const configs = this.configStore.getGuildConfigResults();
     for (const configResult of configs) {
       if (configResult.error) {
-        console.error(
-          `[${this.formatGuildLogLabel(configResult.guildId)}] ` +
-            "Failed to decrypt stored guild configuration during startup.",
-          configResult.error
-        );
+        this.reportInitializationError(configResult.guildId, "config", configResult.error);
         continue;
       }
 
@@ -618,11 +630,7 @@ export class GuildRuntimeManager {
     const configs = this.configStore.getGuildConfigResults();
     for (const configResult of configs) {
       if (configResult.error) {
-        console.error(
-          `[${this.formatGuildLogLabel(configResult.guildId)}] ` +
-            "Failed to decrypt stored guild configuration during startup queue preparation.",
-          configResult.error
-        );
+        this.reportInitializationError(configResult.guildId, "config", configResult.error);
         continue;
       }
 
@@ -691,14 +699,12 @@ export class GuildRuntimeManager {
     }
 
     if (!configResult) {
+      this.operationalErrors.clear(`guild-init:${guildId}`);
       return null;
     }
 
     if (configResult.error) {
-      console.error(
-        `[${this.formatGuildLogLabel(guildId)}] Failed to decrypt stored guild configuration during reload.`,
-        configResult.error
-      );
+      this.reportInitializationError(guildId, "config", configResult.error);
       return {
         code: "config",
         message: "stored configuration could not be decrypted",
@@ -706,6 +712,7 @@ export class GuildRuntimeManager {
     }
 
     if (!config || !config.enabled) {
+      this.operationalErrors.clear(`guild-init:${guildId}`);
       return null;
     }
 
@@ -780,6 +787,16 @@ export class GuildRuntimeManager {
       );
     }
 
+    let leaderboardMessages: Message[];
+    let queueMessage: Message | null;
+    try {
+      leaderboardMessages = await this.restoreLeaderboardMessages(config, channels.leaderboardChannel);
+      queueMessage = await this.restoreQueueMessage(config, channels.queueChannel);
+    } catch (error) {
+      await prisma.$disconnect().catch(() => undefined);
+      throw new GuildRuntimeInitializationError("channels", "stored Discord messages could not be fetched", error);
+    }
+
     return {
       channels,
       client: this.client,
@@ -787,12 +804,12 @@ export class GuildRuntimeManager {
       configStore: this.configStore,
       guildId: config.guildId,
       guildName: channels.queueChannel.guild.name,
-      leaderboardMessages: await this.restoreLeaderboardMessages(config, channels.leaderboardChannel),
+      leaderboardMessages,
       normProcessing: false,
       normQueue: [],
       openai: this.openai,
       prisma,
-      queueMessage: await this.restoreQueueMessage(config, channels.queueChannel),
+      queueMessage,
       queueMutex: new AsyncMutex(),
       repositories: new GuildRepositories(prisma),
       scheduler: this.scheduler,
@@ -829,7 +846,8 @@ export class GuildRuntimeManager {
 
     try {
       return await queueChannel.messages.fetch(config.queueMessageId);
-    } catch {
+    } catch (error) {
+      if (!isUnknownDiscordMessage(error)) throw error;
       console.warn(
         `[${this.formatGuildLogLabel(config.guildId, queueChannel.guild.name)}] ` +
           `Stored queue message ${config.queueMessageId} no longer exists; recreating.`
@@ -854,7 +872,8 @@ export class GuildRuntimeManager {
     for (const messageId of leaderboardMessageIds) {
       try {
         restoredMessages.push(await leaderboardChannel.messages.fetch(messageId));
-      } catch {
+      } catch (error) {
+        if (!isUnknownDiscordMessage(error)) throw error;
         missingMessages = true;
         console.warn(
           `[${this.formatGuildLogLabel(config.guildId, leaderboardChannel.guild.name)}] ` +
@@ -888,15 +907,17 @@ export class GuildRuntimeManager {
       }
 
       this.contexts.set(config.guildId, context);
+      this.operationalErrors.recovered(`guild-init:${config.guildId}`);
       return {
         context,
         failure: null,
       };
     } catch (error) {
       const failure = classifyGuildRuntimeFailure(error);
-      console.error(
-        `[${this.formatGuildLogLabel(config.guildId)}] Failed to initialize guild runtime: ${failure.message}`,
-        error
+      this.reportInitializationError(
+        config.guildId,
+        failure.code,
+        error instanceof GuildRuntimeInitializationError ? error.cause : error
       );
       this.apiStatusRuntime?.unregisterGuild(config.guildId);
       await this.restoreStartupQueueSurfaceSnapshot(config.guildId).catch((restoreError) => {
@@ -924,6 +945,7 @@ export class GuildRuntimeManager {
     }
 
     this.cancelRenderCoordinatorsForGuild(guildId);
+    this.operationalErrors.clear(`queue-timer:${guildId}`);
     this.queueMessageCreates.delete(guildId);
     this.startupQueueSurfaceSnapshots.delete(guildId);
 
@@ -1419,20 +1441,52 @@ export class GuildRuntimeManager {
     }
 
     const revision = context.surfaceRegistry.upsert(message.id, "match", matchSurfaceState());
-    this.requestCollapsedRender(key, fingerprint, async (version, dispatchId) => {
-      const edited = await this.scheduler.enqueue(async () => await message.edit(payload), {
+    this.requestCollapsedRender(key, fingerprint, (version, dispatchId) =>
+      this.editSurfaceMessage(context, "match", message, payload, key, revision, version, dispatchId)
+    );
+  }
+
+  private async editSurfaceMessage(
+    context: GuildContext,
+    kind: "queue" | "match",
+    message: Message,
+    payload: Parameters<Message["edit"]>[0],
+    key: string,
+    revision: number,
+    version: number,
+    dispatchId: number
+  ): Promise<boolean> {
+    const coordinator = this.renderCoordinators.get(key);
+    try {
+      const edited = await this.scheduler.enqueue(() => message.edit(payload), {
         coalesce: "replace",
         dedupeKey: `message-edit:${message.id}`,
-        label: "match-edit",
-        onRateLimit: ({ global, retryAfterMs }) =>
-          this.handleHotSurfaceRateLimit(key, version, dispatchId, retryAfterMs, global),
+        label: kind === "queue" ? "queue-message-edit" : "match-edit",
+        onRateLimit: () => this.handleHotSurfaceRateLimit(key, version, dispatchId),
         priority: "normal",
         rateLimitKey: getMessageEditLane(message.id),
         shouldRun: () =>
-          context.surfaceRegistry.hasRevision(message.id, revision) && this.isRenderVersionCurrent(key, version),
+          this.renderCoordinators.get(key) === coordinator &&
+          coordinator?.latestVersion === version &&
+          context.surfaceRegistry.hasRevision(message.id, revision),
       });
       return edited !== undefined;
-    });
+    } catch (error) {
+      if (!coordinator || this.renderCoordinators.get(key) !== coordinator) return false;
+      if (!isUnknownDiscordMessage(error)) throw error;
+      context.surfaceRegistry.close(message.id, kind);
+      if (kind === "match") {
+        console.warn(`[${this.formatRenderLogLabel(key)}] Discord message was deleted; stopping edits.`);
+        this.cancelCollapsedRender(key);
+        return false;
+      }
+      if (context.queueMessage?.id === message.id) {
+        context.queueMessage = null;
+        coordinator.lastSuccessfulFingerprint = null;
+        context.config = context.configStore.updateGuildRuntimeFields(context.guildId, { queueMessageId: null });
+      }
+      throw error;
+    }
   }
 
   private async deleteMatchSurface(context: GuildContext, message: Message): Promise<void> {
@@ -1512,48 +1566,12 @@ export class GuildRuntimeManager {
       pendingDispatchId: null,
       pendingVersion: null,
       render: null,
+      retryAt: 0,
+      retryDelayMs: 0,
       scheduledTimer: null,
     };
     this.renderCoordinators.set(key, created);
     return created;
-  }
-
-  private armCollapsedRender(key: string): void {
-    const coordinator = this.renderCoordinators.get(key);
-    if (!coordinator) {
-      return;
-    }
-
-    if (!coordinator.render) {
-      return;
-    }
-
-    if (coordinator.pendingDispatchId !== null || coordinator.latestVersion <= coordinator.lastSuccessfulVersion) {
-      this.clearScheduledRender(coordinator);
-      this.cleanupRenderCoordinator(key);
-      return;
-    }
-
-    if (
-      coordinator.latestFingerprint !== null &&
-      coordinator.latestFingerprint === coordinator.lastSuccessfulFingerprint
-    ) {
-      coordinator.lastSuccessfulVersion = Math.max(coordinator.lastSuccessfulVersion, coordinator.latestVersion);
-      this.clearScheduledRender(coordinator);
-      this.cleanupRenderCoordinator(key);
-      return;
-    }
-
-    const nextAllowedRenderAt =
-      coordinator.lastSuccessfulRenderAt === null
-        ? 0
-        : coordinator.lastSuccessfulRenderAt + GuildRuntimeManager.HOT_SURFACE_RENDER_INTERVAL_MS;
-    if (nextAllowedRenderAt <= Date.now()) {
-      this.dispatchCollapsedRender(key);
-      return;
-    }
-
-    this.scheduleRenderAt(key, nextAllowedRenderAt);
   }
 
   private scheduleRenderAt(key: string, runAt: number): void {
@@ -1572,14 +1590,14 @@ export class GuildRuntimeManager {
         }
 
         currentCoordinator.scheduledTimer = null;
-        this.dispatchCollapsedRender(key);
+        this.armCollapsedRender(key);
       },
       Math.max(0, runAt - Date.now())
     );
     coordinator.scheduledTimer.unref?.();
   }
 
-  private dispatchCollapsedRender(key: string): void {
+  private armCollapsedRender(key: string): void {
     const coordinator = this.renderCoordinators.get(key);
     if (!coordinator) {
       return;
@@ -1606,10 +1624,11 @@ export class GuildRuntimeManager {
       return;
     }
 
-    const nextAllowedRenderAt =
+    const nextVisibleEditAt =
       coordinator.lastSuccessfulRenderAt === null
         ? 0
         : coordinator.lastSuccessfulRenderAt + GuildRuntimeManager.HOT_SURFACE_RENDER_INTERVAL_MS;
+    const nextAllowedRenderAt = Math.max(nextVisibleEditAt, coordinator.retryAt);
     if (nextAllowedRenderAt > Date.now()) {
       this.scheduleRenderAt(key, nextAllowedRenderAt);
       return;
@@ -1619,13 +1638,14 @@ export class GuildRuntimeManager {
     const fingerprint = coordinator.latestFingerprint;
     const dispatchId = coordinator.nextDispatchId++;
     const render = coordinator.render;
+    const label = `[${this.formatRenderLogLabel(key)}] Discord message update`;
     coordinator.pendingDispatchId = dispatchId;
     coordinator.pendingVersion = version;
 
     void render(version, dispatchId)
       .then((didRender) => {
         const currentCoordinator = this.renderCoordinators.get(key);
-        if (!currentCoordinator) {
+        if (currentCoordinator !== coordinator || currentCoordinator.nextDispatchId !== dispatchId + 1) {
           return;
         }
 
@@ -1653,15 +1673,22 @@ export class GuildRuntimeManager {
         currentCoordinator.lastSuccessfulFingerprint = fingerprint;
         currentCoordinator.lastSuccessfulRenderAt = Date.now();
         currentCoordinator.lastSuccessfulVersion = version;
+        currentCoordinator.retryDelayMs = 0;
+        currentCoordinator.retryAt = 0;
+        this.operationalErrors.recovered(key);
         this.armCollapsedRender(key);
       })
       .catch((error) => {
         const currentCoordinator = this.renderCoordinators.get(key);
-        if (currentCoordinator?.pendingDispatchId === dispatchId) {
-          currentCoordinator.pendingDispatchId = null;
-          currentCoordinator.pendingVersion = null;
-        }
-        console.error(`[${this.formatRenderLogLabel(key)}] Failed to flush Discord surface render:`, error);
+        if (currentCoordinator !== coordinator || currentCoordinator.nextDispatchId !== dispatchId + 1) return;
+        currentCoordinator.pendingDispatchId = null;
+        currentCoordinator.pendingVersion = null;
+        currentCoordinator.retryDelayMs = Math.min(
+          GuildRuntimeManager.MAX_RENDER_RETRY_MS,
+          Math.max(GuildRuntimeManager.INITIAL_RENDER_RETRY_MS, currentCoordinator.retryDelayMs * 2)
+        );
+        currentCoordinator.retryAt = Date.now() + currentCoordinator.retryDelayMs;
+        this.operationalErrors.failure(key, label, error);
         this.armCollapsedRender(key);
       });
   }
@@ -1675,18 +1702,7 @@ export class GuildRuntimeManager {
     coordinator.scheduledTimer = null;
   }
 
-  private isRenderVersionCurrent(key: string, version: number): boolean {
-    const coordinator = this.renderCoordinators.get(key);
-    return coordinator?.latestVersion === version;
-  }
-
-  private handleHotSurfaceRateLimit(
-    key: string,
-    version: number,
-    dispatchId: number,
-    retryAfterMs: number,
-    global: boolean
-  ): void {
+  private handleHotSurfaceRateLimit(key: string, version: number, dispatchId: number): void {
     const coordinator = this.renderCoordinators.get(key);
     if (!coordinator || coordinator.pendingDispatchId !== dispatchId) {
       return;
@@ -1694,10 +1710,6 @@ export class GuildRuntimeManager {
 
     coordinator.pendingDispatchId = null;
     coordinator.pendingVersion = null;
-    console.warn(
-      `[${this.formatRenderLogLabel(key)}] Hot-surface render v${version} ` +
-        `rate limited for ${retryAfterMs}ms${global ? " (global)" : ""}.`
-    );
     if (coordinator.latestVersion > version) {
       this.armCollapsedRender(key);
     }
@@ -1726,6 +1738,7 @@ export class GuildRuntimeManager {
       this.clearScheduledRender(coordinator);
     }
     this.renderCoordinators.delete(key);
+    this.operationalErrors.clear(key);
   }
 
   private cancelRenderCoordinatorsForGuild(guildId: string): void {
@@ -1762,18 +1775,25 @@ export class GuildRuntimeManager {
   private async refreshLeaderboard(context: GuildContext): Promise<void> {
     const strings = await leaderboardToStrings(context);
     const payloads = MessageBuilder.leaderboardMessage(strings);
-    context.leaderboardMessages = await reconcileTrackedMessages({
-      channel: context.channels.leaderboardChannel,
-      labelPrefix: `leaderboard:${context.guildId}`,
-      payloads,
-      priority: "low",
-      scheduler: this.scheduler,
-      trackedMessages: context.leaderboardMessages,
-    });
-    context.config = context.configStore.updateGuildRuntimeFields(context.guildId, {
-      leaderboardMessageIds:
-        context.leaderboardMessages.length > 0 ? context.leaderboardMessages.map((message) => message.id) : null,
-    });
+    try {
+      context.leaderboardMessages = await reconcileTrackedMessages({
+        channel: context.channels.leaderboardChannel,
+        labelPrefix: `leaderboard:${context.guildId}`,
+        payloads,
+        priority: "low",
+        scheduler: this.scheduler,
+        trackedMessages: context.leaderboardMessages,
+      });
+    } finally {
+      // Reconciliation can replace an earlier page before a later Discord request fails.
+      const ids = context.leaderboardMessages.map((message) => message.id);
+      const saved = context.config.leaderboardMessageIds ?? [];
+      if (ids.length !== saved.length || ids.some((id, index) => id !== saved[index])) {
+        context.config = context.configStore.updateGuildRuntimeFields(context.guildId, {
+          leaderboardMessageIds: ids.length > 0 ? ids : null,
+        });
+      }
+    }
   }
 
   private async refreshQueueSurface(
@@ -1781,46 +1801,47 @@ export class GuildRuntimeManager {
     cachedPlayers?: ReadonlyArray<Readonly<PlayerInQueue>>
   ): Promise<void> {
     const render = await buildQueueRender(context, cachedPlayers);
-    const existingQueueMessage = context.queueMessage;
-    if (!existingQueueMessage) {
+    if (!context.queueMessage && !this.renderCoordinators.has(this.getQueueRenderKey(context.guildId))) {
       await this.ensureQueueMessage(context, render);
       return;
     }
+    this.requestQueueRender(context, render);
+  }
 
-    const expectedMessageId = existingQueueMessage.id;
+  private requestQueueRender(context: GuildContext, render: QueueRender): void {
+    const expectedMessageId = context.queueMessage?.id;
     const key = this.getQueueRenderKey(context.guildId);
     const fingerprint = fingerprintDiscordPayload(render.view);
-    if (context.surfaceRegistry.get(existingQueueMessage.id) && !this.shouldRequestCollapsedRender(key, fingerprint)) {
+    if (!this.shouldRequestCollapsedRender(key, fingerprint)) {
       return;
     }
 
-    const revision = context.surfaceRegistry.upsert(existingQueueMessage.id, "queue", render.surface);
+    const revision = expectedMessageId
+      ? context.surfaceRegistry.upsert(expectedMessageId, "queue", render.surface)
+      : null;
     this.requestCollapsedRender(key, fingerprint, async (version, dispatchId) => {
       const currentQueueMessage = context.queueMessage;
       if (!currentQueueMessage) {
         await this.ensureQueueMessage(context, render);
-        return false;
+        return context.queueMessage !== null;
       }
 
       const currentMessageId = currentQueueMessage.id;
       const currentRevision =
-        expectedMessageId === currentMessageId
+        expectedMessageId === currentMessageId && revision !== null
           ? revision
           : context.surfaceRegistry.upsert(currentMessageId, "queue", render.surface);
 
-      const edited = await this.scheduler.enqueue(async () => await currentQueueMessage.edit(render.view), {
-        coalesce: "replace",
-        dedupeKey: `message-edit:${currentMessageId}`,
-        label: "queue-message-edit",
-        onRateLimit: ({ global, retryAfterMs }) =>
-          this.handleHotSurfaceRateLimit(key, version, dispatchId, retryAfterMs, global),
-        priority: "normal",
-        rateLimitKey: getMessageEditLane(currentMessageId),
-        shouldRun: () =>
-          context.surfaceRegistry.hasRevision(currentMessageId, currentRevision) &&
-          this.isRenderVersionCurrent(key, version),
-      });
-      return edited !== undefined;
+      return await this.editSurfaceMessage(
+        context,
+        "queue",
+        currentQueueMessage,
+        render.view,
+        key,
+        currentRevision,
+        version,
+        dispatchId
+      );
     });
   }
 
@@ -1832,32 +1853,7 @@ export class GuildRuntimeManager {
     const existingCreate = this.queueMessageCreates.get(context.guildId);
     if (existingCreate) {
       await existingCreate;
-      const currentQueueMessage = context.queueMessage as Message | null;
-      if (currentQueueMessage) {
-        const currentRevision = context.surfaceRegistry.upsert(currentQueueMessage.id, "queue", render.surface);
-        const key = this.getQueueRenderKey(context.guildId);
-        const fingerprint = fingerprintDiscordPayload(render.view);
-        this.requestCollapsedRender(key, fingerprint, async (version, dispatchId) => {
-          const latestQueueMessage = context.queueMessage as Message | null;
-          if (!latestQueueMessage) {
-            return false;
-          }
-
-          const edited = await this.scheduler.enqueue(async () => await latestQueueMessage.edit(render.view), {
-            coalesce: "replace",
-            dedupeKey: `message-edit:${latestQueueMessage.id}`,
-            label: "queue-message-edit",
-            onRateLimit: ({ global, retryAfterMs }) =>
-              this.handleHotSurfaceRateLimit(key, version, dispatchId, retryAfterMs, global),
-            priority: "normal",
-            rateLimitKey: getMessageEditLane(latestQueueMessage.id),
-            shouldRun: () =>
-              context.surfaceRegistry.hasRevision(latestQueueMessage.id, currentRevision) &&
-              this.isRenderVersionCurrent(key, version),
-          });
-          return edited !== undefined;
-        });
-      }
+      if (context.queueMessage) this.requestQueueRender(context, render);
       return;
     }
 
@@ -1870,6 +1866,7 @@ export class GuildRuntimeManager {
 
     try {
       const queueMessage = await createPromise;
+      if (this.queueMessageCreates.get(context.guildId) !== createPromise) return;
       if (!queueMessage) {
         throw new Error(`Failed to create queue message for guild ${context.guildId}.`);
       }
@@ -1887,8 +1884,18 @@ export class GuildRuntimeManager {
   }
 
   private startQueueTimer(context: GuildContext): void {
+    const key = `queue-timer:${context.guildId}`;
     const timer = setInterval(() => {
-      void this.runQueueTimer(context);
+      void this.runQueueTimer(context).then(
+        () => {
+          if (this.queueTimers.get(context.guildId) === timer) this.operationalErrors.recovered(key);
+        },
+        (error) => {
+          if (this.queueTimers.get(context.guildId) !== timer) return;
+          const guild = this.formatGuildLogLabel(context.guildId, context.guildName);
+          this.operationalErrors.failure(key, `[${guild}] Queue timer refresh`, error);
+        }
+      );
     }, 60 * 1000);
 
     this.queueTimers.set(context.guildId, timer);
@@ -1908,11 +1915,6 @@ export class GuildRuntimeManager {
           playersToRender = queuedPlayers;
         }
       }
-    } catch (error) {
-      console.error(
-        `[${this.formatGuildLogLabel(context.guildId, context.guildName)}] Queue timer refresh failed:`,
-        error
-      );
     } finally {
       release();
     }

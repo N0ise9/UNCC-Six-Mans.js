@@ -12,6 +12,7 @@ import {
 import { DateTime } from "luxon";
 import OpenAI from "openai";
 import * as EasterEggsController from "../../controllers/EasterEggs";
+import MessageBuilder from "../../utils/MessageHelper/MessageBuilder";
 import { GuildConfigReadResult, GuildConfigStore } from "../GuildConfigStore";
 import { PrismaStudioAccessGate } from "../PrismaStudioAccessGate";
 import { GuildRuntimeManager, logInteractionAudit } from "../GuildRuntimeManager";
@@ -461,6 +462,26 @@ describe("GuildRuntimeManager", () => {
     }
   });
 
+  it("reports repeated guild initialization failures once and logs recovery when loading succeeds", async () => {
+    const guildId = "guild-recovery";
+    const context = createContext(guildId);
+    const configStore = { getGuildConfigResult: () => createConfigResult(guildId) } as unknown as GuildConfigStore;
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, configStore, new DiscordWorkScheduler(1, 0));
+    const error = Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" });
+    manager["createContext"] = jest.fn().mockRejectedValueOnce(error).mockRejectedValueOnce(error).mockResolvedValue(context);
+    manager["bootstrapContext"] = jest.fn().mockResolvedValue(undefined);
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const info = jest.spyOn(console, "info").mockImplementation(() => undefined);
+
+    await expect(manager.ensureContext(guildId)).resolves.toBeNull();
+    await expect(manager.ensureContext(guildId)).resolves.toBeNull();
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining("ECONNREFUSED"));
+    await expect(manager.ensureContext(guildId)).resolves.toBe(context);
+    expect(info).toHaveBeenCalledWith(expect.stringMatching(/Guild initialization recovered after 2/));
+    await manager.dispose();
+  });
+
   it("clears a stale stored queue message id when the message no longer exists", async () => {
     const configStore = {
       updateGuildRuntimeFields: jest.fn(),
@@ -472,9 +493,7 @@ describe("GuildRuntimeManager", () => {
         name: "Guild guild-1",
       },
       messages: {
-        fetch: jest.fn(async () => {
-          throw new Error("missing message");
-        }),
+        fetch: jest.fn().mockRejectedValue({ code: 10008 }),
       },
     } as unknown as TextChannel;
 
@@ -498,6 +517,28 @@ describe("GuildRuntimeManager", () => {
     } finally {
       warningSpy.mockRestore();
     }
+  });
+
+  it.each([
+    new Error("Discord connection timed out"),
+    { code: 50001, status: 403 },
+    { status: 404 },
+  ])("keeps stored queue and leaderboard message IDs when fetching fails with %p", async (error) => {
+    const configStore = { updateGuildRuntimeFields: jest.fn() } as unknown as GuildConfigStore;
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, configStore, new DiscordWorkScheduler(1, 0));
+    const config = {
+      ...createConfig("guild-1"),
+      leaderboardMessageIds: ["leaderboard-1", "leaderboard-2"],
+      queueMessageId: "queue-1",
+    };
+    const fetch = jest.fn().mockRejectedValue(error);
+    const channel = { guild: { name: "Test guild" }, messages: { fetch } } as unknown as TextChannel;
+
+    await expect(manager["restoreQueueMessage"](config, channel)).rejects.toBe(error);
+    fetch.mockRejectedValueOnce({ code: 10008 });
+    await expect(manager["restoreLeaderboardMessages"](config, channel)).rejects.toBe(error);
+    expect(configStore.updateGuildRuntimeFields).not.toHaveBeenCalled();
+    await manager.dispose();
   });
 
   it("temporarily replaces only tracked startup queue message components with a disabled wait button", async () => {
@@ -632,7 +673,7 @@ describe("GuildRuntimeManager", () => {
             return keptMessage;
           }
 
-          throw new Error("missing message");
+          throw Object.assign(new Error("Unknown Message"), { code: 10008 });
         }),
       },
     } as unknown as TextChannel;
@@ -657,6 +698,32 @@ describe("GuildRuntimeManager", () => {
     } finally {
       warningSpy.mockRestore();
     }
+  });
+
+  it("persists a replacement leaderboard page when a later edit fails and keeps unresolved IDs", async () => {
+    const context = createContext("guild-1");
+    const ids = ["deleted", "temporarily-unavailable", "untouched"];
+    context.config.leaderboardMessageIds = ids;
+    const [deleted, unavailable, untouched] = ids.map((id) => createTrackedQueueMessage({ id }));
+    const replacement = createTrackedQueueMessage({ id: "replacement" });
+    deleted.edit.mockRejectedValue({ code: 10008 });
+    const error = new Error("Discord connection interrupted");
+    unavailable.edit.mockRejectedValueOnce(error);
+    context.leaderboardMessages = [deleted, unavailable, untouched];
+    context.channels.leaderboardChannel = { send: jest.fn(async () => replacement) } as unknown as TextChannel;
+    const save = jest.fn((_guildId: string, fields: Partial<GuildInstanceConfig>) => ({ ...context.config, ...fields }));
+    context.configStore = { updateGuildRuntimeFields: save } as unknown as GuildConfigStore;
+    context.repositories = { leaderboard: { getPlayersStats: async () => [] } } as unknown as GuildContext["repositories"];
+    jest.spyOn(MessageBuilder, "leaderboardMessage").mockReturnValue(ids.map((id) => ({ content: id })));
+    const manager = new GuildRuntimeManager(context.client, context.openai, context.configStore, context.scheduler);
+
+    await expect(manager["refreshLeaderboard"](context)).rejects.toBe(error);
+    expect(save).toHaveBeenCalledWith(context.guildId, { leaderboardMessageIds: [replacement.id, unavailable.id, untouched.id] });
+    expect(untouched.edit).not.toHaveBeenCalled();
+    await manager["refreshLeaderboard"](context);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(context.channels.leaderboardChannel.send).toHaveBeenCalledTimes(1);
+    await manager.dispose();
   });
 
   it("returns a config failure when reload cannot decrypt the stored guild config", async () => {

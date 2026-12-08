@@ -1,3 +1,5 @@
+import { RateLimitError } from "discord.js";
+
 type TaskPriority = "high" | "normal" | "low";
 type CoalesceStrategy = "replace" | "keep-both";
 
@@ -109,7 +111,12 @@ export class DiscordWorkScheduler {
       task.onRateLimit?.(retry);
       this.queue.push(task);
       this.sortQueue();
-      console.warn(`[DiscordWorkScheduler] ${task.label} rate limited; retrying in ${retry.retryAfterMs}ms`);
+      if (task.attempts === 1) {
+        console.warn(
+          `[${new Date().toISOString()}] [DiscordWorkScheduler] ${task.label} reached a ` +
+            `${retry.global ? "global " : ""}rate limit. Retrying in ${retry.retryAfterMs}ms.`
+        );
+      }
       this.pump();
       return;
     }
@@ -146,27 +153,41 @@ export class DiscordWorkScheduler {
     const [task] = this.queue.splice(nextTaskIndex, 1);
     if (!task) return;
 
-    if (task.shouldRun && !task.shouldRun()) {
-      task.resolve(undefined);
-      this.pump();
-      return;
+    if (task.shouldRun) {
+      try {
+        if (!task.shouldRun()) {
+          task.resolve(undefined);
+          this.pump();
+          return;
+        }
+      } catch (error) {
+        task.reject(error);
+        this.pump();
+        return;
+      }
     }
 
     this.running += 1;
     this.nextDispatchAt = now + this.minSpacingMs;
 
-    void task
-      .execute()
-      .then((value) => {
-        task.resolve(value);
-      })
-      .catch((error) => {
-        this.handleFailure(task, error);
-      })
+    void this.executeTask(task)
+      .catch((error) => this.handleFailure(task, error))
+      .catch(task.reject) // A rate-limit callback may itself throw.
       .finally(() => {
         this.running -= 1;
         this.pump();
       });
+  }
+
+  private async executeTask(task: ScheduledTask<unknown>): Promise<void> {
+    const result = await task.execute();
+    if (task.attempts > 1) {
+      console.info(
+        `[${new Date().toISOString()}] [DiscordWorkScheduler] ${task.label} ` +
+          `recovered after ${task.attempts} rate limits.`
+      );
+    }
+    task.resolve(result);
   }
 
   private cleanupExpiredLanePauses(now: number): void {
@@ -219,8 +240,12 @@ function getRetryAfter(error: unknown): { global: boolean; retryAfterMs: number 
     status?: number;
   };
 
+  if (candidate.status !== undefined && candidate.status !== 429) return null;
+  if (error instanceof RateLimitError) {
+    return { global: error.global, retryAfterMs: Math.ceil(error.retryAfter) };
+  }
   const retryAfterSeconds = candidate.retryAfter ?? candidate.rawError?.retry_after;
-  if (retryAfterSeconds !== undefined) {
+  if (typeof retryAfterSeconds === "number" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0) {
     return {
       global: candidate.rawError?.global === true,
       retryAfterMs: Math.ceil(retryAfterSeconds * 1000),
