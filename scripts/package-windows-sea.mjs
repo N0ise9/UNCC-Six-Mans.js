@@ -102,10 +102,8 @@ await rcedit(executablePath, {
 console.info(`Embedded Windows icon and Norm metadata into ${executablePath}.`);
 
 for (const fileName of [".env.sample", "README.md"]) {
-  const sourcePath = path.resolve(rootDirectory, fileName);
-  if (fs.existsSync(sourcePath)) {
-    fs.copyFileSync(sourcePath, path.resolve(packageDirectory, fileName));
-  }
+  const stagedFile = path.join(seaDirectory, "assets", "runtime-files", fileName);
+  fs.copyFileSync(stagedFile, path.join(packageDirectory, fileName));
 }
 
 // Keep the companion guide linked from the portable README available alongside it.

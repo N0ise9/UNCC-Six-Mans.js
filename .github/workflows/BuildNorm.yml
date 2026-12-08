@@ -164,8 +164,13 @@ jobs:
         shell: powershell
         run: |
           Remove-Item -Force ".\release\windows-portable\.env" -ErrorAction SilentlyContinue
-          $output = & ".\release\windows-portable\Norm.exe" 2>&1
-          $exitCode = $LASTEXITCODE
+          try {
+            $ErrorActionPreference = "Continue"
+            $output = & ".\release\windows-portable\Norm.exe" 2>&1
+            $exitCode = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = "Stop"
+          }
           $output | Out-String | Write-Host
           if ($exitCode -eq 0) {
             throw "Norm.exe unexpectedly exited successfully without a .env file."
@@ -173,6 +178,13 @@ jobs:
           if (($output | Out-String) -notmatch "No environment variable named token") {
             throw "Norm.exe did not report the expected missing token error."
           }
+          $templateHash = (Get-FileHash ".env.sample").Hash
+          foreach ($name in ".env.sample", ".env") {
+            if ((Get-FileHash ".\release\windows-portable\$name").Hash -ne $templateHash) {
+              throw "$name in the clean release differs from the project's public template."
+            }
+          }
+          exit 0
 
       - name: Upload Windows portable artifact
         uses: actions/upload-artifact@v7

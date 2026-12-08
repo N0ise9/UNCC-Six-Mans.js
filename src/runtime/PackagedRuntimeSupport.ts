@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getAsset, getAssetKeys } from "node:sea";
+import { parse } from "dotenv";
 import { isPackagedRuntime, resolveRuntimeRoot } from "./runtimePaths";
 
 const RUNTIME_FILE_ASSET_PREFIX = "runtime-files/";
@@ -55,7 +57,15 @@ export function ensurePackagedRuntimeSupportFiles(
     `${RUNTIME_FILE_ASSET_PREFIX}${README_FILENAME}`
   );
 
-  maybeWriteFile(path.resolve(runtimeRoot, SAMPLE_ENV_FILENAME), sampleEnvContent, createdFiles);
+  const samplePath = path.resolve(runtimeRoot, SAMPLE_ENV_FILENAME);
+  if (sampleEnvContent !== null && !maybeWriteFile(samplePath, sampleEnvContent, createdFiles)) {
+    try {
+      addMissingSampleFields(samplePath, sampleEnvContent);
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code ?? "file error";
+      console.warn(`[PackagedRuntime] Could not refresh ${SAMPLE_ENV_FILENAME} (${reason}).`);
+    }
+  }
   maybeWriteFile(path.resolve(runtimeRoot, README_FILENAME), readmeContent, createdFiles);
   maybeWriteFile(path.resolve(runtimeRoot, RUNTIME_ENV_FILENAME), sampleEnvContent, createdFiles);
 
@@ -74,22 +84,54 @@ function extractEmbeddedTextAsset(
     return null;
   }
 
-  return ensureTrailingNewline(Buffer.from(readAsset(assetKey)).toString("utf8"));
+  return Buffer.from(readAsset(assetKey)).toString("utf8");
 }
 
-function maybeWriteFile(filePath: string, content: string | null, createdFiles: CreatedRuntimeFile[]): void {
+function maybeWriteFile(filePath: string, content: string | null, createdFiles: CreatedRuntimeFile[]): boolean {
   if (content === null || fs.existsSync(filePath)) {
-    return;
+    return false;
   }
 
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content, "utf8");
+  try {
+    fs.writeFileSync(filePath, content, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
   createdFiles.push({
     path: filePath,
     reason: "missing",
   });
+  return true;
 }
 
-function ensureTrailingNewline(content: string): string {
-  return content.endsWith("\n") ? content : `${content}\n`;
+function addMissingSampleFields(filePath: string, template: string): void {
+  const existing = fs.readFileSync(filePath, "utf8");
+  const present = new Set(Object.keys(parse(existing)).map((key) => key.toLowerCase()));
+  const newline = existing.match(/\r?\n/)?.[0] ?? template.match(/\r?\n/)?.[0] ?? "\n";
+  const additions: string[] = [];
+  let comments: string[] = [];
+  for (const line of template.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("#")) {
+      comments.push(line);
+      continue;
+    }
+    const [key] = Object.keys(parse(line));
+    if (key && !present.has(key.toLowerCase())) {
+      additions.push([...comments, line].join(newline));
+      present.add(key.toLowerCase());
+    }
+    comments = [];
+  }
+  if (!additions.length) return;
+
+  const separator = existing.endsWith("\n") ? newline : newline + newline;
+  const updated = existing ? existing + separator + additions.join(newline + newline) + newline : template;
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporaryPath, updated, { flag: "wx", mode: fs.statSync(filePath).mode });
+    fs.renameSync(temporaryPath, filePath);
+  } finally {
+    fs.rmSync(temporaryPath, { force: true });
+  }
 }

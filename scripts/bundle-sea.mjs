@@ -64,10 +64,7 @@ function stageRuntimeFiles() {
   fs.mkdirSync(runtimeFileAssetDirectory, { recursive: true });
 
   for (const fileName of [".env.sample", "README.md"]) {
-    const sourcePath = path.resolve(rootDirectory, fileName);
-    if (fs.existsSync(sourcePath)) {
-      fs.copyFileSync(sourcePath, path.resolve(runtimeFileAssetDirectory, fileName));
-    }
+    fs.copyFileSync(path.join(rootDirectory, fileName), path.join(runtimeFileAssetDirectory, fileName));
   }
 }
 

@@ -292,7 +292,9 @@ The packaged build does not require the source repo beside it.
 Packaged runtime behavior:
 - `Norm.exe` can be run directly on first launch
 - if companion files are missing, it auto-creates `.env.sample`, `README.md`, and `.env`
-- the generated `.env` is only a starter template; you still need to fill in real values before the bot can start successfully
+- each release ships and embeds the project's `.env.sample`, including the four optional Rocket League sync settings
+- on an EXE-only upgrade, Norm adds any missing settings and their instructions to the local `.env.sample`. It preserves existing sample entries and comments
+- enter your credentials in `.env`. Norm creates this file from the release template on first launch and preserves it on upgrades
 - runtime files live beside the EXE by default unless `NORM_HOME` is set
 - `.guild-instance-config.json` is written beside the EXE by default
 - generated media is written under `data/generated-media`
