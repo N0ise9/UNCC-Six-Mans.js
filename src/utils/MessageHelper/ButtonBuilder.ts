@@ -18,8 +18,8 @@ const brokenQueueButton = new CustomButton({ customId: ButtonCustomID.BrokenQueu
 
 export default class MessageButtons extends ButtonBuilder {
   static withCompanionLink(row: ActionRowBuilder<ButtonBuilder>, enabled: boolean): ActionRowBuilder<ButtonBuilder> {
-    const url = enabled && process.env.NORM_COMPANION_DOWNLOAD_URL
-      ? URL.parse(process.env.NORM_COMPANION_DOWNLOAD_URL) : null;
+    const url =
+      enabled && process.env.NORM_COMPANION_DOWNLOAD_URL ? URL.parse(process.env.NORM_COMPANION_DOWNLOAD_URL) : null;
     if (url?.protocol === "https:" && !url.username && !url.password && url.href.length <= 512) {
       row.addComponents(
         new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel("Open or download Norm Companion App").setURL(url.href)

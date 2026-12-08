@@ -50,8 +50,11 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .setName("norm")
     .setDescription("Ask Norm anything.")
     .addStringOption((opt) => opt.setName("prompt").setDescription("What do you want to say?").setRequired(true))
-    .addBooleanOption((opt) => opt.setName("private_stats")
-      .setDescription("Send your own synced Rocket League totals with this question to OpenAI and reply privately."))
+    .addBooleanOption((opt) =>
+      opt
+        .setName("private_stats")
+        .setDescription("Send your own synced Rocket League totals with this question to OpenAI and reply privately.")
+    )
     .addAttachmentOption((opt) => opt.setName("file1").setDescription("Optional image or file 1"))
     .addAttachmentOption((opt) => opt.setName("file2").setDescription("Optional image or file 2"))
     .addAttachmentOption((opt) => opt.setName("file3").setDescription("Optional image or file 3"))
@@ -101,54 +104,54 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .addSubcommand((subcommand) => {
       return addMatchTierOptions(
         subcommand
-        .setName("set")
-        .setDescription("Create or update the guild configuration.")
-        .addChannelOption((option) =>
-          option
-            .setName("queue_channel")
-            .setDescription("Queue channel")
-            .addChannelTypes(ChannelType.GuildText)
-            .setRequired(false)
-        )
-        .addChannelOption((option) =>
-          option
-            .setName("leaderboard_channel")
-            .setDescription("Leaderboard channel")
-            .addChannelTypes(ChannelType.GuildText)
-            .setRequired(false)
-        )
-        .addChannelOption((option) =>
-          option
-            .setName("chat_channel")
-            .setDescription("Chat channel where /norm may be used")
-            .addChannelTypes(ChannelType.GuildText)
-            .setRequired(false)
-        )
-        .addStringOption((option) =>
-          option.setName("database_url").setDescription("Per-guild database URL").setRequired(false)
-        )
-        .addChannelOption((option) =>
-          option
-            .setName("api_status_channel")
-            .setDescription("Optional API status channel")
-            .addChannelTypes(ChannelType.GuildText)
-            .setRequired(false)
-        )
-        .addStringOption((option) =>
-          option
-            .setName("conversation_id")
-            .setDescription("Optional existing OpenAI conversation ID to reuse")
-            .setRequired(false)
-        )
-        .addBooleanOption((option) =>
-          option.setName("rocket_league_stats").setDescription("Enable private Rocket League stats for this server")
-        )
-        .addBooleanOption((option) =>
-          option
-            .setName("enable_role_ping")
-            .setDescription("Enable the 6 Mans role command and queue pings (Bot Admin only)")
-            .setRequired(false)
-        )
+          .setName("set")
+          .setDescription("Create or update the guild configuration.")
+          .addChannelOption((option) =>
+            option
+              .setName("queue_channel")
+              .setDescription("Queue channel")
+              .addChannelTypes(ChannelType.GuildText)
+              .setRequired(false)
+          )
+          .addChannelOption((option) =>
+            option
+              .setName("leaderboard_channel")
+              .setDescription("Leaderboard channel")
+              .addChannelTypes(ChannelType.GuildText)
+              .setRequired(false)
+          )
+          .addChannelOption((option) =>
+            option
+              .setName("chat_channel")
+              .setDescription("Chat channel where /norm may be used")
+              .addChannelTypes(ChannelType.GuildText)
+              .setRequired(false)
+          )
+          .addStringOption((option) =>
+            option.setName("database_url").setDescription("Per-guild database URL").setRequired(false)
+          )
+          .addChannelOption((option) =>
+            option
+              .setName("api_status_channel")
+              .setDescription("Optional API status channel")
+              .addChannelTypes(ChannelType.GuildText)
+              .setRequired(false)
+          )
+          .addStringOption((option) =>
+            option
+              .setName("conversation_id")
+              .setDescription("Optional existing OpenAI conversation ID to reuse")
+              .setRequired(false)
+          )
+          .addBooleanOption((option) =>
+            option.setName("rocket_league_stats").setDescription("Enable private Rocket League stats for this server")
+          )
+          .addBooleanOption((option) =>
+            option
+              .setName("enable_role_ping")
+              .setDescription("Enable the 6 Mans role command and queue pings (Bot Admin only)")
+              .setRequired(false)
+          )
       );
     })
     .toJSON();
@@ -197,8 +200,6 @@ export async function registerAllSlashCommands(clientId: string, token: string, 
 
   if (uniqueGuildIds.length > 0) {
     const guildWord = uniqueGuildIds.length === 1 ? "guild" : "guilds";
-    console.info(
-      `[SlashCommands] Registered guild commands for ${uniqueGuildIds.length} ${guildWord}.`
-    );
+    console.info(`[SlashCommands] Registered guild commands for ${uniqueGuildIds.length} ${guildWord}.`);
   }
 }

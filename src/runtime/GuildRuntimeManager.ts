@@ -581,8 +581,8 @@ export class GuildRuntimeManager {
           leaderboardChannelId: leaderboardChannel?.id ?? existingConfig?.leaderboardChannelId,
           openAiConversationId: conversationId ?? existingConfig?.openAiConversationId,
           queueChannelId: queueChannel?.id ?? existingConfig?.queueChannelId,
-          rocketLeagueStats: interaction.options.getBoolean("rocket_league_stats")
-            ?? existingConfig?.rocketLeagueStats ?? false,
+          rocketLeagueStats:
+            interaction.options.getBoolean("rocket_league_stats") ?? existingConfig?.rocketLeagueStats ?? false,
         };
 
         const missingFields = getMissingRequiredSetupFields(mergedInput);
@@ -612,8 +612,9 @@ export class GuildRuntimeManager {
         };
 
         this.configStore.setGuildConfig(input);
-        const revoked = interaction.options.getBoolean("rocket_league_stats") !== false ||
-          await this.revokeGuildStats(interaction.guildId);
+        const revoked =
+          interaction.options.getBoolean("rocket_league_stats") !== false ||
+          (await this.revokeGuildStats(interaction.guildId));
         const reloadFailure = await this.reloadContext(interaction.guildId);
         if (!revoked) {
           await responder.edit("Stats disabled. Retry /setup set rocket_league_stats:False to finish revocation.");
@@ -651,7 +652,7 @@ export class GuildRuntimeManager {
       const config = !isRevocation && this.rocketStats.configured ? this.configStore.getGuildConfig(guildId) : null;
       if (!this.rocketStats.configured) {
         reply = "Private Rocket League sync is unavailable on this bot host.";
-      } else if (memberAction && !await this.hasSetupBotAdminRole(interaction)) {
+      } else if (memberAction && !(await this.hasSetupBotAdminRole(interaction))) {
         reply = "You need the Bot Admin role to manage verified game identities.";
       } else if (action === "revoke") {
         await this.rocketStats.unlink(guildId, interaction.options.getUser("member", true).id);
@@ -745,7 +746,7 @@ export class GuildRuntimeManager {
 
     try {
       // Uncached interaction members carry role IDs, so resolve their names within this guild.
-      const guild = interaction.guild ?? await this.client.guilds.fetch(interaction.guildId);
+      const guild = interaction.guild ?? (await this.client.guilds.fetch(interaction.guildId));
       const roles = await guild.roles.fetch();
       return memberRoles.some((roleId) => roles.get(roleId)?.name === "Bot Admin");
     } catch (error) {
@@ -835,7 +836,9 @@ export class GuildRuntimeManager {
     const config = configResult?.config;
     // Keep status messages and polling alive when unrelated guild settings change.
     const preserveApiStatus = Boolean(
-      !configResult?.error && config?.enabled && config.apiStatusChannelId &&
+      !configResult?.error &&
+      config?.enabled &&
+      config.apiStatusChannelId &&
       this.apiStatusRuntime?.isGuildRegistered(guildId, config.apiStatusChannelId)
     );
     if (!preserveApiStatus) {
@@ -1375,7 +1378,11 @@ export class GuildRuntimeManager {
     const currentMatch = await getActiveMatch(context, interaction.user.id);
     const event = await context.repositories.event.getCurrentEvent();
     const payload = await MessageBuilder.voteBrokenQueueMessage(
-      currentMatch, teams, brokenQueueVotes, event.mmrMult, context.config.rocketLeagueStats === true
+      currentMatch,
+      teams,
+      brokenQueueVotes,
+      event.mmrMult,
+      context.config.rocketLeagueStats === true
     );
 
     postCommitEffects.push(() => this.editMatchSurface(context, message, payload));
@@ -1535,7 +1542,9 @@ export class GuildRuntimeManager {
 
     const previousEmbed = message.embeds[0];
     const payload = MessageBuilder.reportedTeamButtons(
-      interaction, EmbedBuilder.from(previousEmbed), context.config.rocketLeagueStats === true
+      interaction,
+      EmbedBuilder.from(previousEmbed),
+      context.config.rocketLeagueStats === true
     );
     postCommitEffects.push(() => this.editMatchSurface(context, message, payload));
 
@@ -1552,7 +1561,9 @@ export class GuildRuntimeManager {
   ): Promise<void> {
     const event = await context.repositories.event.getCurrentEvent();
     const payload = await MessageBuilder.activeMatchMessage(
-      activeMatch, event.mmrMult, context.config.rocketLeagueStats === true
+      activeMatch,
+      event.mmrMult,
+      context.config.rocketLeagueStats === true
     );
     void this.scheduler
       .enqueue(async () => await sourceMessage.reply(payload), {
@@ -1579,11 +1590,7 @@ export class GuildRuntimeManager {
     }
   }
 
-  private editMatchSurface(
-    context: GuildContext,
-    message: Message,
-    payload: Parameters<Message["edit"]>[0]
-  ): void {
+  private editMatchSurface(context: GuildContext, message: Message, payload: Parameters<Message["edit"]>[0]): void {
     const key = this.getMatchRenderKey(context.guildId, message.id);
     const fingerprint = fingerprintDiscordPayload(payload);
     if (context.surfaceRegistry.get(message.id) && !this.shouldRequestCollapsedRender(key, fingerprint)) {
@@ -1681,10 +1688,7 @@ export class GuildRuntimeManager {
     return !coordinator || this.shouldRequestCollapsedRenderForCoordinator(coordinator, fingerprint);
   }
 
-  private shouldRequestCollapsedRenderForCoordinator(
-    coordinator: RenderCoordinator,
-    fingerprint: string
-  ): boolean {
+  private shouldRequestCollapsedRenderForCoordinator(coordinator: RenderCoordinator, fingerprint: string): boolean {
     if (
       coordinator.latestFingerprint === fingerprint &&
       coordinator.latestVersion > coordinator.lastSuccessfulVersion
@@ -2259,8 +2263,7 @@ async function autoAssignRemainingDraftPlayers(context: GuildContext): Promise<v
 
   const matchSize = getActiveQueueMatchSize(context);
   const blueCount = queue.filter((player) => player.team === Team.Blue).length;
-  const teamToFill =
-    blueCount < matchSize ? Team.Blue : Team.Orange;
+  const teamToFill = blueCount < matchSize ? Team.Blue : Team.Orange;
 
   await assignPlayersToTeam(
     context,
@@ -2289,9 +2292,7 @@ function mergeEnabledMatchSizes(
   existingMatchSizes: ReadonlyArray<number> | undefined,
   overrides: ReadonlyMap<number, boolean>
 ): number[] {
-  const merged = new Set<number>(
-    normalizeEnabledMatchSizes(existingMatchSizes ?? [...DEFAULT_ENABLED_MATCH_SIZES])
-  );
+  const merged = new Set<number>(normalizeEnabledMatchSizes(existingMatchSizes ?? [...DEFAULT_ENABLED_MATCH_SIZES]));
 
   for (const [matchSize, enabled] of overrides.entries()) {
     if (enabled) {
@@ -2379,8 +2380,7 @@ async function buildQueueRender(
   }
 
   const matchSizeVotes = voteMatchSize === null ? 0 : countMatchSizeVotes(context.voteState.sizeVotes, voteMatchSize);
-  const voterList =
-    voteMatchSize === null ? [] : getVoterList(players, context.voteState.sizeVotes, voteMatchSize);
+  const voterList = voteMatchSize === null ? [] : getVoterList(players, context.voteState.sizeVotes, voteMatchSize);
   return {
     players,
     surface: {

@@ -473,8 +473,8 @@ function scopeStatuspageSummary(summary: StatuspageSummary, groupId: string): St
   if (!group) return null;
 
   const ids = new Set([groupId, ...(group.components ?? [])]);
-  const components = (summary.components ?? []).filter((component) =>
-    ids.has(component.id) || component.group_id === groupId
+  const components = (summary.components ?? []).filter(
+    (component) => ids.has(component.id) || component.group_id === groupId
   );
   for (const component of components) ids.add(component.id);
 
@@ -512,13 +512,17 @@ async function fetchStatuspage(service: ServiceConfig): Promise<ServiceStatus> {
     const nowMs = Date.now();
     const entries = [...(data.incidents ?? []), ...(data.scheduled_maintenances ?? [])];
     const incidents = mapActiveStatuspageIncidents(entries, nowMs);
-    const futureTargets = entries.filter((incident) => isFutureScheduledStatuspageIncident(incident, nowMs))
+    const futureTargets = entries
+      .filter((incident) => isFutureScheduledStatuspageIncident(incident, nowMs))
       .map(incidentComponentIds);
     const components = (data.components ?? []).map((component) => {
       if (normalizeStatusLevel(component.status) !== "under_maintenance") return component;
-      const scheduled = futureTargets.some((ids) =>
-        !ids.length || ids.includes(component.id) || (component.group_id && ids.includes(component.group_id)) ||
-        component.components?.some((id) => ids.includes(id))
+      const scheduled = futureTargets.some(
+        (ids) =>
+          !ids.length ||
+          ids.includes(component.id) ||
+          (component.group_id && ids.includes(component.group_id)) ||
+          component.components?.some((id) => ids.includes(id))
       );
       return scheduled ? { ...component, status: "operational" } : component;
     });
@@ -770,16 +774,12 @@ function inferStatusFromText(text: string): StatusLevel {
   if (!t) return "operational";
   // Ignore informational posts explicitly stating no impact
   if (/(no\s+operational\s+impact|no\s+impact)/i.test(t)) return "operational";
-  if (operationalPhrasePattern.test(t))
-    return "operational";
-  if (activeMaintenancePattern.test(t))
-    return "under_maintenance";
+  if (operationalPhrasePattern.test(t)) return "operational";
+  if (activeMaintenancePattern.test(t)) return "under_maintenance";
   if (/\bpartial\s+(?:service\s+)?outage\b/i.test(t)) return "partial_outage";
-  if (majorOutagePattern.test(t))
-    return "major_outage";
+  if (majorOutagePattern.test(t)) return "major_outage";
   if (/(partial)/i.test(t)) return "partial_outage";
-  if (degradedPattern.test(t))
-    return "degraded_performance";
+  if (degradedPattern.test(t)) return "degraded_performance";
   if (/(incident|issue|issues)/i.test(t) && activeIssueContextPattern.test(t)) {
     return "degraded_performance";
   }
@@ -1794,9 +1794,11 @@ const workspaceImpact = {
 } as const;
 
 function workspaceHeadline(text: string, fallback: string): string {
-  const headline = htmlToText(text)
-    .replace(/^\*\*(?:title|summary|description):?\*\*\s*:?\s*/i, "")
-    .split(/\n|\*\*(?:description|symptoms|workaround):?\*\*/i, 1)[0].trim() || fallback;
+  const headline =
+    htmlToText(text)
+      .replace(/^\*\*(?:title|summary|description):?\*\*\s*:?\s*/i, "")
+      .split(/\n|\*\*(?:description|symptoms|workaround):?\*\*/i, 1)[0]
+      .trim() || fallback;
   return headline.length > 180 ? `${headline.slice(0, 179).trimEnd()}…` : headline;
 }
 
@@ -1866,11 +1868,12 @@ async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
       const response = await fetchWithTimeout(service.apiUrl);
       if (!response.ok) return errorStatus(service, `Status feed returned HTTP ${response.status}`);
       const body = await response.text();
-      const result = service.type === "googleworkspace"
-        ? parseGoogleWorkspaceStatus(body, service.pageUrl)
-        : service.type === "statusio"
-          ? parseStatusIoStatus(body, service.pageUrl)
-          : parseGameNetworkStatus(service.type, body, service.pageUrl);
+      const result =
+        service.type === "googleworkspace"
+          ? parseGoogleWorkspaceStatus(body, service.pageUrl)
+          : service.type === "statusio"
+            ? parseStatusIoStatus(body, service.pageUrl)
+            : parseGameNetworkStatus(service.type, body, service.pageUrl);
       return buildStatus(service, {
         ...result,
         description: htmlToText(result.description),

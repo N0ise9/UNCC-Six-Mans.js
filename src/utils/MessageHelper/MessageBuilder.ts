@@ -130,10 +130,7 @@ export default class MessageBuilder {
     };
   }
 
-  static fullQueueMessage(
-    ballchasers: ReadonlyArray<Readonly<PlayerInQueue>>,
-    matchSize: number
-  ): MessageOptions {
+  static fullQueueMessage(ballchasers: ReadonlyArray<Readonly<PlayerInQueue>>, matchSize: number): MessageOptions {
     const embed = new MessageEmbed({
       color: ColorCodes.Green,
       thumbnail: { url: this.normIconURL },
@@ -183,7 +180,9 @@ export default class MessageBuilder {
   }
 
   static async activeMatchMessage(
-    { blue, orange }: ActiveMatchCreated, mmrMultiplier = 1, companion = false
+    { blue, orange }: ActiveMatchCreated,
+    mmrMultiplier = 1,
+    companion = false
   ): Promise<MessageOptions> {
     //const embed = await EmbedBuilder.activeMatchEmbed({ blue, orange });
     const blueTeam: Array<string> = blue.players.map((player) => "<@" + player.id + ">");
@@ -396,9 +395,12 @@ export default class MessageBuilder {
 
     activeMatchEmbed.addFields({ name: "Reporting", value: "Use the buttons to report which team won the match." });
     const components = [
-      ButtonBuilder.withCompanionLink(new ActionRowBuilder<ButtonBuilder>({
-        components: [brokenQueueButton, reportBlueWonButton, reportOrangeWonButton],
-      }), companion),
+      ButtonBuilder.withCompanionLink(
+        new ActionRowBuilder<ButtonBuilder>({
+          components: [brokenQueueButton, reportBlueWonButton, reportOrangeWonButton],
+        }),
+        companion
+      ),
     ];
 
     return {
@@ -613,7 +615,9 @@ export default class MessageBuilder {
   }
 
   static reportedTeamButtons(
-    buttonInteraction: ButtonInteraction, activeMatchEmbed: MessageEmbed, companion = false
+    buttonInteraction: ButtonInteraction,
+    activeMatchEmbed: MessageEmbed,
+    companion = false
   ): MessageOptions {
     let reportedTeam;
     const reportBlue = new CustomButton({ customId: ButtonCustomID.ReportBlue });
@@ -655,9 +659,12 @@ export default class MessageBuilder {
     }
 
     return {
-      components: [ButtonBuilder.withCompanionLink(
-        new ActionRowBuilder<ButtonBuilder>({ components: [reportBlue, reportOrange] }), companion
-      )],
+      components: [
+        ButtonBuilder.withCompanionLink(
+          new ActionRowBuilder<ButtonBuilder>({ components: [reportBlue, reportOrange] }),
+          companion
+        ),
+      ],
       embeds: [embed],
     };
   }

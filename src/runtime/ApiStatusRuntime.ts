@@ -115,7 +115,10 @@ export class ApiStatusRuntime {
   private startupSnapshotReady = false;
   private startupSnapshotPromise: Promise<void> | null = null;
 
-  constructor(private readonly scheduler: DiscordWorkScheduler, options: ApiStatusRuntimeOptions = {}) {
+  constructor(
+    private readonly scheduler: DiscordWorkScheduler,
+    options: ApiStatusRuntimeOptions = {}
+  ) {
     this.catalog = options.catalog ?? getApiStatusCatalog();
     this.checkService = options.checkService ?? checkSingleService;
     this.now = options.now ?? Date.now;
@@ -521,10 +524,13 @@ export class ApiStatusRuntime {
     }
     if (nextRetryAt === Infinity) return;
 
-    this.publishRetryTimer = setTimeout(() => {
-      this.publishRetryTimer = null;
-      void this.publishAllGuilds(true);
-    }, Math.max(0, nextRetryAt - this.now()));
+    this.publishRetryTimer = setTimeout(
+      () => {
+        this.publishRetryTimer = null;
+        void this.publishAllGuilds(true);
+      },
+      Math.max(0, nextRetryAt - this.now())
+    );
   }
 
   private async publishAllGuilds(retriesOnly = false): Promise<void> {
@@ -851,7 +857,9 @@ function buildSummaryDescription(summary: ReturnType<typeof summarizeIssues>, sn
       summary.critical > 0 && `Critical: ${summary.critical}`,
       summary.advisories > 0 && `Advisories: ${summary.advisories}`,
       summary.unknown > 0 && `Unavailable: ${summary.unknown}`,
-    ].filter(Boolean).join(" | "),
+    ]
+      .filter(Boolean)
+      .join(" | "),
     MAX_EMBED_DESCRIPTION_LENGTH
   );
 }
@@ -889,13 +897,7 @@ function splitFieldLines(lines: string[], maxLength: number): string[][] {
   return chunks;
 }
 
-function buildIncidentEmbed({
-  incident,
-  service,
-}: {
-  incident: IncidentInfo;
-  service: ServiceStatus;
-}): EmbedBuilder {
+function buildIncidentEmbed({ incident, service }: { incident: IncidentInfo; service: ServiceStatus }): EmbedBuilder {
   const description = truncate(service.description || STATUS_DISPLAY[service.status].label, 500);
   const title = truncate(`Incident - ${service.name}`, MAX_EMBED_TITLE_LENGTH);
   const link = selectIncidentLink(incident.shortlink, service.pageUrl);
@@ -1023,8 +1025,7 @@ function buildIncidentUpdateFieldValue(incident: IncidentInfo): string {
   }
 
   const lines = updates.map(
-    (update) =>
-      `- <t:${Math.floor(new Date(update.created_at).getTime() / 1000)}:R> ${truncate(update.body, 240)}`
+    (update) => `- <t:${Math.floor(new Date(update.created_at).getTime() / 1000)}:R> ${truncate(update.body, 240)}`
   );
   const overflowCount = (incident.incident_updates ?? []).length - updates.length;
   if (overflowCount > 0) {

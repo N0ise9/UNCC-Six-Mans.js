@@ -187,11 +187,7 @@ function patchWritableTarget(
   };
 }
 
-function writeChunkToStream(
-  stream: fs.WriteStream,
-  chunk: string | Uint8Array,
-  encoding?: BufferEncoding
-): void {
+function writeChunkToStream(stream: fs.WriteStream, chunk: string | Uint8Array, encoding?: BufferEncoding): void {
   if (typeof chunk === "string") {
     if (encoding) {
       stream.write(chunk, encoding);

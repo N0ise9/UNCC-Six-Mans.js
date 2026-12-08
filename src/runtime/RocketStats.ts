@@ -164,8 +164,11 @@ export class RocketStats {
 
   private validateLink(value: unknown, path: string): string {
     const prefix = this.origin + path + "#";
-    if (typeof value !== "string" || !value.startsWith(prefix) ||
-        !/^[A-Za-z0-9_-]{43}$/.test(value.slice(prefix.length))) {
+    if (
+      typeof value !== "string" ||
+      !value.startsWith(prefix) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(value.slice(prefix.length))
+    ) {
       throw new Error("Invalid private verification link.");
     }
     return value;
@@ -182,18 +185,25 @@ export class RocketStats {
       const result = await this.relay("verify", { guild, user }, 2);
       const { id, expires } = result;
       const now = Math.floor(Date.now() / 1000);
-      if (!uuid(id) || typeof expires !== "number" || !Number.isSafeInteger(expires) ||
-          expires <= now || expires > now + 1200) {
+      if (
+        !uuid(id) ||
+        typeof expires !== "number" ||
+        !Number.isSafeInteger(expires) ||
+        expires <= now ||
+        expires > now + 1200
+      ) {
         throw new Error("Invalid verification response.");
       }
       const url = this.validateLink(result.url, "/verify/" + id);
       const finishUrl = this.validateLink(result.finishUrl, "/verify/finish");
       await client.query("DELETE FROM norm_stats.verifications WHERE expires_at <= now()");
-      await client.query(`
+      await client.query(
+        `
         INSERT INTO norm_stats.verifications(guild_id,discord_id,request_id,expires_at)
         VALUES($1,$2,$3,least(to_timestamp($4),now()+interval '15 minutes'))
         ON CONFLICT(guild_id,discord_id) DO UPDATE SET request_id=excluded.request_id,expires_at=excluded.expires_at`,
-      [guild, user, id, expires]);
+        [guild, user, id, expires]
+      );
       return { finishUrl, id, url };
     });
   }
@@ -203,9 +213,12 @@ export class RocketStats {
       throw new VerificationError("Private Rocket League stats are disabled or the request has expired.");
     }
     return this.transaction(async (client) => {
-      const pending = await client.query(`
+      const pending = await client.query(
+        `
         SELECT 1 FROM norm_stats.verifications WHERE guild_id=$1 AND discord_id=$2
-        AND request_id=$3 AND expires_at>now() FOR UPDATE`, [guild, user, id]);
+        AND request_id=$3 AND expires_at>now() FOR UPDATE`,
+        [guild, user, id]
+      );
       if (!pending.rowCount) throw new VerificationError("This request has expired. Start again with /rl verify.");
       const proof = await this.relay("verify/status", { guild, id, user }, 2);
       if (proof.status === "pending") return { status: "pending" } as const;
@@ -215,8 +228,9 @@ export class RocketStats {
       // Discord/game account pair with the second, independently delivered Discord link.
       if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
       let link: string;
-      try { link = await this.bindMember(client, guild, user, verified, id); }
-      catch (error) {
+      try {
+        link = await this.bindMember(client, guild, user, verified, id);
+      } catch (error) {
         if (object(error) && error.code === "23505") {
           throw new VerificationError("This game account is already linked in this server. Ask a Bot Admin for help.");
         }
@@ -247,11 +261,13 @@ export class RocketStats {
     if (!this.pool) throw new Error("Private stats are unavailable.");
     await this.transaction(async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [guild]);
-      await client.query(`
+      await client.query(
+        `
         WITH retired AS (DELETE FROM norm_stats.verifications WHERE guild_id=$1
           AND ($2::text IS NULL OR discord_id=$2) RETURNING request_id)
         INSERT INTO norm_stats.revocations SELECT request_id FROM retired ON CONFLICT DO NOTHING`,
-      [guild, user ?? null]);
+        [guild, user ?? null]
+      );
       const members = await client.query(
         "SELECT id, link FROM norm_stats.members WHERE guild_id=$1 AND ($2::text IS NULL OR discord_id=$2) FOR UPDATE",
         [guild, user ?? null]

@@ -332,8 +332,8 @@ async function enqueueNormTask(context: GuildContext, task: () => Promise<void>)
 
 function rotationReason(usage: ConversationUsage): string | undefined {
   const configuredMicros = Math.round(Number(process.env.conversation_budget_usd) * 1_000_000);
-  const limit = Number.isSafeInteger(configuredMicros) && configuredMicros > 0
-    ? configuredMicros : DEFAULT_NORM_COST_LIMIT_MICROS;
+  const limit =
+    Number.isSafeInteger(configuredMicros) && configuredMicros > 0 ? configuredMicros : DEFAULT_NORM_COST_LIMIT_MICROS;
   if (usage.unpriced) return "OpenAI did not report enough usage to estimate its cost";
   if (usage.costMicros >= limit) return `its estimated API cost reached $${(usage.costMicros / 1_000_000).toFixed(2)}`;
   const tokenLimit = Number(process.env.conversation_token_limit);
@@ -348,7 +348,10 @@ const pendingCharges = new Map<string, ConversationUsage>();
 async function withConversationTurn<T>(id: string, turn: () => Promise<T>): Promise<T> {
   const previous = conversationTurns.get(id) ?? Promise.resolve();
   const result = previous.then(turn);
-  const finished = result.then(() => undefined, () => undefined);
+  const finished = result.then(
+    () => undefined,
+    () => undefined
+  );
   conversationTurns.set(id, finished);
   try {
     return await result;
@@ -391,11 +394,13 @@ async function meteredNormResponse(
       try {
         const total = saveCharge(context, id, delta);
         const reached = rotationReason(total);
-        if (reached && await startFreshConversation(context, id)) {
+        if (reached && (await startFreshConversation(context, id))) {
           notice = `I started a new conversation because ${reached}.`;
         }
       } catch (error) {
-        console.error(`${normLogPrefix(context)} Conversation budget update failed: ${describeOperationalError(error)}`);
+        console.error(
+          `${normLogPrefix(context)} Conversation budget update failed: ${describeOperationalError(error)}`
+        );
         notice = "I'll retry the conversation budget update before answering another prompt.";
       }
       return { completion: turn.completion, notice };
@@ -497,7 +502,9 @@ async function runNormPrompt(
     turn = await meteredNormResponse(context, actor, prompt, attachments);
   } catch (error) {
     console.error(`${normLogPrefix(context)} OpenAI conversation setup failed: ${describeOperationalError(error)}`);
-    await respond.edit(`<@${actor.id}> I couldn't prepare the OpenAI conversation right now. Please try again in a bit.`);
+    await respond.edit(
+      `<@${actor.id}> I couldn't prepare the OpenAI conversation right now. Please try again in a bit.`
+    );
     return;
   }
   if ("error" in turn) {
