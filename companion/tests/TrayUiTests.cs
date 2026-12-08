@@ -228,7 +228,8 @@ namespace NormCompanion
             bool ordered = true;
             using (var done = new ManualResetEventSlim())
             using (var stop = new CancellationTokenSource())
-            using (var feed = new FixtureFeed(rate, count))
+            // Keep coverage for object payloads alongside the exporter's JSON-encoded Data strings.
+            using (var feed = new FixtureFeed(rate, count, encodeData: rate != 60))
             {
                 var watch = Stopwatch.StartNew();
                 var collector = new Collector(Path.Combine(state, "captures"), text => {});
@@ -237,7 +238,7 @@ namespace NormCompanion
                     ordered &= seq == nextSeq++;
                     if (json.Contains("\"kind\":\"sample\""))
                     {
-                        ordered &= json.Contains("\"ballSpeed\":" + (500 + samples) + ",") &&
+                        ordered &= json.Contains("\"Goals\":3") && json.Contains("\"ballSpeed\":" + (500 + samples) + ",") &&
                             json.Contains("\"ballTeam\":255");
                         samples++;
                     }

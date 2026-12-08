@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 namespace NormCompanion
 {
@@ -22,12 +23,14 @@ namespace NormCompanion
         private bool stopping;
         private TcpClient current;
         private readonly int rate, frames;
+        private readonly bool encodeData;
         internal int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
 
-        internal FixtureFeed(int rate = 0, int frames = 1)
+        internal FixtureFeed(int rate = 0, int frames = 1, bool encodeData = true)
         {
             this.rate = rate;
             this.frames = frames;
+            this.encodeData = encodeData;
             listener.Start();
             server = Task.Run((Action)Serve);
         }
@@ -65,21 +68,26 @@ namespace NormCompanion
                                 accept = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
                             var headers = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
                             stream.Write(headers, 0, headers.Length);
-                            const string state = "{\"Event\":\"UpdateState\",\"Data\":{\"MatchGuid\":\"" + MatchId
+                            const string state = "{\"MatchGuid\":\"" + MatchId
                                 + "\",\"Players\":[{\"PrimaryId\":\"" + Other + "\",\"Name\":\"First candidate\",\"Goals\":58},{\"PrimaryId\":\""
                                 + Selected + "\",\"Name\":\"Second candidate\",\"Goals\":3}],\"Game\":{\"Teams\":[{\"TeamNum\":0,\"Score\":4}],"
                                 + "\"Ball\":{\"TeamNum\":255,\"Speed\":";
+                            // A bad payload must not prevent a later valid roster on the same connection.
+                            Send(stream, "{\"Event\":\"UpdateState\",\"Data\":\"{oops\"}");
+                            Send(stream, "{\"Event\":\"UpdateState\",\"Data\":\"[]\"}");
+                            var serializer = new JavaScriptSerializer();
                             var runtime = Stopwatch.StartNew();
                             for (int i = 0; i < frames; ++i)
                             {
                                 // A late producer wakes up with two or more due frames. The collector must keep all of them.
                                 while (rate > 0 && runtime.Elapsed.TotalSeconds < (double)i / rate) Thread.Sleep(1);
-                                Send(stream, state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}}");
+                                SendEvent(stream, serializer, "UpdateState",
+                                    state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}");
                             }
                             if (rate > 0)
                             {
-                                for (int i = 0; i < 35; i++) Send(stream, "{\"Event\":\"RoundStarted\",\"Data\":{}}");
-                                Send(stream, "{\"Event\":\"MatchEnded\",\"Data\":{\"WinnerTeamNum\":0}}");
+                                for (int i = 0; i < 35; i++) SendEvent(stream, serializer, "RoundStarted", "{}");
+                                SendEvent(stream, serializer, "MatchEnded", "{\"WinnerTeamNum\":0}");
                             }
                             while (stream.ReadByte() != -1) { }
                         }
@@ -91,6 +99,12 @@ namespace NormCompanion
                 finally { lock (gate) current = null; }
                 lock (gate) if (stopping) return;
             }
+        }
+
+        private void SendEvent(NetworkStream stream, JavaScriptSerializer serializer, string kind, string payload)
+        {
+            string data = encodeData ? serializer.Serialize(payload) : payload;
+            Send(stream, "{\"Event\":\"" + kind + "\",\"Data\":" + data + "}");
         }
 
         private static void Send(NetworkStream stream, string message)

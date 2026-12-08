@@ -175,13 +175,23 @@ namespace NormCompanion
 
                     var received = capture.Timestamp;
                     Json packet;
-                    try { packet = parser.DeserializeObject(utf8.GetString(message.GetBuffer(), 0, (int)message.Length)) as Json; }
+                    try
+                    {
+                        packet = parser.DeserializeObject(utf8.GetString(message.GetBuffer(), 0, (int)message.Length)) as Json;
+                        object data;
+                        if (packet == null || !packet.TryGetValue("Data", out data)) continue;
+                        // The exporter can serialize Data as a JSON string inside the event envelope.
+                        if (data is string)
+                        {
+                            data = parser.DeserializeObject((string)data);
+                            packet["Data"] = data;
+                        }
+                        if (!(data is Json)) continue;
+                    }
                     catch (ArgumentException) { continue; }
                     catch (InvalidOperationException) { continue; }
-                    if (packet == null) continue;
-                    object kind, data;
-                    if (!sawRoster && packet.TryGetValue("Event", out kind) && (kind as string) == "UpdateState" &&
-                        packet.TryGetValue("Data", out data) && data is Json)
+                    object kind;
+                    if (!sawRoster && packet.TryGetValue("Event", out kind) && (kind as string) == "UpdateState")
                     {
                         sawRoster = true;
                         lastGameStart = RocketLeagueFeedDiagnostics.RunningGameStart();
