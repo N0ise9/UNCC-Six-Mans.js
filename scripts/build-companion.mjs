@@ -60,7 +60,8 @@ try {
     testsOnly ? "/target:exe" : "/target:winexe",
     testsOnly ? "/main:NormCompanion.TrayUiTests" : "/main:NormCompanion.Program",
     "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll",
-    `/win32icon:${path.join(project, "media", "norm_icon.ico")}`, `/out:${exe}`, metadata, ...files,
+    `/win32icon:${path.join(project, "media", "norm_icon.ico")}`,
+    `/resource:${path.join(project, "media", "norm_still_128.png")},NormCompanion.Mascot.png`, `/out:${exe}`, metadata, ...files,
   ]);
   if (testsOnly) {
     run(exe, []);

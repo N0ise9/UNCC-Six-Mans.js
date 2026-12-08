@@ -63,7 +63,7 @@ namespace NormCompanion
         }
     }
 
-    internal sealed class CompanionWindow : Form
+    internal sealed partial class CompanionWindow : Form
     {
         private const int DefaultPort = 49124;
         private readonly string settingsDirectory;
@@ -108,10 +108,10 @@ namespace NormCompanion
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
-            Font = SystemFonts.MessageBoxFont;
+            Font = dashboardFont;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 535);
-            MinimumSize = SizeFromClientSize(new Size(435, 395));
+            ClientSize = new Size(620, 462);
+            MinimumSize = SizeFromClientSize(new Size(410, 365));
             settingsDirectory = dataRoot;
             captureDirectory = Path.Combine(settingsDirectory, "captures");
             ownerPath = Path.Combine(settingsDirectory, "player-id.txt");
@@ -122,55 +122,6 @@ namespace NormCompanion
             tray = new NotifyIcon { Text = Text, Icon = appIcon, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (s, e) => OpenWindow();
 
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill, ColumnCount = 1, AutoScroll = true, Padding = new Padding(16)
-            };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            Controls.Add(layout);
-            AddRow(layout, TextLabel("While running, " + Text + " saves your selected player’s stats and anonymous match context on this PC. Pair with Norm to also sync future matches privately. Closing or minimizing this window keeps it in the tray. Choose Close from the tray menu to stop."));
-            AddRow(layout, status);
-            AddRow(layout, config);
-            SetButton(chooseConfig, "Choose Rocket League config…", ChooseConfig);
-            var settingsButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
-            var rateLabel = new Label { Text = "Capture rate", AutoSize = true, Margin = new Padding(6, 8, 0, 0) };
-            captureRate.AccessibleName = "Rocket League capture rate";
-            captureRate.DropDownStyle = ComboBoxStyle.DropDownList;
-            captureRate.Items.AddRange(new object[] { "120 Hz", "60 Hz" });
-            captureRate.Width = 78;
-            captureRate.SelectedIndex = 0;
-            captureRate.Enabled = false;
-            captureRate.SelectionChangeCommitted += async (s, e) =>
-                await ConfigureAsync(configuredPath, captureRate.SelectedIndex == 1 ? 60 : 120);
-            settingsButtons.Controls.AddRange(new Control[] { chooseConfig, rateLabel, captureRate });
-            AddRow(layout, settingsButtons);
-            AddRow(layout, TextLabel("Your Rocket League player"));
-            AddRow(layout, TextLabel("Use /rl verify in Discord to select your linked player automatically. For local recording or manual pairing, choose yourself from the live roster."));
-            players.DropDownStyle = ComboBoxStyle.DropDownList;
-            players.Dock = DockStyle.Top;
-            players.SelectedIndexChanged += (s, e) => UpdateButtons();
-            AddRow(layout, players);
-            var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
-            SetButton(usePlayer, "Use selected player", async (s, e) =>
-            {
-                var selected = players.SelectedItem as PlayerChoice;
-                if (selected != null) await ChangeOwnerAsync(selected.Id);
-            });
-            var refresh = new Button();
-            SetButton(refresh, "Refresh roster", (s, e) => { RefreshView(); PopulatePlayers(); });
-            SetButton(forgetPlayer, "Reset player", async (s, e) => await ChangeOwnerAsync(null));
-            buttons.Controls.AddRange(new Control[] { usePlayer, refresh, forgetPlayer });
-            AddRow(layout, buttons);
-            AddRow(layout, owner);
-            AddRow(layout, syncStatus);
-            var syncButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
-            SetButton(pair, "Pair with Norm…", async (s, e) => await PairAsync());
-            SetButton(disconnect, "Disconnect", async (s, e) => await DisconnectAsync());
-            syncButtons.Controls.AddRange(new Control[] { pair, disconnect });
-            AddRow(layout, syncButtons);
-            var folder = new Button();
-            SetButton(folder, "Open capture folder", (s, e) => OpenCaptureFolder());
-            AddRow(layout, folder);
             var browserLaunch = new CheckBox { Text = "Allow browser links to open this app", AutoSize = true };
             try
             {
@@ -192,7 +143,7 @@ namespace NormCompanion
                     ShowProblem("Could not update browser launch settings", ex);
                 }
             };
-            AddRow(layout, browserLaunch);
+            BuildDashboard(browserLaunch);
 
             try { if (File.Exists(ownerPath)) playerId = File.ReadAllText(ownerPath).Trim(); }
             catch (Exception ex) { ShowProblem("Could not read your saved player", ex); }
@@ -224,9 +175,9 @@ namespace NormCompanion
             layout.Controls.Add(control, 0, layout.RowCount++);
         }
 
-        private static void SetButton(Button button, string text, EventHandler onClick)
+        private static void SetButton(Button button, string text, EventHandler onClick, bool primary = false)
         {
-            button.AutoSize = true;
+            CompanionStyle.StyleButton(button, primary);
             button.Text = text;
             button.Click += onClick;
         }
@@ -290,7 +241,8 @@ namespace NormCompanion
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && !resourcesDisposed)
+            bool release = disposing && !resourcesDisposed;
+            if (release)
             {
                 resourcesDisposed = true;
                 if (sync != null) sync.Dispose();
@@ -301,6 +253,7 @@ namespace NormCompanion
                 appIcon.Dispose();
             }
             base.Dispose(disposing);
+            if (release) DisposeDashboardResources();
         }
 
         private async void ChooseConfig(object sender, EventArgs args)
@@ -478,7 +431,10 @@ namespace NormCompanion
 
         private void UpdateOwner()
         {
-            owner.Text = String.IsNullOrEmpty(playerId) ? "Saved player: none" : "Saved player: " + playerId;
+            bool hasPlayer = !String.IsNullOrEmpty(playerId);
+            owner.Text = hasPlayer ? playerId : "Start a match to see your player here.";
+            owner.Visible = hasPlayer || players.Items.Count == 0;
+            rosterActions.Visible = players.Items.Count > 0;
             UpdateButtons();
         }
 
@@ -490,11 +446,12 @@ namespace NormCompanion
             bool paired = sync != null && !String.IsNullOrEmpty(playerId) && sync.PairedPlayerId == playerId;
             pair.Enabled = !accountBusy && sync != null && !String.IsNullOrEmpty(playerId) && !paired;
             disconnect.Enabled = !accountBusy && paired;
+            disconnect.Visible = paired;
             if (sync != null && !accountBusy)
             {
                 string description = sync.StatusMessage;
-                if (String.IsNullOrEmpty(description))
-                    description = paired ? "Private sync: paired with Norm." : "Private sync: unpaired. Captures stay on this device.";
+                if (String.IsNullOrEmpty(description) || description == "Private sync is off.")
+                    description = paired ? "Paired with Norm." : "Run /rl verify in Discord to pair this PC.";
                 if (syncStatus.Text != description) syncStatus.Text = description;
             }
         }
@@ -502,36 +459,17 @@ namespace NormCompanion
         private async Task PairAsync()
         {
             if (sync == null || accountBusy || String.IsNullOrWhiteSpace(playerId)) return;
-            using (var dialog = new Form
+            string pairingString = PairingDialog.Prompt(this);
+            if (String.IsNullOrWhiteSpace(pairingString) || exiting) return;
+            accountBusy = true;
+            UpdateButtons();
+            syncStatus.Text = "Pairing with Norm…";
+            try { await sync.PairAsync(pairingString, playerId); }
+            catch (Exception)
             {
-                Text = Text, Icon = appIcon, FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent, ShowInTaskbar = false, MinimizeBox = false,
-                MaximizeBox = false, ClientSize = new Size(415, 119), Font = Font, AutoScaleMode = AutoScaleMode.Font
-            })
-            {
-                var label = TextLabel("Paste the private pairing string from Discord’s /rl pair command.");
-                label.Location = new Point(10, 10);
-                label.Dock = DockStyle.None;
-                var code = new TextBox { Location = new Point(10, 36), Width = 394, UseSystemPasswordChar = true, MaxLength = 4096 };
-                var ok = new Button { Text = "Pair", Location = new Point(246, 79), DialogResult = DialogResult.OK };
-                var cancel = new Button { Text = "Cancel", Location = new Point(328, 79), DialogResult = DialogResult.Cancel };
-                dialog.Controls.AddRange(new Control[] { label, code, ok, cancel });
-                dialog.AcceptButton = ok;
-                dialog.CancelButton = cancel;
-                dialog.ActiveControl = code;
-                if (dialog.ShowDialog(this) != DialogResult.OK || String.IsNullOrWhiteSpace(code.Text) || exiting) return;
-                string pairingString = code.Text.Trim();
-                code.Clear();
-                accountBusy = true;
-                UpdateButtons();
-                syncStatus.Text = "Pairing with Norm…";
-                try { await sync.PairAsync(pairingString, playerId); }
-                catch (Exception)
-                {
-                    if (!exiting) MessageBox.Show(this, "Pairing failed. Check the relay address and request a fresh code in Discord.", Text);
-                }
-                finally { accountBusy = false; if (!exiting) UpdateButtons(); }
+                if (!exiting) MessageBox.Show(this, "Pairing failed. Check the relay address and request a fresh code in Discord.", Text);
             }
+            finally { accountBusy = false; if (!exiting) UpdateButtons(); }
         }
 
         private async Task DisconnectAsync()
@@ -634,7 +572,7 @@ namespace NormCompanion
                 }
             }
             finally { players.EndUpdate(); }
-            UpdateButtons();
+            UpdateOwner();
         }
 
         private sealed class PlayerChoice

@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -184,6 +185,59 @@ namespace NormCompanion
             }
         }
 
+        private static bool IsFullyInView(Control control)
+        {
+            var bounds = control.RectangleToScreen(control.ClientRectangle);
+            if (!control.Visible || bounds.IsEmpty) return false;
+            for (var parent = control.Parent; parent != null; parent = parent.Parent)
+                if (!parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds)) return false;
+            return true;
+        }
+
+        private static void CheckReachable(Control control)
+        {
+            for (var parent = control.Parent; parent != null; parent = parent.Parent)
+            {
+                var viewport = parent as ScrollableControl;
+                if (viewport == null || !viewport.AutoScroll) continue;
+                Expect(!viewport.HorizontalScroll.Visible, "Compact controls should fit without horizontal scrolling");
+                viewport.ScrollControlIntoView(control);
+            }
+            Expect(IsFullyInView(control) && control.TabStop,
+                "The control must be reachable at minimum window size: " + control.Name + " " + control.Text);
+        }
+
+        private static void CheckWindowLayout(CompanionWindow form)
+        {
+            var disclosure = form.Controls.Find("captureDisclosure", true).OfType<Label>().Single();
+            var browserLaunch = form.Controls.Find("browserLaunch", true).OfType<CheckBox>().Single();
+            var more = form.Controls.Find("moreOptions", true).OfType<Button>().Single();
+            var advanced = form.Controls.Find("advancedOptions", true).Single();
+            Expect(!advanced.Visible, "Extra controls should start collapsed");
+            Expect(IsFullyInView(disclosure) && disclosure.Text.Contains("anonymous match context") &&
+                disclosure.Text.Contains("Close") && disclosure.Text.Contains("tray"),
+                "The initial view must explain capture and how to exit the tray app");
+
+            var original = form.Size;
+            form.Size = form.MinimumSize;
+            form.PerformLayout();
+            int textHeight = TextRenderer.MeasureText(disclosure.Text, disclosure.Font,
+                new Size(disclosure.ClientSize.Width - disclosure.Padding.Horizontal, Int32.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Height;
+            Expect(disclosure.ClientSize.Height - disclosure.Padding.Vertical >= textHeight,
+                "The disclosure is clipped at minimum width");
+            CheckReachable(browserLaunch);
+            CheckReachable(more);
+            more.PerformClick();
+            Expect(advanced.Visible, "More options must expand the settings");
+            foreach (var field in new[] { "captureRate", "chooseConfig", "pair", "forgetPlayer" })
+                CheckReachable(Field<Control>(form, field));
+            more.PerformClick();
+            Expect(!advanced.Visible, "Extra controls should collapse again");
+            form.Size = original;
+            more.PerformClick();
+        }
+
         private static void CheckWindow(string fixture, int port)
         {
             var config = Directory.CreateDirectory(Path.Combine(fixture, "TAGame", "Config"));
@@ -208,11 +262,7 @@ namespace NormCompanion
                         try
                         {
                             await Until(() => Field<object>(form, "workerStop") != null, "Listener did not start");
-                            var layout = (TableLayoutPanel)form.Controls[0];
-                            var disclosure = (Label)layout.GetControlFromPosition(0, 0);
-                            Expect(!layout.HorizontalScroll.Visible && disclosure.Height >= 2 * disclosure.Font.Height &&
-                                disclosure.Text.Contains("anonymous match context") && disclosure.Text.Contains("Close from the tray"),
-                                "First-screen capture and exit disclosure must wrap within the window");
+                            CheckWindowLayout(form);
                             Expect(Field<Label>(form, "config").Text.Contains("on port " + port), "Configured listener port");
                             var rate = Field<ComboBox>(form, "captureRate");
                             Expect(rate.Enabled && rate.SelectedIndex == launch, "Initial/default or restored capture rate");
