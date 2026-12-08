@@ -6,6 +6,11 @@ export const uuid = (v: unknown): v is string =>
 export const snowflake = (v: unknown): v is string => typeof v === "string" && /^\d{17,20}$/.test(v);
 export const playerId = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9_-]{1,32}\|[A-Za-z0-9_.:-]{1,128}\|\d{1,3}$/.test(v);
+export function normalizeEpicPlayerId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(?:([0-9a-f]{32})|Epic\|([0-9a-f]{32})\|0)$/i.exec(value.trim());
+  return match ? `Epic|${(match[1] ?? match[2]).toLowerCase()}|0` : undefined;
+}
 export const object = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v);
 const number: Rule = v => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1e7;
 const bool: Rule = v => typeof v === "boolean";

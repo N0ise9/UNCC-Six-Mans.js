@@ -18,25 +18,32 @@ namespace NormCompanion
         public static void Verified(string directory, string origin)
         {
             var relay = new Uri(origin);
-            string code = new string('v', 43), changed = new string('x', 43), guest = new string('g', 43);
+            string code = new string('v', 43);
             const string player = "Steam|76561198012345678|0";
             using (var sync = Connect(directory, "Steam|some-previous-selection|1"))
             {
-                bool failed = false;
-                try { sync.PreviewVerifiedAsync(relay, guest).GetAwaiter().GetResult(); }
-                catch (InvalidOperationException) { failed = true; }
-                if (!failed) throw new Exception("Verified pairing accepted a guest seat");
-                string first = sync.PreviewVerifiedAsync(relay, changed).GetAwaiter().GetResult();
-                failed = false;
-                try { sync.RedeemVerifiedAsync(relay, changed, first).GetAwaiter().GetResult(); }
-                catch (InvalidOperationException) { failed = true; }
-                if (!failed || sync.PairedPlayerId != null) throw new Exception("Handoff silently changed the confirmed account");
-                string confirmed = sync.PreviewVerifiedAsync(relay, code).GetAwaiter().GetResult();
-                if (confirmed != player) throw new Exception("Wrong preview account");
+                foreach (char invalid in new[] { 'g', 's', 'u' })
+                {
+                    bool refused = false;
+                    try { sync.PreviewVerifiedAsync(relay, new string(invalid, 43)).GetAwaiter().GetResult(); }
+                    catch (InvalidOperationException) { refused = true; }
+                    if (!refused) throw new Exception("Accepted invalid account or source at preview");
+                }
+                foreach (char changed in new[] { 'x', 'd' })
+                {
+                    string handoff = new string(changed, 43);
+                    var first = sync.PreviewVerifiedAsync(relay, handoff).GetAwaiter().GetResult();
+                    bool refused = false;
+                    try { sync.RedeemVerifiedAsync(relay, handoff, first).GetAwaiter().GetResult(); }
+                    catch (InvalidOperationException) { refused = true; }
+                    if (!refused || sync.PairedPlayerId != null) throw new Exception("Handoff changed account or proof");
+                }
+                var confirmed = sync.PreviewVerifiedAsync(relay, code).GetAwaiter().GetResult();
+                if (confirmed.PlayerId != player || confirmed.SelfReported) throw new Exception("Wrong preview account or source");
                 sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult();
                 if (sync.PairedPlayerId != player) throw new Exception("Bound the old roster choice");
-                failed = false;
-                try { sync.RedeemVerifiedAsync(relay, changed, player).GetAwaiter().GetResult(); }
+                bool failed = false;
+                try { sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult(); }
                 catch (InvalidOperationException) { failed = true; }
                 if (!failed || sync.PairedPlayerId != player) throw new Exception("Browser handoff replaced an existing pairing");
             }
@@ -45,6 +52,21 @@ namespace NormCompanion
                 if (recovered.PairedPlayerId != player) throw new Exception("Verified binding did not restore its owner");
                 recovered.SetOwner("Epic|some-manually-selected-player|0");
                 if (recovered.PairedPlayerId != null) throw new Exception("Manual selection kept old private identity");
+            }
+            string claim = new string('c', 43), claimDirectory = directory + "-claim";
+            const string epic = "Epic|00112233445566778899aabbccddeeff|0";
+            using (var sync = Connect(claimDirectory, null))
+            {
+                var preview = sync.PreviewVerifiedAsync(relay, claim).GetAwaiter().GetResult();
+                if (preview.PlayerId != epic || !preview.SelfReported) throw new Exception("Unknown self-reported identity");
+                sync.RedeemVerifiedAsync(relay, claim, preview).GetAwaiter().GetResult();
+                if (sync.PairedPlayerId != epic || !sync.StatusMessage.Contains("self-reported"))
+                    throw new Exception("Self-reported pairing was mislabeled");
+            }
+            using (var recovered = Connect(claimDirectory, null))
+            {
+                if (recovered.PairedPlayerId != epic || !recovered.StatusMessage.Contains("self-reported"))
+                    throw new Exception("Self-reported pairing did not restore correctly");
             }
         }
 

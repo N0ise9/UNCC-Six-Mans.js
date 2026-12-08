@@ -11,7 +11,9 @@ async function api(action, data = {}) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw Error("Open the private button in the original Discord message.");
   const res = await fetch("/verify/" + action, { method: "POST", credentials: "same-origin",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket, ...data }) });
-  if (!res.ok) throw Error("Use the same browser for each step. If you finished sign-in and this link expired, run /rl verify again.");
+  if (!res.ok) throw Error(action === "epic-claim" ?
+    "This private link is no longer available. Run /rl verify with your Epic Account ID again." :
+    "Use the same browser for each step. If you finished sign-in and this link expired, run /rl verify again.");
   return res.json();
 }
 function action(button, fn) {
@@ -22,7 +24,8 @@ function action(button, fn) {
   };
 }
 async function showScreen() {
-  switch (document.querySelector("main").dataset.screen) {
+  const screen = document.querySelector("main").dataset.screen;
+  switch (screen) {
     case "start": {
       const id = location.pathname.split("/").pop();
       owner(await api("inspect", { id }));
@@ -42,12 +45,13 @@ async function showScreen() {
       });
       break;
     }
+    case "epic-claim":
     case "launch": {
-      const data = await api("launch");
+      const data = await api(screen);
       owner(data);
       game(data);
       const link = element("open");
-      link.href = "normcompanion://verify/" + data.handoff;
+      link.href = "normcompanion://verify/" + (screen === "epic-claim" ? ticket : data.handoff);
       link.hidden = false;
       break;
     }

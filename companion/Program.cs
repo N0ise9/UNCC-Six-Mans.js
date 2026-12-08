@@ -145,7 +145,7 @@ namespace NormCompanion
             settingsButtons.Controls.AddRange(new Control[] { chooseConfig, rateLabel, captureRate });
             AddRow(layout, settingsButtons);
             AddRow(layout, TextLabel("Your Rocket League player"));
-            AddRow(layout, TextLabel("Use /rl verify in Discord to select your verified player automatically. For local recording or manual pairing, choose yourself from the live roster."));
+            AddRow(layout, TextLabel("Use /rl verify in Discord to select your linked player automatically. For local recording or manual pairing, choose yourself from the live roster."));
             players.DropDownStyle = ComboBoxStyle.DropDownList;
             players.Dock = DockStyle.Top;
             players.SelectedIndexChanged += (s, e) => UpdateButtons();
@@ -433,19 +433,22 @@ namespace NormCompanion
             Uri relay = BrowserLaunch.VerifiedRelay();
             if (relay == null)
             {
-                MessageBox.Show(this, "Download the companion from the verified linking page to connect to this Norm relay.", Text);
+                MessageBox.Show(this, "Download the companion from the account linking page to connect to this Norm relay.", Text);
                 return;
             }
             accountBusy = true;
             UpdateButtons();
-            syncStatus.Text = "Checking your verified account…";
+            syncStatus.Text = "Checking your account link…";
             bool restart = false;
             try
             {
-                string confirmed = await sync.PreviewVerifiedAsync(relay, handoff);
-                if (exiting || MessageBox.Show(this, "Pair this PC with " + confirmed + " and sync future recordings to " +
-                    relay.Authority + "?" + Environment.NewLine + Environment.NewLine +
-                    "Recording starts when this account appears in a match.", Text, MessageBoxButtons.YesNo,
+                var confirmed = await sync.PreviewVerifiedAsync(relay, handoff);
+                string accountDetails = confirmed.SelfReported ?
+                    "Self-reported Epic ID (ownership unverified). Continue only if this ID belongs to you." :
+                    "You confirmed this account by signing in with your game provider.";
+                if (exiting || MessageBox.Show(this, accountDetails + Environment.NewLine + Environment.NewLine +
+                    "Pair this PC with " + confirmed.PlayerId + " and sync future recordings to " +
+                    relay.Authority + " when this account appears in a match?", Text, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 // The previous listener must finish before new device credentials can accept any records.
                 changingOwner = true;
@@ -455,8 +458,8 @@ namespace NormCompanion
                 await worker;
                 if (exiting) return;
                 await sync.RedeemVerifiedAsync(relay, handoff, confirmed);
-                playerId = confirmed;
-                SaveSelection(confirmed);
+                playerId = confirmed.PlayerId;
+                SaveSelection(playerId);
             }
             catch (Exception)
             {

@@ -16,6 +16,8 @@ The bot uses one shared Discord client and one shared outbound work scheduler so
 
 Norm Companion App is an optional Windows tray app that records the selected player's Rocket League stats across games. Players can pair it with a server for private stat lookups. Early departures produce partial recordings. Six Mans results and MMR still come from the manual reporting buttons.
 
+In a server with private stats enabled, Epic players can enter their own Epic Account ID in the optional `epic_id` field of `/rl verify`. Norm treats that ID as self-reported. Running the command without the field opens the provider sign-in flow.
+
 Run `npm run cloudflare:setup` on the Windows bot host to build the companion and publish its download and HTTPS relay on your Cloudflare account. Players can capture at 120 or 60 Hz. Paired companions upload compressed batches about every five minutes, and Norm stores them in the dedicated PostgreSQL database. [Norm Companion App setup](companion/README.md)
 
 ## What Norm Is

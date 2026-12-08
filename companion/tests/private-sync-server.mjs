@@ -13,16 +13,28 @@ server.on("request", (req, res) => {
     let body = "";
     req.on("data", chunk => { body += chunk; });
     req.on("end", () => {
-      const {handoff} = JSON.parse(body);
-      if (req.method !== "POST" || req.headers.authorization || body !== JSON.stringify({handoff})) {
+      const {handoff, acceptSelfReported} = JSON.parse(body);
+      if (req.method !== "POST" || req.headers.authorization || !acceptSelfReported ||
+          body !== JSON.stringify({handoff, acceptSelfReported:true})) {
         res.writeHead(400).end();
         return;
       }
       const preview = req.url === "/v2/verify/preview";
-      const playerId = handoff === "g".repeat(43) ? "Steam|76561198012345678|1" :
-        (handoff === "x".repeat(43) && !preview ? "Epic|00112233445566778899aabbccddeeff|0" : "Steam|76561198012345678|0");
+      const player = {playerId:"Steam|76561198012345678|0"};
+      const epic = "Epic|00112233445566778899aabbccddeeff|0";
+      switch (handoff) {
+        case "g".repeat(43): player.playerId = "Steam|76561198012345678|1"; break;
+        case "x".repeat(43): if (!preview) player.playerId = epic; break;
+        case "s".repeat(43): player.source = "self-reported"; break; // wrong platform
+        case "u".repeat(43): player.source = "unknown"; break;
+        case "c".repeat(43): player.playerId = epic; player.source = "self-reported"; break;
+        case "d".repeat(43):
+          player.playerId = epic;
+          if (!preview) player.source = "self-reported";
+          break;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(preview ? {playerId} : {token:"k".repeat(43), protocol:2, playerId}));
+      res.end(JSON.stringify(preview ? player : {token:"k".repeat(43), protocol:2, ...player}));
     });
     return;
   }

@@ -53,7 +53,7 @@
         <h2 id="guide-title">Getting started</h2>
         <ol class="steps">
           <li><div><h3>Open the companion</h3><p>Download the Windows app, save it somewhere you can find again, and run it. Let it enable Rocket League’s stats feed, then launch or restart the game.</p></div></li>
-          <li><div><h3>Choose how you play</h3><p>For local recording, select yourself in the companion during a match. For private Discord stats, run <code>/rl verify</code> in a participating server and follow Norm’s links on your gaming PC. The linked app looks for your account in the match.</p></div></li>
+          <li><div><h3>Choose how you play</h3><p>For local recording, select yourself in the companion during a match. For private Discord stats, run <code>/rl verify</code>. Epic players can paste their own Epic Account ID in the optional <code>epic_id</code> field. Open Norm’s private link on your gaming PC to finish pairing.</p></div></li>
           <li><div><h3>See your stats</h3><p>Play while the companion is running. Open your capture folder in the app, or use <code>/rl stats</code> in Discord after syncing. Recent games can take a few minutes to appear.</p></div></li>
         </ol>
       </section>
@@ -63,6 +63,7 @@
           <details><summary>Does it record outside Six Mans?</summary><p>Yes. The companion records whenever it sees your selected player in a supported match while the app is running. Linking to Discord is optional. Official Six Mans results and MMR still come from the manual reporting buttons.</p></details>
           <details><summary>How do I stop recording?</summary><p>Closing the window sends the app to the Windows system tray. To stop recording, right-click the Norm tray icon and choose <strong>Close</strong>. To stop syncing to Discord while keeping local recordings, use <strong>Disconnect</strong> in the app.</p></details>
           <details><summary>What if the app link doesn’t open?</summary><p>Download and run the app once. In the companion, enable <strong>Allow browser links to open this app</strong>, then click the open link again. You can always run the saved executable directly.</p></details>
+          <details><summary>Where do I find my Epic Account ID?</summary><p>Sign in to Epic Games and open <strong>Account → Account Settings</strong>. Copy the 32-character Account ID under Account Information. Entering your own ID links it as self-reported. If someone else already linked it in this server, ask a Bot Admin for help. <a href="https://www.epicgames.com/help/c-45487929/c-38854402/a26031496">Epic’s instructions</a></p></details>
           <details><summary>What if my account can’t be linked?</summary><p>Ask a Bot Admin to check whether private stats are enabled for your server. They can help verify your game account and use <code>/rl pair</code> as a fallback.</p></details>
           <details><summary>Can I remove my synced history?</summary><p>Run <code>/rl unlink</code> to remove your link and stored stats for that Discord server. Your local recordings stay on your PC until you delete them from your capture folder.</p></details>
         </div>

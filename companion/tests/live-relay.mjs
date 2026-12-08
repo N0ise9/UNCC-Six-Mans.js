@@ -12,8 +12,9 @@ const require = createRequire(import.meta.url);
 require("tsx/cjs");
 const { RocketStats } = require("../../src/runtime/RocketStats.ts");
 const mode = process.argv[2];
-if (!["--local", "--live"].includes(mode) || process.argv.length !== 3) {
-  throw new Error("Choose --local for emulation or --live to send one synthetic game to the configured Cloudflare relay.");
+const epicClaim = process.argv[3] === "--epic-id";
+if (!["--local", "--live"].includes(mode) || process.argv.length !== (epicClaim ? 4 : 3)) {
+  throw new Error("Choose --local or --live. Add --epic-id to pair using a self-reported Epic Account ID.");
 }
 
 function syntheticGame() {
@@ -46,7 +47,7 @@ function syntheticGame() {
 async function verify(origin, key, writerDatabase, pool) {
   const id = randomUUID();
   const snowflake = () => String(200000000000000000n + BigInt("0x" + randomBytes(7).toString("hex")));
-  const guild = snowflake(), user = snowflake(), player = "Epic|synthetic-" + randomUUID() + "|0";
+  const guild = snowflake(), user = snowflake(), epicId = randomBytes(16).toString("hex"), player = "Epic|" + epicId + "|0";
   const config = { getGuildConfigResult: id => ({ config: { enabled: id === guild, rocketLeagueStats: true } }) };
   const host = new RocketStats(config, { database: writerDatabase, key, origin });
   const batch = syntheticGame();
@@ -67,12 +68,32 @@ async function verify(origin, key, writerDatabase, pool) {
   }, status);
   try {
     await post("Health", "/v2/admin/health", {}, key);
-    await host.authorize(guild, user, player);
+    let claim;
+    if (epicClaim) claim = await host.claimEpicAccount(guild, user, epicId.toUpperCase());
+    else await host.authorize(guild, user, player);
     const member = await pool.query("SELECT link FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2", [guild, user]);
     link = member.rows[0].link;
-    const [pairOrigin, code] = (await host.pair(guild, user)).split(" ");
-    assert.ok(pairOrigin === origin && code.length === 43);
-    const device = await post("Pair", "/v1/pair", { code, playerId: player });
+    let device;
+    if (epicClaim) {
+      const launch = new URL(claim.url), handoff = launch.hash.slice(1);
+      assert.ok(launch.origin === origin && launch.pathname === "/verify/epic-companion" && handoff.length === 43);
+      assert.equal(claim.player, player);
+      await assert.rejects(host.claimEpicAccount(guild, snowflake(), epicId), /already linked/);
+      const screen = await request("Account link", "/verify/epic-claim", {method: "POST", headers: {
+        Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify({ticket:handoff})});
+      assert.ok(screen.guild === guild && screen.user === user && screen.playerId === player);
+      const input = {handoff, acceptSelfReported: true};
+      await post("Older client", "/v2/verify/preview", {handoff}, null, 426);
+      const preview = await post("Preview", "/v2/verify/preview", input);
+      assert.ok(preview.source === "self-reported" && preview.playerId === player);
+      device = await post("Pair", "/v2/verify/redeem", input);
+      assert.ok(device.source === "self-reported" && device.playerId === player);
+      await post("Reuse", "/v2/verify/redeem", input, null, 403);
+    } else {
+      const [pairOrigin, code] = (await host.pair(guild, user)).split(" ");
+      assert.ok(pairOrigin === origin && code.length === 43);
+      device = await post("Pair", "/v1/pair", { code, playerId: player });
+    }
     assert.ok(device.protocol === 2 && typeof device.token === "string" && device.token.length === 43);
     token = device.token;
     const pending = await request("Upload", "/v2/batches/" + id, {
@@ -143,7 +164,7 @@ try {
     try { await pool.query("SELECT 1"); ready = true; } catch { await wait(250); }
   }
   if (!ready) throw new Error("Disposable PostgreSQL startup timed out.");
-  for (const file of ["init.sql", "02-login.sql", "03-batches.sql", "04-verification.sql"]) {
+  for (const file of ["init.sql", "02-login.sql", "03-batches.sql", "04-verification.sql", "05-self-reported.sql"]) {
     execFileSync("docker", ["exec", "-i", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "NormPlayerStats"],
       { input: await readFile(new URL("../database/" + file, import.meta.url)), stdio: ["pipe", "pipe", "pipe"] });
   }
@@ -151,7 +172,7 @@ try {
 } catch (error) {
   // Container launch/passwords and request bodies can appear in arbitrary tool errors.
   // Emit only the fixture's own nonsecret phase/status, never an exception object or command line.
-  const safe = /^(Health|Pair|Upload|Pending receipt|Pull|Commit acknowledgement|Confirmed receipt|Revoke synthetic grant|Revoked receipt) returned HTTP [0-9]+ \(expected [0-9]+\)\.$/;
+  const safe = /^(Health|Account link|Older client|Preview|Pair|Reuse|Upload|Pending receipt|Pull|Commit acknowledgement|Confirmed receipt|Revoke synthetic grant|Revoked receipt) returned HTTP [0-9]+ \(expected [0-9]+\)\.$/;
   console.error(safe.test(error.message) ? error.message : "Synthetic relay verification failed (" + (error.code === "ERR_ASSERTION" ? "unexpected result" : "setup or processing error") + ").");
   process.exitCode = 1;
 } finally {

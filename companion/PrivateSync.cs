@@ -49,6 +49,19 @@ namespace NormCompanion
             public string Id { get; set; }
             public int Protocol { get; set; }
             public bool Verified { get; set; }
+            public bool SelfReported { get; set; }
+        }
+
+        internal sealed class LinkPreview
+        {
+            internal readonly string PlayerId;
+            internal readonly bool SelfReported;
+
+            internal LinkPreview(string playerId, bool selfReported)
+            {
+                PlayerId = playerId;
+                SelfReported = selfReported;
+            }
         }
 
         public string PairedPlayerId { get { lock (gate) return device == null ? null : device.Owner; } }
@@ -109,29 +122,29 @@ namespace NormCompanion
             Uri origin = parts.Length == 2 ? Origin(parts[0]) : null;
             if (origin == null || !Secret.IsMatch(parts[1]))
                 throw new InvalidOperationException("Enter the complete private pairing string from Norm.");
-            return ExchangePairAsync(origin, parts[1], currentPlayerId, false);
+            return ExchangePairAsync(origin, parts[1], currentPlayerId, null);
         }
 
-        internal async Task<string> PreviewVerifiedAsync(Uri origin, string handoff)
+        internal async Task<LinkPreview> PreviewVerifiedAsync(Uri origin, string handoff)
         {
             CheckVerificationInput(origin, handoff);
             lock (gate)
                 if (disposed || pairing || device != null) throw new InvalidOperationException("Disconnect your current pairing first.");
-            string json = new JavaScriptSerializer().Serialize(new { handoff = handoff });
+            string json = new JavaScriptSerializer().Serialize(new { handoff = handoff, acceptSelfReported = true });
             using (var result = await SendAsync(origin, "/v2/verify/preview", HttpMethod.Post, null, json, lifetime.Token).ConfigureAwait(false))
             {
                 if (!result.IsSuccessStatusCode) throw new InvalidOperationException();
                 var response = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
                     await result.Content.ReadAsStringAsync().ConfigureAwait(false));
-                return ConfirmedPlayer(response);
+                return ReadPreview(response);
             }
         }
 
-        internal Task RedeemVerifiedAsync(Uri origin, string handoff, string confirmedPlayerId)
+        internal Task RedeemVerifiedAsync(Uri origin, string handoff, LinkPreview confirmed)
         {
             CheckVerificationInput(origin, handoff);
-            if (!VerifiedPlayer.IsMatch(confirmedPlayerId ?? "")) throw new InvalidOperationException("Invalid verified player.");
-            return ExchangePairAsync(origin, handoff, confirmedPlayerId, true);
+            if (confirmed == null) throw new InvalidOperationException("Confirm your account before pairing.");
+            return ExchangePairAsync(origin, handoff, confirmed.PlayerId, confirmed);
         }
 
         private static void CheckVerificationInput(Uri origin, string handoff)
@@ -140,20 +153,26 @@ namespace NormCompanion
                 throw new InvalidOperationException("Invalid verification handoff.");
         }
 
-        private static string ConfirmedPlayer(Dictionary<string, object> response)
+        private static LinkPreview ReadPreview(Dictionary<string, object> response)
         {
             object player;
             if (response == null || !response.TryGetValue("playerId", out player) || !(player is string) ||
-                !VerifiedPlayer.IsMatch((string)player)) throw new InvalidOperationException("Unexpected verified identity.");
-            return (string)player;
+                !VerifiedPlayer.IsMatch((string)player)) throw new InvalidOperationException("Unexpected player ID.");
+            object source;
+            if (!response.TryGetValue("source", out source) || Object.Equals(source, "provider"))
+                return new LinkPreview((string)player, false);
+            if (Object.Equals(source, "self-reported") && ((string)player).StartsWith("Epic|", StringComparison.Ordinal))
+                return new LinkPreview((string)player, true);
+            throw new InvalidOperationException("Unknown account linking method.");
         }
 
-        private async Task ExchangePairAsync(Uri origin, string code, string currentPlayerId, bool verified)
+        private async Task ExchangePairAsync(Uri origin, string code, string currentPlayerId, LinkPreview confirmed)
         {
             CancellationToken token;
+            bool fromHandoff = confirmed != null;
             lock (gate)
             {
-                if (disposed || pairing || device != null || (!verified && (String.IsNullOrWhiteSpace(owner) || owner != currentPlayerId)))
+                if (disposed || pairing || device != null || (!fromHandoff && (String.IsNullOrWhiteSpace(owner) || owner != currentPlayerId)))
                     throw new InvalidOperationException("Select your player and disconnect any existing pairing first.");
                 pairing = true;
                 token = consent.Token;
@@ -161,9 +180,9 @@ namespace NormCompanion
             try
             {
                 var serializer = new JavaScriptSerializer();
-                string payload = verified ? serializer.Serialize(new { handoff = code }) :
+                string payload = fromHandoff ? serializer.Serialize(new { handoff = code, acceptSelfReported = true }) :
                     serializer.Serialize(new { code = code, playerId = currentPlayerId });
-                using (var result = await SendAsync(origin, verified ? "/v2/verify/redeem" : "/v1/pair",
+                using (var result = await SendAsync(origin, fromHandoff ? "/v2/verify/redeem" : "/v1/pair",
                     HttpMethod.Post, null, payload, token).ConfigureAwait(false))
                 {
                     if (!result.IsSuccessStatusCode) throw new InvalidOperationException();
@@ -174,13 +193,18 @@ namespace NormCompanion
                         !(issued is string) || !Secret.IsMatch((string)issued)) throw new InvalidOperationException();
                     object version;
                     int protocol = response.TryGetValue("protocol", out version) && Object.Equals(version, 2) ? 2 : 0;
-                    if (verified && (protocol != 2 || ConfirmedPlayer(response) != currentPlayerId))
-                        throw new InvalidOperationException();
+                    if (fromHandoff)
+                    {
+                        LinkPreview issuedFor = ReadPreview(response);
+                        if (protocol != 2 || issuedFor.PlayerId != confirmed.PlayerId || issuedFor.SelfReported != confirmed.SelfReported)
+                            throw new InvalidOperationException();
+                    }
                     lock (gate)
                     {
                         token.ThrowIfCancellationRequested();
                         var fresh = new Device { Origin = origin.GetLeftPart(UriPartial.Authority), Token = (string)issued,
-                            Owner = currentPlayerId, Id = Guid.NewGuid().ToString("N"), Protocol = protocol, Verified = verified };
+                            Owner = currentPlayerId, Id = Guid.NewGuid().ToString("N"), Protocol = protocol,
+                            Verified = fromHandoff && !confirmed.SelfReported, SelfReported = fromHandoff && confirmed.SelfReported };
                         var freshQueue = new CaptureOutbox(directory, fresh.Id, window);
                         SaveDevice(fresh);
                         owner = currentPlayerId;
@@ -188,7 +212,8 @@ namespace NormCompanion
                         queue = freshQueue;
                         device = fresh;
                         localLoss = false;
-                        message = "Private sync is paired. New captures will be synced.";
+                        message = fresh.SelfReported ? "Paired with your self-reported Epic ID. New captures will be synced." :
+                            "Private sync is paired. New captures will be synced.";
                     }
                 }
             }
@@ -280,12 +305,14 @@ namespace NormCompanion
                 try { saved = new JavaScriptSerializer().Deserialize<Device>(Utf8.GetString(clear)); }
                 finally { Array.Clear(clear, 0, clear.Length); }
                 Guid id;
-                if (saved == null || (saved.Verified ? !VerifiedPlayer.IsMatch(saved.Owner ?? "") :
+                if (saved == null || (saved.Verified || saved.SelfReported ? !VerifiedPlayer.IsMatch(saved.Owner ?? "") :
                     String.IsNullOrEmpty(owner) || saved.Owner != owner))
                 { Revoke("Private sync is off for the selected player."); return; }
+                if (saved.SelfReported && (saved.Verified || !saved.Owner.StartsWith("Epic|", StringComparison.Ordinal)))
+                    throw new InvalidDataException();
                 if (Origin(saved.Origin) == null || !Secret.IsMatch(saved.Token ?? "") ||
                     !Guid.TryParseExact(saved.Id, "N", out id)) throw new InvalidDataException();
-                // The protected binding also restores the verified selection after a crash between file writes.
+                // The protected binding restores the confirmed selection after a crash between file writes.
                 owner = saved.Owner;
                 device = saved;
                 queue = new CaptureOutbox(directory, saved.Id, window);
@@ -298,7 +325,7 @@ namespace NormCompanion
                     nextUpload = due < DateTime.UtcNow + uploadInterval ? due : DateTime.UtcNow + uploadInterval;
                 }
                 localLoss = File.Exists(Path.Combine(directory, "trimmed"));
-                message = "Private sync is paired.";
+                message = saved.SelfReported ? "Paired with your self-reported Epic ID." : "Private sync is paired.";
             }
             catch (Exception)
             {

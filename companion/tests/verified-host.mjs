@@ -1,6 +1,87 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 
+export async function testClaimedHost(RocketStats, database, pool) {
+  const guild = "777777777777777777", user = "888888888888888888", other = "999999999999999999";
+  const id = "abcdef1234567890".repeat(2), player = `Epic|${id}|0`;
+  const origin = "https://relay.example.org", ticket = randomBytes(32).toString("base64url");
+  const validUrl = origin + "/verify/epic-companion#" + ticket;
+  let enabled = false, response = validUrl;
+  const host = new RocketStats({ getGuildConfigResult: () => ({ config: { enabled: true, rocketLeagueStats: enabled } }) },
+    { database, origin, key: randomBytes(32).toString("hex") });
+  const requests = [];
+  host.relay = async (path, body, version = 1) => {
+    requests.push({ path, body, version });
+    if (path === "enroll") return { code: ticket };
+    assert.equal(path, "epic-link");
+    assert.equal(version, 2);
+    if (!response) throw new Error("Relay unavailable.");
+    return { url: response };
+  };
+  const member = async (discord = user) => (await pool.query(
+    "SELECT id,link,player_id,self_reported FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2",
+    [guild, discord])).rows[0];
+  try {
+    await assert.rejects(host.claimEpicAccount(guild, user, id), /disabled/);
+    enabled = true;
+    for (const invalid of ["nickname", "Steam|76561198000000001|0", player.slice(0, -1) + "1"]) {
+      await assert.rejects(host.claimEpicAccount(guild, user, invalid), /32-character Epic Account ID/);
+    }
+    assert.equal(requests.length, 0);
+    for (const invalidUrl of ["", origin + "/verify/companion#" + ticket, validUrl.replace("relay.", "external.")]) {
+      response = invalidUrl;
+      await assert.rejects(host.claimEpicAccount(guild, user, id), /unavailable|Invalid private verification link/);
+      assert.equal(await member(), undefined);
+    }
+    response = validUrl;
+    assert.deepEqual(await host.claimEpicAccount(guild, user, "  " + id.toUpperCase() + "  "), { player, url: validUrl });
+    const original = await member();
+    assert.equal(original.self_reported, true);
+    assert.deepEqual(requests.at(-1).body, { guild, user, link: original.link, playerId: player });
+    const pending = await pool.query("SELECT 1 FROM norm_stats.verifications WHERE guild_id=$1", [guild]);
+    assert.equal(pending.rowCount, 0);
+    await host.claimEpicAccount(guild, user, player);
+    await host.pair(guild, user);
+    assert.deepEqual(await member(), original);
+    const requestCount = requests.length;
+    await assert.rejects(host.claimEpicAccount(guild, other, id), /already linked/);
+    await assert.rejects(host.claimEpicAccount(guild, user, "a".repeat(32)), /already linked/);
+    assert.equal(requests.length, requestCount);
+    assert.deepEqual(await member(), original);
+    assert.equal(await member(other), undefined);
+
+    // Manual confirmation can upgrade a self-reported member. Subsequent submissions preserve the existing status.
+    await host.authorize(guild, user, player);
+    await host.claimEpicAccount(guild, user, id);
+    assert.deepEqual(await member(), { ...original, self_reported: false });
+    await host.disableGuild(guild);
+    await assert.rejects(host.claimEpicAccount(guild, other, id), /already linked/);
+    await host.claimEpicAccount(guild, user, id);
+    assert.equal((await member()).id, original.id);
+    assert.notEqual((await member()).link, original.link);
+    await host.unlink(guild, user);
+
+    // Manual grants issued by older bots can use noncanonical casing, even with retained history.
+    await pool.query("INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link) VALUES($1,$2,$3,$4,$5)",
+      [randomUUID(), guild, user, player.toUpperCase(), randomUUID()]);
+    const historical = await member();
+    await assert.rejects(host.claimEpicAccount(guild, other, id), /already linked/);
+    const compatible = await host.claimEpicAccount(guild, user, id);
+    assert.deepEqual(compatible, { player: historical.player_id, code: origin + " " + ticket });
+    assert.deepEqual(requests.at(-1), { path: "enroll", version: 1,
+      body: { guild, user, link: historical.link, playerId: historical.player_id } });
+    assert.deepEqual(await member(), historical);
+    await host.unlink(guild, user);
+    const race = await Promise.allSettled([host.claimEpicAccount(guild, user, id), host.claimEpicAccount(guild, other, id)]);
+    assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
+    assert.match(race.find(r => r.status === "rejected").reason.message, /already linked/);
+    const otherGuild = "777777777777777778";
+    await host.claimEpicAccount(otherGuild, other, id);
+    assert.equal(requests.at(-1).body.guild, otherGuild);
+    assert.equal(requests.at(-1).body.user, other);
+  } finally { await host.dispose(); }
+}
+
 // Exercise the bot's real database transactions with deterministic substitutes for external provider sign-ins.
 export async function testVerifiedHost(RocketStats, database, pool) {
   const guild = "444444444444444444", user = "555555555555555555", other = "666666666666666666";
@@ -65,5 +146,14 @@ export async function testVerifiedHost(RocketStats, database, pool) {
     await assert.rejects(host.finishVerification(guild, user, swap), /expired/);
     assert.equal(binds, 3);
     await host.unlink(guild, user);
+    // Completing a real provider flow also preserves the member and promotes its original self-report.
+    const previouslyReported = "Epic|" + "b".repeat(32) + "|0", retained = randomUUID();
+    await pool.query("INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,self_reported,link) VALUES($1,$2,$3,$4,true,$5)",
+      [retained, guild, user, previouslyReported, randomUUID()]);
+    const { id: upgrade } = await host.startVerification(guild, user);
+    signedInAs = previouslyReported;
+    assert.equal((await host.finishVerification(guild, user, upgrade)).status, "confirmed");
+    assert.equal((await member()).id, retained);
+    assert.equal((await pool.query("SELECT self_reported FROM norm_stats.members WHERE id=$1", [retained])).rows[0].self_reported, false);
   } finally { await host.dispose(); }
 }

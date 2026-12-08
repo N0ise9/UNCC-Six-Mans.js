@@ -73,6 +73,59 @@ const get = async (url,cookie,status=200) => {
   const r=await mf.dispatchFetch(url.href,{headers:{Cookie:cookie}});
   assert.equal(r.status,status);
 };
+
+async function testSelfReportedEpic() {
+  const link = randomUUID(), playerId = "Epic|" + epicId + "|0";
+  const target = { ...member, link, playerId };
+  const claimed = (path, handoff, status = 200) => read(post("/v2/verify/" + path, { handoff, acceptSelfReported: true }), status);
+  const issue = async () => {
+    const { url } = await admin("epic-link", target);
+    assert.equal(new URL(url).pathname, "/verify/epic-companion");
+    assert.equal(new URL(url).search, "");
+    return fragment(url);
+  };
+  assert.equal((await post("/v2/admin/epic-link", target)).status, 401);
+  for (const invalid of [epicId, playerId.toUpperCase(), playerId + "\n", playerId.slice(0,-1) + "1", "Steam|76561198012345678|0"]) {
+    await admin("epic-link", { ...target, playerId: invalid }, 400);
+  }
+  const old = await issue(), handoff = await issue();
+  await claimed("redeem", old, 403);
+  // A renewed ticket can outlive the expiry initially assigned to an unused link.
+  await db.prepare("UPDATE links SET expires=0 WHERE link=?").bind(link).run();
+  await (await mf.getWorker()).scheduled({ cron: "*/15 * * * *", scheduledTime: Date.now() });
+  await admin("epic-link", { ...target, user: "333333333333333333" }, 403);
+  await admin("epic-link", { ...target, guild: "444444444444444444" }, 403);
+  await admin("epic-link", { ...target, playerId: "Epic|" + "a".repeat(32) + "|0" }, 403);
+  const page = await mf.dispatchFetch(origin + "/verify/epic-companion");
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /self-reported/);
+  assert.equal((await post("/verify/epic-claim", { ticket: handoff })).status, 403);
+  assert.deepEqual(await browser("epic-claim", { ticket: handoff }), { ...member, playerId });
+  assert.equal(await db.prepare("SELECT id FROM verification WHERE link=?").bind(link).first(), null);
+  await device("preview", handoff, 426);
+  await device("redeem", handoff, 426);
+  await read(post("/v2/verify/redeem", { handoff, acceptSelfReported: "true" }), 426);
+  assert.deepEqual(await claimed("preview", handoff), { playerId, source: "self-reported" });
+  const attempts = await Promise.all([0,1].map(() => post("/v2/verify/redeem", { handoff, acceptSelfReported: true })));
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200,403]);
+  const issued = await attempts.find(r => r.ok).json();
+  assert.equal(issued.protocol,2);
+  assert.equal(issued.playerId,playerId);
+  assert.equal(issued.source,"self-reported");
+  await claimed("preview", handoff, 403);
+  await browser("epic-claim", { ticket: handoff }, "", 403);
+  const receipts = () => post("/v2/receipts", { ids: [] }, { Authorization: "Bearer " + issued.token });
+  assert.equal((await receipts()).status,200);
+  const expired = await issue();
+  await db.prepare("UPDATE epic_claim_handoffs SET expires=0 WHERE link=?").bind(link).run();
+  await claimed("preview", expired, 403);
+  await claimed("redeem", expired, 403);
+  const revoked = await issue();
+  await read(post("/v1/admin/revoke", { link }, { Authorization: "Bearer " + key }),200);
+  await claimed("redeem", revoked, 403);
+  assert.equal((await receipts()).status,401);
+  await admin("epic-link", target,403);
+}
 try {
   assert.equal((await post("/v2/admin/verify", member)).status,401);
   const steam=await begin("steam"), url=callback(steam,"steam"), claim="Steam|76561198012345678|0", link=randomUUID();
@@ -126,5 +179,6 @@ try {
   await db.prepare("UPDATE verification SET expires=0 WHERE id=?").bind(newer.id).run();
   await get(callback(newer,"epic"),newer.cookie,403);
   assert.equal(epicCalls,2);
-  console.info("Passed Steam/Epic proof, private Discord & browser binding, expiry, redemption replay and revocation.");
+  await testSelfReportedEpic();
+  console.info("Passed Steam/Epic proof, self-reported Epic pairing, private handoffs, expiry, replay and revocation.");
 } finally {await mf.dispose();}

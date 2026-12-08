@@ -1,4 +1,4 @@
-import { snowflake, uuid } from "../../src/services/companionProtocol.ts";
+import { normalizeEpicPlayerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
 import { fail, hashText, HttpError, json, jsonBody, secret } from "./relay-http.mjs";
 import { authorizeURL, epicEnabled, unique, verifyProvider } from "./providers.mjs";
 import { browserError, companionPage, finishPage, providerComplete, startPage } from "./verification-pages.mjs";
@@ -8,6 +8,27 @@ const player = /^(Steam\|\d{17}|Epic\|[a-f0-9]{32})\|0$/;
 const now = () => Math.floor(Date.now() / 1000);
 const validSecret = v => typeof v === "string" && opaque.test(v);
 const cookieName = "__Host-norm-verify";
+const liveClaim = "SELECT link FROM epic_claim_handoffs WHERE handoff=? AND expires>?";
+
+export async function issueEpicClaim(body, db, origin) {
+  const { link, guild, user, playerId } = body;
+  if (!uuid(link) || !snowflake(guild) || !snowflake(user) || typeof playerId !== "string" ||
+      normalizeEpicPlayerId(playerId) !== playerId) fail(400);
+  const handoff = secret(), expires = now() + 600;
+  // The ticket is an explicit self-report from this Discord member. Keep it outside provider verification.
+  const [, issued] = await db.batch([
+    db.prepare("INSERT INTO links(link,guild,user,player,expires) SELECT ?,?,?,?,? "
+      + "WHERE NOT EXISTS (SELECT 1 FROM revoked WHERE link=?) ON CONFLICT(link) DO NOTHING")
+      .bind(link, guild, user, playerId, expires, link),
+    db.prepare("INSERT INTO epic_claim_handoffs(link,handoff,expires) SELECT link,?,? FROM links "
+      + "WHERE link=? AND guild=? AND user=? AND player=? AND NOT EXISTS (SELECT 1 FROM revoked WHERE link=?) "
+      + "ON CONFLICT(link) DO UPDATE SET handoff=excluded.handoff,expires=excluded.expires RETURNING link")
+      .bind(await hashText(handoff), expires, link, guild, user, playerId, link)
+  ]);
+  if (!issued.results.length) fail(403);
+  return json({ url: origin + "/verify/epic-companion#" + handoff });
+}
+
 function browserCookie(request) {
   const values = (request.headers.get("Cookie") || "").split(";").map(s => s.trim())
     .filter(s => s.startsWith(cookieName + "=")).map(s => s.slice(cookieName.length + 1));
@@ -67,6 +88,12 @@ async function browserPost(request, url, env) {
   const data = await jsonBody(request);
   if (!validSecret(data.ticket)) fail(400);
   const ticket = await hashText(data.ticket), db = env.DB;
+  if (url.pathname === "/verify/epic-claim") {
+    const row = await db.prepare("SELECT guild,user,player AS playerId FROM links WHERE link=(" + liveClaim + ")")
+      .bind(ticket, now()).first();
+    if (!row) fail(403);
+    return json(row);
+  }
   if (url.pathname === "/verify/inspect" || url.pathname === "/verify/begin") {
     if (!uuid(data.id)) fail(400);
     if (url.pathname === "/verify/inspect") {
@@ -113,6 +140,7 @@ export async function browserVerification(req, env, url) {
     if (uuid(url.pathname.slice("/verify/".length))) return startPage(epicEnabled(env));
     if (url.pathname === "/verify/finish") return finishPage();
     if (url.pathname === "/verify/companion") return companionPage();
+    if (url.pathname === "/verify/epic-companion") return companionPage(true);
   }
   if (!["/verify/callback/steam", "/verify/callback/epic"].includes(url.pathname) || req.url.length > 12000) fail(404);
   try {
@@ -134,6 +162,20 @@ export async function browserVerification(req, env, url) {
 export async function deviceVerification(path, data, db) {
   if (!validSecret(data.handoff)) fail(400);
   const hash = await hashText(data.handoff), time = now();
+  const claim = await db.prepare("SELECT player AS playerId FROM links WHERE link=(" + liveClaim + ")")
+    .bind(hash, time).first();
+  if (claim) {
+    if (data.acceptSelfReported !== true) fail(426);
+    if (path === "/v2/verify/preview") return json({ ...claim, source: "self-reported" });
+    const token = secret();
+    const [grant] = await db.batch([
+      db.prepare("UPDATE links SET token=?,code=NULL WHERE link=(" + liveClaim + ") RETURNING player AS playerId")
+        .bind(await hashText(token), hash, now()),
+      db.prepare("DELETE FROM epic_claim_handoffs WHERE handoff=?").bind(hash)
+    ]);
+    if (!grant.results.length) fail(403);
+    return json({ protocol: 2, token, playerId: grant.results[0].playerId, source: "self-reported" });
+  }
   const match = "SELECT v.link FROM verification v WHERE v.handoff=? AND v.verified=1 AND v.expires>? AND v.handoff_expires>?";
   if (path === "/v2/verify/preview") {
     const row = await db.prepare("SELECT player AS playerId FROM links WHERE link=(" + match + ")").bind(hash,time,time).first();

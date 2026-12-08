@@ -1,5 +1,5 @@
 import { bytes, DeviceError, digest, fail, hashText, HttpError, json, jsonBody, limit, secret } from './relay-http.mjs';
-import { adminVerification, browserVerification, deviceVerification } from './verification.mjs';
+import { adminVerification, browserVerification, deviceVerification, issueEpicClaim } from './verification.mjs';
 import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
@@ -167,6 +167,7 @@ async function handle(req, env) {
       return adminVerification(path, body, db, url.origin);
     }
     switch (route) {
+      case "POST /v2/admin/epic-link": return issueEpicClaim(body, db, url.origin);
       case "POST /v1/admin/enroll": return enroll(db, body);
       case "POST /v1/admin/revoke":
         if (!uuid(body.link)) fail(400);
@@ -220,7 +221,9 @@ export async function expire(db, time = now()) {
     db.prepare(`DELETE FROM pending WHERE rowid IN (SELECT id FROM (
       SELECT rowid AS id,created FROM pending ORDER BY rowid LIMIT 128) WHERE created<?)`).bind(time - TTL),
     db.prepare("DELETE FROM revoked WHERE created<?").bind(time - DAY),
-    db.prepare("DELETE FROM links WHERE token IS NULL AND expires<?").bind(time),
+    db.prepare("DELETE FROM epic_claim_handoffs WHERE expires<=?").bind(time),
+    db.prepare("DELETE FROM links WHERE token IS NULL AND expires<? AND NOT EXISTS "
+      + "(SELECT 1 FROM epic_claim_handoffs WHERE link=links.link)").bind(time),
     db.prepare("DELETE FROM verification WHERE expires<?").bind(time)
   ]);
 }

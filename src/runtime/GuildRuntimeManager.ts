@@ -644,6 +644,7 @@ export class GuildRuntimeManager {
   private async handleRocketStats(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
     const responder = createScheduledCommandResponder(interaction, this.scheduler, "private-stats");
     const action = interaction.options.getSubcommand();
+    const epicId = action === "verify" ? interaction.options.getString("epic_id") : null;
     let reply: string;
     let components: BaseMessageOptions["components"];
     try {
@@ -662,6 +663,18 @@ export class GuildRuntimeManager {
         reply = "Norm Companion App is disconnected from this server.";
       } else if (!config?.enabled || !config.rocketLeagueStats) {
         reply = "Private Rocket League stats are disabled for this server.";
+      } else if (epicId !== null) {
+        const claim = await this.rocketStats.claimEpicAccount(guildId, interaction.user.id, epicId);
+        reply = `Your self-reported Epic account for this server is \`${claim.player}\`. `;
+        if (claim.url) {
+          reply += "Open the companion on your Rocket League PC to sync this player's stats.";
+          components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder().setLabel("Open Norm Companion App").setStyle(ButtonStyle.Link).setURL(claim.url)
+          )];
+        } else {
+          reply += "Select your player in the companion and paste this private pairing code." +
+            `\n\`\`\`\n${claim.code}\n\`\`\``;
+        }
       } else if (action === "verify") {
         const { id, url, finishUrl } = await this.rocketStats.startVerification(guildId, interaction.user.id);
         reply = "On your Rocket League PC, open **Sign in** and then **Confirm account** in the same browser. " +
@@ -692,6 +705,7 @@ export class GuildRuntimeManager {
       }
     } catch (error) {
       if (error instanceof VerificationError) reply = error.message;
+      else if (epicId !== null) reply = "Could not link your Epic account. Please try again.";
       else if (action === "verify") {
         reply = "Could not start self-service verification. Try again or ask a Bot Admin to use /rl authorize.";
       } else if (action === "pair") {

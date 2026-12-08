@@ -28,18 +28,19 @@ export function startPage(epic) {
     <p id="who" class="identity"></p><div class="verify-actions">
     <button class="button primary" id="steam" disabled>Sign in with Steam</button>
     ${epic ? '<button class="button secondary" id="epic" disabled>Sign in with Epic Games</button>' : ''}
-    </div>${epic ? '' : '<p>Epic sign-in is unavailable on this relay. Ask a Bot Admin about manual pairing.</p>'}`, "start");
+    </div>${epic ? '' : '<p>Playing through Epic Games? In Discord, run <strong>/rl verify</strong> with your Epic Account ID in <strong>epic_id</strong> to link it as self-reported.</p>'}`, "start");
 }
 export function finishPage() {
   return page("Confirm your accounts", `<p id="who" class="identity"></p><p id="player" class="identity"></p>
     <button id="confirm" class="button primary" disabled>Link these accounts</button>`, "finish");
 }
-export function companionPage() {
+export function companionPage(selfReported = false) {
   return page("Connect Norm Companion App",
-    `<p>Run the Windows app and enable <strong>Allow browser links to open this app</strong>. Open it here to finish pairing.</p>
+    `${selfReported ? "<p>Check the Epic Account ID you entered in Discord. Norm will label it as self-reported.</p>" : ""}
+    <p>Run the Windows app and enable <strong>Allow browser links to open this app</strong>. Open it here to finish pairing.</p>
     <p id="who" class="identity"></p><p id="player" class="identity"></p><div class="verify-actions">
     <a id="open" class="button primary" hidden>Open Norm Companion App</a>
-    <a class="button secondary" href="/download/Norm%20Companion%20App.exe" download>Download for Windows</a></div>`, "launch");
+    <a class="button secondary" href="/download/Norm%20Companion%20App.exe" download>Download for Windows</a></div>`, selfReported ? "epic-claim" : "launch");
 }
 export function providerComplete() {
   return page("Signed in", "<p>Return to the private Discord message where you ran <strong>/rl verify</strong>. Open <strong>Confirm account</strong> in this browser to review your accounts.</p>");

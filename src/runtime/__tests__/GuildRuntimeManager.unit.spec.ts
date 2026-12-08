@@ -279,14 +279,18 @@ describe("GuildRuntimeManager", () => {
     }
   });
 
-  it("keeps Rocket League commands private, binds only verified members, and revokes while disabled", async () => {
+  it("keeps private Rocket League linking scoped to the caller and revokes while disabled", async () => {
     const config = { ...createConfig("guild-1"), rocketLeagueStats: false };
     const store = { getGuildConfig: () => config } as unknown as GuildConfigStore;
+    const epicId = "0123456789abcdef0123456789abcdef";
+    const player = `Epic|${epicId}|0`;
+    const claimUrl = "https://relay.example.org/verify/epic-companion#test";
     const stats = {
       configured: true,
       start: jest.fn(),
       dispose: jest.fn(async () => undefined),
       authorize: jest.fn(async () => undefined),
+      claimEpicAccount: jest.fn(async (): ReturnType<RocketStats["claimEpicAccount"]> => ({ player, url: claimUrl })),
       startVerification: jest.fn(async () => ({
         finishUrl: "https://relay.example.org/verify/finish#private-finish",
         id: "test-request",
@@ -301,7 +305,7 @@ describe("GuildRuntimeManager", () => {
     };
     const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, store, new DiscordWorkScheduler(1, 0),
       undefined, undefined, undefined, stats as unknown as RocketStats);
-    async function command(action: string, admin = false) {
+    async function command(action: string, admin = false, submitted: string | null = null) {
       const base = createSetupInteraction({ memberRoleNames: admin ? ["Bot Admin"] : [] });
       const interaction = {
         ...base,
@@ -313,7 +317,7 @@ describe("GuildRuntimeManager", () => {
           getSubcommand: () => action,
           getUser: () => ({ id: "verified", bot: false }),
           getMember: () => ({ id: "verified" }),
-          getString: () => "Epic|123|0",
+          getString: (name: string) => name === "epic_id" ? submitted : "Epic|123|0",
         },
       };
       await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
@@ -324,10 +328,19 @@ describe("GuildRuntimeManager", () => {
       expect(await command("stats")).toContain("disabled");
       expect(stats.stats).not.toHaveBeenCalled();
       expect(await command("verify")).toContain("disabled");
+      expect(await command("verify", false, epicId)).toContain("disabled");
+      expect(stats.claimEpicAccount).not.toHaveBeenCalled();
       expect(stats.startVerification).not.toHaveBeenCalled();
       config.rocketLeagueStats = true;
       expect(await command("verify")).toContain("same browser");
       expect(stats.startVerification).toHaveBeenCalledWith("guild-1", "caller");
+      expect(await command("verify", false, epicId)).toContain("self-reported Epic account");
+      expect(stats.claimEpicAccount).toHaveBeenCalledWith("guild-1", "caller", epicId);
+      expect(stats.startVerification).toHaveBeenCalledTimes(1);
+      stats.claimEpicAccount.mockResolvedValueOnce({ code: "private-legacy-code", player });
+      expect(await command("verify", false, epicId)).toContain("private-legacy-code");
+      stats.claimEpicAccount.mockRejectedValueOnce(new Error("private-relay-error"));
+      expect(await command("verify", false, epicId)).toBe("Could not link your Epic account. Please try again.");
       const button = {
         customId: "rl-verify:test-request", deferReply: jest.fn(), editReply: jest.fn(),
         guildId: "guild-1", user: { id: "caller" },

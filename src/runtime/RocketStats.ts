@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Pool, PoolClient } from "pg";
-import { object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
+import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 
@@ -145,21 +145,65 @@ export class RocketStats {
     if (!snowflake(guild) || !snowflake(user) || !playerId(player) || !this.enabled(guild) || !this.pool) {
       throw new Error("A verified platform ID and enabled private stats are required.");
     }
-    await this.bindMember(this.pool, guild, user, player, randomUUID());
+    await this.guildTransaction(guild, (client) => this.bindMember(client, guild, user, player, randomUUID()));
   }
 
-  private async bindMember(db: Pool | PoolClient, guild: string, user: string, player: string, link: string) {
-    const result = await db.query<{ link: string }>(
+  private guildTransaction<T>(guild: string, run: (client: PoolClient) => Promise<T>): Promise<T> {
+    return this.transaction(async (client) => {
+      // Also serialize ownership changes when the requested account has no membership row yet.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [guild]);
+      return run(client);
+    });
+  }
+
+  private async bindMember(db: PoolClient, guild: string, user: string, player: string, link: string,
+    selfReported = false) {
+    if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
+    const epic = normalizeEpicPlayerId(player);
+    if (epic) {
+      // Historic manual links can use different capitalization. Their device and relay retain the original spelling.
+      const existing = await db.query<{ discord_id: string; player_id: string }>(
+        "SELECT discord_id,player_id FROM norm_stats.members WHERE guild_id=$1 AND lower(player_id)=lower($2)",
+        [guild, epic]
+      );
+      if (existing.rows.some(row => row.discord_id !== user)) {
+        throw new VerificationError("This game account is already linked in this server. Ask a Bot Admin for help.");
+      }
+      player = existing.rows[0]?.player_id ?? player;
+    }
+    const result = await db.query<{ link: string; player_id: string }>(
       `
-      INSERT INTO norm_stats.members(id, guild_id, discord_id, player_id, link) VALUES($1,$2,$3,$4,$5)
-      ON CONFLICT(guild_id, discord_id) DO UPDATE SET link=coalesce(norm_stats.members.link, EXCLUDED.link)
-      WHERE norm_stats.members.player_id=EXCLUDED.player_id RETURNING link`,
-      [randomUUID(), guild, user, player, link]
+      INSERT INTO norm_stats.members AS m(id, guild_id, discord_id, player_id, link, self_reported)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+        link=coalesce(m.link, EXCLUDED.link), self_reported=m.self_reported AND EXCLUDED.self_reported
+      WHERE m.player_id=EXCLUDED.player_id RETURNING link, player_id`,
+      [randomUUID(), guild, user, player, link, selfReported]
     );
     if (!result.rowCount) {
       throw new VerificationError("A different account is already linked. Ask a Bot Admin for help.");
     }
-    return result.rows[0].link;
+    return result.rows[0];
+  }
+
+  async claimEpicAccount(guild: string, user: string, input: string) {
+    if (!snowflake(guild) || !snowflake(user) || !this.pool || !this.enabled(guild)) {
+      throw new VerificationError("Private Rocket League stats are disabled.");
+    }
+    const player = normalizeEpicPlayerId(input);
+    if (!player) throw new VerificationError("Enter the 32-character Epic Account ID from your Epic account settings.");
+    return this.guildTransaction(guild, async (client) => {
+      const member = await this.bindMember(client, guild, user, player, randomUUID(), true);
+      if (member.player_id === player) {
+        try {
+          const result = await this.relay("epic-link", { guild, link: member.link, playerId: player, user }, 2);
+          return { player, url: this.validateLink(result.url, "/verify/epic-companion") } as const;
+        } catch (error) {
+          if (!(error instanceof RelayError) || ![404, 405].includes(error.status)) throw error;
+        }
+      }
+      const code = await this.pairingCode(guild, user, member.link, member.player_id);
+      return { code, player: member.player_id } as const;
+    });
   }
 
   private validateLink(value: unknown, path: string): string {
@@ -178,9 +222,7 @@ export class RocketStats {
     if (!snowflake(guild) || !snowflake(user) || !this.enabled(guild) || !this.pool) {
       throw new VerificationError("Private Rocket League stats are disabled.");
     }
-    return this.transaction(async (client) => {
-      // Serialize a new request with unlink and guild disable even when no membership exists yet.
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [guild]);
+    return this.guildTransaction(guild, async (client) => {
       if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
       const result = await this.relay("verify", { guild, user }, 2);
       const { id, expires } = result;
@@ -212,7 +254,7 @@ export class RocketStats {
     if (!uuid(id) || !this.pool || !this.enabled(guild)) {
       throw new VerificationError("Private Rocket League stats are disabled or the request has expired.");
     }
-    return this.transaction(async (client) => {
+    return this.guildTransaction(guild, async (client) => {
       const pending = await client.query(
         `
         SELECT 1 FROM norm_stats.verifications WHERE guild_id=$1 AND discord_id=$2
@@ -229,7 +271,7 @@ export class RocketStats {
       if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
       let link: string;
       try {
-        link = await this.bindMember(client, guild, user, verified, id);
+        link = (await this.bindMember(client, guild, user, verified, id)).link;
       } catch (error) {
         if (object(error) && error.code === "23505") {
           throw new VerificationError("This game account is already linked in this server. Ask a Bot Admin for help.");
@@ -251,16 +293,19 @@ export class RocketStats {
         [guild, user]
       );
       if (!rows[0]?.link) throw new Error("Ask a Bot Admin to verify your Rocket League account.");
-      const data = await this.relay("enroll", { guild, link: rows[0].link, playerId: rows[0].player_id, user });
-      if (typeof data.code !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.code)) throw new Error("Invalid code.");
-      return this.origin + " " + data.code;
+      return this.pairingCode(guild, user, rows[0].link, rows[0].player_id);
     });
+  }
+
+  private async pairingCode(guild: string, user: string, link: string, player: string) {
+    const data = await this.relay("enroll", { guild, link, playerId: player, user });
+    if (typeof data.code !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(data.code)) throw new Error("Invalid code.");
+    return this.origin + " " + data.code;
   }
 
   private async retire(guild: string, user?: string): Promise<void> {
     if (!this.pool) throw new Error("Private stats are unavailable.");
-    await this.transaction(async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [guild]);
+    await this.guildTransaction(guild, async (client) => {
       await client.query(
         `
         WITH retired AS (DELETE FROM norm_stats.verifications WHERE guild_id=$1
