@@ -1,5 +1,5 @@
 /* eslint-disable max-len */
-import { ChatInputCommandInteraction, MessageFlags } from "discord.js";
+import { ChatInputCommandInteraction } from "discord.js";
 import type { ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
 import * as fs from "fs";
 import { GuildContext } from "../runtime/types";
@@ -235,7 +235,7 @@ function buildNormResponseRequest(
   const baseRequest: ResponseCreateParamsNonStreaming = {
     conversation: conversationId,
     instructions:
-      "This shared chat has no access to personal synced Rocket League stats. Never invent those numbers, search the web for them, or claim to have looked them up here. You can discuss general Rocket League topics and work with numbers the speaker supplies. Players can check their synced totals with /rl stats in an enabled server.",
+      "No personal Rocket League stats were retrieved for this answer. Never invent synced totals, search the web for them, or claim to have looked them up. You can discuss general Rocket League topics and work with numbers the speaker supplies. Players can check their synced totals with /rl stats in an enabled server.",
     model: normModel,
     parallel_tool_calls: true,
     service_tier: "default",
@@ -599,7 +599,6 @@ async function tryRocketStatsQuestion(
       answer = result.completion.output_text?.trim() || "I couldn't answer from your synced stats. Try /rl stats.";
     }
   } catch (error) {
-    // The decision may be incomplete or the lookup unavailable. Keep this question out of shared chat.
     const status = getOpenAIErrorDetails(error).status;
     console.warn(`${normLogPrefix(context)} ${stage} failed${status ? ` (HTTP ${status})` : ""}.`);
     answer = "I couldn't process this question right now. Try again, or use /rl stats for your synced totals.";
@@ -607,7 +606,7 @@ async function tryRocketStatsQuestion(
   const chunks = chunkMessage(sanitizeDiscordText(answer));
   await responder.edit({ allowedMentions: { parse: [] }, content: chunks.shift()! });
   for (const content of chunks) {
-    await responder.followUp({ allowedMentions: { parse: [] }, content, flags: MessageFlags.Ephemeral });
+    await responder.followUp({ allowedMentions: { parse: [] }, content });
   }
   return { handled: true, notice };
 }
@@ -655,28 +654,13 @@ export async function handleEasterEggSlashInteraction(
             prompt,
             attachments,
             {
-              edit: async (payload) => {
-                if (!readOwnRocketStats) return responder.edit(payload);
-                // Discord fixes visibility on defer. Resolve the private original first so the next message can be public.
-                await responder.edit("Posting my reply in this channel…");
-                await responder.followUp(typeof payload === "string" ? { content: payload } : payload);
-                try {
-                  await context.scheduler.enqueue(() => interaction.deleteReply(), {
-                    label: "norm-remove-acknowledgement",
-                    priority: "normal",
-                    rateLimitKey: `interaction:${interaction.id}`,
-                  });
-                } catch {
-                  // The public reply succeeded. Still deliver any remaining text and attachments.
-                  console.warn(`${normLogPrefix(context)} Could not remove the temporary Discord acknowledgement.`);
-                }
-              },
+              edit: responder.edit,
               followUp: (content) => responder.followUp({ allowedMentions: { parse: [] }, content }),
             },
             actor
           );
         }
-        if (stats?.notice) await responder.followUp({ content: stats.notice, flags: MessageFlags.Ephemeral });
+        if (stats?.notice) await responder.followUp({ content: stats.notice });
       });
       break;
     }

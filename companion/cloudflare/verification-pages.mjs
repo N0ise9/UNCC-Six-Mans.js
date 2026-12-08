@@ -45,7 +45,7 @@ export function companionPage(selfReported = false) {
     <div class="verify-actions">
     <a id="open" class="button primary" hidden>Open Norm Companion App</a>
     <a class="button secondary" href="/download/Norm%20Companion%20App.exe" download>Download for Windows</a></div>
-    <p>Choose <strong>Open Norm Companion App</strong> and allow your browser to open it. In the app, check the player ID and choose <strong>Yes</strong> to sync future recordings. If the setup wizard is open, choose <strong>Finish setup</strong>. After playing with that account, check your private totals with <strong>/rl stats</strong> in Discord.</p>`, selfReported ? "epic-claim" : "launch");
+    <p>Choose <strong>Open Norm Companion App</strong> and allow your browser to open it. In the app, check the player ID and choose <strong>Yes</strong> to sync future recordings. If the setup wizard is open, choose <strong>Finish setup</strong>. After playing with that account, use <strong>/rl stats</strong> to post your totals in the Discord channel.</p>`, selfReported ? "epic-claim" : "launch");
 }
 export function providerComplete() {
   return page("Signed in", "<p>Return to Norm’s private reply to <strong>/rl verify</strong> in Discord. Choose <strong>Confirm account</strong> and open it in the same browser you used to sign in.</p><p>Review the player and Discord account, then choose <strong>Link these accounts</strong>.</p>");

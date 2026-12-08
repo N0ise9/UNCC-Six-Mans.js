@@ -359,7 +359,7 @@ export class RocketStats {
       [guild, user]
     );
     const r = result.rows[0];
-    if (!Number(r.captures)) return "No private Rocket League stats have synced for you in this server yet.";
+    if (!Number(r.captures)) return "No Rocket League stats have synced for you in this server yet.";
     return [
       "Your recorded Rocket League stats",
       r.captures + " recordings · " + r.finished + " with a recorded finish",

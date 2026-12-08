@@ -48,7 +48,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
 
   const norm = new SlashCommandBuilder()
     .setName("norm")
-    .setDescription("Ask Norm anything.")
+    .setDescription("Ask Norm a question and get a reply in this channel.")
     .addStringOption((opt) => opt.setName("prompt").setDescription("What do you want to say?").setRequired(true))
     .addAttachmentOption((opt) => opt.setName("file1").setDescription("Optional image or file 1"))
     .addAttachmentOption((opt) => opt.setName("file2").setDescription("Optional image or file 2"))
@@ -57,7 +57,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
 
   const rocketLeague = new SlashCommandBuilder()
     .setName("rl")
-    .setDescription("Manage your private Rocket League stats from Norm Companion App.")
+    .setDescription("Link Norm Companion App and share your Rocket League stats.")
     .addSubcommand((sub) =>
       sub
         .setName("verify")
@@ -90,10 +90,10 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .addSubcommand((sub) =>
       sub
         .setName("revoke")
-        .setDescription("Bot Admin: revoke a member's private stats access.")
+        .setDescription("Bot Admin: revoke a member's Rocket League stats access.")
         .addUserOption((opt) => opt.setName("member").setDescription("Member to revoke").setRequired(true))
     )
-    .addSubcommand((sub) => sub.setName("stats").setDescription("View your own synchronized stats privately."))
+    .addSubcommand((sub) => sub.setName("stats").setDescription("Post your synced totals in this channel."))
     .toJSON();
 
   const setup = new SlashCommandBuilder()
@@ -150,7 +150,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
               .setRequired(false)
           )
           .addBooleanOption((option) =>
-            option.setName("rocket_league_stats").setDescription("Enable private Rocket League stats for this server")
+            option.setName("rocket_league_stats").setDescription("Enable synced Rocket League stats for this server")
           )
           .addBooleanOption((option) =>
             option

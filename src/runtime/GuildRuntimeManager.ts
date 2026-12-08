@@ -278,7 +278,6 @@ export class GuildRuntimeManager {
     }
 
     if (interaction.commandName === "rl") {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await this.handleRocketStats(interaction, interaction.guildId);
       return;
     }
@@ -399,7 +398,7 @@ export class GuildRuntimeManager {
         await interaction.reply({
           content:
             "Ask again with /norm and enter your question in the prompt field. " +
-            "Norm can now look up your own Rocket League stats automatically.",
+            "Norm now posts stats answers in the channel.",
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -413,15 +412,11 @@ export class GuildRuntimeManager {
         status: "processed",
         username: interaction.user.username,
       });
-      if (context.config.rocketLeagueStats && this.rocketStats.configured) {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        await handleEasterEggSlashInteraction(context, interaction, () =>
-          this.rocketStats.stats(context.guildId, interaction.user.id)
-        );
-      } else {
-        await interaction.deferReply();
-        await handleEasterEggSlashInteraction(context, interaction);
-      }
+      await interaction.deferReply();
+      const readOwnRocketStats = context.config.rocketLeagueStats && this.rocketStats.configured
+        ? () => this.rocketStats.stats(context.guildId, interaction.user.id)
+        : undefined;
+      await handleEasterEggSlashInteraction(context, interaction, readOwnRocketStats);
     }
   }
 
@@ -516,7 +511,7 @@ export class GuildRuntimeManager {
             `Guild: ${config.guildId}`,
             `Enabled: ${config.enabled}`,
             `Role pings: ${config.enableRolePing ?? false}`,
-            `Private Rocket League stats: ${config.rocketLeagueStats === true}`,
+            `Rocket League stats: ${config.rocketLeagueStats === true}`,
             `Match types: ${config.enabledMatchSizes.map((matchSize) => formatMatchSizeLabel(matchSize)).join(", ")}`,
             `Queue channel: ${config.queueChannelId}`,
             `Leaderboard channel: ${config.leaderboardChannelId}`,
@@ -649,8 +644,10 @@ export class GuildRuntimeManager {
   }
 
   private async handleRocketStats(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
-    const responder = createScheduledCommandResponder(interaction, this.scheduler, "private-stats");
     const action = interaction.options.getSubcommand();
+    if (action === "stats") await interaction.deferReply();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const responder = createScheduledCommandResponder(interaction, this.scheduler, "rocket-league");
     const epicId = action === "verify" ? interaction.options.getString("epic_id") : null;
     let reply: string;
     let components: BaseMessageOptions["components"];
@@ -659,17 +656,17 @@ export class GuildRuntimeManager {
       const isRevocation = action === "revoke" || action === "unlink";
       const config = !isRevocation && this.rocketStats.configured ? this.configStore.getGuildConfig(guildId) : null;
       if (!this.rocketStats.configured) {
-        reply = "Private Rocket League sync is unavailable on this bot host.";
+        reply = "Rocket League sync is unavailable on this bot host.";
       } else if (memberAction && !(await this.hasSetupBotAdminRole(interaction))) {
         reply = "You need the Bot Admin role to manage verified game identities.";
       } else if (action === "revoke") {
         await this.rocketStats.unlink(guildId, interaction.options.getUser("member", true).id);
-        reply = "Private stats access revoked for that member.";
+        reply = "Rocket League stats access revoked for that member.";
       } else if (action === "unlink") {
         await this.rocketStats.unlink(guildId, interaction.user.id);
         reply = "Norm Companion App is disconnected from this server.";
       } else if (!config?.enabled || !config.rocketLeagueStats) {
-        reply = "Private Rocket League stats are disabled for this server.";
+        reply = "Rocket League stats are disabled for this server.";
       } else if (epicId !== null) {
         const claim = await this.rocketStats.claimEpicAccount(guildId, interaction.user.id, epicId);
         reply = `Your self-reported Epic account for this server is \`${claim.player}\`. `;
@@ -717,13 +714,13 @@ export class GuildRuntimeManager {
         reply = "Could not start self-service verification. Try again or ask a Bot Admin to use /rl authorize.";
       } else if (action === "pair") {
         reply = "Could not create a pairing code. Ask a Bot Admin to verify your account, then try again.";
-      } else reply = "Could not complete your private stats request. Please try again.";
+      } else reply = "Could not complete your Rocket League request. Please try again.";
     }
     try {
       await responder.edit({ allowedMentions: { parse: [] }, components, content: reply });
     } catch {
       // Discord errors can carry the original request body, including a pairing code.
-      throw new Error("The private Rocket League reply could not be delivered.");
+      throw new Error("The Rocket League reply could not be delivered.");
     }
   }
 

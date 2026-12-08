@@ -109,7 +109,7 @@ export function statsAnswerRequest(
     ],
     instructions: [
       persona,
-      "You are replying privately. Address the player directly in the second person.",
+      "Your answer will appear in the Discord channel. Address the player who asked in the second person.",
       "Use the returned Rocket League totals. Explain when a requested metric is unavailable.",
       "Never infer a win from a recorded finish.",
     ].join(" "),

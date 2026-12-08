@@ -14,9 +14,9 @@ The bot uses one shared Discord client and one shared outbound work scheduler so
 
 ## Norm Companion App
 
-Norm Companion App is an optional Windows tray app that records the selected player's Rocket League stats across games. Players can pair it with a server for private stat lookups. Early departures produce partial recordings. Six Mans results and MMR still come from the manual reporting buttons.
+Norm Companion App is an optional Windows tray app that records the selected player's Rocket League stats across games. Players can pair it with a server and post their synced totals in a channel with `/rl stats`. Early departures produce partial recordings. Six Mans results and MMR still come from the manual reporting buttons.
 
-In a server with private stats enabled, Epic players can enter their own Epic Account ID in the optional `epic_id` field of `/rl verify`. Norm treats that ID as self-reported. Running the command without the field opens the provider sign-in flow.
+In a server with Rocket League stats enabled, Epic players can enter their own Epic Account ID in the optional `epic_id` field of `/rl verify`. Norm treats that ID as self-reported. Running the command without the field opens the provider sign-in flow.
 
 Run `npm run cloudflare:setup` on the Windows bot host to build the companion and publish its download and HTTPS relay on your Cloudflare account. Capture defaults to 120 Hz. Players can also choose 90, 60, 45, or 30 Hz. Paired companions upload compressed batches about every five minutes, and Norm stores them in the dedicated PostgreSQL database. [Norm Companion App setup](companion/README.md)
 
@@ -237,7 +237,7 @@ Current command behavior:
 - commands are registered per guild, not globally
 - `/norm` uses a stored conversation per guild for channel chat
 - `/norm` supports up to three optional image or file attachments
-- In servers with Rocket League stats enabled, players can ask `/norm` about their own synced totals. Norm retrieves the figures when the question calls for them and delivers the stats answer privately, outside the shared conversation.
+- In servers with Rocket League stats enabled, players can ask `/norm` about their own synced totals. When a question calls for those figures, Norm sends them to OpenAI and posts the answer in the chat channel.
 - `/norm` is an optional feature and only works when a `chat_channel` is configured
 - `/norm` uses `gpt-6.2-astra` through the Responses API for text, attachment analysis, and web search
 - image generation and editing use `gpt-image-2.6-sunburst` through the Responses image generation tool

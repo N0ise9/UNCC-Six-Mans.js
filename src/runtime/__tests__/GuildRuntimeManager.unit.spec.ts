@@ -254,7 +254,7 @@ describe("GuildRuntimeManager", () => {
       return { ask, charge, create, manager, stats };
     }
 
-    it("reads only the caller's totals and keeps the result and reply out of shared history", async () => {
+    it("posts the caller's totals and all answer chunks in the channel without sharing the lookup with another caller", async () => {
       const { ask, charge, create, manager, stats } = chat();
       const reasoning = { id: "reason-1", type: "reasoning", summary: [], encrypted_content: "opaque-fixture" };
       create.mockResolvedValueOnce({ output: [reasoning, lookup], status: "completed", usage })
@@ -282,10 +282,13 @@ describe("GuildRuntimeManager", () => {
           expect(options).toEqual({ maxRetries: 0 });
         }
         expect(charge.mock.calls.reduce((sum, [, delta]) => sum + delta.tokens, 0)).toBe(24);
-        expect(reply.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(reply.deferReply).toHaveBeenCalledWith();
         expect(JSON.stringify(reply.editReply.mock.calls)).toContain("14 goals");
         expect(reply.followUp).toHaveBeenCalled();
-        for (const [part] of reply.followUp.mock.calls) expect(part.flags).toBe(MessageFlags.Ephemeral);
+        for (const [part] of reply.followUp.mock.calls) {
+          expect(part.content).toBeTruthy();
+          expect((part.flags ?? 0) & MessageFlags.Ephemeral).toBe(0);
+        }
         expect(reply.deleteReply).not.toHaveBeenCalled();
 
         create.mockResolvedValueOnce({ output_text: "CHAT", status: "completed", usage })
@@ -295,11 +298,10 @@ describe("GuildRuntimeManager", () => {
         const [ordinary] = create.mock.calls.at(-1)!;
         expect(ordinary.conversation).toBe("guild-conversation");
         expect(JSON.stringify(create.mock.calls.slice(2))).not.toContain("14 goals");
-        expect(JSON.stringify(general.followUp.mock.calls)).toContain("Rotation is about covering teammates.");
-        for (const [part] of general.followUp.mock.calls) expect(part.flags).not.toBe(MessageFlags.Ephemeral);
-        expect(general.deleteReply).toHaveBeenCalledTimes(1);
-        expect(general.editReply.mock.invocationCallOrder[0]).toBeLessThan(general.followUp.mock.invocationCallOrder[0]);
-        expect(general.followUp.mock.invocationCallOrder[0]).toBeLessThan(general.deleteReply.mock.invocationCallOrder[0]);
+        expect(general.deferReply).toHaveBeenCalledWith();
+        expect(general.editReply).toHaveBeenCalledWith("Rotation is about covering teammates.");
+        expect(general.followUp).not.toHaveBeenCalled();
+        expect(general.deleteReply).not.toHaveBeenCalled();
       } finally {
         await manager.dispose();
       }
@@ -340,11 +342,12 @@ describe("GuildRuntimeManager", () => {
       }
     });
 
-    it("remembers a private clarification only for the player being asked", async () => {
+    it("asks for clarification in the channel and remembers it only for the player being asked", async () => {
       const { ask, create, manager, stats } = chat();
       try {
         create.mockResolvedValueOnce({ output_text: "CLARIFY", status: "completed", usage });
         const clarification = await ask("Can you check those numbers?", "clarify-player");
+        expect(clarification.deferReply).toHaveBeenCalledWith();
         expect(JSON.stringify(clarification.editReply.mock.calls)).toContain("Rocket League");
         expect(stats).not.toHaveBeenCalled();
         create.mockResolvedValueOnce({ output: [lookup], status: "completed", usage })
@@ -372,7 +375,7 @@ describe("GuildRuntimeManager", () => {
         const reply = await ask("How are my stats?");
         expect(stats).not.toHaveBeenCalled();
         expect(create).toHaveBeenCalledTimes(1);
-        expect(reply.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        expect(reply.deferReply).toHaveBeenCalledWith();
         expect(reply.editReply).toHaveBeenCalledTimes(1);
         expect(reply.followUp).not.toHaveBeenCalled();
       } finally {
@@ -380,13 +383,14 @@ describe("GuildRuntimeManager", () => {
       }
     });
 
-    it("keeps a failed stats lookup private and omits the database error", async () => {
+    it("posts a failed stats lookup in the channel and omits the database error", async () => {
       const { ask, create, manager, stats } = chat();
       stats.mockRejectedValueOnce(new Error("postgres-connection-detail"));
       create.mockResolvedValueOnce({ output: [lookup], status: "completed", usage })
         .mockResolvedValueOnce({ output_text: "Your stats are unavailable right now.", status: "completed", usage });
       try {
         const reply = await ask("What were my shooting stats?", "player-2");
+        expect(reply.deferReply).toHaveBeenCalledWith();
         expect(stats).toHaveBeenCalledWith("guild-1", "player-2");
         for (const [request] of create.mock.calls) expect(request).not.toHaveProperty("conversation");
         expect(JSON.stringify(create.mock.calls)).not.toContain("postgres-connection-detail");
@@ -397,9 +401,26 @@ describe("GuildRuntimeManager", () => {
         await manager.dispose();
       }
     });
+
+    it("posts stats budget notices in the channel", async () => {
+      const { ask, charge, create, manager } = chat();
+      charge.mockImplementationOnce(() => { throw new Error("test ledger unavailable"); });
+      create.mockResolvedValueOnce({ output: [lookup], status: "completed", usage })
+        .mockResolvedValueOnce({ output_text: "You scored 14 goals.", status: "completed", usage });
+      try {
+        const reply = await ask("How many goals have I scored?", "budget-player");
+        expect(reply.deferReply).toHaveBeenCalledWith();
+        expect(reply.followUp).toHaveBeenCalledTimes(1);
+        const notice = reply.followUp.mock.calls[0][0];
+        expect(notice.content).toContain("budget");
+        expect((notice.flags ?? 0) & MessageFlags.Ephemeral).toBe(0);
+      } finally {
+        await manager.dispose();
+      }
+    });
   });
 
-  it("keeps private Rocket League linking scoped to the caller and revokes while disabled", async () => {
+  it("posts Rocket League totals publicly while keeping linking, unlinking and admin actions private", async () => {
     const config = { ...createConfig("guild-1"), rocketLeagueStats: false };
     const store = { getGuildConfig: () => config } as unknown as GuildConfigStore;
     const epicId = "0123456789abcdef0123456789abcdef";
@@ -420,7 +441,7 @@ describe("GuildRuntimeManager", () => {
         player: "Steam|76561198000000001|0", status: "confirmed", url: "https://relay.example.org/verify/companion#test",
       })),
       pair: jest.fn(async () => "private-test-code"),
-      stats: jest.fn(async () => "Private personal totals"),
+      stats: jest.fn(async () => "Your recorded Rocket League stats"),
       unlink: jest.fn(async () => undefined),
     };
     const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, store, new DiscordWorkScheduler(1, 0),
@@ -441,7 +462,8 @@ describe("GuildRuntimeManager", () => {
         },
       };
       await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
-      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      if (action === "stats") expect(interaction.deferReply).toHaveBeenCalledWith();
+      else expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
       return interaction.editReply.mock.calls[0][0].content;
     }
     try {
@@ -477,8 +499,12 @@ describe("GuildRuntimeManager", () => {
       expect(stats.authorize).toHaveBeenCalledWith("guild-1", "verified", "Epic|123|0");
       expect(await command("pair")).toContain("private-test-code");
       expect(stats.pair).toHaveBeenCalledWith("guild-1", "caller");
-      expect(await command("stats")).toBe("Private personal totals");
+      expect(await command("stats")).toBe("Your recorded Rocket League stats");
       expect(stats.stats).toHaveBeenCalledWith("guild-1", "caller");
+      stats.stats.mockRejectedValueOnce(new Error("internal-database-detail"));
+      const statsError = await command("stats");
+      expect(statsError).toMatch(/try again/i);
+      expect(statsError).not.toContain("internal-database-detail");
       stats.pair.mockRejectedValueOnce(new Error("private-error-payload"));
       expect(await command("pair")).not.toContain("private-error-payload");
       config.rocketLeagueStats = false;
@@ -1925,7 +1951,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSlashCommand(interaction);
 
       expect(interaction.deferReply).toHaveBeenCalledTimes(1);
-      expect(handlerSpy).toHaveBeenCalledWith(context, interaction);
+      expect(handlerSpy).toHaveBeenCalledWith(context, interaction, undefined);
       expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining("Destroyer | /norm | PROCESSED | OpenAI"));
     } finally {
       infoSpy.mockRestore();

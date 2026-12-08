@@ -84,7 +84,7 @@ try {
   assert.equal(await upload(records), 200);
   assert.equal(await host.syncOnce(), 3);
   assert.match(await host.stats(guild, user), /2 goals/);
-  assert.match(await host.stats(guild, other), /No private/);
+  assert.match(await host.stats(guild, other), /No Rocket League stats have synced/);
   assert.equal(await upload(batch(3, false)), 200);
   await host.syncOnce();
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
