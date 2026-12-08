@@ -2,6 +2,9 @@
 .env.test.local
 __pycache__/
 data/
+norm-relay.sqlite
+norm-relay.sqlite-shm
+norm-relay.sqlite-wal
 release/
 .vscode/settings.json
 node_modules

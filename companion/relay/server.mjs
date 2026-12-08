@@ -1,0 +1,186 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createReadStream, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
+
+const hash = value => createHash('sha256').update(value).digest();
+const secret = () => randomBytes(32).toString('base64url');
+const isSecret = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{43}$/.test(v);
+const fail = status => { throw Object.assign(new Error('Request rejected'), { status }); };
+const day = 86400000;
+const maxBody = 48 * 1024;
+const appName = 'Norm Companion App';
+const downloadName = appName + '.exe';
+const downloadPath = '/download/' + encodeURIComponent(downloadName);
+async function jsonBody(req) {
+  if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415);
+  if (Number(req.headers['content-length']) > maxBody) fail(413);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBody) fail(413);
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (object(body)) return body;
+  } catch { /* invalid JSON */ }
+  fail(400);
+}
+
+export function createRelay({ filename, adminKey, downloadFile }) {
+  if (!adminKey || Buffer.byteLength(adminKey) < 32) throw new Error('Set a random NORM_RELAY_KEY of at least 32 bytes.');
+  const adminHash = hash(adminKey);
+  const db = new DatabaseSync(filename);
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;');
+  db.exec([
+    'CREATE TABLE IF NOT EXISTS links (link TEXT PRIMARY KEY, guild TEXT NOT NULL, user TEXT NOT NULL, player TEXT NOT NULL,',
+    'code BLOB UNIQUE, expires INTEGER, token BLOB UNIQUE);',
+    'CREATE TABLE IF NOT EXISTS revoked (link TEXT PRIMARY KEY, expires INTEGER NOT NULL);',
+    'CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT, link TEXT NOT NULL REFERENCES links(link) ON DELETE CASCADE,',
+    'capture TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(link,capture,seq));',
+    'CREATE INDEX IF NOT EXISTS pending_age ON pending(created);',
+  ].join(' '));
+  const prep = sql => db.prepare(sql);
+  const execTx = fn => {
+    db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); db.exec('COMMIT'); return result; }
+    catch (error) { db.exec('ROLLBACK'); throw error; }
+  };
+  const insert = prep('INSERT INTO pending(link,capture,seq,data,created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING');
+  const findToken = prep('SELECT link FROM links WHERE token=?');
+  const revoked = prep('SELECT 1 FROM revoked WHERE link=?');
+  const revoke = link => {
+    prep('INSERT OR REPLACE INTO revoked VALUES(?,?)').run(link, Date.now() + day);
+    prep('DELETE FROM links WHERE link=?').run(link);
+  };
+  const cleanup = () => {
+    prep('DELETE FROM pending WHERE created < ?').run(Date.now() - 7 * day);
+    prep('UPDATE links SET code=NULL WHERE expires < ? AND code IS NOT NULL').run(Date.now());
+    prep('DELETE FROM links WHERE token IS NULL AND code IS NULL').run();
+    prep('DELETE FROM revoked WHERE expires < ?').run(Date.now());
+  };
+  cleanup();
+  const timer = setInterval(cleanup, 60000).unref();
+  // Limit requests before reading/parsing data. Fixed-size maps bound unauthenticated memory use.
+  const budgets = new Map();
+  const limit = (key, allowance) => {
+    const bucket = Math.floor(Date.now() / 60000);
+    const old = budgets.get(key);
+    const used = old?.bucket === bucket ? old.used + 1 : 1;
+    if (used > allowance || (!old && budgets.size >= 8192)) fail(429);
+    budgets.set(key, { bucket, used });
+  };
+  const sweep = setInterval(() => {
+    const now = Math.floor(Date.now() / 60000);
+    for (const [k, v] of budgets) if (v.bucket < now) budgets.delete(k);
+  }, 60000).unref();
+  const batch = prep('SELECT id,link,capture,seq,data FROM pending ORDER BY id LIMIT 200');
+  const json = (res, value, status = 200) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(value));
+  };
+  const landing = `<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>${appName}</title><h1>${appName} for Windows</h1>
+    <p>The app records your Rocket League stats while running. Private sync requires a code from Discord.
+    Right-click the tray icon and choose Close to stop.</p>
+    <p><a href="normcompanion://open">Open ${appName}</a></p>
+    <p><a href="${downloadPath}">Download for Windows</a></p></html>`;
+  const server = createServer({ maxHeaderSize: 8192, requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
+    try {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      const route = req.method + ' ' + req.url;
+      if (route === 'GET /companion' || route === 'GET ' + downloadPath || route === 'GET /download/NormCompanion.exe') {
+        if (!downloadFile) fail(404);
+        if (route === 'GET /companion') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
+          return res.end(landing);
+        }
+        const size = statSync(downloadFile).size;
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': size,
+          'Content-Disposition': `attachment; filename="${downloadName}"`,
+        });
+        return createReadStream(downloadFile).on('error', () => res.destroy()).pipe(res);
+      }
+      const bearer = (req.headers.authorization || '').match(/^Bearer ([^\s]{1,512})$/)?.[1];
+      if (req.url.startsWith('/v1/admin/')) {
+        if (!bearer || !timingSafeEqual(hash(bearer), adminHash)) fail(401);
+        const b = await jsonBody(req);
+        if (route === 'POST /v1/admin/enroll') {
+          if (!uuid(b.link) || !snowflake(b.guild) || !snowflake(b.user) || !playerId(b.playerId)) fail(400);
+          if (revoked.get(b.link)) fail(403);
+          const code = secret();
+          const result = prep('INSERT INTO links(link,guild,user,player,code,expires) VALUES(?,?,?,?,?,?) ON CONFLICT(link) DO UPDATE SET code=excluded.code, expires=excluded.expires WHERE guild=excluded.guild AND user=excluded.user AND player=excluded.player')
+            .run(b.link, b.guild, b.user, b.playerId, hash(code), Date.now() + 600000);
+          if (!result.changes) fail(409);
+          return json(res, { code });
+        }
+        if (route === 'POST /v1/admin/revoke') {
+          if (!uuid(b.link)) fail(400);
+          execTx(() => revoke(b.link));
+          return json(res, {});
+        }
+        if (route === 'POST /v1/admin/pull') {
+          return json(res, { items: batch.all().map(({ data, ...item }) => ({ ...item, record: JSON.parse(data) })) });
+        }
+        if (route === 'POST /v1/admin/ack') {
+          if (!Array.isArray(b.ids) || b.ids.length > 200 || !b.ids.every(id => Number.isSafeInteger(id) && id > 0)) fail(400);
+          const del = prep('DELETE FROM pending WHERE id=?');
+          execTx(() => b.ids.forEach(id => del.run(id)));
+          return json(res, {});
+        }
+        fail(404);
+      }
+      if (route === 'POST /v1/pair') {
+        limit('pair/global', 240);
+        const b = await jsonBody(req);
+        if (!isSecret(b.code) || !playerId(b.playerId)) fail(400);
+        const token = secret();
+        const result = prep('UPDATE links SET token=?,code=NULL WHERE code=? AND player=? AND expires>=?')
+          .run(hash(token), hash(b.code), b.playerId, Date.now());
+        if (!result.changes) fail(403);
+        return json(res, { token });
+      }
+      if (!isSecret(bearer)) fail(401);
+      const link = findToken.get(hash(bearer))?.link;
+      if (!link) fail(401);
+      if (route === 'DELETE /v1/device') {
+        // End only this device grant. A verified member can request another pairing code.
+        prep('DELETE FROM links WHERE link=?').run(link);
+        return json(res, {});
+      }
+      if (route !== 'POST /v1/records') fail(404);
+      limit(link, 180);
+      const b = await jsonBody(req);
+      if (!Array.isArray(b.records) || !b.records.length || b.records.length > 24 ||
+          !b.records.every(e => validEntry(e) && Object.keys(e).length === 3)) fail(400);
+      if (!findToken.get(hash(bearer))) fail(401); // Grant may have changed while reading the body.
+      execTx(() => {
+        for (const e of b.records) insert.run(link, e.capture, e.seq, JSON.stringify(e.record), Date.now());
+        if (prep('SELECT count(*) AS n FROM pending WHERE link=?').get(link).n > 25000 ||
+            prep('SELECT count(*) AS n FROM pending').get().n > 500000) fail(429);
+      });
+      json(res, {});
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed) json(res, { error: 'Request could not be accepted.' }, error.status ?? 500);
+    }
+  });
+  server.maxConnections = 256;
+  server.setTimeout(15000, socket => socket.destroy());
+  server.once('close', () => { clearInterval(timer); clearInterval(sweep); db.close(); });
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const app = createRelay({ filename: process.env.NORM_RELAY_DB || 'norm-relay.sqlite',
+    adminKey: process.env.NORM_RELAY_KEY, downloadFile: process.env.NORM_COMPANION_FILE });
+  app.listen(Number(process.env.PORT || 8095), process.env.NORM_RELAY_BIND || '127.0.0.1');
+  for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => app.close());
+}

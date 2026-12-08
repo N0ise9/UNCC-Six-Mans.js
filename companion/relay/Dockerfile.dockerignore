@@ -1,0 +1,7 @@
+**
+!src/
+!src/services/
+!src/services/companionProtocol.ts
+!companion/
+!companion/relay/
+!companion/relay/server.mjs

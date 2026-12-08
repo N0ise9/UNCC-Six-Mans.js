@@ -1,0 +1,73 @@
+type Fields = Record<string, unknown>;
+type Rule = (value: unknown) => boolean;
+
+export const uuid = (v: unknown): v is string =>
+  typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+export const snowflake = (v: unknown): v is string => typeof v === "string" && /^\d{17,20}$/.test(v);
+export const playerId = (v: unknown): v is string =>
+  typeof v === "string" && /^[A-Za-z0-9_-]{1,32}\|[A-Za-z0-9_.:-]{1,128}\|\d{1,3}$/.test(v);
+export const object = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v);
+const number: Rule = v => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 1e7;
+const bool: Rule = v => typeof v === "boolean";
+const team: Rule = v => v === 0 || v === 1;
+const oneOf = (values: string[]): Rule => v => typeof v === "string" && values.includes(v);
+const utc: Rule = v => {
+  if (typeof v !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z$/.test(v) ||
+      v.startsWith("0000")) return false;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === v.slice(0, 19);
+};
+const fields = (keys: string, rule: Rule): Record<string, Rule> =>
+  Object.fromEntries(keys.split(" ").map(k => [k, rule]));
+function shape(v: unknown, rules: Record<string, Rule>, required: string[] = []): boolean {
+  return object(v) && required.every(k => Object.hasOwn(v, k)) &&
+    Object.keys(v).every(k => Object.hasOwn(rules, k) && rules[k](v[k]));
+}
+const vector: Rule = v => shape(v, fields("X Y Z", number), ["X", "Y", "Z"]);
+const self: Rule = v => shape(v, {
+  ...fields("Score Goals Shots Assists Saves Touches CarTouches Demos Boost Speed", number),
+  ...fields("bHasCar bBoosting bOnGround bOnWall bPowersliding bDemolished bSupersonic", bool),
+  ...fields("Location Position", vector),
+  TeamNum: team,
+});
+const game: Rule = v => shape(v, {
+  ...fields("PlaylistId TimeSeconds blueScore orangeScore", number),
+  ...fields("bOvertime bReplay bHasWinner", bool),
+  Arena: oneOf(["Stadium_P", "Stadium_Foggy_P", "Stadium_Winter_P", "EuroStadium_P", "EuroStadium_Night_P",
+    "TrainStation_P", "TrainStation_Dawn_P", "Park_P", "Park_Night_P", "Park_Rainy_P", "Wasteland_P",
+    "Wasteland_Night_P", "NeoTokyo_Standard_P", "Underwater_P", "Farm_P", "BeckwithPark_P", "UtopiaStadium_P",
+    "UtopiaStadium_Dusk_P", "UtopiaStadium_Snow_P", "cs_p", "Beach_P", "Beach_Night_P", "CHN_Stadium_P",
+    "CHN_Stadium_Day_P", "HoopsStadium_P"]),
+});
+const rules: Record<string, Record<string, Rule>> = {
+  BallHit: { Location: vector, PostHitSpeed: number, PreHitSpeed: number },
+  BoostPickup: { BoostAmount: number, Location: vector },
+  CountdownBegin: {},
+  CrossbarHit: { BallLocation: vector, BallSpeed: number },
+  GoalScored: { GoalSpeed: number, ImpactLocation: vector, ownAssist: bool, ownGoalScored: bool, team },
+  MatchPaused: {},
+  MatchUnpaused: {},
+  RoundStarted: {},
+  StatfeedEvent: { stat: oneOf("Demolish Save EpicSave Shot Goal Assist Center Clear AerialGoal FirstTouch HatTrick"
+    .split(" ")) },
+  end: { partial: bool, reason: oneOf(["match-ended", "stopped", "disconnected", "identity-changed", "match-changed",
+    "left-match", "replay-playback", "player-left", "player-absent"]), winnerTeam: team },
+  sample: { game, self },
+  start: { gameKey: uuid, session: uuid, version: v => v === 1 },
+};
+const required: Record<string, string[]> = {
+  StatfeedEvent: ["stat"], end: ["partial", "reason"], sample: ["self", "game"], start: ["session", "version"],
+};
+export interface CaptureEntry {
+  capture: string;
+  record: Fields;
+  seq: number;
+}
+export function validEntry(v: unknown): v is CaptureEntry {
+  if (!object(v) || !uuid(v.capture) || typeof v.seq !== "number" || !Number.isSafeInteger(v.seq)
+    || v.seq < 0 || v.seq > 2147483647 || !object(v.record)) return false;
+  const r = v.record;
+  if (typeof r.kind !== "string" || !Object.hasOwn(rules, r.kind)) return false;
+  if (r.kind === "start" && (r.session !== v.capture || v.seq !== 0)) return false;
+  return shape(r, { ...rules[r.kind], kind: v => typeof v === "string", utc }, ["utc", ...(required[r.kind] ?? [])]);
+}

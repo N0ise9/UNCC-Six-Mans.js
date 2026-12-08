@@ -1,0 +1,35 @@
+name: norm-private-relay
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: companion/relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      NORM_RELAY_KEY: ${NORM_RELAY_KEY:?Set a random relay admin key}
+      NORM_COMPANION_FILE: "/download/Norm Companion App.exe"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - relay_queue:/queue
+      - type: bind
+        source: ${NORM_COMPANION_FILE:?Set the path to the Windows release on the relay host}
+        target: "/download/Norm Companion App.exe"
+        read_only: true
+        bind:
+          create_host_path: false
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      NORM_RELAY_DOMAIN: ${NORM_RELAY_DOMAIN:?Set the public hostname}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls_data:/data
+      - tls_config:/config
+volumes:
+  relay_queue:
+  tls_data:
+  tls_config:

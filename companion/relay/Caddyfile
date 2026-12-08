@@ -1,0 +1,6 @@
+{$NORM_RELAY_DOMAIN} {
+    request_body {
+        max_size 49152
+    }
+    reverse_proxy relay:8095
+}

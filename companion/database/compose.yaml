@@ -1,0 +1,24 @@
+name: norm-rocket-stats
+services:
+  postgres:
+    container_name: NormPlayerStats
+    image: postgres:16
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${NORM_STATS_PORT:-55432}:5432"
+    environment:
+      POSTGRES_DB: NormPlayerStats
+      POSTGRES_PASSWORD: ${NORM_STATS_ADMIN_PASSWORD:?Set a separate bootstrap password}
+      NORM_STATS_PASSWORD: ${NORM_STATS_PASSWORD:?Set the private stats writer password}
+    volumes:
+      - stats_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./02-login.sql:/docker-entrypoint-initdb.d/02-login.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+volumes:
+  stats_data:
+    name: NormPlayerStats_data

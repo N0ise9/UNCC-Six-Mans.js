@@ -1,0 +1,8 @@
+FROM node:24.23.0-alpine
+WORKDIR /app
+COPY src/services/companionProtocol.ts ./src/services/
+COPY companion/relay/server.mjs ./companion/relay/
+RUN mkdir /queue && chown node:node /queue
+USER node
+ENV NORM_RELAY_BIND=0.0.0.0 NORM_RELAY_DB=/queue/relay.sqlite
+CMD ["node", "companion/relay/server.mjs"]
