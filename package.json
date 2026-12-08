@@ -1,6 +1,6 @@
 {
   "name": "uncc-six-mans",
-  "version": "1.0.1",
+  "version": "3.2.1",
   "main": "build/src/index.js",
   "engines": {
     "node": ">=24.14.1 <25"
