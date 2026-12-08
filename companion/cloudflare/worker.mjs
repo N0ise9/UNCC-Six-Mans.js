@@ -83,16 +83,19 @@ async function upload(req, db, device, tokenHash, id) {
   const previous = terminal(device.receipts, id);
   if (previous) return terminalResponse(previous, hash);
   const time = now(), day = Math.floor(time / DAY);
+  // D1.bind expands a Buffer into a JS number array. Native hex encoding avoids that CPU
+  // cost, and two halves fit D1's 2,000,000-byte bound-string limit.
   // The single guarded insert and triggers account for races among revocation, retries and other devices.
   const inserted = await db.prepare(`
     INSERT INTO pending(link,batch,created,digest,body)
-    SELECT l.link,?,?,?,? FROM links l CROSS JOIN queue_budget q
+    SELECT l.link,?,?,?,CAST(unhex(?) || unhex(?) AS BLOB) FROM links l CROSS JOIN queue_budget q
     WHERE l.token=? AND q.id=1 AND l.bytes_waiting+?<=? AND q.bytes_waiting+?<=?
       AND (l.utc_day<>? OR l.accepted<?) AND (q.utc_day<>? OR q.accepted<?)
       AND (CASE WHEN q.work_day=? THEN q.charged ELSE 0 END)+4+(q.pending_count+1)*5<=?
       AND instr(l.receipts,?)=0 AND instr(l.receipts,?)=0
     ON CONFLICT(link,batch) DO NOTHING RETURNING batch`)
-    .bind(id, time, hash, body, tokenHash, body.length, DEVICE_WAITING, body.length, MAX_WAITING,
+    .bind(id, time, hash, body.toString("hex", 0, 524288), body.toString("hex", 524288),
+      tokenHash, body.length, DEVICE_WAITING, body.length, MAX_WAITING,
       day, DEVICE_DAILY, day, MAX_DAILY, day, WRITE_BUDGET, "|C" + id, "|R" + id).first();
   if (inserted) return json({ status: "pending" }, 202);
   const current = await queryLink(db, tokenHash);

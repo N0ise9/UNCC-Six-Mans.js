@@ -15,6 +15,7 @@
     "migrate": "prisma migrate dev",
     "package:windows": "npm run generate && npm run build && npm run bundle:sea && node scripts/package-windows-sea.mjs",
     "package:companion": "node scripts/build-companion.mjs",
+    "cloudflare:setup": "node scripts/setup-cloudflare.mjs",
     "test:companion": "node scripts/build-companion.mjs --test",
     "start": "tsx watch src/index.ts",
     "test": "jest --runInBand --testMatch='**/__tests__/*.unit.spec.ts' --testNamePattern=",
@@ -50,7 +51,8 @@
     "rcedit": "^5.0.2",
     "ts-jest": "^29.4.15",
     "tsx": "^4.23.15",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "wrangler": "^4.172.0"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",

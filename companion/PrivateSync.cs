@@ -86,6 +86,7 @@ namespace NormCompanion
             client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) {
                 Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 16 * 1024
             };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("NormCompanionApp/" + typeof(PrivateSync).Assembly.GetName().Version);
             Restore();
             worker = Task.Run((Func<Task>)RunAsync);
         }

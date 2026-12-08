@@ -68,10 +68,12 @@ try {
   await batch(expired, body, token, 202);
   await ask("/v2/admin/ack", { items: [{ id: expired, link: owner.link, status: "committed" }] });
   // Two individually valid large batches exceed the combined pull limit. Only one payload is returned.
-  for (let n = 0; n < 2; n++) await batch(randomUUID(), gzipSync(randomBytes(970000)), token, 202);
+  const bigBody = gzipSync(randomBytes(1048000));
+  assert.ok(bigBody.length > 1000000 && bigBody.length <= 1048576);
+  for (let n = 0; n < 2; n++) await batch(randomUUID(), bigBody, token, 202);
   const large = await ask("/v2/admin/pull", {});
   assert.equal(large.more, true); assert.equal(large.items.length, 1);
-  assert.ok(Buffer.from(large.items[0].body, "base64").length > 950000);
+  assert.deepEqual(Buffer.from(large.items[0].body, "base64"), bigBody);
   await db.prepare("UPDATE queue_budget SET accepted=10000 WHERE id=1").run();
   await batch(randomUUID(), body, token, 429);
   await db.prepare("UPDATE queue_budget SET utc_day=-1 WHERE id=1").run();

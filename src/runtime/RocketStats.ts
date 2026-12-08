@@ -106,7 +106,11 @@ export class RocketStats {
   private async relay(path: string, body: unknown, version = 1): Promise<Record<string, unknown>> {
     const response = await fetch(this.origin + "/v" + version + "/admin/" + path, {
       body: JSON.stringify(body),
-      headers: { Authorization: "Bearer " + this.key, "Content-Type": "application/json" },
+      headers: {
+        Authorization: "Bearer " + this.key,
+        "Content-Type": "application/json",
+        "User-Agent": "NormDiscordBot",
+      },
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(version === 2 ? 30000 : 8000),
