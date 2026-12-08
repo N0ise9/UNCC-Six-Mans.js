@@ -1,5 +1,7 @@
 /* eslint-disable sort-keys */
 import { XMLParser } from "fast-xml-parser";
+import { parseGameNetworkStatus } from "./GameNetworkStatus";
+import { parseStatusIoStatus } from "./StatusIoStatus";
 
 export type StatusLevel =
   | "operational"
@@ -13,8 +15,10 @@ export interface ServiceConfig {
   id: string;
   name: string;
   pageUrl: string;
-  type: "statuspage" | "generic";
-  apiUrl?: string; // For statuspage or custom JSON endpoints
+  type: "statuspage" | "generic" | "statusio" | "xbox" | "playstation" | "riot";
+  apiUrl?: string;
+  componentGroupId?: string; // Restrict a shared Statuspage to one product's component group.
+  feedOnly?: boolean; // Report unknown when the configured status feed is unavailable.
   rssUrl?: string; // Optional RSS/Atom feed
   rssUrls?: string[]; // Optional multiple RSS/Atom feeds to aggregate
   groupId?: string; // If set, this service is a child of groupId (e.g. "aws")
@@ -401,15 +405,22 @@ function statuspageToLevel(indicator?: string, overall?: string): StatusLevel {
       return "partial_outage";
     case "critical":
       return "major_outage";
+    case "maintenance":
+      return "under_maintenance";
     default:
       return "unknown";
   }
 }
 
-type StatuspageUpdate = { body: unknown; created_at: string };
+type StatuspageUpdate = {
+  affected_components?: Array<{ code: string }> | null;
+  body: unknown;
+  created_at: string;
+};
 type StatuspageIncident = {
   id: string;
   name: string;
+  components?: Array<{ id: string }>;
   impact?: string;
   status?: string;
   shortlink?: string;
@@ -420,6 +431,7 @@ type StatuspageIncident = {
   monitoring_at?: string;
 };
 type StatuspageComponent = {
+  components?: string[];
   description?: string | null;
   group?: boolean;
   group_id?: string;
@@ -435,28 +447,83 @@ type StatuspageSummary = {
   incidents?: StatuspageIncident[];
 };
 
+function incidentComponentIds(incident: StatuspageIncident): string[] {
+  const ids = incident.components?.map((component) => component.id);
+  if (ids?.length) return ids;
+  return (incident.incident_updates ?? []).flatMap((update) =>
+    (update.affected_components ?? []).map((component) => component.code)
+  );
+}
+
+function worstComponentStatus(components: StatuspageComponent[]): StatusLevel {
+  return components.reduce<StatusLevel>(
+    (level, component) => escalateStatus(level, normalizeStatusLevel(component.status) ?? "unknown"),
+    "unknown"
+  );
+}
+
+function scopeStatuspageSummary(summary: StatuspageSummary, groupId: string): StatuspageSummary | null {
+  const group = summary.components?.find((component) => component.id === groupId);
+  if (!group) return null;
+
+  const ids = new Set([groupId, ...(group.components ?? [])]);
+  const components = (summary.components ?? []).filter((component) =>
+    ids.has(component.id) || component.group_id === groupId
+  );
+  for (const component of components) ids.add(component.id);
+
+  function scopedIncidents(entries: StatuspageIncident[] = []): StatuspageIncident[] {
+    return entries.flatMap((incident) => {
+      const affected = incidentComponentIds(incident);
+      if (!affected.some((id) => ids.has(id))) return [];
+      const onlyThisGroup = affected.every((id) => ids.has(id));
+      const updates = (incident.incident_updates ?? []).filter((update) => {
+        const targets = update.affected_components;
+        return targets?.length ? targets.some((target) => ids.has(target.code)) : onlyThisGroup;
+      });
+      // A shared incident can affect games differently. Use this group's component impact for mixed incidents.
+      const scopedLevel = worstComponentStatus(components.filter((component) => affected.includes(component.id)));
+      const impact = scopedLevel === "unknown" || scopedLevel === "operational" ? "none" : scopedLevel;
+      return [{ ...incident, impact: onlyThisGroup ? incident.impact : impact, incident_updates: updates }];
+    });
+  }
+
+  return {
+    components,
+    incidents: scopedIncidents(summary.incidents),
+    scheduled_maintenances: scopedIncidents(summary.scheduled_maintenances),
+  };
+}
+
 async function fetchStatuspage(service: ServiceConfig): Promise<ServiceStatus> {
   const apiUrl = deriveStatuspageSummaryUrl(service);
   try {
     const res = await fetchWithTimeout(apiUrl);
     if (!res.ok) throw new Error(`${service.name} status API returned ${res.status}`);
-    const data: StatuspageSummary = await res.json();
-    let status = statuspageToLevel(data?.status?.indicator, data?.status?.description);
+    const raw: StatuspageSummary = await res.json();
+    const data = service.componentGroupId ? scopeStatuspageSummary(raw, service.componentGroupId) : raw;
+    if (!data) return errorStatus(service, "Component group not found");
     const nowMs = Date.now();
-    const futureScheduledMaintenances = [
-      ...(data?.incidents || []).filter((incident) => isFutureScheduledStatuspageIncident(incident, nowMs)),
-      ...(data?.scheduled_maintenances || []).filter((incident) =>
-        isFutureScheduledStatuspageIncident(incident, nowMs)
-      ),
-    ];
-    const incidents: IncidentInfo[] = [
-      ...mapActiveStatuspageIncidents(data?.incidents, nowMs),
-      ...mapActiveStatuspageIncidents(data?.scheduled_maintenances, nowMs),
-    ];
-
-    // If summary claims maintenance but none is currently in-progress or within window, treat as operational
-    if (status === "under_maintenance" && incidents.length === 0) {
-      status = "operational";
+    const entries = [...(data.incidents ?? []), ...(data.scheduled_maintenances ?? [])];
+    const incidents = mapActiveStatuspageIncidents(entries, nowMs);
+    const futureTargets = entries.filter((incident) => isFutureScheduledStatuspageIncident(incident, nowMs))
+      .map(incidentComponentIds);
+    const components = (data.components ?? []).map((component) => {
+      if (normalizeStatusLevel(component.status) !== "under_maintenance") return component;
+      const scheduled = futureTargets.some((ids) =>
+        !ids.length || ids.includes(component.id) || (component.group_id && ids.includes(component.group_id)) ||
+        component.components?.some((id) => ids.includes(id))
+      );
+      return scheduled ? { ...component, status: "operational" } : component;
+    });
+    const componentStatus = worstComponentStatus(components);
+    let status = service.componentGroupId
+      ? componentStatus
+      : statuspageToLevel(data.status?.indicator, data.status?.description);
+    if (!service.componentGroupId && !incidents.length && (status === "under_maintenance" || futureTargets.length)) {
+      status = componentStatus === "unknown" ? "operational" : componentStatus;
+    } else if (componentStatus === "under_maintenance") {
+      status = escalateStatus(status, componentStatus);
     }
 
     // Escalate overall status based on active incidents. Some Statuspage sites keep the indicator at "none"
@@ -470,12 +537,8 @@ async function fetchStatuspage(service: ServiceConfig): Promise<ServiceStatus> {
       status = escalateStatus(status, incWorst);
     }
 
-    if (incidents.length === 0 && futureScheduledMaintenances.length > 0) {
-      status = "operational";
-    }
-
     if (incidents.length === 0 && status !== "operational" && status !== "unknown") {
-      incidents.push(...synthesizeStatuspageFallbackIncidents(service, data, status));
+      incidents.push(...synthesizeStatuspageFallbackIncidents(service, { ...data, components }, status));
     }
 
     return buildStatus(service, {
@@ -1123,13 +1186,13 @@ async function fetchRSS(service: ServiceConfig): Promise<ServiceStatus> {
       feedTitle = htmlToText((feedObj.title || "").toString());
       const atomEntries = Array.isArray(feedObj.entry) ? feedObj.entry : feedObj.entry ? [feedObj.entry] : [];
       for (const e of atomEntries) entries.push(e as FeedEntry);
-    } else if (isRss(parsed)) {
-      const { channel } = parsed.rss as { channel?: { title?: string; item?: unknown | unknown[] } };
-      if (channel) {
-        feedTitle = htmlToText((channel.title || "").toString());
-        const items = Array.isArray(channel.item) ? channel.item : channel.item ? [channel.item] : [];
-        for (const i of items) entries.push(i as FeedEntry);
-      }
+    } else if (isRss(parsed) && parsed.rss?.channel && typeof parsed.rss.channel === "object") {
+      const channel = parsed.rss.channel;
+      feedTitle = htmlToText((channel.title || "").toString());
+      const items = Array.isArray(channel.item) ? channel.item : channel.item ? [channel.item] : [];
+      for (const i of items) entries.push(i as FeedEntry);
+    } else {
+      return errorStatus(service, "Invalid incident feed");
     }
 
     // Build incident info from recent entries
@@ -1702,6 +1765,27 @@ async function fetchAppleDeveloperStatus(service: ServiceConfig): Promise<Servic
 }
 
 async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
+  if (service.type !== "statuspage" && service.type !== "generic") {
+    if (!service.apiUrl) return errorStatus(service, "Missing status feed URL");
+    try {
+      const response = await fetchWithTimeout(service.apiUrl);
+      if (!response.ok) return errorStatus(service, `Status feed returned HTTP ${response.status}`);
+      const body = await response.text();
+      const result = service.type === "statusio"
+        ? parseStatusIoStatus(body, service.pageUrl)
+        : parseGameNetworkStatus(service.type, body, service.pageUrl);
+      return buildStatus(service, {
+        ...result,
+        description: htmlToText(result.description),
+        incidents: result.incidents?.map((incident) => ({
+          ...incident,
+          incident_updates: incident.incident_updates?.map((update) => ({ ...update, body: htmlToText(update.body) })),
+        })),
+      });
+    } catch {
+      return errorStatus(service, "Status feed unavailable or unreadable");
+    }
+  }
   if (service.id === "steam") {
     return await fetchSteamStatus(service);
   }
@@ -1718,7 +1802,7 @@ async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
   // For Statuspage-backed services, the JSON summary is most accurate for "current" state.
   if (service.type === "statuspage") {
     const sp = await fetchStatuspage(service);
-    if (sp.status !== "unknown") {
+    if (sp.status !== "unknown" || service.componentGroupId || service.feedOnly) {
       return sp;
     }
 
@@ -1735,7 +1819,7 @@ async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
   // For generic services, prefer RSS if provided; else simple reachability
   if (service.rssUrl || (service.rssUrls && service.rssUrls.length)) {
     const rss = await fetchRSS(service);
-    if (rss.status !== "unknown") {
+    if (rss.status !== "unknown" || service.feedOnly) {
       return rss;
     }
   }
@@ -1745,6 +1829,14 @@ async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
 // Public single-service checker for staggered polling
 export async function checkSingleService(service: ServiceConfig): Promise<ServiceStatus> {
   return await checkService(service);
+}
+
+function statuspageService(id: string, name: string, pageUrl: string): ServiceConfig {
+  return { id, name, pageUrl, type: "statuspage", feedOnly: true };
+}
+
+function incidentFeed(id: string, name: string, pageUrl: string, feedPath: string): ServiceConfig {
+  return { id, name, pageUrl, rssUrl: new URL(feedPath, pageUrl).href, type: "generic", feedOnly: true };
 }
 
 export const Categories: CategoryConfig[] = [
@@ -1850,6 +1942,7 @@ export const Categories: CategoryConfig[] = [
         rssUrl: "https://status.atlassian.com/history.atom",
         type: "statuspage",
       },
+      incidentFeed("heroku", "Heroku", "https://status.heroku.com/", "/feed"),
     ],
   },
   {
@@ -1917,6 +2010,7 @@ export const Categories: CategoryConfig[] = [
         rssUrl: "https://status.fga.dev/history.rss",
         type: "statuspage",
       },
+      incidentFeed("webex", "Cisco Webex", "https://status.webex.com/", "/history.rss"),
     ],
   },
   {
@@ -1978,6 +2072,8 @@ export const Categories: CategoryConfig[] = [
         pageUrl: "https://status.webflow.com/",
         type: "statuspage",
       },
+      statuspageService("flyio", "Fly.io", "https://status.flyio.net/"),
+      statuspageService("render", "Render", "https://status.render.com/"),
     ],
   },
   {
@@ -2045,6 +2141,11 @@ export const Categories: CategoryConfig[] = [
         pageUrl: "https://status.brex.com/",
         type: "statuspage",
       },
+      statuspageService("affirm", "Affirm", "https://status.affirm.com/"),
+      statuspageService("gocardless", "GoCardless", "https://www.gocardless-status.com/"),
+      statuspageService("klarna", "Klarna", "https://status.klarna.com/"),
+      statuspageService("kraken", "Kraken", "https://status.kraken.com/"),
+      statuspageService("wise", "Wise", "https://status.wise.com/"),
     ],
   },
   {
@@ -2164,6 +2265,10 @@ export const Categories: CategoryConfig[] = [
         rssUrl: "https://status.claude.com/history.rss",
         type: "statuspage",
       },
+      statuspageService("atlassianstatuspage", "Atlassian Statuspage", "https://metastatuspage.com/"),
+      statuspageService("expo", "Expo", "https://status.expo.dev/"),
+      statuspageService("npm", "npm", "https://status.npmjs.org/"),
+      statuspageService("python", "Python Infrastructure (including PyPI)", "https://status.python.org/"),
     ],
   },
   {
@@ -2323,6 +2428,17 @@ export const Categories: CategoryConfig[] = [
         rssUrl: "https://status.elastic.co/history.rss",
         type: "statuspage",
       },
+      statuspageService("cockroachdb", "CockroachDB Cloud", "https://status.cockroachlabs.cloud/"),
+      {
+        id: "neon",
+        name: "Neon",
+        pageUrl: "https://neonstatus.com/",
+        apiUrl: "https://neonstatus.com/1.0/status/6878fc85709daa75be6c7e3c",
+        type: "statusio",
+      },
+      statuspageService("planetscale", "PlanetScale", "https://www.planetscalestatus.com/"),
+      statuspageService("prisma", "Prisma Data Platform", "https://www.prisma-status.com/"),
+      statuspageService("upstash", "Upstash", "https://status.upstash.com/"),
     ],
   },
   {
@@ -2463,6 +2579,13 @@ export const Categories: CategoryConfig[] = [
         ],
         type: "generic",
       },
+      incidentFeed("bluesky", "Bluesky", "https://status.bsky.app/", "/history.rss"),
+      statuspageService("buffer", "Buffer", "https://status.buffer.com/"),
+      statuspageService("cloudinary", "Cloudinary", "https://status.cloudinary.com/"),
+      statuspageService("frameio", "Frame.io", "https://status.frame.io/"),
+      statuspageService("mux", "Mux", "https://status.mux.com/"),
+      statuspageService("patreon", "Patreon", "https://status.patreon.com/"),
+      statuspageService("pinterest", "Pinterest", "https://status.pinterest.com/"),
     ],
   },
   {
@@ -2492,6 +2615,120 @@ export const Categories: CategoryConfig[] = [
         rssUrl: "https://status.mapbox.com/history.rss",
         type: "statuspage",
       },
+    ],
+  },
+  {
+    name: "Gaming & Streaming",
+    services: [
+      statuspageService("faceit", "FACEIT", "https://www.faceitstatus.com/"),
+      {
+        id: "leagueoflegends-na",
+        name: "League of Legends (NA)",
+        pageUrl: "https://status.riotgames.com/?product=leagueoflegends",
+        apiUrl: "https://lol.secure.dyn.riotcdn.net/channels/public/x/status/na1.json",
+        type: "riot",
+      },
+      statuspageService("geforcenow", "NVIDIA GeForce NOW", "https://status.geforcenow.com/"),
+      {
+        id: "playstation-us",
+        name: "PlayStation Network (US)",
+        pageUrl: "https://status.playstation.com/en-us/",
+        apiUrl: "https://status.playstation.com/data/statuses/region/SCEA.json",
+        type: "playstation",
+      },
+      statuspageService("plex", "Plex", "https://status.plex.tv/"),
+      {
+        id: "roblox",
+        name: "Roblox",
+        pageUrl: "https://status.roblox.com/",
+        apiUrl: "https://api.status.io/1.0/status/59db90dbcdeb2f04dadcf16d",
+        type: "statusio",
+      },
+      {
+        ...statuspageService("rocketleague", "Rocket League", "https://status.epicgames.com/"),
+        componentGroupId: "d4t23tydt16z",
+      },
+      statuspageService("twitch", "Twitch", "https://status.twitch.com/"),
+      {
+        id: "valorant-na",
+        name: "VALORANT (NA)",
+        pageUrl: "https://status.riotgames.com/?product=valorant",
+        apiUrl: "https://valorant.secure.dyn.riotcdn.net/channels/public/x/status/na.json",
+        type: "riot",
+      },
+      {
+        id: "xbox-us",
+        name: "Xbox Network (US)",
+        pageUrl: "https://support.xbox.com/en-US/xbox-live-status",
+        apiUrl: "https://xnotify.xboxlive.com/servicestatusv6/US/en-US",
+        type: "xbox",
+      },
+    ],
+  },
+  {
+    name: "AI & Data",
+    services: [
+      statuspageService("cohere", "Cohere", "https://status.cohere.com/"),
+      {
+        id: "databricks-aws",
+        name: "Databricks on AWS",
+        pageUrl: "https://status.databricks.com/",
+        apiUrl: "https://status.databricks.com/1.0/status/5cf02dde58a00904bda41926",
+        type: "statusio",
+      },
+      incidentFeed("deepseek", "DeepSeek", "https://status.deepseek.com/", "/feed.rss?lang=en"),
+      statuspageService("groq", "GroqCloud", "https://groqstatus.com/"),
+      incidentFeed("huggingface", "Hugging Face", "https://status.huggingface.co/", "/feed"),
+      statuspageService("mistral", "Mistral AI", "https://status.mistral.ai/"),
+      statuspageService("perplexity", "Perplexity", "https://status.perplexity.com/"),
+    ],
+  },
+  {
+    name: "Education",
+    services: [
+      statuspageService("duolingo", "Duolingo", "https://status.duolingo.com/"),
+      statuspageService("instructure", "Instructure (including Canvas LMS)", "https://status.instructure.com/"),
+      statuspageService("kahoot", "Kahoot!", "https://status.kahoot.com/"),
+    ],
+  },
+  {
+    name: "Work & Productivity",
+    services: [
+      statuspageService("calendly", "Calendly", "https://calendlystatus.com/"),
+      statuspageService("grammarly", "Grammarly", "https://status.grammarly.com/"),
+      statuspageService("linear", "Linear", "https://linearstatus.com/"),
+      statuspageService("monday", "monday.com", "https://status.monday.com/"),
+      statuspageService("qualtrics", "Qualtrics", "https://status.qualtrics.com/"),
+      statuspageService("typeform", "Typeform", "https://status.typeform.com/"),
+      statuspageService("zapier", "Zapier", "https://status.zapier.com/"),
+    ],
+  },
+  {
+    name: "Privacy & Security",
+    services: [
+      statuspageService("1password", "1Password", "https://status.1password.com/"),
+      incidentFeed("bitwarden", "Bitwarden", "https://status.bitwarden.com/", "/state_feed/feed.atom"),
+      statuspageService("proton", "Proton", "https://status.proton.me/"),
+      statuspageService("tailscale", "Tailscale", "https://status.tailscale.com/"),
+    ],
+  },
+  {
+    name: "Smart Home & Fitness",
+    services: [
+      statuspageService("ecobee", "ecobee", "https://status.ecobee.com/"),
+      statuspageService("peloton", "Peloton", "https://status.onepeloton.com/"),
+      statuspageService("ring", "Ring", "https://status.ring.com/"),
+      statuspageService("strava", "Strava", "https://status.strava.com/"),
+      statuspageService("ubiquiti", "Ubiquiti", "https://status.ui.com/"),
+    ],
+  },
+  {
+    name: "Shopping & Delivery",
+    services: [
+      statuspageService("bigcommerce", "BigCommerce", "https://status.bigcommerce.com/"),
+      statuspageService("doordash", "DoorDash merchant services", "https://www.doordashstatus.com/"),
+      statuspageService("etsy", "Etsy", "https://www.etsystatus.com/"),
+      statuspageService("kickstarter", "Kickstarter", "https://status.kickstarter.com/"),
     ],
   },
 ];

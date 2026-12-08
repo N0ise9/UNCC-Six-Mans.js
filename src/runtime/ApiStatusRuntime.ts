@@ -887,45 +887,39 @@ function buildIncidentEmbed({
 }): EmbedBuilder {
   const description = truncate(service.description || service.status, 500);
   const title = truncate(`Incident - ${service.name}`, MAX_EMBED_TITLE_LENGTH);
-  const incidentUrl = incident.shortlink ?? service.pageUrl;
+  const link = selectIncidentLink(incident.shortlink, service.pageUrl);
   const embed = createIncidentEmbed({
     description,
-    incidentUrl,
+    incidentUrl: link.url,
     service,
     title,
   });
-  const incidentName = truncate(incident.name, MAX_EMBED_FIELD_NAME_LENGTH);
-  const statusPageValue = `[Status Page](${incidentUrl})`;
-  const updateFieldValue = buildIncidentUpdateFieldValue(incident);
-  const updatesFieldName = getIncidentUpdatesFieldName(incident);
-  const statusPageFieldLength = incidentName.length + statusPageValue.length;
-  const updatesFieldLength = updatesFieldName.length + updateFieldValue.length;
-  const totalLength =
-    calculateIncidentBaseLength({
-      description,
-      lastChecked: service.lastChecked,
-      serviceTitle: title,
-      status: service.status,
-    }) +
-    statusPageFieldLength +
-    updatesFieldLength;
 
   embed.addFields({
     inline: false,
-    name: incidentName,
-    value: statusPageValue,
+    name: truncate(incident.name, MAX_EMBED_FIELD_NAME_LENGTH),
+    value: link.value,
   });
 
   embed.addFields({
     inline: false,
-    name: updatesFieldName,
-    value:
-      totalLength <= MAX_EMBED_TOTAL_LENGTH
-        ? updateFieldValue
-        : truncate(updateFieldValue, MAX_EMBED_FIELD_VALUE_LENGTH),
+    name: getIncidentUpdatesFieldName(incident),
+    value: buildIncidentUpdateFieldValue(incident),
   });
 
   return embed;
+}
+
+function selectIncidentLink(shortlink: string | undefined, pageUrl: string): { url: string | null; value: string } {
+  for (const candidate of [shortlink, pageUrl]) {
+    if (typeof candidate !== "string") continue;
+    const url = URL.parse(candidate);
+    if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) continue;
+
+    const value = `[Status Page](${url.href.replace(/[()]/g, "\\$&")})`;
+    if (value.length <= MAX_EMBED_FIELD_VALUE_LENGTH) return { url: url.href, value };
+  }
+  return { url: null, value: "Status page link unavailable." };
 }
 
 function selectCanonicalIncident(service: ServiceStatus): IncidentInfo | null {
@@ -1033,7 +1027,7 @@ function createIncidentEmbed({
   title,
 }: {
   description: string;
-  incidentUrl: string;
+  incidentUrl: string | null;
   service: ServiceStatus;
   title: string;
 }): EmbedBuilder {
@@ -1048,24 +1042,6 @@ function createIncidentEmbed({
     .setTitle(title)
     .setTimestamp(service.lastChecked)
     .setURL(incidentUrl);
-}
-
-function calculateIncidentBaseLength({
-  description,
-  lastChecked,
-  serviceTitle,
-  status,
-}: {
-  description: string;
-  lastChecked: Date;
-  serviceTitle: string;
-  status: ServiceStatus["status"];
-}): number {
-  const footerText = INCIDENT_MARKER;
-  const relativeTimestamp = `<t:${Math.floor(lastChecked.getTime() / 1000)}:R>`;
-  const incidentSummary =
-    `${statusEmoji(status)} ${description || humanizeStatus(status)}\n` + `Last updated: ${relativeTimestamp}`;
-  return serviceTitle.length + incidentSummary.length + footerText.length;
 }
 
 function formatServiceLine(service: ServiceStatus): string {

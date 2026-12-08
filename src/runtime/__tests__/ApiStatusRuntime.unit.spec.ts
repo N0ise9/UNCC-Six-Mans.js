@@ -339,8 +339,12 @@ describe("ApiStatusRuntime", () => {
     const infoSpy = jest.spyOn(console, "info").mockImplementation(() => undefined);
     try {
       await runtime.registerGuild("guild", channel);
+      const failBuild = () => {
+        throw new Error("Test snapshot construction failure");
+      };
+      build.mockImplementationOnce(failBuild).mockImplementationOnce(failBuild);
       status = createStatus(service, {
-        incidents: [{ id: "incident", name: "Incident", shortlink: "invalid URL", status: "identified" }],
+        incidents: [{ id: "incident", name: "Incident", status: "identified" }],
         status: "partial_outage",
       });
       await jest.advanceTimersByTimeAsync(199);
@@ -830,6 +834,38 @@ describe("ApiStatusRuntime", () => {
     }
   });
 
+  const providerPage = "https://status.example.com/";
+  const longestIncidentUrl = "https://example.com/".padEnd(1024 - "[Status Page]()".length, "x");
+  it.each<[string, string, string, string | null]>([
+    ["malformed shortlink", "not a URL", providerPage, providerPage],
+    ["unsupported protocol", "ftp://example.com/item", "http://status.example.com/", "http://status.example.com/"],
+    ["shortlink beyond the field limit", longestIncidentUrl + "x", providerPage, providerPage],
+    ["shortlink at the field limit", longestIncidentUrl, providerPage, longestIncidentUrl],
+    ["neither link usable", "data:text/plain,incident", longestIncidentUrl + "x", null],
+  ])("publishes the summary and incident with %s", async (_case, shortlink, pageUrl, expectedUrl) => {
+    const service = createService({ id: "provider", name: "Provider", pageUrl, type: "statuspage" });
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
+      catalog: createCatalog([{ name: "Cloud", services: [service] }], [{ categoryName: "Cloud", service }]),
+      checkService: async () =>
+        createStatus(service, {
+          incidents: [{ id: "one", name: "Connectivity issue", shortlink }],
+          status: "partial_outage",
+        }),
+    });
+    const channel = createChannel("channel-1");
+    try {
+      await runtime.registerGuild("guild-1", channel);
+      const embeds = (channel.send as jest.Mock).mock.calls.map(([payload]) => payload.embeds[0].toJSON());
+      expect(embeds.map((embed) => embed.title)).toEqual(["API and Platform Status (Page 1)", "Incident - Provider"]);
+      expect(embeds[1].fields[0].value).toBe(
+        expectedUrl ? `[Status Page](${expectedUrl})` : "Status page link unavailable."
+      );
+      expect(embeds[1].url).toBe(expectedUrl ?? undefined);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it("renders one incident card for noisy services and summarizes older updates", async () => {
     const service = createService({
       id: "ibmsecurity",
@@ -882,7 +918,7 @@ describe("ApiStatusRuntime", () => {
     }
   });
 
-  it("keeps every published summary embed within Discord's 6000 character limit", async () => {
+  it("paginates all service rows in order within Discord's message and field limits", async () => {
     const services = Array.from({ length: 80 }, (_, index) =>
       createService({
         id: `service-${index}`,
@@ -909,6 +945,18 @@ describe("ApiStatusRuntime", () => {
 
     try {
       await runtime.registerGuild("guild-1", channel);
+      const initialPages = (channel.send as jest.Mock).mock.calls.map(([payload]) => {
+        expect(payload.embeds).toHaveLength(1);
+        return payload.embeds[0].toJSON();
+      });
+      expect(initialPages.length).toBeGreaterThan(1);
+      const rows = initialPages.flatMap((embed, index) => {
+        expect(embed.title).toBe(`API and Platform Status (Page ${index + 1})`);
+        return embed.fields.flatMap((field: { value: string }) => field.value.split("\n"));
+      });
+      expect(rows.map((line) => line.slice(line.indexOf(" ") + 1).split(" - ")[0])).toEqual(
+        services.map((service) => service.name)
+      );
       await jest.advanceTimersByTimeAsync(200);
       await flushScheduler();
 
@@ -921,6 +969,12 @@ describe("ApiStatusRuntime", () => {
 
       for (const embed of embeds) {
         expect(estimateEmbedLength(embed)).toBeLessThanOrEqual(6000);
+        const fields = embed.toJSON().fields;
+        expect(fields.length).toBeLessThanOrEqual(25);
+        for (const field of fields) {
+          expect(field.name.length).toBeLessThanOrEqual(256);
+          expect(field.value.length).toBeLessThanOrEqual(1024);
+        }
       }
     } finally {
       await runtime.dispose();

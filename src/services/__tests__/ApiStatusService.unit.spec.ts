@@ -1,4 +1,4 @@
-import { checkSingleService, ServiceConfig } from "../ApiStatusService";
+import { Categories, checkSingleService, getApiStatusCatalog, ServiceConfig } from "../ApiStatusService";
 
 function createStatuspageService(overrides: Partial<ServiceConfig> = {}): ServiceConfig {
   return {
@@ -66,6 +66,28 @@ describe("ApiStatusService statuspage fetching", () => {
   function getRequestedUrls(fetchMock: jest.Mock): string[] {
     return fetchMock.mock.calls.map((call) => call[0] as string);
   }
+
+  it("keeps every configured service addressable by its own polling ID", () => {
+    const ids = Categories.flatMap((category) => category.services.map((service) => service.id));
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it.each([
+    ["twitch", "https://status.twitch.com/api/v2/summary.json"],
+    ["bluesky", "https://status.bsky.app/history.rss"],
+    ["roblox", "https://api.status.io/1.0/status/59db90dbcdeb2f04dadcf16d"],
+    ["xbox-us", "https://xnotify.xboxlive.com/servicestatusv6/US/en-US"],
+  ])("reports unknown for %s when the feed returns an HTML landing page", async (id, url) => {
+    const fetchMock = jest.fn(async () => htmlResponse());
+    global.fetch = fetchMock as typeof fetch;
+    const entry = getApiStatusCatalog().generalServices.find(({ service }) => service.id === id);
+    expect(entry).toBeDefined();
+
+    const result = await checkSingleService(entry!.service);
+
+    expect(result.status).toBe("unknown");
+    expect(getRequestedUrls(fetchMock)).toEqual([url]);
+  });
 
   it("derives the summary endpoint from the host root before anything else", async () => {
     const fetchMock = jest.fn(async () =>

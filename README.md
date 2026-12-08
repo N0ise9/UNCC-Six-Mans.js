@@ -69,7 +69,8 @@ CONFIG_ENCRYPTION_KEY=replace-this-with-a-long-random-secret
 NORM_HOME=
 ENVIRONMENT=dev
 PRISMA_STUDIO_PASSWORD=replace-this-with-a-host-only-password
-conversation_token_limit=120000
+conversation_budget_usd=50
+conversation_token_limit=
 ```
 
 What these do:
@@ -79,7 +80,8 @@ What these do:
 - `NORM_HOME`: optional runtime-root override for `.env`, `.guild-instance-config.json`, generated media, and packaged extracted assets
 - `ENVIRONMENT`: optional runtime mode; `dev` enables development-only behavior in a few helper paths
 - `PRISMA_STUDIO_PASSWORD`: required by `/prisma` in addition to the `Bot Admin` role
-- `conversation_token_limit`: optional per-guild OpenAI conversation rotation threshold
+- `conversation_budget_usd` sets the estimated spend per OpenAI conversation. The default is $50.
+- `conversation_token_limit` optionally sets an earlier raw token ceiling. Existing values now apply to cumulative usage across turns, including output. Leave it blank to use the dollar threshold alone.
 
 Important notes:
 - `.env` is bot-wide only
@@ -156,6 +158,11 @@ For later updates, provide only the options you want to change; omitted options 
 
 Updating other settings, such as `chat_channel`, preserves active API status monitoring when `api_status_channel` stays the same. Existing status messages stay in place and regular service checks continue on their current schedule. Changing `api_status_channel` initializes monitoring in the new channel; `/setup disable` stops monitoring for that guild. A failed runtime reload also stops that guild's monitoring until the runtime can load successfully.
 
+The status channel automatically includes gaming, streaming, education, shopping, smart home, and developer services.
+Rocket League tracks its own matchmaking, login, and game services on Epic's status page. Xbox and PlayStation show
+US service status. League of Legends and VALORANT show North American incidents and maintenance. Entries such as
+Bluesky and Cisco Webex use the provider's incident feed.
+
 Optional fields:
 - `chat_channel`
 - `api_status_channel`
@@ -220,15 +227,29 @@ Current command behavior:
 - `/norm` uses a stored conversation per guild
 - `/norm` supports up to three optional image or file attachments
 - `/norm` is an optional feature and only works when a `chat_channel` is configured
-- `/norm` uses `gpt-6.1-sol` through the Responses API for text, attachment analysis, and web search
-- image generation and editing use `gpt-image-2.5-sunburst-2026-09-08` through the Responses image generation tool
+- `/norm` uses `gpt-6.2-astra` through the Responses API for text, attachment analysis, and web search
+- image generation and editing use `gpt-image-2.6-sunburst` through the Responses image generation tool
 - generated images are saved under `data/generated-media`
 - `/prisma` is not `chat_channel`-gated
 
-API compatibility:
-- text requests leave `reasoning.effort` unset to use the API default, currently `medium`; GPT-6.1 Sol has no `auto` effort value, so this does not dynamically select an effort level ([model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol))
-- sampling parameters such as `temperature` and `top_p` are omitted because GPT-6.1 Sol requires reasoning ([GPT-6 migration guide](https://developers.openai.com/api/docs/guides/latest-model))
-- the image tool returns PNG with automatic quality and size, keeps `moderation: "low"`, and omits the legacy `input_fidelity` parameter ([image generation guide](https://developers.openai.com/api/docs/guides/tools-image-generation))
+**Conversation budgets**
+
+Norm records usage by OpenAI conversation ID after each response, including requests that use tools.
+Saved totals survive restarts. For pre-existing conversations, metering starts with the first request made by this build.
+Norm requests the standard processing tier. Its estimate covers model input, cached input, cache writes, output,
+image generation, and billable web searches. When image usage is missing, Norm estimates output from size and quality.
+For example, 3.125 million short-context Astra tokens split 75% uncached input and
+25% output cost about $50 before tools. [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+
+The response that crosses the limit is delivered normally and can take the estimate over the threshold.
+Norm tells the channel that it started a fresh conversation, and the new conversation receives its own budget.
+If OpenAI omits enough usage data to prevent an estimate, Norm also starts fresh.
+Norm can only account for responses it receives. If a connection drops after OpenAI accepts a prompt, the
+provider's bill may include a charge Norm never sees. Norm leaves that prompt for the user to retry.
+
+Text requests use Astra's default reasoning effort. The image tool returns PNG with automatic size and quality
+and uses `moderation: "low"`. [Astra model documentation](https://developers.openai.com/api/docs/models/gpt-6.2-astra)
+and [image generation guide](https://developers.openai.com/api/docs/guides/tools-image-generation).
 
 `/prisma` behavior:
 - requires the `Bot Admin` role

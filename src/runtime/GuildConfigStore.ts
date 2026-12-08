@@ -6,8 +6,15 @@ import { EncryptedValue, GuildConfigUpsertInput, GuildInstanceConfig, GuildInsta
 import { getGuildConfigPath } from "./runtimePaths";
 
 interface GuildConfigFile {
+  conversationUsage?: Record<string, ConversationUsage>;
   guilds: GuildInstanceStoredConfig[];
   version: 1;
+}
+
+export interface ConversationUsage {
+  costMicros: number;
+  tokens: number;
+  unpriced?: true;
 }
 
 export interface GuildConfigReadResult {
@@ -33,6 +40,43 @@ export class GuildConfigStore {
 
   getConfigPath(): string {
     return this.filePath;
+  }
+
+  getConversationUsage(conversationId: string): ConversationUsage {
+    validateConversationId(conversationId);
+    return readConversationUsage(this.readFile(), conversationId);
+  }
+
+  addConversationUsage(conversationId: string, delta: ConversationUsage): ConversationUsage {
+    validateConversationId(conversationId);
+    validateConversationUsage(delta);
+    const file = this.readFile();
+    const current = readConversationUsage(file, conversationId);
+    const total: ConversationUsage = {
+      costMicros: current.costMicros + delta.costMicros,
+      tokens: current.tokens + delta.tokens,
+    };
+    if (current.unpriced || delta.unpriced) total.unpriced = true;
+    validateConversationUsage(total);
+
+    file.conversationUsage = { ...file.conversationUsage, [conversationId]: total };
+    this.writeFile(file);
+    return total;
+  }
+
+  replaceConversationIfCurrent(guildId: string, expectedId: string | undefined, newId: string): GuildInstanceConfig {
+    validateConversationId(newId);
+    const file = this.readFile();
+    const guild = file.guilds.find((entry) => entry.guildId === guildId);
+    if (!guild) throw new Error(`No stored guild config for ${guildId}.`);
+
+    const config = this.decryptGuildConfig(guild);
+    if (guild.openAiConversationId !== expectedId || guild.openAiConversationId === newId) return config;
+
+    guild.openAiConversationId = newId;
+    guild.updatedAt = new Date().toISOString();
+    this.writeFile(file);
+    return { ...config, openAiConversationId: newId, updatedAt: guild.updatedAt };
   }
 
   getGuildConfig(guildId: string): GuildInstanceConfig | null {
@@ -222,9 +266,10 @@ export class GuildConfigStore {
       };
     }
 
-    const parsed = JSON.parse(content) as { guilds?: GuildInstanceStoredConfig[] };
+    const parsed = JSON.parse(content) as Partial<GuildConfigFile>;
     const guilds = (parsed.guilds ?? []).map((entry) => normalizeLegacyGuildEntry(entry));
     const normalizedFile: GuildConfigFile = {
+      conversationUsage: parsed.conversationUsage,
       guilds,
       version: 1,
     };
@@ -237,8 +282,48 @@ export class GuildConfigStore {
   }
 
   private writeFile(file: GuildConfigFile): void {
-    fs.writeFileSync(this.filePath, JSON.stringify(file, null, 2) + "\n", { encoding: "utf8" });
+    const temporaryPath = `${this.filePath}.${crypto.randomUUID()}.tmp`;
+    const descriptor = fs.openSync(temporaryPath, "wx", 0o600);
+    try {
+      try {
+        fs.writeFileSync(descriptor, JSON.stringify(file, null, 2) + "\n", { encoding: "utf8", flush: true });
+      } finally {
+        fs.closeSync(descriptor);
+      }
+      fs.renameSync(temporaryPath, this.filePath);
+    } catch (error) {
+      fs.rmSync(temporaryPath, { force: true });
+      throw error;
+    }
   }
+}
+
+function validateConversationId(id: string): void {
+  if (typeof id !== "string" || !id || id !== id.trim()) throw new Error("Invalid conversation ID.");
+}
+
+function validateConversationUsage(usage: ConversationUsage): void {
+  if (
+    !usage ||
+    !Number.isSafeInteger(usage.tokens) ||
+    usage.tokens < 0 ||
+    !Number.isSafeInteger(usage.costMicros) ||
+    usage.costMicros < 0 ||
+    (usage.unpriced !== undefined && usage.unpriced !== true)
+  ) {
+    throw new Error("Invalid conversation usage counters or pricing marker.");
+  }
+}
+
+function readConversationUsage(file: GuildConfigFile, id: string): ConversationUsage {
+  const records = file.conversationUsage;
+  if (records !== undefined && (!records || typeof records !== "object" || Array.isArray(records))) {
+    throw new Error("Invalid stored conversation usage map.");
+  }
+  if (!records || !Object.hasOwn(records, id)) return { costMicros: 0, tokens: 0 };
+  const usage = records[id];
+  validateConversationUsage(usage);
+  return usage;
 }
 
 export function maskSecret(value: string): string {

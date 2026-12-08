@@ -32,6 +32,118 @@ describe("GuildConfigStore", () => {
     }
   }
 
+  it("keeps cumulative usage by conversation across guilds, active ID changes, and reloads", () => {
+    const { filePath, store } = createStore();
+    const secondStore = new GuildConfigStore(filePath);
+    const sharedConfig = {
+      databaseUrl: "postgres://example",
+      leaderboardChannelId: "leaderboard",
+      openAiConversationId: "conv_shared",
+      queueChannelId: "queue",
+    };
+
+    try {
+      store.setGuildConfig({ ...sharedConfig, guildId: "guild-1" });
+      secondStore.setGuildConfig({ ...sharedConfig, guildId: "guild-2" });
+      expect(JSON.parse(fs.readFileSync(filePath, "utf8"))).not.toHaveProperty("conversationUsage");
+      expect(store.getConversationUsage("conv_shared")).toEqual({ tokens: 0, costMicros: 0 });
+      expect(store.addConversationUsage("conv_shared", { tokens: 10, costMicros: 25 })).toEqual({
+        tokens: 10, costMicros: 25,
+      });
+      secondStore.addConversationUsage("conv_shared", { tokens: 20, costMicros: 5, unpriced: true });
+      store.updateGuildRuntimeFields("guild-1", { openAiConversationId: "conv_other" });
+      store.addConversationUsage("conv_other", { tokens: 1, costMicros: 2 });
+      store.disableGuild("guild-2");
+      store.setGuildConfig({ ...sharedConfig, guildId: "guild-1" });
+
+      const reloaded = new GuildConfigStore(filePath);
+      expect(reloaded.addConversationUsage("conv_shared", { tokens: 3, costMicros: 4 })).toEqual({
+        tokens: 33, costMicros: 34, unpriced: true,
+      });
+      expect(secondStore.getConversationUsage("conv_shared")).toEqual({ tokens: 33, costMicros: 34, unpriced: true });
+      expect(reloaded.getConversationUsage("conv_other")).toEqual({ tokens: 1, costMicros: 2 });
+      expect(reloaded.getGuildConfig("guild-1")?.openAiConversationId).toBe("conv_shared");
+    } finally {
+      cleanup(filePath);
+    }
+  });
+
+  it("replaces only the expected active conversation and returns the latest guild selection", () => {
+    const { filePath, store } = createStore();
+    try {
+      store.setGuildConfig({
+        databaseUrl: "postgres://example",
+        guildId: "guild",
+        leaderboardChannelId: "leaderboard",
+        queueChannelId: "queue",
+      });
+      expect(store.replaceConversationIfCurrent("guild", undefined, "conv_first").openAiConversationId)
+        .toBe("conv_first");
+      store.addConversationUsage("conv_first", { tokens: 3, costMicros: 8 });
+      const otherStore = new GuildConfigStore(filePath);
+      const chosen = otherStore.updateGuildRuntimeFields("guild", { openAiConversationId: "conv_admin" });
+      const before = fs.readFileSync(filePath, "utf8");
+      expect(store.replaceConversationIfCurrent("guild", "conv_first", "conv_stale")).toEqual(chosen);
+      expect(fs.readFileSync(filePath, "utf8")).toBe(before);
+
+      expect(store.replaceConversationIfCurrent("guild", "conv_admin", "conv_next").openAiConversationId)
+        .toBe("conv_next");
+      expect(otherStore.getGuildConfig("guild")?.openAiConversationId).toBe("conv_next");
+      expect(store.getConversationUsage("conv_first")).toEqual({ tokens: 3, costMicros: 8 });
+      expect(store.getConversationUsage("conv_next")).toEqual({ tokens: 0, costMicros: 0 });
+      expect(() => store.replaceConversationIfCurrent("missing", undefined, "conv_unused")).toThrow(/No stored guild/);
+    } finally {
+      cleanup(filePath);
+    }
+  });
+
+  it("rejects invalid counters, unsafe totals, and damaged usage records without rewriting them", () => {
+    const { filePath, store } = createStore();
+    try {
+      store.addConversationUsage("conv", { tokens: Number.MAX_SAFE_INTEGER, costMicros: 1 });
+      const before = fs.readFileSync(filePath, "utf8");
+      for (const delta of [
+        { tokens: -1, costMicros: 0 },
+        { tokens: 0.5, costMicros: 0 },
+        { tokens: 0, costMicros: Infinity },
+        { tokens: 1, costMicros: 0 },
+      ]) {
+        expect(() => store.addConversationUsage("conv", delta)).toThrow(/Invalid conversation usage/);
+      }
+      expect(() => store.addConversationUsage(" ", { tokens: 2, costMicros: 0 })).toThrow(/Invalid conversation ID/);
+      expect(fs.readFileSync(filePath, "utf8")).toBe(before);
+
+      const damaged = JSON.parse(before);
+      damaged.conversationUsage.conv.costMicros = "unknown";
+      fs.writeFileSync(filePath, JSON.stringify(damaged));
+      expect(() => store.addConversationUsage("conv", { tokens: 0, costMicros: 1 })).toThrow(/Invalid conversation usage/);
+      expect(JSON.parse(fs.readFileSync(filePath, "utf8"))).toEqual(damaged);
+    } finally {
+      cleanup(filePath);
+    }
+  });
+
+  it("keeps the previous config intact if replacing it on disk fails", () => {
+    const { filePath, store } = createStore();
+    try {
+      store.addConversationUsage("conv", { tokens: 1, costMicros: 2 });
+      const before = fs.readFileSync(filePath, "utf8");
+      const rename = jest.spyOn(fs, "renameSync").mockImplementationOnce(() => { throw new Error("write failed"); });
+      let tempPath: fs.PathLike;
+      try {
+        expect(() => store.addConversationUsage("conv", { tokens: 3, costMicros: 4 })).toThrow("write failed");
+        tempPath = rename.mock.calls[0][0];
+      } finally {
+        rename.mockRestore();
+      }
+      expect(fs.existsSync(tempPath)).toBe(false);
+      expect(fs.readFileSync(filePath, "utf8")).toBe(before);
+      expect(store.addConversationUsage("conv", { tokens: 3, costMicros: 4 })).toEqual({ tokens: 4, costMicros: 6 });
+    } finally {
+      cleanup(filePath);
+    }
+  });
+
   it("stores encrypted database urls while returning decrypted guild config values", () => {
     const { filePath, store } = createStore();
 
@@ -178,6 +290,7 @@ describe("GuildConfigStore", () => {
         leaderboardMessageIds: ["leaderboard-message-1"],
         queueMessageId: "queue-message-1",
       });
+      store.addConversationUsage("conversation-1", { tokens: 5, costMicros: 10 });
       const currentFile = JSON.parse(fs.readFileSync(filePath, "utf8"));
       const legacyFile = JSON.parse(JSON.stringify(currentFile)) as {
         guilds: Array<Record<string, unknown>>;

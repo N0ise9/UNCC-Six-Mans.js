@@ -6,6 +6,12 @@ import { GuildContext } from "../runtime/types";
 import { createScheduledCommandResponder } from "../runtime/createScheduledCommandResponder";
 import { buildGeneratedMediaPath } from "../runtime/generatedMediaRetention";
 import { describeOperationalError } from "../runtime/OperationalErrorReporter";
+import type { ConversationUsage } from "../runtime/GuildConfigStore";
+import {
+  DEFAULT_NORM_COST_LIMIT_MICROS,
+  estimateNormResponseUsage,
+  type NormUsageResponse,
+} from "../services/OpenAiUsageCost";
 
 export const EASTER_EGG_SLASH_COMMANDS = {
   Norm: "norm",
@@ -19,12 +25,9 @@ type OpenAIResponseOutput = {
   type?: string;
 };
 
-type OpenAIResponsePayload = {
+type OpenAIResponsePayload = NormUsageResponse & {
   output?: OpenAIResponseOutput[];
   output_text?: string;
-  usage?: {
-    input_tokens?: number;
-  };
 };
 
 type NormAttachment = {
@@ -229,14 +232,15 @@ function buildNormResponseRequest(
   const hasAttachmentInputs = inputContent.length > 1;
   const baseRequest: ResponseCreateParamsNonStreaming = {
     conversation: conversationId,
-    model: "gpt-6.1-sol",
+    model: "gpt-6.2-astra",
     parallel_tool_calls: true,
+    service_tier: "default",
     stream: false,
     tool_choice: "auto",
     tools: [
       { type: "web_search" },
       {
-        model: "gpt-image-2.5-sunburst-2026-09-08",
+        model: "gpt-image-2.6-sunburst",
         moderation: "low",
         output_format: "png",
         type: "image_generation",
@@ -268,17 +272,7 @@ function buildNormResponseRequest(
   };
 }
 
-async function ensureConversation(context: GuildContext): Promise<string> {
-  const existingConversationId = context.config.openAiConversationId;
-  if (existingConversationId) {
-    try {
-      await context.openai.conversations.retrieve(existingConversationId);
-      return existingConversationId;
-    } catch (error) {
-      if (getOpenAIErrorDetails(error).status !== 404) throw error;
-    }
-  }
-
+async function startFreshConversation(context: GuildContext, expectedId?: string): Promise<boolean> {
   const conversation = await context.openai.conversations.create({
     items: [
       {
@@ -289,14 +283,29 @@ async function ensureConversation(context: GuildContext): Promise<string> {
     ],
   });
 
-  context.config = context.configStore.updateGuildRuntimeFields(context.guildId, {
-    openAiConversationId: conversation.id,
-  });
+  context.config = context.configStore.replaceConversationIfCurrent(context.guildId, expectedId, conversation.id);
+  return context.config.openAiConversationId === conversation.id;
+}
 
-  if (existingConversationId) {
-    console.info(`${normLogPrefix(context)} Replaced the missing OpenAI conversation (HTTP 404).`);
+async function ensureConversation(context: GuildContext): Promise<string> {
+  for (;;) {
+    const config = context.configStore.getGuildConfig(context.guildId);
+    if (!config) throw new Error("Guild configuration is unavailable.");
+    context.config = config;
+    const id = config.openAiConversationId;
+    if (id) {
+      try {
+        await context.openai.conversations.retrieve(id);
+        return id;
+      } catch (error) {
+        if (getOpenAIErrorDetails(error).status !== 404) throw error;
+      }
+    }
+    if (await startFreshConversation(context, id)) {
+      if (id) console.info(`${normLogPrefix(context)} Replaced the missing OpenAI conversation (HTTP 404).`);
+      return context.config.openAiConversationId!;
+    }
   }
-  return conversation.id;
 }
 
 async function enqueueNormTask(context: GuildContext, task: () => Promise<void>): Promise<void> {
@@ -320,60 +329,88 @@ async function enqueueNormTask(context: GuildContext, task: () => Promise<void>)
   }
 }
 
-async function maybeRotateConversation(
-  context: GuildContext,
-  completion: OpenAIResponsePayload,
-  notify: (content: string) => Promise<void>
-): Promise<void> {
-  const tokenLimit = Number(process.env["conversation_token_limit"] ?? 0);
-  if (!tokenLimit || completion.usage?.input_tokens === undefined) return;
-
-  const outputs = Array.isArray(completion.output) ? completion.output : [];
-  const hasToolCalls = outputs.some(
-    (output: OpenAIResponseOutput) => typeof output.type === "string" && output.type.endsWith("_call")
-  );
-  if (completion.usage.input_tokens < tokenLimit || hasToolCalls) {
-    return;
+function rotationReason(usage: ConversationUsage): string | undefined {
+  const configuredMicros = Math.round(Number(process.env.conversation_budget_usd) * 1_000_000);
+  const limit = Number.isSafeInteger(configuredMicros) && configuredMicros > 0
+    ? configuredMicros : DEFAULT_NORM_COST_LIMIT_MICROS;
+  if (usage.unpriced) return "OpenAI did not report enough usage to estimate its cost";
+  if (usage.costMicros >= limit) return `its estimated API cost reached $${(usage.costMicros / 1_000_000).toFixed(2)}`;
+  const tokenLimit = Number(process.env.conversation_token_limit);
+  if (Number.isSafeInteger(tokenLimit) && tokenLimit > 0 && usage.tokens >= tokenLimit) {
+    return `it reached ${usage.tokens.toLocaleString("en-US")} cumulative tokens`;
   }
-
-  const conversation = await context.openai.conversations.create({
-    items: [{ content: systemMessage, role: "system", type: "message" }],
-  });
-
-  context.config = context.configStore.updateGuildRuntimeFields(context.guildId, {
-    openAiConversationId: conversation.id,
-  });
-
-  await notify("I've wiped my memory to limit contextual input, in order to keep costs lower.");
 }
 
-async function runNormPrompt(
-  context: GuildContext,
-  prompt: string,
-  attachments: NormAttachment[],
-  respond: {
-    edit: (payload: string | { content?: string; files?: Array<{ attachment: string }> }) => Promise<void>;
-    followUp: (payload: string) => Promise<void>;
-  },
-  actor: { id: string; username: string }
-): Promise<void> {
-  const knownNonImageFileBytes = getKnownNonImageFileBytes(attachments);
-  if (knownNonImageFileBytes > MAX_OPENAI_FILE_INPUT_BYTES) {
-    await respond.edit(
-      `<@${actor.id}> I can read attached files up to 50 MB total. This set is too large; try fewer or smaller files.`
-    );
-    return;
-  }
-
-  const unavailableReply = `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
-  let conversationId: string;
+// Two guilds can select the same conversation, and a guild reload can leave a request in flight.
+const conversationTurns = new Map<string, Promise<void>>();
+const pendingCharges = new Map<string, ConversationUsage>();
+async function withConversationTurn<T>(id: string, turn: () => Promise<T>): Promise<T> {
+  const previous = conversationTurns.get(id) ?? Promise.resolve();
+  const result = previous.then(turn);
+  const finished = result.then(() => undefined, () => undefined);
+  conversationTurns.set(id, finished);
   try {
-    conversationId = await ensureConversation(context);
-  } catch (error) {
-    console.error(`${normLogPrefix(context)} OpenAI conversation setup failed: ${describeOperationalError(error)}`);
-    await respond.edit(unavailableReply);
-    return;
+    return await result;
+  } finally {
+    if (conversationTurns.get(id) === finished) conversationTurns.delete(id);
   }
+}
+
+type NormTurnResult = { completion: OpenAIResponsePayload; notice?: string } | { error: string };
+
+function saveCharge(context: GuildContext, id: string, delta: ConversationUsage): ConversationUsage {
+  // If the atomic write fails, retry this charge before allowing another paid turn on the same conversation.
+  pendingCharges.set(id, delta);
+  const total = context.configStore.addConversationUsage(id, delta);
+  pendingCharges.delete(id);
+  return total;
+}
+
+async function meteredNormResponse(
+  context: GuildContext,
+  actor: { id: string; username: string },
+  prompt: string,
+  attachments: NormAttachment[]
+): Promise<NormTurnResult> {
+  let notice: string | undefined;
+  for (;;) {
+    const id = await ensureConversation(context);
+    const result = await withConversationTurn(id, async (): Promise<NormTurnResult | undefined> => {
+      if (context.configStore.getGuildConfig(context.guildId)?.openAiConversationId !== id) return;
+      const pending = pendingCharges.get(id);
+      const usage = pending ? saveCharge(context, id, pending) : context.configStore.getConversationUsage(id);
+      const reason = rotationReason(usage);
+      if (reason) {
+        if (await startFreshConversation(context, id)) notice = `I started a new conversation because ${reason}.`;
+        return;
+      }
+      const turn = await requestNormResponse(context, id, actor, prompt, attachments);
+      if ("error" in turn) return turn;
+      const delta = estimateNormResponseUsage(turn.completion);
+      try {
+        const total = saveCharge(context, id, delta);
+        const reached = rotationReason(total);
+        if (reached && await startFreshConversation(context, id)) {
+          notice = `I started a new conversation because ${reached}.`;
+        }
+      } catch (error) {
+        console.error(`${normLogPrefix(context)} Conversation budget update failed: ${describeOperationalError(error)}`);
+        notice = "I'll retry the conversation budget update before answering another prompt.";
+      }
+      return { completion: turn.completion, notice };
+    });
+    if (result) return result;
+  }
+}
+
+async function requestNormResponse(
+  context: GuildContext,
+  conversationId: string,
+  actor: { id: string; username: string },
+  prompt: string,
+  attachments: NormAttachment[]
+): Promise<NormTurnResult> {
+  const unavailableReply = `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
   let activeAttachments = attachments.slice(0, 3);
   let completion: OpenAIResponsePayload | undefined;
   const checkedHistory = new Set<string>();
@@ -384,7 +421,7 @@ async function runNormPrompt(
     const hasAttachmentInputs = request.hasAttachmentInputs;
 
     try {
-      completion = (await context.openai.responses.create(request.request)) as OpenAIResponsePayload;
+      completion = (await context.openai.responses.create(request.request, { maxRetries: 0 })) as OpenAIResponsePayload;
     } catch (error: unknown) {
       const details = getOpenAIErrorDetails(error);
       const failure = getAttachmentDownloadFailure(details);
@@ -424,8 +461,7 @@ async function runNormPrompt(
       } else if (details.status === 400 && hasAttachmentInputs) {
         reply = `<@${actor.id}> I couldn't read one or more attached files. The file link may have expired, or OpenAI may not support that file type. Try reattaching it or sending a PDF/text file.`;
       }
-      await respond.edit(reply);
-      return;
+      return { error: reply };
     }
   }
 
@@ -436,6 +472,38 @@ async function runNormPrompt(
     );
   }
 
+  return { completion };
+}
+
+async function runNormPrompt(
+  context: GuildContext,
+  prompt: string,
+  attachments: NormAttachment[],
+  respond: {
+    edit: (payload: string | { content?: string; files?: Array<{ attachment: string }> }) => Promise<void>;
+    followUp: (payload: string) => Promise<void>;
+  },
+  actor: { id: string; username: string }
+): Promise<void> {
+  if (getKnownNonImageFileBytes(attachments) > MAX_OPENAI_FILE_INPUT_BYTES) {
+    await respond.edit(
+      `<@${actor.id}> I can read attached files up to 50 MB total. This set is too large; try fewer or smaller files.`
+    );
+    return;
+  }
+  let turn: NormTurnResult;
+  try {
+    turn = await meteredNormResponse(context, actor, prompt, attachments);
+  } catch (error) {
+    console.error(`${normLogPrefix(context)} OpenAI conversation setup failed: ${describeOperationalError(error)}`);
+    await respond.edit(`<@${actor.id}> I couldn't prepare the OpenAI conversation right now. Please try again in a bit.`);
+    return;
+  }
+  if ("error" in turn) {
+    await respond.edit(turn.error);
+    return;
+  }
+  const { completion } = turn;
   const outputText = sanitizeDiscordText((completion.output_text || "").trim());
   const imageOutputs = Array.isArray(completion.output)
     ? completion.output.filter((output: OpenAIResponseOutput) => output.type === "image_generation_call")
@@ -470,9 +538,7 @@ async function runNormPrompt(
     await respond.edit(`<@${actor.id}> I didn't get anything back from OpenAI.`);
   }
 
-  await maybeRotateConversation(context, completion, async (content) => {
-    await respond.followUp(content);
-  });
+  if (turn.notice) await respond.followUp(turn.notice);
 }
 
 export async function handleEasterEggSlashInteraction(
