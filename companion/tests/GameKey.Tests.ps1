@@ -1,6 +1,12 @@
 $ErrorActionPreference = 'Stop'
-$source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\Collector.cs'))
 $fixture = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Web.Script.Serialization;
+using Json = System.Collections.Generic.Dictionary<string, object>;
+
 namespace NormCompanion
 {
     public static class GameKeyFixture
@@ -43,9 +49,12 @@ namespace NormCompanion
     }
 }
 '@
-Add-Type -TypeDefinition ($source + [Environment]::NewLine + $fixture) -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('norm-gamekey-' + [guid]::NewGuid())
 try {
+    [void][IO.Directory]::CreateDirectory($dir)
+    $fixturePath = Join-Path $dir 'GameKeyFixture.cs'
+    [IO.File]::WriteAllText($fixturePath, $fixture)
+    Add-Type -Path @($fixturePath, (Join-Path $PSScriptRoot '..\Collector.cs'), (Join-Path $PSScriptRoot '..\RocketLeagueFeedDiagnostics.cs')) -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security
     [NormCompanion.GameKeyFixture]::Run($dir)
     'Private game key fixture checks passed.'
 } finally {

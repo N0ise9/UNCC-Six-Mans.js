@@ -69,16 +69,21 @@ namespace NormCompanion
         private readonly string settingsDirectory;
         private readonly string captureDirectory;
         private readonly string ownerPath;
+        private readonly string configChoicePath;
+        private readonly Func<string> discoverConfig;
+        private readonly Func<string, int?, ExporterSettings> configureGame;
         private readonly Icon appIcon;
         private readonly NotifyIcon tray;
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly System.Windows.Forms.Timer displayTimer = new System.Windows.Forms.Timer();
         private readonly Label status = TextLabel("Starting listener…");
+        private readonly Label restartNotice = TextLabel("Stats ports updated. Restart Rocket League to connect.");
         private readonly Label config = TextLabel("Looking for Rocket League settings…");
         private readonly Label owner = TextLabel("");
         private readonly ComboBox players = new ComboBox();
         private readonly ComboBox captureRate = new ComboBox();
         private readonly Button chooseConfig = new CompanionButton();
+        private readonly Button locateConfig = new CompanionButton();
         private readonly Button usePlayer = new CompanionButton();
         private readonly Button forgetPlayer = new CompanionButton();
         private readonly Button pair = new CompanionButton();
@@ -94,6 +99,7 @@ namespace NormCompanion
         private int port = DefaultPort;
         private int configuredRate = RocketLeagueSettings.DefaultCaptureRate;
         private string configuredPath;
+        private string locatedPath;
         private string playerId;
         private CancellationTokenSource workerStop;
         private Task worker = Task.FromResult(0);
@@ -104,7 +110,8 @@ namespace NormCompanion
         private bool accountBusy;
         private bool resourcesDisposed;
 
-        internal CompanionWindow(string dataRoot, string initialConfigPath = null)
+        internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<string> discoverConfig = null,
+            Func<string, int?, ExporterSettings> configureGame = null)
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
@@ -115,6 +122,9 @@ namespace NormCompanion
             settingsDirectory = dataRoot;
             captureDirectory = Path.Combine(settingsDirectory, "captures");
             ownerPath = Path.Combine(settingsDirectory, "player-id.txt");
+            configChoicePath = Path.Combine(settingsDirectory, "game-config.txt");
+            this.discoverConfig = discoverConfig ?? RocketLeagueSettings.FindConfig;
+            this.configureGame = configureGame ?? RocketLeagueSettings.Configure;
             appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Icon = appIcon;
             menu.Items.Add("Open", null, (s, e) => OpenWindow());
@@ -253,6 +263,11 @@ namespace NormCompanion
                 CheckFileExists = true, RestoreDirectory = true
             })
             {
+                if (!String.IsNullOrEmpty(locatedPath) && Directory.Exists(Path.GetDirectoryName(locatedPath)))
+                {
+                    picker.InitialDirectory = Path.GetDirectoryName(locatedPath);
+                    picker.FileName = Path.GetFileName(locatedPath);
+                }
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
                 string name = Path.GetFileName(picker.FileName);
                 if (!String.Equals(name, "TAStatsAPI.ini", StringComparison.OrdinalIgnoreCase) &&
@@ -265,6 +280,26 @@ namespace NormCompanion
             }
         }
 
+        private string FindStartupConfig()
+        {
+            if (File.Exists(configChoicePath))
+            {
+                try
+                {
+                    string saved = File.ReadAllText(configChoicePath).Trim();
+                    if (Path.IsPathRooted(saved))
+                    {
+                        string preferred = RocketLeagueSettings.ResolvePreferredConfig(saved);
+                        if (File.Exists(preferred)) return preferred;
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (ArgumentException) { }
+            }
+            return discoverConfig();
+        }
+
         private async Task ConfigureAsync(string selectedPath, int? requestedRate = null)
         {
             if (exiting) return;
@@ -272,34 +307,54 @@ namespace NormCompanion
             string setupDetail = "If Rocket League is installed, open its TAGame\\Config folder and choose TAStatsAPI.ini or DefaultStatsAPI.ini.";
             bool gameReady = false;
             chooseConfig.Enabled = false;
+            locateConfig.Enabled = false;
             captureRate.Enabled = false;
             try
             {
                 string path = selectedPath;
                 if (path == null)
                 {
-                    var discovery = Task.Run(() => RocketLeagueSettings.FindConfig());
+                    var discovery = Task.Run(() => FindStartupConfig());
                     configWork = discovery;
                     path = await discovery;
                 }
                 if (exiting) return;
                 if (String.IsNullOrEmpty(path))
                 {
-                    config.Text = "Config not found. Listening on port " + port + ".";
+                    config.Text = "Choose the stats config from Rocket League’s TAGame\\Config folder.";
                     return;
                 }
-                var enable = Task.Run(() => RocketLeagueSettings.Configure(path, requestedRate));
+                path = RocketLeagueSettings.ResolvePreferredConfig(path);
+                locatedPath = path;
+                var enable = Task.Run(() => configureGame(path, requestedRate));
                 configWork = enable;
                 var settings = await enable;
                 if (exiting) return;
                 int enabledPort = settings.WebPort;
                 if (enabledPort < 1 || enabledPort > 65535) throw new InvalidDataException("Invalid port number.");
                 gameReady = true;
-                setupDetail = settings.Changed ? "Game feed enabled. Launch or restart Rocket League to apply the change." : "Your game’s local stats feed is ready.";
+                setupDetail = settings.Changed ? "Game settings saved. Launch or restart Rocket League to apply them." :
+                    "Game settings are configured. Finish setup to connect to the game.";
+                if (settings.PortsRepaired)
+                {
+                    restartNotice.Visible = true;
+                    setupDetail = restartNotice.Text;
+                }
                 configuredPath = path;
                 configuredRate = settings.SamplesPerSecond;
                 config.Text = Path.GetFileName(path) + " requests " + settings.SamplesPerSecond + " Hz on port " + enabledPort + "." +
                     (settings.Changed ? " Launch or restart Rocket League to apply the change." : "");
+                if (selectedPath != null && !requestedRate.HasValue)
+                {
+                    try { SaveLocalSetting(configChoicePath, Path.GetFullPath(path)); }
+                    catch (Exception ex)
+                    {
+                        if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
+                        const string warning = " Select this config again next time. Its location could not be saved.";
+                        setupDetail += warning;
+                        config.Text += warning;
+                    }
+                }
                 if (port != enabledPort)
                 {
                     port = enabledPort;
@@ -309,13 +364,15 @@ namespace NormCompanion
             catch (Exception ex)
             {
                 setupDetail = "Could not prepare the game feed. " + ex.Message;
-                if (!exiting) config.Text = "Listening on port " + port + ". Config error: " + ex.Message;
+                if (!exiting) config.Text = "Could not configure Rocket League. " + ex.Message;
             }
             finally
             {
                 if (!exiting)
                 {
                     chooseConfig.Enabled = true;
+                    locateConfig.Enabled = true;
+                    locateConfig.Visible = configuredPath == null;
                     captureRate.SelectedItem = configuredRate;
                     captureRate.Enabled = configuredPath != null;
                     if (setupWizard != null) setupWizard.SetGameState(false, gameReady, setupDetail);
@@ -356,13 +413,18 @@ namespace NormCompanion
         private void SaveSelection(string id)
         {
             if (id == null) { File.Delete(ownerPath); return; }
+            SaveLocalSetting(ownerPath, id);
+        }
+
+        private void SaveLocalSetting(string destination, string value)
+        {
             Directory.CreateDirectory(settingsDirectory);
             string temp = Path.Combine(settingsDirectory, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
-                File.WriteAllText(temp, id, new UTF8Encoding(false));
-                if (File.Exists(ownerPath)) File.Replace(temp, ownerPath, null);
-                else File.Move(temp, ownerPath);
+                File.WriteAllText(temp, value, new UTF8Encoding(false));
+                if (File.Exists(destination)) File.Replace(temp, destination, null);
+                else File.Move(temp, destination);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
@@ -561,6 +623,7 @@ namespace NormCompanion
             if (updated != null && !players.DroppedDown)
             {
                 roster = updated;
+                if (roster.Length > 0) restartNotice.Visible = false;
                 PopulatePlayers();
             }
             UpdateButtons();

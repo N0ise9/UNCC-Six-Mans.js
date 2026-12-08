@@ -45,11 +45,21 @@ namespace NormCompanion
                         using (var stream = client.GetStream())
                         using (var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true))
                         {
-                            string line, key = null;
+                            string line, key = null, connection = null;
+                            int connectionHeaders = 0;
                             while (!String.IsNullOrEmpty(line = reader.ReadLine()))
+                            {
                                 if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
                                     key = line.Substring(line.IndexOf(':') + 1).Trim();
-                            if (key == null) continue;
+                                else if (line.StartsWith("Connection:", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    connection = line.Substring("Connection:".Length).Trim();
+                                    connectionHeaders++;
+                                }
+                            }
+                            // Rocket League rejects the extra Keep-Alive token sent by .NET Framework's ClientWebSocket.
+                            if (key == null || connectionHeaders != 1 ||
+                                !String.Equals(connection, "Upgrade", StringComparison.OrdinalIgnoreCase)) continue;
                             string accept;
                             using (var sha = SHA1.Create())
                                 accept = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));

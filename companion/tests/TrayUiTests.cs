@@ -122,9 +122,9 @@ namespace NormCompanion
             finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }
         }
 
-        private static T Field<T>(CompanionWindow form, string name)
+        private static T Field<T>(Control control, string name)
         {
-            return (T)typeof(CompanionWindow).GetField(name, Private).GetValue(form);
+            return (T)control.GetType().GetField(name, Private).GetValue(control);
         }
 
         private static T Named<T>(Control root, string name) where T : Control
@@ -322,8 +322,13 @@ namespace NormCompanion
             // First exit the wizard without finishing, then complete setup and restart the same installation.
             for (int launch = -1; launch < 2; ++launch)
             {
+                int blockedTcp = port == 49123 ? 49122 : 49123;
+                if (launch == 0)
+                    File.WriteAllText(ini, File.ReadAllText(ini).Replace("\nPort=0", "\nPort=" + blockedTcp));
                 Exception failure = null;
-                using (var form = new CompanionWindow(state, ini))
+                using (var form = new CompanionWindow(state, launch == -1 ? ini : null,
+                    () => { throw new InvalidOperationException("Should reuse the manually chosen game config"); },
+                    (path, hz) => RocketLeagueSettings.Configure(path, hz, null, launch != 0, candidate => candidate != blockedTcp)))
                 {
                     form.Opacity = 0;
                     form.ShowInTaskbar = false;
@@ -339,6 +344,12 @@ namespace NormCompanion
                                 var wizard = Named<SetupWizard>(form, "setupWizard");
                                 var next = Named<Button>(wizard, "wizardContinue");
                                 await Until(() => next.Enabled, "The wizard did not prepare the fixture config");
+                                Expect(Field<string>(form, "configuredPath") == ini &&
+                                    File.ReadAllText(Path.Combine(state, "game-config.txt")) == ini,
+                                    "The manually chosen install must be saved and restored before launcher discovery");
+                                if (launch == 0)
+                                    Expect(Field<Label>(wizard, "gameDetail").Text.Contains("Restart Rocket League"),
+                                        "A repaired stats port must explain the required game restart in setup");
                                 Expect(wizard.Visible && Field<object>(form, "workerStop") == null &&
                                     !Named<Panel>(form, "dashboard").Visible && Captures(state).Length == 0,
                                     "Fresh setup must gate the dashboard and collector");

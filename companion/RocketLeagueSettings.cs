@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -17,12 +19,14 @@ namespace NormCompanion
         public int WebPort { get; private set; }
         public int SamplesPerSecond { get; private set; }
         public bool Changed { get; private set; }
+        public bool PortsRepaired { get; private set; }
 
-        internal ExporterSettings(int port, int rate, bool changed)
+        internal ExporterSettings(int port, int rate, bool changed, bool portsRepaired = false)
         {
             WebPort = port;
             SamplesPerSecond = rate;
             Changed = changed;
+            PortsRepaired = portsRepaired;
         }
     }
 
@@ -91,13 +95,25 @@ namespace NormCompanion
             }
             foreach (string install in installs)
             {
-                foreach (string name in new[] { UserFile, DefaultFile })
-                {
-                    string candidate = Path.Combine(install, "TAGame", "Config", name);
-                    if (File.Exists(candidate)) return candidate;
-                }
+                string candidate = ResolvePreferredConfig(Path.Combine(install, "TAGame", "Config", DefaultFile));
+                if (File.Exists(candidate)) return candidate;
             }
             return null;
+        }
+
+        internal static string ResolvePreferredConfig(string configPath)
+        {
+            if (String.IsNullOrEmpty(configPath)) return configPath;
+            string name = Path.GetFileName(configPath);
+            if (!String.Equals(name, DefaultFile, StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(name, UserFile, StringComparison.OrdinalIgnoreCase)) return configPath;
+            string directory = Path.GetDirectoryName(Path.GetFullPath(configPath));
+            foreach (string preferred in new[] { UserFile, DefaultFile })
+            {
+                string candidate = Path.Combine(directory, preferred);
+                if (File.Exists(candidate)) return candidate;
+            }
+            return configPath;
         }
 
         static string ReadLauncherFile(string path)
@@ -134,9 +150,18 @@ namespace NormCompanion
 
         public static ExporterSettings Configure(string configPath, int? requestedRate = null)
         {
+            var game = RocketLeagueFeedDiagnostics.RunningGameStart();
+            var diagnostics = RocketLeagueFeedDiagnostics.ReadLatest();
+            if (game.HasValue && diagnostics != null && !diagnostics.IsSameLaunch(game.Value)) diagnostics = null;
+            return Configure(configPath, requestedRate, diagnostics, game.HasValue);
+        }
+
+        internal static ExporterSettings Configure(string configPath, int? requestedRate,
+            RocketLeagueFeedDiagnostics diagnostics, bool gameRunning, Func<int, bool> canBind = null)
+        {
             if (requestedRate.HasValue && !CaptureRates.Contains(requestedRate.Value))
                 throw new ArgumentOutOfRangeException("requestedRate", "Choose a supported capture rate.");
-            var file = new FileInfo(configPath);
+            var file = new FileInfo(ResolvePreferredConfig(configPath));
             var folder = file.Directory;
             if (folder == null || folder.Parent == null ||
                 !String.Equals(folder.Name, "Config", StringComparison.OrdinalIgnoreCase) ||
@@ -144,10 +169,6 @@ namespace NormCompanion
                 !(String.Equals(file.Name, UserFile, StringComparison.OrdinalIgnoreCase) ||
                   String.Equals(file.Name, DefaultFile, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Select TAStatsAPI.ini or DefaultStatsAPI.ini in Rocket League's TAGame\\Config folder.");
-            if (String.Equals(file.Name, DefaultFile, StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(Path.Combine(folder.FullName, UserFile)))
-                throw new IOException("Select TAStatsAPI.ini in the same folder. Rocket League uses it in preference to DefaultStatsAPI.ini.");
-
             byte[] bytes = File.ReadAllBytes(file.FullName);
             // For unmarked single-byte or UTF-8 files a byte-preserving encoding keeps all existing text identical.
             Encoding encoding = Encoding.GetEncoding(28591);
@@ -182,14 +203,21 @@ namespace NormCompanion
             }
 
             int tcpPort, webPort;
-            if (!Int32.TryParse(LastValue(keys, lines, "Port"), out tcpPort)) tcpPort = 49123;
+            string tcpText = LastValue(keys, lines, "Port");
+            bool validTcp = Int32.TryParse(tcpText, out tcpPort) && tcpPort >= 0 && tcpPort <= 65535;
+            if (!validTcp) tcpPort = 49123;
             string webText = LastValue(keys, lines, "WebPort");
-            if (!Int32.TryParse(webText, out webPort) ||
-                webPort < 1 || webPort > 65535 || webPort == tcpPort)
-            {
-                webPort = tcpPort == 49124 ? 49125 : 49124;
-                webText = webPort.ToString(CultureInfo.InvariantCulture);
-            }
+            bool validWeb = Int32.TryParse(webText, out webPort) && webPort >= 1 && webPort <= 65535;
+            if (!validWeb) webPort = 49124;
+            int originalTcp = tcpPort, originalWeb = webPort;
+            bool failed = diagnostics != null && diagnostics.FailedForConfig(file.FullName, tcpPort, webPort);
+            canBind = canBind ?? CanBind;
+            // A running game's own listeners are expected to be busy. Only its matching launch log can disqualify them.
+            if (tcpPort != 0 && ((failed && diagnostics.TcpBindFailed) || (!gameRunning && !canBind(tcpPort))))
+                tcpPort = FindAvailablePort(canBind, originalTcp, originalWeb, 0);
+            if (webPort == tcpPort || (failed && diagnostics.WebBindFailed) || (!gameRunning && !canBind(webPort)))
+                webPort = FindAvailablePort(canBind, originalTcp, originalWeb, tcpPort);
+            if (!validWeb || webPort != originalWeb) webText = webPort.ToString(CultureInfo.InvariantCulture);
             string rateText = LastValue(keys, lines, "PacketSendRate");
             double rate;
             Double.TryParse(rateText, NumberStyles.Float, CultureInfo.InvariantCulture, out rate);
@@ -199,6 +227,8 @@ namespace NormCompanion
 
             var added = new List<string>();
             if (insertAt == -1) { insertAt = lines.Count; added.Add("[" + Section + "]"); }
+            if (tcpPort != originalTcp || (!validTcp && tcpText != null))
+                SetValue(keys, lines, added, "Port", tcpPort.ToString(CultureInfo.InvariantCulture));
             SetValue(keys, lines, added, "PacketSendRate", rateText);
             SetValue(keys, lines, added, "WebPort", webText);
             if (added.Count > 0)
@@ -225,7 +255,38 @@ namespace NormCompanion
                 File.Replace(temp, file.FullName, null);
             }
             finally { File.Delete(temp); }
-            return new ExporterSettings(webPort, selectedRate, true);
+            return new ExporterSettings(webPort, selectedRate, true, tcpPort != originalTcp || webPort != originalWeb);
+        }
+
+        static bool CanBind(int port)
+        {
+            using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+            {
+                socket.ExclusiveAddressUse = true;
+                try { socket.Bind(new IPEndPoint(IPAddress.Any, port)); return true; }
+                catch (SocketException ex)
+                {
+                    if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse || ex.SocketErrorCode == SocketError.AccessDenied)
+                        return false;
+                    throw;
+                }
+            }
+        }
+
+        static int FindAvailablePort(Func<int, bool> canBind, int oldTcp, int oldWeb, int otherPort)
+        {
+            for (int candidate = 49125; candidate < 49152; candidate++)
+                if (candidate != oldTcp && candidate != oldWeb && candidate != otherPort && canBind(candidate))
+                    return candidate;
+            // Windows may reserve a whole block. Let the OS suggest an available port outside it.
+            using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+            {
+                socket.ExclusiveAddressUse = true;
+                socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+                int port = ((IPEndPoint)socket.LocalEndPoint).Port;
+                if (port != oldTcp && port != oldWeb && port != otherPort) return port;
+            }
+            throw new IOException("Could not find a free port for the Rocket League stats feed. Close Rocket League and try setup again.");
         }
 
         static string LastValue(Dictionary<string, List<int>> keys, List<string> lines, string key)

@@ -137,6 +137,16 @@ namespace NormCompanion
             status.Margin = Padding.Empty;
             AddRow(banner, caption);
             AddRow(banner, status);
+            restartNotice.BackColor = Color.Transparent;
+            restartNotice.ForeColor = CompanionStyle.Ink;
+            restartNotice.Visible = false;
+            AddRow(banner, restartNotice);
+            banner.SetColumnSpan(restartNotice, 2);
+            SetButton(locateConfig, "Choose Rocket League config…", ChooseConfig);
+            locateConfig.Anchor = AnchorStyles.Left;
+            locateConfig.Visible = false;
+            AddRow(banner, locateConfig);
+            banner.SetColumnSpan(locateConfig, 2);
             return banner;
         }
 

@@ -181,7 +181,7 @@ namespace NormCompanion
 
             gameDetail.Text = checking ? "Looking for Rocket League’s stats configuration…" :
                 !String.IsNullOrWhiteSpace(gameMessage) ? gameMessage :
-                configured ? "The game’s local stats feed is ready." : "Choose TAStatsAPI.ini or DefaultStatsAPI.ini from your Rocket League installation.";
+                configured ? "Game settings are configured. Finish setup to connect to the game." : "Choose TAStatsAPI.ini or DefaultStatsAPI.ini from your Rocket League installation.";
             browse.Visible = !checking && !configured;
             browse.Enabled = !busy;
             local.Checked = choice == RecordingChoice.Local;

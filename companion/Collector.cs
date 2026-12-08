@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -23,10 +25,17 @@ namespace NormCompanion
     public sealed class Collector
     {
         private const int MaxPacketBytes = 256 * 1024;
+        private const string WaitingForFeed = "Waiting for the local feed. Launch or restart Rocket League.";
         private readonly string directory;
         private readonly string gameKeyPath;
         private readonly Action<string> statusChanged;
         private string lastStatus;
+        private readonly Stopwatch diagnosticClock = Stopwatch.StartNew();
+        private long nextDiagnosticCheck;
+        private long lastLogLength = -1;
+        private DateTime? lastGameStart;
+        private bool checkedStartup;
+        private string waitingStatus = WaitingForFeed;
         private volatile string playerId;
         public string PlayerId { get { return playerId; } set { playerId = value; } }
         public event Action<RosterPlayer[]> RosterChanged;
@@ -43,10 +52,10 @@ namespace NormCompanion
         public Task RunAsync(int webPort, CancellationToken token)
         {
             if (webPort < 1 || webPort > 65535) throw new ArgumentOutOfRangeException("webPort");
-            return Task.Run(() => ListenAsync(new Uri("ws://127.0.0.1:" + webPort + "/"), token));
+            return Task.Run(() => ListenAsync(webPort, token));
         }
 
-        private async Task ListenAsync(Uri endpoint, CancellationToken token)
+        private async Task ListenAsync(int webPort, CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
@@ -58,21 +67,25 @@ namespace NormCompanion
                 }, gameKeyPath);
                 try
                 {
-                    using (var socket = new ClientWebSocket())
-                    using (token.Register(socket.Abort))
+                    using (var transport = new TcpClient(AddressFamily.InterNetwork))
                     {
-                        socket.Options.Proxy = null;
+                        WebSocket socket;
                         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                         {
                             deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                            await socket.ConnectAsync(endpoint, deadline.Token).ConfigureAwait(false);
+                            socket = await ConnectGameFeedAsync(transport, webPort, deadline.Token).ConfigureAwait(false);
                         }
-                        SetStatus("Connected. Waiting for a Rocket League roster.");
-                        await ReceiveAsync(socket, capture, token).ConfigureAwait(false);
+                        using (socket)
+                        using (token.Register(socket.Abort))
+                        {
+                            SetStatus("Feed connected. Waiting for a Rocket League roster.");
+                            await ReceiveAsync(socket, capture, token).ConfigureAwait(false);
+                            if (!token.IsCancellationRequested) SetStatus(GetWaitingStatus(webPort));
+                        }
                     }
                 }
-                catch (WebSocketException) { SetStatus("Waiting for the local Rocket League feed."); }
-                catch (OperationCanceledException) { if (!token.IsCancellationRequested) SetStatus("Waiting for the local Rocket League feed."); }
+                catch (WebSocketException) { if (!token.IsCancellationRequested) SetStatus(GetWaitingStatus(webPort)); }
+                catch (OperationCanceledException) { if (!token.IsCancellationRequested) SetStatus(GetWaitingStatus(webPort)); }
                 catch (InvalidDataException) { SetStatus("The local feed sent an unsupported packet. Reconnecting."); }
                 catch (IOException) { SetStatus("Could not save a recording. Check the data folder and free space."); }
                 catch (UnauthorizedAccessException) { SetStatus("Could not write to the recording folder."); }
@@ -89,11 +102,62 @@ namespace NormCompanion
             }
         }
 
-        private async Task ReceiveAsync(ClientWebSocket socket, MatchCapture capture, CancellationToken token)
+        // .NET Framework's ClientWebSocket adds Keep-Alive to Connection. The game only accepts a single Upgrade token.
+        internal static async Task<WebSocket> ConnectGameFeedAsync(TcpClient transport, int port, CancellationToken token)
+        {
+            using (token.Register(transport.Close))
+            {
+                try
+                {
+                    await transport.ConnectAsync(IPAddress.Loopback, port).ConfigureAwait(false);
+                    var stream = transport.GetStream();
+                    var nonce = new byte[16];
+                    using (var random = RandomNumberGenerator.Create()) random.GetBytes(nonce);
+                    string key = Convert.ToBase64String(nonce);
+                    var request = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: 127.0.0.1:" + port +
+                        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n\r\n");
+                    await stream.WriteAsync(request, 0, request.Length, token).ConfigureAwait(false);
+
+                    // Leave the first frame in the stream even if the game sends it together with the headers.
+                    var response = new byte[8192];
+                    int length = 0;
+                    do
+                    {
+                        if (length == response.Length || await stream.ReadAsync(response, length, 1, token).ConfigureAwait(false) != 1)
+                            throw new WebSocketException("Incomplete Rocket League WebSocket handshake.");
+                        length++;
+                    } while (length < 4 || response[length - 4] != 13 || response[length - 3] != 10 ||
+                        response[length - 2] != 13 || response[length - 1] != 10);
+
+                    string[] lines = Encoding.ASCII.GetString(response, 0, length - 4).Split(new[] { "\r\n" }, StringSplitOptions.None);
+                    var headers = new WebHeaderCollection();
+                    foreach (var line in lines.Skip(1)) headers.Add(line);
+                    string expected;
+                    using (var hash = SHA1.Create()) expected = Convert.ToBase64String(hash.ComputeHash(
+                        Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+                    if (!(lines[0] == "HTTP/1.1 101" || lines[0].StartsWith("HTTP/1.1 101 ", StringComparison.Ordinal)) ||
+                        !String.Equals(headers["Upgrade"], "websocket", StringComparison.OrdinalIgnoreCase) ||
+                        !(headers["Connection"] ?? "").Split(',').Any(t => String.Equals(t.Trim(), "Upgrade", StringComparison.OrdinalIgnoreCase)) ||
+                        headers["Sec-WebSocket-Accept"] != expected || headers["Sec-WebSocket-Extensions"] != null ||
+                        headers["Sec-WebSocket-Protocol"] != null)
+                        throw new WebSocketException("Rocket League did not accept the WebSocket upgrade.");
+                    token.ThrowIfCancellationRequested();
+                    return WebSocket.CreateClientWebSocket(stream, null, 8192, 8192, TimeSpan.FromSeconds(30), false,
+                        WebSocket.CreateClientBuffer(8192, 8192));
+                }
+                catch (SocketException ex) { token.ThrowIfCancellationRequested(); throw new WebSocketException("Game feed unavailable.", ex); }
+                catch (IOException ex) { token.ThrowIfCancellationRequested(); throw new WebSocketException("Game feed unavailable.", ex); }
+                catch (ObjectDisposedException) { token.ThrowIfCancellationRequested(); throw; }
+                catch (ArgumentException ex) { throw new WebSocketException("Invalid Rocket League upgrade response.", ex); }
+            }
+        }
+
+        private async Task ReceiveAsync(WebSocket socket, MatchCapture capture, CancellationToken token)
         {
             var buffer = new byte[8192];
             var utf8 = new UTF8Encoding(false, true);
             var parser = new JavaScriptSerializer { MaxJsonLength = MaxPacketBytes, RecursionLimit = 30 };
+            bool sawRoster = false;
             using (var message = new MemoryStream())
             {
                 while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
@@ -103,11 +167,7 @@ namespace NormCompanion
                     do
                     {
                         part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token).ConfigureAwait(false);
-                        if (part.MessageType == WebSocketMessageType.Close)
-                        {
-                            SetStatus("Waiting for the local Rocket League feed.");
-                            return;
-                        }
+                        if (part.MessageType == WebSocketMessageType.Close) return;
                         if (part.MessageType != WebSocketMessageType.Text || message.Length + part.Count > MaxPacketBytes)
                             throw new InvalidDataException();
                         message.Write(buffer, 0, part.Count);
@@ -118,9 +178,44 @@ namespace NormCompanion
                     try { packet = parser.DeserializeObject(utf8.GetString(message.GetBuffer(), 0, (int)message.Length)) as Json; }
                     catch (ArgumentException) { continue; }
                     catch (InvalidOperationException) { continue; }
-                    if (packet != null) capture.Process(packet, PlayerId, received);
+                    if (packet == null) continue;
+                    object kind, data;
+                    if (!sawRoster && packet.TryGetValue("Event", out kind) && (kind as string) == "UpdateState" &&
+                        packet.TryGetValue("Data", out data) && data is Json)
+                    {
+                        sawRoster = true;
+                        lastGameStart = RocketLeagueFeedDiagnostics.RunningGameStart();
+                        checkedStartup = true;
+                        waitingStatus = WaitingForFeed;
+                    }
+                    capture.Process(packet, PlayerId, received);
                 }
             }
+        }
+
+        private string GetWaitingStatus(int webPort)
+        {
+            if (diagnosticClock.ElapsedMilliseconds < nextDiagnosticCheck) return waitingStatus;
+            nextDiagnosticCheck = diagnosticClock.ElapsedMilliseconds + 10000;
+            DateTime? running = RocketLeagueFeedDiagnostics.RunningGameStart();
+            if (running != lastGameStart)
+            {
+                lastGameStart = running;
+                lastLogLength = -1;
+                checkedStartup = false;
+                waitingStatus = WaitingForFeed;
+            }
+            if (running.HasValue && !checkedStartup)
+            {
+                var startup = RocketLeagueFeedDiagnostics.ReadLatest(ref lastLogLength);
+                if (startup != null && startup.FailedForLaunch(running.Value, webPort))
+                {
+                    waitingStatus = "Rocket League could not open its stats ports. Close the game and choose its config again.";
+                    checkedStartup = true;
+                }
+                else if (DateTime.Now - running.Value > TimeSpan.FromMinutes(3)) checkedStartup = true;
+            }
+            return waitingStatus;
         }
 
         private void SetStatus(string status)
