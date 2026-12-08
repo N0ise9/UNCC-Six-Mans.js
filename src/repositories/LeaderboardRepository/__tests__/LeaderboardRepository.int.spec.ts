@@ -1,5 +1,5 @@
 import { BallChaser, PrismaClient } from "../../../prisma";
-import * as faker from "faker";
+import { faker } from "@faker-js/faker/locale/en";
 import { LeaderboardBuilder } from "../../../../.jest/Builder";
 import { waitForAllPromises } from "../../../utils";
 import { LeaderboardRepository } from "../LeaderboardRepository";
@@ -101,7 +101,7 @@ describe("LeaderboardRepository tests", () => {
   });
 
   it("returns null when looking for player that does not exist", async () => {
-    const result = await leaderboardRepository.getPlayerStats(faker.datatype.uuid());
+    const result = await leaderboardRepository.getPlayerStats(faker.string.uuid());
     expect(result).toBeNull();
   });
 
@@ -323,15 +323,15 @@ describe("Leaderboard schema tests", () => {
               data: [
                 {
                   eventId,
-                  mmr: faker.datatype.number(),
+                  mmr: faker.number.int({ max: 99_999 }),
                 },
                 {
                   eventId: 100,
-                  mmr: faker.datatype.number(),
+                  mmr: faker.number.int({ max: 99_999 }),
                 },
                 {
                   eventId: 200,
-                  mmr: faker.datatype.number(),
+                  mmr: faker.number.int({ max: 99_999 }),
                 },
               ],
             },

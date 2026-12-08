@@ -136,5 +136,5 @@ export function getPrismaStudioConfigPath(options?: { packaged?: boolean }): str
 }
 
 export function loadRuntimeEnv(): dotenv.DotenvConfigOutput {
-  return dotenv.config({ path: getRuntimeEnvPath() });
+  return dotenv.config({ path: getRuntimeEnvPath(), quiet: true });
 }

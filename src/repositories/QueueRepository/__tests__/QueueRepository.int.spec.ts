@@ -1,4 +1,4 @@
-import * as faker from "faker";
+import { faker } from "@faker-js/faker/locale/en";
 import { PlayerInQueue } from "../types";
 import { QueueRepository } from "../QueueRepository";
 import { BallChaserQueueBuilder } from "../../../../.jest/Builder";
@@ -107,7 +107,7 @@ describe("Queue Repository tests", () => {
   });
 
   it("returns null when BallChaser does not exist with ID", async () => {
-    const actualBallChaser = await queueRepository.getBallChaserInQueue(faker.datatype.uuid());
+    const actualBallChaser = await queueRepository.getBallChaserInQueue(faker.string.uuid());
     expect(actualBallChaser).toBeNull();
   });
 
@@ -136,7 +136,7 @@ describe("Queue Repository tests", () => {
   });
 
   it("no-ops when trying to remove BallChaser when not found in queue", async () => {
-    await expect(queueRepository.removeBallChaserFromQueue(faker.datatype.uuid())).resolves.not.toThrow();
+    await expect(queueRepository.removeBallChaserFromQueue(faker.string.uuid())).resolves.not.toThrow();
     const count = await prisma.queue.count();
     expect(count).toBe(0);
   });
@@ -184,7 +184,7 @@ describe("Queue Repository tests", () => {
   });
 
   it("throws when player to update is not found", async () => {
-    await expect(queueRepository.updateBallChaserInQueue({ id: faker.datatype.uuid() })).rejects.toThrow();
+    await expect(queueRepository.updateBallChaserInQueue({ id: faker.string.uuid() })).rejects.toThrow();
   });
 
   it("adds BallChaser to queue", async () => {
@@ -276,7 +276,7 @@ describe("Queue Repository tests", () => {
       const mockBallChaser = BallChaserQueueBuilder.single();
       await manuallyAddBallChaserToQueue(mockBallChaser);
 
-      const playerNotInQueue = await queueRepository.isPlayerInQueue(faker.datatype.uuid());
+      const playerNotInQueue = await queueRepository.isPlayerInQueue(faker.string.uuid());
 
       expect(playerNotInQueue).toEqual(false);
     });
@@ -302,7 +302,7 @@ describe("Queue Repository tests", () => {
       const mockBlueTeamMember = BallChaserQueueBuilder.single({ team: Team.Blue, isCap: false });
       await manuallyAddBallChaserToQueue(mockBlueTeamMember);
 
-      const isCaptain = await queueRepository.isTeamCaptain(faker.datatype.uuid(), Team.Blue);
+      const isCaptain = await queueRepository.isTeamCaptain(faker.string.uuid(), Team.Blue);
 
       expect(isCaptain).toEqual(false);
     });

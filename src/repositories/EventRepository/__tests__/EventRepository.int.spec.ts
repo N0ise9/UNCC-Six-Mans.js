@@ -1,6 +1,6 @@
 import { PrismaClient } from "../../../prisma";
 import { Event } from "../types";
-import * as faker from "faker";
+import { faker } from "@faker-js/faker/locale/en";
 import { EventRepository } from "../EventRepository";
 import { createIntegrationTestPrismaClient, resetIntegrationDatabase } from "../../../../.jest/integrationPrisma";
 

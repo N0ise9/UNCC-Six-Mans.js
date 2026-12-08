@@ -21,13 +21,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           cache: npm
-          node-version: 24.14.1
+          node-version: 24.23.0
 
       - name: Install dependencies
         run: npm ci
@@ -36,7 +36,7 @@ jobs:
         run: npm run build
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           if-no-files-found: error
           name: normjs-build-${{ github.sha }}
@@ -49,18 +49,20 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           cache: npm
-          node-version: 24.14.1
+          node-version: 24.23.0
 
       - name: Install dependencies
         run: npm ci
 
       - name: Build Windows portable package
+        env:
+          DATABASE_URL: postgresql://localhost/norm_generate
         run: npm run package:windows
 
       - name: Verify Windows portable package output
@@ -124,6 +126,8 @@ jobs:
         run: |
           $packageVersion = node -p "require('./package.json').version"
           $assetRoot = ".\release\windows-portable\.norm-internal\sea-assets\$packageVersion\prisma-studio"
+          $nodeVersion = node --version
+          $prismaVersion = node -p "require('./node_modules/prisma/package.json').version"
 
           if (!(Test-Path "$assetRoot\node.exe")) {
             throw "Extracted Prisma Studio node runtime was not found."
@@ -137,8 +141,8 @@ jobs:
           if (!(Test-Path "$assetRoot\workspace\prisma\schema.prisma")) {
             throw "Extracted Prisma Studio schema was not found."
           }
-          if (!(Test-Path "$assetRoot\tools\node_modules\@prisma\dev\dist\state.cjs")) {
-            throw "Extracted Prisma Studio @prisma/dev runtime was not found."
+          if ((& "$assetRoot\node.exe" --version) -ne $nodeVersion) {
+            throw "Extracted Prisma Studio Node.js runtime differs from the build runtime."
           }
 
           & "$assetRoot\node.exe" `
@@ -148,9 +152,10 @@ jobs:
             throw "Extracted Prisma Studio CLI failed to start."
           }
 
+          $cliManifest = (Resolve-Path "$assetRoot\tools\node_modules\prisma\package.json").Path
           & "$assetRoot\node.exe" `
-            -e "require(process.argv[1]); console.log('ok')" `
-            "$assetRoot\tools\node_modules\@prisma\dev\dist\state.cjs"
+            -e "const load = require('node:module').createRequire(process.argv[1]); if (load('./package.json').version !== process.argv[2]) process.exit(1); load('@prisma/dev/internal/state')" `
+            $cliManifest $prismaVersion
           if ($LASTEXITCODE -ne 0) {
             throw "Extracted Prisma Studio runtime dependencies were not complete."
           }
@@ -169,14 +174,13 @@ jobs:
             throw "Norm.exe did not report the expected missing token error."
           }
 
-      - name: Clean extracted internal assets before upload
-        shell: powershell
-        run: |
-          Remove-Item -Recurse -Force ".\release\windows-portable\.norm-internal" -ErrorAction SilentlyContinue
-
       - name: Upload Windows portable artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           if-no-files-found: error
+          include-hidden-files: true
           name: normjs-windows-portable-${{ github.sha }}
-          path: release/windows-portable
+          path: |
+            release/windows-portable/Norm.exe
+            release/windows-portable/README.md
+            release/windows-portable/.env.sample

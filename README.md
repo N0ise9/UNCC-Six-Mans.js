@@ -33,7 +33,7 @@ Important runtime behavior:
 
 ## Requirements / Install
 
-- Node.js `24.14.1` LTS recommended
+- Node.js `24.23.0` LTS, the version used for CI and Windows packaging
 - npm
 - a Discord bot application and token
 - an OpenAI API key for `/norm`

@@ -1,4 +1,4 @@
-import * as faker from "faker";
+import { faker } from "@faker-js/faker/locale/en";
 import { ActiveMatchBuilder, BallChaserQueueBuilder } from "../../../../.jest/Builder";
 import { ActiveMatchRepository } from "../ActiveMatchRepository";
 import { PlayerInActiveMatch } from "../types";
@@ -44,7 +44,7 @@ async function manuallyAddActiveMatch(activeMatch: PlayerInActiveMatch | Array<P
     await prisma.ballChaser.create({
       data: {
         id: activeMatch.id,
-        name: faker.name.firstName(),
+        name: faker.person.firstName(),
         activeMatch: {
           create: {
             brokenQueue: activeMatch.brokenQueue,
@@ -105,7 +105,7 @@ describe("ActiveMatchRepository Tests", () => {
     });
 
     it("can remove all players in a match", async () => {
-      const mockMatchId = faker.datatype.uuid();
+      const mockMatchId = faker.string.uuid();
       const mockPlayers = ActiveMatchBuilder.many(6, { matchId: mockMatchId });
       await manuallyAddActiveMatch(mockPlayers);
 
@@ -122,11 +122,11 @@ describe("ActiveMatchRepository Tests", () => {
     });
 
     it("retreives all players part of an active match", async () => {
-      const mockMatchId = faker.datatype.uuid();
+      const mockMatchId = faker.string.uuid();
       const mockPlayers = ActiveMatchBuilder.many(6, { matchId: mockMatchId });
       await manuallyAddActiveMatch(mockPlayers);
 
-      const oneOfThePlayers = faker.random.arrayElement(mockPlayers);
+      const oneOfThePlayers = faker.helpers.arrayElement(mockPlayers);
       const allPlayersInActiveMatch = await activeMatchRepository.getAllPlayersInActiveMatch(oneOfThePlayers.id);
 
       allPlayersInActiveMatch.blueTeam.forEach((player) => {
@@ -151,13 +151,13 @@ describe("ActiveMatchRepository Tests", () => {
     });
 
     it("updates player in active match correctly", async () => {
-      const mockMatchId = faker.datatype.uuid();
+      const mockMatchId = faker.string.uuid();
       const mockPlayers = ActiveMatchBuilder.many(6, { matchId: mockMatchId });
 
       await manuallyAddActiveMatch(mockPlayers);
-      const oneOfThePlayers = faker.random.arrayElement(mockPlayers);
+      const oneOfThePlayers = faker.helpers.arrayElement(mockPlayers);
 
-      const reportedTeam = faker.random.arrayElement([Team.Orange, Team.Blue]);
+      const reportedTeam = faker.helpers.arrayElement([Team.Orange, Team.Blue]);
       const oneOfThePlayersIndex = mockPlayers.findIndex((mockPlayer) => mockPlayer.id === oneOfThePlayers.id);
 
       await activeMatchRepository.updatePlayerInActiveMatch(mockPlayers[oneOfThePlayersIndex].id, {
@@ -187,7 +187,7 @@ describe("ActiveMatchRepository Tests", () => {
     });
 
     it("returns whether a player is currently in an active match", async () => {
-      const mockMatchId = faker.datatype.uuid();
+      const mockMatchId = faker.string.uuid();
       const mockPlayers = ActiveMatchBuilder.many(6, { matchId: mockMatchId });
       await manuallyAddActiveMatch(mockPlayers);
 
@@ -229,7 +229,7 @@ describe("ActiveMatchRepository Tests", () => {
     });
 
     it("counts broken queue votes in an active match", async () => {
-      const mockMatchId = faker.datatype.uuid();
+      const mockMatchId = faker.string.uuid();
       const mockPlayers = [
         ActiveMatchBuilder.single({ id: "player-1", brokenQueue: true, matchId: mockMatchId, team: Team.Blue }),
         ActiveMatchBuilder.single({ id: "player-2", brokenQueue: false, matchId: mockMatchId, team: Team.Blue }),
@@ -241,7 +241,7 @@ describe("ActiveMatchRepository Tests", () => {
     });
 
     it("returns broken queue voters partitioned by team", async () => {
-      const mockMatchId = faker.datatype.uuid();
+      const mockMatchId = faker.string.uuid();
       const mockPlayers = [
         ActiveMatchBuilder.single({ id: "blue-1", brokenQueue: true, matchId: mockMatchId, team: Team.Blue }),
         ActiveMatchBuilder.single({ id: "blue-2", brokenQueue: false, matchId: mockMatchId, team: Team.Blue }),

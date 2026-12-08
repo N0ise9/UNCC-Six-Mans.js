@@ -1,5 +1,5 @@
 import { Team } from "../src/types/common";
-import * as faker from "faker";
+import { faker } from "@faker-js/faker/locale/en";
 import { DateTime } from "luxon";
 import { PlayerInActiveMatch } from "../src/repositories/ActiveMatchRepository/types";
 import { PlayerStats } from "../src/repositories/LeaderboardRepository/types";
@@ -44,12 +44,12 @@ class BallChaserQueueBuilderClass extends Builder<PlayerInQueue> {
 
   single(overrides?: Partial<PlayerInQueue>) {
     return {
-      id: faker.datatype.uuid(),
+      id: faker.string.uuid(),
       isCap: faker.datatype.boolean(),
-      name: faker.random.word(),
+      name: faker.word.sample(),
       mmr: 100,
       queueTime: DateTime.fromJSDate(faker.date.future()).set({ millisecond: 0, second: 0 }),
-      team: faker.random.arrayElement([Team.Blue, Team.Orange]),
+      team: faker.helpers.arrayElement([Team.Blue, Team.Orange]),
       ...overrides,
     };
   }
@@ -66,7 +66,7 @@ class ActiveMatchBuilderClass extends Builder<PlayerInActiveMatch> {
     return {
       id: mockBallChaser.id,
       mmr: mockBallChaser.mmr,
-      matchId: faker.datatype.uuid(),
+      matchId: faker.string.uuid(),
       reportedTeam: null,
       team: mockBallChaser.team!,
       brokenQueue: false,
@@ -84,14 +84,14 @@ class LeaderboardBuilderClass extends Builder<PlayerStats> {
   single(overrides?: Partial<PlayerStats>): PlayerStats {
     const mockBallChaser = BallChaserQueueBuilder.single();
 
-    const wins = faker.datatype.number({ min: 0 });
-    const losses = faker.datatype.number({ min: 0 });
+    const wins = faker.number.int({ max: 99_999 });
+    const losses = faker.number.int({ max: 99_999 });
 
     return {
       id: mockBallChaser.id,
       losses,
       matchesPlayed: wins + losses,
-      mmr: faker.datatype.number({ min: 0 }),
+      mmr: faker.number.int({ max: 99_999 }),
       name: mockBallChaser.name,
       winPerc: wins / (wins + losses),
       wins,

@@ -1,6 +1,6 @@
 {
   "name": "uncc-six-mans",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "main": "build/src/index.js",
   "engines": {
     "node": ">=24.14.1 <25"
@@ -32,32 +32,31 @@
   "homepage": "https://github.com/N0ise9/UNCC-Six-Mans.js/#readme",
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/faker": "5.5.8",
+    "@faker-js/faker": "^10.6.0",
     "@types/jest": "^30.0.0",
-    "@types/luxon": "^3.7.1",
-    "@types/node": "^24.3.0",
-    "@typescript-eslint/eslint-plugin": "^8.58.0",
-    "@typescript-eslint/parser": "^8.58.0",
-    "esbuild": "^0.25.4",
-    "eslint": "^10.1.0",
-    "faker": "5.5.3",
-    "jest": "^30.3.0",
+    "@types/luxon": "^3.7.6",
+    "@types/node": "^24.19.4",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/parser": "^8.75.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "jest": "^30.5.2",
     "postject": "^1.0.0-alpha.6",
-    "prettier": "^3.8.1",
-    "prisma": "^7.6.0",
+    "prettier": "^3.10.2",
+    "prisma": "^7.10.1",
     "rcedit": "^5.0.2",
-    "ts-jest": "^29.4.9",
-    "tsx": "^4.21.0",
-    "typescript": "^6.0.2"
+    "ts-jest": "^29.4.15",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
   },
   "dependencies": {
-    "@prisma/adapter-pg": "^7.6.0",
-    "@prisma/client": "^7.6.0",
-    "discord.js": "^14.26.2",
-    "dotenv": "^16.6.1",
-    "fast-xml-parser": "^4.5.6",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "fast-xml-parser": "^5.12.1",
     "luxon": "^3.7.2",
-    "openai": "^6.33.0",
-    "pg": "^8.20.0"
+    "openai": "^7.71.0",
+    "pg": "^8.23.1"
   }
 }

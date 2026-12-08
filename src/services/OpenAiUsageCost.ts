@@ -29,7 +29,7 @@ interface ToolOutput {
   quality?: string | null;
 }
 
-// The installed SDK predates some of the fields in the Responses API.
+// Usage can be incomplete. Keep the fields optional so known costs can still be counted.
 export interface NormUsageResponse {
   usage?: TextUsage | null;
   tool_usage?: { image_gen?: ImageUsage | null; web_search?: { num_requests?: number } | null } | null;

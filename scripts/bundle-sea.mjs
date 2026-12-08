@@ -109,19 +109,20 @@ function stagePrismaStudioAssets() {
 }
 
 function copyInstalledPackageTree(packageName, targetNodeModulesRoot, copiedPackages, sourcePathOverride) {
-  if (copiedPackages.has(packageName)) {
-    return;
-  }
-
   const sourcePath = sourcePathOverride ?? resolveInstalledPackagePath(packageName);
   if (!sourcePath) {
     throw new Error(`Unable to locate installed package "${packageName}" for Prisma Studio packaging.`);
   }
+  if (copiedPackages.has(sourcePath)) {
+    return;
+  }
 
-  const targetPath = path.resolve(targetNodeModulesRoot, ...packageName.split("/"));
+  // Preserve npm's nested versions so each Studio dependency resolves the package it was installed with.
+  const installedPath = path.relative(path.resolve(rootDirectory, "node_modules"), sourcePath);
+  const targetPath = path.resolve(targetNodeModulesRoot, installedPath);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.cpSync(sourcePath, targetPath, { recursive: true });
-  copiedPackages.add(packageName);
+  copiedPackages.add(sourcePath);
 
   const manifestPath = path.resolve(sourcePath, "package.json");
   if (!fs.existsSync(manifestPath)) {
