@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -21,7 +23,7 @@ const container = execFileSync('docker', ['run', '-d', '--rm', '--label', 'norm.
   '-p', '127.0.0.1::5432', '-e', 'POSTGRES_PASSWORD=' + adminPassword, '-e', 'POSTGRES_DB=NormPlayerStats',
   '-e', 'NORM_STATS_PASSWORD=' + writerPassword, 'postgres:16'], {encoding: 'utf8'}).trim();
 assert.match(container, /^[a-f0-9]{64}$/);
-let host, pool, server;
+let host, pool, server, releaseDir;
 try {
   const port = execFileSync('docker', ['port', container, '5432/tcp'], {encoding: 'utf8'}).trim().split(':').at(-1);
   const database = (user, pass) => 'postgresql://' + user + ':' + pass + '@127.0.0.1:' + port + '/NormPlayerStats';
@@ -35,7 +37,10 @@ try {
     execFileSync('docker', ['exec', '-i', container, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'NormPlayerStats'],
       {input: await readFile(new URL('../database/' + file, import.meta.url)), stdio: ['pipe', 'pipe', 'pipe']});
   }
-  server = createRelay({filename: ':memory:', adminKey: key, downloadFile: new URL(import.meta.url)});
+  releaseDir = await mkdtemp(path.join(os.tmpdir(), 'norm-relay-download-'));
+  const expectedDownload = Buffer.from('companion release fixture');
+  await writeFile(path.join(releaseDir, 'Norm Companion App.exe'), expectedDownload);
+  server = createRelay({filename: ':memory:', adminKey: key, downloadFile: releaseDir});
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
@@ -99,7 +104,18 @@ try {
   assert.ok(page.includes('<title>Norm Companion App</title>'));
   assert.ok(page.includes('href="normcompanion://open"'));
   assert.ok(page.includes('href="/download/Norm%20Companion%20App.exe"'));
-  const expectedDownload = await readFile(new URL(import.meta.url));
+  const manifestUrl = origin + '/download/update.json';
+  assert.equal((await fetch(manifestUrl)).status, 404);
+  const manifest = '{"build":42}';
+  await writeFile(path.join(releaseDir, 'update.json'), manifest);
+  const update = await fetch(manifestUrl);
+  assert.equal(update.status, 200);
+  assert.equal(update.headers.get('content-type'), 'application/json');
+  assert.equal(update.headers.get('cache-control'), 'no-cache');
+  assert.equal(await update.text(), manifest);
+  const head = await fetch(manifestUrl, {method: 'HEAD'});
+  assert.equal(head.headers.get('content-length'), String(manifest.length));
+  assert.equal(await head.text(), '');
   for (const path of ['/download/Norm%20Companion%20App.exe', '/download/NormCompanion.exe']) {
     const exe = await fetch(origin + path);
     assert.equal(exe.status, 200);
@@ -137,4 +153,5 @@ try {
   await pool?.end();
   if (server) { const closed = once(server, 'close'); server.close(); await closed; }
   execFileSync('docker', ['stop', '-t', '1', container], {stdio: 'pipe'});
+  if (releaseDir) await rm(releaseDir, {recursive: true, force: true});
 }

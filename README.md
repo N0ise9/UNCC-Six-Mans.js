@@ -18,7 +18,7 @@ Norm Companion App is an optional Windows tray app that records the selected pla
 
 In a server with Rocket League stats enabled, Epic players can enter their own Epic Account ID in the optional `epic_id` field of `/rl verify`. Norm treats that ID as self-reported. Running the command without the field opens the provider sign-in flow.
 
-Run `npm run cloudflare:setup` on the Windows bot host to build the companion and publish its download and HTTPS relay on your Cloudflare account. Capture defaults to 120 Hz. Players can also choose 90, 60, 45, or 30 Hz. Paired companions upload compressed batches about every five minutes, and Norm stores them in the dedicated PostgreSQL database. [Norm Companion App setup](companion/README.md)
+Run `npm run cloudflare:setup` on the Windows bot host to build the companion and publish its download and HTTPS relay on your Cloudflare account. The companion checks for signed updates while running and installs them after Rocket League closes. Capture defaults to 120 Hz. Players can also choose 90, 60, 45, or 30 Hz. Paired companions upload compressed batches about every five minutes, and Norm stores them in the dedicated PostgreSQL database. [Norm Companion App setup](companion/README.md)
 
 ## What Norm Is
 

@@ -37,6 +37,8 @@ namespace NormCompanion
         private bool checkedStartup;
         private string waitingStatus = WaitingForFeed;
         private volatile string playerId;
+        private volatile bool feedConnected;
+        internal bool FeedConnected { get { return feedConnected; } }
         public string PlayerId { get { return playerId; } set { playerId = value; } }
         public event Action<RosterPlayer[]> RosterChanged;
         public event Action<string, int, string> RecordWritten;
@@ -78,6 +80,7 @@ namespace NormCompanion
                         using (socket)
                         using (token.Register(socket.Abort))
                         {
+                            feedConnected = true;
                             SetStatus("Feed connected. Waiting for a Rocket League roster.");
                             await ReceiveAsync(socket, capture, token).ConfigureAwait(false);
                             if (!token.IsCancellationRequested) SetStatus(GetWaitingStatus(webPort));
@@ -94,6 +97,7 @@ namespace NormCompanion
                     try { capture.Finish(token.IsCancellationRequested ? "stopped" : "disconnected", null); }
                     catch (IOException) { SetStatus("Could not finish saving the recording."); }
                     catch (UnauthorizedAccessException) { SetStatus("Could not finish saving the recording."); }
+                    feedConnected = false;
                     SetRoster(new RosterPlayer[0]);
                 }
                 if (token.IsCancellationRequested) break;

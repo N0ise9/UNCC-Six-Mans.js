@@ -43,6 +43,14 @@ NORM_RELAY_KEY=<shared-random-relay-admin-key>
 NORM_COMPANION_DOWNLOAD_URL=https://stats.example.org/companion
 ```
 
+## Companion updates
+
+The Windows release checks its download host shortly after startup and every six hours while running, including in the tray. It verifies the signed release before installation and waits for Rocket League to close and the companion to finish its work. The update reopens the executable from the same location and preserves the player's settings, pairing, and recordings. For automatic updates, launch the app as a regular Windows user and keep the executable in a folder that user can write to.
+
+Players upgrading from a version released before automatic updates need to close the game, choose **Close** from the companion's tray menu, replace the old executable with the current download, and open it once.
+
+The first release build creates a publisher key under `data/rocket-stats/companion-signing`. Back up that directory privately. Restoring it on a replacement build machine lets existing installations verify future releases. Distribute the executable and its matching `update.json` from the same build. Changing the executable after the manifest is signed invalidates the update.
+
 ## Set up the Cloudflare Free relay
 
 1. Sign in to a free Cloudflare account. A public `workers.dev` hostname can serve both the API and the player download. The permanent database stays on the Norm host. [Cloudflare account](https://dash.cloudflare.com/sign-up) · [workers.dev hostnames](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
@@ -70,8 +78,8 @@ Save `EPIC_CLIENT_ID` and `EPIC_CLIENT_SECRET` as two dotenv entries in the host
 
 Use a separate public host with Docker and a DNS hostname pointing to it. Allow inbound TCP 80 and 443 there. The relay holds a temporary SQLite queue and hashed device credentials. Keep database passwords, the Discord token, and the OpenAI key on the bot host. The relay needs none of them.
 
-1. On Windows, run `npm run package:companion` in this project. Copy `release/companion/Norm Companion App.exe` to the relay host. The build produces an unsigned executable by default. Apply your Authenticode signature before distributing it if you have a signing certificate.
-2. Place the repository's relay build sources on that host and set `NORM_RELAY_DOMAIN` to its DNS hostname, `NORM_COMPANION_FILE` to the host file containing the release executable, and `NORM_RELAY_KEY` to a cryptographically random secret. For example, `openssl rand -hex 32` generates a suitable key. Use the same key in the bot's private configuration.
+1. On Windows, set `NORM_COMPANION_RELAY_ORIGIN` to the public HTTPS origin of this relay and run `npm run package:companion`. Copy `Norm Companion App.exe` and `update.json` from `release/companion` to a release directory on the relay host. Publish both files together on subsequent updates.
+2. Place the repository's relay build sources on that host and set `NORM_RELAY_DOMAIN` to its DNS hostname, `NORM_COMPANION_FILE` to the host release directory, and `NORM_RELAY_KEY` to a cryptographically random secret. Existing single-executable mounts still serve manual downloads. For example, `openssl rand -hex 32` generates a suitable relay key. Use the same key in the bot's private configuration.
 3. From the repository root run `docker compose -f companion/relay/compose.yaml up -d --build`. Caddy terminates HTTPS, and only the reverse proxy publishes ports. Visit `https://<hostname>/companion` to check the download and the explicit open button.
 4. Launch the updated Norm executable with the bot settings above. A Bot Admin can now run `/setup set rocket_league_stats:true`. The next active match embed includes the link. Verify a consenting member's platform ID independently, then use `/rl authorize member:<member> player_id:<full ID>`. The member can then run `/rl pair`. Admin verification is a human check. The companion cannot prove ownership of an Epic account.
 

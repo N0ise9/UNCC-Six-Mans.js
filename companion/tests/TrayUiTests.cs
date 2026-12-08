@@ -4,6 +4,8 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,6 +26,7 @@ namespace NormCompanion
             try
             {
                 CheckBrowserLaunch();
+                UpdateDownloadTests.Run(directory.FullName);
                 const string epic = "Epic|00112233445566778899aabbccddeeff|0";
                 Expect(MatchCapture.SamePlayer(epic, "Epic|00112233445566778899AABBCCDDEEFF|0"), "Epic UID hex case");
                 foreach (var wrong in new[] { epic.Substring(0, epic.Length - 1) + "1", epic.Replace("Epic", "Steam"),
@@ -35,6 +38,7 @@ namespace NormCompanion
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSetupChoices();
                 CheckExistingPlayerSetup(directory.FullName);
+                CheckUpdatePolling(directory.FullName);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
                 Console.WriteLine("Companion setup wizard, loopback capture, privacy, tray, player selection, restart, shutdown and browser association checks passed.");
                 return 0;
@@ -142,6 +146,10 @@ namespace NormCompanion
                 Field<NotifyIcon>(upgraded, "tray").Visible = false;
                 Expect(!upgraded.Controls.OfType<SetupWizard>().Any() && File.ReadAllText(marker) == "complete",
                     "An established pre-wizard profile should open its dashboard after an upgrade");
+                Expect(upgraded.CanRestartForUpdate(() => null), "An idle dashboard must allow an update");
+                Expect(!upgraded.CanRestartForUpdate(() => DateTime.Now), "An open game must defer an update");
+                upgraded.Enabled = false;
+                Expect(!upgraded.CanRestartForUpdate(() => null), "A disabled dialog owner must defer an update");
             }
             File.WriteAllText(marker, "pending");
             using (var interrupted = new CompanionWindow(directory))
@@ -149,6 +157,54 @@ namespace NormCompanion
                 Field<NotifyIcon>(interrupted, "tray").Visible = false;
                 Expect(interrupted.Controls.OfType<SetupWizard>().Any() && File.ReadAllText(marker) == "pending",
                     "An interrupted first-run pairing must still require Finish setup");
+                Expect(!interrupted.CanRestartForUpdate(() => null), "An update must wait for first-time setup");
+            }
+        }
+
+        private sealed class OfflineUpdateFeed : HttpMessageHandler
+        {
+            private int calls;
+            internal int Requests { get { return Volatile.Read(ref calls); } }
+            internal volatile bool Cancelled;
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                if (Interlocked.Increment(ref calls) == 1) return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                try { await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false); }
+                finally { Cancelled = token.IsCancellationRequested; }
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+        }
+
+        private static void CheckUpdatePolling(string fixture)
+        {
+            var offline = new OfflineUpdateFeed();
+            using (var client = new HttpClient(offline))
+            using (var form = new CompanionWindow(Path.Combine(fixture, "updater-profile"), discoverConfig: () => null,
+                updater: new CompanionUpdater(new Uri("https://fixture.invalid"), 1, "", Path.Combine(fixture, "updates"), client),
+                startInTray: true))
+            {
+                Exception failure = null;
+                var tray = Field<NotifyIcon>(form, "tray");
+                form.Shown += async delegate
+                {
+                    try
+                    {
+                        var timer = Field<System.Windows.Forms.Timer>(form, "updateTimer");
+                        Expect(!form.Visible && timer.Enabled && !Field<System.Windows.Forms.Timer>(form, "displayTimer").Enabled,
+                            "A hidden companion must check for updates independently of its dashboard");
+                        timer.Interval = 1;
+                        await Until(() => timer.Enabled && timer.Interval == TimeSpan.FromMinutes(15).TotalMilliseconds,
+                            "An unavailable update service did not schedule a retry");
+                        timer.Interval = 1;
+                        await Until(() => offline.Requests == 2 && !timer.Enabled, "The update check must have only one request in flight");
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    tray.ContextMenuStrip.Items[1].PerformClick();
+                };
+                Application.Run(form);
+                if (failure != null) throw new InvalidOperationException("Update polling fixture failed", failure);
+                Expect(offline.Cancelled && form.IsDisposed, "Explicit tray Close must cancel the check and exit");
             }
         }
 
@@ -329,7 +385,8 @@ namespace NormCompanion
                 Exception failure = null;
                 using (var form = new CompanionWindow(state, launch == -1 ? ini : null,
                     () => { throw new InvalidOperationException("Should reuse the manually chosen game config"); },
-                    (path, hz) => RocketLeagueSettings.Configure(path, hz, null, launch != 0, candidate => candidate != blockedTcp)))
+                    (path, hz) => RocketLeagueSettings.Configure(path, hz, null, launch != 0, candidate => candidate != blockedTcp),
+                    startInTray: launch == 1))
                 {
                     form.Opacity = 0;
                     form.ShowInTaskbar = false;
@@ -340,6 +397,15 @@ namespace NormCompanion
                     {
                         try
                         {
+                            if (launch == 1)
+                            {
+                                Expect(!form.Visible && !form.ShowInTaskbar, "A tray update must resume in the tray");
+                                form.OpenWindow();
+                                Expect(form.Visible && form.ShowInTaskbar && form.Opacity == 1,
+                                    "Tray Open must restore a window after an update");
+                                form.Opacity = 0;
+                                form.ShowInTaskbar = false;
+                            }
                             if (launch <= 0)
                             {
                                 var wizard = Named<SetupWizard>(form, "setupWizard");
@@ -410,6 +476,7 @@ namespace NormCompanion
                                 await Until(() => reset.Enabled && File.Exists(ownerFile), "Selection was not saved");
                                 Expect(File.ReadAllText(ownerFile) == selectedId && pair.Enabled, "Explicit selection must enable pairing");
                                 await Until(() => Field<Label>(form, "status").Text.Contains("Recording your"), "Missing first socket capture");
+                                Expect(!form.CanRestartForUpdate(() => null), "An active feed must defer an update");
                                 form.Close();
                                 Expect(!form.Visible && !form.IsDisposed, "X should hide to the tray");
                                 tray.ContextMenuStrip.Items[0].PerformClick();

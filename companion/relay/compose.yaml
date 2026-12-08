@@ -7,15 +7,15 @@ services:
     restart: unless-stopped
     environment:
       NORM_RELAY_KEY: ${NORM_RELAY_KEY:?Set a random relay admin key}
-      NORM_COMPANION_FILE: "/download/Norm Companion App.exe"
+      NORM_COMPANION_FILE: "/download/release"
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     volumes:
       - relay_queue:/queue
       - type: bind
-        source: ${NORM_COMPANION_FILE:?Set the path to the Windows release on the relay host}
-        target: "/download/Norm Companion App.exe"
+        source: ${NORM_COMPANION_FILE:?Set the path to the companion release directory or executable}
+        target: "/download/release"
         read_only: true
         bind:
           create_host_path: false

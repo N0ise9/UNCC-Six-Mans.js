@@ -1,37 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "dotenv";
+import { exeName, manifestName, publicKeyName, verifyRelease } from "./companion-update-release.mjs";
+import { privateDirectory, writeAtomic } from "./private-files.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
-const exeName = "Norm Companion App.exe";
 const adminKey = "NORM_RELAY_KEY";
 const accountId = /^[0-9a-f]{32}$/i;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const hash = bytes => createHash("sha256").update(bytes).digest("hex");
-
-function writeAtomic(file, text) {
-  const temp = file + "." + randomUUID() + ".tmp";
-  try {
-    fs.writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
-    fs.renameSync(temp, file);
-  } finally { fs.rmSync(temp, { force: true }); }
-}
-
-function privateDirectory(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") { fs.chmodSync(dir, 0o700); return; }
-  const identity = spawnSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true });
-  const sid = identity.stdout?.match(/S-1-[0-9-]+/i)?.[0];
-  if (!sid || identity.status !== 0 || spawnSync("icacls.exe", [dir, "/inheritance:r", "/grant:r",
-    "*" + sid + ":(OI)(CI)F", "*S-1-5-18:(OI)(CI)F"], { windowsHide: true }).status !== 0) {
-    throw new Error("Could not restrict access to the local relay credentials.");
-  }
-}
 
 function wrangler(root, cwd, args, { interactive = false, selected, report } = {}) {
   // Wrangler runs outside the bot project. Its upload config and one-key JSON secret are explicit.
@@ -59,13 +40,27 @@ function selectAccount(identity, saved) {
   return chosen;
 }
 
+function readRelease(root, state, destination) {
+  const source = path.join(root, "release/companion");
+  if (![exeName, manifestName, publicKeyName].every(name => fs.existsSync(path.join(source, name)))) {
+    throw new Error("Build the signed companion release on Windows with npm run package:companion first.");
+  }
+  const bytes = fs.readFileSync(path.join(source, exeName));
+  const manifestText = fs.readFileSync(path.join(source, manifestName), "utf8");
+  const manifest = JSON.parse(manifestText);
+  const key = fs.readFileSync(path.join(source, publicKeyName), "utf8").trim();
+  verifyRelease(bytes, manifest, key, state);
+  if (destination) {
+    fs.mkdirSync(destination, { recursive: true });
+    fs.writeFileSync(path.join(destination, exeName), bytes);
+    fs.writeFileSync(path.join(destination, manifestName), manifestText);
+  }
+  return { key, manifest, manifestText };
+}
+
 function stage(root, dir, state) {
   const source = path.join(root, "companion/cloudflare");
   const assets = path.join(dir, "public");
-  fs.mkdirSync(path.join(assets, "download"), { recursive: true });
-  const exe = path.join(root, "release/companion", exeName);
-  if (!fs.existsSync(exe)) throw new Error("Build Norm Companion App on Windows with npm run package:companion first.");
-  fs.copyFileSync(exe, path.join(assets, "download", exeName));
   for (const file of ["companion.html", "_headers", "_redirects"]) {
     fs.copyFileSync(path.join(source, "public", file), path.join(assets, file));
   }
@@ -97,7 +92,7 @@ function relayOrigin(targets, worker) {
   throw new Error("Wrangler did not report this Worker's HTTPS workers.dev address. Enable workers.dev and rerun setup.");
 }
 
-async function verify(origin, secret, bytes, fetchImpl) {
+async function verify(origin, secret, release, fetchImpl) {
   const options = {
     headers: { "User-Agent": "NormRelaySetup/1.0 (Norm Companion App deployment verification)" },
     redirect: "error", signal: AbortSignal.timeout(12000)
@@ -109,16 +104,18 @@ async function verify(origin, secret, bytes, fetchImpl) {
   if (!landing.ok || !(await landing.text()).includes("<title>Norm Companion App</title>")) {
     throw new Error("Companion landing page unavailable.");
   }
+  const advertised = await fetchImpl(origin + "/download/" + manifestName, options);
+  if (!advertised.ok || (await advertised.text()) !== release.manifestText) throw new Error("Published update manifest mismatch.");
   const exe = await fetchImpl(origin + "/download/" + encodeURIComponent(exeName), options);
   const digest = createHash("sha256");
   let length = 0;
   if (!exe.ok || !exe.body) throw new Error("Download unavailable.");
   for await (const chunk of exe.body) {
     length += chunk.byteLength;
-    if (length > bytes.length) throw new Error("Download size mismatch.");
+    if (length > release.manifest.size) throw new Error("Download size mismatch.");
     digest.update(chunk);
   }
-  if (length !== bytes.length || digest.digest("hex") !== hash(bytes)) throw new Error("Download hash mismatch.");
+  if (length !== release.manifest.size || digest.digest("hex") !== release.manifest.sha256) throw new Error("Download hash mismatch.");
 }
 
 function writeBotEnv(file, before, values, stageDir) {
@@ -133,7 +130,7 @@ function writeBotEnv(file, before, values, stageDir) {
   const expected = { ...original, ...values };
   if (Object.keys(actual).length !== Object.keys(expected).length ||
       Object.keys(expected).some(k => actual[k] !== expected[k])) throw new Error("Could not safely update the bot .env.");
-  if (text === before) return;
+  if (text === before) return false;
   const temp = path.join(stageDir, ".bot-env.tmp");
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   if (current !== before) throw new Error("The bot .env was edited during setup. Rerun setup to merge those edits.");
@@ -146,17 +143,17 @@ function writeBotEnv(file, before, values, stageDir) {
     });
     if (result.status !== 0) throw new Error("Windows could not atomically replace the bot .env. Check its permissions and retry.");
   } else fs.renameSync(temp, file);
+  return Object.keys(values).some(key => original[key] !== actual[key]);
 }
 
-async function verifyAndConfigure(state, exe, envFile, before, dir, fetchImpl, wait) {
+async function verifyAndConfigure(state, release, envFile, before, dir, fetchImpl, wait) {
   if (!accountId.test(state.account) || !uuid.test(state.db) || !state.origin ||
       relayOrigin([state.origin], "norm-relay-" + state.id) !== state.origin) {
     throw new Error("The saved installation has no verified deployment address. Run npm run cloudflare:setup.");
   }
-  const bytes = fs.readFileSync(exe);
   const deadline = Date.now() + 120000;
   for (let attempt = 0;; attempt++) {
-    try { await verify(state.origin, state.key, bytes, fetchImpl); break; }
+    try { await verify(state.origin, state.key, release, fetchImpl); break; }
     catch {
       const remaining = deadline - Date.now();
       if (remaining <= 0 || attempt >= 12) throw new Error("The deployed relay or download could not be verified. Run npm run cloudflare:setup -- --verify-only after DNS and TLS become ready. The project's .env was not updated.");
@@ -164,8 +161,9 @@ async function verifyAndConfigure(state, exe, envFile, before, dir, fetchImpl, w
       await wait(Math.min(10000, remaining));
     }
   }
-  writeBotEnv(envFile, before, { [adminKey]: state.key, NORM_RELAY_URL: state.origin, NORM_COMPANION_DOWNLOAD_URL: state.origin + "/companion" }, dir);
-  console.info("Verified the relay and download and configured the project's .env. Restart Norm. Player download: " + state.origin + "/companion");
+  const changed = writeBotEnv(envFile, before, { [adminKey]: state.key, NORM_RELAY_URL: state.origin, NORM_COMPANION_DOWNLOAD_URL: state.origin + "/companion" }, dir);
+  console.info("Verified the relay and companion release." + (changed ? " Restart Norm to load the updated relay settings." : "") +
+    " Player download: " + state.origin + "/companion");
 }
 
 function buildWindows(root, origin) {
@@ -201,7 +199,10 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
     if (!dryRun && fs.existsSync(stateFile)) {
       state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
       if (!/^[0-9a-f]{24}$/.test(state.id) || !/^[a-zA-Z0-9_-]{43}$/.test(state.key) ||
-          (state.account && !accountId.test(state.account)) || (state.db && !uuid.test(state.db))) {
+          (state.account && !accountId.test(state.account)) || (state.db && !uuid.test(state.db)) ||
+          (["updateKey", "updateBuild", "updateDigest"].some(field => Object.hasOwn(state, field)) &&
+            (!/^[A-Za-z0-9+/]{512}$/.test(state.updateKey) || !Number.isSafeInteger(state.updateBuild) ||
+              state.updateBuild < 1 || !/^[0-9a-f]{64}$/.test(state.updateDigest)))) {
         throw new Error("The saved Cloudflare installation is invalid. Restore its private configuration before rerunning.");
       }
     } else state = { id: randomBytes(12).toString("hex"), key: randomBytes(32).toString("base64url") };
@@ -211,7 +212,7 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
     if (active && active !== state.origin) throw new Error("The project .env points to another relay. Resolve that setting before configuring this installation.");
     if (verifyOnly) {
       if (state.needsBoundBuild) throw new Error("Run setup to finish publishing the companion for this hostname.");
-      await verifyAndConfigure(state, path.join(root, "release/companion", exeName), envFile, before, dir, fetchImpl, wait);
+      await verifyAndConfigure(state, readRelease(root, state), envFile, before, dir, fetchImpl, wait);
       return;
     }
     const onWindows = process.platform === "win32";
@@ -220,10 +221,14 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
       throw new Error("The saved relay origin is invalid.");
     }
     // A dry run uses the existing release when available so verification still matches the live download.
-    const exe = path.join(root, "release/companion", exeName);
-    if (build && onWindows && (!dryRun || !fs.existsSync(exe))) buildRelease(root, state.origin);
+    const releaseDir = path.join(root, "release/companion");
+    if (build && onWindows && (!dryRun || ![exeName, manifestName, publicKeyName].every(name => fs.existsSync(path.join(releaseDir, name))))) {
+      buildRelease(root, state.origin);
+    }
     const save = () => writeAtomic(stateFile, JSON.stringify(state, null, 2));
     const configFile = path.join(dir, "wrangler.json");
+    const downloadDir = path.join(dir, "public/download");
+    let release = readRelease(root, state, downloadDir);
     const cfg = stage(root, dir, state);
     const db = cfg.d1_databases[0];
     const call = (args, opts = {}) => cli(root, dir, args, { selected: state.account, ...opts });
@@ -284,6 +289,11 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
     const report = path.join(dir, "deployment.ndjson");
     fs.writeFileSync(secrets, JSON.stringify(deploymentSecrets(base, state.key)), { flag: "wx", mode: 0o600 });
     const publish = () => {
+      // Reserve the release before deployment so a crash after upload cannot lose the publisher pin or build floor.
+      state.updateKey = release.key;
+      state.updateBuild = release.manifest.build;
+      state.updateDigest = release.manifest.sha256;
+      save();
       console.info("Deploying " + cfg.name + " and its companion download.");
       const deployed = call(["deploy", "--config", configFile, "--tag", tag, "--secrets-file", secrets], {
         report, interactive: !!(process.stdin.isTTY && process.stdout.isTTY)
@@ -300,13 +310,13 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
       save();
       // Wrangler learns a new account's chosen workers.dev suffix during the first deploy.
       buildRelease(root, state.origin);
-      fs.copyFileSync(exe, path.join(dir, "public/download", exeName));
+      release = readRelease(root, state, downloadDir);
       if (publish() !== state.origin) throw new Error("The public hostname changed during deployment. Rerun setup.");
     }
     delete state.needsBoundBuild;
     save();
     fs.unlinkSync(secrets);
-    await verifyAndConfigure(state, path.join(dir, "public/download", exeName), envFile, before, dir, fetchImpl, wait);
+    await verifyAndConfigure(state, release, envFile, before, dir, fetchImpl, wait);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 

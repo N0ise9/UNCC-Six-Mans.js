@@ -1,19 +1,18 @@
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { exeName, loadReleaseSigner, manifestName, modulus, publicKeyName, signRelease } from "./companion-update-release.mjs";
+import { writeAtomic } from "./private-files.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const productName = "Norm Companion App";
-const fileName = productName + ".exe";
+const output = path.join(project, "release", "companion");
 const testsOnly = process.argv.length === 3 && process.argv[2] === "--test";
-function relayOrigin() {
-  let value = process.env.NORM_COMPANION_RELAY_ORIGIN;
-  if (value === undefined) {
-    const install = path.join(project, "data", "rocket-stats", "cloudflare", "installation.json");
-    if (fs.existsSync(install)) value = JSON.parse(fs.readFileSync(install, "utf8")).origin;
-  }
+function relayOrigin(state) {
+  const value = process.env.NORM_COMPANION_RELAY_ORIGIN ?? state.origin;
   if (!value) return "";
   const url = new URL(value);
   if (url.protocol !== "https:" || url.origin !== value || !/^[a-z0-9.-]+$/.test(url.hostname)) {
@@ -37,18 +36,29 @@ function run(executable, args) {
 const source = path.join(project, "companion");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "norm-companion-build-"));
 try {
+  const install = path.join(project, "data/rocket-stats/cloudflare/installation.json");
+  const state = !testsOnly && fs.existsSync(install) ? JSON.parse(fs.readFileSync(install, "utf8")) : {};
+  const signer = testsOnly ? generateKeyPairSync("rsa", { modulusLength: 3072 }) : loadReleaseSigner(project, state);
+  const publicKey = signer.publicModulus ?? modulus(signer.privateKey);
+  const previous = path.join(output, manifestName);
+  const previousBuild = !testsOnly && fs.existsSync(previous) ? JSON.parse(fs.readFileSync(previous, "utf8")).build : 0;
+  const build = Math.max(Date.now(), (state.updateBuild || 0) + 1, previousBuild + 1);
+  if (!Number.isSafeInteger(build)) throw new Error("Invalid previous companion build number.");
   const version = JSON.parse(fs.readFileSync(path.join(project, "package.json"), "utf8")).version;
   const numericVersion = /^\d+\.\d+\.\d+/.exec(version)?.[0];
   if (!numericVersion) throw new Error("The project version could not be used for Windows version metadata.");
   const metadata = path.join(scratch, "Version.cs");
   fs.writeFileSync(metadata, `using System.Reflection;
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyTitle("${productName}")]
 [assembly: AssemblyProduct("${productName}")]
 [assembly: AssemblyVersion("${numericVersion}.0")]
 [assembly: AssemblyFileVersion("${numericVersion}.0")]
-[assembly: AssemblyMetadata("NormRelayOrigin", "${relayOrigin()}")]
+[assembly: AssemblyMetadata("NormRelayOrigin", "${relayOrigin(state)}")]
+[assembly: AssemblyMetadata("NormUpdateBuild", "${build}")]
+[assembly: AssemblyMetadata("NormUpdateKey", "${publicKey}")]
 `);
-  const exe = path.join(scratch, testsOnly ? "TrayUiTests.exe" : fileName);
+  const exe = path.join(scratch, testsOnly ? "TrayUiTests.exe" : exeName);
   const files = fs.readdirSync(source).filter((name) => name.endsWith(".cs")).sort().map((name) => path.join(source, name));
   if (testsOnly) {
     for (const name of fs.readdirSync(path.join(source, "tests")).filter((name) => name.endsWith(".cs")).sort()) {
@@ -69,12 +79,16 @@ try {
     for (const name of fs.readdirSync(path.join(source, "tests")).filter((name) => name.endsWith(".Tests.ps1")).sort()) {
       run("powershell.exe", ["-NoProfile", "-NonInteractive", "-File", path.join(source, "tests", name)]);
     }
+    run(process.execPath, [path.join(source, "tests", "update-process.mjs")]);
   } else {
-    const output = path.join(project, "release", "companion");
+    const bytes = fs.readFileSync(exe);
+    const manifest = signRelease(bytes, build, signer.privateKey);
     fs.mkdirSync(output, { recursive: true });
-    fs.copyFileSync(exe, path.join(output, fileName));
+    writeAtomic(path.join(output, exeName), bytes, 0o644);
+    writeAtomic(path.join(output, publicKeyName), publicKey + "\n", 0o644);
+    writeAtomic(previous, JSON.stringify(manifest, null, 2) + "\n", 0o644);
     fs.rmSync(path.join(output, "NormCompanion.exe"), { force: true });
-    console.info(`Built release/companion/${fileName}.`);
+    console.info(`Built and signed release/companion/${exeName} (build ${build}).`);
   }
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

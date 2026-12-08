@@ -15,7 +15,9 @@ namespace NormCompanion
         [STAThread]
         private static void Main(string[] args)
         {
-            if (!BrowserLaunch.Accepts(args)) return;
+            if (CompanionUpdater.RunHelperIfRequested(args)) return;
+            bool startInTray = args.Length == 1 && args[0] == "--norm-updated-tray";
+            if (!startInTray && !BrowserLaunch.Accepts(args)) return;
             string handoff = args.Length == 1 ? BrowserLaunch.VerifiedHandoff(args[0]) : null;
             bool firstInstance;
             using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\NormCompanion.Open"))
@@ -23,7 +25,7 @@ namespace NormCompanion
             {
                 if (!firstInstance)
                 {
-                    open.Set();
+                    if (!startInTray) open.Set();
                     if (handoff != null && !VerifyLaunchPipe.Forward(VerifyLaunchPipe.Name, handoff))
                         MessageBox.Show("Close the running companion from its tray menu, open the current download, then click the link again.",
                             "Norm Companion App");
@@ -34,7 +36,7 @@ namespace NormCompanion
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Norm Companion");
-                    using (var window = new CompanionWindow(dataRoot))
+                    using (var window = new CompanionWindow(dataRoot, updater: CompanionUpdater.CreateDefault(), startInTray: startInTray))
                     {
                         // Create the handle on the UI thread before a second launch can request the window.
                         if (window.Handle == IntPtr.Zero) return;
@@ -51,6 +53,7 @@ namespace NormCompanion
                                 catch (InvalidOperationException) { /* The window has closed. */ }
                             }))
                             {
+                                window.Shown += (s, e) => CompanionUpdater.SignalReady();
                                 if (handoff != null) window.Shown += (s, e) => window.OpenVerification(handoff);
                                 Application.Run(window);
                             }
@@ -103,6 +106,7 @@ namespace NormCompanion
         private string playerId;
         private CancellationTokenSource workerStop;
         private Task worker = Task.FromResult(0);
+        private volatile Collector activeCollector;
         private Task configWork = Task.FromResult(0);
         private bool exiting;
         private bool canClose;
@@ -111,12 +115,19 @@ namespace NormCompanion
         private bool resourcesDisposed;
 
         internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<string> discoverConfig = null,
-            Func<string, int?, ExporterSettings> configureGame = null)
+            Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false)
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
             Font = dashboardFont;
             StartPosition = FormStartPosition.CenterScreen;
+            this.updater = updater;
+            resumeInTray = startInTray;
+            if (resumeInTray)
+            {
+                Opacity = 0;
+                ShowInTaskbar = false;
+            }
             ClientSize = new Size(650, 488);
             MinimumSize = SizeFromClientSize(new Size(410, 365));
             settingsDirectory = dataRoot;
@@ -157,6 +168,8 @@ namespace NormCompanion
             VisibleChanged += (s, e) => { displayTimer.Enabled = Visible && !exiting; if (Visible) RefreshView(); };
             Shown += async (s, e) =>
             {
+                if (resumeInTray) Hide();
+                StartUpdateChecks();
                 await ConfigureAsync(initialConfigPath);
                 await RestartCollectorAsync();
             };
@@ -183,6 +196,12 @@ namespace NormCompanion
         internal void OpenWindow()
         {
             if (exiting || IsDisposed) return;
+            if (resumeInTray)
+            {
+                resumeInTray = false;
+                ShowInTaskbar = true;
+                Opacity = 1;
+            }
             Show();
             WindowState = FormWindowState.Normal;
             Activate();
@@ -214,16 +233,18 @@ namespace NormCompanion
         private void BeginExit()
         {
             exiting = true;
+            StopUpdateChecks();
             Interlocked.Increment(ref generation);
             displayTimer.Stop();
             tray.Visible = false;
             if (workerStop != null) workerStop.Cancel();
         }
 
-        private async Task ExitAsync()
+        private async Task ExitAsync(bool applyingUpdate = false)
         {
             if (exiting) return;
             BeginExit();
+            if (!applyingUpdate) await updateWork;
             await DrainWorkAsync();
             canClose = true;
             Close();
@@ -243,6 +264,7 @@ namespace NormCompanion
             if (release)
             {
                 resourcesDisposed = true;
+                DisposeUpdateChecks();
                 if (sync != null) sync.Dispose();
                 displayTimer.Dispose();
                 tray.Dispose();
@@ -583,6 +605,7 @@ namespace NormCompanion
                 try
                 {
                     var collector = new Collector(captureDirectory, text => SetStatus(session, text));
+                    activeCollector = collector;
                     if (!String.IsNullOrWhiteSpace(activePlayer)) collector.PlayerId = activePlayer;
                     if (sync != null && !String.IsNullOrEmpty(activePlayer))
                         collector.RecordWritten += (capture, seq, json) =>

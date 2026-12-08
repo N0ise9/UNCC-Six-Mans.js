@@ -1,8 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { batchQueue } from './batches.mjs';
 import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
 
@@ -36,6 +37,10 @@ async function jsonBody(req) {
 
 export function createRelay({ filename, adminKey, downloadFile }) {
   if (!adminKey || Buffer.byteLength(adminKey) < 32) throw new Error('Set a random NORM_RELAY_KEY of at least 32 bytes.');
+  const releasePath = downloadFile instanceof URL ? fileURLToPath(downloadFile) : downloadFile;
+  const binaryPath = releasePath && statSync(releasePath, { throwIfNoEntry: false })?.isDirectory()
+    ? path.join(releasePath, downloadName) : releasePath;
+  const manifestPath = binaryPath && path.join(path.dirname(binaryPath), 'update.json');
   const adminHash = hash(adminKey);
   const db = new DatabaseSync(filename);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;');
@@ -100,14 +105,16 @@ export function createRelay({ filename, adminKey, downloadFile }) {
         }
         const asset = /^\/companion-assets\/([a-z0-9-]+)\.(css|png|webp|woff2|txt)$/.exec(pathname);
         const executable = pathname === downloadPath || pathname === '/download/NormCompanion.exe';
-        if (pathname === '/companion' || executable || asset) {
-          const file = executable ? downloadFile : new URL(asset ? pathname.slice(1) : 'companion.html', publicFiles);
-          const size = statSync(file, { throwIfNoEntry: false })?.size;
-          if (size === undefined) fail(404);
-          const type = executable ? 'application/octet-stream' : asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8';
+        const manifest = pathname === '/download/update.json';
+        if (pathname === '/companion' || executable || manifest || asset) {
+          const file = executable ? binaryPath : manifest ? manifestPath : new URL(asset ? pathname.slice(1) : 'companion.html', publicFiles);
+          const info = statSync(file, { throwIfNoEntry: false });
+          if (!info?.isFile()) fail(404);
+          const type = executable ? 'application/octet-stream' : manifest ? 'application/json' : asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8';
           res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+          if (manifest || executable) res.setHeader('Cache-Control', 'no-cache');
           if (executable) res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
-          res.writeHead(200, { 'Content-Type': type, 'Content-Length': size });
+          res.writeHead(200, { 'Content-Type': type, 'Content-Length': info.size });
           if (req.method === 'HEAD') return res.end();
           return createReadStream(file).on('error', () => res.destroy()).pipe(res);
         }
