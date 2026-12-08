@@ -235,8 +235,9 @@ OpenAI commands:
 
 Current command behavior:
 - commands are registered per guild, not globally
-- `/norm` uses a stored conversation per guild
+- `/norm` uses a stored conversation per guild for channel chat
 - `/norm` supports up to three optional image or file attachments
+- In servers with Rocket League stats enabled, players can ask `/norm` about their own synced totals. Norm retrieves the figures when the question calls for them and delivers the stats answer privately, outside the shared conversation.
 - `/norm` is an optional feature and only works when a `chat_channel` is configured
 - `/norm` uses `gpt-6.2-astra` through the Responses API for text, attachment analysis, and web search
 - image generation and editing use `gpt-image-2.6-sunburst` through the Responses image generation tool

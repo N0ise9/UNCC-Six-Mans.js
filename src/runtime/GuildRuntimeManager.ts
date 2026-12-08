@@ -20,7 +20,7 @@ import { createPrismaClient } from "../prisma";
 import AsyncMutex from "../utils/AsyncMutex";
 import { waitForAllPromises } from "../utils";
 import { ActiveMatchCreated } from "../domain/match";
-import { answerPrivateStatsQuestion, handleEasterEggSlashInteraction } from "../controllers/EasterEggs";
+import { handleEasterEggSlashInteraction } from "../controllers/EasterEggs";
 import { playerId as isRocketPlayerId } from "../services/companionProtocol";
 import { Team } from "../types/common";
 import MessageBuilder, { MenuCustomID } from "../utils/MessageHelper/MessageBuilder";
@@ -394,17 +394,17 @@ export class GuildRuntimeManager {
         return;
       }
 
-      if (interaction.options.getBoolean("private_stats") === true) {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        if (!context.config.rocketLeagueStats || !this.rocketStats.configured) {
-          await interaction.editReply("Private Rocket League stats are unavailable in this server.");
-          return;
-        }
-        await answerPrivateStatsQuestion(context, interaction, () =>
-          this.rocketStats.stats(context.guildId, interaction.user.id)
-        );
+      // A cached Discord command can still carry the former explicit request for a private reply.
+      if (interaction.options.data?.some((option) => option.name === "private_stats" && option.value === true)) {
+        await interaction.reply({
+          content:
+            "Ask again with /norm and enter your question in the prompt field. " +
+            "Norm can now look up your own Rocket League stats automatically.",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
+
       logInteractionAudit({
         action: "/norm",
         guildId: interaction.guildId,
@@ -413,8 +413,15 @@ export class GuildRuntimeManager {
         status: "processed",
         username: interaction.user.username,
       });
-      await interaction.deferReply();
-      await handleEasterEggSlashInteraction(context, interaction);
+      if (context.config.rocketLeagueStats && this.rocketStats.configured) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        await handleEasterEggSlashInteraction(context, interaction, () =>
+          this.rocketStats.stats(context.guildId, interaction.user.id)
+        );
+      } else {
+        await interaction.deferReply();
+        await handleEasterEggSlashInteraction(context, interaction);
+      }
     }
   }
 

@@ -7,6 +7,7 @@ import { createScheduledCommandResponder } from "../runtime/createScheduledComma
 import { buildGeneratedMediaPath } from "../runtime/generatedMediaRetention";
 import { describeOperationalError } from "../runtime/OperationalErrorReporter";
 import type { ConversationUsage } from "../runtime/GuildConfigStore";
+import { rememberStatsTopic, statsAnswerRequest, statsSelection, statsSelectionRequest } from "./normRocketLeagueStats";
 import {
   DEFAULT_NORM_COST_LIMIT_MICROS,
   estimateNormResponseUsage,
@@ -233,6 +234,8 @@ function buildNormResponseRequest(
   const hasAttachmentInputs = inputContent.length > 1;
   const baseRequest: ResponseCreateParamsNonStreaming = {
     conversation: conversationId,
+    instructions:
+      "This shared chat has no access to personal synced Rocket League stats. Never invent those numbers, search the web for them, or claim to have looked them up here. You can discuss general Rocket League topics and work with numbers the speaker supplies. Players can check their synced totals with /rl stats in an enabled server.",
     model: normModel,
     parallel_tool_calls: true,
     service_tier: "default",
@@ -360,7 +363,7 @@ async function withConversationTurn<T>(id: string, turn: () => Promise<T>): Prom
   }
 }
 
-type NormTurnResult = { completion: OpenAIResponsePayload; notice?: string } | { error: string };
+type NormTurnResult<T = OpenAIResponsePayload> = { completion: T; notice?: string } | { error: string };
 
 function saveCharge(context: GuildContext, id: string, delta: ConversationUsage): ConversationUsage {
   // If the atomic write fails, retry this charge before allowing another paid turn on the same conversation.
@@ -370,16 +373,14 @@ function saveCharge(context: GuildContext, id: string, delta: ConversationUsage)
   return total;
 }
 
-async function meteredNormResponse(
+async function meteredNormResponse<T extends NormUsageResponse>(
   context: GuildContext,
-  actor: { id: string; username: string },
-  prompt: string,
-  attachments: NormAttachment[]
-): Promise<NormTurnResult> {
+  request: (conversationId: string) => Promise<NormTurnResult<T>>
+): Promise<NormTurnResult<T>> {
   let notice: string | undefined;
   for (;;) {
     const id = await ensureConversation(context);
-    const result = await withConversationTurn(id, async (): Promise<NormTurnResult | undefined> => {
+    const result = await withConversationTurn(id, async (): Promise<NormTurnResult<T> | undefined> => {
       if (context.configStore.getGuildConfig(context.guildId)?.openAiConversationId !== id) return;
       const pending = pendingCharges.get(id);
       const usage = pending ? saveCharge(context, id, pending) : context.configStore.getConversationUsage(id);
@@ -388,7 +389,7 @@ async function meteredNormResponse(
         if (await startFreshConversation(context, id)) notice = `I started a new conversation because ${reason}.`;
         return;
       }
-      const turn = await requestNormResponse(context, id, actor, prompt, attachments);
+      const turn = await request(id);
       if ("error" in turn) return turn;
       const delta = estimateNormResponseUsage(turn.completion);
       try {
@@ -499,7 +500,7 @@ async function runNormPrompt(
   }
   let turn: NormTurnResult;
   try {
-    turn = await meteredNormResponse(context, actor, prompt, attachments);
+    turn = await meteredNormResponse(context, (id) => requestNormResponse(context, id, actor, prompt, attachments));
   } catch (error) {
     console.error(`${normLogPrefix(context)} OpenAI conversation setup failed: ${describeOperationalError(error)}`);
     await respond.edit(
@@ -549,65 +550,72 @@ async function runNormPrompt(
   if (turn.notice) await respond.followUp(turn.notice);
 }
 
-export async function answerPrivateStatsQuestion(
+async function tryRocketStatsQuestion(
   context: GuildContext,
-  interaction: ChatInputCommandInteraction,
-  readOwnTotals: () => Promise<string>
-): Promise<void> {
-  const responder = createScheduledCommandResponder(interaction, context.scheduler, "private-stats-chat");
+  actor: { id: string; username: string },
+  prompt: string,
+  attachments: NormAttachment[],
+  readOwnRocketStats: () => Promise<string>,
+  responder: ReturnType<typeof createScheduledCommandResponder>
+): Promise<{ handled: boolean; notice?: string }> {
+  const key = `${context.guildId}:${actor.id}`;
+  let notice: string | undefined;
   let answer: string;
+  let stage = "stats selection";
   try {
-    const prompt = interaction.options.getString("prompt", true);
-    if ([1, 2, 3].some((i) => interaction.options.getAttachment(`file${i}`))) {
-      answer = "For a private stats question, send your prompt without attachments.";
-    } else {
-      // These turns are already stateless. Keep a guild-level cost ledger containing only numbers.
-      const key = `private-stats:${context.guildId}`;
-      answer = await withConversationTurn(key, async () => {
-        const pending = pendingCharges.get(key);
-        if (pending) saveCharge(context, key, pending);
-        const totals = await readOwnTotals();
-        const response = await context.openai.responses.create(
-          {
-            input: [
-              { content: totals, role: "developer" },
-              { content: prompt, role: "user" },
-            ],
-            instructions:
-              "Answer the player's question using only their supplied Rocket League aggregate. State when a requested statistic is unavailable.",
-            max_output_tokens: 1200,
-            model: normModel,
-            service_tier: "default",
-            store: false,
-            stream: false,
-          },
-          { maxRetries: 0 }
-        );
-        try {
-          saveCharge(context, key, estimateNormResponseUsage(response));
-        } catch {
-          console.error("Private stats usage could not be saved. The charge will be retried.");
-        }
-        return response.output_text?.trim() || "OpenAI did not return a private stats answer.";
-      });
+    const route = await meteredNormResponse(context, async () => ({
+      completion: await context.openai.responses.create(statsSelectionRequest(normModel, key, prompt), {
+        maxRetries: 0,
+      }),
+    }));
+    if ("error" in route) throw new Error("Could not route this question.");
+    notice = route.notice;
+    const selection = statsSelection(route.completion);
+    if (selection === "chat") {
+      rememberStatsTopic(key);
+      return { handled: false, notice };
     }
-  } catch {
-    answer = "I couldn't answer your private stats question right now. Try /rl stats or try again later.";
+    if (selection === "clarify") {
+      rememberStatsTopic(key, "clarification");
+      answer = "Do you mean your own synced Rocket League stats? Let me know which stat you want to check.";
+    } else if (getKnownNonImageFileBytes(attachments) > MAX_OPENAI_FILE_INPUT_BYTES) {
+      answer = "I can read attached files up to 50 MB total. Try fewer or smaller files.";
+    } else {
+      rememberStatsTopic(key, "stats");
+      stage = "stats lookup";
+      const result = await meteredNormResponse(context, async () => {
+        const totals = await readOwnRocketStats();
+        const files = buildNormInputContent(actor, prompt, attachments).slice(1);
+        stage = "stats answer";
+        return {
+          completion: await context.openai.responses.create(
+            statsAnswerRequest(normModel, systemMessage, prompt, files, selection, totals),
+            { maxRetries: 0 }
+          ),
+        };
+      });
+      if ("error" in result) throw new Error("No stats response.");
+      notice = result.notice ?? notice;
+      answer = result.completion.output_text?.trim() || "I couldn't answer from your synced stats. Try /rl stats.";
+    }
+  } catch (error) {
+    // The decision may be incomplete or the lookup unavailable. Keep this question out of shared chat.
+    const status = getOpenAIErrorDetails(error).status;
+    console.warn(`${normLogPrefix(context)} ${stage} failed${status ? ` (HTTP ${status})` : ""}.`);
+    answer = "I couldn't process this question right now. Try again, or use /rl stats for your synced totals.";
   }
   const chunks = chunkMessage(sanitizeDiscordText(answer));
-  try {
-    await responder.edit({ allowedMentions: { parse: [] }, content: chunks.shift()! });
-    for (const content of chunks) {
-      await responder.followUp({ allowedMentions: { parse: [] }, content, flags: MessageFlags.Ephemeral });
-    }
-  } catch {
-    throw new Error("The private stats answer could not be delivered.");
+  await responder.edit({ allowedMentions: { parse: [] }, content: chunks.shift()! });
+  for (const content of chunks) {
+    await responder.followUp({ allowedMentions: { parse: [] }, content, flags: MessageFlags.Ephemeral });
   }
+  return { handled: true, notice };
 }
 
 export async function handleEasterEggSlashInteraction(
   context: GuildContext,
-  interaction: ChatInputCommandInteraction
+  interaction: ChatInputCommandInteraction,
+  readOwnRocketStats?: () => Promise<string>
 ): Promise<void> {
   const responder = createScheduledCommandResponder(
     interaction,
@@ -637,24 +645,38 @@ export async function handleEasterEggSlashInteraction(
         }));
 
       await enqueueNormTask(context, async () => {
-        await runNormPrompt(
-          context,
-          prompt,
-          attachments,
-          {
-            edit: async (payload) => await responder.edit(payload),
-            followUp: async (payload) => {
-              await responder.followUp({
-                allowedMentions: { parse: [] },
-                content: payload,
-              });
+        const actor = { id: interaction.user.id, username: interaction.user.username };
+        const stats = readOwnRocketStats
+          ? await tryRocketStatsQuestion(context, actor, prompt, attachments, readOwnRocketStats, responder)
+          : undefined;
+        if (!stats?.handled) {
+          await runNormPrompt(
+            context,
+            prompt,
+            attachments,
+            {
+              edit: async (payload) => {
+                if (!readOwnRocketStats) return responder.edit(payload);
+                // Discord fixes visibility on defer. Resolve the private original first so the next message can be public.
+                await responder.edit("Posting my reply in this channel…");
+                await responder.followUp(typeof payload === "string" ? { content: payload } : payload);
+                try {
+                  await context.scheduler.enqueue(() => interaction.deleteReply(), {
+                    label: "norm-remove-acknowledgement",
+                    priority: "normal",
+                    rateLimitKey: `interaction:${interaction.id}`,
+                  });
+                } catch {
+                  // The public reply succeeded. Still deliver any remaining text and attachments.
+                  console.warn(`${normLogPrefix(context)} Could not remove the temporary Discord acknowledgement.`);
+                }
+              },
+              followUp: (content) => responder.followUp({ allowedMentions: { parse: [] }, content }),
             },
-          },
-          {
-            id: interaction.user.id,
-            username: interaction.user.username,
-          }
-        );
+            actor
+          );
+        }
+        if (stats?.notice) await responder.followUp({ content: stats.notice, flags: MessageFlags.Ephemeral });
       });
       break;
     }

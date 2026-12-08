@@ -50,11 +50,6 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .setName("norm")
     .setDescription("Ask Norm anything.")
     .addStringOption((opt) => opt.setName("prompt").setDescription("What do you want to say?").setRequired(true))
-    .addBooleanOption((opt) =>
-      opt
-        .setName("private_stats")
-        .setDescription("Send your own synced Rocket League totals with this question to OpenAI and reply privately.")
-    )
     .addAttachmentOption((opt) => opt.setName("file1").setDescription("Optional image or file 1"))
     .addAttachmentOption((opt) => opt.setName("file2").setDescription("Optional image or file 2"))
     .addAttachmentOption((opt) => opt.setName("file3").setDescription("Optional image or file 3"))

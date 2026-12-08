@@ -97,15 +97,7 @@ describe("registerAllSlashCommands", () => {
     const norm = commands.find((command) => command.name === "norm");
     const options = (norm?.options as Array<Record<string, unknown>> | undefined) ?? [];
 
-    expect(options).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "file1" }),
-        expect.objectContaining({ name: "file2" }),
-        expect.objectContaining({ name: "file3" }),
-        expect.objectContaining({ name: "private_stats", type: ApplicationCommandOptionType.Boolean, required: false }),
-      ])
-    );
-    expect(options).toEqual(expect.not.arrayContaining([expect.objectContaining({ name: "image1" })]));
+    expect(options.map((option) => option.name)).toEqual(["prompt", "file1", "file2", "file3"]);
   });
 
   it("makes /6mans available without a member permission restriction", async () => {
