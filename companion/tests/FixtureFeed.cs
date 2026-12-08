@@ -1,0 +1,82 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+
+namespace NormCompanion
+{
+    // An actual RFC 6455 loopback connection, without an HTTP.sys URL reservation or a game installation.
+    internal sealed class FixtureFeed : IDisposable
+    {
+        internal const string MatchId = "f76b77e7-cb11-40dd-a818-9cf2fc41c0d9";
+        internal const string Selected = "Steam|test-secondary|0";
+        internal const string Other = "Epic|test-first|0";
+        private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+        private readonly object gate = new object();
+        private readonly Task server;
+        private bool stopping;
+        private TcpClient current;
+        internal int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
+
+        internal FixtureFeed()
+        {
+            listener.Start();
+            server = Task.Run((Action)Serve);
+        }
+
+        private void Serve()
+        {
+            for (;;)
+            {
+                try
+                {
+                    using (var client = listener.AcceptTcpClient())
+                    {
+                        lock (gate) { if (stopping) return; current = client; }
+                        using (var stream = client.GetStream())
+                        using (var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true))
+                        {
+                            string line, key = null;
+                            while (!String.IsNullOrEmpty(line = reader.ReadLine()))
+                                if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                                    key = line.Substring(line.IndexOf(':') + 1).Trim();
+                            if (key == null) continue;
+                            string accept;
+                            using (var sha = SHA1.Create())
+                                accept = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+                            var headers = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+                            stream.Write(headers, 0, headers.Length);
+                            const string state = "{\"Event\":\"UpdateState\",\"Data\":{\"MatchGuid\":\"" + MatchId
+                                + "\",\"Players\":[{\"PrimaryId\":\"" + Other + "\",\"Name\":\"First candidate\",\"Goals\":58},{\"PrimaryId\":\""
+                                + Selected + "\",\"Name\":\"Second candidate\",\"Goals\":3}],\"Game\":{\"Teams\":[{\"TeamNum\":0,\"Score\":4}]}}}";
+                            byte[] data = Encoding.UTF8.GetBytes(state);
+                            byte[] frame = { 0x81, 126, (byte)(data.Length >> 8), (byte)data.Length };
+                            stream.Write(frame, 0, frame.Length);
+                            stream.Write(data, 0, data.Length);
+                            while (stream.ReadByte() != -1) { }
+                        }
+                    }
+                }
+                catch (IOException) { /* Client cancellation aborts the connection. */ }
+                catch (SocketException) { lock (gate) if (!stopping) throw; }
+                catch (ObjectDisposedException) { lock (gate) if (!stopping) throw; }
+                finally { lock (gate) current = null; }
+                lock (gate) if (stopping) return;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                stopping = true;
+                listener.Stop();
+                if (current != null) current.Close();
+            }
+            server.GetAwaiter().GetResult();
+        }
+    }
+}

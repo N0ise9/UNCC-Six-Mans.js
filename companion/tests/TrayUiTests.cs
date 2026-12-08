@@ -1,0 +1,186 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace NormCompanion
+{
+    internal static class TrayUiTests
+    {
+        private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+
+        [STAThread]
+        private static int Main()
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "norm-tray-" + Guid.NewGuid().ToString("N")));
+            try
+            {
+                CheckBrowserLaunch();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
+                Console.WriteLine("Companion loopback WebSocket capture, privacy, tray, player selection, restart, shutdown and browser association checks passed.");
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+            finally { directory.Delete(true); }
+        }
+
+        private static void Expect(bool condition, string description)
+        {
+            if (!condition) throw new InvalidOperationException(description);
+        }
+
+        private static void CheckBrowserLaunch()
+        {
+            Expect(BrowserLaunch.Accepts(new string[0]), "Normal launch");
+            Expect(BrowserLaunch.Accepts(new[] { "normcompanion://open" }), "Browser launch");
+            foreach (string invalid in new[] { "", "open", "https://example.invalid", "normcompanion://open/",
+                "normcompanion://open?code=x", "normcompanion://open#x", "normcompanion://open/path", "normcompanion://other" })
+                Expect(!BrowserLaunch.Accepts(new[] { invalid }), "Unexpected browser command accepted");
+            Expect(!BrowserLaunch.Accepts(new[] { "normcompanion://open", "extra" }), "Extra argument accepted");
+
+            const string executable = @"C:\Temporary Fixture\Norm Companion App.exe";
+            string key = @"Software\NormCompanionTest-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var classes = Registry.CurrentUser.CreateSubKey(key))
+                {
+                    Expect(!BrowserLaunch.RestoreEnabled(classes, executable), "Browser launch must start disabled");
+                    BrowserLaunch.SetEnabled(classes, executable, true);
+                    using (var command = classes.OpenSubKey(@"normcompanion\shell\open\command"))
+                        Expect((string)command.GetValue("") == "\"" + executable + "\" \"%1\"", "Protocol command quoting");
+                    Expect(BrowserLaunch.RestoreEnabled(classes, executable), "Browser registration missing");
+                    BrowserLaunch.SetEnabled(classes, executable + ".old", false);
+                    Expect(BrowserLaunch.Enabled(classes, executable), "Removing a different executable removed this registration");
+                    BrowserLaunch.SetEnabled(classes, executable, false);
+                    using (var scheme = classes.OpenSubKey("normcompanion"))
+                        Expect(scheme == null, "Browser registration still present");
+                    const string previous = @"C:\Temporary Fixture\NormCompanion.exe";
+                    BrowserLaunch.SetEnabled(classes, previous, true);
+                    using (var scheme = classes.OpenSubKey("normcompanion", true))
+                        scheme.SetValue("", "URL:Norm Companion");
+                    Expect(!BrowserLaunch.RestoreEnabled(classes, @"C:\Other Fixture\Norm Companion App.exe") &&
+                        BrowserLaunch.Enabled(classes, previous), "A different installation took over browser launch");
+                    Expect(BrowserLaunch.RestoreEnabled(classes, executable) && BrowserLaunch.Enabled(classes, executable) &&
+                        !BrowserLaunch.Enabled(classes, previous), "Existing browser opt-in was not upgraded");
+                    using (var scheme = classes.OpenSubKey("normcompanion"))
+                        Expect((string)scheme.GetValue("") == "URL:Norm Companion App", "Protocol display name");
+                }
+            }
+            finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }
+        }
+
+        private static T Field<T>(CompanionWindow form, string name)
+        {
+            return (T)typeof(CompanionWindow).GetField(name, Private).GetValue(form);
+        }
+
+        private static async Task Until(Func<bool> condition, string description)
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (!condition())
+            {
+                if (elapsed.ElapsedMilliseconds > 5000) throw new TimeoutException(description);
+                await Task.Delay(20);
+            }
+        }
+
+        private static string[] Captures(string state)
+        {
+            string matches = Path.Combine(state, "captures", "matches");
+            return Directory.Exists(matches) ? Directory.GetFiles(matches, "*.jsonl") : new string[0];
+        }
+
+        private static void CheckWindow(string fixture, int port)
+        {
+            var config = Directory.CreateDirectory(Path.Combine(fixture, "TAGame", "Config"));
+            string ini = Path.Combine(config.FullName, "TAStatsAPI.ini");
+            string state = Path.Combine(fixture, "state");
+            string ownerFile = Path.Combine(state, "player-id.txt");
+            File.WriteAllText(ini, "[TAGame.MatchStatsExporter_TA]\nPacketSendRate=0\nPort=0\nWebPort=" + port);
+
+            const string selectedId = FixtureFeed.Selected;
+            for (int launch = 0; launch < 2; ++launch)
+            {
+                Exception failure = null;
+                using (var form = new CompanionWindow(state, ini))
+                {
+                    form.Opacity = 0;
+                    form.ShowInTaskbar = false;
+                    var tray = Field<NotifyIcon>(form, "tray");
+                    Expect(form.Text == "Norm Companion App" && tray.Text == form.Text, "Window and tray product name");
+                    tray.Visible = false;
+                    form.Shown += async delegate
+                    {
+                        try
+                        {
+                            await Until(() => Field<object>(form, "workerStop") != null, "Listener did not start");
+                            var layout = (TableLayoutPanel)form.Controls[0];
+                            var disclosure = (Label)layout.GetControlFromPosition(0, 0);
+                            Expect(!layout.HorizontalScroll.Visible && disclosure.Height >= 2 * disclosure.Font.Height &&
+                                disclosure.Text.Contains("anonymous match context") && disclosure.Text.Contains("Close from the tray"),
+                                "First-screen capture and exit disclosure must wrap within the window");
+                            Expect(Field<Label>(form, "config").Text.Contains("enabled on port " + port), "Configured listener port");
+                            var players = Field<ComboBox>(form, "players");
+                            var use = Field<Button>(form, "usePlayer");
+                            var reset = Field<Button>(form, "forgetPlayer");
+                            var pair = Field<Button>(form, "pair");
+                            if (launch == 0)
+                            {
+                                await Until(() => players.Items.Count == 2, "The WebSocket roster did not reach the window");
+                                Expect(players.SelectedIndex == -1 && !use.Enabled && !reset.Enabled && !pair.Enabled &&
+                                    !File.Exists(ownerFile) && Captures(state).Length == 0, "Unselected player was saved or captured");
+                                Expect(players.Items[1].ToString().Contains(selectedId), "Wrong live roster identity");
+                                players.SelectedIndex = 1;
+                                use.PerformClick();
+                                await Until(() => reset.Enabled && File.Exists(ownerFile), "Selection was not saved");
+                                Expect(File.ReadAllText(ownerFile) == selectedId && pair.Enabled, "Explicit selection must enable pairing");
+                                await Until(() => Field<Label>(form, "status").Text.Contains("Recording your"), "Missing first socket capture");
+                                form.Close();
+                                Expect(!form.Visible && !form.IsDisposed, "X should hide to the tray");
+                                tray.ContextMenuStrip.Items[0].PerformClick();
+                                Expect(form.Visible && form.WindowState == FormWindowState.Normal, "Tray Open should restore");
+                                form.WindowState = FormWindowState.Minimized;
+                                await Until(() => !form.Visible, "Minimize should hide to the tray");
+                                form.OpenWindow();
+                                Expect(form.Visible && form.WindowState == FormWindowState.Normal, "Minimized window did not restore");
+                            }
+                            else
+                            {
+                                Expect(reset.Enabled && pair.Enabled &&
+                                    Field<Label>(form, "owner").Text.Contains(selectedId), "Saved player did not survive restart");
+                                await Until(() => Field<Label>(form, "status").Text.Contains("Recording your"), "Missing resumed socket capture");
+                                reset.PerformClick();
+                                await Until(() => !reset.Enabled && !File.Exists(ownerFile), "Reset did not clear the player");
+                                await Until(() => players.Items.Count == 2, "Roster did not return after reset");
+                                Expect(!pair.Enabled && players.SelectedIndex == -1, "Reset should leave collection unassigned");
+                            }
+                        }
+                        catch (Exception ex) { failure = ex; }
+                        tray.ContextMenuStrip.Items[1].PerformClick();
+                    };
+                    Application.Run(form);
+                    if (failure != null) throw new InvalidOperationException("Window fixture failed", failure);
+                    Expect(form.IsDisposed && Field<Task>(form, "worker").IsCompleted, "Tray Close must drain the collector and exit");
+                }
+            }
+            var captures = Captures(state);
+            Expect(captures.Length == 2, "Expected just the two explicitly selected captures");
+            foreach (string path in captures)
+            {
+                string[] lines = File.ReadAllLines(path);
+                Expect(lines.Length == 3 && lines[0].Contains("\"gameKey\":") && lines[1].Contains("\"Goals\":3") &&
+                    lines[1].Contains("\"blueScore\":4") && lines[2].Contains("\"reason\":\"stopped\""),
+                    "Capture missing private match key, owner stats, anonymous score, or drained end record");
+                foreach (string raw in new[] { selectedId, FixtureFeed.Other, FixtureFeed.MatchId,
+                    "First candidate", "Second candidate", "\"Goals\":58" })
+                    Expect(!lines.Any(line => line.Contains(raw)), "Raw identities or another player's statistics reached disk");
+            }
+        }
+    }
+}

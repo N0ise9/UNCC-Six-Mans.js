@@ -1,0 +1,495 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Json = System.Collections.Generic.Dictionary<string, object>;
+
+namespace NormCompanion
+{
+    public sealed class RosterPlayer
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+    }
+
+    public sealed class Collector
+    {
+        private const int MaxPacketBytes = 256 * 1024;
+        private readonly string directory;
+        private readonly string gameKeyPath;
+        private readonly Action<string> statusChanged;
+        private string lastStatus;
+        private volatile string playerId;
+        public string PlayerId { get { return playerId; } set { playerId = value; } }
+        public event Action<RosterPlayer[]> RosterChanged;
+        public event Action<string, int, string> RecordWritten;
+
+        public Collector(string dataDirectory, Action<string> statusChanged)
+        {
+            directory = Path.Combine(dataDirectory, "matches");
+            // Keep the installation secret outside the captures folder offered for export.
+            gameKeyPath = Path.Combine(Directory.GetParent(Path.GetFullPath(dataDirectory)).FullName, "game-key.dpapi");
+            this.statusChanged = statusChanged;
+        }
+
+        public Task RunAsync(int webPort, CancellationToken token)
+        {
+            if (webPort < 1 || webPort > 65535) throw new ArgumentOutOfRangeException("webPort");
+            return Task.Run(() => ListenAsync(new Uri("ws://127.0.0.1:" + webPort + "/"), token));
+        }
+
+        private async Task ListenAsync(Uri endpoint, CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var capture = new MatchCapture(directory, SetRoster, SetStatus, (id, sequence, json) => {
+                    var handler = RecordWritten;
+                    if (handler == null) return;
+                    try { handler(id, sequence, json); }
+                    catch (Exception) { SetStatus("Recording locally. Private sync could not queue this entry."); }
+                }, gameKeyPath);
+                try
+                {
+                    using (var socket = new ClientWebSocket())
+                    using (token.Register(socket.Abort))
+                    {
+                        socket.Options.Proxy = null;
+                        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+                        {
+                            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                            await socket.ConnectAsync(endpoint, deadline.Token).ConfigureAwait(false);
+                        }
+                        SetStatus("Connected. Waiting for a Rocket League roster.");
+                        await ReceiveAsync(socket, capture, token).ConfigureAwait(false);
+                    }
+                }
+                catch (WebSocketException) { SetStatus("Waiting for the local Rocket League feed."); }
+                catch (OperationCanceledException) { if (!token.IsCancellationRequested) SetStatus("Waiting for the local Rocket League feed."); }
+                catch (InvalidDataException) { SetStatus("The local feed sent an unsupported packet. Reconnecting."); }
+                catch (IOException) { SetStatus("Could not save a recording. Check the data folder and free space."); }
+                catch (UnauthorizedAccessException) { SetStatus("Could not write to the recording folder."); }
+                finally
+                {
+                    try { capture.Finish(token.IsCancellationRequested ? "stopped" : "disconnected", null); }
+                    catch (IOException) { SetStatus("Could not finish saving the recording."); }
+                    catch (UnauthorizedAccessException) { SetStatus("Could not finish saving the recording."); }
+                    SetRoster(new RosterPlayer[0]);
+                }
+                if (token.IsCancellationRequested) break;
+                try { await Task.Delay(3000, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        }
+
+        private async Task ReceiveAsync(ClientWebSocket socket, MatchCapture capture, CancellationToken token)
+        {
+            var buffer = new byte[8192];
+            var utf8 = new UTF8Encoding(false, true);
+            var parser = new JavaScriptSerializer { MaxJsonLength = MaxPacketBytes, RecursionLimit = 30 };
+            using (var message = new MemoryStream())
+            {
+                while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
+                {
+                    message.SetLength(0);
+                    WebSocketReceiveResult part;
+                    do
+                    {
+                        part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token).ConfigureAwait(false);
+                        if (part.MessageType == WebSocketMessageType.Close)
+                        {
+                            SetStatus("Waiting for the local Rocket League feed.");
+                            return;
+                        }
+                        if (part.MessageType != WebSocketMessageType.Text || message.Length + part.Count > MaxPacketBytes)
+                            throw new InvalidDataException();
+                        message.Write(buffer, 0, part.Count);
+                    } while (!part.EndOfMessage);
+
+                    Json packet;
+                    try { packet = parser.DeserializeObject(utf8.GetString(message.GetBuffer(), 0, (int)message.Length)) as Json; }
+                    catch (ArgumentException) { continue; }
+                    catch (InvalidOperationException) { continue; }
+                    if (packet != null) capture.Process(packet, PlayerId);
+                }
+            }
+        }
+
+        private void SetStatus(string status)
+        {
+            if (status == lastStatus) return;
+            lastStatus = status;
+            if (statusChanged != null) statusChanged(status);
+        }
+
+        private void SetRoster(RosterPlayer[] roster)
+        {
+            var handler = RosterChanged;
+            if (handler != null) handler(roster);
+        }
+    }
+
+    // Only dictionaries built by the projection below are passed to the file serializer.
+    // Source: https://www.rocketleague.com/developer/stats-api
+    internal sealed class MatchCapture
+    {
+        private readonly string directory;
+        private readonly Action<RosterPlayer[]> publishRoster;
+        private readonly Action<string> status;
+        private readonly Action<string, int, string> recordWritten;
+        private readonly string gameKeyPath;
+        private readonly JavaScriptSerializer serializer = new JavaScriptSerializer();
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private static readonly HashSet<string> arenaAssets = new HashSet<string>(StringComparer.Ordinal) {
+            "Stadium_P", "Stadium_Foggy_P", "Stadium_Winter_P", "EuroStadium_P", "EuroStadium_Night_P",
+            "TrainStation_P", "TrainStation_Dawn_P", "Park_P", "Park_Night_P", "Park_Rainy_P",
+            "Wasteland_P", "Wasteland_Night_P", "NeoTokyo_Standard_P", "Underwater_P", "Farm_P",
+            "BeckwithPark_P", "UtopiaStadium_P", "UtopiaStadium_Dusk_P", "UtopiaStadium_Snow_P",
+            "cs_p", "Beach_P", "Beach_Night_P", "CHN_Stadium_P", "CHN_Stadium_Day_P", "HoopsStadium_P"
+        };
+        private static readonly string[] Scoreboard = { "Score", "Goals", "Shots", "Assists", "Saves", "Touches", "CarTouches", "Demos" };
+        private static readonly string[] CarFlags = { "bHasCar", "bBoosting", "bOnGround", "bOnWall", "bPowersliding", "bDemolished", "bSupersonic" };
+        private RosterPlayer[] roster = new RosterPlayer[0];
+        private string sourceGuid, owner, ownerName;
+        private int? ownerShortcut, ownerTeam;
+        private long actorAt, lastSampleAt, eventWindow;
+        private int eventsInWindow;
+        private string sessionId;
+        private int sequence;
+        private bool ended, historyReplay;
+        private FileStream file;
+        private StreamWriter writer;
+        private Json pending;
+
+        internal MatchCapture(string directory, Action<RosterPlayer[]> publishRoster, Action<string> status,
+            Action<string, int, string> recordWritten, string gameKeyPath = null)
+        {
+            this.directory = directory;
+            this.publishRoster = publishRoster;
+            this.status = status;
+            this.recordWritten = recordWritten;
+            this.gameKeyPath = gameKeyPath;
+        }
+
+        // An observer can recognize their own match after a reconnect; other players and installations get different keys.
+        private string GameKey(string selected, string match)
+        {
+            if (gameKeyPath == null || String.IsNullOrWhiteSpace(match)) return null;
+            Guid guid;
+            string matchId = match;
+            if (Guid.TryParse(match, out guid))
+            {
+                if (guid == Guid.Empty) return null;
+                matchId = guid.ToString("D");
+            }
+            byte[] key = null;
+            try
+            {
+                if (!File.Exists(gameKeyPath))
+                {
+                    key = new byte[32];
+                    using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(key);
+                    string temp = gameKeyPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllBytes(temp, ProtectedData.Protect(key, null, DataProtectionScope.CurrentUser));
+                        try { File.Move(temp, gameKeyPath); }
+                        catch (IOException) { if (!File.Exists(gameKeyPath)) throw; }
+                    }
+                    finally { Array.Clear(key, 0, key.Length); File.Delete(temp); }
+                }
+                key = ProtectedData.Unprotect(File.ReadAllBytes(gameKeyPath), null, DataProtectionScope.CurrentUser);
+                if (key.Length != 32) return null;
+                byte[] uuid;
+                using (var hmac = new HMACSHA256(key))
+                    uuid = hmac.ComputeHash(Encoding.UTF8.GetBytes("norm/game/v1\0" + selected + "\0" + matchId)).Take(16).ToArray();
+                // Guid's byte array stores its version field in little-endian order.
+                uuid[7] = (byte)((uuid[7] & 0x0f) | 0x80);
+                uuid[8] = (byte)((uuid[8] & 0x3f) | 0x80);
+                return new Guid(uuid).ToString("D");
+            }
+            catch (CryptographicException) { return null; }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            finally { if (key != null) Array.Clear(key, 0, key.Length); }
+        }
+
+        internal void Process(Json packet, string selected)
+        {
+            string kind = Text(packet, "Event");
+            Json data = Object(packet, "Data");
+            if (kind == null || data == null) return;
+            if (writer != null && owner != selected) Finish("identity-changed", null);
+
+            string guid = Text(data, "MatchGuid");
+            if (kind == "MatchCreated" || (kind == "UpdateState" && guid != null && sourceGuid != null && guid != sourceGuid))
+            {
+                Finish("match-changed", null);
+                Reset(guid);
+            }
+            if (guid != null && sourceGuid != null && guid != sourceGuid) return;
+            if (guid != null) sourceGuid = guid;
+            if (kind == "MatchDestroyed")
+            {
+                Finish("left-match", null);
+                Reset(sourceGuid);
+                ended = true;
+                return;
+            }
+            if (kind == "ReplayCreated")
+            {
+                Finish("replay-playback", null);
+                historyReplay = true;
+            }
+            if (historyReplay) return;
+            if (kind == "UpdateState") { State(data, selected); return; }
+            if (kind == "MatchEnded")
+            {
+                Finish("match-ended", Integer(data, "WinnerTeamNum", 0, 1));
+                ended = true;
+                return;
+            }
+            if (writer == null) return;
+            if (kind == "PlayerLeft" && Text(data, "PrimaryId") == owner)
+            {
+                SetRoster(roster.Where(p => p.Id != owner).ToArray());
+                Finish("player-left", null);
+                ended = true;
+                return;
+            }
+            if (ended) return;
+            var row = new Json();
+            switch (kind)
+            {
+                case "GoalScored":
+                    var scorer = Object(data, "Scorer");
+                    var team = Integer(scorer, "TeamNum", 0, 1);
+                    if (team.HasValue) row["team"] = team.Value;
+                    if (IsOwner(scorer))
+                    {
+                        row["ownGoalScored"] = true;
+                        CopyNumber(data, row, "GoalSpeed");
+                        CopyPosition(data, row, "ImpactLocation");
+                    }
+                    if (IsOwner(Object(data, "Assister"))) row["ownAssist"] = true;
+                    break;
+                case "StatfeedEvent":
+                    if (!IsOwner(Object(data, "MainTarget"))) return;
+                    switch (Text(data, "EventName"))
+                    {
+                        case "Demolish": case "Save": case "EpicSave": case "Shot": case "Goal": case "Assist":
+                        case "Center": case "Clear": case "AerialGoal": case "FirstTouch": case "HatTrick":
+                            row["stat"] = Text(data, "EventName");
+                            break;
+                        default: return;
+                    }
+                    break;
+                case "BallHit":
+                    if (!Items(data, "Players").Any(IsOwner)) return;
+                    var ball = Object(data, "Ball");
+                    CopyNumber(ball, row, "PreHitSpeed");
+                    CopyNumber(ball, row, "PostHitSpeed");
+                    CopyPosition(ball, row, "Location");
+                    break;
+                case "BoostPickup":
+                    if (!IsOwner(Object(data, "Player"))) return;
+                    CopyNumber(data, row, "BoostAmount");
+                    CopyPosition(data, row, "Location");
+                    break;
+                case "CrossbarHit":
+                    if (!IsOwner(Object(Object(data, "BallLastTouch"), "Player"))) return;
+                    CopyNumber(data, row, "BallSpeed");
+                    CopyPosition(data, row, "BallLocation");
+                    break;
+                case "CountdownBegin": case "RoundStarted": case "MatchPaused": case "MatchUnpaused":
+                    break;
+                default: return;
+            }
+            long now = clock.ElapsedMilliseconds;
+            if (now - eventWindow >= 1000) { eventWindow = now; eventsInWindow = 0; }
+            if (eventsInWindow++ < 24) Write(kind, row);
+        }
+
+        private void State(Json data, string selected)
+        {
+            var players = Items(data, "Players").ToArray();
+            var current = players.Where(p => Text(p, "PrimaryId") != null)
+                .Select(p => new RosterPlayer { Id = Text(p, "PrimaryId"), Name = Text(p, "Name") ?? "" })
+                .OrderBy(p => p.Id, StringComparer.Ordinal).ToArray();
+            SetRoster(current);
+            var matches = players.Where(p => selected != null && selected.Length > 0 && Text(p, "PrimaryId") == selected).ToArray();
+            if (matches.Length != 1)
+            {
+                if (writer != null) { Finish("player-absent", null); ended = true; }
+                status(String.IsNullOrEmpty(selected) ? "Select yourself from the Rocket League roster." : "Waiting for your player in a match.");
+                return;
+            }
+            var game = Object(data, "Game");
+            if (ended || (writer == null && Flag(game, "bHasWinner") == true)) return;
+            var player = matches[0];
+            if (writer == null)
+            {
+                Directory.CreateDirectory(directory);
+                sessionId = Guid.NewGuid().ToString("D");
+                sequence = 0;
+                file = new FileStream(Path.Combine(directory, sessionId + ".jsonl"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                writer = new StreamWriter(file, new UTF8Encoding(false));
+                owner = selected;
+                lastSampleAt = -1000;
+                var start = new Json { { "session", sessionId }, { "version", 1 } };
+                string gameKey = GameKey(selected, sourceGuid);
+                if (gameKey != null) start["gameKey"] = gameKey;
+                Write("start", start);
+                status(gameKey == null && !String.IsNullOrWhiteSpace(sourceGuid)
+                    ? "Recording locally. Reconnected matches cannot currently be identified."
+                    : "Recording your Rocket League stats locally.");
+            }
+            ownerName = Text(player, "Name");
+            ownerShortcut = Integer(player, "Shortcut", 0, 255);
+            ownerTeam = Integer(player, "TeamNum", 0, 1);
+            actorAt = clock.ElapsedMilliseconds;
+            if (players.Count(MatchesOwnerTuple) != 1) ownerShortcut = null;
+
+            var self = new Json();
+            if (ownerTeam.HasValue) self["TeamNum"] = ownerTeam.Value;
+            foreach (string key in Scoreboard) CopyNumber(player, self, key);
+            foreach (string key in CarFlags) CopyBool(player, self, key);
+            CopyNumber(player, self, "Boost");
+            CopyNumber(player, self, "Speed");
+            CopyPosition(player, self, "Location");
+            CopyPosition(player, self, "Position");
+            var context = new Json();
+            CopyNumber(game, context, "PlaylistId");
+            CopyNumber(game, context, "TimeSeconds");
+            CopyBool(game, context, "bOvertime");
+            CopyBool(game, context, "bReplay");
+            CopyBool(game, context, "bHasWinner");
+            string arena = Text(game, "Arena");
+            if (arena != null && arenaAssets.Contains(arena)) context["Arena"] = arena;
+            foreach (var team in Items(game, "Teams"))
+            {
+                var side = Integer(team, "TeamNum", 0, 1);
+                var score = Integer(team, "Score", 0, 100000);
+                if (side.HasValue && score.HasValue) context[side.Value == 0 ? "blueScore" : "orangeScore"] = score.Value;
+            }
+            pending = new Json { { "self", self }, { "game", context } };
+            if (actorAt - lastSampleAt >= 1000)
+            {
+                Write("sample", pending);
+                pending = null;
+                lastSampleAt = actorAt;
+            }
+        }
+
+        private bool MatchesOwnerTuple(Json actor)
+        {
+            return ownerName != null && ownerShortcut.HasValue && ownerTeam.HasValue && actor != null &&
+                ownerName == Text(actor, "Name") && ownerShortcut == Integer(actor, "Shortcut", 0, 255) &&
+                ownerTeam == Integer(actor, "TeamNum", 0, 1);
+        }
+
+        private bool IsOwner(Json actor)
+        {
+            return clock.ElapsedMilliseconds - actorAt <= 5000 && MatchesOwnerTuple(actor) &&
+                (Text(actor, "PrimaryId") == null || Text(actor, "PrimaryId") == owner);
+        }
+
+        private void SetRoster(RosterPlayer[] next)
+        {
+            if (next.Length == roster.Length && next.Zip(roster, (a, b) => a.Id == b.Id && a.Name == b.Name).All(equal => equal)) return;
+            roster = next;
+            publishRoster(next.Select(p => new RosterPlayer { Id = p.Id, Name = p.Name }).ToArray());
+        }
+
+        private void Reset(string guid)
+        {
+            sourceGuid = guid;
+            ended = false;
+            historyReplay = false;
+            SetRoster(new RosterPlayer[0]);
+        }
+
+        internal void Finish(string reason, int? winner)
+        {
+            if (writer == null) return;
+            try
+            {
+                if (pending != null) Write("sample", pending);
+                var row = new Json { { "reason", reason }, { "partial", reason != "match-ended" } };
+                if (winner.HasValue) row["winnerTeam"] = winner.Value;
+                Write("end", row);
+                status(reason == "match-ended" ? "Saved your match recording." : "Saved a partial match recording.");
+            }
+            finally
+            {
+                var closing = writer;
+                writer = null;
+                pending = null;
+                owner = null;
+                ownerShortcut = null;
+                closing.Dispose();
+            }
+        }
+
+        private void Write(string kind, Json fields)
+        {
+            fields["kind"] = kind;
+            fields["utc"] = DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            string json = serializer.Serialize(fields);
+            writer.WriteLine(json);
+            writer.Flush();
+            file.Flush(true);
+            recordWritten(sessionId, sequence++, json);
+        }
+
+        private static object Value(Json data, string key)
+        {
+            object value;
+            return data != null && data.TryGetValue(key, out value) ? value : null;
+        }
+
+        private static Json Object(Json data, string key) { return Value(data, key) as Json; }
+        private static IEnumerable<Json> Items(Json data, string key)
+        {
+            var items = Value(data, key) as object[];
+            return items == null ? Enumerable.Empty<Json>() : items.OfType<Json>();
+        }
+        private static string Text(Json data, string key)
+        {
+            string s = Value(data, key) as string;
+            return String.IsNullOrEmpty(s) || s.Length > 256 ? null : s;
+        }
+        private static bool? Flag(Json data, string key) { return Value(data, key) as bool?; }
+        private static int? Integer(Json data, string key, int min, int max)
+        {
+            var n = Value(data, key) as int?;
+            return n.HasValue && n >= min && n <= max ? n : null;
+        }
+        private static void CopyBool(Json source, Json dest, string key)
+        {
+            var value = Flag(source, key);
+            if (value.HasValue) dest[key] = value.Value;
+        }
+        private static void CopyNumber(Json source, Json dest, string key)
+        {
+            var value = Value(source, key);
+            if (!(value is int || value is long || value is decimal || value is double)) return;
+            double number = Convert.ToDouble(value);
+            if (Math.Abs(number) <= 10000000) dest[key] = value;
+        }
+        private static void CopyPosition(Json source, Json dest, string key)
+        {
+            var position = Object(source, key);
+            if (position == null) return;
+            var vector = new Json();
+            foreach (var axis in new[] { "X", "Y", "Z" }) CopyNumber(position, vector, axis);
+            if (vector.Count == 3) dest[key] = vector;
+        }
+    }
+}

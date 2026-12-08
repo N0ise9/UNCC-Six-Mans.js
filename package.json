@@ -14,6 +14,8 @@
     "generate": "prisma generate",
     "migrate": "prisma migrate dev",
     "package:windows": "npm run generate && npm run build && npm run bundle:sea && node scripts/package-windows-sea.mjs",
+    "package:companion": "node scripts/build-companion.mjs",
+    "test:companion": "node scripts/build-companion.mjs --test",
     "start": "tsx watch src/index.ts",
     "test": "jest --runInBand --testMatch='**/__tests__/*.unit.spec.ts' --testNamePattern=",
     "test:parallel": "jest --testMatch='**/__tests__/*.unit.spec.ts' --testNamePattern=",
