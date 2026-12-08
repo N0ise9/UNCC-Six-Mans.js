@@ -5,3 +5,4 @@
 !companion/
 !companion/relay/
 !companion/relay/server.mjs
+!companion/relay/batches.mjs

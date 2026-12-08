@@ -1,0 +1,7 @@
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+public/download/*.exe
+wrangler.local.jsonc

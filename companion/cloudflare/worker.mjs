@@ -1,0 +1,258 @@
+import { Buffer } from "node:buffer";
+import { timingSafeEqual } from "node:crypto";
+import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
+
+const MAX_COMPRESSED = 1024 * 1024;
+const MAX_EXPANDED = 32 * 1024 * 1024;
+const MAX_PULL = Math.floor(1.8 * 1024 * 1024);
+const MAX_DAILY = 10000;
+const DEVICE_DAILY = 480;
+// The emulated D1 costs are 4 rows for insertion and 4 for receipt + removal. Reserve
+// one extra deletion write, even for last night's backlog, and leave 10k/day for other work.
+const WRITE_BUDGET = 90000;
+const MAX_WAITING = 260 * 1024 * 1024;
+const DEVICE_WAITING = 32 * 1024 * 1024;
+const DAY = 86400;
+const TTL = DAY;
+const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const SECRET = /^[A-Za-z0-9_-]{43}$/;
+// Each device remembers 512 terminal IDs and their digests (38 + 64 ASCII characters per receipt).
+// A client offline longer can replay an older batch; the host still deduplicates that immutable ID.
+const RECEIPT_CHARS = 512 * 102;
+const now = () => Math.floor(Date.now() / 1000);
+const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+const digest = async bytes => Buffer.from(await crypto.subtle.digest("SHA-256", bytes));
+const hashText = async text => (await digest(new TextEncoder().encode(text))).toString("hex");
+
+class HttpError extends Error {
+  constructor(status, retry) { super("Request could not be accepted."); this.status = status; this.retry = retry; }
+}
+class DeviceError extends HttpError { constructor() { super(401); } }
+function fail(status, retry) { throw new HttpError(status, retry); }
+function json(value, status = 200, retry) {
+  const headers = { "cache-control": "no-store", "content-type": "application/json", "x-content-type-options": "nosniff" };
+  if (retry) headers["retry-after"] = String(retry);
+  return new Response(JSON.stringify(value), { status, headers });
+}
+async function bytes(req, max) {
+  if (Number(req.headers.get("Content-Length")) > max) fail(413);
+  if (!req.body) fail(400);
+  const reader = req.body.getReader(), chunks = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel(); fail(413); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
+}
+async function jsonBody(req) {
+  if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") fail(415);
+  const body = await bytes(req, 16 * 1024);
+  let value;
+  try { value = JSON.parse(body.toString("utf8")); } catch { fail(400); }
+  if (!object(value)) fail(400);
+  return value;
+}
+async function limit(env, key) {
+  if (!(await env.EDGE_LIMIT.limit({ key })).success) fail(429, 60);
+}
+function terminal(ring, id) {
+  for (const [marker, status] of [["C", "committed"], ["R", "rejected"]]) {
+    const index = ring.indexOf("|" + marker + id);
+    if (index >= 0) return { status, digest: ring.slice(index + 38, index + 102) };
+  }
+}
+function terminalResponse(previous, hash) {
+  if (previous.digest !== hash) fail(409);
+  return json({ status: previous.status }, previous.status === "committed" ? 200 : 422);
+}
+const queryLink = (db, tokenHash) => db.prepare(
+  "SELECT link, receipts, utc_day, accepted, bytes_waiting FROM links WHERE token=?").bind(tokenHash).first();
+
+async function upload(req, db, device, tokenHash, id) {
+  if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/gzip" || req.headers.has("Content-Encoding")) fail(415);
+  const body = await bytes(req, MAX_COMPRESSED);
+  // This is temporary, quota-limited ingress. Gzip's size hint is untrusted: Norm enforces
+  // the actual inflated byte/record limits and validates every field before its PostgreSQL transaction.
+  if (body.length < 18 || body[0] !== 0x1f || body[1] !== 0x8b || body[2] !== 8 || body[3] !== 0 ||
+      !body.readUInt32LE(body.length - 4) || body.readUInt32LE(body.length - 4) > MAX_EXPANDED) fail(400);
+  const hash = (await digest(body)).toString("hex");
+  const previous = terminal(device.receipts, id);
+  if (previous) return terminalResponse(previous, hash);
+  const time = now(), day = Math.floor(time / DAY);
+  // The single guarded insert and triggers account for races among revocation, retries and other devices.
+  const inserted = await db.prepare(`
+    INSERT INTO pending(link,batch,created,digest,body)
+    SELECT l.link,?,?,?,? FROM links l CROSS JOIN queue_budget q
+    WHERE l.token=? AND q.id=1 AND l.bytes_waiting+?<=? AND q.bytes_waiting+?<=?
+      AND (l.utc_day<>? OR l.accepted<?) AND (q.utc_day<>? OR q.accepted<?)
+      AND (CASE WHEN q.work_day=? THEN q.charged ELSE 0 END)+4+(q.pending_count+1)*5<=?
+      AND instr(l.receipts,?)=0 AND instr(l.receipts,?)=0
+    ON CONFLICT(link,batch) DO NOTHING RETURNING batch`)
+    .bind(id, time, hash, body, tokenHash, body.length, DEVICE_WAITING, body.length, MAX_WAITING,
+      day, DEVICE_DAILY, day, MAX_DAILY, day, WRITE_BUDGET, "|C" + id, "|R" + id).first();
+  if (inserted) return json({ status: "pending" }, 202);
+  const current = await queryLink(db, tokenHash);
+  if (!current) throw new DeviceError();
+  const finished = terminal(current.receipts, id);
+  if (finished) return terminalResponse(finished, hash);
+  const waiting = await db.prepare("SELECT digest FROM pending WHERE link=? AND batch=?").bind(device.link, id).first();
+  if (waiting) {
+    if (waiting.digest !== hash) fail(409);
+    return json({ status: "pending" }, 202);
+  }
+  // Client retains its file through capacity limits, daily rollover and temporary outages.
+  fail(429, 300);
+}
+
+async function receipts(req, db, device) {
+  const { ids } = await jsonBody(req);
+  if (!Array.isArray(ids) || ids.length > 48 || !ids.every(id => typeof id === "string" && ID.test(id)) ||
+      new Set(ids).size !== ids.length) fail(400);
+  const answer = { committed: [], pending: [], rejected: [] };
+  if (!ids.length) return json(answer);
+  const marks = ids.map(() => "?").join(",");
+  const pending = await db.prepare("SELECT batch FROM pending WHERE link=? AND batch IN (" + marks + ")")
+    .bind(device.link, ...ids).all();
+  const waiting = new Set(pending.results.map(row => row.batch));
+  for (const id of ids) {
+    const result = terminal(device.receipts, id);
+    if (result) answer[result.status].push(id);
+    else if (waiting.has(id)) answer.pending.push(id);
+  }
+  return json(answer);
+}
+
+async function enroll(db, b) {
+  if (!uuid(b.link) || !snowflake(b.guild) || !snowflake(b.user) || !playerId(b.playerId)) fail(400);
+  const code = secret();
+  const row = await db.prepare(`
+    INSERT INTO links(link,guild,user,player,code,expires)
+    SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM revoked WHERE link=?)
+    ON CONFLICT(link) DO UPDATE SET code=excluded.code,expires=excluded.expires
+    WHERE guild=excluded.guild AND user=excluded.user AND player=excluded.player RETURNING link`)
+    .bind(b.link, b.guild, b.user, b.playerId, await hashText(code), now() + 600, b.link).first();
+  if (!row) fail(403);
+  return json({ code });
+}
+async function pair(db, b) {
+  if (typeof b.code !== "string" || !SECRET.test(b.code) || !playerId(b.playerId)) fail(400);
+  const token = secret();
+  const row = await db.prepare("UPDATE links SET token=?,code=NULL WHERE code=? AND player=? AND expires>=? RETURNING link")
+    .bind(await hashText(token), await hashText(b.code), b.playerId, now()).first();
+  if (!row) fail(403);
+  return json({ token, protocol: 2 });
+}
+
+async function pull(db) {
+  // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
+  const { results } = await db.prepare(`
+    WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending ORDER BY rowid LIMIT 9),
+    measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
+      row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
+    SELECT p.link,p.batch,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
+    FROM measured m JOIN pending p ON p.rowid=m.id WHERE m.bytes<=? AND m.position<=8 ORDER BY m.id`)
+    .bind(MAX_PULL).all();
+  const items = results.map(row => ({
+    link: row.link, id: row.batch, body: Buffer.from(row.part1 + row.part2, "hex").toString("base64")
+  }));
+  return json({ items, more: (results[0]?.candidates ?? 0) > items.length });
+}
+
+async function acknowledge(db, b) {
+  if (!Array.isArray(b.items) || b.items.length > 8 ||
+      !b.items.every(v => object(v) && uuid(v.link) && typeof v.id === "string" && ID.test(v.id) &&
+        (v.status === "committed" || v.status === "rejected"))) fail(400);
+  const statements = [];
+  for (const item of b.items) {
+    const marker = item.status === "committed" ? "|C" : "|R";
+    statements.push(db.prepare(`UPDATE links SET receipts=substr(receipts || ? || (
+      SELECT digest FROM pending WHERE link=? AND batch=?), -?)
+      WHERE link=? AND EXISTS(SELECT 1 FROM pending WHERE link=? AND batch=?)`)
+      .bind(marker + item.id, item.link, item.id, RECEIPT_CHARS, item.link, item.link, item.id));
+    statements.push(db.prepare("DELETE FROM pending WHERE link=? AND batch=?").bind(item.link, item.id));
+  }
+  if (statements.length) await db.batch(statements);
+  return json({});
+}
+
+async function handle(req, env) {
+  const url = new URL(req.url);
+  if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) fail(400);
+  if (url.search) fail(400);
+  const path = url.pathname;
+  if (!path.startsWith("/v1/") && !path.startsWith("/v2/")) fail(404);
+  if (typeof env.NORM_RELAY_KEY !== "string" || env.NORM_RELAY_KEY.length < 32) fail(503, 300);
+  const route = req.method + " " + path;
+  const bearer = /^Bearer ([^\s]{1,512})$/.exec(req.headers.get("Authorization") ?? "")?.[1];
+  const db = env.DB;
+  if (path.startsWith("/v1/admin/") || path.startsWith("/v2/admin/")) {
+    if (!bearer || !timingSafeEqual(await digest(Buffer.from(bearer)), await digest(Buffer.from(env.NORM_RELAY_KEY)))) fail(401);
+    const body = await jsonBody(req);
+    switch (route) {
+      case "POST /v1/admin/enroll": return enroll(db, body);
+      case "POST /v1/admin/revoke":
+        if (!uuid(body.link)) fail(400);
+        await db.batch([
+          db.prepare("INSERT OR REPLACE INTO revoked(link,created) VALUES(?,?)").bind(body.link, now()),
+          db.prepare("DELETE FROM links WHERE link=?").bind(body.link)
+        ]);
+        return json({});
+      case "POST /v2/admin/pull": return pull(db);
+      case "POST /v2/admin/ack": return acknowledge(db, body);
+      case "POST /v2/admin/health":
+        await db.prepare("SELECT 1 FROM links LIMIT 1").first();
+        return json({ protocol: 2 });
+      default: fail(404);
+    }
+  }
+  const ip = req.headers.get("CF-Connecting-IP") ?? "local";
+  if (route === "POST /v1/pair") {
+    await limit(env, "pair:" + ip);
+    return pair(db, await jsonBody(req));
+  }
+  const requireDevice = () => {
+    if (path.startsWith("/v2/")) throw new DeviceError();
+    fail(401);
+  };
+  if (!bearer || !SECRET.test(bearer)) requireDevice();
+  await limit(env, "device:" + ip);
+  const tokenHash = await hashText(bearer);
+  const device = await queryLink(db, tokenHash);
+  if (!device) requireDevice();
+  if (route === "POST /v1/records") return json({ error: "Download the updated Norm Companion App to sync." }, 426);
+  if (route === "DELETE /v1/device") {
+    await db.prepare("DELETE FROM links WHERE token=?").bind(tokenHash).run();
+    return json({});
+  }
+  if (route === "POST /v2/receipts") return receipts(req, db, device);
+  if (req.method === "PUT" && path.startsWith("/v2/batches/")) {
+    const id = path.slice("/v2/batches/".length);
+    if (!ID.test(id)) fail(400);
+    return upload(req, db, device, tokenHash, id);
+  }
+  fail(404);
+}
+
+export async function expire(db, time = now()) {
+  await db.batch([
+    db.prepare(`DELETE FROM pending WHERE rowid IN (SELECT id FROM (
+      SELECT rowid AS id,created FROM pending ORDER BY rowid LIMIT 128) WHERE created<?)`).bind(time - TTL),
+    db.prepare("DELETE FROM revoked WHERE created<?").bind(time - DAY),
+    db.prepare("DELETE FROM links WHERE token IS NULL AND expires<?").bind(time)
+  ]);
+}
+export default {
+  async fetch(req, env) {
+    try { return await handle(req, env); }
+    catch (e) {
+      if (e instanceof DeviceError) return json({ error: "invalid_device", protocol: 2 }, 401);
+      if (e instanceof HttpError) return json({ error: e.message }, e.status, e.retry);
+      return json({ error: "Relay temporarily unavailable." }, 503, 60);
+    }
+  },
+  async scheduled(_event, env) { await expire(env.DB); }
+};

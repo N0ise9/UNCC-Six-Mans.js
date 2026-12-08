@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import pg from 'pg';
 import { createRelay } from '../relay/server.mjs';
+import { testBatchHost } from './batch-host.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
@@ -29,7 +30,7 @@ try {
     try { await pool.query('SELECT 1'); ready = true; } catch { await wait(250); }
   }
   assert.ok(ready, 'Postgres started');
-  for (const file of ['init.sql', '02-login.sql']) {
+  for (const file of ['init.sql', '02-login.sql', '03-batches.sql']) {
     execFileSync('docker', ['exec', '-i', container, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'NormPlayerStats'],
       {input: await readFile(new URL('../database/' + file, import.meta.url)), stdio: ['pipe', 'pipe', 'pipe']});
   }
@@ -113,6 +114,7 @@ try {
   await host.syncOnce();
   assert.equal(await upload(records), 401);
   assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '0');
+  await testBatchHost(RocketStats, database('norm_stats_app', writerPassword), pool, origin, key);
   console.info('Private relay and isolated Postgres integration passed.');
 } finally {
   await host?.dispose();

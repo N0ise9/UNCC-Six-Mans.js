@@ -3,6 +3,7 @@ import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { batchQueue } from './batches.mjs';
 import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
 
 const hash = value => createHash('sha256').update(value).digest();
@@ -45,6 +46,7 @@ export function createRelay({ filename, adminKey, downloadFile }) {
     'CREATE INDEX IF NOT EXISTS pending_age ON pending(created);',
   ].join(' '));
   const prep = sql => db.prepare(sql);
+  const batches = batchQueue(db);
   const execTx = fn => {
     db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); db.exec('COMMIT'); return result; }
@@ -58,6 +60,7 @@ export function createRelay({ filename, adminKey, downloadFile }) {
     prep('DELETE FROM links WHERE link=?').run(link);
   };
   const cleanup = () => {
+    batches.cleanup();
     prep('DELETE FROM pending WHERE created < ?').run(Date.now() - 7 * day);
     prep('UPDATE links SET code=NULL WHERE expires < ? AND code IS NOT NULL').run(Date.now());
     prep('DELETE FROM links WHERE token IS NULL AND code IS NULL').run();
@@ -110,9 +113,15 @@ export function createRelay({ filename, adminKey, downloadFile }) {
         return createReadStream(downloadFile).on('error', () => res.destroy()).pipe(res);
       }
       const bearer = (req.headers.authorization || '').match(/^Bearer ([^\s]{1,512})$/)?.[1];
-      if (req.url.startsWith('/v1/admin/')) {
+      if (req.url.startsWith('/v1/admin/') || req.url.startsWith('/v2/admin/')) {
         if (!bearer || !timingSafeEqual(hash(bearer), adminHash)) fail(401);
         const b = await jsonBody(req);
+        if (route === 'POST /v2/admin/health') return json(res, {protocol: 2});
+        if (route === 'POST /v2/admin/pull') return json(res, batches.pull());
+        if (route === 'POST /v2/admin/ack') {
+          execTx(() => batches.ack(b.items));
+          return json(res, {});
+        }
         if (route === 'POST /v1/admin/enroll') {
           if (!uuid(b.link) || !snowflake(b.guild) || !snowflake(b.user) || !playerId(b.playerId)) fail(400);
           if (revoked.get(b.link)) fail(403);
@@ -146,11 +155,24 @@ export function createRelay({ filename, adminKey, downloadFile }) {
         const result = prep('UPDATE links SET token=?,code=NULL WHERE code=? AND player=? AND expires>=?')
           .run(hash(token), hash(b.code), b.playerId, Date.now());
         if (!result.changes) fail(403);
-        return json(res, { token });
+        return json(res, { protocol: 2, token });
       }
+      const v2Device = route === 'POST /v2/receipts' || req.method === 'PUT' && req.url.startsWith('/v2/batches/');
+      if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!isSecret(bearer)) fail(401);
       const link = findToken.get(hash(bearer))?.link;
+      if (!link && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!link) fail(401);
+      if (route === 'POST /v2/receipts') {
+        limit('receipts/' + link, 30);
+        const body = await jsonBody(req);
+        return json(res, batches.receipts(link, body.ids));
+      }
+      if (req.method === 'PUT' && req.url.startsWith('/v2/batches/')) {
+        limit('batches/' + link, 10);
+        const state = await batches.put(req, link, req.url.slice('/v2/batches/'.length), () => !!findToken.get(hash(bearer)));
+        return json(res, { status: state }, state === 'committed' ? 200 : state === 'pending' ? 202 : 422);
+      }
       if (route === 'DELETE /v1/device') {
         // End only this device grant. A verified member can request another pairing code.
         prep('DELETE FROM links WHERE link=?').run(link);

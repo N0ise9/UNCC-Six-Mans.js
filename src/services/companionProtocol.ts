@@ -23,22 +23,26 @@ function shape(v: unknown, rules: Record<string, Rule>, required: string[] = [])
   return object(v) && required.every(k => Object.hasOwn(v, k)) &&
     Object.keys(v).every(k => Object.hasOwn(rules, k) && rules[k](v[k]));
 }
-const vector: Rule = v => shape(v, fields("X Y Z", number), ["X", "Y", "Z"]);
-const self: Rule = v => shape(v, {
+const axes = fields("X Y Z", number);
+const vector: Rule = v => shape(v, axes, ["X", "Y", "Z"]);
+const selfRules = {
   ...fields("Score Goals Shots Assists Saves Touches CarTouches Demos Boost Speed", number),
   ...fields("bHasCar bBoosting bOnGround bOnWall bPowersliding bDemolished bSupersonic", bool),
   ...fields("Location Position", vector),
   TeamNum: team,
-});
-const game: Rule = v => shape(v, {
-  ...fields("PlaylistId TimeSeconds blueScore orangeScore", number),
+};
+const self: Rule = v => shape(v, selfRules);
+const gameRules: Record<string, Rule> = {
+  ...fields("PlaylistId TimeSeconds ballSpeed blueScore orangeScore", number),
+  ballTeam: v => team(v) || v === 255,
   ...fields("bOvertime bReplay bHasWinner", bool),
   Arena: oneOf(["Stadium_P", "Stadium_Foggy_P", "Stadium_Winter_P", "EuroStadium_P", "EuroStadium_Night_P",
     "TrainStation_P", "TrainStation_Dawn_P", "Park_P", "Park_Night_P", "Park_Rainy_P", "Wasteland_P",
     "Wasteland_Night_P", "NeoTokyo_Standard_P", "Underwater_P", "Farm_P", "BeckwithPark_P", "UtopiaStadium_P",
     "UtopiaStadium_Dusk_P", "UtopiaStadium_Snow_P", "cs_p", "Beach_P", "Beach_Night_P", "CHN_Stadium_P",
     "CHN_Stadium_Day_P", "HoopsStadium_P"]),
-});
+};
+const game: Rule = v => shape(v, gameRules);
 const rules: Record<string, Record<string, Rule>> = {
   BallHit: { Location: vector, PostHitSpeed: number, PreHitSpeed: number },
   BoostPickup: { BoostAmount: number, Location: vector },
@@ -58,6 +62,11 @@ const rules: Record<string, Record<string, Rule>> = {
 const required: Record<string, string[]> = {
   StatfeedEvent: ["stat"], end: ["partial", "reason"], sample: ["self", "game"], start: ["session", "version"],
 };
+for (const [kind, spec] of Object.entries(rules)) {
+  spec.kind = value => value === kind;
+  spec.utc = utc;
+  required[kind] = ["utc", ...(required[kind] ?? [])];
+}
 export interface CaptureEntry {
   capture: string;
   record: Fields;
@@ -69,5 +78,5 @@ export function validEntry(v: unknown): v is CaptureEntry {
   const r = v.record;
   if (typeof r.kind !== "string" || !Object.hasOwn(rules, r.kind)) return false;
   if (r.kind === "start" && (r.session !== v.capture || v.seq !== 0)) return false;
-  return shape(r, { ...rules[r.kind], kind: v => typeof v === "string", utc }, ["utc", ...(required[r.kind] ?? [])]);
+  return shape(r, rules[r.kind], required[r.kind]);
 }
