@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-Add-Type -Path (Join-Path $PSScriptRoot '..\PrivateSync.cs') -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security,System.Net.Http
+Add-Type -Path @((Join-Path $PSScriptRoot '..\PrivateSync.cs'), (Join-Path $PSScriptRoot '..\CaptureOutbox.cs'), (Join-Path $PSScriptRoot 'OutboxTests.cs')) -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security,System.Net.Http
 $root = Join-Path ([IO.Path]::GetTempPath()) ('norm-sync-' + [guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($root)
 $state = Join-Path $root 'state'
@@ -17,6 +17,23 @@ $sync = $null
 function Mode([string]$value) { [IO.File]::WriteAllText($mode, $value, $utf8) }
 function Api([string]$path, $data) {
     Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 -Method Post -Uri "$origin/v1/admin/$path" -ContentType 'application/json' -Headers @{ Authorization = "Bearer $admin" } -Body ($data | ConvertTo-Json -Compress)
+}
+function V2([string]$command, $body) {
+    Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 -Method Post -Uri "$origin/v2/admin/$command" -ContentType 'application/json' -Headers @{ Authorization = "Bearer $admin" } -Body ($body | ConvertTo-Json -Depth 6 -Compress)
+}
+function New-TestSync([string]$id) {
+    [NormCompanion.OutboxTests]::Connect($state,$id)
+}
+function BatchFiles([string]$ext) {
+    if (Test-Path (Split-Path $key)) { Get-ChildItem -LiteralPath (Split-Path $key) -Filter ("*." + $ext) }
+}
+function Read-Records($batch) {
+    $bytes = [Convert]::FromBase64String($batch.body)
+    $stream = [IO.MemoryStream]::new($bytes)
+    $zip = [IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionMode]::Decompress)
+    $reader = [IO.StreamReader]::new($zip)
+    try { foreach ($line in ($reader.ReadToEnd().Trim() -split "`n")) { $line | ConvertFrom-Json } }
+    finally { $reader.Dispose(); $stream.Dispose() }
 }
 function Code {
     (Api 'enroll' @{link=$link; guild='123456789012345678'; user='123456789012345679'; playerId=$owner}).code
@@ -53,7 +70,7 @@ try {
     $ready = $server.StandardOutput.ReadLineAsync()
     if (-not $ready.Wait(10000) -or $ready.Result -notmatch '^\d+$') { throw 'Local relay failed to start' }
     $origin = 'http://127.0.0.1:' + $ready.Result
-    $sync = [NormCompanion.PrivateSync]::new($state, $owner)
+    $sync = New-TestSync $owner
     Match ([guid]::NewGuid().ToString('D'))
     if (Test-Path $state) { throw 'Unpaired capture wrote sync data' }
     $code = Code
@@ -68,48 +85,87 @@ try {
     $sync.PairAsync("$origin $code", $owner).GetAwaiter().GetResult()
     if ($sync.PairedPlayerId -cne $owner -or -not (Test-Path $key)) { throw 'Pairing did not persist' }
     $first = [guid]::NewGuid().ToString('D')
+    $second = [guid]::NewGuid().ToString('D')
     Match $first
-    WaitFor { Test-Path $retry } 'local relay failure'
+    Match $second
+    if (@(BatchFiles 'open').Count -ne 1 -or (Test-Path (Join-Path $root 'puts'))) {
+        throw 'Short matches triggered an immediate upload or did not share a segment'
+    }
+    WaitFor { Test-Path $retry } 'failed remote attempt'
     $sync.Dispose()
     $sync = $null
-    $batch = @(Get-ChildItem -LiteralPath (Split-Path $key) -Filter '*.batch')[-1]
-    [IO.File]::AppendAllText($batch.FullName, '{"partial', $utf8)
+    if (@(BatchFiles 'gz').Count -ne 1) { throw 'Retryable batch missing from disk' }
     Mode 'ok'
-    $sync = [NormCompanion.PrivateSync]::new($state, $owner)
+    $sync = New-TestSync $owner
     if ($sync.PairedPlayerId -cne $owner) { throw 'Windows pairing did not restore' }
-    WaitFor { @( (Api 'pull' @{}).items ).Count -eq 3 } 'restored batch'
-    $rows = @((Api 'pull' @{}).items)
-    if (($rows.seq -join ',') -ne '0,1,2' -or $rows[2].record.partial -ne $true -or $rows[1].record.self.Goals -ne 2) {
-        throw 'Final sample, early departure or ordering lost'
+    WaitFor { @( (V2 'pull' @{}).items ).Count -eq 1 } 'restored batch on actual relay'
+    $batch = @((V2 'pull' @{}).items)[0]
+    $rows = @(Read-Records $batch)
+    if (($rows.seq -join ',') -ne '0,1,2,0,1,2' -or $rows[2].record.partial -ne $true -or
+        $rows[1].record.self.Goals -ne 2 -or $rows[3].capture -ne $second) {
+        throw 'Cross-game ordering, final sample or early departure lost'
     }
+    WaitFor { @(BatchFiles 'sent').Count -eq 1 } 'disk retention after 202'
+    Mode 'badreceipt'
+    $sync.Dispose()
+    $sync = New-TestSync $owner
+    WaitFor { Test-Path (Join-Path $root 'bad-receipt-seen') } 'invalid receipt'
+    if (@(BatchFiles 'sent').Count -ne 1) { throw 'Malformed confirmation erased local data' }
+    [void](V2 'ack' @{items=@(@{id=$batch.id;link=$link;status='committed'})})
+    Mode 'ok'
+    WaitFor { @(BatchFiles 'sent').Count -eq 0 } 'confirmed PostgreSQL acknowledgement'
     [IO.File]::Delete($retry)
     Mode 'busy'
     Match ([guid]::NewGuid().ToString('D'))
     WaitFor { Test-Path $retry } 'rate limit'
     Mode 'ok'
-    WaitFor { @((Api 'pull' @{}).items).Count -eq 6 } 'retry after 429'
+    WaitFor { @((V2 'pull' @{}).items).Count -eq 1 } 'retry after 429'
+    $batch = @((V2 'pull' @{}).items)[0]
+    [void](V2 'ack' @{items=@(@{id=$batch.id;link=$link;status='rejected'})})
+    WaitFor { @(BatchFiles 'rejected').Count -eq 1 } 'quarantined rejected batch'
     [void](Api 'revoke' @{link=$link})
     Match ([guid]::NewGuid().ToString('D'))
-    WaitFor { -not $sync.PairedPlayerId } 'revoked pairing to stop'
-    if (Test-Path $key) { throw 'Revoked credential survived' }
-    Match ([guid]::NewGuid().ToString('D'))
-    if (@(Get-ChildItem (Split-Path $key) -Filter '*.batch').Count) { throw 'Revoked queue survived' }
+    WaitFor { -not $sync.PairedPlayerId } 'revocation'
+    if ((Test-Path $key) -or @(BatchFiles 'rejected').Count) { throw 'Revoked data survived' }
 
     $link = [guid]::NewGuid().ToString('D')
     $sync.PairAsync("$origin $(Code)", $owner).GetAwaiter().GetResult()
-    Mode 'offline'
-    Match ([guid]::NewGuid().ToString('D'))
     $sync.Dispose()
-    $sync = [NormCompanion.PrivateSync]::new($state, $other)
-    if ($sync.PairedPlayerId -or (Test-Path $key) -or @(Get-ChildItem (Split-Path $key) -Filter '*.batch').Count) {
-        throw 'Private data carried over to a different selected account'
+    $sync = $null
+    $dir = Split-Path $key
+    $device = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect(
+        [IO.File]::ReadAllBytes($key),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)) | ConvertFrom-Json
+    $device.PSObject.Properties.Remove('Protocol')
+    $legacyCredential = [Security.Cryptography.ProtectedData]::Protect(
+        $utf8.GetBytes(($device | ConvertTo-Json -Compress)),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    [IO.File]::WriteAllBytes($key,$legacyCredential)
+    $legacyId=[guid]::NewGuid().ToString('D')
+    foreach($seq in 0..1) {
+        $record = @{kind='RoundStarted';utc=[DateTime]::UtcNow.ToString('o')}
+        $line = @{seq=$seq;capture=$legacyId;record=$record} | ConvertTo-Json -Depth 5 -Compress
+        $file = Join-Path $dir ($device.Id+'-'+([DateTime]::UtcNow.Ticks+$seq).ToString('D19')+'.batch')
+        [IO.File]::WriteAllText($file, $line+[char]10+$(if($seq -eq 1){'{"partial'}else{''}), $utf8)
     }
-    $sync.SetOwner($owner)
+    Mode 'legacy'
+    $sync = New-TestSync $owner
+    WaitFor { $sync.StatusMessage -like '*previous pairing*' } 'ambiguous old relay response'
+    if ($sync.PairedPlayerId -cne $owner -or @(BatchFiles 'gz').Count -ne 1) { throw 'Previous grant/data discarded' }
+    $sync.Dispose()
+    $sync=$null
     Mode 'ok'
+    $sync = New-TestSync $owner
+    WaitFor { @((V2 'pull' @{}).items).Count -eq 1 } 'migrated legacy records'
+    $legacyRows=@(Read-Records @((V2 'pull' @{}).items)[0])
+    if (($legacyRows.seq -join ',') -ne '0,1' -or $legacyRows[1].capture -ne $legacyId) { throw 'Legacy import lost data' }
+    $sync.Dispose()
+    $sync = New-TestSync $other
+    if ($sync.PairedPlayerId -or (Test-Path $key) -or @(BatchFiles 'sent').Count) { throw 'Account switch leaked data' }
+    $sync.SetOwner($owner)
     $sync.PairAsync("$origin $(Code)", $owner).GetAwaiter().GetResult()
     $sync.UnpairAsync().GetAwaiter().GetResult()
     if ($sync.PairedPlayerId -or (Test-Path $key)) { throw 'Manual unpair did not clear pairing' }
-    'Windows private sync passed against the loopback SQLite relay.'
+    [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))
+    'Windows private sync passed cross-game batching, durable receipts, migrations and 120 Hz buffering.'
 } finally {
     if ($sync) { $sync.Dispose() }
     if ($server) {

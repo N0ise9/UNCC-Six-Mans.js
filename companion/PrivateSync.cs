@@ -17,9 +17,6 @@ namespace NormCompanion
 {
     public sealed class PrivateSync : IDisposable
     {
-        private const int MaxBatchBytes = 47 * 1024, MaxBatchRows = 24, MaxBatches = 2000;
-        private const long MaxQueueBytes = 16 * 1024 * 1024;
-        private static readonly TimeSpan Retention = TimeSpan.FromDays(7);
         private static readonly Encoding Utf8 = new UTF8Encoding(false);
         private static readonly Regex Secret = new Regex(@"\A[A-Za-z0-9_-]{43}\z");
         private static readonly Regex OriginForm = new Regex(
@@ -29,14 +26,18 @@ namespace NormCompanion
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly HttpClient client;
         private readonly string directory, credentialPath;
-        private readonly List<Batch> pending = new List<Batch>();
+        private CaptureOutbox queue;
+        private readonly TimeSpan window, uploadInterval, receiptInterval;
+        private readonly int tickMilliseconds;
+        private bool localLoss;
+        private static readonly char[] Newlines = { '\n', '\r' };
         private readonly Task worker;
         private CancellationTokenSource consent = new CancellationTokenSource();
         private Device device;
-        private Batch tail;
+        private string receiptCursor;
         private string owner, capture;
-        private long next, bytes;
-        private bool pairing, paused, disposed, lost;
+        private DateTime nextUpload, nextReceipt, retryAfter;
+        private bool pairing, disposed;
         private string message = "Private sync is off.";
 
         private sealed class Device
@@ -45,34 +46,49 @@ namespace NormCompanion
             public string Token { get; set; }
             public string Owner { get; set; }
             public string Id { get; set; }
-        }
-
-        private sealed class Batch
-        {
-            public string Path;
-            public long Bytes;
-            public int Rows;
-            public DateTime Created;
+            public int Protocol { get; set; }
         }
 
         public string PairedPlayerId { get { lock (gate) return device == null ? null : device.Owner; } }
         public string StatusMessage
         {
-            get { lock (gate) return message + (lost ? " Some older records could not be synced; local captures remain available." : ""); }
+            get
+            {
+                lock (gate)
+                {
+                    string detail = "";
+                    if (queue != null && queue.Ready.Count + queue.Raw.Count > 1)
+                        detail += " Upload backlog: " + (queue.Ready.Count + queue.Raw.Count) + " batches.";
+                    if (queue != null && queue.Rejected > 0)
+                        detail += " " + queue.Rejected + " rejected batches retained locally.";
+                    if (localLoss || (queue != null && queue.Damaged))
+                        detail += " Some records could not be queued. Check available disk space; local captures are separate.";
+                    return message + detail;
+                }
+            }
         }
 
         public PrivateSync(string stateDirectory, string currentPlayerId)
+            : this(stateDirectory, currentPlayerId, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(4),
+                   TimeSpan.FromMinutes(5), 1000) { }
+
+        // Short intervals in native integration tests exercise the same durable on-disk states.
+        internal PrivateSync(string stateDirectory, string currentPlayerId, TimeSpan window,
+            TimeSpan uploadInterval, TimeSpan receiptInterval, int tickMilliseconds)
         {
             directory = Path.Combine(Path.GetFullPath(stateDirectory), "private-sync");
             credentialPath = Path.Combine(directory, "pair.dpapi");
+            this.window = window;
+            this.uploadInterval = uploadInterval;
+            this.receiptInterval = receiptInterval;
+            this.tickMilliseconds = tickMilliseconds;
             owner = currentPlayerId;
             client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) {
-                Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 16 * 1024
+                Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 16 * 1024
             };
             Restore();
             worker = Task.Run((Func<Task>)RunAsync);
         }
-
         private static Uri Origin(string value)
         {
             Uri uri;
@@ -114,15 +130,13 @@ namespace NormCompanion
                         token.ThrowIfCancellationRequested();
                         var fresh = new Device { Origin = origin.GetLeftPart(UriPartial.Authority), Token = (string)issued,
                             Owner = currentPlayerId, Id = Guid.NewGuid().ToString("N") };
-                        Directory.CreateDirectory(directory);
-                        byte[] clear = Utf8.GetBytes(new JavaScriptSerializer().Serialize(fresh));
-                        byte[] secret = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
-                        string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-                        try { File.WriteAllBytes(temp, secret); File.Move(temp, credentialPath); }
-                        finally { Array.Clear(clear, 0, clear.Length); File.Delete(temp); }
+                        object version;
+                        fresh.Protocol = response.TryGetValue("protocol", out version) && Object.Equals(version, 2) ? 2 : 0;
+                        var freshQueue = new CaptureOutbox(directory, fresh.Id, window);
+                        SaveDevice(fresh);
+                        queue = freshQueue;
                         device = fresh;
-                        paused = false;
-                        lost = false;
+                        localLoss = false;
                         message = "Private sync is paired. New captures will be synced.";
                     }
                 }
@@ -165,43 +179,43 @@ namespace NormCompanion
             }
         }
 
-        // Called only for new, sanitized records emitted by Collector. Never reads the local capture archive.
+// Called by Collector only for newly produced filtered records. Historical captures are never imported.
         public void RecordWritten(string session, int seq, string json)
         {
             lock (gate)
             {
-                if (disposed || device == null || device.Owner != owner) return;
-                try
+                if (disposed || device == null || queue == null || device.Owner != owner || seq < 0 ||
+                    String.IsNullOrEmpty(json) || json.Length > 8192 || json.IndexOfAny(Newlines) >= 0) return;
+                if (seq == 0)
                 {
                     Guid id;
-                    if (!Guid.TryParseExact(session, "D", out id) || seq < 0 || String.IsNullOrEmpty(json) ||
-                        json.Length > 8192 || json.IndexOfAny(new[] { '\r', '\n' }) >= 0) return;
-                    var record = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-                    object rawKind;
-                    if (record == null || !record.TryGetValue("kind", out rawKind) || !(rawKind is string)) return;
-                    string kind = (string)rawKind;
-                    if (seq == 0 && kind == "start") capture = session;
-                    if (capture != session) return; // Pairing during a match starts syncing with the next capture.
-                    string line = "{\"capture\":\"" + id.ToString("D") + "\",\"seq\":" +
-                        seq.ToString(CultureInfo.InvariantCulture) + ",\"record\":" + json + "}";
-                    byte[] buffer = Utf8.GetBytes(line + "\n");
-                    if (tail == null || tail.Bytes + buffer.Length > MaxBatchBytes || tail.Rows >= MaxBatchRows)
-                    {
-                        next = Math.Max(next + 1, DateTime.UtcNow.Ticks);
-                        tail = new Batch { Path = Path.Combine(directory, device.Id + "-" + next.ToString("D19",
-                            CultureInfo.InvariantCulture) + ".batch"), Created = DateTime.UtcNow };
-                        pending.Add(tail);
-                    }
-                    using (var output = new FileStream(tail.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
-                        output.Write(buffer, 0, buffer.Length);
-                    tail.Bytes += buffer.Length;
-                    tail.Rows++;
-                    bytes += buffer.Length;
-                    if (kind == "end") { capture = null; tail = null; }
-                    TrimQueue();
+                    if (!Guid.TryParseExact(session, "D", out id)) return;
+                    var start = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                    object kind, declared;
+                    if (start == null || !start.TryGetValue("kind", out kind) || !Object.Equals(kind, "start") ||
+                        !start.TryGetValue("session", out declared) || !Object.Equals(declared, session)) return;
+                    capture = session;
                 }
-                catch (Exception) { lost = true; message = "Private sync could not queue a record. Check available storage."; }
+                if (capture != session) return;
+                try { queue.Append(session, seq, json, DateTime.UtcNow); }
+                catch (IOException) { localLoss = true; }
+                catch (UnauthorizedAccessException) { localLoss = true; }
             }
+        }
+
+        private void SaveDevice(Device value)
+        {
+            byte[] clear = Utf8.GetBytes(new JavaScriptSerializer().Serialize(value));
+            string temp = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                byte[] protectedBytes = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                { file.Write(protectedBytes, 0, protectedBytes.Length); file.Flush(true); }
+                if (File.Exists(credentialPath)) File.Replace(temp, credentialPath, null);
+                else File.Move(temp, credentialPath);
+            }
+            finally { Array.Clear(clear, 0, clear.Length); File.Delete(temp); }
         }
 
         private void Restore()
@@ -215,73 +229,29 @@ namespace NormCompanion
                 try { saved = new JavaScriptSerializer().Deserialize<Device>(Utf8.GetString(clear)); }
                 finally { Array.Clear(clear, 0, clear.Length); }
                 Guid id;
-                if (saved == null || String.IsNullOrEmpty(owner) || saved.Owner != owner || Origin(saved.Origin) == null ||
-                    !Secret.IsMatch(saved.Token ?? "") || !Guid.TryParseExact(saved.Id, "N", out id))
-                    throw new InvalidDataException();
+                if (saved == null || String.IsNullOrEmpty(owner) || saved.Owner != owner)
+                { Revoke("Private sync is off for the selected player."); return; }
+                if (Origin(saved.Origin) == null || !Secret.IsMatch(saved.Token ?? "") ||
+                    !Guid.TryParseExact(saved.Id, "N", out id)) throw new InvalidDataException();
                 device = saved;
-                foreach (string path in Directory.GetFiles(directory, "*.batch").OrderBy(p => p, StringComparer.Ordinal))
+                queue = new CaptureOutbox(directory, saved.Id, window);
+                string pace = Path.Combine(directory, saved.Id + ".pace");
+                long ticks;
+                if (File.Exists(pace) && Int64.TryParse(File.ReadAllText(pace), out ticks) &&
+                    ticks > 0 && ticks < DateTime.MaxValue.Ticks)
                 {
-                    string name = Path.GetFileNameWithoutExtension(path);
-                    long stamp;
-                    if (!name.StartsWith(saved.Id + "-", StringComparison.Ordinal) ||
-                        !Int64.TryParse(name.Substring(saved.Id.Length + 1), out stamp) ||
-                        stamp < 1 || stamp > DateTime.MaxValue.Ticks) { File.Delete(path); continue; }
-                    var entry = new Batch { Path = path, Bytes = new FileInfo(path).Length, Created = new DateTime(stamp, DateTimeKind.Utc) };
-                    pending.Add(entry);
-                    bytes += entry.Bytes;
-                    next = Math.Max(next, stamp);
+                    DateTime due = new DateTime(ticks, DateTimeKind.Utc);
+                    nextUpload = due < DateTime.UtcNow + uploadInterval ? due : DateTime.UtcNow + uploadInterval;
                 }
-                // An append is committed by its final newline. Keep all earlier complete records after a power loss.
-                if (pending.Count > 0)
-                {
-                    var last = pending[pending.Count - 1];
-                    using (var stream = new FileStream(last.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
-                    {
-                        long length = stream.Length;
-                        while (length > 0)
-                        {
-                            stream.Position = length - 1;
-                            if (stream.ReadByte() == 10) break;
-                            length--;
-                        }
-                        if (length < last.Bytes)
-                        {
-                            stream.SetLength(length);
-                            bytes -= last.Bytes - length;
-                            last.Bytes = length;
-                            lost = true;
-                            File.WriteAllText(Path.Combine(directory, "trimmed"), "");
-                        }
-                    }
-                    if (last.Bytes == 0) Remove(last);
-                }
-                TrimQueue();
-                lost = lost || File.Exists(Path.Combine(directory, "trimmed"));
+                localLoss = File.Exists(Path.Combine(directory, "trimmed"));
                 message = "Private sync is paired.";
             }
-            catch (Exception) { Revoke("Saved pairing could not be restored. Pair again to enable sync."); }
-        }
-
-        private void TrimQueue()
-        {
-            DateTime cutoff = DateTime.UtcNow - Retention;
-            while (pending.Count > 0 && (pending.Count > MaxBatches || bytes > MaxQueueBytes || pending[0].Created < cutoff))
+            catch (Exception)
             {
-                lost = true;
-                File.WriteAllText(Path.Combine(directory, "trimmed"), "");
-                Remove(pending[0]);
+                message = "Could not restore private sync. Queued data remains on disk. Check storage permissions.";
             }
         }
 
-        private void Remove(Batch batch)
-        {
-            File.Delete(batch.Path);
-            if (pending.Remove(batch)) bytes -= batch.Bytes;
-            if (tail == batch) tail = null;
-        }
-
-        // Segments are immutable as soon as a request picks them up. A crash after a relay acknowledgement
-        // can resend a batch with the same (capture, seq) keys, which the relay deduplicates.
         private async Task RunAsync()
         {
             int failures = 0;
@@ -289,100 +259,247 @@ namespace NormCompanion
             {
                 Device active = null;
                 CancellationToken token = lifetime.Token;
-                int delay = 1000;
                 try
                 {
-                    Batch batch;
-                    string payload;
+                    string raw = null, upload = null;
+                    List<string> sent = null;
                     lock (gate)
                     {
                         active = device;
-                        if (active != null && !disposed && pending.Count > 0) TrimQueue();
-                        if (disposed || active == null || paused || pending.Count == 0) { batch = null; payload = null; }
-                        else
+                        if (active != null && queue != null && !disposed)
                         {
-                            batch = pending.FirstOrDefault();
-                            if (batch == tail) tail = null;
                             token = consent.Token;
-                            payload = batch == null ? null : "{\"records\":[" + String.Join(",", File.ReadAllLines(batch.Path, Utf8)) + "]}";
-                        }
-                    }
-                    if (batch != null)
-                    {
-                        using (var reply = await SendAsync(new Uri(active.Origin), "/v1/records", HttpMethod.Post,
-                            active.Token, payload, token).ConfigureAwait(false))
-                        {
-                            lock (gate)
+                            DateTime now = DateTime.UtcNow;
+                            queue.Tick(now);
+                            raw = queue.Raw.FirstOrDefault();
+                            if (now >= retryAfter)
                             {
-                                if (active != device || disposed) continue;
-                                if (reply.StatusCode == HttpStatusCode.OK)
+                                if (now >= nextReceipt && queue.Sent.Count > 0)
                                 {
-                                    Remove(batch);
-                                    message = "Private sync is connected.";
-                                    failures = 0;
-                                    delay = pending.Count == 0 ? 1000 : 20;
+                                    // Rotate the cursor so an old still-pending upload cannot starve later receipts.
+                                    sent = queue.Sent.Where(p => String.CompareOrdinal(p, receiptCursor) > 0)
+                                        .Concat(queue.Sent.Where(p => String.CompareOrdinal(p, receiptCursor) <= 0))
+                                        .Take(48).ToList();
+                                    receiptCursor = sent.Last();
+                                    nextReceipt = now + receiptInterval;
                                 }
-                                else if (reply.StatusCode == HttpStatusCode.Unauthorized || reply.StatusCode == HttpStatusCode.Forbidden)
-                                    Revoke("Private pairing was revoked. Pending uploads were cleared.");
-                                else if ((int)reply.StatusCode == 429 || (int)reply.StatusCode >= 500 || (int)reply.StatusCode == 408)
+                                if (now >= nextUpload && queue.Ready.Count > 0)
                                 {
-                                    delay = Backoff(++failures);
-                                    var after = reply.Headers.RetryAfter;
-                                    if (after != null)
-                                    {
-                                        var wait = after.Delta ?? (after.Date.GetValueOrDefault() - DateTimeOffset.UtcNow);
-                                        delay = Math.Max(delay, (int)Math.Min(Int32.MaxValue, Math.Max(0, wait.TotalMilliseconds)));
-                                    }
-                                    message = "Private relay is busy or unavailable. Queued uploads will retry.";
-                                }
-                                else
-                                {
-                                    paused = true;
-                                    message = "Private relay rejected the queued data. Sync is paused; local recording continues.";
+                                    upload = queue.Ready.Min;
+                                    nextUpload = now + uploadInterval;
+                                    File.WriteAllText(Path.Combine(directory, active.Id + ".pace"),
+                                        nextUpload.Ticks.ToString(CultureInfo.InvariantCulture));
                                 }
                             }
                         }
                     }
-                    else failures = 0;
+                    if (raw != null)
+                    {
+                        // Compress outside the capture lock; the file is immutable once sealed.
+                        var parts = CaptureOutbox.Compress(raw);
+                        try
+                        {
+                            // Expensive writes and disk flushes run outside the 120 Hz capture path.
+                            CaptureOutbox.Stage(parts, token);
+                            lock (gate) if (device == active && !disposed) queue.Publish(raw, parts);
+                        }
+                        finally { foreach (var part in parts) File.Delete(part.Path + ".tmp"); }
+                    }
+                    if (sent != null)
+                    {
+                        await ReceiptsAsync(active, sent, token).ConfigureAwait(false);
+                        failures = 0;
+                    }
+                    if (upload != null)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        await UploadAsync(active, upload, token).ConfigureAwait(false);
+                        failures = 0;
+                    }
                 }
-                catch (OperationCanceledException) { if (!token.IsCancellationRequested) delay = Retry(active, ++failures); }
-                catch (Exception) { delay = Retry(active, ++failures); }
-                try { await Task.Delay(delay, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { if (!token.IsCancellationRequested) Retry(active, ++failures); }
+                catch (Exception) { Retry(active, ++failures); }
+                try { await Task.Delay(tickMilliseconds, lifetime.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
         }
 
-        private static int Backoff(int failures) { return Math.Min(300000, 1000 << Math.Min(failures, 9)); }
-
-        private int Retry(Device active, int failures)
+        private void Retry(Device active, int failures)
         {
-            lock (gate) if (active != null && active == device)
-                message = "Private relay is unreachable. Queued uploads will retry.";
-            return Backoff(failures);
+            lock (gate)
+            {
+                if (active == null || active != device || disposed) return;
+                DateTime nextTry = DateTime.UtcNow.AddSeconds(Math.Min(300, 1 << Math.Min(failures, 9)));
+                if (nextTry > retryAfter) retryAfter = nextTry;
+                message = "Sync is waiting to retry. Unconfirmed batches are retained on this PC.";
+            }
         }
 
-        private async Task<HttpResponseMessage> SendAsync(Uri origin, string path, HttpMethod method, string token,
-            string json, CancellationToken cancel)
+        private void KnownV2(Device active)
         {
-            await network.WaitAsync(cancel).ConfigureAwait(false);
-            try
+            if (active.Protocol == 2) return;
+            active.Protocol = 2;
+            SaveDevice(active);
+        }
+        private static async Task<Dictionary<string, object>> ResponseJson(HttpResponseMessage response)
+        {
+            var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+            if (json == null) throw new InvalidDataException("Empty private relay response.");
+            return json;
+        }
+
+        private async Task<bool> HandleStatusAsync(Device active, HttpResponseMessage reply)
+        {
+            bool invalidDevice = false;
+            if (reply.StatusCode == HttpStatusCode.Unauthorized)
             {
-                using (var request = new HttpRequestMessage(method, new Uri(origin, path)))
+                try
                 {
-                    if (token != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                    if (json != null) request.Content = new StringContent(json, Utf8, "application/json");
-                    return await client.SendAsync(request, cancel).ConfigureAwait(false);
+                    var error = await ResponseJson(reply).ConfigureAwait(false);
+                    object code, version;
+                    invalidDevice = error.TryGetValue("error", out code) && Object.Equals(code, "invalid_device") &&
+                        error.TryGetValue("protocol", out version) && Object.Equals(version, 2);
+                }
+                catch (Exception) { /* An intermediary can return an HTML error, including a generic 401. */ }
+            }
+            lock (gate)
+            {
+                if (disposed || device != active) return false;
+                if ((int)reply.StatusCode == 401 || (int)reply.StatusCode == 403)
+                {
+                    if (invalidDevice && active.Protocol == 2)
+                        Revoke("Private pairing was revoked. Unsent records were cleared.");
+                    else
+                    {
+                        message = "The relay could not confirm your previous pairing. Queued batches remain on this PC.";
+                        retryAfter = DateTime.UtcNow.AddMinutes(15);
+                    }
+                    return false;
+                }
+                if ((int)reply.StatusCode == 404 || (int)reply.StatusCode == 405 || (int)reply.StatusCode == 426)
+                {
+                    message = "The relay needs a compatible batch endpoint. Queued batches remain on this PC.";
+                    retryAfter = DateTime.UtcNow.AddMinutes(15);
+                    return false;
+                }
+                if ((int)reply.StatusCode == 429)
+                {
+                    var header = reply.Headers.RetryAfter;
+                    if (header != null)
+                    {
+                        TimeSpan delay = header.Delta ?? (header.Date.GetValueOrDefault() - DateTimeOffset.UtcNow);
+                        if (delay > TimeSpan.Zero)
+                        {
+                            var due = DateTime.UtcNow.AddSeconds(Math.Min(delay.TotalSeconds, 86400));
+                            if (due > retryAfter) retryAfter = due;
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+
+        private async Task UploadAsync(Device active, string path, CancellationToken token)
+        {
+            var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
+            body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
+            using (var reply = await SendContentAsync(new Uri(active.Origin), "/v2/batches/" + CaptureOutbox.Id(path),
+                HttpMethod.Put, active.Token, body, token).ConfigureAwait(false))
+            {
+                if (!await HandleStatusAsync(active, reply).ConfigureAwait(false)) return;
+                int http = (int)reply.StatusCode;
+                string expected = http == 202 ? "pending" : http == 200 ? "committed" : http == 422 ? "rejected" : null;
+                if (expected == null) throw new HttpRequestException("Private upload unavailable.");
+                var result = await ResponseJson(reply).ConfigureAwait(false);
+                object state;
+                if (!result.TryGetValue("status", out state) || !Object.Equals(state, expected))
+                    throw new InvalidDataException("Unconfirmed private upload response.");
+                lock (gate)
+                {
+                    if (active != device || disposed) return;
+                    KnownV2(active);
+                    queue.Update(path, expected);
+                    if (nextReceipt == DateTime.MinValue) nextReceipt = DateTime.UtcNow + receiptInterval;
+                    message = expected == "pending" ? "Batch received by relay. Waiting for Norm to save it." :
+                              expected == "committed" ? "Norm confirmed storage of a private batch." :
+                              "Norm rejected a batch. Its local copy has been retained.";
                 }
             }
-            finally { network.Release(); }
+        }
+
+        private static void ReadIds(Dictionary<string, object> result, string key, string status,
+            Dictionary<string, string> statuses)
+        {
+            object raw;
+            if (!result.TryGetValue(key, out raw) || !(raw is System.Collections.IList))
+                throw new InvalidDataException("Invalid receipt list.");
+            foreach (object item in (System.Collections.IList)raw)
+            {
+                var id = item as string;
+                string previous;
+                if (id == null || !statuses.TryGetValue(id, out previous) || previous != "unknown")
+                    throw new InvalidDataException("Unexpected receipt.");
+                statuses[id] = status;
+            }
+        }
+
+        private async Task ReceiptsAsync(Device active, List<string> paths, CancellationToken token)
+        {
+            var statuses = paths.ToDictionary(CaptureOutbox.Id, p => "unknown", StringComparer.Ordinal);
+            string json = new JavaScriptSerializer().Serialize(new { ids = statuses.Keys.ToArray() });
+            using (var reply = await SendAsync(new Uri(active.Origin), "/v2/receipts", HttpMethod.Post, active.Token,
+                json, token).ConfigureAwait(false))
+            {
+                if (!await HandleStatusAsync(active, reply).ConfigureAwait(false)) return;
+                if (reply.StatusCode != HttpStatusCode.OK) throw new HttpRequestException("Private receipts unavailable.");
+                var result = await ResponseJson(reply).ConfigureAwait(false);
+                ReadIds(result, "committed", "committed", statuses);
+                ReadIds(result, "pending", "pending", statuses);
+                ReadIds(result, "rejected", "rejected", statuses);
+                lock (gate)
+                {
+                    if (active != device || disposed) return;
+                    KnownV2(active);
+                    foreach (string path in paths) queue.Update(path, statuses[CaptureOutbox.Id(path)]);
+                    message = queue.Sent.Count > 0 ? "Waiting for Norm to save private batches." : "Private sync connected.";
+                }
+            }
+        }
+
+        private Task<HttpResponseMessage> SendAsync(Uri origin, string path, HttpMethod method, string token,
+            string json, CancellationToken cancel)
+        {
+            HttpContent content = json == null ? null : new StringContent(json, Utf8, "application/json");
+            return SendContentAsync(origin, path, method, token, content, cancel);
+        }
+
+        private async Task<HttpResponseMessage> SendContentAsync(Uri origin, string path, HttpMethod method, string token,
+            HttpContent content, CancellationToken cancel)
+        {
+            using (content)
+            {
+                await network.WaitAsync(cancel).ConfigureAwait(false);
+                try
+                {
+                    using (var request = new HttpRequestMessage(method, new Uri(origin, path)))
+                    {
+                        if (token != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                        request.Content = content;
+                        return await client.SendAsync(request, cancel).ConfigureAwait(false);
+                    }
+                }
+                finally { network.Release(); }
+            }
         }
 
         private void PurgeFiles()
         {
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
-            foreach (string path in Directory.GetFiles(directory, "*.batch")) File.Delete(path);
             File.Delete(Path.Combine(directory, "trimmed"));
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "tmp", "pace" })
+                foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 
         private void Revoke(string status)
@@ -390,19 +507,22 @@ namespace NormCompanion
             consent.Cancel();
             consent = new CancellationTokenSource();
             device = null;
-            pairing = false;
-            paused = false;
-            capture = null;
-            pending.Clear();
-            tail = null;
-            bytes = 0;
-            lost = false;
+            capture = receiptCursor = null;
+            pairing = localLoss = false;
+            nextUpload = nextReceipt = retryAfter = DateTime.MinValue;
             message = status;
-            try { PurgeFiles(); }
-            catch (IOException) { message = "Private sync stopped, but saved files could not be cleared. Check storage permissions."; }
-            catch (UnauthorizedAccessException) { message = "Private sync stopped, but saved files could not be cleared. Check storage permissions."; }
+            try
+            {
+                if (queue != null) queue.Stop();
+            }
+            finally
+            {
+                queue = null;
+                try { PurgeFiles(); }
+                catch (IOException) { message = "Private sync stopped. Check permissions to clear saved sync files."; }
+                catch (UnauthorizedAccessException) { message = "Private sync stopped. Check permissions to clear saved sync files."; }
+            }
         }
-
         public void Dispose()
         {
             lock (gate)
@@ -411,6 +531,12 @@ namespace NormCompanion
                 disposed = true;
                 lifetime.Cancel();
                 consent.Cancel();
+                if (queue != null)
+                {
+                    try { queue.Stop(); }
+                    catch (IOException) { localLoss = true; }
+                    catch (UnauthorizedAccessException) { localLoss = true; }
+                }
             }
             worker.GetAwaiter().GetResult();
             client.Dispose();

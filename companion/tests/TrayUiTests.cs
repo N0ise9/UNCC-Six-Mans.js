@@ -1,8 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -20,6 +22,7 @@ namespace NormCompanion
             try
             {
                 CheckBrowserLaunch();
+                foreach (int rate in new[] { 60, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
@@ -93,7 +96,51 @@ namespace NormCompanion
         private static string[] Captures(string state)
         {
             string matches = Path.Combine(state, "captures", "matches");
-            return Directory.Exists(matches) ? Directory.GetFiles(matches, "*.jsonl") : new string[0];
+            return Directory.Exists(matches) ? Directory.GetFiles(matches, "*.jsonl.gz") : new string[0];
+        }
+
+        private static string[] ReadCapture(string path)
+        {
+            using (var stream = new GZipStream(File.OpenRead(path), CompressionMode.Decompress))
+            using (var reader = new StreamReader(stream))
+                return reader.ReadToEnd().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        private static void CheckFrameRate(string fixture, int rate)
+        {
+            int count = rate * 3;
+            var state = Path.Combine(fixture, "stream-" + rate);
+            int samples = 0, events = 0, nextSeq = 0;
+            bool ordered = true;
+            using (var done = new ManualResetEventSlim())
+            using (var stop = new CancellationTokenSource())
+            using (var feed = new FixtureFeed(rate, count))
+            {
+                var watch = Stopwatch.StartNew();
+                var collector = new Collector(Path.Combine(state, "captures"), text => {});
+                collector.PlayerId = FixtureFeed.Selected;
+                collector.RecordWritten += (id, seq, json) => {
+                    ordered &= seq == nextSeq++;
+                    if (json.Contains("\"kind\":\"sample\""))
+                    {
+                        ordered &= json.Contains("\"ballSpeed\":" + (500 + samples) + ",") &&
+                            json.Contains("\"ballTeam\":255");
+                        samples++;
+                    }
+                    if (json.Contains("\"kind\":\"RoundStarted\"")) events++;
+                    if (json.Contains("\"kind\":\"end\"")) done.Set();
+                };
+                var worker = collector.RunAsync(feed.Port, stop.Token);
+                bool completed = done.Wait(10000);
+                stop.Cancel();
+                worker.GetAwaiter().GetResult();
+                Expect(completed && samples == count && ordered && events == 35, "Lost or reordered frames/events at " + rate + " Hz");
+                string[] lines = ReadCapture(Captures(state).Single());
+                Expect(lines.Length == nextSeq && !lines.Any(l => l.Contains(FixtureFeed.Other) || l.Contains("\"Goals\":58")),
+                    "Compressed local capture differs from the privacy-filtered stream");
+                Console.WriteLine("{0} Hz loopback feed: captured {1}/{2} samples and all {3} burst events in {4:F2}s.",
+                    rate, samples, count, events, watch.Elapsed.TotalSeconds);
+            }
         }
 
         private static void CheckWindow(string fixture, int port)
@@ -125,13 +172,20 @@ namespace NormCompanion
                             Expect(!layout.HorizontalScroll.Visible && disclosure.Height >= 2 * disclosure.Font.Height &&
                                 disclosure.Text.Contains("anonymous match context") && disclosure.Text.Contains("Close from the tray"),
                                 "First-screen capture and exit disclosure must wrap within the window");
-                            Expect(Field<Label>(form, "config").Text.Contains("enabled on port " + port), "Configured listener port");
+                            Expect(Field<Label>(form, "config").Text.Contains("on port " + port), "Configured listener port");
+                            var rate = Field<ComboBox>(form, "captureRate");
+                            Expect(rate.Enabled && rate.SelectedIndex == launch, "Initial/default or restored capture rate");
                             var players = Field<ComboBox>(form, "players");
                             var use = Field<Button>(form, "usePlayer");
                             var reset = Field<Button>(form, "forgetPlayer");
                             var pair = Field<Button>(form, "pair");
                             if (launch == 0)
                             {
+                                rate.SelectedIndex = 1;
+                                typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", Private)
+                                    .Invoke(rate, new object[] { EventArgs.Empty });
+                                await Until(() => rate.Enabled && File.ReadAllText(ini).Contains("PacketSendRate=60"),
+                                    "The UI did not apply the selected 60 Hz fallback");
                                 await Until(() => players.Items.Count == 2, "The WebSocket roster did not reach the window");
                                 Expect(players.SelectedIndex == -1 && !use.Enabled && !reset.Enabled && !pair.Enabled &&
                                     !File.Exists(ownerFile) && Captures(state).Length == 0, "Unselected player was saved or captured");
@@ -173,7 +227,7 @@ namespace NormCompanion
             Expect(captures.Length == 2, "Expected just the two explicitly selected captures");
             foreach (string path in captures)
             {
-                string[] lines = File.ReadAllLines(path);
+                string[] lines = ReadCapture(path);
                 Expect(lines.Length == 3 && lines[0].Contains("\"gameKey\":") && lines[1].Contains("\"Goals\":3") &&
                     lines[1].Contains("\"blueScore\":4") && lines[2].Contains("\"reason\":\"stopped\""),
                     "Capture missing private match key, owner stats, anonymous score, or drained end record");

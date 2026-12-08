@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -112,11 +113,12 @@ namespace NormCompanion
                         message.Write(buffer, 0, part.Count);
                     } while (!part.EndOfMessage);
 
+                    var received = capture.Timestamp;
                     Json packet;
                     try { packet = parser.DeserializeObject(utf8.GetString(message.GetBuffer(), 0, (int)message.Length)) as Json; }
                     catch (ArgumentException) { continue; }
                     catch (InvalidOperationException) { continue; }
-                    if (packet != null) capture.Process(packet, PlayerId);
+                    if (packet != null) capture.Process(packet, PlayerId, received);
                 }
             }
         }
@@ -145,7 +147,9 @@ namespace NormCompanion
         private readonly Action<string, int, string> recordWritten;
         private readonly string gameKeyPath;
         private readonly JavaScriptSerializer serializer = new JavaScriptSerializer();
+        private readonly DateTime clockOrigin = DateTime.UtcNow;
         private readonly Stopwatch clock = Stopwatch.StartNew();
+        internal DateTime Timestamp { get { return clockOrigin + clock.Elapsed; } }
         private static readonly HashSet<string> arenaAssets = new HashSet<string>(StringComparer.Ordinal) {
             "Stadium_P", "Stadium_Foggy_P", "Stadium_Winter_P", "EuroStadium_P", "EuroStadium_Night_P",
             "TrainStation_P", "TrainStation_Dawn_P", "Park_P", "Park_Night_P", "Park_Rainy_P",
@@ -158,14 +162,13 @@ namespace NormCompanion
         private RosterPlayer[] roster = new RosterPlayer[0];
         private string sourceGuid, owner, ownerName;
         private int? ownerShortcut, ownerTeam;
-        private long actorAt, lastSampleAt, eventWindow;
-        private int eventsInWindow;
+        private long actorAt, lastFlushAt, rateWindow, nextRosterRefresh;
+        private int samplesInWindow;
         private string sessionId;
         private int sequence;
         private bool ended, historyReplay;
         private FileStream file;
         private StreamWriter writer;
-        private Json pending;
 
         internal MatchCapture(string directory, Action<RosterPlayer[]> publishRoster, Action<string> status,
             Action<string, int, string> recordWritten, string gameKeyPath = null)
@@ -220,38 +223,39 @@ namespace NormCompanion
             finally { if (key != null) Array.Clear(key, 0, key.Length); }
         }
 
-        internal void Process(Json packet, string selected)
+        internal void Process(Json packet, string selected, DateTime? arrival = null)
         {
+            DateTime received = arrival ?? Timestamp;
             string kind = Text(packet, "Event");
             Json data = Object(packet, "Data");
             if (kind == null || data == null) return;
-            if (writer != null && owner != selected) Finish("identity-changed", null);
+            if (writer != null && owner != selected) Finish("identity-changed", null, received);
 
             string guid = Text(data, "MatchGuid");
             if (kind == "MatchCreated" || (kind == "UpdateState" && guid != null && sourceGuid != null && guid != sourceGuid))
             {
-                Finish("match-changed", null);
+                Finish("match-changed", null, received);
                 Reset(guid);
             }
             if (guid != null && sourceGuid != null && guid != sourceGuid) return;
             if (guid != null) sourceGuid = guid;
             if (kind == "MatchDestroyed")
             {
-                Finish("left-match", null);
+                Finish("left-match", null, received);
                 Reset(sourceGuid);
                 ended = true;
                 return;
             }
             if (kind == "ReplayCreated")
             {
-                Finish("replay-playback", null);
+                Finish("replay-playback", null, received);
                 historyReplay = true;
             }
             if (historyReplay) return;
-            if (kind == "UpdateState") { State(data, selected); return; }
+            if (kind == "UpdateState") { State(data, selected, received); return; }
             if (kind == "MatchEnded")
             {
-                Finish("match-ended", Integer(data, "WinnerTeamNum", 0, 1));
+                Finish("match-ended", Integer(data, "WinnerTeamNum", 0, 1), received);
                 ended = true;
                 return;
             }
@@ -259,7 +263,7 @@ namespace NormCompanion
             if (kind == "PlayerLeft" && Text(data, "PrimaryId") == owner)
             {
                 SetRoster(roster.Where(p => p.Id != owner).ToArray());
-                Finish("player-left", null);
+                Finish("player-left", null, received);
                 ended = true;
                 return;
             }
@@ -311,22 +315,25 @@ namespace NormCompanion
                     break;
                 default: return;
             }
-            long now = clock.ElapsedMilliseconds;
-            if (now - eventWindow >= 1000) { eventWindow = now; eventsInWindow = 0; }
-            if (eventsInWindow++ < 24) Write(kind, row);
+            Write(kind, row, received);
         }
 
-        private void State(Json data, string selected)
+        private void State(Json data, string selected, DateTime received)
         {
             var players = Items(data, "Players").ToArray();
-            var current = players.Where(p => Text(p, "PrimaryId") != null)
-                .Select(p => new RosterPlayer { Id = Text(p, "PrimaryId"), Name = Text(p, "Name") ?? "" })
-                .OrderBy(p => p.Id, StringComparer.Ordinal).ToArray();
-            SetRoster(current);
+            long now = clock.ElapsedMilliseconds;
+            if (now >= nextRosterRefresh)
+            {
+                var current = players.Where(p => Text(p, "PrimaryId") != null)
+                    .Select(p => new RosterPlayer { Id = Text(p, "PrimaryId"), Name = Text(p, "Name") ?? "" })
+                    .OrderBy(p => p.Id, StringComparer.Ordinal).ToArray();
+                SetRoster(current);
+                nextRosterRefresh = now + 250;
+            }
             var matches = players.Where(p => selected != null && selected.Length > 0 && Text(p, "PrimaryId") == selected).ToArray();
             if (matches.Length != 1)
             {
-                if (writer != null) { Finish("player-absent", null); ended = true; }
+                if (writer != null) { Finish("player-absent", null, received); ended = true; }
                 status(String.IsNullOrEmpty(selected) ? "Select yourself from the Rocket League roster." : "Waiting for your player in a match.");
                 return;
             }
@@ -338,14 +345,16 @@ namespace NormCompanion
                 Directory.CreateDirectory(directory);
                 sessionId = Guid.NewGuid().ToString("D");
                 sequence = 0;
-                file = new FileStream(Path.Combine(directory, sessionId + ".jsonl"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-                writer = new StreamWriter(file, new UTF8Encoding(false));
+                file = new FileStream(Path.Combine(directory, sessionId + ".jsonl.gz"), FileMode.CreateNew, FileAccess.Write,
+                    FileShare.Read, 32768, FileOptions.SequentialScan);
+                writer = new StreamWriter(new GZipStream(file, CompressionLevel.Fastest, true), new UTF8Encoding(false), 16384);
                 owner = selected;
-                lastSampleAt = -1000;
+                lastFlushAt = rateWindow = clock.ElapsedMilliseconds;
+                samplesInWindow = 0;
                 var start = new Json { { "session", sessionId }, { "version", 1 } };
                 string gameKey = GameKey(selected, sourceGuid);
                 if (gameKey != null) start["gameKey"] = gameKey;
-                Write("start", start);
+                Write("start", start, received);
                 status(gameKey == null && !String.IsNullOrWhiteSpace(sourceGuid)
                     ? "Recording locally. Reconnected matches cannot currently be identified."
                     : "Recording your Rocket League stats locally.");
@@ -367,6 +376,10 @@ namespace NormCompanion
             var context = new Json();
             CopyNumber(game, context, "PlaylistId");
             CopyNumber(game, context, "TimeSeconds");
+            var ball = Object(game, "Ball");
+            CopyNumber(ball, context, "Speed", "ballSpeed");
+            var lastTouch = Integer(ball, "TeamNum", 0, 255);
+            if (lastTouch == 0 || lastTouch == 1 || lastTouch == 255) context["ballTeam"] = lastTouch.Value;
             CopyBool(game, context, "bOvertime");
             CopyBool(game, context, "bReplay");
             CopyBool(game, context, "bHasWinner");
@@ -378,12 +391,15 @@ namespace NormCompanion
                 var score = Integer(team, "Score", 0, 100000);
                 if (side.HasValue && score.HasValue) context[side.Value == 0 ? "blueScore" : "orangeScore"] = score.Value;
             }
-            pending = new Json { { "self", self }, { "game", context } };
-            if (actorAt - lastSampleAt >= 1000)
+            // The exporter sets the rate. Preserve every received state, including frames delivered together.
+            Write("sample", new Json { { "self", self }, { "game", context } }, received);
+            samplesInWindow++;
+            if (actorAt - rateWindow >= 2000)
             {
-                Write("sample", pending);
-                pending = null;
-                lastSampleAt = actorAt;
+                long hz = samplesInWindow * 1000L / (actorAt - rateWindow);
+                status("Recording your Rocket League stats locally. Receiving " + hz + " samples/s.");
+                rateWindow = actorAt;
+                samplesInWindow = 0;
             }
         }
 
@@ -412,39 +428,46 @@ namespace NormCompanion
             sourceGuid = guid;
             ended = false;
             historyReplay = false;
+            nextRosterRefresh = 0;
             SetRoster(new RosterPlayer[0]);
         }
 
-        internal void Finish(string reason, int? winner)
+        internal void Finish(string reason, int? winner, DateTime? arrival = null)
         {
             if (writer == null) return;
             try
             {
-                if (pending != null) Write("sample", pending);
                 var row = new Json { { "reason", reason }, { "partial", reason != "match-ended" } };
                 if (winner.HasValue) row["winnerTeam"] = winner.Value;
-                Write("end", row);
+                Write("end", row, arrival ?? Timestamp);
                 status(reason == "match-ended" ? "Saved your match recording." : "Saved a partial match recording.");
             }
             finally
             {
                 var closing = writer;
                 writer = null;
-                pending = null;
                 owner = null;
                 ownerShortcut = null;
-                closing.Dispose();
+                try
+                {
+                    closing.Dispose(); // Finish the gzip stream before flushing the underlying file.
+                    file.Flush(true);
+                }
+                finally { file.Dispose(); }
             }
         }
 
-        private void Write(string kind, Json fields)
+        private void Write(string kind, Json fields, DateTime received)
         {
             fields["kind"] = kind;
-            fields["utc"] = DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            fields["utc"] = received.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
             string json = serializer.Serialize(fields);
             writer.WriteLine(json);
-            writer.Flush();
-            file.Flush(true);
+            if (clock.ElapsedMilliseconds - lastFlushAt >= 1000)
+            {
+                writer.Flush();
+                lastFlushAt = clock.ElapsedMilliseconds;
+            }
             recordWritten(sessionId, sequence++, json);
         }
 
@@ -476,12 +499,12 @@ namespace NormCompanion
             var value = Flag(source, key);
             if (value.HasValue) dest[key] = value.Value;
         }
-        private static void CopyNumber(Json source, Json dest, string key)
+        private static void CopyNumber(Json source, Json dest, string key, string outputKey = null)
         {
             var value = Value(source, key);
             if (!(value is int || value is long || value is decimal || value is double)) return;
             double number = Convert.ToDouble(value);
-            if (Math.Abs(number) <= 10000000) dest[key] = value;
+            if (Math.Abs(number) <= 10000000) dest[outputKey ?? key] = value;
         }
         private static void CopyPosition(Json source, Json dest, string key)
         {

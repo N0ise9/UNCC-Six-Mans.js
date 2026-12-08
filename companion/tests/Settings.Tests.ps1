@@ -15,7 +15,7 @@ try {
         [IO.File]::WriteAllText($file, $source, $encoding)
         $original = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
         if ([NormCompanion.RocketLeagueSettings]::Enable($file) -ne 49125) { throw 'Conflicting ports' }
-        $expected = $source.Replace('PacketSendRate = 0', 'PacketSendRate = 2').Replace('WebPort=49124', 'WebPort=49125')
+        $expected = $source.Replace('PacketSendRate = 0', 'PacketSendRate = 120').Replace('WebPort=49124', 'WebPort=49125')
         $expectedBytes = [byte[]]($encoding.GetPreamble() + $encoding.GetBytes($expected))
         if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String($expectedBytes)) {
             throw "Unexpected changes to encoding, whitespace or fields: $($encoding.WebName)"
@@ -28,9 +28,20 @@ try {
         if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($backup)) -cne $original) { throw 'Original backup lost' }
         [IO.File]::Delete($backup)
     }
-    [IO.File]::WriteAllText($file, $section + "`nPacketSendRate = 3.5`nPort=0`nWebPort=052500")
+    [IO.File]::WriteAllText($file, $section + "`nPacketSendRate = 2`nPort=0`nWebPort=052500")
+    $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, $null)
+    if ($configured.WebPort -ne 52500 -or $configured.SamplesPerSecond -ne 120 -or !$configured.Changed) {
+        throw 'Existing low-rate configuration did not upgrade to 120 Hz'
+    }
+    $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, 60)
+    if (!$configured.Changed -or $configured.SamplesPerSecond -ne 60 -or
+        ![IO.File]::ReadAllText($file).Contains('PacketSendRate = 60')) { throw '60 Hz fallback not applied' }
+    $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, $null)
+    if ($configured.Changed -or $configured.SamplesPerSecond -ne 60) { throw 'Restart reset the fallback' }
+    [IO.File]::Delete($backup)
+    [IO.File]::WriteAllText($file, $section + "`nPacketSendRate = 120.0`nPort=0`nWebPort=052500")
     if ([NormCompanion.RocketLeagueSettings]::Enable($file) -ne 52500 -or [IO.File]::Exists($backup)) {
-        throw 'Valid existing settings changed'
+        throw 'Unchanged high-rate settings were rewritten'
     }
     [IO.File]::WriteAllText($file, $other + '[Other2]')
     if ([NormCompanion.RocketLeagueSettings]::Enable($file) -ne 49124 -or

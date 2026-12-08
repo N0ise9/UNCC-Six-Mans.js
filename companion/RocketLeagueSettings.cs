@@ -11,6 +11,20 @@ using Microsoft.Win32;
 
 namespace NormCompanion
 {
+    public sealed class ExporterSettings
+    {
+        public int WebPort { get; private set; }
+        public int SamplesPerSecond { get; private set; }
+        public bool Changed { get; private set; }
+
+        internal ExporterSettings(int port, int rate, bool changed)
+        {
+            WebPort = port;
+            SamplesPerSecond = rate;
+            Changed = changed;
+        }
+    }
+
     public static class RocketLeagueSettings
     {
         const string Section = "TAGame.MatchStatsExporter_TA";
@@ -110,6 +124,13 @@ namespace NormCompanion
 
         public static int Enable(string configPath)
         {
+            return Configure(configPath).WebPort;
+        }
+
+        public static ExporterSettings Configure(string configPath, int? requestedRate = null)
+        {
+            if (requestedRate.HasValue && requestedRate != 60 && requestedRate != 120)
+                throw new ArgumentOutOfRangeException("requestedRate", "Choose 60 Hz or 120 Hz.");
             var file = new FileInfo(configPath);
             var folder = file.Directory;
             if (folder == null || folder.Parent == null ||
@@ -166,8 +187,10 @@ namespace NormCompanion
             }
             string rateText = LastValue(keys, lines, "PacketSendRate");
             double rate;
-            if (!Double.TryParse(rateText, NumberStyles.Float, CultureInfo.InvariantCulture, out rate) ||
-                !(rate > 0 && rate <= 120)) rateText = "2";
+            Double.TryParse(rateText, NumberStyles.Float, CultureInfo.InvariantCulture, out rate);
+            // An explicitly selected fallback persists in the game's INI, including across app upgrades.
+            int selectedRate = requestedRate ?? (rate == 60 ? 60 : 120);
+            if (rate != selectedRate) rateText = selectedRate.ToString(CultureInfo.InvariantCulture);
 
             var added = new List<string>();
             if (insertAt == -1) { insertAt = lines.Count; added.Add("[" + Section + "]"); }
@@ -184,7 +207,7 @@ namespace NormCompanion
                 lines.Insert(insertAt, block);
             }
             string updated = String.Concat(lines);
-            if (updated == original) return webPort;
+            if (updated == original) return new ExporterSettings(webPort, selectedRate, false);
 
             string temp = Path.Combine(folder.FullName, Guid.NewGuid().ToString("N") + ".tmp");
             string backup = file.FullName + ".norm-backup";
@@ -197,7 +220,7 @@ namespace NormCompanion
                 File.Replace(temp, file.FullName, null);
             }
             finally { File.Delete(temp); }
-            return webPort;
+            return new ExporterSettings(webPort, selectedRate, true);
         }
 
         static string LastValue(Dictionary<string, List<int>> keys, List<string> lines, string key)

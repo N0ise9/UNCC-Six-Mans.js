@@ -1,5 +1,5 @@
 // Loopback fixture for PrivateSync.Tests.ps1. Exercise the actual relay with a disposable SQLite database.
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRelay } from "../relay/server.mjs";
 
@@ -9,14 +9,20 @@ const [handleRequest] = server.listeners("request");
 server.removeListener("request", handleRequest);
 server.on("request", (req, res) => {
   const mode = readFileSync(join(directory, "mode"), "utf8");
+  if (req.url.startsWith("/v2/batches/")) appendFileSync(join(directory, "puts"), req.url + "\n");
   if (req.url === "/redirect-target") {
     writeFileSync(join(directory, "redirect-followed"), "");
     res.writeHead(403).end();
   } else if (mode === "redirect" && req.url === "/v1/pair") {
     res.writeHead(307, { Location: "/redirect-target" }).end();
-  } else if ((mode === "offline" || mode === "busy") && req.url === "/v1/records") {
+  } else if ((mode === "offline" || mode === "busy") && req.url.startsWith("/v2/batches/")) {
     writeFileSync(join(directory, "retry-attempted"), "");
     res.writeHead(mode === "busy" ? 429 : 503).end();
+  } else if (mode === "badreceipt" && req.url === "/v2/receipts") {
+    writeFileSync(join(directory, "bad-receipt-seen"), "");
+    res.writeHead(200, { "Content-Type": "application/json" }).end('{"committed":["unknown"]}');
+  } else if (mode === "legacy" && req.url.startsWith("/v2/batches/")) {
+    res.writeHead(401).end();
   } else {
     handleRequest(req, res);
   }

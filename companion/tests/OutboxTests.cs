@@ -1,0 +1,111 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+
+namespace NormCompanion
+{
+    public static class OutboxTests
+    {
+        public static PrivateSync Connect(string directory, string player)
+        {
+            return new PrivateSync(directory, player, TimeSpan.FromMilliseconds(1100), TimeSpan.FromMilliseconds(250),
+                TimeSpan.FromMilliseconds(250), 25);
+        }
+
+        public static void Run(string directory)
+        {
+            string device = Guid.NewGuid().ToString("N"), capture = Guid.NewGuid().ToString("D");
+            var now = DateTime.UtcNow;
+            var queue = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));
+            var entropy = new byte[96];
+            var rand = new Random(42);
+            for (int i = 0; i < 36000; i++)
+            {
+                // Artificial high-entropy data stresses the split logic even on a cross-game segment
+                // near the maximum supported sample rate. Relay schema validation is exercised separately.
+                rand.NextBytes(entropy);
+                queue.Append(capture, i, "{\"fixture\":\"" + Convert.ToBase64String(entropy) + "\"}",
+                    now.AddTicks((long)i * TimeSpan.TicksPerSecond / 120));
+            }
+            if (queue.Raw.Count != 0) throw new Exception("A full-rate capture closed before five minutes.");
+            queue.Tick(now.AddMinutes(5));
+            string raw = queue.Raw.Single();
+            var parts = CaptureOutbox.Compress(raw);
+            if (parts.Count <= 1 || parts.Any(p => p.Payload.Length > CaptureOutbox.MaxPacked))
+                throw new Exception("Gzip payload split failed.");
+            var retry = CaptureOutbox.Compress(raw);
+            if (!parts.Select(p => p.Path).SequenceEqual(retry.Select(p => p.Path)))
+                throw new Exception("Crash recovery changed immutable batch IDs.");
+            int seq = 0;
+            foreach (var part in parts)
+            {
+                using (var zip = new GZipStream(new MemoryStream(part.Payload), CompressionMode.Decompress))
+                using (var reader = new StreamReader(zip))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (!line.Contains("\"seq\":" + seq++ + ",\"record\"")) throw new Exception("Lost frame order.");
+                    }
+                }
+            }
+            if (seq != 36000) throw new Exception("Lost full-rate samples.");
+            CaptureOutbox.Stage(parts, System.Threading.CancellationToken.None);
+            queue.Publish(raw, parts);
+            if (File.Exists(raw) || queue.Ready.Count != parts.Count) throw new Exception("Could not publish split.");
+            string first = queue.Ready.Min;
+            queue.Update(first, "pending");
+            var restored = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));
+            string sent = restored.Sent.Single();
+            restored.Update(sent, "unknown");
+            if (restored.Ready.Min != first) throw new Exception("Expired relay entry could not be resubmitted.");
+            restored.Update(first, "committed");
+            if (File.Exists(first)) throw new Exception("Committed file survived.");
+
+            string broken = Path.Combine(directory, device + "-0000000000000000001-" + Guid.NewGuid() + ".open");
+            File.WriteAllText(broken, "{\"seq\":12}\n{\"seq\":1", new UTF8Encoding(false));
+            var recovery = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));
+            if (!recovery.Damaged || File.ReadAllText(recovery.Raw.Single()) != "{\"seq\":12}\n")
+                throw new Exception("Interrupted append lost preceding complete rows.");
+            foreach (int hz in new[] { 60, 120 }) MeasureRichCapture(Path.Combine(directory, "rate-" + hz), hz);
+        }
+
+        // Size the actual NDJSON envelope with a synthetic scoreboard, independently varying spectator car
+        // fields, and anonymous ball metrics. This fixture is deliberately more detailed than a playing feed.
+        private static void MeasureRichCapture(string directory, int hz)
+        {
+            var start = new DateTime(2026, 1, 5, 9, 0, 0, DateTimeKind.Utc);
+            var random = new Random(12060);
+            var q = new CaptureOutbox(directory, Guid.NewGuid().ToString("N"), TimeSpan.FromMinutes(5));
+            var capture = Guid.NewGuid().ToString("D");
+            for (int i = 0; i < hz * 300; i++)
+            {
+                var instant = start.AddTicks((long)i * TimeSpan.TicksPerSecond / hz);
+                int seconds = i / hz;
+                string json = "{\"self\":{\"TeamNum\":0,\"Score\":" + seconds
+                    + ",\"Goals\":1,\"Shots\":2,\"Assists\":0,\"Saves\":1,\"Touches\":" + (seconds / 12)
+                    + ",\"CarTouches\":3,\"Demos\":0,\"bHasCar\":true,\"bOnWall\":false,\"bDemolished\":false,"
+                    + "\"bBoosting\":" + (random.Next(2) == 0 ? "true" : "false")
+                    + ",\"bOnGround\":" + (random.Next(2) == 0 ? "true" : "false")
+                    + ",\"bPowersliding\":" + (random.Next(2) == 0 ? "true" : "false")
+                    + ",\"bSupersonic\":" + (random.Next(2) == 0 ? "true" : "false")
+                    + ",\"Boost\":" + random.Next(101) + ",\"Speed\":"
+                    + (random.Next(230001) / 100m).ToString(CultureInfo.InvariantCulture)
+                    + "},\"game\":{\"PlaylistId\":11,\"Arena\":\"Stadium_P\",\"blueScore\":2,\"orangeScore\":1,"
+                    + "\"bOvertime\":false,\"bReplay\":false,\"bHasWinner\":false,\"TimeSeconds\":" + (300 - seconds)
+                    + ",\"ballSpeed\":" + (random.Next(600001) / 100m).ToString(CultureInfo.InvariantCulture)
+                    + ",\"ballTeam\":" + (i % 2)
+                    + "},\"kind\":\"sample\",\"utc\":\"" + instant.ToString("o", CultureInfo.InvariantCulture) + "\"}";
+                q.Append(capture, i, json, instant);
+            }
+            q.Tick(start.AddMinutes(5));
+            var packed = CaptureOutbox.Compress(q.Raw.Single());
+            if (packed.Count != 1) throw new Exception("The representative five-minute " + hz + " Hz payload split.");
+            Console.WriteLine("Synthetic " + hz + " Hz, " + hz * 300 + " records, one "
+                + packed[0].Payload.Length + "-byte gzip upload.");
+        }
+    }
+}

@@ -62,6 +62,7 @@ namespace NormCompanion
         private readonly Label config = TextLabel("Looking for Rocket League settings…");
         private readonly Label owner = TextLabel("");
         private readonly ComboBox players = new ComboBox();
+        private readonly ComboBox captureRate = new ComboBox();
         private readonly Button chooseConfig = new Button();
         private readonly Button usePlayer = new Button();
         private readonly Button forgetPlayer = new Button();
@@ -76,6 +77,8 @@ namespace NormCompanion
         private RosterPlayer[] roster = new RosterPlayer[0];
         private int generation;
         private int port = DefaultPort;
+        private int configuredRate = 120;
+        private string configuredPath;
         private string playerId;
         private CancellationTokenSource workerStop;
         private Task worker = Task.FromResult(0);
@@ -92,7 +95,7 @@ namespace NormCompanion
             AutoScaleMode = AutoScaleMode.Font;
             Font = SystemFonts.MessageBoxFont;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 490);
+            ClientSize = new Size(560, 535);
             MinimumSize = SizeFromClientSize(new Size(435, 395));
             settingsDirectory = dataRoot;
             captureDirectory = Path.Combine(settingsDirectory, "captures");
@@ -114,7 +117,18 @@ namespace NormCompanion
             AddRow(layout, status);
             AddRow(layout, config);
             SetButton(chooseConfig, "Choose Rocket League config…", ChooseConfig);
-            AddRow(layout, chooseConfig);
+            var settingsButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, WrapContents = true };
+            var rateLabel = new Label { Text = "Capture rate", AutoSize = true, Margin = new Padding(6, 8, 0, 0) };
+            captureRate.AccessibleName = "Rocket League capture rate";
+            captureRate.DropDownStyle = ComboBoxStyle.DropDownList;
+            captureRate.Items.AddRange(new object[] { "120 Hz", "60 Hz" });
+            captureRate.Width = 78;
+            captureRate.SelectedIndex = 0;
+            captureRate.Enabled = false;
+            captureRate.SelectionChangeCommitted += async (s, e) =>
+                await ConfigureAsync(configuredPath, captureRate.SelectedIndex == 1 ? 60 : 120);
+            settingsButtons.Controls.AddRange(new Control[] { chooseConfig, rateLabel, captureRate });
+            AddRow(layout, settingsButtons);
             AddRow(layout, TextLabel("Your Rocket League player"));
             AddRow(layout, TextLabel("Choose yourself once from the live roster. If you're offline, return here during a match."));
             players.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -291,10 +305,11 @@ namespace NormCompanion
             }
         }
 
-        private async Task ConfigureAsync(string selectedPath)
+        private async Task ConfigureAsync(string selectedPath, int? requestedRate = null)
         {
             if (exiting) return;
             chooseConfig.Enabled = false;
+            captureRate.Enabled = false;
             try
             {
                 string path = selectedPath;
@@ -310,12 +325,16 @@ namespace NormCompanion
                     config.Text = "Config not found. Listening on port " + port + ".";
                     return;
                 }
-                var enable = Task.Run(() => RocketLeagueSettings.Enable(path));
+                var enable = Task.Run(() => RocketLeagueSettings.Configure(path, requestedRate));
                 configWork = enable;
-                int enabledPort = await enable;
+                var settings = await enable;
                 if (exiting) return;
+                int enabledPort = settings.WebPort;
                 if (enabledPort < 1 || enabledPort > 65535) throw new InvalidDataException("Invalid port number.");
-                config.Text = Path.GetFileName(path) + " enabled on port " + enabledPort + ". Restart Rocket League if it was already open.";
+                configuredPath = path;
+                configuredRate = settings.SamplesPerSecond;
+                config.Text = Path.GetFileName(path) + " requests " + settings.SamplesPerSecond + " Hz on port " + enabledPort + "." +
+                    (settings.Changed ? " Launch or restart Rocket League to apply the change." : "");
                 if (port != enabledPort)
                 {
                     port = enabledPort;
@@ -326,7 +345,15 @@ namespace NormCompanion
             {
                 if (!exiting) config.Text = "Listening on port " + port + ". Config error: " + ex.Message;
             }
-            finally { if (!exiting) chooseConfig.Enabled = true; }
+            finally
+            {
+                if (!exiting)
+                {
+                    chooseConfig.Enabled = true;
+                    captureRate.SelectedIndex = configuredRate == 60 ? 1 : 0;
+                    captureRate.Enabled = configuredPath != null;
+                }
+            }
         }
 
         private async Task ChangeOwnerAsync(string newId)

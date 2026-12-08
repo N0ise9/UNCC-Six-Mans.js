@@ -1,9 +1,11 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace NormCompanion
@@ -19,10 +21,13 @@ namespace NormCompanion
         private readonly Task server;
         private bool stopping;
         private TcpClient current;
+        private readonly int rate, frames;
         internal int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
 
-        internal FixtureFeed()
+        internal FixtureFeed(int rate = 0, int frames = 1)
         {
+            this.rate = rate;
+            this.frames = frames;
             listener.Start();
             server = Task.Run((Action)Serve);
         }
@@ -35,6 +40,7 @@ namespace NormCompanion
                 {
                     using (var client = listener.AcceptTcpClient())
                     {
+                        client.NoDelay = true;
                         lock (gate) { if (stopping) return; current = client; }
                         using (var stream = client.GetStream())
                         using (var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true))
@@ -51,11 +57,20 @@ namespace NormCompanion
                             stream.Write(headers, 0, headers.Length);
                             const string state = "{\"Event\":\"UpdateState\",\"Data\":{\"MatchGuid\":\"" + MatchId
                                 + "\",\"Players\":[{\"PrimaryId\":\"" + Other + "\",\"Name\":\"First candidate\",\"Goals\":58},{\"PrimaryId\":\""
-                                + Selected + "\",\"Name\":\"Second candidate\",\"Goals\":3}],\"Game\":{\"Teams\":[{\"TeamNum\":0,\"Score\":4}]}}}";
-                            byte[] data = Encoding.UTF8.GetBytes(state);
-                            byte[] frame = { 0x81, 126, (byte)(data.Length >> 8), (byte)data.Length };
-                            stream.Write(frame, 0, frame.Length);
-                            stream.Write(data, 0, data.Length);
+                                + Selected + "\",\"Name\":\"Second candidate\",\"Goals\":3}],\"Game\":{\"Teams\":[{\"TeamNum\":0,\"Score\":4}],"
+                                + "\"Ball\":{\"TeamNum\":255,\"Speed\":";
+                            var runtime = Stopwatch.StartNew();
+                            for (int i = 0; i < frames; ++i)
+                            {
+                                // A late producer wakes up with two or more due frames. The collector must keep all of them.
+                                while (rate > 0 && runtime.Elapsed.TotalSeconds < (double)i / rate) Thread.Sleep(1);
+                                Send(stream, state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}}");
+                            }
+                            if (rate > 0)
+                            {
+                                for (int i = 0; i < 35; i++) Send(stream, "{\"Event\":\"RoundStarted\",\"Data\":{}}");
+                                Send(stream, "{\"Event\":\"MatchEnded\",\"Data\":{\"WinnerTeamNum\":0}}");
+                            }
                             while (stream.ReadByte() != -1) { }
                         }
                     }
@@ -66,6 +81,15 @@ namespace NormCompanion
                 finally { lock (gate) current = null; }
                 lock (gate) if (stopping) return;
             }
+        }
+
+        private static void Send(NetworkStream stream, string message)
+        {
+            byte[] data = Encoding.UTF8.GetBytes(message);
+            byte[] frame = data.Length < 126 ? new byte[] { 0x81, (byte)data.Length } :
+                new byte[] { 0x81, 126, (byte)(data.Length >> 8), (byte)data.Length };
+            stream.Write(frame, 0, frame.Length);
+            stream.Write(data, 0, data.Length);
         }
 
         public void Dispose()
