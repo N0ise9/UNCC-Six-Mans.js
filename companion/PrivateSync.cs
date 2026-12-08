@@ -23,6 +23,7 @@ namespace NormCompanion
         private static readonly Regex OriginForm = new Regex(
             @"\Ahttps?://(?:\[[0-9A-Fa-f:.]+\]|[a-zA-Z0-9.-]+)(?::[0-9]{1,5})?/?\z", RegexOptions.IgnoreCase);
         private readonly object gate = new object();
+        private readonly object cleanupGate = new object();
         private readonly SemaphoreSlim network = new SemaphoreSlim(1, 1);
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly HttpClient client;
@@ -336,9 +337,11 @@ namespace NormCompanion
         private async Task RunAsync()
         {
             int failures = 0;
+            DateTime nextCleanup = DateTime.MinValue;
             while (!lifetime.IsCancellationRequested)
             {
                 Device active = null;
+                CaptureOutbox activeQueue = null;
                 CancellationToken token = lifetime.Token;
                 try
                 {
@@ -350,6 +353,7 @@ namespace NormCompanion
                         if (active != null && queue != null && !disposed)
                         {
                             token = consent.Token;
+                            activeQueue = queue;
                             DateTime now = DateTime.UtcNow;
                             queue.Tick(now);
                             raw = queue.Raw.FirstOrDefault();
@@ -400,6 +404,26 @@ namespace NormCompanion
                 }
                 catch (OperationCanceledException) { if (!token.IsCancellationRequested) Retry(active, ++failures); }
                 catch (Exception) { Retry(active, ++failures); }
+
+                if (activeQueue != null && DateTime.UtcNow >= nextCleanup)
+                {
+                    try
+                    {
+                        // A recording can span several batches. Verify its contents outside the capture lock.
+                        lock (cleanupGate)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            activeQueue.CleanupCommitted(token);
+                        }
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception)
+                    {
+                        nextCleanup = DateTime.UtcNow.AddSeconds(30);
+                        lock (gate) if (active == device && !disposed)
+                            message = "Could not finish local recording cleanup. The companion will retry.";
+                    }
+                }
                 try { await Task.Delay(tickMilliseconds, lifetime.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) { }
             }
@@ -579,7 +603,7 @@ namespace NormCompanion
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
             File.Delete(Path.Combine(directory, "trimmed"));
-            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "tmp", "pace" })
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "proof", "tmp", "pace" })
                 foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 
@@ -599,7 +623,8 @@ namespace NormCompanion
             finally
             {
                 queue = null;
-                try { PurgeFiles(); }
+                // Wait for any cleanup using this device's proof files to observe the cancellation.
+                try { lock (cleanupGate) PurgeFiles(); }
                 catch (IOException) { message = "Private sync stopped. Check permissions to clear saved sync files."; }
                 catch (UnauthorizedAccessException) { message = "Private sync stopped. Check permissions to clear saved sync files."; }
             }

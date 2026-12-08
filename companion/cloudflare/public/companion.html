@@ -51,7 +51,7 @@
           </li>
           <li>
             <h3>Choose where to save</h3>
-            <p>Pick <strong>Record on this PC</strong> for a local match history, or <strong>Sync with Discord</strong> to also see your private totals in Discord. Choose <strong>Continue</strong>.</p>
+            <p>Choose <strong>Record on this PC</strong> to keep your match files here, or <strong>Sync with Discord</strong> for private stats in your server. Once Norm confirms it has saved an entire recording, the companion deletes that match file from your PC. Choose <strong>Continue</strong>.</p>
             <p>Want to pair later? You can go back, choose <strong>Record on this PC</strong>, and link to Discord later from the dashboard.</p>
           </li>
           <li>
@@ -60,7 +60,7 @@
             <p><strong>Syncing with Discord?</strong> Choose <strong>Allow browser links to open this app</strong>. Run <code>/rl verify</code> and follow the <a href="#steam-verification">Steam</a> or <a href="#epic-verification">Epic Games</a> walkthrough. Confirm the player in the app, then choose <strong>Finish setup</strong>.</p>
           </li>
         </ol>
-        <p class="setup-result">After your first game, choose <strong>Open capture folder</strong> to see your recording. If you paired with Discord, give it a few minutes, then run <code>/rl stats</code> in the same server. Closing the window keeps the companion running. To exit, right-click Norm’s tray icon and choose <strong>Close</strong>.</p>
+        <p class="setup-result">After your first game, use <strong>Open capture folder</strong> for local recordings. If you paired with Discord, give it a few minutes, then run <code>/rl stats</code> in the same server. Closing the window keeps the companion running. To exit, right-click Norm’s tray icon and choose <strong>Close</strong>.</p>
       </div>
     </section>
     <section id="guide" class="wrap account-guide" aria-labelledby="guide-title">
@@ -106,13 +106,13 @@
         <h2 id="questions-title">Common questions</h2>
         <div class="faq">
           <details><summary>Does it record outside Six Mans?</summary><p>Yes. The companion records whenever it sees your selected player in a supported match while the app is running. Linking to Discord is optional. Official Six Mans results and MMR still come from the manual reporting buttons.</p></details>
-          <details><summary>How do I stop recording?</summary><p>Closing the window sends the app to the Windows system tray. To stop recording, right-click the Norm tray icon and choose <strong>Close</strong>. To stop syncing to Discord while keeping local recordings, use <strong>Disconnect</strong> in the app.</p></details>
+          <details><summary>How do I stop recording?</summary><p>Closing the window sends the app to the Windows system tray. To stop recording, right-click the Norm tray icon and choose <strong>Close</strong>. To keep future recordings on your PC, choose <strong>Disconnect</strong> in the app.</p></details>
           <details><summary>Can I record just on my PC?</summary><p>Yes. During a match, pick yourself from the roster in the companion and choose <strong>Use selected player</strong>. You can open your recordings from <strong>Open capture folder</strong>.</p></details>
           <details><summary>What if the app link doesn’t open?</summary><p>Run the current Windows download and enable <strong>Allow browser links to open this app</strong>. Then go back to the private web page, click <strong>Open Norm Companion App</strong> again and accept the browser prompt.</p></details>
           <details><summary>What if my verification link expired?</summary><p>Run <code>/rl verify</code> again and use the new private reply. For Steam, leave <code>epic_id</code> empty and open both <strong>Sign in</strong> and <strong>Confirm account</strong> in the same browser. For a self-reported Epic ID, include your <code>epic_id</code> again.</p></details>
           <details><summary>What if I get a pairing code?</summary><p>During a Rocket League match, select yourself in the app’s roster and click <strong>Use selected player</strong>. Open <strong>More options</strong>, click <strong>Pair with Norm…</strong>, paste the full private code and choose <strong>Pair</strong>. If a Bot Admin manually authorized your account, run <code>/rl pair</code> to get that code.</p></details>
           <details><summary>What if my account can’t be linked?</summary><p>If Norm says the ID is already linked or private stats are disabled in this server, ask a Bot Admin for help. If the Windows app says this PC is already paired, choose <strong>Disconnect</strong> only if you want to switch pairings, then reopen your private link.</p></details>
-          <details><summary>Can I remove my synced history?</summary><p>Run <code>/rl unlink</code> to remove your link and stored stats for that Discord server. Your local recordings stay on your PC until you delete them from your capture folder.</p></details>
+          <details><summary>Can I remove my synced history?</summary><p>Run <code>/rl unlink</code> to remove your link and stored stats for that Discord server. Recordings you made in local-only mode stay in your capture folder until you delete them.</p></details>
         </div>
       </section>
     </div>

@@ -15,6 +15,7 @@ namespace NormCompanion
         internal const int MaxRaw = 32 * 1024 * 1024, MaxPacked = 1024 * 1024, MaxRows = 50000;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         private readonly string directory, prefix;
+        private readonly CaptureCleanup cleanup;
         private readonly TimeSpan window;
         private long next;
         private StreamWriter writer;
@@ -33,6 +34,7 @@ namespace NormCompanion
             this.prefix = deviceId + "-";
             this.window = window;
             Directory.CreateDirectory(directory);
+            cleanup = new CaptureCleanup(directory, prefix);
             foreach (string path in Files("tmp")) File.Delete(path); // Interrupted atomic write.
             ImportLegacy();
             foreach (string path in Files("open"))
@@ -225,6 +227,7 @@ namespace NormCompanion
             foreach (var part in parts)
             {
                 if (Ready.Contains(part.Path) || Sent.Contains(Path.ChangeExtension(part.Path, ".sent")) ||
+                    File.Exists(Path.ChangeExtension(part.Path, ".committed")) ||
                     File.Exists(Path.ChangeExtension(part.Path, ".rejected"))) continue;
                 if (!File.Exists(part.Path)) File.Move(part.Path + ".tmp", part.Path);
                 Ready.Add(part.Path);
@@ -236,9 +239,12 @@ namespace NormCompanion
         {
             if (status == "committed")
             {
-                File.Delete(path);
+                string committed = Path.ChangeExtension(path, ".committed");
+                if (File.Exists(committed)) File.Delete(path);
+                else File.Move(path, committed);
                 Ready.Remove(path);
                 Sent.Remove(path);
+                cleanup.Schedule();
                 return;
             }
             string ext = status == "pending" ? ".sent" : status == "unknown" ? ".gz" : ".rejected";
@@ -251,5 +257,7 @@ namespace NormCompanion
             else if (ext == ".gz") Ready.Add(dest);
             else Rejected++;
         }
+
+        internal void CleanupCommitted(System.Threading.CancellationToken token) { cleanup.Run(token); }
     }
 }

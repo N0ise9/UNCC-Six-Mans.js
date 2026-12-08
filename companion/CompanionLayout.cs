@@ -176,7 +176,7 @@ namespace NormCompanion
             AddRow(page, Header());
             AddRow(page, GameCapture());
 
-            var disclosure = TextLabel("Saves your stats and anonymous match context locally. To exit, choose Close from the tray.");
+            var disclosure = TextLabel("Records your stats and anonymous match context. To exit, choose Close from the tray.");
             disclosure.Name = "captureDisclosure";
             disclosure.ForeColor = CompanionStyle.Muted;
             disclosure.Margin = new Padding(2, 7, 2, 11);

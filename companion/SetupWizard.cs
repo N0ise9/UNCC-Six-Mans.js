@@ -69,7 +69,7 @@ namespace NormCompanion
             heading.Margin = new Padding(0, 0, 0, 9);
 
             gamePage = Stack(new TableLayoutPanel(), gameDetail, browse);
-            var localDetail = Caption("Save stats and anonymous match context here.");
+            var localDetail = Caption("Keep your match files on this PC.");
             localDetail.Margin = new Padding(23, 0, 0, 12);
             discordDetail.Margin = new Padding(23, 0, 0, 2);
             choicePage = Stack(new TableLayoutPanel(), local, localDetail, discord, discordDetail);
@@ -188,10 +188,8 @@ namespace NormCompanion
             discord.Checked = choice == RecordingChoice.Discord;
             local.Enabled = !busy && !paired;
             discord.Enabled = !busy && (paired || discordAvailable);
-            discordDetail.Text = paired ? "This PC is already paired with Norm." :
-                !discordAvailable ? "For manual pairing, finish local setup and use More options." :
-                handoffWaiting ? "Choose this to finish the private Discord link you opened." :
-                "Also send your player’s stats to Norm.";
+            discordDetail.Text = !paired && !discordAvailable ? "For manual pairing, finish local setup and use More options." :
+                "See your stats in Discord. Match files are removed from this PC after Norm saves them.";
 
             if (!IsDiscordPairingStep)
                 finalDetail.Text = "Launch or restart Rocket League. In a match, choose yourself from the roster and click Use selected player.";

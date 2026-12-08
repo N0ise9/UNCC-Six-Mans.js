@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
-Add-Type -Path @((Join-Path $PSScriptRoot '..\PrivateSync.cs'), (Join-Path $PSScriptRoot '..\CaptureOutbox.cs'), (Join-Path $PSScriptRoot 'OutboxTests.cs')) -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security,System.Net.Http
+$sources = 'PrivateSync.cs','CaptureOutbox.cs','CaptureCleanup.cs' | ForEach-Object { Join-Path $PSScriptRoot "..\$_" }
+$sources += 'OutboxTests.cs','CaptureCleanupTests.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+Add-Type -Path $sources -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security,System.Net.Http
 $root = Join-Path ([IO.Path]::GetTempPath()) ('norm-sync-' + [guid]::NewGuid())
 [void][IO.Directory]::CreateDirectory($root)
 $state = Join-Path $root 'state'
@@ -45,12 +47,17 @@ function WaitFor([scriptblock]$condition, [string]$description) {
         Start-Sleep -Milliseconds 125
     }
 }
-function Match([string]$id) {
+function Match([string]$id, [int]$syncRows = 3) {
     $utc = [DateTime]::UtcNow.ToString('o')
-    $sync.RecordWritten($id, 0, (@{kind='start';session=$id;version=1;utc=$utc} | ConvertTo-Json -Compress))
-    $sync.RecordWritten($id, 1, (@{kind='sample';self=@{Goals=2};game=@{blueScore=2};utc=$utc} | ConvertTo-Json -Compress))
-    $sync.RecordWritten($id, 2, (@{kind='end';reason='left-match';partial=$true;utc=$utc} | ConvertTo-Json -Compress))
+    $rows = @(
+        (@{kind='start';session=$id;version=1;utc=$utc} | ConvertTo-Json -Compress)
+        (@{kind='sample';self=@{Goals=2};game=@{blueScore=2};utc=$utc} | ConvertTo-Json -Compress)
+        (@{kind='end';reason='left-match';partial=$true;utc=$utc} | ConvertTo-Json -Compress)
+    )
+    [void][NormCompanion.CaptureCleanupTests]::WriteRecording($state, $id, $rows)
+    for ($seq=0; $seq -lt $syncRows; $seq++) { $sync.RecordWritten($id, $seq, $rows[$seq]) }
 }
+function HasRecording([string]$id) { Test-Path -LiteralPath (Join-Path $state "captures\matches\$id.jsonl.gz") }
 function RejectPair([string]$text, [string]$id) {
     $failed = $false
     try { $sync.PairAsync($text, $id).GetAwaiter().GetResult() } catch { $failed = $true }
@@ -72,8 +79,9 @@ try {
     $origin = 'http://127.0.0.1:' + $ready.Result
     [NormCompanion.OutboxTests]::Verified((Join-Path $root 'verified-state'), $origin)
     $sync = New-TestSync $owner
-    Match ([guid]::NewGuid().ToString('D'))
-    if (Test-Path $state) { throw 'Unpaired capture wrote sync data' }
+    $localOnly = [guid]::NewGuid().ToString('D')
+    Match $localOnly
+    if (Test-Path (Split-Path $key)) { throw 'Unpaired capture wrote sync data' }
     $code = Code
     foreach ($bad in @('http://example.invalid','http://localhost','https://example.invalid/path','https://user@example.invalid','https://example.invalid?q=1','https://example.invalid#test')) {
         RejectPair "$bad $code" $owner
@@ -95,7 +103,9 @@ try {
     WaitFor { Test-Path $retry } 'failed remote attempt'
     $sync.Dispose()
     $sync = $null
-    if (@(BatchFiles 'gz').Count -ne 1) { throw 'Retryable batch missing from disk' }
+    if (@(BatchFiles 'gz').Count -ne 1 -or !(HasRecording $first) -or !(HasRecording $second)) {
+        throw 'Offline upload lost a batch or recording'
+    }
     Mode 'ok'
     $sync = New-TestSync $owner
     if ($sync.PairedPlayerId -cne $owner) { throw 'Windows pairing did not restore' }
@@ -107,27 +117,44 @@ try {
         throw 'Cross-game ordering, final sample or early departure lost'
     }
     WaitFor { @(BatchFiles 'sent').Count -eq 1 } 'disk retention after 202'
+    if (!(HasRecording $first) -or !(HasRecording $second)) { throw 'Relay acceptance deleted local recordings' }
     Mode 'badreceipt'
     $sync.Dispose()
     $sync = New-TestSync $owner
     WaitFor { Test-Path (Join-Path $root 'bad-receipt-seen') } 'invalid receipt'
-    if (@(BatchFiles 'sent').Count -ne 1) { throw 'Malformed confirmation erased local data' }
+    if (@(BatchFiles 'sent').Count -ne 1 -or !(HasRecording $first) -or !(HasRecording $second)) {
+        throw 'Malformed confirmation erased local data'
+    }
     [void](V2 'ack' @{items=@(@{id=$batch.id;link=$link;status='committed'})})
     Mode 'ok'
     WaitFor { @(BatchFiles 'sent').Count -eq 0 } 'confirmed PostgreSQL acknowledgement'
+    WaitFor { !(HasRecording $first) -and !(HasRecording $second) } 'local cleanup of both committed early departures'
+    WaitFor { @(BatchFiles 'committed').Count -eq 0 } 'removal of the confirmed upload payload'
+    if (!(HasRecording $localOnly)) { throw 'Pairing deleted a previous local-only recording' }
     [IO.File]::Delete($retry)
     Mode 'busy'
-    Match ([guid]::NewGuid().ToString('D'))
+    $rejected = [guid]::NewGuid().ToString('D')
+    Match $rejected
     WaitFor { Test-Path $retry } 'rate limit'
     Mode 'ok'
     WaitFor { @((V2 'pull' @{}).items).Count -eq 1 } 'retry after 429'
     $batch = @((V2 'pull' @{}).items)[0]
     [void](V2 'ack' @{items=@(@{id=$batch.id;link=$link;status='rejected'})})
     WaitFor { @(BatchFiles 'rejected').Count -eq 1 } 'quarantined rejected batch'
+    if (!(HasRecording $rejected)) { throw 'A rejected upload deleted the recording' }
+    $partlySynced = [guid]::NewGuid().ToString('D')
+    Match $partlySynced 2
+    WaitFor { @((V2 'pull' @{}).items).Count -eq 1 } 'partially uploaded recording'
+    $batch = @((V2 'pull' @{}).items)[0]
+    [void](V2 'ack' @{items=@(@{id=$batch.id;link=$link;status='committed'})})
+    WaitFor { @(BatchFiles 'proof').Count -gt 0 } 'saved partial confirmation'
     [void](Api 'revoke' @{link=$link})
     Match ([guid]::NewGuid().ToString('D'))
     WaitFor { -not $sync.PairedPlayerId } 'revocation'
-    if ((Test-Path $key) -or @(BatchFiles 'rejected').Count) { throw 'Revoked data survived' }
+    if ((Test-Path $key) -or @(BatchFiles 'rejected').Count -or @(BatchFiles 'proof').Count -or @(BatchFiles 'committed').Count) {
+        throw 'Revoked sync data survived'
+    }
+    if (!(HasRecording $rejected) -or !(HasRecording $partlySynced)) { throw 'Revocation deleted an unconfirmed recording' }
 
     $link = [guid]::NewGuid().ToString('D')
     $sync.PairAsync("$origin $(Code)", $owner).GetAwaiter().GetResult()
@@ -166,7 +193,8 @@ try {
     $sync.UnpairAsync().GetAwaiter().GetResult()
     if ($sync.PairedPlayerId -or (Test-Path $key)) { throw 'Manual unpair did not clear pairing' }
     [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))
-    'Windows private sync passed cross-game batching, durable receipts, migrations and 120 Hz buffering.'
+    [NormCompanion.CaptureCleanupTests]::Run((Join-Path $root 'cleanup'))
+    'Windows private sync passed cross-game batching, confirmed recording cleanup, durable receipts, migrations and 120 Hz buffering.'
 } finally {
     if ($sync) { $sync.Dispose() }
     if ($server) {
