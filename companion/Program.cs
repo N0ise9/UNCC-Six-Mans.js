@@ -78,11 +78,11 @@ namespace NormCompanion
         private readonly Label owner = TextLabel("");
         private readonly ComboBox players = new ComboBox();
         private readonly ComboBox captureRate = new ComboBox();
-        private readonly Button chooseConfig = new Button();
-        private readonly Button usePlayer = new Button();
-        private readonly Button forgetPlayer = new Button();
-        private readonly Button pair = new Button();
-        private readonly Button disconnect = new Button();
+        private readonly Button chooseConfig = new CompanionButton();
+        private readonly Button usePlayer = new CompanionButton();
+        private readonly Button forgetPlayer = new CompanionButton();
+        private readonly Button pair = new CompanionButton();
+        private readonly Button disconnect = new CompanionButton();
         private readonly Label syncStatus = TextLabel("");
         private readonly PrivateSync sync;
 
@@ -110,7 +110,7 @@ namespace NormCompanion
             AutoScaleMode = AutoScaleMode.Font;
             Font = dashboardFont;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(620, 462);
+            ClientSize = new Size(650, 488);
             MinimumSize = SizeFromClientSize(new Size(410, 365));
             settingsDirectory = dataRoot;
             captureDirectory = Path.Combine(settingsDirectory, "captures");
@@ -122,7 +122,6 @@ namespace NormCompanion
             tray = new NotifyIcon { Text = Text, Icon = appIcon, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (s, e) => OpenWindow();
 
-            var browserLaunch = new CheckBox { Text = "Allow browser links to open this app", AutoSize = true };
             try
             {
                 using (var classes = Registry.CurrentUser.OpenSubKey(@"Software\Classes", true))
@@ -130,19 +129,7 @@ namespace NormCompanion
             }
             catch (System.Security.SecurityException) { browserLaunch.Enabled = false; }
             catch (UnauthorizedAccessException) { browserLaunch.Enabled = false; }
-            browserLaunch.Click += (s, e) =>
-            {
-                try
-                {
-                    using (var classes = Registry.CurrentUser.CreateSubKey(@"Software\Classes"))
-                        BrowserLaunch.SetEnabled(classes, Application.ExecutablePath, browserLaunch.Checked);
-                }
-                catch (Exception ex)
-                {
-                    browserLaunch.Checked = !browserLaunch.Checked;
-                    ShowProblem("Could not update browser launch settings", ex);
-                }
-            };
+            browserLaunch.Click += (s, e) => SetBrowserLinks(browserLaunch.Checked);
             BuildDashboard(browserLaunch);
 
             try { if (File.Exists(ownerPath)) playerId = File.ReadAllText(ownerPath).Trim(); }
@@ -153,6 +140,7 @@ namespace NormCompanion
                 playerId = sync.PairedPlayerId ?? playerId;
             }
             catch (Exception) { syncStatus.Text = "Private sync unavailable. Captures stay on this device."; }
+            ShowFirstRunIfNeeded();
             UpdateOwner();
             displayTimer.Interval = 400;
             displayTimer.Tick += (s, e) => RefreshView();
@@ -280,6 +268,9 @@ namespace NormCompanion
         private async Task ConfigureAsync(string selectedPath, int? requestedRate = null)
         {
             if (exiting) return;
+            if (setupWizard != null) setupWizard.SetGameState(true, false, "Looking for Rocket League…");
+            string setupDetail = "If Rocket League is installed, open its TAGame\\Config folder and choose TAStatsAPI.ini or DefaultStatsAPI.ini.";
+            bool gameReady = false;
             chooseConfig.Enabled = false;
             captureRate.Enabled = false;
             try
@@ -303,6 +294,8 @@ namespace NormCompanion
                 if (exiting) return;
                 int enabledPort = settings.WebPort;
                 if (enabledPort < 1 || enabledPort > 65535) throw new InvalidDataException("Invalid port number.");
+                gameReady = true;
+                setupDetail = settings.Changed ? "Game feed enabled. Launch or restart Rocket League to apply the change." : "Your game’s local stats feed is ready.";
                 configuredPath = path;
                 configuredRate = settings.SamplesPerSecond;
                 config.Text = Path.GetFileName(path) + " requests " + settings.SamplesPerSecond + " Hz on port " + enabledPort + "." +
@@ -315,6 +308,7 @@ namespace NormCompanion
             }
             catch (Exception ex)
             {
+                setupDetail = "Could not prepare the game feed. " + ex.Message;
                 if (!exiting) config.Text = "Listening on port " + port + ". Config error: " + ex.Message;
             }
             finally
@@ -324,6 +318,7 @@ namespace NormCompanion
                     chooseConfig.Enabled = true;
                     captureRate.SelectedIndex = configuredRate == 60 ? 1 : 0;
                     captureRate.Enabled = configuredPath != null;
+                    if (setupWizard != null) setupWizard.SetGameState(false, gameReady, setupDetail);
                 }
             }
         }
@@ -376,6 +371,12 @@ namespace NormCompanion
         {
             if (exiting || IsDisposed) return;
             OpenWindow();
+            if (setupWizard != null && !setupWizard.IsDiscordPairingStep)
+            {
+                pendingHandoff = handoff;
+                setupWizard.SetHandoffWaiting(true);
+                return;
+            }
             if (accountBusy) return;
             if (sync == null || sync.PairedPlayerId != null)
             {
@@ -391,6 +392,7 @@ namespace NormCompanion
             }
             accountBusy = true;
             UpdateButtons();
+            if (setupWizard != null) setupWizard.SetBusy(true);
             syncStatus.Text = "Checking your account link…";
             bool restart = false;
             try
@@ -424,7 +426,15 @@ namespace NormCompanion
             {
                 changingOwner = false;
                 accountBusy = false;
-                if (!exiting) UpdateOwner();
+                if (!exiting)
+                {
+                    if (setupWizard != null)
+                    {
+                        setupWizard.SetBusy(false);
+                        setupWizard.SetPairState(browserLaunch.Checked, sync.PairedPlayerId != null);
+                    }
+                    UpdateOwner();
+                }
             }
             if (restart && !exiting) await RestartCollectorAsync();
         }
@@ -488,7 +498,7 @@ namespace NormCompanion
 
         private async Task RestartCollectorAsync()
         {
-            if (exiting || changingOwner) return;
+            if (exiting || changingOwner || setupWizard != null) return;
             int session = Interlocked.Increment(ref generation);
             if (workerStop != null) workerStop.Cancel();
             await worker;

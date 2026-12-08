@@ -54,8 +54,8 @@ namespace NormCompanion
                     Anchor = AnchorStyles.Right, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     WrapContents = false, Margin = new Padding(0, 20, 0, 0), TabIndex = 1
                 };
-                var pair = new Button { Text = "Pair", DialogResult = DialogResult.OK, TabIndex = 0 };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, TabIndex = 1 };
+                var pair = new CompanionButton { Text = "Pair", DialogResult = DialogResult.OK, TabIndex = 0 };
+                var cancel = new CompanionButton { Text = "Cancel", DialogResult = DialogResult.Cancel, TabIndex = 1 };
                 CompanionStyle.StyleButton(pair, true);
                 CompanionStyle.StyleButton(cancel, false);
                 pair.Margin = new Padding(0, 0, 8, 0);

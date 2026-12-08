@@ -61,7 +61,8 @@ try {
     testsOnly ? "/main:NormCompanion.TrayUiTests" : "/main:NormCompanion.Program",
     "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll",
     `/win32icon:${path.join(project, "media", "norm_icon.ico")}`,
-    `/resource:${path.join(project, "media", "norm_still_128.png")},NormCompanion.Mascot.png`, `/out:${exe}`, metadata, ...files,
+    `/resource:${path.join(project, "media", "norm_still_128.png")},NormCompanion.Mascot.png`,
+    `/resource:${path.join(source, "arena.jpg")},NormCompanion.Arena.jpg`, `/out:${exe}`, metadata, ...files,
   ]);
   if (testsOnly) {
     run(exe, []);

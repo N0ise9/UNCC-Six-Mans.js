@@ -1,0 +1,287 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace NormCompanion
+{
+    internal sealed class SetupWizard : UserControl
+    {
+        private enum RecordingChoice { Undecided, Local, Discord }
+
+        private readonly Font titleFont = new Font("Segoe UI Semibold", 19);
+        private readonly Font compactTitleFont = new Font("Segoe UI Semibold", 15);
+        private readonly Font headingFont = new Font("Segoe UI Semibold", 14);
+        private readonly Label progress = Caption("");
+        private readonly Label heading = Caption("");
+        private readonly Label gameDetail = Caption("");
+        private readonly Label finalDetail = Caption("");
+        private readonly Label linkDetail = Caption("");
+        private readonly Label discordDetail = Caption("");
+        private readonly RadioButton local = Choice("wizardLocal", "Record on this PC");
+        private readonly RadioButton discord = Choice("wizardDiscord", "Sync with Discord");
+        private readonly CompanionButton browse = Button("wizardChooseConfig", "Choose Rocket League config…", true);
+        private readonly CompanionButton enable = Button("wizardEnableLinks", "Allow browser links to open this app", true);
+        private readonly CompanionButton later = Button("wizardDeferGame", "Set up the game later", false);
+        private readonly CompanionButton back = Button("wizardBack", "Back", false);
+        private readonly CompanionButton next = Button("wizardContinue", "Continue", true);
+        private readonly CompanionButton done = Button("wizardFinish", "Finish setup", true);
+        private readonly TableLayoutPanel gamePage, choicePage, finishPage;
+        private readonly Panel viewport;
+        private RecordingChoice choice;
+        private int step = 1;
+        private bool checking = true, configured, paired, linksEnabled, busy, handoffWaiting;
+        private bool discordAvailable = true;
+        private string gameMessage;
+
+        public bool IsDiscordPairingStep { get { return step == 3 && choice == RecordingChoice.Discord; } }
+        public event EventHandler PairingStepOpened;
+
+        internal SetupWizard(Action chooseConfig, Action enableLinks, Action finish, Action openGuide)
+        {
+            Name = "setupWizard";
+            AccessibleName = "First-time setup";
+            Dock = DockStyle.Fill;
+            BackColor = CompanionStyle.Canvas;
+            ForeColor = CompanionStyle.Ink;
+            viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, TabStop = false };
+            Controls.Add(viewport);
+            var title = Caption("Set up Norm Companion");
+            title.Font = titleFont;
+            title.BackColor = Color.Transparent;
+            title.Margin = Padding.Empty;
+            progress.BackColor = Color.Transparent;
+            progress.ForeColor = SystemInformation.HighContrast ? CompanionStyle.Ink : CompanionStyle.Accent;
+            progress.Margin = new Padding(0, 0, 0, 3);
+            var banner = Stack(new CaptureBanner(), progress, title);
+            banner.ColumnCount = 2;
+            banner.ColumnStyles[0].Width = 74;
+            banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+            banner.Padding = new Padding(18, 14, 14, 15);
+            banner.MinimumSize = new Size(0, 100);
+            banner.Margin = new Padding(0, 0, 0, 12);
+            banner.SizeChanged += (s, e) => {
+                bool compact = banner.Width < Font.Height * 26;
+                title.Font = compact ? compactTitleFont : titleFont;
+                banner.MinimumSize = new Size(0, compact ? 78 : 100);
+                banner.Padding = compact ? new Padding(14, 8, 10, 8) : new Padding(18, 14, 14, 15);
+            };
+            heading.Font = headingFont;
+            heading.Margin = new Padding(0, 0, 0, 9);
+
+            gamePage = Stack(new TableLayoutPanel(), gameDetail, browse);
+            var localDetail = Caption("Save stats and anonymous match context here.");
+            localDetail.Margin = new Padding(23, 0, 0, 12);
+            discordDetail.Margin = new Padding(23, 0, 0, 2);
+            choicePage = Stack(new TableLayoutPanel(), local, localDetail, discord, discordDetail);
+            finishPage = Stack(new TableLayoutPanel(), finalDetail, enable, linkDetail);
+            foreach (var label in new[] { gameDetail, localDetail, discordDetail, finalDetail, linkDetail })
+                label.ForeColor = CompanionStyle.Muted;
+
+            var actions = new FlowLayoutPanel {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+                WrapContents = true, Margin = new Padding(0, 10, 0, 0), TabStop = false
+            };
+            actions.Controls.AddRange(new Control[] { back, next, later, done });
+            var card = Stack(new ThemeCard(), heading, gamePage, choicePage, finishPage, actions);
+            card.Padding = new Padding(18, 15, 18, 13);
+            var page = Stack(new TableLayoutPanel(), banner, card);
+            if (openGuide != null)
+            {
+                var guide = new LinkLabel {
+                    Name = "wizardGuide", Text = "First-time setup guide", AutoSize = true,
+                    Anchor = AnchorStyles.Left, Margin = new Padding(0, 10, 0, 2),
+                    LinkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : CompanionStyle.Muted,
+                    ActiveLinkColor = CompanionStyle.Accent
+                };
+                guide.LinkClicked += (s, e) => openGuide();
+                AddRow(page, guide);
+            }
+            page.Padding = new Padding(21, 17, 21, 12);
+            viewport.Controls.Add(page);
+            page.SizeChanged += (s, e) => {
+                if (viewport.AutoScrollMinSize.Height != page.Height)
+                    viewport.AutoScrollMinSize = new Size(0, page.Height);
+            };
+
+            browse.Click += (s, e) => chooseConfig();
+            enable.Click += (s, e) => enableLinks();
+            local.Click += (s, e) => SelectChoice(RecordingChoice.Local);
+            discord.Click += (s, e) => SelectChoice(RecordingChoice.Discord);
+            back.Click += (s, e) => GoTo(step - 1);
+            later.Click += (s, e) => GoTo(2);
+            next.Click += (s, e) => GoTo(step + 1);
+            done.Click += (s, e) => finish();
+            Render();
+        }
+
+        public void SetGameState(bool isChecking, bool isConfigured, string detail)
+        {
+            checking = isChecking;
+            configured = isConfigured;
+            gameMessage = detail;
+            Render();
+        }
+
+        public void SetPairState(bool browserLinksEnabled, bool isPaired)
+        {
+            if (linksEnabled == browserLinksEnabled && paired == isPaired) return;
+            linksEnabled = browserLinksEnabled;
+            paired = isPaired;
+            if (paired) choice = RecordingChoice.Discord;
+            Render();
+        }
+
+        public void SetDiscordAvailable(bool available)
+        {
+            discordAvailable = available;
+            if (!available && !paired && choice == RecordingChoice.Discord)
+            {
+                choice = RecordingChoice.Undecided;
+                if (step == 3) step = 2;
+            }
+            Render();
+        }
+
+        public void SetHandoffWaiting(bool value)
+        {
+            if (handoffWaiting == value) return;
+            handoffWaiting = value;
+            Render();
+        }
+
+        public void SetBusy(bool value)
+        {
+            if (busy == value) return;
+            busy = value;
+            Render();
+        }
+
+        private void SelectChoice(RecordingChoice selected)
+        {
+            choice = selected;
+            Render();
+        }
+
+        private void GoTo(int number)
+        {
+            step = number;
+            Render();
+            viewport.AutoScrollPosition = Point.Empty;
+            if (IsDiscordPairingStep && PairingStepOpened != null) PairingStepOpened(this, EventArgs.Empty);
+        }
+
+        private void Render()
+        {
+            progress.Text = "Step " + step + " of 3";
+            gamePage.Visible = step == 1;
+            choicePage.Visible = step == 2;
+            finishPage.Visible = step == 3;
+            heading.Text = step == 1 ? "Prepare Rocket League" : step == 2 ? "Choose where to save your stats" :
+                IsDiscordPairingStep ? "Connect to Discord" : "Record your first match";
+
+            gameDetail.Text = checking ? "Looking for Rocket League’s stats configuration…" :
+                !String.IsNullOrWhiteSpace(gameMessage) ? gameMessage :
+                configured ? "The game’s local stats feed is ready." : "Choose TAStatsAPI.ini or DefaultStatsAPI.ini from your Rocket League installation.";
+            browse.Visible = !checking && !configured;
+            browse.Enabled = !busy;
+            local.Checked = choice == RecordingChoice.Local;
+            discord.Checked = choice == RecordingChoice.Discord;
+            local.Enabled = !busy && !paired;
+            discord.Enabled = !busy && (paired || discordAvailable);
+            discordDetail.Text = paired ? "This PC is already paired with Norm." :
+                !discordAvailable ? "For manual pairing, finish local setup and use More options." :
+                handoffWaiting ? "Choose this to finish the private Discord link you opened." :
+                "Also send your player’s stats to Norm.";
+
+            if (!IsDiscordPairingStep)
+                finalDetail.Text = "Launch or restart Rocket League. In a match, choose yourself from the roster and click Use selected player.";
+            else if (paired)
+                finalDetail.Text = "This PC is paired. Play a match with your linked account, then check /rl stats in Discord.";
+            else if (handoffWaiting)
+                finalDetail.Text = "Check the player ID in the pairing prompt for the Discord link you opened.";
+            else if (linksEnabled)
+                finalDetail.Text = "On this PC, run /rl verify in your Discord server and open Norm’s private companion link.";
+            else
+                finalDetail.Text = "Let your browser open the companion when you link your Discord account.";
+            enable.Visible = IsDiscordPairingStep && !paired && !linksEnabled;
+            enable.Enabled = !busy;
+            linkDetail.Visible = IsDiscordPairingStep && !paired && linksEnabled;
+            linkDetail.Text = "Waiting for pairing…";
+            later.Visible = step == 1 && !checking && !configured;
+            later.Enabled = !busy;
+            back.Visible = step > 1;
+            back.Enabled = !busy;
+            next.Visible = step == 2 || (step == 1 && (checking || configured));
+            next.Enabled = !busy && (step == 1 ? !checking && configured : choice != RecordingChoice.Undecided);
+            done.Visible = step == 3;
+            done.Enabled = !busy && (choice == RecordingChoice.Local || paired);
+        }
+
+        private static void AddRow(TableLayoutPanel table, Control child)
+        {
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            table.Controls.Add(child, 0, table.RowCount++);
+        }
+
+        private static TableLayoutPanel Stack(TableLayoutPanel table, params Control[] contents)
+        {
+            table.ColumnCount = 1;
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            table.AutoSize = true;
+            table.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            table.Dock = DockStyle.Top;
+            table.Margin = Padding.Empty;
+            table.TabStop = false;
+            foreach (var child in contents) AddRow(table, child);
+            return table;
+        }
+
+        private static Label Caption(string text)
+        {
+            return new Label { Text = text, AutoSize = true, Dock = DockStyle.Top, UseMnemonic = false, Margin = new Padding(0, 0, 0, 8) };
+        }
+
+        private static RadioButton Choice(string name, string text)
+        {
+            return new ModeOption {
+                Name = name, Text = text, AutoSize = true, AutoCheck = false, TabStop = true, Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 2, 0, 2)
+            };
+        }
+
+        // WinForms sends a synthetic click when a radio gains focus. Tabbing through this choice
+        // should let the player read both modes before explicitly selecting one with Space or a click.
+        private sealed class ModeOption : RadioButton
+        {
+            private bool entering;
+            protected override void OnEnter(EventArgs e)
+            {
+                entering = true;
+                try { base.OnEnter(e); }
+                finally { entering = false; }
+            }
+            protected override void OnClick(EventArgs e)
+            {
+                if (!entering) base.OnClick(e);
+            }
+        }
+
+        private static CompanionButton Button(string name, string text, bool primary)
+        {
+            var button = new CompanionButton { Name = name, Text = text, Anchor = AnchorStyles.Left, Margin = new Padding(0, 2, 8, 4) };
+            CompanionStyle.StyleButton(button, primary);
+            return button;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                headingFont.Dispose();
+                compactTitleFont.Dispose();
+                titleFont.Dispose();
+            }
+        }
+    }
+}

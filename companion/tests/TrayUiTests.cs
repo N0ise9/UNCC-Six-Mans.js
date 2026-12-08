@@ -33,8 +33,10 @@ namespace NormCompanion
                 foreach (int rate in new[] { 60, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                CheckSetupChoices();
+                CheckExistingPlayerSetup(directory.FullName);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
-                Console.WriteLine("Companion loopback WebSocket capture, privacy, tray, player selection, restart, shutdown and browser association checks passed.");
+                Console.WriteLine("Companion setup wizard, loopback capture, privacy, tray, player selection, restart, shutdown and browser association checks passed.");
                 return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -123,6 +125,76 @@ namespace NormCompanion
         private static T Field<T>(CompanionWindow form, string name)
         {
             return (T)typeof(CompanionWindow).GetField(name, Private).GetValue(form);
+        }
+
+        private static T Named<T>(Control root, string name) where T : Control
+        {
+            return root.Controls.Find(name, true).OfType<T>().Single();
+        }
+
+        private static void CheckExistingPlayerSetup(string fixture)
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(fixture, "pre-wizard-profile")).FullName;
+            string marker = Path.Combine(directory, "setup-v1.state");
+            File.WriteAllText(Path.Combine(directory, "player-id.txt"), FixtureFeed.Selected);
+            using (var upgraded = new CompanionWindow(directory))
+            {
+                Field<NotifyIcon>(upgraded, "tray").Visible = false;
+                Expect(!upgraded.Controls.OfType<SetupWizard>().Any() && File.ReadAllText(marker) == "complete",
+                    "An established pre-wizard profile should open its dashboard after an upgrade");
+            }
+            File.WriteAllText(marker, "pending");
+            using (var interrupted = new CompanionWindow(directory))
+            {
+                Field<NotifyIcon>(interrupted, "tray").Visible = false;
+                Expect(interrupted.Controls.OfType<SetupWizard>().Any() && File.ReadAllText(marker) == "pending",
+                    "An interrupted first-run pairing must still require Finish setup");
+            }
+        }
+
+        private static void CheckSetupChoices()
+        {
+            int fileRequests = 0, linkRequests = 0, finishes = 0, pairingSteps = 0;
+            using (var host = new Form { Opacity = 0, ShowInTaskbar = false, ClientSize = new Size(440, 420) })
+            using (var wizard = new SetupWizard(() => fileRequests++, () => linkRequests++, () => finishes++, null))
+            {
+                host.Controls.Add(wizard);
+                host.Show();
+                wizard.PairingStepOpened += (s, e) => pairingSteps++;
+                var next = Named<Button>(wizard, "wizardContinue");
+                var later = Named<Button>(wizard, "wizardDeferGame");
+                var back = Named<Button>(wizard, "wizardBack");
+                var finish = Named<Button>(wizard, "wizardFinish");
+                var local = Named<RadioButton>(wizard, "wizardLocal");
+                var discord = Named<RadioButton>(wizard, "wizardDiscord");
+                var enable = Named<Button>(wizard, "wizardEnableLinks");
+                Expect(!next.Enabled && !later.Visible, "Detection must finish before setup can continue");
+                wizard.SetGameState(false, false, "No game found");
+                Named<Button>(wizard, "wizardChooseConfig").PerformClick();
+                Expect(fileRequests == 1 && later.Visible, "Missing game must offer manual configuration and explicit deferral");
+                later.PerformClick();
+                wizard.SetDiscordAvailable(false);
+                Expect(!discord.Enabled && local.Enabled && !next.Enabled, "Local setup must remain available without a relay");
+                local.PerformClick();
+                next.PerformClick();
+                Expect(finish.Enabled && !enable.Visible && linkRequests == 0, "Local setup must work without enabling links");
+                back.PerformClick();
+                wizard.SetDiscordAvailable(true);
+                discord.PerformClick();
+                next.PerformClick();
+                Expect(wizard.IsDiscordPairingStep && pairingSteps == 1 && enable.Visible && !finish.Enabled,
+                    "Discord setup must wait for the player to pair");
+                enable.PerformClick();
+                wizard.SetPairState(true, false);
+                Expect(linkRequests == 1 && !enable.Visible && !finish.Enabled, "Browser association alone must not complete pairing");
+                wizard.SetPairState(true, true);
+                wizard.SetBusy(true);
+                Expect(!back.Enabled && !finish.Enabled, "Navigation must wait for the active pairing operation");
+                wizard.SetBusy(false);
+                Expect(finish.Enabled && finish.Visible, "Confirmed pairing must allow completion");
+                finish.PerformClick();
+                Expect(finishes == 1, "Setup must only finish after the player explicitly chooses Finish setup");
+            }
         }
 
         private static async Task Until(Func<bool> condition, string description)
@@ -247,7 +319,8 @@ namespace NormCompanion
             File.WriteAllText(ini, "[TAGame.MatchStatsExporter_TA]\nPacketSendRate=0\nPort=0\nWebPort=" + port);
 
             const string selectedId = FixtureFeed.Selected;
-            for (int launch = 0; launch < 2; ++launch)
+            // First exit the wizard without finishing, then complete setup and restart the same installation.
+            for (int launch = -1; launch < 2; ++launch)
             {
                 Exception failure = null;
                 using (var form = new CompanionWindow(state, ini))
@@ -261,7 +334,40 @@ namespace NormCompanion
                     {
                         try
                         {
+                            if (launch <= 0)
+                            {
+                                var wizard = Named<SetupWizard>(form, "setupWizard");
+                                var next = Named<Button>(wizard, "wizardContinue");
+                                await Until(() => next.Enabled, "The wizard did not prepare the fixture config");
+                                Expect(wizard.Visible && Field<object>(form, "workerStop") == null &&
+                                    !Named<Panel>(form, "dashboard").Visible && Captures(state).Length == 0,
+                                    "Fresh setup must gate the dashboard and collector");
+                                string earlyLink = new string('Q', 43);
+                                form.OpenVerification(earlyLink);
+                                Expect(Field<string>(form, "pendingHandoff") == earlyLink && wizard.Visible,
+                                    "An early companion link must wait for the Discord setup step");
+                                next.PerformClick();
+                                Named<RadioButton>(wizard, "wizardLocal").PerformClick();
+                                next.PerformClick();
+                                var finish = Named<Button>(wizard, "wizardFinish");
+                                Expect(finish.Visible && finish.Enabled && Field<object>(form, "workerStop") == null,
+                                    "Local selection alone should not open the dashboard");
+                                if (launch == -1)
+                                {
+                                    form.Close();
+                                    Expect(!form.Visible && !form.IsDisposed, "Closing setup must hide it in the tray");
+                                    tray.ContextMenuStrip.Items[0].PerformClick();
+                                    Expect(finish.Visible && Field<object>(form, "workerStop") == null,
+                                        "Reopening from the tray must resume unfinished setup");
+                                    tray.ContextMenuStrip.Items[1].PerformClick();
+                                    return;
+                                }
+                                finish.PerformClick();
+                            }
                             await Until(() => Field<object>(form, "workerStop") != null, "Listener did not start");
+                            Expect(!form.Controls.Find("setupWizard", true).Any(w => w.Visible) &&
+                                Named<Panel>(form, "dashboard").Visible && Field<string>(form, "pendingHandoff") == null,
+                                "Completed setup must open the dashboard on this and future launches");
                             CheckWindowLayout(form);
                             Expect(Field<Label>(form, "config").Text.Contains("on port " + port), "Configured listener port");
                             var rate = Field<ComboBox>(form, "captureRate");

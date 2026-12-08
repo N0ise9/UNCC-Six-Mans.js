@@ -16,7 +16,8 @@
     <div class="wrap head-inner">
       <a class="brand" href="#top" aria-label="Norm Companion home"><img src="/companion-assets/norm.png" width="38" height="38" alt=""><span>Norm<span class="brand-secondary"> Companion</span></span></a>
       <nav aria-label="Page navigation">
-        <a href="#guide">Player guide</a>
+        <a href="#first-time-setup">First-time setup</a>
+        <a href="#guide">Link account</a>
         <a href="#questions">FAQ</a>
       </nav>
     </div>
@@ -38,19 +39,33 @@
         <p class="requires">Windows PC <span aria-hidden="true">·</span> .NET Framework 4.8</p>
       </div>
     </section>
-    <section class="record" aria-labelledby="record-title">
+    <section id="first-time-setup" class="setup" aria-labelledby="setup-title">
       <div class="wrap">
-        <h2 id="record-title">What gets recorded</h2>
-        <dl class="features">
-          <div><dt>Scoreboard</dt><dd>Your goals, shots, assists and saves, including the last score seen if you leave early.</dd></div>
-          <div><dt>On-field activity</dt><dd>Your touches, speed, boost and other game events when Rocket League provides them.</dd></div>
-          <div><dt>Match context</dt><dd>Team scores, time remaining and overtime alongside your stats. Other players’ names stay out of your history.</dd></div>
-        </dl>
+        <h2 id="setup-title">First-time setup</h2>
+        <p class="setup-intro">On the Windows PC where you play, save <a href="/download/Norm%20Companion%20App.exe" download>Norm Companion App.exe</a> in a folder you’ll keep. Double-click it to open the first-run wizard.</p>
+        <ol class="setup-steps">
+          <li>
+            <h3>Check the game feed</h3>
+            <p>The wizard finds your Steam or Epic installation and enables the local stats feed. When it’s ready, choose <strong>Continue</strong>. Launch or restart Rocket League so it picks up the settings.</p>
+            <details><summary>Can’t find the game settings?</summary><p>Click <strong>Choose Rocket League config…</strong>. In the game’s <strong>TAGame → Config</strong> folder, choose <strong>TAStatsAPI.ini</strong> if present, or <strong>DefaultStatsAPI.ini</strong>. If the game isn’t installed yet, choose <strong>Set up the game later</strong> and finish configuring it under <strong>More options</strong> before recording.</p></details>
+          </li>
+          <li>
+            <h3>Choose where to save</h3>
+            <p>Pick <strong>Record on this PC</strong> for a local match history, or <strong>Sync with Discord</strong> to also see your private totals in Discord. Choose <strong>Continue</strong>.</p>
+            <p>Want to pair later? You can go back, choose <strong>Record on this PC</strong>, and link to Discord later from the dashboard.</p>
+          </li>
+          <li>
+            <h3>Finish setup</h3>
+            <p><strong>Recording locally?</strong> Choose <strong>Finish setup</strong> now. During your first match, pick yourself from the roster and click <strong>Use selected player</strong>.</p>
+            <p><strong>Syncing with Discord?</strong> Choose <strong>Allow browser links to open this app</strong>. Run <code>/rl verify</code> and follow the <a href="#steam-verification">Steam</a> or <a href="#epic-verification">Epic Games</a> walkthrough. Confirm the player in the app, then choose <strong>Finish setup</strong>.</p>
+          </li>
+        </ol>
+        <p class="setup-result">After your first game, choose <strong>Open capture folder</strong> to see your recording. If you paired with Discord, give it a few minutes, then run <code>/rl stats</code> in the same server. Closing the window keeps the companion running. To exit, right-click Norm’s tray icon and choose <strong>Close</strong>.</p>
       </div>
     </section>
     <section id="guide" class="wrap account-guide" aria-labelledby="guide-title">
       <h2 id="guide-title">Link your Rocket League account</h2>
-      <p class="guide-intro">On the Windows PC where you play, download and run Norm Companion App. Keep the executable in a folder you’ll use again. In the app, check <strong>Allow browser links to open this app</strong>. Open Discord on that PC and go to a server where Norm’s private Rocket League stats are enabled.</p>
+      <p class="guide-intro">You can pair in the <a href="#first-time-setup">setup wizard</a> or later from the dashboard. Enable <strong>Allow browser links to open this app</strong> in the companion and open Discord on your gaming PC in a server with private Rocket League stats enabled.</p>
       <nav class="guide-links" aria-label="Choose your Rocket League platform">
         <a href="#steam-verification">I play on Steam</a>
         <a href="#epic-verification">I play on Epic Games</a>
@@ -79,10 +94,13 @@
       </div>
     </section>
     <div class="wrap guide-layout">
-      <section aria-labelledby="first-game-title">
-        <h2 id="first-game-title">See your first synced game</h2>
-        <p>Let the companion enable Rocket League’s stats feed, then launch or restart the game. Keep the companion running and play a match with the linked account. The app recognizes your player automatically.</p>
-        <p>After a few minutes, run <code>/rl stats</code> in the same Discord server to see your private totals. Sync starts with games recorded after pairing. To see recordings saved on your PC, choose <strong>Open capture folder</strong> in the app.</p>
+      <section aria-labelledby="record-title">
+        <h2 id="record-title">What gets recorded</h2>
+        <dl class="features">
+          <div><dt>Scoreboard</dt><dd>Your goals, shots, assists and saves, including the last score seen if you leave early.</dd></div>
+          <div><dt>On-field activity</dt><dd>Your touches, speed, boost and other game events when Rocket League provides them.</dd></div>
+          <div><dt>Match context</dt><dd>Team scores, time remaining and overtime alongside your stats. Other players’ names stay out of your history.</dd></div>
+        </dl>
       </section>
       <section id="questions" aria-labelledby="questions-title">
         <h2 id="questions-title">Common questions</h2>

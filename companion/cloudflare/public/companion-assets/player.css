@@ -51,9 +51,21 @@ h1 span { color: var(--lime); }
 .secondary:hover { background: #344635; }
 .requires { font-size: .76rem; color: #c8d2c6; margin-top: .8rem; }
 .requires span { padding: 0 .4rem; color: var(--lime); }
-.record { background: #1a231c; border-block: 1px solid var(--line); padding: 2.2rem 0 2.65rem; }
+.setup { background: #1a231c; border-block: 1px solid var(--line); padding-block: clamp(2rem, 4vw, 3.5rem); }
+.setup-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1.25rem, 3vw, 3rem); margin-top: 1.65rem; padding: 0; }
+.setup-steps li { margin-left: 1.5rem; padding-left: .25rem; }
+.setup-steps li::marker { color: var(--lime); font: 700 1.2rem var(--display); }
+.setup-steps h3 { font: 700 1.55rem/1.15 var(--display); }
+.setup-intro, .setup-steps p, .setup-result { margin-top: .55rem; color: var(--muted); font-size: .94rem; }
+.setup-intro { max-width: 69ch; margin-top: 1rem; }
+.setup strong { color: var(--ink); }
+.setup a { color: var(--lime); text-underline-offset: .2em; }
+.setup-steps details { margin-top: .75rem; }
+.setup-steps summary { padding-block: .55rem; }
+.setup-steps details p { margin: 0 0 .75rem; }
+.setup-result { border-top: 1px solid var(--line); margin-top: 1.4rem; padding-top: 1rem; }
 h2 { font: 700 clamp(2rem, 3vw, 2.9rem)/1.03 var(--display); letter-spacing: -.015em; }
-.features { display: grid; grid-template-columns: repeat(3,1fr); gap: 2.5rem; margin-top: 1.6rem; }
+.features { display: grid; gap: 1.25rem; margin-top: 1.6rem; }
 .features > div { border-left: 2px solid #7f9f5f; padding-left: 1rem; }
 dt, h3 { font-weight: 650; font-size: 1.04rem; }
 dd, details p { font-size: .93rem; color: var(--muted); margin-top: .35rem; }
@@ -98,8 +110,7 @@ footer { border-top: 1px solid var(--line); color: var(--muted); }
   h1 { font-size: clamp(3.8rem, 14vw, 5.6rem); margin-block: .8rem 1rem; }
   .lead { max-width: 35rem; }
   .actions { margin-top: 1.25rem; }
-  .record { padding-block: 1.75rem 2rem; }
-  .features, .guide-layout, .platform-guides { grid-template-columns: 1fr; }
+  .setup-steps, .guide-layout, .platform-guides { grid-template-columns: 1fr; }
   .features { gap: 1.15rem; margin-top: 1.4rem; }
   .guide-layout { gap: 2rem; }
 }

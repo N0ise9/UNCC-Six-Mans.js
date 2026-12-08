@@ -7,42 +7,43 @@ namespace NormCompanion
 {
     internal static class CompanionStyle
     {
-        public static Color Canvas { get { return SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(17, 23, 19); } }
-        public static Color Surface { get { return SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(28, 38, 31); } }
-        public static Color Ink { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(242, 244, 235); } }
-        public static Color Muted { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(184, 198, 186); } }
-        public static Color Accent { get { return SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(200, 243, 99); } }
-        public static Color Border { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(77, 98, 83); } }
+        public static Color Canvas { get { return SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(18, 22, 21); } }
+        public static Color Surface { get { return SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(29, 35, 32); } }
+        public static Color Ink { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(241, 245, 239); } }
+        public static Color Muted { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(180, 192, 184); } }
+        public static Color Accent { get { return SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(194, 233, 135); } }
+        public static Color Border { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(76, 89, 80); } }
+        public static Color Divider { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(56, 66, 60); } }
 
         public static void StyleButton(Button button, bool primary)
         {
             button.AutoSize = true;
             button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            button.Padding = new Padding(9, 3, 9, 3);
-            button.FlatStyle = SystemInformation.HighContrast ? FlatStyle.System : FlatStyle.Flat;
-            if (SystemInformation.HighContrast) return;
+            button.Padding = new Padding(11, 4, 11, 4);
+            var themed = button as CompanionButton;
+            if (themed != null) themed.Primary = primary;
+            if (SystemInformation.HighContrast)
+            {
+                button.FlatStyle = FlatStyle.System;
+                button.ForeColor = SystemColors.ControlText;
+                button.BackColor = SystemColors.Control;
+                return;
+            }
+            button.FlatStyle = FlatStyle.Flat;
             button.BackColor = primary ? Accent : Surface;
             button.ForeColor = primary ? Canvas : Ink;
             button.FlatAppearance.BorderColor = primary ? Accent : Border;
-            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(220, 252, 148) : Color.FromArgb(49, 65, 54);
-            button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(171, 212, 78) : Color.FromArgb(58, 75, 62);
-            // WinForms paints disabled flat-button text with a system gray chosen for light surfaces.
-            button.Paint += (s, e) => {
-                if (button.Enabled || SystemInformation.HighContrast) return;
-                var inside = Rectangle.Inflate(button.ClientRectangle, -1, -1);
-                using (var fill = new SolidBrush(Surface)) e.Graphics.FillRectangle(fill, inside);
-                TextRenderer.DrawText(e.Graphics, button.Text, button.Font, inside, Muted,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            };
+            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(213, 243, 165) : Color.FromArgb(44, 54, 47);
+            button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(169, 208, 111) : Color.FromArgb(58, 70, 62);
         }
     }
 
     internal sealed partial class CompanionWindow
     {
         private readonly Font dashboardFont = new Font("Segoe UI", 10);
-        private readonly Font titleFont = new Font("Segoe UI", 23, FontStyle.Bold);
-        private readonly Font compactTitleFont = new Font("Segoe UI", 17, FontStyle.Bold);
-        private readonly Font sectionFont = new Font("Segoe UI", 13, FontStyle.Bold);
+        private readonly Font titleFont = new Font("Segoe UI Semibold", 15, FontStyle.Regular);
+        private readonly Font statusFont = new Font("Segoe UI Semibold", 16, FontStyle.Regular);
+        private readonly Font sectionFont = new Font("Segoe UI Semibold", 12, FontStyle.Regular);
         private readonly TableLayoutPanel rosterActions = Column();
         private Bitmap mascot;
 
@@ -85,49 +86,68 @@ namespace NormCompanion
 
         private TableLayoutPanel Header()
         {
-            var header = Column();
-            header.ColumnCount = 2;
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
-            header.RowCount = 1;
-            header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            header.BackColor = SystemInformation.HighContrast ? CompanionStyle.Surface : Color.FromArgb(38, 57, 43);
-            header.Padding = new Padding(18, 11, 14, 11);
-            var text = Column();
-            text.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            text.Dock = DockStyle.None;
+            var bar = Column();
+            bar.ColumnCount = 3;
+            bar.ColumnStyles.Clear();
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.Margin = new Padding(0, 0, 0, 14);
+            using (Stream stream = typeof(CompanionWindow).Assembly.GetManifestResourceStream("NormCompanion.Mascot.png"))
+            using (var source = new Bitmap(stream)) mascot = new Bitmap(source);
+            bar.Controls.Add(new PictureBox {
+                Image = mascot, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(36, 36),
+                Anchor = AnchorStyles.Left, TabStop = false, Margin = new Padding(0, 0, 7, 0)
+            }, 0, 0);
             var title = TextLabel(Application.ProductName);
             title.Font = titleFont;
+            title.Anchor = AnchorStyles.Left;
             title.Margin = Padding.Empty;
-            status.ForeColor = SystemInformation.HighContrast ? CompanionStyle.Ink : CompanionStyle.Accent;
-            status.Margin = new Padding(1, 3, 0, 0);
-            AddRow(text, title);
-            AddRow(text, status);
-            header.Controls.Add(text, 0, 0);
-            using (Stream stream = typeof(CompanionWindow).Assembly.GetManifestResourceStream("NormCompanion.Mascot.png"))
-            using (var original = new Bitmap(stream))
-                mascot = new Bitmap(original);
-            var portrait = new PictureBox {
-                Image = mascot, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(84, 76),
-                Anchor = AnchorStyles.Right, TabStop = false, Margin = Padding.Empty
+            bar.Controls.Add(title, 1, 0);
+            if (BrowserLaunch.VerifiedRelay() != null)
+            {
+                var guide = new LinkLabel {
+                    Name = "setupGuide", Text = "Setup guide", AutoSize = true, Anchor = AnchorStyles.Right,
+                    LinkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : CompanionStyle.Muted,
+                    ActiveLinkColor = CompanionStyle.Accent, LinkBehavior = LinkBehavior.HoverUnderline,
+                    Margin = new Padding(6, 0, 0, 0), TabStop = true
+                };
+                guide.LinkClicked += (s, e) => OpenSetupGuide();
+                bar.Controls.Add(guide, 2, 0);
+            }
+            return bar;
+        }
+
+        private TableLayoutPanel GameCapture()
+        {
+            var banner = new CaptureBanner {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+                MinimumSize = new Size(0, 105), Padding = new Padding(20, 15, 16, 16),
+                Margin = new Padding(0, 0, 0, 12), ColumnCount = 2, TabStop = false
             };
-            header.Controls.Add(portrait, 1, 0);
-            header.SizeChanged += (s, e) => {
-                bool compact = header.ClientSize.Width < 29 * dashboardFont.Height;
-                title.Font = compact ? compactTitleFont : titleFont;
-                header.ColumnStyles[1].Width = compact ? 52 : 88;
-                portrait.Size = compact ? new Size(50, 50) : new Size(84, 76);
-            };
-            return header;
+            banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
+            banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+            var caption = TextLabel("Game capture");
+            caption.BackColor = Color.Transparent;
+            caption.ForeColor = SystemInformation.HighContrast ? CompanionStyle.Ink : CompanionStyle.Accent;
+            caption.Margin = new Padding(0, 0, 0, 3);
+            status.BackColor = Color.Transparent;
+            status.Font = statusFont;
+            status.ForeColor = CompanionStyle.Ink;
+            status.Margin = Padding.Empty;
+            AddRow(banner, caption);
+            AddRow(banner, status);
+            return banner;
         }
 
         private void BuildDashboard(CheckBox browserLaunch)
         {
             BackColor = CompanionStyle.Canvas;
             ForeColor = CompanionStyle.Ink;
-            var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, TabStop = false };
+            var viewport = dashboard;
             Controls.Add(viewport);
             var page = Column();
-            page.Padding = new Padding(16, 14, 16, 10);
+            page.Padding = new Padding(18, 14, 18, 12);
             // A scrollbar can wrap labels again before WinForms finishes measuring its scroll range.
             bool layoutPending = false;
             EventHandler syncPageHeight = (s, e) => {
@@ -144,12 +164,13 @@ namespace NormCompanion
             page.SizeChanged += syncPageHeight;
             viewport.Controls.Add(page);
             AddRow(page, Header());
+            AddRow(page, GameCapture());
 
             var disclosure = TextLabel("Saves your stats and anonymous match context locally. To exit, choose Close from the tray.");
             disclosure.Name = "captureDisclosure";
             disclosure.ForeColor = CompanionStyle.Muted;
             disclosure.Margin = new Padding(2, 7, 2, 11);
-            AddRow(page, disclosure);
+
 
             var player = Section("Rocket League player");
             owner.ForeColor = CompanionStyle.Muted;
@@ -172,7 +193,17 @@ namespace NormCompanion
             rosterActions.Controls.Add(usePlayer, 1, 0);
             rosterActions.Visible = false;
             AddRow(player, rosterActions);
-            AddRow(page, player);
+            var accounts = new ThemeCard {
+                ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+                Margin = new Padding(0, 0, 0, 8), Padding = new Padding(16, 5, 16, 5)
+            };
+            accounts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            player.Margin = Padding.Empty;
+            player.Padding = new Padding(0, 8, 0, 8);
+            AddRow(accounts, player);
+            AddRow(accounts, new Panel {
+                Height = 1, Dock = DockStyle.Top, BackColor = CompanionStyle.Divider, Margin = Padding.Empty
+            });
 
             var discord = Section("Discord sync");
             syncStatus.ForeColor = CompanionStyle.Muted;
@@ -186,12 +217,15 @@ namespace NormCompanion
             disconnect.Anchor = AnchorStyles.Left;
             disconnect.Visible = false;
             AddRow(discord, disconnect);
-            AddRow(page, discord);
+            discord.Margin = Padding.Empty;
+            discord.Padding = new Padding(0, 8, 0, 8);
+            AddRow(accounts, discord);
+            AddRow(page, accounts);
 
-            var folder = new Button();
+            var folder = new CompanionButton();
             SetButton(folder, "Open capture folder", (s, e) => OpenCaptureFolder(), true);
             var options = AdvancedOptions();
-            var more = new Button { Name = "moreOptions" };
+            var more = new CompanionButton { Name = "moreOptions" };
             bool expanded = false;
             SetButton(more, "More options", (s, e) => {
                 expanded = !expanded;
@@ -201,6 +235,7 @@ namespace NormCompanion
             });
             AddRow(page, Actions(folder, more));
             AddRow(page, options);
+            AddRow(page, disclosure);
         }
 
         private TableLayoutPanel AdvancedOptions()
@@ -225,7 +260,7 @@ namespace NormCompanion
             AddRow(game, Actions(rateLabel, captureRate, chooseConfig));
             AddRow(options, game);
             var manual = Section("Manual player setup");
-            var refresh = new Button();
+            var refresh = new CompanionButton();
             SetButton(refresh, "Refresh roster", (s, e) => { RefreshView(); PopulatePlayers(); });
             SetButton(forgetPlayer, "Reset player", async (s, e) => await ChangeOwnerAsync(null));
             SetButton(pair, "Pair with Norm…", async (s, e) => await PairAsync());
@@ -261,7 +296,7 @@ namespace NormCompanion
             if (mascot != null) mascot.Dispose();
             dashboardFont.Dispose();
             titleFont.Dispose();
-            compactTitleFont.Dispose();
+            statusFont.Dispose();
             sectionFont.Dispose();
         }
     }
