@@ -64,10 +64,16 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .setName("rl")
     .setDescription("Manage your private Rocket League stats from Norm Companion App.")
     .addSubcommand((sub) =>
-      sub.setName("verify").setDescription("Link your game account and open Norm Companion App.")
-        .addStringOption((option) => option.setName("epic_id")
-          .setDescription("Your 32-character Epic Games Account ID, if you play through Epic.")
-          .setMaxLength(64).setRequired(false))
+      sub
+        .setName("verify")
+        .setDescription("Link your game account and open Norm Companion App.")
+        .addStringOption((option) =>
+          option
+            .setName("epic_id")
+            .setDescription("Your 32-character Epic Games Account ID, if you play through Epic.")
+            .setMaxLength(64)
+            .setRequired(false)
+        )
     )
     .addSubcommand((sub) =>
       sub
