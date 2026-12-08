@@ -12,6 +12,12 @@ Each guild is isolated from the others:
 
 The bot uses one shared Discord client and one shared outbound work scheduler so post-ack message edits, follow-up replies, and status updates stay coordinated across guilds.
 
+## Norm Companion App
+
+Norm Companion App is an optional Windows tray app that records the selected player's Rocket League stats across games. Players can pair it with a server for private stat lookups. Early departures produce partial recordings. Six Mans results and MMR still come from the manual reporting buttons.
+
+Build it with `npm run package:companion`. The portable player download is `release/companion/Norm Companion App.exe`. The setup guide covers enrollment, privacy, deployment of the public HTTPS relay, and the dedicated stats database. [Norm Companion App setup](companion/README.md)
+
 ## What Norm Is
 
 Norm boots once and reads per-guild setup from `.guild-instance-config.json`.

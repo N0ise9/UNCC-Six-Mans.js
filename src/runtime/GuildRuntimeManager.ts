@@ -17,7 +17,8 @@ import { createPrismaClient } from "../prisma";
 import AsyncMutex from "../utils/AsyncMutex";
 import { waitForAllPromises } from "../utils";
 import { ActiveMatchCreated } from "../domain/match";
-import { handleEasterEggSlashInteraction } from "../controllers/EasterEggs";
+import { answerPrivateStatsQuestion, handleEasterEggSlashInteraction } from "../controllers/EasterEggs";
+import { playerId as isRocketPlayerId } from "../services/companionProtocol";
 import { Team } from "../types/common";
 import MessageBuilder, { MenuCustomID } from "../utils/MessageHelper/MessageBuilder";
 import { ButtonCustomID } from "../utils/MessageHelper/CustomButtons";
@@ -37,6 +38,7 @@ import { reconcileTrackedMessages } from "./reconcileTrackedMessages";
 import { createScheduledCommandResponder } from "./createScheduledCommandResponder";
 import { handleSixMansRoleCommand } from "./SixMansRole";
 import { QueueRolePing } from "./QueueRolePing";
+import { RocketStats } from "./RocketStats";
 import {
   calculateMMR,
   calculateProbability,
@@ -162,9 +164,11 @@ export class GuildRuntimeManager {
     private readonly scheduler: DiscordWorkScheduler,
     private readonly apiStatusRuntime?: ApiStatusRuntime,
     private readonly prismaStudioManager: PrismaStudioManager = new PrismaStudioManager(),
-    private readonly prismaStudioAccessGate: PrismaStudioAccessGate = new PrismaStudioAccessGate()
+    private readonly prismaStudioAccessGate: PrismaStudioAccessGate = new PrismaStudioAccessGate(),
+    private readonly rocketStats: RocketStats = new RocketStats(configStore)
   ) {
     this.queueRolePing = new QueueRolePing(configStore, scheduler);
+    if (this.rocketStats.configured) this.rocketStats.start();
   }
 
   private formatGuildLogLabel(guildId: string, guildName?: string): string {
@@ -196,6 +200,7 @@ export class GuildRuntimeManager {
   }
 
   async dispose(): Promise<void> {
+    await this.rocketStats.dispose();
     for (const timer of this.queueTimers.values()) {
       clearInterval(timer);
     }
@@ -266,6 +271,12 @@ export class GuildRuntimeManager {
     if (interaction.commandName === "setup") {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await this.handleSetupCommand(interaction);
+      return;
+    }
+
+    if (interaction.commandName === "rl") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await this.handleRocketStats(interaction, interaction.guildId);
       return;
     }
 
@@ -380,6 +391,17 @@ export class GuildRuntimeManager {
         return;
       }
 
+      if (interaction.options.getBoolean("private_stats") === true) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!context.config.rocketLeagueStats || !this.rocketStats.configured) {
+          await interaction.editReply("Private Rocket League stats are unavailable in this server.");
+          return;
+        }
+        await answerPrivateStatsQuestion(context, interaction, () =>
+          this.rocketStats.stats(context.guildId, interaction.user.id)
+        );
+        return;
+      }
       logInteractionAudit({
         action: "/norm",
         guildId: interaction.guildId,
@@ -484,6 +506,7 @@ export class GuildRuntimeManager {
             `Guild: ${config.guildId}`,
             `Enabled: ${config.enabled}`,
             `Role pings: ${config.enableRolePing ?? false}`,
+            `Private Rocket League stats: ${config.rocketLeagueStats === true}`,
             `Match types: ${config.enabledMatchSizes.map((matchSize) => formatMatchSizeLabel(matchSize)).join(", ")}`,
             `Queue channel: ${config.queueChannelId}`,
             `Leaderboard channel: ${config.leaderboardChannelId}`,
@@ -499,7 +522,12 @@ export class GuildRuntimeManager {
       }
       case "disable": {
         const config = this.configStore.disableGuild(interaction.guildId);
+        const revoked = await this.revokeGuildStats(interaction.guildId);
         await this.reloadContext(interaction.guildId);
+        if (!revoked) {
+          await responder.edit("Guild disabled locally. Retry /setup disable to finish revoking stats access.");
+          return;
+        }
         await responder.edit(config ? "Guild configuration disabled." : "No guild configuration was found.");
         return;
       }
@@ -550,6 +578,8 @@ export class GuildRuntimeManager {
           leaderboardChannelId: leaderboardChannel?.id ?? existingConfig?.leaderboardChannelId,
           openAiConversationId: conversationId ?? existingConfig?.openAiConversationId,
           queueChannelId: queueChannel?.id ?? existingConfig?.queueChannelId,
+          rocketLeagueStats: interaction.options.getBoolean("rocket_league_stats")
+            ?? existingConfig?.rocketLeagueStats ?? false,
         };
 
         const missingFields = getMissingRequiredSetupFields(mergedInput);
@@ -575,10 +605,17 @@ export class GuildRuntimeManager {
           leaderboardChannelId: mergedInput.leaderboardChannelId!,
           openAiConversationId: mergedInput.openAiConversationId,
           queueChannelId: mergedInput.queueChannelId!,
+          rocketLeagueStats: mergedInput.rocketLeagueStats,
         };
 
         this.configStore.setGuildConfig(input);
+        const revoked = interaction.options.getBoolean("rocket_league_stats") !== false ||
+          await this.revokeGuildStats(interaction.guildId);
         const reloadFailure = await this.reloadContext(interaction.guildId);
+        if (!revoked) {
+          await responder.edit("Stats disabled. Retry /setup set rocket_league_stats:False to finish revocation.");
+          return;
+        }
         if (reloadFailure) {
           await responder.edit(`Guild configuration saved, but the runtime failed to load: ${reloadFailure.message}`);
           return;
@@ -587,6 +624,66 @@ export class GuildRuntimeManager {
         await responder.edit("Guild configuration saved and runtime refreshed.");
         return;
       }
+    }
+  }
+
+  private async revokeGuildStats(guildId: string): Promise<boolean> {
+    if (!this.rocketStats.configured) return true;
+    try {
+      await this.rocketStats.disableGuild(guildId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleRocketStats(interaction: ChatInputCommandInteraction, guildId: string): Promise<void> {
+    const responder = createScheduledCommandResponder(interaction, this.scheduler, "private-stats");
+    const action = interaction.options.getSubcommand();
+    let reply: string;
+    try {
+      const memberAction = action === "authorize" || action === "revoke";
+      const isRevocation = action === "revoke" || action === "unlink";
+      const config = !isRevocation && this.rocketStats.configured ? this.configStore.getGuildConfig(guildId) : null;
+      if (!this.rocketStats.configured) {
+        reply = "Private Rocket League sync is unavailable on this bot host.";
+      } else if (memberAction && !await this.hasSetupBotAdminRole(interaction)) {
+        reply = "You need the Bot Admin role to manage verified game identities.";
+      } else if (action === "revoke") {
+        await this.rocketStats.unlink(guildId, interaction.options.getUser("member", true).id);
+        reply = "Private stats access revoked for that member.";
+      } else if (action === "unlink") {
+        await this.rocketStats.unlink(guildId, interaction.user.id);
+        reply = "Norm Companion App is disconnected from this server.";
+      } else if (!config?.enabled || !config.rocketLeagueStats) {
+        reply = "Private Rocket League stats are disabled for this server.";
+      } else if (action === "authorize") {
+        const member = interaction.options.getUser("member", true);
+        const playerId = interaction.options.getString("player_id", true).trim();
+        if (member.bot || !interaction.options.getMember("member") || !isRocketPlayerId(playerId)) {
+          reply = "Select a server member and provide their verified full Rocket League PrimaryId.";
+        } else {
+          await this.rocketStats.authorize(guildId, member.id, playerId);
+          reply = "Game identity authorized. The member can run /rl pair privately.";
+        }
+      } else if (action === "pair") {
+        const code = await this.rocketStats.pair(guildId, interaction.user.id);
+        reply = `Paste this private pairing code into Norm Companion App.\n\`\`\`\n${code}\n\`\`\``;
+      } else if (action === "stats") {
+        reply = await this.rocketStats.stats(guildId, interaction.user.id);
+      } else {
+        reply = "Unknown Rocket League command.";
+      }
+    } catch {
+      reply = action === "pair"
+        ? "Could not create a pairing code. Ask a Bot Admin to verify your account, then try again."
+        : "Could not complete your private stats request. Please try again.";
+    }
+    try {
+      await responder.edit({ allowedMentions: { parse: [] }, content: reply });
+    } catch {
+      // Discord errors can carry the original request body, including a pairing code.
+      throw new Error("The private Rocket League reply could not be delivered.");
     }
   }
 
@@ -1230,7 +1327,9 @@ export class GuildRuntimeManager {
     const teams = await context.repositories.activeMatch.getAllBrokenQueueVotersInActiveMatch(interaction.user.id);
     const currentMatch = await getActiveMatch(context, interaction.user.id);
     const event = await context.repositories.event.getCurrentEvent();
-    const payload = await MessageBuilder.voteBrokenQueueMessage(currentMatch, teams, brokenQueueVotes, event.mmrMult);
+    const payload = await MessageBuilder.voteBrokenQueueMessage(
+      currentMatch, teams, brokenQueueVotes, event.mmrMult, context.config.rocketLeagueStats === true
+    );
 
     postCommitEffects.push(() => this.editMatchSurface(context, message, payload));
 
@@ -1388,7 +1487,9 @@ export class GuildRuntimeManager {
     }
 
     const previousEmbed = message.embeds[0];
-    const payload = MessageBuilder.reportedTeamButtons(interaction, EmbedBuilder.from(previousEmbed));
+    const payload = MessageBuilder.reportedTeamButtons(
+      interaction, EmbedBuilder.from(previousEmbed), context.config.rocketLeagueStats === true
+    );
     postCommitEffects.push(() => this.editMatchSurface(context, message, payload));
 
     return {
@@ -1403,7 +1504,9 @@ export class GuildRuntimeManager {
     activeMatch: ActiveMatchCreated
   ): Promise<void> {
     const event = await context.repositories.event.getCurrentEvent();
-    const payload = await MessageBuilder.activeMatchMessage(activeMatch, event.mmrMult);
+    const payload = await MessageBuilder.activeMatchMessage(
+      activeMatch, event.mmrMult, context.config.rocketLeagueStats === true
+    );
     void this.scheduler
       .enqueue(async () => await sourceMessage.reply(payload), {
         label: "match-send",

@@ -65,7 +65,7 @@ describe("registerAllSlashCommands", () => {
     const [, payload] = put.mock.calls[0] ?? [];
     const commands = (payload as { body: Array<{ name: string }> }).body;
 
-    expect(commands.map((command) => command.name)).toEqual(["setup", "kick", "clear", "6mans", "prisma", "norm"]);
+    expect(commands.map((command) => command.name)).toEqual(["setup", "kick", "clear", "6mans", "prisma", "norm", "rl"]);
   });
 
   it.each(["startup", "guild join"])("clears the default /setup permission restriction on %s", async (registration) => {
@@ -102,6 +102,7 @@ describe("registerAllSlashCommands", () => {
         expect.objectContaining({ name: "file1" }),
         expect.objectContaining({ name: "file2" }),
         expect.objectContaining({ name: "file3" }),
+        expect.objectContaining({ name: "private_stats", type: ApplicationCommandOptionType.Boolean, required: false }),
       ])
     );
     expect(options).toEqual(expect.not.arrayContaining([expect.objectContaining({ name: "image1" })]));
@@ -139,6 +140,7 @@ describe("registerAllSlashCommands", () => {
       "database_url",
       "api_status_channel",
       "conversation_id",
+      "rocket_league_stats",
       "enable_role_ping",
       ...Array.from({ length: 12 }, (_, index) => `enable_${index + 1}v${index + 1}`),
     ]);

@@ -19,6 +19,7 @@ import { GuildRuntimeManager, logInteractionAudit } from "../GuildRuntimeManager
 import { DiscordWorkScheduler } from "../DiscordWorkScheduler";
 import { PrismaStudioManager } from "../PrismaStudioManager";
 import { ApiStatusRuntime } from "../ApiStatusRuntime";
+import type { RocketStats } from "../RocketStats";
 import { GuildContext, GuildInstanceConfig } from "../types";
 import { runClientReadyStartup } from "../runClientReadyStartup";
 
@@ -215,6 +216,127 @@ function createSetupInteraction(options?: {
 }
 
 describe("GuildRuntimeManager", () => {
+  it("answers a private stats prompt without adding the user's data to the shared OpenAI conversation", async () => {
+    const context = createContext("guild-1");
+    context.config.rocketLeagueStats = true;
+    const charge = jest.fn();
+    context.configStore = { addConversationUsage: charge } as unknown as GuildConfigStore;
+    const create = jest.fn(async () => ({
+      output_text: "a".repeat(2200),
+      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+    }));
+    context.openai = { responses: { create } } as unknown as OpenAI;
+    const sync = { configured: true, start: jest.fn(), dispose: jest.fn(), stats: jest.fn(async () => "4 goals") };
+    const manager = new GuildRuntimeManager(
+      {} as Client,
+      context.openai,
+      context.configStore,
+      context.scheduler,
+      undefined,
+      undefined,
+      undefined,
+      sync as unknown as RocketStats
+    );
+    jest.spyOn(manager, "ensureContext").mockResolvedValue(context);
+    const shared = jest.spyOn(EasterEggsController, "handleEasterEggSlashInteraction");
+    const interaction = {
+      channelId: "guild-1-chat",
+      commandName: "norm",
+      deferReply: jest.fn(),
+      editReply: jest.fn(),
+      followUp: jest.fn(),
+      guildId: "guild-1",
+      id: "private-chat",
+      options: { getBoolean: () => true, getString: () => "How many goals?", getAttachment: () => null },
+      user: { id: "private-member", username: "private-username" },
+    };
+    try {
+      await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(sync.stats).toHaveBeenCalledWith("guild-1", "private-member");
+      expect(shared).not.toHaveBeenCalled();
+      const [request, options] = (create.mock.calls as unknown as [Record<string, unknown>, unknown][])[0];
+      expect(options).toEqual({ maxRetries: 0 });
+      expect(request).toMatchObject({
+        model: "gpt-6.2-astra",
+        store: false,
+        input: [
+          { role: "developer", content: "4 goals" },
+          { role: "user", content: "How many goals?" },
+        ],
+      });
+      for (const key of ["conversation", "previous_response_id", "tools"]) expect(request).not.toHaveProperty(key);
+      expect(JSON.stringify(request)).not.toContain("private-member");
+      expect(charge).toHaveBeenCalledWith("private-stats:guild-1", { costMicros: 160, tokens: 12 });
+      expect(interaction.editReply).toHaveBeenCalledTimes(1);
+      expect(interaction.followUp).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
+      context.config.rocketLeagueStats = false;
+      await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
+      expect(sync.stats).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it("keeps Rocket League commands private, binds only verified members, and revokes while disabled", async () => {
+    const config = { ...createConfig("guild-1"), rocketLeagueStats: false };
+    const store = { getGuildConfig: () => config } as unknown as GuildConfigStore;
+    const stats = {
+      configured: true,
+      start: jest.fn(),
+      dispose: jest.fn(async () => undefined),
+      authorize: jest.fn(async () => undefined),
+      pair: jest.fn(async () => "private-test-code"),
+      stats: jest.fn(async () => "Private personal totals"),
+      unlink: jest.fn(async () => undefined),
+    };
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, store, new DiscordWorkScheduler(1, 0),
+      undefined, undefined, undefined, stats as unknown as RocketStats);
+    async function command(action: string, admin = false) {
+      const base = createSetupInteraction({ memberRoleNames: admin ? ["Bot Admin"] : [] });
+      const interaction = {
+        ...base,
+        commandName: "rl",
+        deferReply: jest.fn(async () => undefined),
+        editReply: jest.fn(async (_payload: { content: string }) => undefined),
+        user: { id: "caller" },
+        options: {
+          getSubcommand: () => action,
+          getUser: () => ({ id: "verified", bot: false }),
+          getMember: () => ({ id: "verified" }),
+          getString: () => "Epic|123|0",
+        },
+      };
+      await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
+      expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      return interaction.editReply.mock.calls[0][0].content;
+    }
+    try {
+      expect(await command("stats")).toContain("disabled");
+      expect(stats.stats).not.toHaveBeenCalled();
+      config.rocketLeagueStats = true;
+      expect(await command("authorize")).toContain("Bot Admin");
+      expect(stats.authorize).not.toHaveBeenCalled();
+      await command("authorize", true);
+      expect(stats.authorize).toHaveBeenCalledWith("guild-1", "verified", "Epic|123|0");
+      expect(await command("pair")).toContain("private-test-code");
+      expect(stats.pair).toHaveBeenCalledWith("guild-1", "caller");
+      expect(await command("stats")).toBe("Private personal totals");
+      expect(stats.stats).toHaveBeenCalledWith("guild-1", "caller");
+      stats.pair.mockRejectedValueOnce(new Error("private-error-payload"));
+      expect(await command("pair")).not.toContain("private-error-payload");
+      config.rocketLeagueStats = false;
+      await command("unlink");
+      expect(stats.unlink).toHaveBeenLastCalledWith("guild-1", "caller");
+      await command("revoke");
+      expect(stats.unlink).toHaveBeenCalledTimes(1);
+      await command("revoke", true);
+      expect(stats.unlink).toHaveBeenLastCalledWith("guild-1", "verified");
+    } finally {
+      await manager.dispose();
+    }
+  });
   it("prepares startup queue surfaces before registering slash commands and loading guild contexts", async () => {
     const calls: string[] = [];
     const runtimeManager = {
@@ -1057,6 +1179,7 @@ describe("GuildRuntimeManager", () => {
 
       expect(configStore.getGuildConfigResult).toHaveBeenCalledWith("guild-1");
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat-new",
@@ -1096,6 +1219,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: undefined,
@@ -1166,6 +1290,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: "guild-1-status-old",
         chatChannelId: "guild-1-chat",
@@ -1209,6 +1334,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: "guild-1-status-old",
         chatChannelId: "guild-1-chat",
@@ -1250,6 +1376,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: "guild-1-status-new",
         chatChannelId: "guild-1-chat",
@@ -1295,6 +1422,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat",
@@ -1336,6 +1464,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat",
@@ -1440,6 +1569,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSetupCommand(interaction);
 
       expect(configStore.setGuildConfig).toHaveBeenCalledWith({
+        rocketLeagueStats: false,
         enableRolePing: false,
         apiStatusChannelId: undefined,
         chatChannelId: "guild-1-chat",
@@ -1626,6 +1756,7 @@ describe("GuildRuntimeManager", () => {
       commandName: "norm",
       deferReply: jest.fn(async () => undefined),
       guildId: "guild-1",
+      options: { getBoolean: () => null },
       user: {
         username: "Destroyer",
       },

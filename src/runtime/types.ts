@@ -25,6 +25,7 @@ export interface EncryptedValue {
 }
 
 export interface GuildInstanceStoredConfig {
+  rocketLeagueStats?: boolean;
   apiStatusChannelId?: string;
   chatChannelId?: string;
   createdAt: string;
@@ -43,6 +44,7 @@ export interface GuildInstanceStoredConfig {
 }
 
 export interface GuildInstanceConfig {
+  rocketLeagueStats?: boolean;
   apiStatusChannelId?: string;
   chatChannelId?: string;
   createdAt: string;
@@ -61,6 +63,7 @@ export interface GuildInstanceConfig {
 }
 
 export interface GuildConfigUpsertInput {
+  rocketLeagueStats?: boolean;
   apiStatusChannelId?: string;
   chatChannelId?: string;
   databaseUrl: string;

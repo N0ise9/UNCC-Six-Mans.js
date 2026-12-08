@@ -112,6 +112,7 @@ export class GuildConfigStore {
       ...file.guilds[index],
       enabled: false,
       enabledMatchSizes: normalizeEnabledMatchSizes(file.guilds[index]?.enabledMatchSizes),
+      rocketLeagueStats: false,
       updatedAt: new Date().toISOString(),
     };
     file.guilds[index] = updated;
@@ -140,6 +141,7 @@ export class GuildConfigStore {
       openAiConversationId: input.openAiConversationId ?? previous?.openAiConversationId,
       queueChannelId: input.queueChannelId,
       queueMessageId: previous?.queueMessageId,
+      rocketLeagueStats: input.rocketLeagueStats ?? previous?.rocketLeagueStats ?? false,
       updatedAt: now,
     };
 
@@ -367,6 +369,7 @@ function normalizeLegacyGuildEntry(entry: GuildInstanceStoredConfig): GuildInsta
     openAiConversationId: entry.openAiConversationId,
     queueChannelId: entry.queueChannelId,
     queueMessageId: entry.queueMessageId,
+    rocketLeagueStats: entry.rocketLeagueStats === true,
     updatedAt: entry.updatedAt,
   };
 }

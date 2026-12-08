@@ -108,6 +108,10 @@ for (const fileName of [".env.sample", "README.md"]) {
   }
 }
 
+// Keep the companion guide linked from the portable README available alongside it.
+fs.mkdirSync(path.join(packageDirectory, "companion"), { recursive: true });
+fs.copyFileSync(path.join(rootDirectory, "companion", "README.md"), path.join(packageDirectory, "companion", "README.md"));
+
 const postjectCliPath = require.resolve("postject/dist/cli.js");
 const injectResult = spawnSync(
   process.execPath,

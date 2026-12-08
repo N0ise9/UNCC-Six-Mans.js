@@ -1,5 +1,5 @@
 /* eslint-disable max-len */
-import { ChatInputCommandInteraction } from "discord.js";
+import { ChatInputCommandInteraction, MessageFlags } from "discord.js";
 import type { ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
 import * as fs from "fs";
 import { GuildContext } from "../runtime/types";
@@ -17,6 +17,7 @@ export const EASTER_EGG_SLASH_COMMANDS = {
   Norm: "norm",
 } as const;
 
+const normModel = "gpt-6.2-astra";
 const systemMessage =
   "Your name is Norm and you're a Discord bot. For all replies and any individual you address in your messages, prefix the Discord ID with '<@' and suffix with '>' so that it pings them in Discord. You generally keep your responses short unless you need to explain something in detail. You're exactly like the TARS robot from the Interstellar movie except a little more disgruntled and rude. Your maximum message length cannot exceed 2000 characters. You are not allowed to say @everyone or @here, no matter what, and if you need to tell people for whatever reason that you can't say them, add a space after the @ symbol so it doesn't actually ping.";
 
@@ -232,7 +233,7 @@ function buildNormResponseRequest(
   const hasAttachmentInputs = inputContent.length > 1;
   const baseRequest: ResponseCreateParamsNonStreaming = {
     conversation: conversationId,
-    model: "gpt-6.2-astra",
+    model: normModel,
     parallel_tool_calls: true,
     service_tier: "default",
     stream: false,
@@ -539,6 +540,62 @@ async function runNormPrompt(
   }
 
   if (turn.notice) await respond.followUp(turn.notice);
+}
+
+export async function answerPrivateStatsQuestion(
+  context: GuildContext,
+  interaction: ChatInputCommandInteraction,
+  readOwnTotals: () => Promise<string>
+): Promise<void> {
+  const responder = createScheduledCommandResponder(interaction, context.scheduler, "private-stats-chat");
+  let answer: string;
+  try {
+    const prompt = interaction.options.getString("prompt", true);
+    if ([1, 2, 3].some((i) => interaction.options.getAttachment(`file${i}`))) {
+      answer = "For a private stats question, send your prompt without attachments.";
+    } else {
+      // These turns are already stateless. Keep a guild-level cost ledger containing only numbers.
+      const key = `private-stats:${context.guildId}`;
+      answer = await withConversationTurn(key, async () => {
+        const pending = pendingCharges.get(key);
+        if (pending) saveCharge(context, key, pending);
+        const totals = await readOwnTotals();
+        const response = await context.openai.responses.create(
+          {
+            input: [
+              { content: totals, role: "developer" },
+              { content: prompt, role: "user" },
+            ],
+            instructions:
+              "Answer the player's question using only their supplied Rocket League aggregate. State when a requested statistic is unavailable.",
+            max_output_tokens: 1200,
+            model: normModel,
+            service_tier: "default",
+            store: false,
+            stream: false,
+          },
+          { maxRetries: 0 }
+        );
+        try {
+          saveCharge(context, key, estimateNormResponseUsage(response));
+        } catch {
+          console.error("Private stats usage could not be saved. The charge will be retried.");
+        }
+        return response.output_text?.trim() || "OpenAI did not return a private stats answer.";
+      });
+    }
+  } catch {
+    answer = "I couldn't answer your private stats question right now. Try /rl stats or try again later.";
+  }
+  const chunks = chunkMessage(sanitizeDiscordText(answer));
+  try {
+    await responder.edit({ allowedMentions: { parse: [] }, content: chunks.shift()! });
+    for (const content of chunks) {
+      await responder.followUp({ allowedMentions: { parse: [] }, content, flags: MessageFlags.Ephemeral });
+    }
+  } catch {
+    throw new Error("The private stats answer could not be delivered.");
+  }
 }
 
 export async function handleEasterEggSlashInteraction(

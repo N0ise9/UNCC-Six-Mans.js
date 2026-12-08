@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { once } from 'node:events';
+import { setTimeout as wait } from 'node:timers/promises';
+import pg from 'pg';
+import { createRelay } from '../relay/server.mjs';
+
+const require = createRequire(import.meta.url);
+require('tsx/cjs');
+const { RocketStats } = require('../../src/runtime/RocketStats.ts');
+// This test only accepts the container ID it created and never consumes a configured database URL.
+const adminPassword = randomBytes(24).toString('hex');
+const writerPassword = randomBytes(24).toString('hex');
+const key = randomBytes(32).toString('base64url');
+const container = execFileSync('docker', ['run', '-d', '--rm', '--label', 'norm.test=private-stats',
+  '-p', '127.0.0.1::5432', '-e', 'POSTGRES_PASSWORD=' + adminPassword, '-e', 'POSTGRES_DB=NormPlayerStats',
+  '-e', 'NORM_STATS_PASSWORD=' + writerPassword, 'postgres:16'], {encoding: 'utf8'}).trim();
+assert.match(container, /^[a-f0-9]{64}$/);
+let host, pool, server;
+try {
+  const port = execFileSync('docker', ['port', container, '5432/tcp'], {encoding: 'utf8'}).trim().split(':').at(-1);
+  const database = (user, pass) => 'postgresql://' + user + ':' + pass + '@127.0.0.1:' + port + '/NormPlayerStats';
+  pool = new pg.Pool({connectionString: database('postgres', adminPassword), connectionTimeoutMillis: 1000});
+  let ready = false;
+  for (let i = 0; i < 80 && !ready; i++) {
+    try { await pool.query('SELECT 1'); ready = true; } catch { await wait(250); }
+  }
+  assert.ok(ready, 'Postgres started');
+  for (const file of ['init.sql', '02-login.sql']) {
+    execFileSync('docker', ['exec', '-i', container, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'NormPlayerStats'],
+      {input: await readFile(new URL('../database/' + file, import.meta.url)), stdio: ['pipe', 'pipe', 'pipe']});
+  }
+  server = createRelay({filename: ':memory:', adminKey: key, downloadFile: new URL(import.meta.url)});
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const user = '123456789012345678', guild = '222222222222222222', other = '333333333333333333';
+  const player = 'Steam|12345|0';
+  let enabled = true;
+  const config = {getGuildConfigResult: id => ({config: {enabled: true, rocketLeagueStats: id === guild && enabled}})};
+  host = new RocketStats(config, {database: database('norm_stats_app', writerPassword), key, origin});
+  assert.ok(host.configured);
+  assert.equal(new RocketStats(config, {database: 'invalid', origin, key}).configured, false);
+  assert.equal(new RocketStats(config, {database: database('postgres', adminPassword), origin: 'http://example.org', key}).configured, false);
+  const call = (route, body, token) => fetch(origin + route, {
+    method: 'POST', body: JSON.stringify(body), headers: {'Content-Type': 'application/json', ...(token ? {Authorization: 'Bearer ' + token} : {})},
+  });
+  const pair = async () => {
+    const [savedOrigin, code] = (await host.pair(guild, user)).split(' ');
+    assert.equal(savedOrigin, origin);
+    assert.equal((await call('/v1/pair', {code, playerId: 'Epic|2|0'})).status, 403);
+    const result = await call('/v1/pair', {code, playerId: player});
+    assert.equal(result.status, 200);
+    assert.equal((await call('/v1/pair', {code, playerId: player})).status, 403);
+    return (await result.json()).token;
+  };
+  await host.authorize(guild, user, player);
+  await assert.rejects(host.authorize(guild, other, player));
+  await assert.rejects(host.pair(guild, other));
+  let token = await pair();
+  const gameKey = randomUUID();
+  const batch = (goals, partial) => {
+    const capture = randomUUID(), utc = '2026-01-05T08:02:0' + goals + '.1234567Z';
+    return [{kind: 'start', utc, session: capture, version: 1, gameKey}, {kind: 'sample', utc, self: {Goals: goals, Shots: 5}, game: {orangeScore: 4}},
+      {kind: 'end', utc, partial, reason: partial ? 'disconnected' : 'match-ended'}].map((record, seq) => ({capture, seq, record}));
+  };
+  const records = batch(2, true);
+  const upload = async (rows, credential = token) => (await call('/v1/records', {records: rows}, credential)).status;
+  assert.equal(await upload(records, 'wrong'), 401);
+  assert.equal((await call('/v1/admin/pull', {}, token)).status, 401);
+  for (const injection of [{Name: 'another player'}, {self: {PrimaryId: 'Epic|456|0'}}, {game: {Arena: 'private server name'}}]) {
+    const invalid = structuredClone(records);
+    Object.assign(invalid[1].record, injection);
+    assert.equal(await upload(invalid), 400);
+  }
+  assert.equal(await upload(records), 200);
+  assert.equal(await upload(records), 200);
+  assert.equal(await host.syncOnce(), 3);
+  assert.equal(await upload(records), 200);
+  assert.equal(await host.syncOnce(), 3);
+  assert.match(await host.stats(guild, user), /2 goals/);
+  assert.match(await host.stats(guild, other), /No private/);
+  assert.equal(await upload(batch(3, false)), 200);
+  await host.syncOnce();
+  assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
+  assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
+  const download = await fetch(origin + '/companion');
+  const page = await download.text();
+  assert.ok(page.includes('<title>Norm Companion App</title>'));
+  assert.ok(page.includes('href="normcompanion://open"'));
+  assert.ok(page.includes('href="/download/Norm%20Companion%20App.exe"'));
+  const expectedDownload = await readFile(new URL(import.meta.url));
+  for (const path of ['/download/Norm%20Companion%20App.exe', '/download/NormCompanion.exe']) {
+    const exe = await fetch(origin + path);
+    assert.equal(exe.status, 200);
+    assert.equal(exe.headers.get('content-disposition'), 'attachment; filename="Norm Companion App.exe"');
+    assert.deepEqual(Buffer.from(await exe.arrayBuffer()), expectedDownload);
+  }
+  enabled = false;
+  assert.equal(await upload(batch(4, true)), 200);
+  await host.syncOnce();
+  assert.equal(await upload(records), 401);
+  assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
+  enabled = true;
+  await assert.rejects(host.pair(guild, user));
+  await host.authorize(guild, user, player);
+  token = await pair();
+  assert.match(await host.stats(guild, user), /3 goals/);
+  await host.unlink(guild, user);
+  await host.syncOnce();
+  assert.equal(await upload(records), 401);
+  assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '0');
+  console.info('Private relay and isolated Postgres integration passed.');
+} finally {
+  await host?.dispose();
+  await pool?.end();
+  if (server) { const closed = once(server, 'close'); server.close(); await closed; }
+  execFileSync('docker', ['stop', '-t', '1', container], {stdio: 'pipe'});
+}

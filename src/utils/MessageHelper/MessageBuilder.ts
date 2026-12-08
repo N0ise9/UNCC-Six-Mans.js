@@ -182,7 +182,9 @@ export default class MessageBuilder {
     };
   }
 
-  static async activeMatchMessage({ blue, orange }: ActiveMatchCreated, mmrMultiplier = 1): Promise<MessageOptions> {
+  static async activeMatchMessage(
+    { blue, orange }: ActiveMatchCreated, mmrMultiplier = 1, companion = false
+  ): Promise<MessageOptions> {
     //const embed = await EmbedBuilder.activeMatchEmbed({ blue, orange });
     const blueTeam: Array<string> = blue.players.map((player) => "<@" + player.id + ">");
     const orangeTeam: Array<string> = orange.players.map((player) => "<@" + player.id + ">");
@@ -241,7 +243,7 @@ export default class MessageBuilder {
     activeMatchEmbed.addFields({ name: "Reporting", value: "Use the buttons to report which team won the match." });
 
     return {
-      components: [ButtonBuilder.activeMatchButtons()],
+      components: [ButtonBuilder.withCompanionLink(ButtonBuilder.activeMatchButtons(), companion)],
       embeds: [activeMatchEmbed],
     };
   }
@@ -310,7 +312,8 @@ export default class MessageBuilder {
     { blue, orange }: ActiveMatchCreated,
     brokenQueuePlayers: ActiveMatchTeams,
     brokenQueueVotes: number,
-    mmrMultiplier = 1
+    mmrMultiplier = 1,
+    companion = false
   ): Promise<MessageOptions> {
     const brokenHeart = "\uD83D\uDC94";
     const blueTeam = blue.players.map((player) => {
@@ -393,9 +396,9 @@ export default class MessageBuilder {
 
     activeMatchEmbed.addFields({ name: "Reporting", value: "Use the buttons to report which team won the match." });
     const components = [
-      new ActionRowBuilder<ButtonBuilder>({
+      ButtonBuilder.withCompanionLink(new ActionRowBuilder<ButtonBuilder>({
         components: [brokenQueueButton, reportBlueWonButton, reportOrangeWonButton],
-      }),
+      }), companion),
     ];
 
     return {
@@ -609,7 +612,9 @@ export default class MessageBuilder {
     };
   }
 
-  static reportedTeamButtons(buttonInteraction: ButtonInteraction, activeMatchEmbed: MessageEmbed): MessageOptions {
+  static reportedTeamButtons(
+    buttonInteraction: ButtonInteraction, activeMatchEmbed: MessageEmbed, companion = false
+  ): MessageOptions {
     let reportedTeam;
     const reportBlue = new CustomButton({ customId: ButtonCustomID.ReportBlue });
     const reportOrange = new CustomButton({ customId: ButtonCustomID.ReportOrange });
@@ -650,7 +655,9 @@ export default class MessageBuilder {
     }
 
     return {
-      components: [new ActionRowBuilder<ButtonBuilder>({ components: [reportBlue, reportOrange] })],
+      components: [ButtonBuilder.withCompanionLink(
+        new ActionRowBuilder<ButtonBuilder>({ components: [reportBlue, reportOrange] }), companion
+      )],
       embeds: [embed],
     };
   }

@@ -165,6 +165,7 @@ describe("GuildConfigStore", () => {
       expect(config?.databaseUrl).toBe("postgres://user:pass@localhost:5432/guild_one");
       expect(config?.enabledMatchSizes).toEqual([2, 3]);
       expect(config?.enableRolePing).toBe(false);
+      expect(config?.rocketLeagueStats).toBe(false);
       expect(config?.queueChannelId).toBe("queue-1");
       expect(config?.enabled).toBe(true);
     } finally {

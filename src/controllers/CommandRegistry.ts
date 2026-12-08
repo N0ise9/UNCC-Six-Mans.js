@@ -50,9 +50,40 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .setName("norm")
     .setDescription("Ask Norm anything.")
     .addStringOption((opt) => opt.setName("prompt").setDescription("What do you want to say?").setRequired(true))
+    .addBooleanOption((opt) => opt.setName("private_stats")
+      .setDescription("Send your own synced Rocket League totals with this question to OpenAI and reply privately."))
     .addAttachmentOption((opt) => opt.setName("file1").setDescription("Optional image or file 1"))
     .addAttachmentOption((opt) => opt.setName("file2").setDescription("Optional image or file 2"))
     .addAttachmentOption((opt) => opt.setName("file3").setDescription("Optional image or file 3"))
+    .toJSON();
+
+  const rocketLeague = new SlashCommandBuilder()
+    .setName("rl")
+    .setDescription("Manage your private Rocket League stats from Norm Companion App.")
+    .addSubcommand((sub) =>
+      sub
+        .setName("authorize")
+        .setDescription("Bot Admin: bind a verified player's game identity.")
+        .addUserOption((opt) =>
+          opt.setName("member").setDescription("The member whose game account you verified").setRequired(true)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("player_id")
+            .setDescription("Verified Stats API PrimaryId, including platform and split-screen index")
+            .setMaxLength(256)
+            .setRequired(true)
+        )
+    )
+    .addSubcommand((sub) => sub.setName("pair").setDescription("Get a private pairing code for Norm Companion App."))
+    .addSubcommand((sub) => sub.setName("unlink").setDescription("Disconnect Norm Companion App from this server."))
+    .addSubcommand((sub) =>
+      sub
+        .setName("revoke")
+        .setDescription("Bot Admin: revoke a member's private stats access.")
+        .addUserOption((opt) => opt.setName("member").setDescription("Member to revoke").setRequired(true))
+    )
+    .addSubcommand((sub) => sub.setName("stats").setDescription("View your own synchronized stats privately."))
     .toJSON();
 
   const setup = new SlashCommandBuilder()
@@ -109,6 +140,9 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
             .setRequired(false)
         )
         .addBooleanOption((option) =>
+          option.setName("rocket_league_stats").setDescription("Enable private Rocket League stats for this server")
+        )
+        .addBooleanOption((option) =>
           option
             .setName("enable_role_ping")
             .setDescription("Enable the 6 Mans role command and queue pings (Bot Admin only)")
@@ -125,6 +159,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     sixMansCommand,
     prismaCommand,
     norm,
+    rocketLeague,
   ];
   return commands;
 }
