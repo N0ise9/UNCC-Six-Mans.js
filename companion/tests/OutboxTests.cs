@@ -125,7 +125,7 @@ namespace NormCompanion
             var recovery = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));
             if (!recovery.Damaged || File.ReadAllText(recovery.Raw.Single()) != "{\"seq\":12}\n")
                 throw new Exception("Interrupted append lost preceding complete rows.");
-            foreach (int hz in new[] { 60, 120 }) MeasureRichCapture(Path.Combine(directory, "rate-" + hz), hz);
+            foreach (int hz in new[] { 30, 45, 60, 90, 120 }) MeasureRichCapture(Path.Combine(directory, "rate-" + hz), hz);
         }
 
         // Size the actual NDJSON envelope with a synthetic scoreboard, independently varying spectator car

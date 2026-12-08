@@ -27,13 +27,15 @@ function game(seconds, rate, userIndex) {
   return { count:records.length, bytes:gzipSync(raw), size:Buffer.byteLength(raw) };
 }
 
-async function exercise(hostType, database, pool, origin, users, seconds, key) {
+async function exercise(hostType, database, pool, origin, rates, seconds, key) {
   const host = new hostType(config, {database,key,origin});
   const post = (path,body,token) => fetch(origin+path,{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json',...(token ? {Authorization:'Bearer '+token} : {})}});
   const submit = (token,id,body) => fetch(origin+'/v2/batches/'+id,{method:'PUT',body,
     headers:{'content-type':'application/gzip',Authorization:'Bearer '+token}});
   const pending = [];
+  const archiveExamples = new Map();
+  const users = rates.length;
   let firstBody;
   let raw = 0, zipped = 0, count = 0;
   const started = performance.now();
@@ -46,8 +48,10 @@ async function exercise(hostType, database, pool, origin, users, seconds, key) {
       assert.equal(paired.status,200);
       const {token,protocol} = await paired.json();
       assert.equal(protocol,2);
-      const id = randomUUID(), batch = game(seconds,120,i);
+      const rate = rates[i];
+      const id = randomUUID(), batch = game(seconds,rate,i);
       if (i === 0) firstBody = batch.bytes;
+      if (!archiveExamples.has(rate)) archiveExamples.set(rate, {id, bytes: batch.bytes});
       assert.ok(batch.bytes.length<1048576 && batch.size<32*1048576);
       assert.equal((await submit(token,id,batch.bytes)).status,202);
       pending.push({token,id,user});
@@ -84,8 +88,11 @@ async function exercise(hostType, database, pool, origin, users, seconds, key) {
     assert.equal((await submit(first.token,invalidId,firstBody)).status,409);
     const totals = (await pool.query('SELECT count(*) AS n,sum(record_count) AS entries FROM norm_stats.telemetry_batches')).rows[0];
     assert.equal(Number(totals.n),users); assert.equal(Number(totals.entries),count);
-    const example = (await pool.query('SELECT gzip FROM norm_stats.telemetry_batches WHERE id=$1',[first.id])).rows[0];
-    assert.ok(gunzipSync(example.gzip).toString('utf8').includes('"ballSpeed":'));
+    for (const [rate, example] of archiveExamples) {
+      const stored = (await pool.query('SELECT gzip FROM norm_stats.telemetry_batches WHERE id=$1',[example.id])).rows[0];
+      assert.ok(gunzipSync(stored.gzip).equals(gunzipSync(example.bytes)),
+        `The ${rate} Hz archive should preserve every record and its timestamp.`);
+    }
     // Losing the relay receipt after a host commit must not duplicate the archive or totals.
     const member = (await pool.query('SELECT link FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2',
       [guild,first.user])).rows[0];
@@ -99,9 +106,9 @@ async function exercise(hostType, database, pool, origin, users, seconds, key) {
 }
 
 export async function testBatchHost(hostType,database,pool,standalone,key) {
-  await exercise(hostType,database,pool,standalone,1,3,key);
+  await exercise(hostType,database,pool,standalone,[30,45,60,90,120],3,key);
   // All thirty simulated PCs share the test machine's IP and complete five minutes in seconds.
   const mf=await startTestRelay(key, {requestLimit:600});
-  try { await exercise(hostType,database,pool,(await mf.ready).origin,30,300,key); }
+  try { await exercise(hostType,database,pool,(await mf.ready).origin,Array(30).fill(120),300,key); }
   finally { await mf.dispose(); }
 }

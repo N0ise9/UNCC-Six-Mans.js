@@ -33,11 +33,23 @@ try {
     if ($configured.WebPort -ne 52500 -or $configured.SamplesPerSecond -ne 120 -or !$configured.Changed) {
         throw 'Existing low-rate configuration did not upgrade to 120 Hz'
     }
-    $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, 60)
-    if (!$configured.Changed -or $configured.SamplesPerSecond -ne 60 -or
-        ![IO.File]::ReadAllText($file).Contains('PacketSendRate = 60')) { throw '60 Hz fallback not applied' }
-    $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, $null)
-    if ($configured.Changed -or $configured.SamplesPerSecond -ne 60) { throw 'Restart reset the fallback' }
+    foreach ($hz in 90, 60, 45, 30, 120) {
+        $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, $hz)
+        if (!$configured.Changed -or $configured.SamplesPerSecond -ne $hz -or
+            [IO.File]::ReadAllLines($file) -notcontains "PacketSendRate = $hz") { throw "$hz Hz was not applied" }
+        $configured = [NormCompanion.RocketLeagueSettings]::Configure($file, $null)
+        if ($configured.Changed -or $configured.SamplesPerSecond -ne $hz) { throw "Restart reset $hz Hz" }
+    }
+    $beforeInvalid = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+    foreach ($hz in 0, 75, 121) {
+        try {
+            [void][NormCompanion.RocketLeagueSettings]::Configure($file, $hz)
+            throw "Unsupported $hz Hz setting was accepted"
+        } catch [ArgumentOutOfRangeException] {}
+    }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne $beforeInvalid) {
+        throw 'Invalid capture-rate requests changed the game INI'
+    }
     [IO.File]::Delete($backup)
     [IO.File]::WriteAllText($file, $section + "`nPacketSendRate = 120.0`nPort=0`nWebPort=052500")
     if ([NormCompanion.RocketLeagueSettings]::Enable($file) -ne 52500 -or [IO.File]::Exists($backup)) {

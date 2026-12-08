@@ -30,7 +30,7 @@ namespace NormCompanion
                     epic.Replace("4455", "4465"), "Spectator", null })
                     Expect(!MatchCapture.SamePlayer(epic, wrong), "Selected a different account or seat");
                 CheckVerifiedRoster(directory.FullName);
-                foreach (int rate in new[] { 60, 120 }) CheckFrameRate(directory.FullName, rate);
+                foreach (int rate in new[] { 30, 45, 60, 90, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSetupChoices();
@@ -371,18 +371,24 @@ namespace NormCompanion
                             CheckWindowLayout(form);
                             Expect(Field<Label>(form, "config").Text.Contains("on port " + port), "Configured listener port");
                             var rate = Field<ComboBox>(form, "captureRate");
-                            Expect(rate.Enabled && rate.SelectedIndex == launch, "Initial/default or restored capture rate");
+                            string expectedRate = launch == 0 ? "120 Hz" : "45 Hz";
+                            Expect(rate.Enabled && rate.GetItemText(rate.SelectedItem) == expectedRate,
+                                "Initial/default or restored capture rate should be " + expectedRate);
                             var players = Field<ComboBox>(form, "players");
                             var use = Field<Button>(form, "usePlayer");
                             var reset = Field<Button>(form, "forgetPlayer");
                             var pair = Field<Button>(form, "pair");
                             if (launch == 0)
                             {
-                                rate.SelectedIndex = 1;
-                                typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", Private)
-                                    .Invoke(rate, new object[] { EventArgs.Empty });
-                                await Until(() => rate.Enabled && File.ReadAllText(ini).Contains("PacketSendRate=60"),
-                                    "The UI did not apply the selected 60 Hz fallback");
+                                foreach (int hz in new[] { 90, 60, 30, 120, 45 })
+                                {
+                                    string label = hz + " Hz";
+                                    rate.SelectedItem = rate.Items.Cast<object>().Single(item => rate.GetItemText(item) == label);
+                                    typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", Private)
+                                        .Invoke(rate, new object[] { EventArgs.Empty });
+                                    await Until(() => rate.Enabled && File.ReadAllLines(ini).Contains("PacketSendRate=" + hz)
+                                        && rate.GetItemText(rate.SelectedItem) == label, "The UI did not apply " + label);
+                                }
                                 await Until(() => players.Items.Count == 2, "The WebSocket roster did not reach the window");
                                 Expect(players.SelectedIndex == -1 && !use.Enabled && !reset.Enabled && !pair.Enabled &&
                                     !File.Exists(ownerFile) && Captures(state).Length == 0, "Unselected player was saved or captured");

@@ -14,7 +14,7 @@ Norm Companion App runs on Windows with .NET Framework 4.8. It listens to Rocket
 
 **Disconnect** stops future uploads and clears pending uploads on the device. Use `/rl unlink` to revoke the server grant and delete the stored stats for that member in that guild. Local captures stay in the folder opened by **Open capture folder** until the player removes them. Switching players clears the previous device pairing. One companion can be paired with one guild at a time.
 
-The default capture rate is 120 Hz. Under **More options** → **Game settings**, select **60 Hz** for a lighter setting or choose the config manually. The app prefers `TAStatsAPI.ini` and otherwise uses `DefaultStatsAPI.ini` in the installation's `TAGame\Config` directory. It keeps a backup before modifying a file. Launch or restart Rocket League after a configuration change.
+The default capture rate is **120 Hz**. To change it, open **More options** → **Game settings** → **Capture rate** and choose **120, 90, 60, 45, or 30 Hz**. Launch or restart Rocket League to apply the change. The companion remembers your selection in the game's config. It uses `TAStatsAPI.ini` when available and otherwise uses `DefaultStatsAPI.ini` in the installation's `TAGame\Config` directory. It keeps a backup before modifying a file.
 
 Leaving before the game ends saves a partial recording. Totals use the latest observed scoreboard per game, so an early exit may miss later events. When the exporter provides a match ID, an installation-specific, player-specific key joins recordings across reconnects. When the game omits that ID, each recording counts separately. Client-provided stats are suitable for personal history. The feed and the selected identity are not signed by Epic.
 
@@ -77,6 +77,6 @@ The companion filters telemetry before it reaches disk or the network. The relay
 
 ## Verification
 
-`npm run test:companion` exercises the Windows client, including both capture rates and offline delivery. `node companion/cloudflare/test.mjs` tests the Worker in local Cloudflare emulation. `node companion/tests/relay-postgres.mjs` starts an isolated PostgreSQL 16 container and tests the Docker relay, the emulated Worker, 30 simultaneous player histories, acknowledgments, retries, and account isolation. It uses a generated database password and test port.
+`npm run test:companion` exercises the Windows client, including all five capture rates and offline delivery. `node companion/cloudflare/test.mjs` tests the Worker in local Cloudflare emulation. `node companion/tests/relay-postgres.mjs` starts an isolated PostgreSQL 16 container and tests the Docker relay, the emulated Worker, 30 simultaneous player histories, acknowledgments, retries, and account isolation. It uses a generated database password and test port.
 
 Run `node companion/cloudflare/capacity-test.mjs` to simulate a full day of five-minute uploads from 30 devices locally. After deployment, `node companion/tests/live-relay.mjs --live` sends one synthetic 120 Hz game to the configured Worker, verifies private stats using a disposable PostgreSQL container, and revokes the test device. Add `--epic-id` to exercise the self-reported Epic ID and one-time companion link.

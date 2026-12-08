@@ -92,7 +92,7 @@ namespace NormCompanion
         private RosterPlayer[] roster = new RosterPlayer[0];
         private int generation;
         private int port = DefaultPort;
-        private int configuredRate = 120;
+        private int configuredRate = RocketLeagueSettings.DefaultCaptureRate;
         private string configuredPath;
         private string playerId;
         private CancellationTokenSource workerStop;
@@ -316,7 +316,7 @@ namespace NormCompanion
                 if (!exiting)
                 {
                     chooseConfig.Enabled = true;
-                    captureRate.SelectedIndex = configuredRate == 60 ? 1 : 0;
+                    captureRate.SelectedItem = configuredRate;
                     captureRate.Enabled = configuredPath != null;
                     if (setupWizard != null) setupWizard.SetGameState(false, gameReady, setupDetail);
                 }

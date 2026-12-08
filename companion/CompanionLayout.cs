@@ -251,11 +251,13 @@ namespace NormCompanion
             SetButton(chooseConfig, "Choose Rocket League config…", ChooseConfig);
             StyleList(captureRate, "Rocket League capture rate");
             captureRate.Width = 76;
-            captureRate.Items.AddRange(new object[] { "120 Hz", "60 Hz" });
-            captureRate.SelectedIndex = 0;
+            captureRate.FormattingEnabled = true;
+            captureRate.FormatString = "0' Hz'";
+            foreach (int hz in RocketLeagueSettings.CaptureRates) captureRate.Items.Add(hz);
+            captureRate.SelectedItem = configuredRate;
             captureRate.Enabled = false;
             captureRate.SelectionChangeCommitted += async (s, e) =>
-                await ConfigureAsync(configuredPath, captureRate.SelectedIndex == 1 ? 60 : 120);
+                await ConfigureAsync(configuredPath, (int)captureRate.SelectedItem);
             var rateLabel = new Label { Text = "Capture rate", AutoSize = true, Anchor = AnchorStyles.Left };
             AddRow(game, Actions(rateLabel, captureRate, chooseConfig));
             AddRow(options, game);

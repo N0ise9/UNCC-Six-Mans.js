@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -27,6 +28,10 @@ namespace NormCompanion
 
     public static class RocketLeagueSettings
     {
+        internal const int DefaultCaptureRate = 120;
+        internal static readonly ReadOnlyCollection<int> CaptureRates =
+            Array.AsReadOnly(new[] { DefaultCaptureRate, 90, 60, 45, 30 });
+
         const string Section = "TAGame.MatchStatsExporter_TA";
         const string UserFile = "TAStatsAPI.ini";
         const string DefaultFile = "DefaultStatsAPI.ini";
@@ -129,8 +134,8 @@ namespace NormCompanion
 
         public static ExporterSettings Configure(string configPath, int? requestedRate = null)
         {
-            if (requestedRate.HasValue && requestedRate != 60 && requestedRate != 120)
-                throw new ArgumentOutOfRangeException("requestedRate", "Choose 60 Hz or 120 Hz.");
+            if (requestedRate.HasValue && !CaptureRates.Contains(requestedRate.Value))
+                throw new ArgumentOutOfRangeException("requestedRate", "Choose a supported capture rate.");
             var file = new FileInfo(configPath);
             var folder = file.Directory;
             if (folder == null || folder.Parent == null ||
@@ -188,8 +193,8 @@ namespace NormCompanion
             string rateText = LastValue(keys, lines, "PacketSendRate");
             double rate;
             Double.TryParse(rateText, NumberStyles.Float, CultureInfo.InvariantCulture, out rate);
-            // An explicitly selected fallback persists in the game's INI, including across app upgrades.
-            int selectedRate = requestedRate ?? (rate == 60 ? 60 : 120);
+            // Keep the player's supported INI rate when reopening the app.
+            int selectedRate = requestedRate ?? CaptureRates.Where(hz => hz == rate).DefaultIfEmpty(DefaultCaptureRate).First();
             if (rate != selectedRate) rateText = selectedRate.ToString(CultureInfo.InvariantCulture);
 
             var added = new List<string>();
