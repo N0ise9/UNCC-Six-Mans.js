@@ -48,23 +48,52 @@
         </dl>
       </div>
     </section>
+    <section id="guide" class="wrap account-guide" aria-labelledby="guide-title">
+      <h2 id="guide-title">Link your Rocket League account</h2>
+      <p class="guide-intro">On the Windows PC where you play, download and run Norm Companion App. Keep the executable in a folder you’ll use again. In the app, check <strong>Allow browser links to open this app</strong>. Open Discord on that PC and go to a server where Norm’s private Rocket League stats are enabled.</p>
+      <nav class="guide-links" aria-label="Choose your Rocket League platform">
+        <a href="#steam-verification">I play on Steam</a>
+        <a href="#epic-verification">I play on Epic Games</a>
+      </nav>
+      <div class="platform-guides">
+        <section id="steam-verification" aria-labelledby="steam-title">
+          <h3 id="steam-title">Verify with Steam</h3>
+          <ol class="steps">
+            <li>In Discord, run <code>/rl verify</code>. Leave <code>epic_id</code> empty and keep Norm’s private reply open.</li>
+            <li>In that reply, click <strong>Sign in</strong>. On the web page, choose <strong>Sign in with Steam</strong> and sign in with the Steam account you use to play Rocket League.</li>
+            <li>When the page says <strong>Signed in</strong>, return to the original Discord reply. Click <strong>Confirm account</strong> and use the same browser. Check the Discord and Steam IDs, then click <strong>Link these accounts</strong>.</li>
+            <li>Return to that Discord reply and click <strong>Get companion link</strong>. In Norm’s new private reply, click <strong>Open Norm Companion App</strong>.</li>
+            <li>On the web page, click <strong>Open Norm Companion App</strong> again and allow the browser to open it. In the Windows app, check the Steam ID and choose <strong>Yes</strong> to pair.</li>
+          </ol>
+        </section>
+        <section id="epic-verification" aria-labelledby="epic-title">
+          <h3 id="epic-title">Link with your Epic Account ID</h3>
+          <ol class="steps">
+            <li>Sign in to the Epic Games website with the account you use for Rocket League. Open your profile menu, choose <strong>Account</strong>, then copy the 32-character <strong>Account ID</strong> under <strong>Account Information</strong>. <a href="https://www.epicgames.com/help/c-34406160/c-32910640/a24590453?lang=en-US">Find your Epic Account ID</a>.</li>
+            <li>In Discord, run <code>/rl verify</code>, select the optional <code>epic_id</code> field and paste your ID. Norm saves it as <strong>self-reported</strong> and trusts that it belongs to you.</li>
+            <li>Click <strong>Open Norm Companion App</strong> in Norm’s private reply. Check the Epic ID on the web page, click <strong>Open Norm Companion App</strong> there and allow the browser to open it.</li>
+            <li>In the Windows app, check the Epic ID once more. Choose <strong>Yes</strong> to pair this PC and sync future recordings for that player.</li>
+          </ol>
+          <p class="guide-note">Prefer to sign in through Epic? Leave <code>epic_id</code> empty. If the sign-in page offers <strong>Sign in with Epic Games</strong>, choose it. Then use the same Discord and web buttons as in the <a href="#steam-verification">Steam walkthrough</a>, checking your Epic ID when prompted.</p>
+        </section>
+      </div>
+    </section>
     <div class="wrap guide-layout">
-      <section id="guide" aria-labelledby="guide-title">
-        <h2 id="guide-title">Getting started</h2>
-        <ol class="steps">
-          <li><div><h3>Open the companion</h3><p>Download the Windows app, save it somewhere you can find again, and run it. Let it enable Rocket League’s stats feed, then launch or restart the game.</p></div></li>
-          <li><div><h3>Choose how you play</h3><p>For local recording, select yourself in the companion during a match. For private Discord stats, run <code>/rl verify</code>. Epic players can paste their own Epic Account ID in the optional <code>epic_id</code> field. Open Norm’s private link on your gaming PC to finish pairing.</p></div></li>
-          <li><div><h3>See your stats</h3><p>Play while the companion is running. Open your capture folder in the app, or use <code>/rl stats</code> in Discord after syncing. Recent games can take a few minutes to appear.</p></div></li>
-        </ol>
+      <section aria-labelledby="first-game-title">
+        <h2 id="first-game-title">See your first synced game</h2>
+        <p>Let the companion enable Rocket League’s stats feed, then launch or restart the game. Keep the companion running and play a match with the linked account. The app recognizes your player automatically.</p>
+        <p>After a few minutes, run <code>/rl stats</code> in the same Discord server to see your private totals. Sync starts with games recorded after pairing. To see recordings saved on your PC, choose <strong>Open capture folder</strong> in the app.</p>
       </section>
       <section id="questions" aria-labelledby="questions-title">
         <h2 id="questions-title">Common questions</h2>
         <div class="faq">
           <details><summary>Does it record outside Six Mans?</summary><p>Yes. The companion records whenever it sees your selected player in a supported match while the app is running. Linking to Discord is optional. Official Six Mans results and MMR still come from the manual reporting buttons.</p></details>
           <details><summary>How do I stop recording?</summary><p>Closing the window sends the app to the Windows system tray. To stop recording, right-click the Norm tray icon and choose <strong>Close</strong>. To stop syncing to Discord while keeping local recordings, use <strong>Disconnect</strong> in the app.</p></details>
-          <details><summary>What if the app link doesn’t open?</summary><p>Download and run the app once. In the companion, enable <strong>Allow browser links to open this app</strong>, then click the open link again. You can always run the saved executable directly.</p></details>
-          <details><summary>Where do I find my Epic Account ID?</summary><p>Sign in to Epic Games and open <strong>Account → Account Settings</strong>. Copy the 32-character Account ID under Account Information. Entering your own ID links it as self-reported. If someone else already linked it in this server, ask a Bot Admin for help. <a href="https://www.epicgames.com/help/c-45487929/c-38854402/a26031496">Epic’s instructions</a></p></details>
-          <details><summary>What if my account can’t be linked?</summary><p>Ask a Bot Admin to check whether private stats are enabled for your server. They can help verify your game account and use <code>/rl pair</code> as a fallback.</p></details>
+          <details><summary>Can I record just on my PC?</summary><p>Yes. During a match, pick yourself from the roster in the companion and choose <strong>Use selected player</strong>. You can open your recordings from <strong>Open capture folder</strong>.</p></details>
+          <details><summary>What if the app link doesn’t open?</summary><p>Run the current Windows download and enable <strong>Allow browser links to open this app</strong>. Then go back to the private web page, click <strong>Open Norm Companion App</strong> again and accept the browser prompt.</p></details>
+          <details><summary>What if my verification link expired?</summary><p>Run <code>/rl verify</code> again and use the new private reply. For Steam, leave <code>epic_id</code> empty and open both <strong>Sign in</strong> and <strong>Confirm account</strong> in the same browser. For a self-reported Epic ID, include your <code>epic_id</code> again.</p></details>
+          <details><summary>What if I get a pairing code?</summary><p>During a Rocket League match, select yourself in the app’s roster and click <strong>Use selected player</strong>. Click <strong>Pair with Norm…</strong>, paste the full private code from Norm and choose <strong>Pair</strong>. If a Bot Admin manually authorized your account, run <code>/rl pair</code> to get that code.</p></details>
+          <details><summary>What if my account can’t be linked?</summary><p>If Norm says the ID is already linked or private stats are disabled in this server, ask a Bot Admin for help. If the Windows app says this PC is already paired, choose <strong>Disconnect</strong> only if you want to switch pairings, then reopen your private link.</p></details>
           <details><summary>Can I remove my synced history?</summary><p>Run <code>/rl unlink</code> to remove your link and stored stats for that Discord server. Your local recordings stay on your PC until you delete them from your capture folder.</p></details>
         </div>
       </section>
