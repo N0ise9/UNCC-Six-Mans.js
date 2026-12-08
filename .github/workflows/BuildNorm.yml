@@ -164,15 +164,13 @@ jobs:
         shell: powershell
         run: |
           Remove-Item -Force ".\release\windows-portable\.env" -ErrorAction SilentlyContinue
-          try {
-            $ErrorActionPreference = "Continue"
-            $output = & ".\release\windows-portable\Norm.exe" 2>&1
-            $exitCode = $LASTEXITCODE
-          } finally {
-            $ErrorActionPreference = "Stop"
-          }
+          $stdout = Join-Path $env:RUNNER_TEMP "norm-startup-stdout.txt"
+          $stderr = Join-Path $env:RUNNER_TEMP "norm-startup-stderr.txt"
+          $bot = Start-Process -FilePath ".\release\windows-portable\Norm.exe" -Wait -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $output = Get-Content -LiteralPath $stdout, $stderr
           $output | Out-String | Write-Host
-          if ($exitCode -eq 0) {
+          if ($bot.ExitCode -eq 0) {
             throw "Norm.exe unexpectedly exited successfully without a .env file."
           }
           if (($output | Out-String) -notmatch "No environment variable named token") {
