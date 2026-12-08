@@ -15,6 +15,39 @@ namespace NormCompanion
                 TimeSpan.FromMilliseconds(250), 25);
         }
 
+        public static void Verified(string directory, string origin)
+        {
+            var relay = new Uri(origin);
+            string code = new string('v', 43), changed = new string('x', 43), guest = new string('g', 43);
+            const string player = "Steam|76561198012345678|0";
+            using (var sync = Connect(directory, "Steam|some-previous-selection|1"))
+            {
+                bool failed = false;
+                try { sync.PreviewVerifiedAsync(relay, guest).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { failed = true; }
+                if (!failed) throw new Exception("Verified pairing accepted a guest seat");
+                string first = sync.PreviewVerifiedAsync(relay, changed).GetAwaiter().GetResult();
+                failed = false;
+                try { sync.RedeemVerifiedAsync(relay, changed, first).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { failed = true; }
+                if (!failed || sync.PairedPlayerId != null) throw new Exception("Handoff silently changed the confirmed account");
+                string confirmed = sync.PreviewVerifiedAsync(relay, code).GetAwaiter().GetResult();
+                if (confirmed != player) throw new Exception("Wrong preview account");
+                sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult();
+                if (sync.PairedPlayerId != player) throw new Exception("Bound the old roster choice");
+                failed = false;
+                try { sync.RedeemVerifiedAsync(relay, changed, player).GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { failed = true; }
+                if (!failed || sync.PairedPlayerId != player) throw new Exception("Browser handoff replaced an existing pairing");
+            }
+            using (var recovered = Connect(directory, null))
+            {
+                if (recovered.PairedPlayerId != player) throw new Exception("Verified binding did not restore its owner");
+                recovered.SetOwner("Epic|some-manually-selected-player|0");
+                if (recovered.PairedPlayerId != null) throw new Exception("Manual selection kept old private identity");
+            }
+        }
+
         public static void Run(string directory)
         {
             string device = Guid.NewGuid().ToString("N"), capture = Guid.NewGuid().ToString("D");

@@ -16,6 +16,7 @@ namespace NormCompanion
         private static void Main(string[] args)
         {
             if (!BrowserLaunch.Accepts(args)) return;
+            string handoff = args.Length == 1 ? BrowserLaunch.VerifiedHandoff(args[0]) : null;
             bool firstInstance;
             using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\NormCompanion.Open"))
             using (var instance = new Mutex(true, @"Local\NormCompanion.Instance", out firstInstance))
@@ -23,6 +24,9 @@ namespace NormCompanion
                 if (!firstInstance)
                 {
                     open.Set();
+                    if (handoff != null && !VerifyLaunchPipe.Forward(VerifyLaunchPipe.Name, handoff))
+                        MessageBox.Show("Close the running companion from its tray menu, open the current download, then click the link again.",
+                            "Norm Companion App");
                     return;
                 }
                 try
@@ -39,7 +43,18 @@ namespace NormCompanion
                             try { window.BeginInvoke(new Action(window.OpenWindow)); }
                             catch (InvalidOperationException) { /* The window has closed. */ }
                         }, null, Timeout.Infinite, false);
-                        try { Application.Run(window); }
+                        try
+                        {
+                            using (var launches = new VerifyLaunchPipe(VerifyLaunchPipe.Name, code =>
+                            {
+                                try { window.BeginInvoke(new Action(() => window.OpenVerification(code))); }
+                                catch (InvalidOperationException) { /* The window has closed. */ }
+                            }))
+                            {
+                                if (handoff != null) window.Shown += (s, e) => window.OpenVerification(handoff);
+                                Application.Run(window);
+                            }
+                        }
                         finally { wait.Unregister(null); }
                     }
                 }
@@ -130,7 +145,7 @@ namespace NormCompanion
             settingsButtons.Controls.AddRange(new Control[] { chooseConfig, rateLabel, captureRate });
             AddRow(layout, settingsButtons);
             AddRow(layout, TextLabel("Your Rocket League player"));
-            AddRow(layout, TextLabel("Choose yourself once from the live roster. If you're offline, return here during a match."));
+            AddRow(layout, TextLabel("Use /rl verify in Discord to select your verified player automatically. For local recording or manual pairing, choose yourself from the live roster."));
             players.DropDownStyle = ComboBoxStyle.DropDownList;
             players.Dock = DockStyle.Top;
             players.SelectedIndexChanged += (s, e) => UpdateButtons();
@@ -181,7 +196,11 @@ namespace NormCompanion
 
             try { if (File.Exists(ownerPath)) playerId = File.ReadAllText(ownerPath).Trim(); }
             catch (Exception ex) { ShowProblem("Could not read your saved player", ex); }
-            try { sync = new PrivateSync(settingsDirectory, playerId); }
+            try
+            {
+                sync = new PrivateSync(settingsDirectory, playerId);
+                playerId = sync.PairedPlayerId ?? playerId;
+            }
             catch (Exception) { syncStatus.Text = "Private sync unavailable. Captures stay on this device."; }
             UpdateOwner();
             displayTimer.Interval = 400;
@@ -369,19 +388,7 @@ namespace NormCompanion
                 Task unpaired = sync == null ? Task.FromResult(0) : sync.UnpairAsync();
                 await Task.WhenAll(worker, unpaired);
                 if (exiting) return;
-                if (newId == null) File.Delete(ownerPath);
-                else
-                {
-                    Directory.CreateDirectory(settingsDirectory);
-                    string temp = Path.Combine(settingsDirectory, Guid.NewGuid().ToString("N") + ".tmp");
-                    try
-                    {
-                        File.WriteAllText(temp, newId, new UTF8Encoding(false));
-                        if (File.Exists(ownerPath)) File.Replace(temp, ownerPath, null);
-                        else File.Move(temp, ownerPath);
-                    }
-                    finally { if (File.Exists(temp)) File.Delete(temp); }
-                }
+                SaveSelection(newId);
                 if (sync != null) sync.SetOwner(newId);
                 playerId = newId;
             }
@@ -398,6 +405,74 @@ namespace NormCompanion
             }
         }
 
+        private void SaveSelection(string id)
+        {
+            if (id == null) { File.Delete(ownerPath); return; }
+            Directory.CreateDirectory(settingsDirectory);
+            string temp = Path.Combine(settingsDirectory, Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.WriteAllText(temp, id, new UTF8Encoding(false));
+                if (File.Exists(ownerPath)) File.Replace(temp, ownerPath, null);
+                else File.Move(temp, ownerPath);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+
+        internal async void OpenVerification(string handoff)
+        {
+            if (exiting || IsDisposed) return;
+            OpenWindow();
+            if (accountBusy) return;
+            if (sync == null || sync.PairedPlayerId != null)
+            {
+                MessageBox.Show(this, sync == null ? "Private sync is unavailable." :
+                    "This companion is already paired. To switch pairings, choose Disconnect first and reopen your link.", Text);
+                return;
+            }
+            Uri relay = BrowserLaunch.VerifiedRelay();
+            if (relay == null)
+            {
+                MessageBox.Show(this, "Download the companion from the verified linking page to connect to this Norm relay.", Text);
+                return;
+            }
+            accountBusy = true;
+            UpdateButtons();
+            syncStatus.Text = "Checking your verified account…";
+            bool restart = false;
+            try
+            {
+                string confirmed = await sync.PreviewVerifiedAsync(relay, handoff);
+                if (exiting || MessageBox.Show(this, "Pair this PC with " + confirmed + " and sync future recordings to " +
+                    relay.Authority + "?" + Environment.NewLine + Environment.NewLine +
+                    "Recording starts when this account appears in a match.", Text, MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                // The previous listener must finish before new device credentials can accept any records.
+                changingOwner = true;
+                restart = true;
+                Interlocked.Increment(ref generation);
+                if (workerStop != null) workerStop.Cancel();
+                await worker;
+                if (exiting) return;
+                await sync.RedeemVerifiedAsync(relay, handoff, confirmed);
+                playerId = confirmed;
+                SaveSelection(confirmed);
+            }
+            catch (Exception)
+            {
+                if (!exiting) MessageBox.Show(this, sync.PairedPlayerId != null ?
+                    "Your pairing was saved. The local player selection could not be written to disk." :
+                    "This verification link could not be used. Check your connection and reopen /rl verify in Discord.", Text);
+            }
+            finally
+            {
+                changingOwner = false;
+                accountBusy = false;
+                if (!exiting) UpdateOwner();
+            }
+            if (restart && !exiting) await RestartCollectorAsync();
+        }
+
         private void UpdateOwner()
         {
             owner.Text = String.IsNullOrEmpty(playerId) ? "Saved player: none" : "Saved player: " + playerId;
@@ -407,7 +482,7 @@ namespace NormCompanion
         private void UpdateButtons()
         {
             var selected = players.SelectedItem as PlayerChoice;
-            usePlayer.Enabled = !accountBusy && selected != null && !String.Equals(selected.Id, playerId, StringComparison.Ordinal);
+            usePlayer.Enabled = !accountBusy && selected != null && !MatchCapture.SamePlayer(playerId, selected.Id);
             forgetPlayer.Enabled = !accountBusy && !String.IsNullOrEmpty(playerId);
             bool paired = sync != null && !String.IsNullOrEmpty(playerId) && sync.PairedPlayerId == playerId;
             pair.Enabled = !accountBusy && sync != null && !String.IsNullOrEmpty(playerId) && !paired;
@@ -552,7 +627,7 @@ namespace NormCompanion
                 {
                     if (player == null || String.IsNullOrWhiteSpace(player.Id)) continue;
                     int index = players.Items.Add(new PlayerChoice(player.Id, player.Name));
-                    if (String.Equals(keep, player.Id, StringComparison.Ordinal)) players.SelectedIndex = index;
+                    if (MatchCapture.SamePlayer(keep, player.Id)) players.SelectedIndex = index;
                 }
             }
             finally { players.EndUpdate(); }

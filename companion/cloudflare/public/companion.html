@@ -3,12 +3,72 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101512">
+  <meta name="description" content="Keep a personal Rocket League match history on Windows and bring your goals, shots, assists and saves into Discord with Norm Companion App.">
   <title>Norm Companion App</title>
+  <link rel="icon" href="/companion-assets/norm.png" type="image/png">
+  <link rel="stylesheet" href="/companion-assets/player.css">
+  <link rel="preload" href="/companion-assets/barlow-condensed.woff2" as="font" type="font/woff2" crossorigin>
 </head>
-<body>
-  <h1>Norm Companion App for Windows</h1>
-  <p>The app records your Rocket League stats while running. Private sync requires a code from Discord. To stop recording, right-click the tray icon and choose Close.</p>
-  <p><a href="normcompanion://open">Open Norm Companion App</a></p>
-  <p><a href="/download/Norm%20Companion%20App.exe" download>Download for Windows</a></p>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap head-inner">
+      <a class="brand" href="#top" aria-label="Norm Companion home"><img src="/companion-assets/norm.png" width="38" height="38" alt=""><span>Norm<span class="brand-secondary"> Companion</span></span></a>
+      <nav aria-label="Page navigation">
+        <a href="#guide">Player guide</a>
+        <a href="#questions">FAQ</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <picture class="hero-art">
+        <source media="(max-width: 680px)" srcset="/companion-assets/arena-small.webp">
+        <img src="/companion-assets/arena.webp" fetchpriority="high" width="1560" height="878" alt="">
+      </picture>
+      <div class="wrap hero-inner">
+        <p class="eyebrow"><span class="marker" aria-hidden="true"></span> Rocket League <span class="slash" aria-hidden="true">/</span> Windows app</p>
+        <h1 id="hero-title">Norm<br><span>Companion App</span></h1>
+        <p class="lead">Keep a record of your Rocket League games, from the first kickoff to your last save. Link to Norm to see your personal totals in Discord.</p>
+        <div class="actions">
+          <a class="button primary" href="/download/Norm%20Companion%20App.exe" download><span class="download-icon" aria-hidden="true">↓</span>Download for Windows</a>
+          <a class="button secondary" href="normcompanion://open">Open installed app <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="requires">Windows PC <span aria-hidden="true">·</span> .NET Framework 4.8</p>
+      </div>
+    </section>
+    <section class="record" aria-labelledby="record-title">
+      <div class="wrap">
+        <h2 id="record-title">What gets recorded</h2>
+        <dl class="features">
+          <div><dt>Scoreboard</dt><dd>Your goals, shots, assists and saves, including the last score seen if you leave early.</dd></div>
+          <div><dt>On-field activity</dt><dd>Your touches, speed, boost and other game events when Rocket League provides them.</dd></div>
+          <div><dt>Match context</dt><dd>Team scores, time remaining and overtime alongside your stats. Other players’ names stay out of your history.</dd></div>
+        </dl>
+      </div>
+    </section>
+    <div class="wrap guide-layout">
+      <section id="guide" aria-labelledby="guide-title">
+        <h2 id="guide-title">Getting started</h2>
+        <ol class="steps">
+          <li><div><h3>Open the companion</h3><p>Download the Windows app, save it somewhere you can find again, and run it. Let it enable Rocket League’s stats feed, then launch or restart the game.</p></div></li>
+          <li><div><h3>Choose how you play</h3><p>For local recording, select yourself in the companion during a match. For private Discord stats, run <code>/rl verify</code> in a participating server and follow Norm’s links on your gaming PC. The linked app looks for your account in the match.</p></div></li>
+          <li><div><h3>See your stats</h3><p>Play while the companion is running. Open your capture folder in the app, or use <code>/rl stats</code> in Discord after syncing. Recent games can take a few minutes to appear.</p></div></li>
+        </ol>
+      </section>
+      <section id="questions" aria-labelledby="questions-title">
+        <h2 id="questions-title">Common questions</h2>
+        <div class="faq">
+          <details><summary>Does it record outside Six Mans?</summary><p>Yes. The companion records whenever it sees your selected player in a supported match while the app is running. Linking to Discord is optional. Official Six Mans results and MMR still come from the manual reporting buttons.</p></details>
+          <details><summary>How do I stop recording?</summary><p>Closing the window sends the app to the Windows system tray. To stop recording, right-click the Norm tray icon and choose <strong>Close</strong>. To stop syncing to Discord while keeping local recordings, use <strong>Disconnect</strong> in the app.</p></details>
+          <details><summary>What if the app link doesn’t open?</summary><p>Download and run the app once. In the companion, enable <strong>Allow browser links to open this app</strong>, then click the open link again. You can always run the saved executable directly.</p></details>
+          <details><summary>What if my account can’t be linked?</summary><p>Ask a Bot Admin to check whether private stats are enabled for your server. They can help verify your game account and use <code>/rl pair</code> as a fallback.</p></details>
+          <details><summary>Can I remove my synced history?</summary><p>Run <code>/rl unlink</code> to remove your link and stored stats for that Discord server. Your local recordings stay on your PC until you delete them from your capture folder.</p></details>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer><div class="wrap footer-inner"><a class="footer-brand" href="#top">Norm Companion App</a><a href="#top">Back to top <span aria-hidden="true">↑</span></a></div></footer>
 </body>
 </html>

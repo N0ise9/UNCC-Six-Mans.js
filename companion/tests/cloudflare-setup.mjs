@@ -14,6 +14,7 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
   const id = process.env.CLOUDFLARE_ACCOUNT_ID || randomBytes(16).toString("hex");
   let logged = false, wrongDownload = true, signedIn = 0, created = 0, updated = 0, key, tag, origin, db, databaseName;
   let wronglyTagged = false;
+  let epicConfigured = false;
   const before = "# keep this file\r\nexport token='a test discord token'\r\nopenai='test key'\r\nNORM_RELAY_KEY=\r\n";
   const env = path.join(root, ".env");
   const cli = (where, dir, args, opts) => {
@@ -21,7 +22,7 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
     const cfg = JSON.parse(fs.readFileSync(path.join(dir, "wrangler.json")));
     const result = (v = {}, ok = true) => ({ ok, stdout: JSON.stringify(v), stderr: "" });
     if (args.includes("--dry-run")) {
-      assert.deepEqual(fs.readdirSync(cfg.assets.directory).sort(), ["_headers", "_redirects", "companion.html", "download"].sort());
+      assert.deepEqual(fs.readdirSync(cfg.assets.directory).sort(), ["_headers", "_redirects", "companion.html", "companion-assets", "download"].sort());
       assert.deepEqual(fs.readdirSync(path.join(cfg.assets.directory, "download")), ["Norm Companion App.exe"]);
       assert.equal(fs.readFileSync(path.join(cfg.assets.directory, "download/Norm Companion App.exe")).compare(exe), 0);
       return result();
@@ -40,7 +41,8 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
       { ok: false, stdout: "", stderr: "Worker not found [code: 10007]" };
     assert.equal(args[0], "deploy");
     const secrets = JSON.parse(fs.readFileSync(args[args.indexOf("--secrets-file") + 1]));
-    assert.deepEqual(Object.keys(secrets), ["NORM_RELAY_KEY"]);
+    assert.deepEqual(Object.keys(secrets).sort(), (epicConfigured ? ["NORM_RELAY_KEY", "EPIC_CLIENT_ID", "EPIC_CLIENT_SECRET"] : ["NORM_RELAY_KEY"]).sort());
+    if (epicConfigured) assert.equal(secrets.EPIC_CLIENT_SECRET, "synthetic-epic-test-secret");
     if (key) assert.equal(secrets.NORM_RELAY_KEY, key);
     key = secrets.NORM_RELAY_KEY;
     tag = args[args.indexOf("--tag") + 1];
@@ -76,7 +78,10 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
     assert.equal(logged, false);
     assert.equal(fs.existsSync(path.join(root, "data")), false);
     await assert.rejects(setup(verifyOnly), /No saved deployment/);
-    await assert.rejects(setup(options), /could not be verified/);
+    const builtFor = [];
+    const operatorBuild = process.platform === "win32";
+    await assert.rejects(setup({...options, build: operatorBuild, buildRelease: (_root, pin) => builtFor.push(pin)}), /could not be verified/);
+    if (operatorBuild) assert.deepEqual(builtFor, [undefined, origin]);
     assert.equal(fs.readFileSync(env, "utf8"), before);
     await assert.rejects(setup(verifyOnly), /could not be verified/);
     assert.equal(fs.readFileSync(env, "utf8"), before);
@@ -93,15 +98,18 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
     const after = fs.readFileSync(env, "utf8");
     assert.ok(after.startsWith(before.slice(0, -2) + key + "\r\n"));
     assert.ok(after.includes("NORM_RELAY_URL=" + origin + "\r\n") && after.includes("NORM_COMPANION_DOWNLOAD_URL=" + origin + "/companion\r\n"));
+    fs.writeFileSync(path.join(path.dirname(stateFile), "epic.env"), "EPIC_CLIENT_ID=test-client\nEPIC_CLIENT_SECRET=synthetic-epic-test-secret\nunrelated=omit");
+    epicConfigured = true;
     await setup(options);
     assert.equal(fs.readFileSync(env, "utf8"), after);
-    assert.equal(signedIn, 1); assert.equal(created, 1); assert.equal(updated, 2);
+    const expectedDeploys = operatorBuild ? 3 : 2;
+    assert.equal(signedIn, 1); assert.equal(created, 1); assert.equal(updated, expectedDeploys);
     wronglyTagged = true;
     await assert.rejects(setup(options), /already exists/);
-    assert.equal(updated, 2);
+    assert.equal(updated, expectedDeploys);
     fs.appendFileSync(env, "NORM_RELAY_URL=https://unrelated.example\r\n");
     await assert.rejects(setup(options), /another relay/);
     await assert.rejects(setup(verifyOnly), /another relay/);
-    assert.equal(updated, 2);
+    assert.equal(updated, expectedDeploys);
   } finally { fs.rmSync(root, {recursive: true, force: true}); }
 });

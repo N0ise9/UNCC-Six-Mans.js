@@ -9,6 +9,23 @@ const [handleRequest] = server.listeners("request");
 server.removeListener("request", handleRequest);
 server.on("request", (req, res) => {
   const mode = readFileSync(join(directory, "mode"), "utf8");
+  if (req.url.startsWith("/v2/verify/")) {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      const {handoff} = JSON.parse(body);
+      if (req.method !== "POST" || req.headers.authorization || body !== JSON.stringify({handoff})) {
+        res.writeHead(400).end();
+        return;
+      }
+      const preview = req.url === "/v2/verify/preview";
+      const playerId = handoff === "g".repeat(43) ? "Steam|76561198012345678|1" :
+        (handoff === "x".repeat(43) && !preview ? "Epic|00112233445566778899aabbccddeeff|0" : "Steam|76561198012345678|0");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(preview ? {playerId} : {token:"k".repeat(43), protocol:2, playerId}));
+    });
+    return;
+  }
   if (req.url.startsWith("/v2/batches/")) appendFileSync(join(directory, "puts"), req.url + "\n");
   if (req.url === "/redirect-target") {
     writeFileSync(join(directory, "redirect-followed"), "");

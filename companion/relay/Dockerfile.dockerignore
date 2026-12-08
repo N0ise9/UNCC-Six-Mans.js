@@ -6,3 +6,8 @@
 !companion/relay/
 !companion/relay/server.mjs
 !companion/relay/batches.mjs
+!companion/cloudflare/
+!companion/cloudflare/public/
+!companion/cloudflare/public/companion.html
+!companion/cloudflare/public/companion-assets/
+!companion/cloudflare/public/companion-assets/**

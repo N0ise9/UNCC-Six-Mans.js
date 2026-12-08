@@ -260,9 +260,9 @@ namespace NormCompanion
                 return;
             }
             if (writer == null) return;
-            if (kind == "PlayerLeft" && Text(data, "PrimaryId") == owner)
+            if (kind == "PlayerLeft" && SamePlayer(owner, Text(data, "PrimaryId")))
             {
-                SetRoster(roster.Where(p => p.Id != owner).ToArray());
+                SetRoster(roster.Where(p => !SamePlayer(owner, p.Id)).ToArray());
                 Finish("player-left", null, received);
                 ended = true;
                 return;
@@ -330,7 +330,7 @@ namespace NormCompanion
                 SetRoster(current);
                 nextRosterRefresh = now + 250;
             }
-            var matches = players.Where(p => selected != null && selected.Length > 0 && Text(p, "PrimaryId") == selected).ToArray();
+            var matches = players.Where(p => SamePlayer(selected, Text(p, "PrimaryId"))).ToArray();
             if (matches.Length != 1)
             {
                 if (writer != null) { Finish("player-absent", null, received); ended = true; }
@@ -413,7 +413,21 @@ namespace NormCompanion
         private bool IsOwner(Json actor)
         {
             return clock.ElapsedMilliseconds - actorAt <= 5000 && MatchesOwnerTuple(actor) &&
-                (Text(actor, "PrimaryId") == null || Text(actor, "PrimaryId") == owner);
+                (Text(actor, "PrimaryId") == null || SamePlayer(owner, Text(actor, "PrimaryId")));
+        }
+
+        internal static bool SamePlayer(string selected, string candidate)
+        {
+            if (String.IsNullOrEmpty(selected) || candidate == null) return false;
+            if (selected == candidate) return true;
+            // Epic Account IDs are hexadecimal. Preserve both the platform and the primary seat.
+            if (selected.Length != 39 || candidate.Length != 39 ||
+                !selected.StartsWith("Epic|", StringComparison.Ordinal) || !candidate.StartsWith("Epic|", StringComparison.Ordinal) ||
+                !selected.EndsWith("|0", StringComparison.Ordinal) || !String.Equals(selected, candidate, StringComparison.OrdinalIgnoreCase))
+                return false;
+            for (int i = 5; i < 37; i++)
+                if (!Uri.IsHexDigit(selected[i])) return false;
+            return true;
         }
 
         private void SetRoster(RosterPlayer[] next)

@@ -60,6 +60,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
   const rocketLeague = new SlashCommandBuilder()
     .setName("rl")
     .setDescription("Manage your private Rocket League stats from Norm Companion App.")
+    .addSubcommand((sub) => sub.setName("verify").setDescription("Link your game account and open Norm Companion App."))
     .addSubcommand((sub) =>
       sub
         .setName("authorize")

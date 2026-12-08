@@ -8,6 +8,19 @@ const project = fileURLToPath(new URL("../", import.meta.url));
 const productName = "Norm Companion App";
 const fileName = productName + ".exe";
 const testsOnly = process.argv.length === 3 && process.argv[2] === "--test";
+function relayOrigin() {
+  let value = process.env.NORM_COMPANION_RELAY_ORIGIN;
+  if (value === undefined) {
+    const install = path.join(project, "data", "rocket-stats", "cloudflare", "installation.json");
+    if (fs.existsSync(install)) value = JSON.parse(fs.readFileSync(install, "utf8")).origin;
+  }
+  if (!value) return "";
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.origin !== value || !/^[a-z0-9.-]+$/.test(url.hostname)) {
+    throw new Error("NORM_COMPANION_RELAY_ORIGIN must be a canonical HTTPS origin.");
+  }
+  return url.origin;
+}
 if (process.argv.length !== 2 && !testsOnly) throw new Error("Usage: node scripts/build-companion.mjs [--test]");
 if (process.platform !== "win32") throw new Error(`Build and test ${productName} on Windows with .NET Framework 4.8.`);
 const compiler = ["Framework64", "Framework"].map((directory) =>
@@ -33,6 +46,7 @@ try {
 [assembly: AssemblyProduct("${productName}")]
 [assembly: AssemblyVersion("${numericVersion}.0")]
 [assembly: AssemblyFileVersion("${numericVersion}.0")]
+[assembly: AssemblyMetadata("NormRelayOrigin", "${relayOrigin()}")]
 `);
   const exe = path.join(scratch, testsOnly ? "TrayUiTests.exe" : fileName);
   const files = fs.readdirSync(source).filter((name) => name.endsWith(".cs")).sort().map((name) => path.join(source, name));

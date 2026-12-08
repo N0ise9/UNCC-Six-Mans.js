@@ -3,6 +3,7 @@ WORKDIR /app
 COPY src/services/companionProtocol.ts ./src/services/
 COPY companion/relay/server.mjs ./companion/relay/
 COPY companion/relay/batches.mjs ./companion/relay/
+COPY companion/cloudflare/public ./companion/cloudflare/public
 RUN mkdir /queue && chown node:node /queue
 USER node
 ENV NORM_RELAY_BIND=0.0.0.0 NORM_RELAY_DB=/queue/relay.sqlite

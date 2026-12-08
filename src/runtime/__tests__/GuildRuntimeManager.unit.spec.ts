@@ -287,6 +287,14 @@ describe("GuildRuntimeManager", () => {
       start: jest.fn(),
       dispose: jest.fn(async () => undefined),
       authorize: jest.fn(async () => undefined),
+      startVerification: jest.fn(async () => ({
+        finishUrl: "https://relay.example.org/verify/finish#private-finish",
+        id: "test-request",
+        url: "https://relay.example.org/verify/test-request#private-start",
+      })),
+      finishVerification: jest.fn(async () => ({
+        player: "Steam|76561198000000001|0", status: "confirmed", url: "https://relay.example.org/verify/companion#test",
+      })),
       pair: jest.fn(async () => "private-test-code"),
       stats: jest.fn(async () => "Private personal totals"),
       unlink: jest.fn(async () => undefined),
@@ -315,7 +323,21 @@ describe("GuildRuntimeManager", () => {
     try {
       expect(await command("stats")).toContain("disabled");
       expect(stats.stats).not.toHaveBeenCalled();
+      expect(await command("verify")).toContain("disabled");
+      expect(stats.startVerification).not.toHaveBeenCalled();
       config.rocketLeagueStats = true;
+      expect(await command("verify")).toContain("same browser");
+      expect(stats.startVerification).toHaveBeenCalledWith("guild-1", "caller");
+      const button = {
+        customId: "rl-verify:test-request", deferReply: jest.fn(), editReply: jest.fn(),
+        guildId: "guild-1", user: { id: "caller" },
+      };
+      await manager.handleVerificationButton(button as unknown as Parameters<typeof manager.handleVerificationButton>[0]);
+      expect(button.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+      expect(stats.finishVerification).toHaveBeenCalledWith("guild-1", "caller", "test-request");
+      const handoff = button.editReply.mock.calls[0][0];
+      expect(handoff.content).toContain("76561198000000001");
+      expect(handoff.components[0].toJSON().components[0].url).toBe("https://relay.example.org/verify/companion#test");
       expect(await command("authorize")).toContain("Bot Admin");
       expect(stats.authorize).not.toHaveBeenCalled();
       await command("authorize", true);

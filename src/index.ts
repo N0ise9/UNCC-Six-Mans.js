@@ -152,6 +152,10 @@ function registerDiscordHandlers(client: Client, discordToken: string): void {
           return;
         }
 
+        if (interaction.customId.startsWith("rl-verify:")) {
+          await runtimeManager.handleVerificationButton(interaction);
+          return;
+        }
         await interaction.deferUpdate();
         const context = await runtimeManager.ensureContext(interaction.guildId);
         if (!context) {

@@ -70,6 +70,7 @@ try {
     $ready = $server.StandardOutput.ReadLineAsync()
     if (-not $ready.Wait(10000) -or $ready.Result -notmatch '^\d+$') { throw 'Local relay failed to start' }
     $origin = 'http://127.0.0.1:' + $ready.Result
+    [NormCompanion.OutboxTests]::Verified((Join-Path $root 'verified-state'), $origin)
     $sync = New-TestSync $owner
     Match ([guid]::NewGuid().ToString('D'))
     if (Test-Path $state) { throw 'Unpaired capture wrote sync data' }

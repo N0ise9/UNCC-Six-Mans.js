@@ -69,6 +69,7 @@ function stage(root, dir, state) {
   for (const file of ["companion.html", "_headers", "_redirects"]) {
     fs.copyFileSync(path.join(source, "public", file), path.join(assets, file));
   }
+  fs.cpSync(path.join(source, "public/companion-assets"), path.join(assets, "companion-assets"), { recursive: true });
   const cfg = JSON.parse(fs.readFileSync(path.join(source, "wrangler.jsonc"), "utf8"));
   delete cfg.$schema;
   cfg.name = "norm-relay-" + state.id;
@@ -167,12 +168,29 @@ async function verifyAndConfigure(state, exe, envFile, before, dir, fetchImpl, w
   console.info("Verified the relay and download and configured the project's .env. Restart Norm. Player download: " + state.origin + "/companion");
 }
 
-export async function setup({ root = project, dryRun = false, verifyOnly = false, cli = wrangler, fetchImpl = fetch, wait = delay, build = true } = {}) {
-  if (dryRun && verifyOnly) throw new Error("Choose one setup mode.");
-  if (build && !verifyOnly && process.platform === "win32") {
-    const result = spawnSync(process.execPath, [path.join(root, "scripts/build-companion.mjs")], { cwd: root, stdio: "inherit" });
-    if (result.status !== 0) throw new Error("The companion build failed.");
+function buildWindows(root, origin) {
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/build-companion.mjs")], {
+    cwd: root, stdio: "inherit", env: { ...process.env, NORM_COMPANION_RELAY_ORIGIN: origin || "" }
+  });
+  if (result.status !== 0) throw new Error("The companion build failed.");
+}
+
+function deploymentSecrets(base, key) {
+  const file = path.join(base, "epic.env");
+  const secrets = { [adminKey]: key };
+  if (!fs.existsSync(file)) return secrets;
+  const settings = parse(fs.readFileSync(file, "utf8"));
+  if (!settings.EPIC_CLIENT_ID || !settings.EPIC_CLIENT_SECRET) {
+    throw new Error("The private epic.env needs both EPIC_CLIENT_ID and EPIC_CLIENT_SECRET.");
   }
+  for (const name of ["EPIC_CLIENT_ID", "EPIC_CLIENT_SECRET", "EPIC_DEPLOYMENT_ID"]) {
+    if (settings[name]) secrets[name] = settings[name];
+  }
+  return secrets;
+}
+
+export async function setup({ root = project, dryRun = false, verifyOnly = false, cli = wrangler, fetchImpl = fetch, wait = delay, build = true, buildRelease = buildWindows } = {}) {
+  if (dryRun && verifyOnly) throw new Error("Choose one setup mode.");
   const base = dryRun ? os.tmpdir() : path.join(root, "data/rocket-stats/cloudflare");
   const stateFile = path.join(base, "installation.json");
   if (verifyOnly && !fs.existsSync(stateFile)) throw new Error("No saved deployment exists. Run npm run cloudflare:setup first.");
@@ -192,9 +210,18 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
     const active = parse(before).NORM_RELAY_URL;
     if (active && active !== state.origin) throw new Error("The project .env points to another relay. Resolve that setting before configuring this installation.");
     if (verifyOnly) {
+      if (state.needsBoundBuild) throw new Error("Run setup to finish publishing the companion for this hostname.");
       await verifyAndConfigure(state, path.join(root, "release/companion", exeName), envFile, before, dir, fetchImpl, wait);
       return;
     }
+    const onWindows = process.platform === "win32";
+    if (build && !dryRun && !onWindows) throw new Error("Run setup on Windows to build a companion for this relay.");
+    if (state.origin && relayOrigin([state.origin], "norm-relay-" + state.id) !== state.origin) {
+      throw new Error("The saved relay origin is invalid.");
+    }
+    // A dry run uses the existing release when available so verification still matches the live download.
+    const exe = path.join(root, "release/companion", exeName);
+    if (build && onWindows && (!dryRun || !fs.existsSync(exe))) buildRelease(root, state.origin);
     const save = () => writeAtomic(stateFile, JSON.stringify(state, null, 2));
     const configFile = path.join(dir, "wrangler.json");
     const cfg = stage(root, dir, state);
@@ -255,17 +282,30 @@ export async function setup({ root = project, dryRun = false, verifyOnly = false
     checked(["d1", "migrations", "apply", "DB", "--remote", "--config", configFile], "D1 migrations failed. Rerun setup after checking D1 availability.");
     const secrets = path.join(dir, "secret.json");
     const report = path.join(dir, "deployment.ndjson");
-    fs.writeFileSync(secrets, JSON.stringify({ [adminKey]: state.key }), { flag: "wx", mode: 0o600 });
-    console.info("Deploying " + cfg.name + " and its companion download.");
-    const deployed = call(["deploy", "--config", configFile, "--tag", tag, "--secrets-file", secrets], {
-      report, interactive: !!(process.stdin.isTTY && process.stdout.isTTY)
-    });
+    fs.writeFileSync(secrets, JSON.stringify(deploymentSecrets(base, state.key)), { flag: "wx", mode: 0o600 });
+    const publish = () => {
+      console.info("Deploying " + cfg.name + " and its companion download.");
+      const deployed = call(["deploy", "--config", configFile, "--tag", tag, "--secrets-file", secrets], {
+        report, interactive: !!(process.stdin.isTTY && process.stdout.isTTY)
+      });
+      if (!deployed.ok) throw new Error("Worker deployment failed. Check Workers & Pages in the Cloudflare dashboard and rerun setup.");
+      const entry = fs.readFileSync(report, "utf8").trim().split("\n").map(line => JSON.parse(line))
+        .findLast(x => x.type === "deploy" && x.worker_name === cfg.name);
+      return relayOrigin(entry?.targets, cfg.name);
+    };
+    const previous = state.origin;
+    state.origin = publish();
+    if (build && state.origin !== previous) {
+      state.needsBoundBuild = true;
+      save();
+      // Wrangler learns a new account's chosen workers.dev suffix during the first deploy.
+      buildRelease(root, state.origin);
+      fs.copyFileSync(exe, path.join(dir, "public/download", exeName));
+      if (publish() !== state.origin) throw new Error("The public hostname changed during deployment. Rerun setup.");
+    }
+    delete state.needsBoundBuild;
+    save();
     fs.unlinkSync(secrets);
-    if (!deployed.ok) throw new Error("Worker deployment failed. Confirm your free workers.dev subdomain in the Cloudflare dashboard under Workers & Pages and rerun setup.");
-    const entry = fs.readFileSync(report, "utf8").trim().split("\n").map(line => JSON.parse(line))
-      .findLast(x => x.type === "deploy" && x.worker_name === cfg.name);
-    const origin = relayOrigin(entry?.targets, cfg.name);
-    state.origin = origin; save();
     await verifyAndConfigure(state, path.join(dir, "public/download", exeName), envFile, before, dir, fetchImpl, wait);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }

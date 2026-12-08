@@ -1,0 +1,19 @@
+.verify-panel {
+  width: min(100% - 2.5rem, 39rem);
+  margin: clamp(2.25rem, 8vh, 6rem) auto;
+  padding: clamp(1.3rem, 5vw, 2.75rem);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--lime);
+  border-radius: .75rem;
+  background: #19221b;
+  overflow-wrap: anywhere;
+}
+.verify-panel h1 { font: 700 clamp(2.5rem, 8vw, 3.6rem)/1 var(--display); margin: 0 0 1.35rem; }
+.verify-panel p { margin: 1rem 0; }
+.verify-panel p:empty, .verify-panel [hidden] { display: none; }
+.verify-panel .identity { color: var(--ink); font-size: .94rem; border-left: 2px solid #729041; padding-left: .85rem; }
+.verify-panel #message { color: var(--lime); }
+.verify-actions { margin-top: 1.25rem; display: flex; gap: .65rem; flex-wrap: wrap; }
+.verify-panel button { cursor: pointer; }
+.verify-panel button:disabled { opacity: .55; cursor: default; }
+.verify-panel button:focus-visible { outline: 3px solid var(--lime); outline-offset: 4px; }

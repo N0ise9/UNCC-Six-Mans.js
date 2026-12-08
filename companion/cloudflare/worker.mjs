@@ -1,3 +1,5 @@
+import { bytes, DeviceError, digest, fail, hashText, HttpError, json, jsonBody, limit, secret } from './relay-http.mjs';
+import { adminVerification, browserVerification, deviceVerification } from './verification.mjs';
 import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
@@ -20,45 +22,6 @@ const SECRET = /^[A-Za-z0-9_-]{43}$/;
 // A client offline longer can replay an older batch; the host still deduplicates that immutable ID.
 const RECEIPT_CHARS = 512 * 102;
 const now = () => Math.floor(Date.now() / 1000);
-const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-const digest = async bytes => Buffer.from(await crypto.subtle.digest("SHA-256", bytes));
-const hashText = async text => (await digest(new TextEncoder().encode(text))).toString("hex");
-
-class HttpError extends Error {
-  constructor(status, retry) { super("Request could not be accepted."); this.status = status; this.retry = retry; }
-}
-class DeviceError extends HttpError { constructor() { super(401); } }
-function fail(status, retry) { throw new HttpError(status, retry); }
-function json(value, status = 200, retry) {
-  const headers = { "cache-control": "no-store", "content-type": "application/json", "x-content-type-options": "nosniff" };
-  if (retry) headers["retry-after"] = String(retry);
-  return new Response(JSON.stringify(value), { status, headers });
-}
-async function bytes(req, max) {
-  if (Number(req.headers.get("Content-Length")) > max) fail(413);
-  if (!req.body) fail(400);
-  const reader = req.body.getReader(), chunks = [];
-  let total = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) { await reader.cancel(); fail(413); }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks, total);
-}
-async function jsonBody(req) {
-  if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") fail(415);
-  const body = await bytes(req, 16 * 1024);
-  let value;
-  try { value = JSON.parse(body.toString("utf8")); } catch { fail(400); }
-  if (!object(value)) fail(400);
-  return value;
-}
-async function limit(env, key) {
-  if (!(await env.EDGE_LIMIT.limit({ key })).success) fail(429, 60);
-}
 function terminal(ring, id) {
   for (const [marker, status] of [["C", "committed"], ["R", "rejected"]]) {
     const index = ring.indexOf("|" + marker + id);
@@ -185,8 +148,13 @@ async function acknowledge(db, b) {
 async function handle(req, env) {
   const url = new URL(req.url);
   if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) fail(400);
-  if (url.search) fail(400);
   const path = url.pathname;
+  const ip = req.headers.get("CF-Connecting-IP") ?? "local";
+  if (path.startsWith("/verify/")) {
+    await limit(env, "verify:" + ip);
+    return browserVerification(req, env, url);
+  }
+  if (url.search) fail(400);
   if (!path.startsWith("/v1/") && !path.startsWith("/v2/")) fail(404);
   if (typeof env.NORM_RELAY_KEY !== "string" || env.NORM_RELAY_KEY.length < 32) fail(503, 300);
   const route = req.method + " " + path;
@@ -195,12 +163,16 @@ async function handle(req, env) {
   if (path.startsWith("/v1/admin/") || path.startsWith("/v2/admin/")) {
     if (!bearer || !timingSafeEqual(await digest(Buffer.from(bearer)), await digest(Buffer.from(env.NORM_RELAY_KEY)))) fail(401);
     const body = await jsonBody(req);
+    if (req.method === "POST" && (path === "/v2/admin/verify" || path.startsWith("/v2/admin/verify/"))) {
+      return adminVerification(path, body, db, url.origin);
+    }
     switch (route) {
       case "POST /v1/admin/enroll": return enroll(db, body);
       case "POST /v1/admin/revoke":
         if (!uuid(body.link)) fail(400);
         await db.batch([
           db.prepare("INSERT OR REPLACE INTO revoked(link,created) VALUES(?,?)").bind(body.link, now()),
+          db.prepare("DELETE FROM verification WHERE id=? OR link=?").bind(body.link, body.link),
           db.prepare("DELETE FROM links WHERE link=?").bind(body.link)
         ]);
         return json({});
@@ -212,7 +184,10 @@ async function handle(req, env) {
       default: fail(404);
     }
   }
-  const ip = req.headers.get("CF-Connecting-IP") ?? "local";
+  if (route === "POST /v2/verify/preview" || route === "POST /v2/verify/redeem") {
+    await limit(env, "verify-device:" + ip);
+    return deviceVerification(path, await jsonBody(req), db);
+  }
   if (route === "POST /v1/pair") {
     await limit(env, "pair:" + ip);
     return pair(db, await jsonBody(req));
@@ -245,7 +220,8 @@ export async function expire(db, time = now()) {
     db.prepare(`DELETE FROM pending WHERE rowid IN (SELECT id FROM (
       SELECT rowid AS id,created FROM pending ORDER BY rowid LIMIT 128) WHERE created<?)`).bind(time - TTL),
     db.prepare("DELETE FROM revoked WHERE created<?").bind(time - DAY),
-    db.prepare("DELETE FROM links WHERE token IS NULL AND expires<?").bind(time)
+    db.prepare("DELETE FROM links WHERE token IS NULL AND expires<?").bind(time),
+    db.prepare("DELETE FROM verification WHERE expires<?").bind(time)
   ]);
 }
 export default {

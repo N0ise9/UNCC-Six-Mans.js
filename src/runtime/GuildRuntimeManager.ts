@@ -1,6 +1,9 @@
 import {
+  ActionRowBuilder,
   BaseMessageOptions,
+  ButtonBuilder,
   ButtonInteraction,
+  ButtonStyle,
   ChannelType,
   ChatInputCommandInteraction,
   Client,
@@ -38,7 +41,7 @@ import { reconcileTrackedMessages } from "./reconcileTrackedMessages";
 import { createScheduledCommandResponder } from "./createScheduledCommandResponder";
 import { handleSixMansRoleCommand } from "./SixMansRole";
 import { QueueRolePing } from "./QueueRolePing";
-import { RocketStats } from "./RocketStats";
+import { RocketStats, VerificationError } from "./RocketStats";
 import {
   calculateMMR,
   calculateProbability,
@@ -641,6 +644,7 @@ export class GuildRuntimeManager {
     const responder = createScheduledCommandResponder(interaction, this.scheduler, "private-stats");
     const action = interaction.options.getSubcommand();
     let reply: string;
+    let components: BaseMessageOptions["components"];
     try {
       const memberAction = action === "authorize" || action === "revoke";
       const isRevocation = action === "revoke" || action === "unlink";
@@ -657,6 +661,17 @@ export class GuildRuntimeManager {
         reply = "Norm Companion App is disconnected from this server.";
       } else if (!config?.enabled || !config.rocketLeagueStats) {
         reply = "Private Rocket League stats are disabled for this server.";
+      } else if (action === "verify") {
+        const { id, url, finishUrl } = await this.rocketStats.startVerification(guildId, interaction.user.id);
+        reply = "On your Rocket League PC, open **Sign in** and then **Confirm account** in the same browser. " +
+          "Check the accounts shown there and approve the link. Then return here and choose **Get companion link**. " +
+          "Keep both links private. They expire in 15 minutes.";
+        components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setLabel("Sign in").setStyle(ButtonStyle.Link).setURL(url),
+          new ButtonBuilder().setLabel("Confirm account").setStyle(ButtonStyle.Link).setURL(finishUrl),
+          new ButtonBuilder().setLabel("Get companion link").setStyle(ButtonStyle.Primary)
+            .setCustomId("rl-verify:" + id)
+        )];
       } else if (action === "authorize") {
         const member = interaction.options.getUser("member", true);
         const playerId = interaction.options.getString("player_id", true).trim();
@@ -674,16 +689,48 @@ export class GuildRuntimeManager {
       } else {
         reply = "Unknown Rocket League command.";
       }
-    } catch {
-      reply = action === "pair"
-        ? "Could not create a pairing code. Ask a Bot Admin to verify your account, then try again."
-        : "Could not complete your private stats request. Please try again.";
+    } catch (error) {
+      if (error instanceof VerificationError) reply = error.message;
+      else if (action === "verify") {
+        reply = "Could not start self-service verification. Try again or ask a Bot Admin to use /rl authorize.";
+      } else if (action === "pair") {
+        reply = "Could not create a pairing code. Ask a Bot Admin to verify your account, then try again.";
+      } else reply = "Could not complete your private stats request. Please try again.";
     }
     try {
-      await responder.edit({ allowedMentions: { parse: [] }, content: reply });
+      await responder.edit({ allowedMentions: { parse: [] }, components, content: reply });
     } catch {
       // Discord errors can carry the original request body, including a pairing code.
       throw new Error("The private Rocket League reply could not be delivered.");
+    }
+  }
+
+  async handleVerificationButton(interaction: ButtonInteraction): Promise<void> {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    let content: string;
+    let components: BaseMessageOptions["components"];
+    try {
+      const id = interaction.customId.slice("rl-verify:".length);
+      if (!interaction.guildId) throw new VerificationError("Open the verification message in your server.");
+      const result = await this.rocketStats.finishVerification(interaction.guildId, interaction.user.id, id);
+      if (result.status === "pending") {
+        content = "Finish signing in and confirm your account using the two private links in the original message, " +
+          "then choose Get companion link again.";
+      } else {
+        content = `Linked \`${result.player}\` to your Discord account in this server. ` +
+          "Open the companion on your Rocket League PC within five minutes to finish pairing.";
+        components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setLabel("Open Norm Companion App").setStyle(ButtonStyle.Link).setURL(result.url)
+        )];
+      }
+    } catch (error) {
+      content = error instanceof VerificationError ? error.message :
+        "Could not complete verification. Run /rl verify again or ask a Bot Admin for help.";
+    }
+    try {
+      await interaction.editReply({ allowedMentions: { parse: [] }, components, content });
+    } catch {
+      throw new Error("The private verification reply could not be delivered.");
     }
   }
 

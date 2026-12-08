@@ -15,6 +15,7 @@ services:
       - ./init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./02-login.sql:/docker-entrypoint-initdb.d/02-login.sql:ro
       - ./03-batches.sql:/docker-entrypoint-initdb.d/03-batches.sql:ro
+      - ./04-verification.sql:/docker-entrypoint-initdb.d/04-verification.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

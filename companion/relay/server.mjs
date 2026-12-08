@@ -15,6 +15,8 @@ const maxBody = 48 * 1024;
 const appName = 'Norm Companion App';
 const downloadName = appName + '.exe';
 const downloadPath = '/download/' + encodeURIComponent(downloadName);
+const publicFiles = new URL('../cloudflare/public/', import.meta.url);
+const assetTypes = { css: 'text/css; charset=utf-8', png: 'image/png', webp: 'image/webp', woff2: 'font/woff2', txt: 'text/plain; charset=utf-8' };
 async function jsonBody(req) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415);
   if (Number(req.headers['content-length']) > maxBody) fail(413);
@@ -86,31 +88,29 @@ export function createRelay({ filename, adminKey, downloadFile }) {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(value));
   };
-  const landing = `<!doctype html><html lang="en"><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>${appName}</title><h1>${appName} for Windows</h1>
-    <p>The app records your Rocket League stats while running. Private sync requires a code from Discord.
-    Right-click the tray icon and choose Close to stop.</p>
-    <p><a href="normcompanion://open">Open ${appName}</a></p>
-    <p><a href="${downloadPath}">Download for Windows</a></p></html>`;
   const server = createServer({ maxHeaderSize: 8192, requestTimeout: 15000, headersTimeout: 10000 }, async (req, res) => {
     try {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
       const route = req.method + ' ' + req.url;
-      if (route === 'GET /companion' || route === 'GET ' + downloadPath || route === 'GET /download/NormCompanion.exe') {
-        if (!downloadFile) fail(404);
-        if (route === 'GET /companion') {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
-          return res.end(landing);
+      if ((req.method === 'GET' || req.method === 'HEAD') && downloadFile) {
+        const pathname = req.url.split('?')[0];
+        if (pathname === '/' || pathname === '/companion/') {
+          res.writeHead(302, { Location: '/companion' }); return res.end();
         }
-        const size = statSync(downloadFile).size;
-        res.writeHead(200, {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': size,
-          'Content-Disposition': `attachment; filename="${downloadName}"`,
-        });
-        return createReadStream(downloadFile).on('error', () => res.destroy()).pipe(res);
+        const asset = /^\/companion-assets\/([a-z0-9-]+)\.(css|png|webp|woff2|txt)$/.exec(pathname);
+        const executable = pathname === downloadPath || pathname === '/download/NormCompanion.exe';
+        if (pathname === '/companion' || executable || asset) {
+          const file = executable ? downloadFile : new URL(asset ? pathname.slice(1) : 'companion.html', publicFiles);
+          const size = statSync(file, { throwIfNoEntry: false })?.size;
+          if (size === undefined) fail(404);
+          const type = executable ? 'application/octet-stream' : asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8';
+          res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+          if (executable) res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+          res.writeHead(200, { 'Content-Type': type, 'Content-Length': size });
+          if (req.method === 'HEAD') return res.end();
+          return createReadStream(file).on('error', () => res.destroy()).pipe(res);
+        }
       }
       const bearer = (req.headers.authorization || '').match(/^Bearer ([^\s]{1,512})$/)?.[1];
       if (req.url.startsWith('/v1/admin/') || req.url.startsWith('/v2/admin/')) {

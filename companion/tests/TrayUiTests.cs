@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Json = System.Collections.Generic.Dictionary<string, object>;
 
 namespace NormCompanion
 {
@@ -22,6 +23,12 @@ namespace NormCompanion
             try
             {
                 CheckBrowserLaunch();
+                const string epic = "Epic|00112233445566778899aabbccddeeff|0";
+                Expect(MatchCapture.SamePlayer(epic, "Epic|00112233445566778899AABBCCDDEEFF|0"), "Epic UID hex case");
+                foreach (var wrong in new[] { epic.Substring(0, epic.Length - 1) + "1", epic.Replace("Epic", "Steam"),
+                    epic.Replace("4455", "4465"), "Spectator", null })
+                    Expect(!MatchCapture.SamePlayer(epic, wrong), "Selected a different account or seat");
+                CheckVerifiedRoster(directory.FullName);
                 foreach (int rate in new[] { 60, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -38,6 +45,27 @@ namespace NormCompanion
             if (!condition) throw new InvalidOperationException(description);
         }
 
+        private static void CheckVerifiedRoster(string fixture)
+        {
+            const string verified = "Steam|76561198012345678|0";
+            var rows = new System.Collections.Generic.List<string>();
+            var capture = new MatchCapture(Path.Combine(fixture, "verified-roster"), r => {}, s => {},
+                (id, seq, row) => rows.Add(row), Path.Combine(fixture, "key.dpapi"));
+            Func<string, int, Json> player = (id, goals) => new Json { {"Name", "Same name"}, {"PrimaryId", id}, {"Goals", goals} };
+            Action<Json[]> state = players => capture.Process(new Json { {"Event", "UpdateState"},
+                {"Data", new Json { {"Players", players}, {"Game", new Json()} }} }, verified);
+            var other = player("Steam|76561198012345000|0", 45);
+            var guest = player("Steam|76561198012345678|1", 37);
+            var own = player(verified, 2);
+            state(new[] { other, guest });
+            state(new[] { own, guest, own });
+            Expect(rows.Count == 0, "Unverified seat, matching name, or duplicate roster entry started a game");
+            state(new[] { other, own, guest });
+            capture.Finish("stopped", null);
+            Expect(rows.Count == 3 && rows[1].Contains("\"Goals\":2") && !rows.Any(r => r.Contains(verified) ||
+                r.Contains("Same name") || r.Contains("\"Goals\":37") || r.Contains("\"Goals\":45")), "Verified player roster isolation");
+        }
+
         private static void CheckBrowserLaunch()
         {
             Expect(BrowserLaunch.Accepts(new string[0]), "Normal launch");
@@ -46,6 +74,19 @@ namespace NormCompanion
                 "normcompanion://open?code=x", "normcompanion://open#x", "normcompanion://open/path", "normcompanion://other" })
                 Expect(!BrowserLaunch.Accepts(new[] { invalid }), "Unexpected browser command accepted");
             Expect(!BrowserLaunch.Accepts(new[] { "normcompanion://open", "extra" }), "Extra argument accepted");
+            const string code = "abc_0123456789-0123456789-0123456789-012345";
+            string link = "normcompanion://verify/" + code;
+            Expect(BrowserLaunch.Accepts(new[] { link }) && BrowserLaunch.VerifiedHandoff(link) == code, "Verified handoff");
+            foreach (var bad in new[] { link + "/", link + "?origin=https://example.invalid", link + "#x",
+                link.Substring(0, link.Length - 1), link + " ", link.Replace("_", "%5f"), link.Replace("verify/", "verify@attacker/") })
+                Expect(!BrowserLaunch.Accepts(new[] { bad }), "Unexpected verification link accepted");
+            string receiver = "norm.verify.test." + Guid.NewGuid().ToString("N");
+            using (var received = new AutoResetEvent(false))
+            using (var listener = new VerifyLaunchPipe(receiver, handoff => { if (handoff == code) received.Set(); }))
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                    Expect(VerifyLaunchPipe.Forward(receiver, code) && received.WaitOne(3500), "Existing tray instance did not receive handoff");
+            }
 
             const string executable = @"C:\Temporary Fixture\Norm Companion App.exe";
             string key = @"Software\NormCompanionTest-" + Guid.NewGuid().ToString("N");
