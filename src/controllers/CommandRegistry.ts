@@ -93,7 +93,14 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
         .setDescription("Bot Admin: revoke a member's Rocket League stats access.")
         .addUserOption((opt) => opt.setName("member").setDescription("Member to revoke").setRequired(true))
     )
-    .addSubcommand((sub) => sub.setName("stats").setDescription("Post your synced totals in this channel."))
+    .addSubcommand((sub) =>
+      sub
+        .setName("stats")
+        .setDescription("Post a server member's synced Rocket League totals in this channel.")
+        .addUserOption((opt) =>
+          opt.setName("player").setDescription("Player to look up (defaults to you)").setRequired(false)
+        )
+    )
     .toJSON();
 
   const setup = new SlashCommandBuilder()

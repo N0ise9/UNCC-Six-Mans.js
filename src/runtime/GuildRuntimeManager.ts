@@ -42,6 +42,7 @@ import { createScheduledCommandResponder } from "./createScheduledCommandRespond
 import { handleSixMansRoleCommand } from "./SixMansRole";
 import { QueueRolePing } from "./QueueRolePing";
 import { RocketStats, VerificationError } from "./RocketStats";
+import { serverPlayerStats } from "./rocketStatsPlayers";
 import {
   calculateMMR,
   calculateProbability,
@@ -413,10 +414,10 @@ export class GuildRuntimeManager {
         username: interaction.user.username,
       });
       await interaction.deferReply();
-      const readOwnRocketStats = context.config.rocketLeagueStats && this.rocketStats.configured
-        ? () => this.rocketStats.stats(context.guildId, interaction.user.id)
+      const readRocketStats = context.config.rocketLeagueStats && this.rocketStats.configured
+        ? serverPlayerStats(interaction, context.guildId, this.scheduler, this.rocketStats)
         : undefined;
-      await handleEasterEggSlashInteraction(context, interaction, readOwnRocketStats);
+      await handleEasterEggSlashInteraction(context, interaction, readRocketStats);
     }
   }
 
@@ -703,7 +704,16 @@ export class GuildRuntimeManager {
         const code = await this.rocketStats.pair(guildId, interaction.user.id);
         reply = `Paste this private pairing code into Norm Companion App.\n\`\`\`\n${code}\n\`\`\``;
       } else if (action === "stats") {
-        reply = await this.rocketStats.stats(guildId, interaction.user.id);
+        const player = interaction.options.getUser("player");
+        if (!player && interaction.options.data?.some((option) => option.name === "player")) {
+          reply = "Select a player who is a member of this server.";
+        } else if (!player || player.id === interaction.user.id) {
+          reply = await this.rocketStats.stats(guildId, interaction.user.id);
+        } else if (player.bot || !interaction.options.getMember("player")) {
+          reply = "Select a player who is a member of this server.";
+        } else {
+          reply = await this.rocketStats.stats(guildId, player.id, `<@${player.id}>`);
+        }
       } else {
         reply = "Unknown Rocket League command.";
       }

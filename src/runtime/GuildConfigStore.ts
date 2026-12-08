@@ -85,6 +85,12 @@ export class GuildConfigStore {
     return guild ? this.decryptGuildConfig(guild) : null;
   }
 
+  isConversationUsedByAnotherGuild(guildId: string, conversationId: string): boolean {
+    return this.readFile().guilds.some(
+      (guild) => guild.guildId !== guildId && guild.openAiConversationId === conversationId
+    );
+  }
+
   getGuildConfigResult(guildId: string): GuildConfigReadResult | null {
     const file = this.readFile();
     const guild = file.guilds.find((entry) => entry.guildId === guildId);

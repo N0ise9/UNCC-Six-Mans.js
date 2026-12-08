@@ -219,31 +219,74 @@ describe("GuildRuntimeManager", () => {
   describe("automatic Rocket League stats in /norm", () => {
     const usage = { input_tokens: 10, output_tokens: 2, total_tokens: 12 };
     const lookup = {
-      arguments: "{}", call_id: "lookup-call", id: "lookup-item",
-      name: "get_my_rocket_league_stats", status: "completed", type: "function_call",
+      arguments: '{"players":["$self"],"detail":"totals"}', call_id: "lookup-call", id: "lookup-item",
+      name: "get_rocket_league_stats", status: "completed", type: "function_call",
     };
+    const riley = "111111111111111111";
+    const sol = "222222222222222222";
+    const outside = "888888888888888888";
 
-    function chat(enabled = true, configured = true) {
-      const context = createContext("guild-1");
+    function selectPlayers(players: string[], detail: "totals" | "playstyle" = "totals") {
+      return { output: [{ ...lookup, arguments: JSON.stringify({ detail, players }) }], status: "completed", usage };
+    }
+
+    function chat(enabled = true, configured = true, guildId = "guild-1") {
+      const context = createContext(guildId);
+      const members = [
+        [riley, "riley123", "Riley", "Red"],
+        [sol, "solaris", "Sol", "Blue"],
+        ["333333333333333333", "solstice", "Blue", "Solstice"],
+        ["444444444444444444", "blue", "Blue", "B"],
+      ].map(([id, username, displayName, globalName]) => ({
+        displayName, guild: { id: guildId }, id, nickname: displayName, user: { bot: false, globalName, id, username },
+      }));
+      const guild = {
+        id: guildId,
+        members: {
+          fetch: jest.fn(async ({ user }: { user: string }) => {
+            const member = members.find(member => member.id === user);
+            if (!member) throw Object.assign(new Error("Unknown Member"), { code: 10007, status: 404 });
+            return member;
+          }),
+          search: jest.fn(async ({ query }: { query: string }) => new Collection(members.filter(member =>
+            [member.nickname, member.user.username].some(name =>
+              name.toLowerCase().startsWith(query.toLowerCase())
+            )
+          ).map(member => [member.id, member]))),
+        },
+      };
       context.config.rocketLeagueStats = enabled;
-      context.config.openAiConversationId = "guild-conversation";
+      const conversationId = `${guildId}-conversation`;
+      context.config.openAiConversationId = conversationId;
       const charge = jest.fn((_id: string, delta: { tokens: number; costMicros: number }) => delta);
       context.configStore = {
         getGuildConfig: () => context.config,
         getConversationUsage: () => ({ tokens: 0, costMicros: 0 }),
         addConversationUsage: charge,
+        replaceConversationIfCurrent: (_guild: string, expected: string, fresh: string) => {
+          if (context.config.openAiConversationId === expected) context.config.openAiConversationId = fresh;
+          return context.config;
+        },
       } as unknown as GuildConfigStore;
       const create = jest.fn<Promise<unknown>, [Record<string, unknown>, { maxRetries: number }]>();
-      const retrieve = jest.fn(async () => ({ id: "guild-conversation" }));
-      context.openai = { responses: { create }, conversations: { retrieve } } as unknown as OpenAI;
-      const stats = jest.fn(async (_guild: string, _player: string) => "14 goals across 5 recordings");
-      const service = { configured, start: jest.fn(), dispose: jest.fn(), stats };
+      const retrieve = jest.fn(async () => ({ id: conversationId, metadata: { norm_stats_guild: guildId } }));
+      const createConversation = jest.fn(async () => ({ id: conversationId + "-new" }));
+      const listItems = jest.fn<unknown[], []>().mockReturnValue([]);
+      const createItems = jest.fn();
+      context.openai = {
+        responses: { create }, conversations: { create: createConversation, retrieve, items: { create: createItems, list: listItems } },
+      } as unknown as OpenAI;
+      const stats = jest.fn(async (_guild: string, _player: string, _label?: string) => "14 goals across 5 recordings");
+      const playstyle = jest.fn(async (_guild: string, _player: string): Promise<object> => ({
+        carSnapshots: {}, coverage: { observedSeconds: 0, recordingsSeen: 0, source: "recent uploads" },
+      }));
+      const service = { configured, start: jest.fn(), dispose: jest.fn(), playstyle, stats };
       const manager = new GuildRuntimeManager({} as Client, context.openai, context.configStore, context.scheduler,
         undefined, undefined, undefined, service as unknown as RocketStats);
       jest.spyOn(manager, "ensureContext").mockResolvedValue(context);
       async function ask(prompt: string, user = "player-1", optionsData?: { name: string; type: number; value: boolean }[]) {
         const interaction = {
-          channelId: context.config.chatChannelId, commandName: "norm", guildId: context.guildId,
+          channelId: context.config.chatChannelId, commandName: "norm", guild, guildId: context.guildId,
           id: `chat-${user}`, user: { id: user, username: user },
           options: { data: optionsData, getString: () => prompt, getAttachment: () => null },
           reply: jest.fn(), deferReply: jest.fn(), editReply: jest.fn(), followUp: jest.fn(), deleteReply: jest.fn(),
@@ -251,36 +294,48 @@ describe("GuildRuntimeManager", () => {
         await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
         return interaction;
       }
-      return { ask, charge, create, manager, stats };
+      return { ask, charge, create, createConversation, createItems, guild, listItems, manager, playstyle, stats };
     }
 
-    it("posts the caller's totals and all answer chunks in the channel without sharing the lookup with another caller", async () => {
-      const { ask, charge, create, manager, stats } = chat();
-      const reasoning = { id: "reason-1", type: "reasoning", summary: [], encrypted_content: "opaque-fixture" };
-      create.mockResolvedValueOnce({ output: [reasoning, lookup], status: "completed", usage })
-        .mockResolvedValueOnce({ output_text: "Your synced total is 14 goals. " + "a".repeat(2200), status: "completed", usage });
+    function toolResult(request: Record<string, unknown>) {
+      const inputs = request.input as Array<{ type: string; call_id: string; output: string }>;
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).toMatchObject({ type: "function_call_output", call_id: lookup.call_id });
+      return JSON.parse(inputs[0].output);
+    }
+
+    function textResponse(message: string) {
+      return { output_text: message, status: "completed", usage };
+    }
+
+    it("lets Norm request its caller's totals, meters both responses and posts all chunks in the channel", async () => {
+      const { ask, charge, create, manager, playstyle, stats } = chat();
+      create.mockResolvedValueOnce(selectPlayers(["$self"]))
+        .mockResolvedValueOnce(textResponse("You have 14 goals. " + "a".repeat(2200)));
       try {
         const reply = await ask("How many goals have I scored?");
-        expect(stats).toHaveBeenCalledTimes(1);
-        expect(stats).toHaveBeenCalledWith("guild-1", "player-1");
+        expect(stats.mock.calls).toEqual([["guild-1", "player-1"]]);
+        expect(playstyle).not.toHaveBeenCalled();
         expect(create).toHaveBeenCalledTimes(2);
-        const [[selection], [answer]] = create.mock.calls;
-        expect(selection.tools).toContainEqual(expect.objectContaining({
+        const [[first, firstOptions], [answer, answerOptions]] = create.mock.calls;
+        expect(first.tools).toContainEqual(expect.objectContaining({
           type: "function", name: lookup.name, strict: true,
-          parameters: expect.objectContaining({ properties: {}, additionalProperties: false }),
+          parameters: expect.objectContaining({
+            additionalProperties: false,
+            properties: expect.objectContaining({
+              detail: expect.objectContaining({ enum: expect.arrayContaining(["totals", "playstyle"]) }),
+              players: expect.anything(),
+            }),
+            required: expect.arrayContaining(["players", "detail"]),
+          }),
         }));
-        expect(JSON.stringify(selection)).not.toContain("14 goals");
-        expect(answer.input).toContainEqual(expect.objectContaining({
-          type: "function_call_output", call_id: lookup.call_id, output: expect.stringContaining("14 goals"),
-        }));
-        expect(answer.input).toContainEqual(expect.objectContaining({ encrypted_content: reasoning.encrypted_content }));
-        for (const [request, options] of create.mock.calls) {
-          expect(request.store).toBe(false);
-          expect(request).not.toHaveProperty("conversation");
-          expect(request).not.toHaveProperty("previous_response_id");
-          expect(JSON.stringify(request)).not.toContain("player-1");
-          expect(options).toEqual({ maxRetries: 0 });
-        }
+        expect(firstOptions).toEqual({ maxRetries: 0 });
+        expect(answerOptions).toEqual({ maxRetries: 0 });
+        expect(JSON.stringify(first)).not.toContain("14 goals");
+        expect(answer.conversation).toBe(first.conversation);
+        expect(toolResult(answer).players).toEqual([
+          expect.objectContaining({ isRequester: true, label: "you", totals: "14 goals across 5 recordings" }),
+        ]);
         expect(charge.mock.calls.reduce((sum, [, delta]) => sum + delta.tokens, 0)).toBe(24);
         expect(reply.deferReply).toHaveBeenCalledWith();
         expect(JSON.stringify(reply.editReply.mock.calls)).toContain("14 goals");
@@ -290,37 +345,117 @@ describe("GuildRuntimeManager", () => {
           expect((part.flags ?? 0) & MessageFlags.Ephemeral).toBe(0);
         }
         expect(reply.deleteReply).not.toHaveBeenCalled();
-
-        create.mockResolvedValueOnce({ output_text: "CHAT", status: "completed", usage })
-          .mockResolvedValueOnce({ output_text: "Rotation is about covering teammates.", usage });
-        const general = await ask("What does rotation mean in Rocket League?", "player-2");
-        expect(stats).toHaveBeenCalledTimes(1);
-        const [ordinary] = create.mock.calls.at(-1)!;
-        expect(ordinary.conversation).toBe("guild-conversation");
-        expect(JSON.stringify(create.mock.calls.slice(2))).not.toContain("14 goals");
-        expect(general.deferReply).toHaveBeenCalledWith();
-        expect(general.editReply).toHaveBeenCalledWith("Rotation is about covering teammates.");
-        expect(general.followUp).not.toHaveBeenCalled();
-        expect(general.deleteReply).not.toHaveBeenCalled();
       } finally {
         await manager.dispose();
       }
     });
 
-    it.each([[false, true], [true, false]])(
-      "keeps normal chat available without a stats lookup (guild enabled %s, host configured %s)",
+    it("compares playstyles using measured evidence for each member and continues the conversation without another lookup", async () => {
+      const { ask, create, guild, manager, playstyle, stats } = chat();
+      const rileyMention = `<@${riley}>`;
+      stats.mockImplementation(async (_guild, player) => player === riley ? "18 goals" : "5 goals");
+      function boostEvidence(lowBoost: number) {
+        return {
+          carSnapshots: { percentOfSnapshotsWithBoostBelow25: { average: lowBoost, samples: 180 } },
+          coverage: { observedSeconds: 180, recordingsSeen: 2, source: "recent uploads" },
+        };
+      }
+      playstyle.mockImplementation(async (_guild, player) => boostEvidence(player === riley ? 12 : 64));
+      const analysis = "Sol was low on boost in 64% of the samples. Those small pads on the way back are free, you know.";
+      const followUp = "Try rotating through two small pads and see whether you're ready for the next challenge.";
+      try {
+        create.mockResolvedValueOnce(selectPlayers([rileyMention, "Sol"], "playstyle")).mockResolvedValueOnce(textResponse(analysis));
+        const reply = await ask(`How do ${rileyMention} and Sol differ in playstyle?`, "comparison-player");
+        expect(reply.deferReply).toHaveBeenCalledWith();
+        expect(JSON.stringify(reply.editReply.mock.calls)).toContain(analysis);
+        expect(stats.mock.calls.map(call => call.slice(0, 2))).toEqual([["guild-1", riley], ["guild-1", sol]]);
+        expect(playstyle.mock.calls).toEqual([["guild-1", riley], ["guild-1", sol]]);
+        expect(guild.members.search).toHaveBeenCalledWith(expect.objectContaining({ query: "Sol" }));
+        const [[first], [continued]] = create.mock.calls;
+        expect(toolResult(continued).players).toEqual([
+          expect.objectContaining({ isRequester: false, label: "Riley", totals: "18 goals", playstyle: boostEvidence(12) }),
+          expect.objectContaining({ isRequester: false, label: "Sol", totals: "5 goals", playstyle: boostEvidence(64) }),
+        ]);
+        create.mockResolvedValueOnce(textResponse(followUp));
+        const follow = await ask("Fine, so what should Sol work on?", "teammate");
+        expect(create).toHaveBeenCalledTimes(3);
+        expect(first.conversation).toBe("guild-1-conversation");
+        expect(continued.conversation).toBe(first.conversation);
+        expect(create.mock.calls[2][0].conversation).toBe(first.conversation);
+        expect(JSON.stringify(follow.editReply.mock.calls)).toContain(followUp);
+        expect(stats).toHaveBeenCalledTimes(2);
+        expect(playstyle).toHaveBeenCalledTimes(2);
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it.each([
+      { name: "ambiguous", players: ["Blue"], prompt: "How many assists does Blue have?" },
+      { name: "unknown", players: ["Nobody"], prompt: "How many saves does Nobody have?" },
+      { name: "partial name", players: ["Ril"], prompt: "How many saves does Ril have?" },
+      { name: "non-member", players: [`<@${outside}>`], prompt: `What are <@${outside}>'s goals?` },
+      { name: "unresolved comparison", players: ["$self", "Nobody"], prompt: "Compare my goals and Nobody's." },
+    ])("lets Norm ask about a $name target without reading any player's totals", async ({ name, players, prompt }) => {
+      const { ask, create, manager, playstyle, stats } = chat();
+      const question = "Which player did you mean? Give me their Discord mention.";
+      try {
+        create.mockResolvedValueOnce(selectPlayers(players, "playstyle")).mockResolvedValueOnce(textResponse(question));
+        const reply = await ask(prompt, `missing-${name}`);
+        expect(stats).not.toHaveBeenCalled();
+        expect(playstyle).not.toHaveBeenCalled();
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(toolResult(create.mock.calls[1][0])).toMatchObject({ status: "needs_clarification" });
+        expect(reply.deferReply).toHaveBeenCalledWith();
+        expect(JSON.stringify(reply.editReply.mock.calls)).toContain(question);
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it("recognizes an exact Discord username regardless of case", async () => {
+      const { ask, create, manager, stats } = chat();
+      try {
+        create.mockResolvedValueOnce(selectPlayers(["RILEY123"])).mockResolvedValueOnce(textResponse("Riley scored 14 goals."));
+        await ask("How many goals has RILEY123 scored?");
+        expect(stats.mock.calls.map(call => call.slice(0, 2))).toEqual([["guild-1", riley]]);
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it("distinguishes two explicitly mentioned players with the same nickname", async () => {
+      const { ask, create, manager, stats } = chat();
+      const first = "<@333333333333333333>";
+      const second = "<@444444444444444444>";
+      stats.mockResolvedValueOnce("10 shots").mockResolvedValueOnce("4 shots");
+      create.mockResolvedValueOnce(selectPlayers([first, second])).mockResolvedValueOnce(textResponse("The first player took more shots."));
+      try {
+        await ask(`Who has more shots, ${first} or ${second}?`);
+        expect(toolResult(create.mock.calls[1][0]).players).toEqual([
+          { isRequester: false, label: "Blue (@solstice)", member: first, totals: "10 shots" },
+          { isRequester: false, label: "Blue (@blue)", member: second, totals: "4 shots" },
+        ]);
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it.each([[true, true], [false, true], [true, false]])(
+      "lets ordinary conversation go straight to Norm without reading stats (enabled %s, configured %s)",
       async (enabled, configured) => {
         const { ask, create, manager, stats } = chat(enabled, configured);
-        create.mockResolvedValueOnce({ output_text: "I can explain how shots are counted.", usage });
         try {
-          const reply = await ask("How does a shot count in Rocket League?");
+          const answer = "Rotation means covering the space your teammate just left.";
+          create.mockResolvedValueOnce(textResponse(answer));
+          const reply = await ask("What is rotation in Rocket League?");
           expect(create).toHaveBeenCalledTimes(1);
-          const [request] = create.mock.calls[0];
-          expect(request.conversation).toBe("guild-conversation");
-          expect(request.tools).not.toContainEqual(expect.objectContaining({ name: lookup.name }));
+          const request = create.mock.calls[0][0];
+          const tool = expect.objectContaining({ name: lookup.name });
+          if (enabled && configured) expect(request.tools).toContainEqual(tool);
+          else expect(request.tools).not.toContainEqual(tool);
           expect(stats).not.toHaveBeenCalled();
-          expect(reply.deferReply).toHaveBeenCalledWith();
-          expect(reply.editReply).toHaveBeenCalledWith("I can explain how shots are counted.");
+          expect(reply.editReply).toHaveBeenCalledWith(answer);
         } finally {
           await manager.dispose();
         }
@@ -342,78 +477,79 @@ describe("GuildRuntimeManager", () => {
       }
     });
 
-    it("asks for clarification in the channel and remembers it only for the player being asked", async () => {
-      const { ask, create, manager, stats } = chat();
-      try {
-        create.mockResolvedValueOnce({ output_text: "CLARIFY", status: "completed", usage });
-        const clarification = await ask("Can you check those numbers?", "clarify-player");
-        expect(clarification.deferReply).toHaveBeenCalledWith();
-        expect(JSON.stringify(clarification.editReply.mock.calls)).toContain("Rocket League");
-        expect(stats).not.toHaveBeenCalled();
-        create.mockResolvedValueOnce({ output: [lookup], status: "completed", usage })
-          .mockResolvedValueOnce({ output_text: "You have 14 goals.", status: "completed", usage });
-        await ask("Yes please.", "clarify-player");
-        expect(stats).toHaveBeenCalledWith("guild-1", "clarify-player");
-        expect(create.mock.calls[1][0].instructions).not.toEqual(create.mock.calls[0][0].instructions);
-        create.mockResolvedValueOnce({ output_text: "CHAT", status: "completed", usage })
-          .mockResolvedValueOnce({ output_text: "Sure.", status: "completed", usage });
-        await ask("Yes please.", "another-player");
-        expect(create.mock.calls[3][0].instructions).toEqual(create.mock.calls[0][0].instructions);
-        expect(stats).toHaveBeenCalledTimes(1);
-      } finally {
-        await manager.dispose();
-      }
-    });
-
     it.each([
-      { output: [], output_text: "", status: "incomplete" },
-      { output: [{ ...lookup, arguments: '{"userId":"another-player"}' }], status: "completed" },
-    ])("rejects an incomplete or unscoped tool decision without touching player data", async (decision) => {
+      '{"userId":"another-player"}', '{"players":"123","detail":"totals"}',
+      '{"players":[],"detail":"totals"}', '{"players":["$self"],"detail":"everything"}',
+    ])("returns malformed tool arguments to the model without a database read (%s)", async (args) => {
       const { ask, create, manager, stats } = chat();
-      create.mockResolvedValueOnce({ ...decision, usage });
+      const message = "Which recorded stat do you want me to check?";
+      create.mockResolvedValueOnce({ output: [{ ...lookup, arguments: args }], status: "completed", usage })
+        .mockResolvedValueOnce(textResponse(message));
       try {
         const reply = await ask("How are my stats?");
         expect(stats).not.toHaveBeenCalled();
-        expect(create).toHaveBeenCalledTimes(1);
-        expect(reply.deferReply).toHaveBeenCalledWith();
-        expect(reply.editReply).toHaveBeenCalledTimes(1);
-        expect(reply.followUp).not.toHaveBeenCalled();
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(toolResult(create.mock.calls[1][0])).toMatchObject({ status: "invalid_arguments" });
+        expect(JSON.stringify(reply.editReply.mock.calls)).toContain(message);
       } finally {
         await manager.dispose();
       }
     });
 
-    it("posts a failed stats lookup in the channel and omits the database error", async () => {
+    it("lets Norm handle failed lookups without exposing the database error", async () => {
       const { ask, create, manager, stats } = chat();
+      const answer = "I couldn't get those stats right now.";
       stats.mockRejectedValueOnce(new Error("postgres-connection-detail"));
-      create.mockResolvedValueOnce({ output: [lookup], status: "completed", usage })
-        .mockResolvedValueOnce({ output_text: "Your stats are unavailable right now.", status: "completed", usage });
+      create.mockResolvedValueOnce(selectPlayers(["$self"])).mockResolvedValueOnce(textResponse(answer));
       try {
-        const reply = await ask("What were my shooting stats?", "player-2");
-        expect(reply.deferReply).toHaveBeenCalledWith();
-        expect(stats).toHaveBeenCalledWith("guild-1", "player-2");
-        for (const [request] of create.mock.calls) expect(request).not.toHaveProperty("conversation");
+        const reply = await ask("What were my shooting stats?");
+        expect(stats).toHaveBeenCalledWith("guild-1", "player-1");
+        expect(create).toHaveBeenCalledTimes(2);
+        expect(toolResult(create.mock.calls[1][0])).toMatchObject({ status: "stats_unavailable" });
         expect(JSON.stringify(create.mock.calls)).not.toContain("postgres-connection-detail");
-        expect(JSON.stringify(reply.editReply.mock.calls)).not.toContain("postgres-connection-detail");
-        expect(reply.editReply).toHaveBeenCalledTimes(1);
-        expect(reply.followUp).not.toHaveBeenCalled();
+        expect(JSON.stringify(reply.editReply.mock.calls)).toContain(answer);
       } finally {
         await manager.dispose();
       }
     });
 
-    it("posts stats budget notices in the channel", async () => {
-      const { ask, charge, create, manager } = chat();
-      charge.mockImplementationOnce(() => { throw new Error("test ledger unavailable"); });
-      create.mockResolvedValueOnce({ output: [lookup], status: "completed", usage })
-        .mockResolvedValueOnce({ output_text: "You scored 14 goals.", status: "completed", usage });
+    it("closes an interrupted function call without looking up a previous speaker's stats", async () => {
+      const { ask, create, createItems, listItems, manager, stats } = chat();
+      const failure = Object.assign(new Error("No tool output found for function call pending"), { status: 400 });
+      listItems.mockReturnValueOnce([
+        { type: "function_call_output", call_id: "answered" },
+        { ...lookup, call_id: "answered" }, { ...lookup, call_id: "pending" },
+        { type: "message", role: "user" }, { ...lookup, call_id: "older-turn" },
+      ]);
+      create.mockRejectedValueOnce(failure).mockResolvedValueOnce(textResponse("Fresh conversation reply."));
       try {
-        const reply = await ask("How many goals have I scored?", "budget-player");
-        expect(reply.deferReply).toHaveBeenCalledWith();
-        expect(reply.followUp).toHaveBeenCalledTimes(1);
-        const notice = reply.followUp.mock.calls[0][0];
-        expect(notice.content).toContain("budget");
-        expect((notice.flags ?? 0) & MessageFlags.Ephemeral).toBe(0);
+        const reply = await ask("Tell me about kickoff rotations.", "next-speaker");
+        expect(createItems).toHaveBeenCalledWith("guild-1-conversation", { items: [
+          { type: "function_call_output", call_id: "pending", output: JSON.stringify({ status: "interrupted" }) },
+        ] }, { maxRetries: 0 });
+        expect(stats).not.toHaveBeenCalled();
+        expect(create.mock.calls[0][0].input).toEqual(create.mock.calls[1][0].input);
+        expect(reply.editReply).toHaveBeenCalledWith("Fresh conversation reply.");
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it("finishes a stats answer on its original conversation before rotating a spent budget", async () => {
+      const { ask, charge, create, createConversation, manager, stats } = chat();
+      charge.mockImplementation((_id, delta) => ({ ...delta, costMicros: 50_000_001 }));
+      create.mockResolvedValueOnce(selectPlayers(["$self"])).mockResolvedValueOnce(textResponse("You have 14 goals."));
+      try {
+        const reply = await ask("How many goals have I scored?");
+        expect(create.mock.calls.map(([request]) => request.conversation)).toEqual([
+          "guild-1-conversation", "guild-1-conversation",
+        ]);
+        expect(create.mock.calls[1][0].tool_choice).toBe("none");
+        expect(charge).toHaveBeenCalledTimes(2);
+        expect(stats).toHaveBeenCalledTimes(1);
+        expect(createConversation).toHaveBeenCalledTimes(1);
+        expect(reply.editReply).toHaveBeenCalledWith("You have 14 goals.");
+        expect(JSON.stringify(reply.followUp.mock.calls)).toContain("new conversation");
       } finally {
         await manager.dispose();
       }
@@ -441,12 +577,15 @@ describe("GuildRuntimeManager", () => {
         player: "Steam|76561198000000001|0", status: "confirmed", url: "https://relay.example.org/verify/companion#test",
       })),
       pair: jest.fn(async () => "private-test-code"),
-      stats: jest.fn(async () => "Your recorded Rocket League stats"),
+      stats: jest.fn(async (_guild: string, _user: string, label?: string) =>
+        label ? `Recorded Rocket League stats for ${label}` : "Your recorded Rocket League stats"),
       unlink: jest.fn(async () => undefined),
     };
     const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, store, new DiscordWorkScheduler(1, 0),
       undefined, undefined, undefined, stats as unknown as RocketStats);
-    async function command(action: string, admin = false, submitted: string | null = null) {
+    async function command(
+      action: string, admin = false, submitted: string | null = null, player?: { id: string; inGuild: boolean }
+    ) {
       const base = createSetupInteraction({ memberRoleNames: admin ? ["Bot Admin"] : [] });
       const interaction = {
         ...base,
@@ -456,8 +595,12 @@ describe("GuildRuntimeManager", () => {
         user: { id: "caller" },
         options: {
           getSubcommand: () => action,
-          getUser: () => ({ id: "verified", bot: false }),
-          getMember: () => ({ id: "verified" }),
+          getUser: (name: string) => name === "player"
+            ? (player ? { bot: false, id: player.id } : null)
+            : { id: "verified", bot: false },
+          getMember: (name: string) => name === "player"
+            ? (player?.inGuild ? { id: player.id, user: { bot: false, id: player.id } } : null)
+            : { id: "verified" },
           getString: (name: string) => name === "epic_id" ? submitted : "Epic|123|0",
         },
       };
@@ -501,6 +644,13 @@ describe("GuildRuntimeManager", () => {
       expect(stats.pair).toHaveBeenCalledWith("guild-1", "caller");
       expect(await command("stats")).toBe("Your recorded Rocket League stats");
       expect(stats.stats).toHaveBeenCalledWith("guild-1", "caller");
+      const picked = "111111111111111111";
+      const pickedStats = await command("stats", false, null, { id: picked, inGuild: true });
+      expect(pickedStats).toContain(`<@${picked}>`);
+      expect(stats.stats).toHaveBeenLastCalledWith("guild-1", picked, `<@${picked}>`);
+      const count = stats.stats.mock.calls.length;
+      await command("stats", false, null, { id: "888888888888888888", inGuild: false });
+      expect(stats.stats).toHaveBeenCalledTimes(count);
       stats.stats.mockRejectedValueOnce(new Error("internal-database-detail"));
       const statsError = await command("stats");
       expect(statsError).toMatch(/try again/i);

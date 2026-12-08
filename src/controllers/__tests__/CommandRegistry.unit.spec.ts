@@ -112,7 +112,7 @@ describe("registerAllSlashCommands", () => {
     );
   });
 
-  it("describes /rl stats as a channel post and accepts an optional Epic account ID on /rl verify", async () => {
+  it("offers a player picker on /rl stats and an optional Epic account ID on /rl verify", async () => {
     const put = jest.spyOn(REST.prototype, "put").mockResolvedValue(undefined as never);
     await registerGuildSlashCommands("client-1", "token-1", "guild-c");
     const [, payload] = put.mock.calls[0];
@@ -120,7 +120,11 @@ describe("registerAllSlashCommands", () => {
       body: Array<{ name: string; options: Array<{ description: string; name: string; options: unknown[] }> }>
     };
     const commands = body.find(command => command.name === "rl")?.options;
-    expect(commands?.find(sub => sub.name === "stats")?.description).toMatch(/public|channel/i);
+    const stats = commands?.find(sub => sub.name === "stats");
+    expect(stats?.description).toMatch(/public|channel/i);
+    expect(stats?.options).toContainEqual(expect.objectContaining({
+      name: "player", required: false, type: ApplicationCommandOptionType.User
+    }));
     const verify = commands?.find(sub => sub.name === "verify");
     expect(verify?.options).toContainEqual(expect.objectContaining({
       name: "epic_id", required: false, type: ApplicationCommandOptionType.String

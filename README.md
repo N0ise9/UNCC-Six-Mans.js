@@ -237,7 +237,7 @@ Current command behavior:
 - commands are registered per guild, not globally
 - `/norm` uses a stored conversation per guild for channel chat
 - `/norm` supports up to three optional image or file attachments
-- In servers with Rocket League stats enabled, players can ask `/norm` about their own synced totals. When a question calls for those figures, Norm sends them to OpenAI and posts the answer in the chat channel.
+- In servers with Rocket League stats enabled, ask `/norm` about anyone who syncs to that server. Try “How do Alex and I use boost differently?” and mention Alex as you type. Norm can look up the players’ totals or a summary of recent recorded play when the conversation calls for it. Those summaries and follow-up answers are part of that server’s OpenAI conversation. Use `/rl stats` for your own totals, or select another member with `/rl stats player:@Alex`.
 - `/norm` is an optional feature and only works when a `chat_channel` is configured
 - `/norm` uses `gpt-6.2-astra` through the Responses API for text, attachment analysis, and web search
 - image generation and editing use `gpt-image-2.6-sunburst` through the Responses image generation tool

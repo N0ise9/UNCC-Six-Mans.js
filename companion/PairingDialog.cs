@@ -34,7 +34,7 @@ namespace NormCompanion
                 };
                 var hint = new Label
                 {
-                    Text = "Paste the code from Norm’s private Discord reply. After Norm saves a match, the app removes its file from this PC.",
+                    Text = "Paste the code from Norm’s private Discord reply. Anyone in that server can ask about your stats and play style. The app removes each match file after Norm saves it.",
                     ForeColor = CompanionStyle.Muted, AutoSize = true, Dock = DockStyle.Fill,
                     Margin = new Padding(0, 0, 0, 18), UseMnemonic = false
                 };

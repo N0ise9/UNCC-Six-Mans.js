@@ -466,6 +466,7 @@ namespace NormCompanion
                 if (exiting || MessageBox.Show(this, accountDetails + Environment.NewLine + Environment.NewLine +
                     "Pair this PC with " + confirmed.PlayerId + " and sync future recordings to " +
                     relay.Authority + " when this account appears in a match?" + Environment.NewLine + Environment.NewLine +
+                    "Anyone in your paired Discord server can ask about your stats and play style. " +
                     "After Norm saves a full recording, the companion removes its copy from this PC.", Text, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 // The previous listener must finish before new device credentials can accept any records.

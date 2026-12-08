@@ -85,6 +85,11 @@ try {
   assert.equal(await host.syncOnce(), 3);
   assert.match(await host.stats(guild, user), /2 goals/);
   assert.match(await host.stats(guild, other), /No Rocket League stats have synced/);
+  const legacyStyle = await host.playstyle(guild, user);
+  assert.equal(legacyStyle.coverage.source, 'recent legacy records');
+  assert.equal(legacyStyle.coverage.partialEndsSeen, 1);
+  assert.equal(legacyStyle.coverage.observedSeconds, 1);
+  assert.deepEqual(legacyStyle.carSnapshots, {});
   assert.equal(await upload(batch(3, false)), 200);
   await host.syncOnce();
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);

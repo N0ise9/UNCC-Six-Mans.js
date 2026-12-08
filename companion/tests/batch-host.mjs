@@ -81,6 +81,17 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key) {
       assert.deepEqual((await receipts(token,[id])).committed,[id]);
       assert.match(await host.stats(guild,user),new RegExp('(?:^|\\n)'+(i+1)+' goals'));
     }
+    // The same Discord member's synced totals belong to the server they paired with.
+    assert.match(await host.stats('777777777777777777', first.user), /No Rocket League stats have synced/);
+    const style = await host.playstyle(guild, first.user);
+    assert.equal(style.coverage.source, 'recent uploads');
+    assert.equal(style.coverage.observedSeconds, seconds);
+    assert.equal(style.coverage.startAndFinishedEndSeen, 1);
+    assert.equal(style.coverage.firstSampleUtc, '2026-02-01T00:00:00.000Z');
+    assert.equal(style.carSnapshots.boostAmountOutOf100.samples, seconds);
+    assert.equal(style.contactObservations.reportedPostHitBallSpeed.average, 1234);
+    assert.equal(style.recordedPlayerEvents.BallHit, Math.ceil(seconds / 10));
+    assert.equal((await host.playstyle('777777777777777777', first.user)).coverage.observedSeconds, 0);
     assert.deepEqual((await receipts(first.token,[invalidId])).rejected,[invalidId]);
     assert.equal((await submit(first.token,first.id,firstBody)).status,200);
     assert.equal((await submit(first.token,first.id,invalid)).status,409);

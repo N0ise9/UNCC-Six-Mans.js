@@ -189,7 +189,7 @@ namespace NormCompanion
             local.Enabled = !busy && !paired;
             discord.Enabled = !busy && (paired || discordAvailable);
             discordDetail.Text = !paired && !discordAvailable ? "For manual pairing, finish local setup and use More options." :
-                "See your stats in Discord. Match files are removed from this PC after Norm saves them.";
+                "Anyone in your paired server can ask about your stats and play style. Match files are removed from this PC after sync.";
 
             if (!IsDiscordPairingStep)
                 finalDetail.Text = "Launch or restart Rocket League. In a match, choose yourself from the roster and click Use selected player.";

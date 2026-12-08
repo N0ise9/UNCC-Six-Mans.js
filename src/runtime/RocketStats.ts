@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
+import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 
 type ConfigReader = Pick<GuildConfigStore, "getGuildConfigResult">;
@@ -335,7 +336,12 @@ export class RocketStats {
     return this.retire(guild);
   }
 
-  async stats(guild: string, user: string): Promise<string> {
+  async playstyle(guild: string, user: string) {
+    if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
+    return readRocketPlaystyle(this.pool, guild, user);
+  }
+
+  async stats(guild: string, user: string, playerLabel?: string): Promise<string> {
     if (!this.enabled(guild) || !this.pool) throw new Error("Private stats are disabled.");
     const result = await this.pool.query(
       `
@@ -359,9 +365,11 @@ export class RocketStats {
       [guild, user]
     );
     const r = result.rows[0];
-    if (!Number(r.captures)) return "No Rocket League stats have synced for you in this server yet.";
+    if (!Number(r.captures)) {
+      return `No Rocket League stats have synced for ${playerLabel ?? "you"} in this server yet.`;
+    }
     return [
-      "Your recorded Rocket League stats",
+      playerLabel ? `Recorded Rocket League stats for ${playerLabel}` : "Your recorded Rocket League stats",
       r.captures + " recordings · " + r.finished + " with a recorded finish",
       (r.goals ?? 0) +
         " goals · " +

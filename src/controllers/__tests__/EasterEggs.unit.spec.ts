@@ -337,13 +337,18 @@ describe("handleEasterEggSlashInteraction", () => {
   });
 
   it("replaces a missing conversation and uses its new ID for the response", async () => {
-    const { context, conversationsRetrieve, responsesCreate } = createNormContext();
+    const { context, conversationsCreate, conversationsRetrieve, responsesCreate } = createNormContext();
     conversationsRetrieve.mockRejectedValueOnce(new OpenAI.NotFoundError(404, {}, "missing", new Headers()));
     const { editReply, interaction } = createNormInteraction({});
 
     await handleEasterEggSlashInteraction(context, interaction);
 
     expect(context.config.openAiConversationId).toBe("conversation-2");
+    expect(conversationsCreate).toHaveBeenCalledWith(expect.objectContaining({
+      items: [expect.objectContaining({
+        role: "system", content: expect.stringContaining("TARS robot from the Interstellar movie"),
+      })],
+    }));
     expect(responsesCreate).toHaveBeenCalledWith(expect.objectContaining({ conversation: "conversation-2" }), {
       maxRetries: 0,
     });
