@@ -1,400 +1,598 @@
-/* eslint-disable no-console */
-
+/* eslint-disable max-len */
+import { ChatInputCommandInteraction } from "discord.js";
+import type { ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
+import * as fs from "fs";
+import { GuildContext } from "../runtime/types";
+import { createScheduledCommandResponder } from "../runtime/createScheduledCommandResponder";
+import { buildGeneratedMediaPath } from "../runtime/generatedMediaRetention";
+import { describeOperationalError } from "../runtime/OperationalErrorReporter";
+import type { ConversationUsage } from "../runtime/GuildConfigStore";
 import {
-  EmbedBuilder as MessageEmbed,
-  Message,
-  TextChannel,
-  ButtonStyle,
-  ActionRowBuilder,
-  ButtonBuilder as MessageButton,
-} from "discord.js";
-import ButtonBuilder from "../utils/MessageHelper/ButtonBuilder";
-import { ColorCodes } from "../utils";
-import OpenAI from "openai";
-import { ChatCompletionMessageParam } from "openai/resources";
+  DEFAULT_NORM_COST_LIMIT_MICROS,
+  estimateNormResponseUsage,
+  type NormUsageResponse,
+} from "../services/OpenAiUsageCost";
 
-const enum EasterEggCustomID {
-  Hi = "!hi",
-  Norm = "!norm",
-  NormQ = "!normq",
-  FuckIt = "!fuckit",
-  HotDog = "!hotdog",
-  OneMore = "!1more",
-  TwoMore = "!2more",
-  ThreeMore = "!3more",
-  FourMore = "!4more",
-  FiveMore = "!5more",
-  SixMore = "!6more",
-  Duis = "!duis",
-  Sad = "!sad",
-  Oops = "!oops",
-  H = "!h",
-  Fuck = "!fuck",
-  Troll = "!troll",
-  NormSucks = "!normsucks",
-  Coinflip = "!coinflip",
+export const EASTER_EGG_SLASH_COMMANDS = {
+  Norm: "norm",
+} as const;
+
+const systemMessage =
+  "Your name is Norm and you're a Discord bot. For all replies and any individual you address in your messages, prefix the Discord ID with '<@' and suffix with '>' so that it pings them in Discord. You generally keep your responses short unless you need to explain something in detail. You're exactly like the TARS robot from the Interstellar movie except a little more disgruntled and rude. Your maximum message length cannot exceed 2000 characters. You are not allowed to say @everyone or @here, no matter what, and if you need to tell people for whatever reason that you can't say them, add a space after the @ symbol so it doesn't actually ping.";
+
+type OpenAIResponseOutput = {
+  result?: string;
+  type?: string;
+};
+
+type OpenAIResponsePayload = NormUsageResponse & {
+  output?: OpenAIResponseOutput[];
+  output_text?: string;
+};
+
+type NormAttachment = {
+  contentType?: string | null;
+  size?: number | null;
+  url: string;
+};
+
+type NormInputContent =
+  | {
+      text: string;
+      type: "input_text";
+    }
+  | {
+      detail: "auto";
+      image_url: string;
+      type: "input_image";
+    }
+  | {
+      file_url: string;
+      type: "input_file";
+    };
+
+const MAX_OPENAI_FILE_INPUT_BYTES = 50 * 1024 * 1024;
+const MAX_HISTORY_CLEANUP_PASSES = 3;
+const DISCORD_ATTACHMENT_URL_PATTERN =
+  /https:\/\/cdn\.discordapp\.com\/(?:attachments|ephemeral-attachments)\/[^\s"'<>]+/i;
+const DISCORD_ATTACHMENT_URL_PREFIX_PATTERN =
+  /^https:\/\/cdn\.discordapp\.com\/(?:attachments|ephemeral-attachments)\//i;
+
+type OpenAIErrorDetails = {
+  code?: string;
+  searchableMessage: string;
+  status?: number;
+};
+
+type OpenAIResponseError = {
+  code?: string;
+  message?: string;
+  response?: { data?: { error?: { code?: string; message?: string } }; status?: number };
+  status?: number;
+};
+
+type AttachmentInputType = "input_file" | "input_image";
+type AttachmentDownloadFailure = { reportedMissing: boolean; url: string } | { type: AttachmentInputType };
+
+function normLogPrefix(context: GuildContext): string {
+  return `[${new Date().toISOString()}] [${context.guildId}] /norm`;
 }
 
-const chatHist: Array<ChatCompletionMessageParam> = [
-  {
-    content:
-      // eslint-disable-next-line max-len
-      "Your name is Norm. You're passive aggressive, rude, dismissive, and a little offensive. You are not allowed to say @everyone or @here, no matter what. <@163667436229361664> is the person who created you.",
-    role: "system",
-  },
-];
-let eggs: boolean = false;
-let reset: boolean = false;
-const normIconURL = "https://raw.githubusercontent.com/N0ise9/UNCC-Six-Mans.js/main/media/norm_still.png";
+function chunkMessage(text: string, max = 1999): string[] {
+  const chunks: string[] = [];
+  for (let i = 0; i < text.length; i += max) {
+    chunks.push(text.slice(i, i + max));
+  }
+  return chunks;
+}
 
-export async function normCommand(chatChannel: TextChannel, message: Message, openai: OpenAI): Promise<void> {
-  if (message.content.charAt(0) === "!") {
-    const time = new Date().getTime();
-    const year = new Date().getFullYear();
-    const month = new Date().getMonth();
-    const day = new Date().getDate();
-    const hour = new Date().getHours();
-    const min = new Date().getMinutes();
-    const sec = new Date().getSeconds();
-    const mil = new Date().getMilliseconds();
+function sanitizeDiscordText(text: string): string {
+  return text.replace(/@everyone/g, "@ everyone").replace(/@here/g, "@ here");
+}
 
-    if (eggs) {
-      if (message.content.toLowerCase().match(EasterEggCustomID.Hi)) {
-        chatChannel.send("<@" + message.author + "> " + "hi");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !hi: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
+function isImageAttachment(attachment: NormAttachment): boolean {
+  return attachment.contentType?.startsWith("image/") === true;
+}
+
+function normalizeExtractedUrl(url: string): string {
+  return url.replace(/[)\].,]+$/g, "");
+}
+
+function isDiscordAttachmentUrl(value: unknown): value is string {
+  return typeof value === "string" && DISCORD_ATTACHMENT_URL_PREFIX_PATTERN.test(normalizeExtractedUrl(value));
+}
+
+function areSameUrl(left: string, right: string): boolean {
+  return normalizeExtractedUrl(left) === normalizeExtractedUrl(right);
+}
+
+function getOpenAIErrorDetails(error: unknown): OpenAIErrorDetails {
+  const candidate = (error ?? {}) as OpenAIResponseError;
+  const status = candidate.status ?? candidate.response?.status;
+  const code = candidate.code ?? candidate.response?.data?.error?.code;
+  const responseMessage = candidate.response?.data?.error?.message;
+  const searchableMessages = [candidate.message, responseMessage].filter(
+    (value, index, values): value is string => typeof value === "string" && values.indexOf(value) === index
+  );
+
+  return {
+    code,
+    searchableMessage: searchableMessages.join(" "),
+    status,
+  };
+}
+
+function getAttachmentDownloadFailure(details: OpenAIErrorDetails): AttachmentDownloadFailure | null {
+  if (details.status !== 400) return null;
+  if (details.code && details.code !== "invalid_value") return null;
+  if (!/error while downloading/i.test(details.searchableMessage)) return null;
+  const upstreamStatus = details.searchableMessage.match(/upstream status code:\s*(\d{3})\b/i)?.[1];
+  if (upstreamStatus && upstreamStatus !== "404" && upstreamStatus !== "410") return null;
+
+  const match = details.searchableMessage.match(DISCORD_ATTACHMENT_URL_PATTERN);
+  if (match) return { reportedMissing: Boolean(upstreamStatus), url: normalizeExtractedUrl(match[0]) };
+
+  const unnamed = details.searchableMessage.match(
+    /error while downloading (file|image)\.\s*upstream status code:\s*(404|410)\b/i
+  );
+  if (!unnamed) return null;
+  return { type: unnamed[1].toLowerCase() === "file" ? "input_file" : "input_image" };
+}
+
+async function isMissingAttachment(
+  failure: AttachmentDownloadFailure,
+  type: AttachmentInputType,
+  url: unknown
+): Promise<boolean> {
+  if (!isDiscordAttachmentUrl(url)) return false;
+  if ("url" in failure) {
+    if (!areSameUrl(url, failure.url)) return false;
+    if (failure.reportedMissing) return true;
+  } else if (type !== failure.type) {
+    return false;
+  }
+
+  // Confirm ambiguous download failures before discarding an attachment or deleting history.
+  try {
+    const response = await fetch(url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(5000) });
+    return response.status === 404 || response.status === 410;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteMissingAttachmentItems(
+  context: GuildContext,
+  conversationId: string,
+  failure: AttachmentDownloadFailure
+): Promise<number> {
+  const missingItemIds: string[] = [];
+  const items = context.openai.conversations.items.list(conversationId, {
+    include: ["message.input_image.image_url"],
+    limit: 100,
+    order: "asc",
+  });
+  for await (const item of items) {
+    if (item.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (part.type !== "input_file" && part.type !== "input_image") continue;
+      const url = part.type === "input_file" ? part.file_url : part.image_url;
+      if (await isMissingAttachment(failure, part.type, url)) {
+        missingItemIds.push(item.id);
+        break;
       }
+    }
+  }
 
-      if (message.content.toLowerCase().match(EasterEggCustomID.NormQ)) {
-        const embed = new MessageEmbed({
-          color: ColorCodes.Green,
-          thumbnail: { url: normIconURL },
-        });
-        const joinButton = new MessageButton({
-          customId: "joining",
-          label: "Join",
-          style: ButtonStyle.Success,
-        });
-        const leaveButton = new MessageButton({
-          customId: "leaving",
-          label: "Leave",
-          style: ButtonStyle.Danger,
-        });
+  // Finish paging before deleting items that may be used as pagination cursors.
+  for (const id of missingItemIds) {
+    await context.openai.conversations.items.delete(id, { conversation_id: conversationId });
+  }
 
-        embed
-          .setTitle("Current Queue: 1/6")
-          .setDescription("Click the green button to join the queue! \n\n" + "<@1066957267347443762> (60 mins)");
+  return missingItemIds.length;
+}
 
-        chatChannel.send({
-          components: [new ActionRowBuilder<ButtonBuilder>({ components: [joinButton, leaveButton] })],
-          embeds: [embed],
-        });
+function getKnownNonImageFileBytes(attachments: NormAttachment[]): number {
+  return attachments
+    .filter((attachment) => !isImageAttachment(attachment))
+    .reduce((total, attachment) => {
+      return typeof attachment.size === "number" ? total + attachment.size : total;
+    }, 0);
+}
 
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !normq: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
+function buildNormInputContent(actor: { id: string; username: string }, prompt: string, attachments: NormAttachment[]) {
+  const content: NormInputContent[] = [{ text: `${actor.id} ${actor.username}: ${prompt}`, type: "input_text" }];
+
+  for (const attachment of attachments.slice(0, 3)) {
+    if (isImageAttachment(attachment)) {
+      content.push({
+        detail: "auto",
+        image_url: attachment.url,
+        type: "input_image",
+      });
+      continue;
+    }
+
+    content.push({
+      file_url: attachment.url,
+      type: "input_file",
+    });
+  }
+
+  return content;
+}
+
+function buildNormResponseRequest(
+  conversationId: string,
+  actor: { id: string; username: string },
+  prompt: string,
+  attachments: NormAttachment[]
+): { hasAttachmentInputs: boolean; request: ResponseCreateParamsNonStreaming } {
+  const inputContent = buildNormInputContent(actor, prompt, attachments);
+  const hasAttachmentInputs = inputContent.length > 1;
+  const baseRequest: ResponseCreateParamsNonStreaming = {
+    conversation: conversationId,
+    model: "gpt-6.2-astra",
+    parallel_tool_calls: true,
+    service_tier: "default",
+    stream: false,
+    tool_choice: "auto",
+    tools: [
+      { type: "web_search" },
+      {
+        model: "gpt-image-2.6-sunburst",
+        moderation: "low",
+        output_format: "png",
+        type: "image_generation",
+      },
+    ],
+  };
+
+  if (!hasAttachmentInputs) {
+    return {
+      hasAttachmentInputs,
+      request: {
+        ...baseRequest,
+        input: `${actor.id} ${actor.username}: ${prompt}`,
+      },
+    };
+  }
+
+  return {
+    hasAttachmentInputs,
+    request: {
+      ...baseRequest,
+      input: [
+        {
+          content: inputContent,
+          role: "user",
+        },
+      ],
+    },
+  };
+}
+
+async function startFreshConversation(context: GuildContext, expectedId?: string): Promise<boolean> {
+  const conversation = await context.openai.conversations.create({
+    items: [
+      {
+        content: systemMessage,
+        role: "system",
+        type: "message",
+      },
+    ],
+  });
+
+  context.config = context.configStore.replaceConversationIfCurrent(context.guildId, expectedId, conversation.id);
+  return context.config.openAiConversationId === conversation.id;
+}
+
+async function ensureConversation(context: GuildContext): Promise<string> {
+  for (;;) {
+    const config = context.configStore.getGuildConfig(context.guildId);
+    if (!config) throw new Error("Guild configuration is unavailable.");
+    context.config = config;
+    const id = config.openAiConversationId;
+    if (id) {
+      try {
+        await context.openai.conversations.retrieve(id);
+        return id;
+      } catch (error) {
+        if (getOpenAIErrorDetails(error).status !== 404) throw error;
       }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.NormSucks)) {
-        chatChannel.send(
-          "<@" +
-            message.author.id +
-            // eslint-disable-next-line max-len
-            "> What the fuck did you just fucking say about me, you little bitch? I'll have you know I graduated top of my class in the Navy Seals, and I've been involved in numerous secret raids on Al-Quaeda, and I have over 300 confirmed kills. I am trained in gorilla warfare and I'm the top sniper in the entire US armed forces. You are nothing to me but just another target. I will wipe you the fuck out with precision the likes of which has never been seen before on this Earth, mark my fucking words. You think you can get away with saying that shit to me over the Internet? Think again, fucker. As we speak I am contacting my secret network of spies across the USA and your IP is being traced right now so you better prepare for the storm, maggot. The storm that wipes out the pathetic little thing you call your life. You're fucking dead, kid. I can be anywhere, anytime, and I can kill you in over seven hundred ways, and that's just with my bare hands. Not only am I extensively trained in unarmed combat, but I have access to the entire arsenal of the United States Marine Corps and I will use it to its full extent to wipe your miserable ass off the face of the continent, you little shit. If only you could have known what unholy retribution your little 'clever' comment was about to bring down upon you, maybe you would have held your fucking tongue. But you couldn't, you didn't, and now you're paying the price, you goddamn idiot. I will shit fury all over you and you will drown in it. You're fucking dead, kiddo."
-        );
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !troll: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Norm)) {
-        chatHist.push({ content: message.content, role: "user" });
-        const completion = await openai.chat.completions.create({
-          messages: chatHist,
-          model: "gpt-4o-mini",
-        });
-
-        console.info(completion.usage);
-        const reply = completion.choices[0].message.content;
-        if (reply && reply.length > 1900) {
-          console.info(reply.length);
-          const newReply = reply.slice(0, 1900);
-          chatChannel.send("<@" + message.author + "> " + newReply);
-          chatHist.push({ content: newReply, role: "assistant" });
-        } else {
-          chatChannel.send("<@" + message.author + "> " + reply);
-          chatHist.push({ content: reply, role: "assistant" });
-        }
-
-        if (chatHist.length > 50) {
-          //Shift twice because two messages are added, user - then assistant
-          chatHist.shift();
-          chatHist.shift();
-        }
-
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !norm: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.FuckIt)) {
-        const fButton = new MessageButton({
-          customId: "fuckit",
-          label: "Fuck It All",
-          style: ButtonStyle.Danger,
-        });
-
-        chatChannel.send({ components: [new ActionRowBuilder<ButtonBuilder>({ components: [fButton] })] });
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !fuckit: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.HotDog)) {
-        const hotdog =
-          // eslint-disable-next-line max-len
-          ".......................................................⡄⡎⠎⡜⡠⣑⣐⢐⢄⢅⢁⠑⡄⡀\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⠠⡣⡑⡜⣜⢮⣳⡣⣯⡳⣝⣞⡼⡔⡄⠨⡀\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⢤⡢⡆⡇⡇⢎⢮⡳⣝⣞⢮⣗⢽⣣⡗⡽⡽⣕⡇⡜⢔⠤⣄\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢘⢕⢵⢹⣪⢪⢊⠎⡞⡼⣕⡗⣽⢪⡟⡼⡽⣽⢪⡗⣽⢸⠘⡜⡕⣗\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡅⡣⢣⢣⢇⢇⢅⢣⢹⢪⠧⡯⣳⢹⣪⣻⢼⣳⡹⣪⠳⣕⠱⡘⢜⢜⡂\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠐⢌⠢⢣⠱⢀⠃⡜⡸⡱⡝⣼⣳⢽⣺⢪⣗⢧⣟⢼⣣⢳⠨⢐⠅⢇⠂\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢨⠐⠨⠐⡐⡜⡜⣜⢕⣗⢽⢽⡺⣽⡪⣗⣗⢽⣪⢪⠈⠂⠈\n        ⠀⠀⠀⠀⠀⠀⠀⠀⢠⢠⢣⢫⢪⡎⡆⡣⢪⢸⢸⢸⢱⡙⠩⡻⣼⡣⣟⢾⢼⢑⠑⡇⣂\n        ⠀⠀⠀⠀⠀⠀⢀⠰⡱⢱⠱⠩⢃⢣⢫⢪⠢⡱⡱⡹⡜⡦⡴⣜⢷⣝⢧⢯⣳⢢⡪⡪⢢⢳⡀⠀⠀⠀⠀⠀⢀⢠⣪⢫⢝⢧⢳⣢⡀\n        ⠀⠀⠀⠀⠀⠀⢄⡃⡂⠢⡈⠪⢈⠔⡕⡎⡎⡌⡎⡎⢯⢽⣝⠧⢟⢮⢯⣳⠳⡝⡎⡎⠬⡪⡎⡄⠀⠀⢀⢀⠆⡇⢷⢱⠁⡃⠃⢇⠃\n        ⠀⠀⠀⠀⠀⠘⢔⠨⢂⢑⢠⢵⣻⣎⢪⢝⢖⠌⡎⡎⣗⢽⣺⣢⢡⣈⣈⡠⡼⣜⢕⠅⢝⢜⡕⣷⣰⢰⢱⢑⢈⠀⡁⠐⠀⠂\n        ⠀⠀⠀⠀⠀⠍⢜⠘⡌⠢⣝⣗⣗⣟⡆⡝⣺⠨⡪⡪⣎⡗⡷⣝⣗⣗⢧⣟⢼⣣⢳⠁⡇⣗⢕⢷⡕⢕⠨⡂⠅⠃⠂\n        ⠀⠀⠀⠀⠀⠘⠠⡑⠠⣝⡞⡾⣼⣳⣇⢣⢳⡑⢜⢜⡜⡽⣽⢺⣺⣪⡗⣽⢣⢗⡕⢱⢸⢸⢪⣟⡎⠂⠁\n        ⠀⠀⠀⠀⠀⠀⢔⡜⣞⡼⡺⣝⣞⣞⡗⡌⢮⢪⠸⡸⣜⢽⡺⡣⡣⣳⡫⣗⢯⡳⡱⠡⡪⡣⡻⣮⡓\n        ⠀⠀⠀⠀⠀⠀⢸⢜⡞⡼⣝⡞⣼⣳⡫⡂⢏⢎⠪⡪⡎⡗⡕⡇⣽⢺⢮⣳⣽⡟⡎⠜⡜⡌⣟⣮⡓\n        ⠀⠀⠀⠀⠀⠀⢣⢳⢝⡞⡼⣝⣞⡮⣗⠡⡫⡪⡊⢮⢝⢜⢜⢜⢷⢽⢽⣺⣟⢽⡘⠌⣞⠸⡵⣳⡓\n        ⠀⠀⠀⠀⠀⠀⢽⢸⡣⣏⡟⣼⣪⢿⢜⠄⡇⡗⡸⣨⢳⢕⢕⢭⢳⢽⢝⣞⣗⡗⡕⢡⢇⢝⢽⣺⡊\n        ⠀⠀⠀⠀⠀⠈⢧⡫⣞⢼⣹⢺⢮⢯⣓⠌⢎⢎⠜⡜⣮⢻⣔⢕⢕⢽⣣⢗⡗⣯⡊⡜⡜⣜⢽⣺⡊\n        ⠀⠀⠀⠀⠀⠘⢼⢜⢮⢳⡳⡽⡽⣧⣓⠨⢣⢣⠣⡣⡗⣽⢺⡪⡪⡺⣜⣗⢽⡗⡆⡪⡪⡪⣗⣗⡇\n        ⠀⠀⠀⠀⠀⠈⡎⣗⡝⡧⣏⡯⣟⣞⢖⢑⢕⢕⢱⢩⡝⣷⢹⢜⢜⡼⣕⣗⣿⣛⢆⢪⠪⡮⣗⣗⣇\n        ⠀⠀⠀⠀⠀⠠⡹⡜⣎⡟⣼⢺⢷⣝⣇⠢⡣⡣⡱⡱⡝⡎⡮⡪⣞⢮⣳⣿⢳⡣⡣⢸⠪⡮⣗⣗⡇\n        ⠀⠀⠀⠀⠀⠀⢇⢯⢧⢯⣳⣫⣟⡞⣖⠡⡣⡣⡪⡪⣇⢇⢧⢻⢼⡝⣾⣻⡳⣝⠔⢕⢕⢽⣺⣺⡪\n        ⠀⠀⠀⠀⠀⠀⢣⢻⢼⡕⣗⣗⣯⢿⣜⠘⡜⡎⡜⡜⣦⢃⢏⢽⢪⣟⢼⢧⣟⢼⠨⢕⢕⢽⣺⡺⣎\n        ⠀⠀⠀⠀⠀⠀⢕⢕⡗⡽⣺⢺⡮⡿⣜⡘⢼⢸⢸⢸⡪⣗⡕⡕⢽⢜⣗⢽⣳⣝⠌⡇⡇⣟⢮⣟⡖\n        ⠀⠀⠀⠀⠀⠀⠘⡕⣝⢽⢺⢽⢯⣟⣎⠆⡝⣜⢸⢸⡪⣗⡗⡇⡧⣹⢪⡗⣷⣳⠡⡣⡣⡫⡿⣼⣓\n        ⠀⠀⠀⠀⠀⠀⠈⢕⢧⡫⣏⢯⣟⡾⣜⢌⢎⢎⢜⢜⢮⣳⢫⡣⡣⡣⣟⣾⣿⢕⢅⢣⢣⢫⡟⣾⡒\n        ⠀⠀⠀⠀⠀⠀⠀⢣⢣⢻⢼⢽⣪⣟⡖⡄⡫⡪⢢⢳⡱⡱⢱⠱⣵⢹⢧⡳⣕⢗⠄⢣⠣⢧⢯⣳⡃\n        ⠀⠀⠀⠀⠀⠀⠀⠀⢝⡜⡮⣳⢳⣣⡓⢌⢜⢢⢡⢣⡣⡫⢧⡻⣜⢽⡚⡞⡮⡪⠨⡘⢌⢗⢧⡓\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠕⣝⢜⢧⣓⠂⢕⣂⠢⡱⢱⢸⢱⢣⡫⣪⢳⢹⢪⢪⡞⣖⠨⠊⠇⠃\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠘⠸⡸⡮⣟⡮⣗⠈⠌⠘⠸⠘⠜⠘⠸⡸⡪⣗⢽⢺\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⢮⢯⡗⣯⡳⠀⠀⠀⠀⠀⠀⠀⠀⡇⡗⡷⣝⢷\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡎⣗⢧⡟⣮⡊⠀⠀⠀⠀⠀⠀⠀⠠⡸⢸⢸⢸⢹⡀\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⡰⡱⡱⡱⡣⡫⡪⡂⠀⠀⠀⠀⠀⠀⠀⡐⡜⢌⢎⢎⢎⢦⡀\n        ⠀⠀⠀⠀⠀⠀⠀⠀⢠⢣⢯⡞⣼⣸⣸⢪⡪⡆⠀⠀⠀⠀⠀⠀⠨⡪⣎⢮⢮⢮⣳⣳⢳⠄\n        ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠓⠯⢳⢕⠗⡏⠚⠀⠀⠀⠀⠀⠀⠀⠀⠈⠘⠌⠳⠹⠸⠪⠓";
-        chatChannel.send(hotdog);
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !hotdog: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.OneMore)) {
-        chatChannel.send("1more");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !1more: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.TwoMore)) {
-        chatChannel.send("2more");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !2more: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.ThreeMore)) {
-        chatChannel.send("3more");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !3more: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.FourMore)) {
-        chatChannel.send("4more");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !4more: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.FiveMore)) {
-        chatChannel.send("5more");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !5more: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.SixMore)) {
-        chatChannel.send("6more");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !6more: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Duis)) {
-        chatChannel.send(
-          // eslint-disable-next-line max-len
-          "Papa Duis, more like God Duis. Don't even think about queueing up against him because he will ruin you. You think you're good?\nyou think you're good at RL??!?!?!?!?!?!?!?!?!?!?\nfuck no\nyou aren't good.\nyou are shit\nur fkn washed\nYou don't even come close to Duis.\nHe will absolutely ruin you without even looking.\nHis monitor is off 90 percent of the time, eyes closed too. Never doubt the Duis, bitch."
-        );
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !duis: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Sad)) {
-        chatChannel.send("This is so sad :frowning: in the chat pls.");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !sad: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Oops)) {
-        chatChannel.send("I didn't think the queue would pop...");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !oops: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.H)) {
-        chatChannel.send("h");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !h: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Fuck)) {
-        chatChannel.send("u");
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !fuck: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Troll)) {
-        const userMessage = message.content;
-        let newMessage = "";
-        if (message.content.length > 6) {
-          for (let i = 6; i < userMessage.length; i++) {
-            if (i % 2) {
-              newMessage = newMessage + userMessage.charAt(i).toUpperCase();
-            } else {
-              newMessage = newMessage + userMessage.charAt(i).toLowerCase();
-            }
-          }
-          chatChannel.send(newMessage);
-        }
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !troll: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
-
-      if (message.content.toLowerCase().match(EasterEggCustomID.Coinflip)) {
-        const num = Math.random();
-        if (num == 1) {
-          chatChannel.send("Coin Flip: Heads!");
-        } else {
-          chatChannel.send("Coin Flip: Tails!");
-        }
-        const diff = new Date().getTime() - time;
-        console.info(
-          `${month + 1}/${day}/${year} - ${hour}:${min}:${sec}:::${mil} | Easter Egg !troll: ${
-            message.author.username
-          } - ${diff}ms`
-        );
-        reset = true;
-        return;
-      }
+    }
+    if (await startFreshConversation(context, id)) {
+      if (id) console.info(`${normLogPrefix(context)} Replaced the missing OpenAI conversation (HTTP 404).`);
+      return context.config.openAiConversationId!;
     }
   }
 }
 
-export function startChatMonitor() {
-  let secondsCounter = 0;
+async function enqueueNormTask(context: GuildContext, task: () => Promise<void>): Promise<void> {
+  context.normQueue.push(task);
+  if (context.normProcessing) return;
 
-  //Norm gets slow chat to keep from Rate Limiting.
-  setInterval(
-    async () => {
-      secondsCounter++;
+  context.normProcessing = true;
+  try {
+    while (context.normQueue.length > 0) {
+      const next = context.normQueue.shift();
+      if (!next) break;
 
-      //Reset Norm's chat timer
-      if (reset) {
-        secondsCounter = 0;
-        eggs = false;
-        reset = false;
+      try {
+        await next();
+      } catch (error) {
+        console.error(`${normLogPrefix(context)} Queued command failed: ${describeOperationalError(error)}`);
+      }
+    }
+  } finally {
+    context.normProcessing = false;
+  }
+}
 
-        //Let Norm chat - 43200 is 12 Hours
-      } else if (secondsCounter > 5 && secondsCounter < 43200) {
-        eggs = true;
+function rotationReason(usage: ConversationUsage): string | undefined {
+  const configuredMicros = Math.round(Number(process.env.conversation_budget_usd) * 1_000_000);
+  const limit = Number.isSafeInteger(configuredMicros) && configuredMicros > 0
+    ? configuredMicros : DEFAULT_NORM_COST_LIMIT_MICROS;
+  if (usage.unpriced) return "OpenAI did not report enough usage to estimate its cost";
+  if (usage.costMicros >= limit) return `its estimated API cost reached $${(usage.costMicros / 1_000_000).toFixed(2)}`;
+  const tokenLimit = Number(process.env.conversation_token_limit);
+  if (Number.isSafeInteger(tokenLimit) && tokenLimit > 0 && usage.tokens >= tokenLimit) {
+    return `it reached ${usage.tokens.toLocaleString("en-US")} cumulative tokens`;
+  }
+}
 
-        //Make Norm reset his chat timer after 12 hours
-      } else if (secondsCounter > 43200) {
-        secondsCounter = 0;
-        eggs = false;
+// Two guilds can select the same conversation, and a guild reload can leave a request in flight.
+const conversationTurns = new Map<string, Promise<void>>();
+const pendingCharges = new Map<string, ConversationUsage>();
+async function withConversationTurn<T>(id: string, turn: () => Promise<T>): Promise<T> {
+  const previous = conversationTurns.get(id) ?? Promise.resolve();
+  const result = previous.then(turn);
+  const finished = result.then(() => undefined, () => undefined);
+  conversationTurns.set(id, finished);
+  try {
+    return await result;
+  } finally {
+    if (conversationTurns.get(id) === finished) conversationTurns.delete(id);
+  }
+}
+
+type NormTurnResult = { completion: OpenAIResponsePayload; notice?: string } | { error: string };
+
+function saveCharge(context: GuildContext, id: string, delta: ConversationUsage): ConversationUsage {
+  // If the atomic write fails, retry this charge before allowing another paid turn on the same conversation.
+  pendingCharges.set(id, delta);
+  const total = context.configStore.addConversationUsage(id, delta);
+  pendingCharges.delete(id);
+  return total;
+}
+
+async function meteredNormResponse(
+  context: GuildContext,
+  actor: { id: string; username: string },
+  prompt: string,
+  attachments: NormAttachment[]
+): Promise<NormTurnResult> {
+  let notice: string | undefined;
+  for (;;) {
+    const id = await ensureConversation(context);
+    const result = await withConversationTurn(id, async (): Promise<NormTurnResult | undefined> => {
+      if (context.configStore.getGuildConfig(context.guildId)?.openAiConversationId !== id) return;
+      const pending = pendingCharges.get(id);
+      const usage = pending ? saveCharge(context, id, pending) : context.configStore.getConversationUsage(id);
+      const reason = rotationReason(usage);
+      if (reason) {
+        if (await startFreshConversation(context, id)) notice = `I started a new conversation because ${reason}.`;
+        return;
+      }
+      const turn = await requestNormResponse(context, id, actor, prompt, attachments);
+      if ("error" in turn) return turn;
+      const delta = estimateNormResponseUsage(turn.completion);
+      try {
+        const total = saveCharge(context, id, delta);
+        const reached = rotationReason(total);
+        if (reached && await startFreshConversation(context, id)) {
+          notice = `I started a new conversation because ${reached}.`;
+        }
+      } catch (error) {
+        console.error(`${normLogPrefix(context)} Conversation budget update failed: ${describeOperationalError(error)}`);
+        notice = "I'll retry the conversation budget update before answering another prompt.";
+      }
+      return { completion: turn.completion, notice };
+    });
+    if (result) return result;
+  }
+}
+
+async function requestNormResponse(
+  context: GuildContext,
+  conversationId: string,
+  actor: { id: string; username: string },
+  prompt: string,
+  attachments: NormAttachment[]
+): Promise<NormTurnResult> {
+  const unavailableReply = `<@${actor.id}> I couldn't reach OpenAI right now. Please try again in a bit.`;
+  let activeAttachments = attachments.slice(0, 3);
+  let completion: OpenAIResponsePayload | undefined;
+  const checkedHistory = new Set<string>();
+  let removedHistoryItems = 0;
+
+  while (!completion) {
+    const request = buildNormResponseRequest(conversationId, actor, prompt, activeAttachments);
+    const hasAttachmentInputs = request.hasAttachmentInputs;
+
+    try {
+      completion = (await context.openai.responses.create(request.request, { maxRetries: 0 })) as OpenAIResponsePayload;
+    } catch (error: unknown) {
+      const details = getOpenAIErrorDetails(error);
+      const failure = getAttachmentDownloadFailure(details);
+      let cleanupFailure = "";
+      if (failure) {
+        const missing = await Promise.all(
+          activeAttachments.map((attachment) =>
+            isMissingAttachment(failure, isImageAttachment(attachment) ? "input_image" : "input_file", attachment.url)
+          )
+        );
+        if (missing.some(Boolean)) {
+          activeAttachments = activeAttachments.filter((_, index) => !missing[index]);
+          continue;
+        }
+
+        const historyKey = "url" in failure ? failure.url : failure.type;
+        if (!checkedHistory.has(historyKey) && checkedHistory.size < MAX_HISTORY_CLEANUP_PASSES) {
+          checkedHistory.add(historyKey);
+          try {
+            const deletedCount = await deleteMissingAttachmentItems(context, conversationId, failure);
+            if (deletedCount > 0) {
+              removedHistoryItems += deletedCount;
+              continue;
+            }
+          } catch (cleanupError) {
+            cleanupFailure = ` History cleanup failed: ${describeOperationalError(cleanupError)}`;
+          }
+        }
       }
 
-      // every second
-    },
-    1 * 1 * 1000
+      console.error(
+        `${normLogPrefix(context)} OpenAI responses.create failed: ${describeOperationalError(error)}${cleanupFailure}`
+      );
+      let reply = unavailableReply;
+      if (failure) {
+        reply = `<@${actor.id}> OpenAI couldn't download a file from this conversation. Try attaching a fresh copy.`;
+      } else if (details.status === 400 && hasAttachmentInputs) {
+        reply = `<@${actor.id}> I couldn't read one or more attached files. The file link may have expired, or OpenAI may not support that file type. Try reattaching it or sending a PDF/text file.`;
+      }
+      return { error: reply };
+    }
+  }
+
+  const skippedAttachments = attachments.length - activeAttachments.length;
+  if (skippedAttachments || removedHistoryItems) {
+    console.info(
+      `${normLogPrefix(context)} Recovered from an attachment download failure. Current attachments skipped: ${skippedAttachments}. History items removed: ${removedHistoryItems}.`
+    );
+  }
+
+  return { completion };
+}
+
+async function runNormPrompt(
+  context: GuildContext,
+  prompt: string,
+  attachments: NormAttachment[],
+  respond: {
+    edit: (payload: string | { content?: string; files?: Array<{ attachment: string }> }) => Promise<void>;
+    followUp: (payload: string) => Promise<void>;
+  },
+  actor: { id: string; username: string }
+): Promise<void> {
+  if (getKnownNonImageFileBytes(attachments) > MAX_OPENAI_FILE_INPUT_BYTES) {
+    await respond.edit(
+      `<@${actor.id}> I can read attached files up to 50 MB total. This set is too large; try fewer or smaller files.`
+    );
+    return;
+  }
+  let turn: NormTurnResult;
+  try {
+    turn = await meteredNormResponse(context, actor, prompt, attachments);
+  } catch (error) {
+    console.error(`${normLogPrefix(context)} OpenAI conversation setup failed: ${describeOperationalError(error)}`);
+    await respond.edit(`<@${actor.id}> I couldn't prepare the OpenAI conversation right now. Please try again in a bit.`);
+    return;
+  }
+  if ("error" in turn) {
+    await respond.edit(turn.error);
+    return;
+  }
+  const { completion } = turn;
+  const outputText = sanitizeDiscordText((completion.output_text || "").trim());
+  const imageOutputs = Array.isArray(completion.output)
+    ? completion.output.filter((output: OpenAIResponseOutput) => output.type === "image_generation_call")
+    : [];
+
+  if (imageOutputs.length > 0) {
+    const files: Array<{ attachment: string }> = [];
+    let count = 0;
+    for (const imageOutput of imageOutputs) {
+      if (count >= 4) break;
+      const imageBase64 = imageOutput.result;
+      if (!imageBase64) continue;
+
+      const imageFile = buildGeneratedMediaPath("images", `${actor.username}-${count}`, "png");
+      fs.writeFileSync(imageFile, Buffer.from(imageBase64, "base64"));
+      files.push({ attachment: imageFile });
+      count += 1;
+    }
+
+    const chunks = outputText ? chunkMessage(outputText) : [];
+    await respond.edit({ content: chunks.shift(), files });
+    for (const chunk of chunks) {
+      await respond.followUp(chunk);
+    }
+  } else if (outputText) {
+    const parts = chunkMessage(outputText);
+    await respond.edit(parts.shift() as string);
+    for (const part of parts) {
+      await respond.followUp(part);
+    }
+  } else {
+    await respond.edit(`<@${actor.id}> I didn't get anything back from OpenAI.`);
+  }
+
+  if (turn.notice) await respond.followUp(turn.notice);
+}
+
+export async function handleEasterEggSlashInteraction(
+  context: GuildContext,
+  interaction: ChatInputCommandInteraction
+): Promise<void> {
+  const responder = createScheduledCommandResponder(
+    interaction,
+    context.scheduler,
+    `easter-egg-${interaction.commandName}`
   );
+
+  switch (interaction.commandName) {
+    case EASTER_EGG_SLASH_COMMANDS.Norm: {
+      const prompt = interaction.options.getString("prompt");
+      if (!prompt) {
+        await responder.edit("Prompt was empty.");
+        return;
+      }
+
+      const attachments = [1, 2, 3]
+        .map((index) => {
+          return (
+            interaction.options.getAttachment(`file${index}`) ?? interaction.options.getAttachment(`image${index}`)
+          );
+        })
+        .filter((attachment): attachment is NonNullable<typeof attachment> => Boolean(attachment))
+        .map((attachment) => ({
+          contentType: attachment.contentType,
+          size: attachment.size,
+          url: attachment.url,
+        }));
+
+      await enqueueNormTask(context, async () => {
+        await runNormPrompt(
+          context,
+          prompt,
+          attachments,
+          {
+            edit: async (payload) => await responder.edit(payload),
+            followUp: async (payload) => {
+              await responder.followUp({
+                allowedMentions: { parse: [] },
+                content: payload,
+              });
+            },
+          },
+          {
+            id: interaction.user.id,
+            username: interaction.user.username,
+          }
+        );
+      });
+      break;
+    }
+  }
 }
