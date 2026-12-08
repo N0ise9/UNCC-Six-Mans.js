@@ -79,6 +79,15 @@ const MAX_EMBED_FIELD_NAME_LENGTH = 256;
 const MAX_EMBED_FIELD_VALUE_LENGTH = 1024;
 const MAX_EMBED_FIELDS = 25;
 const SUMMARY_COLOR = 0x60a5fa;
+const STATUS_DISPLAY: Record<StatusLevel, { emoji: string; label: string }> = {
+  advisory: { emoji: "\u{1F535}", label: "Service advisory" },
+  degraded_performance: { emoji: "\u{1F7E1}", label: "Degraded" },
+  major_outage: { emoji: "\u{1F534}", label: "Major outage" },
+  operational: { emoji: "\u2705", label: "Operational" },
+  partial_outage: { emoji: "\u{1F7E0}", label: "Partial outage" },
+  under_maintenance: { emoji: "\u{1F6E0}\uFE0F", label: "Maintenance" },
+  unknown: { emoji: "\u26AA", label: "Status unavailable" },
+};
 
 export class ApiStatusRuntime {
   private readonly registrations = new Map<string, RegisteredChannel>();
@@ -759,7 +768,7 @@ function buildSummaryPayloads(categories: StatusCategory[], snapshotAt: number):
   };
 
   for (const category of categories) {
-    const lines = category.services.map((service) => formatServiceLine(service));
+    const lines = category.services.map(formatServiceLine);
     const chunks = splitFieldLines(lines, MAX_EMBED_FIELD_VALUE_LENGTH);
 
     for (const [index, chunk] of chunks.entries()) {
@@ -837,7 +846,12 @@ function buildSummaryDescription(summary: ReturnType<typeof summarizeIssues>, sn
     `Operational: ${summary.operational} | Issues: ${summary.issues}`;
 
   return truncate(
-    `${header}${summary.critical > 0 ? ` | Critical: ${summary.critical}` : ""}`,
+    [
+      header,
+      summary.critical > 0 && `Critical: ${summary.critical}`,
+      summary.advisories > 0 && `Advisories: ${summary.advisories}`,
+      summary.unknown > 0 && `Unavailable: ${summary.unknown}`,
+    ].filter(Boolean).join(" | "),
     MAX_EMBED_DESCRIPTION_LENGTH
   );
 }
@@ -858,17 +872,14 @@ function splitFieldLines(lines: string[], maxLength: number): string[][] {
   let currentLength = 0;
 
   for (const line of lines) {
-    const safeLine = truncate(line, maxLength - 5);
-    const lineLength = safeLine.length + 1;
-
-    if (currentLength + lineLength > maxLength && current.length > 0) {
+    if (current.length > 0 && currentLength + 1 + line.length > maxLength) {
       chunks.push(current);
       current = [];
       currentLength = 0;
     }
 
-    current.push(safeLine);
-    currentLength += lineLength;
+    currentLength += (current.length > 0 ? 1 : 0) + line.length;
+    current.push(line);
   }
 
   if (current.length > 0) {
@@ -885,7 +896,7 @@ function buildIncidentEmbed({
   incident: IncidentInfo;
   service: ServiceStatus;
 }): EmbedBuilder {
-  const description = truncate(service.description || service.status, 500);
+  const description = truncate(service.description || STATUS_DISPLAY[service.status].label, 500);
   const title = truncate(`Incident - ${service.name}`, MAX_EMBED_TITLE_LENGTH);
   const link = selectIncidentLink(incident.shortlink, service.pageUrl);
   const embed = createIncidentEmbed({
@@ -976,6 +987,9 @@ function mapIncidentImpactToStatusLevel(incident: IncidentInfo): ServiceStatus["
   if (/maintenance|under_maintenance/.test(impact)) {
     return "under_maintenance";
   }
+  if (impact === "advisory") {
+    return "advisory";
+  }
 
   const status = (incident.status ?? "").toLowerCase();
   if (/major|critical/.test(status)) {
@@ -1032,12 +1046,11 @@ function createIncidentEmbed({
   title: string;
 }): EmbedBuilder {
   const footerText = INCIDENT_MARKER;
-  const summaryLine = description || humanizeStatus(service.status);
   const relativeTimestamp = `<t:${Math.floor(service.lastChecked.getTime() / 1000)}:R>`;
 
   return new EmbedBuilder()
     .setColor(statusColor(service.status))
-    .setDescription(`${statusEmoji(service.status)} ${summaryLine}\nLast updated: ${relativeTimestamp}`)
+    .setDescription(`${STATUS_DISPLAY[service.status].emoji} ${description}\nLast updated: ${relativeTimestamp}`)
     .setFooter({ text: footerText })
     .setTitle(title)
     .setTimestamp(service.lastChecked)
@@ -1045,9 +1058,13 @@ function createIncidentEmbed({
 }
 
 function formatServiceLine(service: ServiceStatus): string {
-  const description = truncate(formatSummaryServiceDescription(service), 140);
-  const suffix = description ? ` - ${description}` : "";
-  return `${statusEmoji(service.status)} ${service.name}${suffix}`;
+  const { emoji, label } = STATUS_DISPLAY[service.status];
+  const suffix = service.status === "operational" ? "" : ` - ${label}`;
+  const name = truncate(
+    service.name.replace(/\s+/gu, " ").trim(),
+    MAX_EMBED_FIELD_VALUE_LENGTH - emoji.length - 1 - suffix.length
+  );
+  return `${emoji} ${name}${suffix}`;
 }
 
 function statusColor(status: ServiceStatus["status"]): number {
@@ -1062,50 +1079,6 @@ function statusColor(status: ServiceStatus["status"]): number {
       return 0x16a34a;
     default:
       return 0x2563eb;
-  }
-}
-
-function statusEmoji(status: ServiceStatus["status"]): string {
-  switch (status) {
-    case "operational":
-      return "\u2705";
-    case "degraded_performance":
-      return "\u{1F7E1}";
-    case "partial_outage":
-      return "\u{1F7E0}";
-    case "major_outage":
-      return "\u{1F534}";
-    case "under_maintenance":
-      return "\u{1F6E0}\uFE0F";
-    default:
-      return "\u26AA";
-  }
-}
-
-function formatSummaryServiceDescription(service: ServiceStatus): string {
-  const description = (service.description ?? "").trim();
-
-  if (!description) {
-    return service.status === "operational" ? "" : humanizeStatus(service.status);
-  }
-
-  return description;
-}
-
-function humanizeStatus(status: ServiceStatus["status"]): string {
-  switch (status) {
-    case "operational":
-      return "All Systems Operational";
-    case "degraded_performance":
-      return "Partially Degraded Service";
-    case "partial_outage":
-      return "Partial Outage";
-    case "major_outage":
-      return "Major Outage";
-    case "under_maintenance":
-      return "Maintenance in progress";
-    default:
-      return "Status unavailable";
   }
 }
 
@@ -1134,12 +1107,14 @@ function compareStatusSeverity(left: ServiceStatus["status"], right: ServiceStat
 function statusSeverity(status: ServiceStatus["status"]): number {
   switch (status) {
     case "major_outage":
-      return 5;
+      return 6;
     case "partial_outage":
-      return 4;
+      return 5;
     case "degraded_performance":
-      return 3;
+      return 4;
     case "under_maintenance":
+      return 3;
+    case "advisory":
       return 2;
     case "operational":
       return 1;
@@ -1158,7 +1133,7 @@ function buildGroupedDescription(
   }
 
   const worstDescription = (worstMember.description ?? "").trim();
-  const detail = worstDescription || humanizeStatus(status);
+  const detail = worstDescription || STATUS_DISPLAY[status].label;
   if (worstMember.id === root.id) {
     return detail;
   }

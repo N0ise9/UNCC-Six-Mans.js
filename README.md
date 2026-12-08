@@ -159,6 +159,9 @@ For later updates, provide only the options you want to change; omitted options 
 Updating other settings, such as `chat_channel`, preserves active API status monitoring when `api_status_channel` stays the same. Existing status messages stay in place and regular service checks continue on their current schedule. Changing `api_status_channel` initializes monitoring in the new channel; `/setup disable` stops monitoring for that guild. A failed runtime reload also stops that guild's monitoring until the runtime can load successfully.
 
 The status channel automatically includes gaming, streaming, education, shopping, smart home, and developer services.
+The summary shows one row per service. Healthy services show a green check. Other rows show a short label
+for an advisory, degraded performance, an outage, maintenance, or an unavailable status check. Incident cards show
+the provider's updates and a link to the status page.
 Rocket League tracks its own matchmaking, login, and game services on Epic's status page. Xbox and PlayStation show
 US service status. League of Legends and VALORANT show North American incidents and maintenance. Entries such as
 Bluesky and Cisco Webex use the provider's incident feed.

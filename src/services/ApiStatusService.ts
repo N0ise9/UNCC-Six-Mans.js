@@ -5,6 +5,7 @@ import { parseStatusIoStatus } from "./StatusIoStatus";
 
 export type StatusLevel =
   | "operational"
+  | "advisory"
   | "degraded_performance"
   | "partial_outage"
   | "major_outage"
@@ -15,7 +16,7 @@ export interface ServiceConfig {
   id: string;
   name: string;
   pageUrl: string;
-  type: "statuspage" | "generic" | "statusio" | "xbox" | "playstation" | "riot";
+  type: "statuspage" | "generic" | "googleworkspace" | "statusio" | "xbox" | "playstation" | "riot";
   apiUrl?: string;
   componentGroupId?: string; // Restrict a shared Statuspage to one product's component group.
   feedOnly?: boolean; // Report unknown when the configured status feed is unavailable.
@@ -70,6 +71,7 @@ export interface ApiStatusCatalog {
 }
 
 const STATUS_RANK: Record<StatusLevel, number> = {
+  advisory: 0.5,
   degraded_performance: 2,
   major_outage: 4,
   operational: 0,
@@ -80,6 +82,7 @@ const STATUS_RANK: Record<StatusLevel, number> = {
 };
 
 const STATUS_RANK_UNKNOWN_HIGH: Record<StatusLevel, number> = {
+  advisory: 0.5,
   degraded_performance: 2,
   major_outage: 4,
   operational: 0,
@@ -211,6 +214,7 @@ function normalizeStatusLevel(value?: string): StatusLevel | null {
   const v = (value || "").toLowerCase();
   switch (v) {
     case "operational":
+    case "advisory":
     case "degraded_performance":
     case "partial_outage":
     case "major_outage":
@@ -245,6 +249,8 @@ function humanizeServiceStatus(status: StatusLevel): string {
   switch (status) {
     case "operational":
       return "All Systems Operational";
+    case "advisory":
+      return "Service advisory";
     case "degraded_performance":
       return "Partially Degraded Service";
     case "partial_outage":
@@ -729,7 +735,7 @@ function inferStatusFromText(text: string): StatusLevel {
     ].join("|"),
     "i"
   );
-  const majorOutagePattern = /(critical|major outage|service unavailable|outage|unavailable|downtime|down)/i;
+  const majorOutagePattern = /\b(critical|outages?|unavailable|downtime|down)\b/i;
   const degradedPattern = new RegExp(
     [
       "degrad",
@@ -768,6 +774,7 @@ function inferStatusFromText(text: string): StatusLevel {
     return "operational";
   if (activeMaintenancePattern.test(t))
     return "under_maintenance";
+  if (/\bpartial\s+(?:service\s+)?outage\b/i.test(t)) return "partial_outage";
   if (majorOutagePattern.test(t))
     return "major_outage";
   if (/(partial)/i.test(t)) return "partial_outage";
@@ -983,6 +990,8 @@ function feedEntryStatusToLevel(status?: string): StatusLevel | null {
     return null;
   }
 
+  const canonical = normalizeStatusLevel(normalized.replace(/[\s-]+/g, "_"));
+  if (canonical) return canonical;
   if (/^(available|healthy|ok|operational|resolved)$/.test(normalized)) {
     return "operational";
   }
@@ -1764,6 +1773,92 @@ async function fetchAppleDeveloperStatus(service: ServiceConfig): Promise<Servic
   }
 }
 
+type WorkspaceUpdate = { when?: string; created?: string; status?: string; text?: string };
+type WorkspaceIncident = {
+  id?: string;
+  begin?: string;
+  end?: string;
+  status_impact?: string;
+  affected_products?: { current_title?: string; title?: string }[];
+  service_name?: string;
+  most_recent_update?: WorkspaceUpdate;
+  updates?: WorkspaceUpdate[];
+  external_desc?: string;
+};
+
+// Google reports the impact on the listed products. Even a high-severity product outage can affect just Google Keep.
+const workspaceImpact = {
+  SERVICE_INFORMATION: { level: "advisory", label: "Service information" },
+  SERVICE_DISRUPTION: { level: "degraded_performance", label: "Service disruption" },
+  SERVICE_OUTAGE: { level: "partial_outage", label: "Service outage" },
+} as const;
+
+function workspaceHeadline(text: string, fallback: string): string {
+  const headline = htmlToText(text)
+    .replace(/^\*\*(?:title|summary|description):?\*\*\s*:?\s*/i, "")
+    .split(/\n|\*\*(?:description|symptoms|workaround):?\*\*/i, 1)[0].trim() || fallback;
+  return headline.length > 180 ? `${headline.slice(0, 179).trimEnd()}…` : headline;
+}
+
+function parseGoogleWorkspaceStatus(
+  body: string,
+  pageUrl: string
+): Pick<ServiceStatus, "status" | "description" | "incidents"> {
+  const events: unknown = JSON.parse(body);
+  if (!Array.isArray(events)) throw new Error("Invalid Google Workspace incident feed");
+  const incidents: IncidentInfo[] = [];
+  let lead: IncidentInfo | undefined;
+  let description = "";
+  for (const event of events as WorkspaceIncident[]) {
+    if (!event || typeof event.id !== "string" || !event.id.trim()) throw new Error("Missing Google incident ID");
+    if (event.end) {
+      if (!Number.isFinite(Date.parse(event.end))) throw new Error("Invalid Google incident end");
+      continue;
+    }
+    const updates = [...(event.updates ?? [])].sort(
+      (a, b) => incidentTimestampMs(b.when ?? b.created) - incidentTimestampMs(a.when ?? a.created)
+    );
+    const latest = event.most_recent_update ?? updates[0];
+    const code = latest?.status ?? updates[0]?.status ?? event.status_impact;
+    if (code === "AVAILABLE") continue;
+    if (!code || !Object.hasOwn(workspaceImpact, code)) throw new Error("Unknown Google incident impact");
+    if (!event.begin || !Number.isFinite(Date.parse(event.begin))) throw new Error("Invalid Google incident start");
+
+    const { level, label } = workspaceImpact[code as keyof typeof workspaceImpact];
+    const products = (event.affected_products ?? []).map((p) => p.current_title || p.title).filter(Boolean);
+    const scope = products.join(", ") || event.service_name;
+    const scopedImpact = scope ? `${scope} · ${label}` : label;
+    // Google also supplies the latest update separately. It usually duplicates an entry in the timeline.
+    if (latest?.text && !updates.some((u) => (u.when ?? u.created) === (latest.when ?? latest.created))) {
+      updates.push(latest);
+    }
+    const incident: IncidentInfo = {
+      id: event.id,
+      name: workspaceHeadline(event.external_desc || latest?.text || "", scopedImpact),
+      created_at: event.begin,
+      status: label,
+      impact: level,
+      shortlink: new URL(`incidents/${encodeURIComponent(event.id)}`, pageUrl).href,
+      incident_updates: updates.flatMap((update) => {
+        const published = update.when ?? update.created;
+        return update.text && published && Number.isFinite(Date.parse(published))
+          ? [{ body: update.text, created_at: published }]
+          : [];
+      }),
+    };
+    incidents.push(incident);
+    if (!lead || compareIncidentInfoPriority(incident, lead) < 0) {
+      lead = incident;
+      description = scopedImpact;
+    }
+  }
+  return {
+    status: lead ? impactToStatusLevel(lead.impact) : "operational",
+    description,
+    incidents,
+  };
+}
+
 async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
   if (service.type !== "statuspage" && service.type !== "generic") {
     if (!service.apiUrl) return errorStatus(service, "Missing status feed URL");
@@ -1771,9 +1866,11 @@ async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
       const response = await fetchWithTimeout(service.apiUrl);
       if (!response.ok) return errorStatus(service, `Status feed returned HTTP ${response.status}`);
       const body = await response.text();
-      const result = service.type === "statusio"
-        ? parseStatusIoStatus(body, service.pageUrl)
-        : parseGameNetworkStatus(service.type, body, service.pageUrl);
+      const result = service.type === "googleworkspace"
+        ? parseGoogleWorkspaceStatus(body, service.pageUrl)
+        : service.type === "statusio"
+          ? parseStatusIoStatus(body, service.pageUrl)
+          : parseGameNetworkStatus(service.type, body, service.pageUrl);
       return buildStatus(service, {
         ...result,
         description: htmlToText(result.description),
@@ -2529,8 +2626,8 @@ export const Categories: CategoryConfig[] = [
         id: "googleworkspace",
         name: "Google Workspace",
         pageUrl: "https://www.google.com/appsstatus/dashboard/",
-        rssUrl: "https://www.google.com/appsstatus/dashboard/en/feed.atom",
-        type: "generic",
+        apiUrl: "https://www.google.com/appsstatus/dashboard/incidents.json",
+        type: "googleworkspace",
       },
       {
         id: "googleplay",
@@ -2796,17 +2893,21 @@ export function summarizeIssues(categories: { name: string; services: ServiceSta
   let issues = 0;
   let critical = 0;
   let operational = 0;
+  let advisories = 0;
+  let unknown = 0;
 
   for (const cat of categories) {
     for (const s of cat.services) {
       if (s.status === "operational") operational++;
+      else if (s.status === "advisory") advisories++;
+      else if (s.status === "unknown") unknown++;
       else if (s.status === "major_outage") {
         issues++;
         critical++;
-      } else if (s.status !== "unknown") {
+      } else {
         issues++;
       }
     }
   }
-  return { critical, issues, operational };
+  return { advisories, critical, issues, operational, unknown };
 }

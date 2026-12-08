@@ -6,12 +6,14 @@ type Notice = { level: StatusLevel; incident?: IncidentInfo };
 const levels: StatusLevel[] = [
   "operational",
   "unknown",
+  "advisory",
   "under_maintenance",
   "degraded_performance",
   "partial_outage",
   "major_outage",
 ];
 const descriptions: Record<StatusLevel, string> = {
+  advisory: "Service advisory",
   degraded_performance: "Degraded performance",
   major_outage: "Major outage",
   operational: "All systems operational",

@@ -572,7 +572,7 @@ describe("ApiStatusRuntime", () => {
     }
   });
 
-  it("renders a Tonka-style summary embed and collapses AWS child checks into one visible row", async () => {
+  it("renders the summary embed and collapses AWS child checks into one visible row", async () => {
     const awsRoot = createService({
       id: "aws",
       isGroupRoot: true,
@@ -654,16 +654,99 @@ describe("ApiStatusRuntime", () => {
       expect(summaryEmbed.description).toContain("Last updated:");
       expect(summaryEmbed.description).toContain("Operational:");
       expect(summaryEmbed.fields[0].name).toBe("Cloud Platforms");
-      expect(summaryEmbed.fields[0].value).toContain("\u2705 AWS");
-      expect(summaryEmbed.fields[0].value).toContain("\u2705 Zendesk - All Systems Operational");
-      expect(summaryEmbed.fields[0].value).toContain("\u{1F7E1} LastPass - Partially Degraded Service");
-      expect(summaryEmbed.fields[0].value).not.toContain("AWS ec2-us-east-1");
+      expect(summaryEmbed.fields[0].value.split("\n")).toEqual(["✅ AWS", "✅ Zendesk", "🟡 LastPass - Degraded"]);
     } finally {
       await runtime.dispose();
     }
   });
 
-  it("keeps the last good service status on the first failed retry and marks it unreachable on the second failure", async () => {
+  it("shows one canonical row per service and keeps provider details in the incident card", async () => {
+    const googleDescription = [
+      "UPDATE: Some users are receiving duplicate notifications.",
+      "Title: Google Calendar notifications",
+      "Description: Events and invites continue to work normally.",
+    ].join("\n");
+    const googleIncidentUrl = "https://www.google.com/appsstatus/dashboard/incidents/calendar";
+    const update = "A fix for duplicate notifications is rolling out.";
+    const statuses: Array<Pick<ServiceStatus, "id" | "name" | "status" | "description" | "incidents">> = [
+      { id: "storage", name: "  Cloud\r\n \t Storage  ", status: "operational", description: "Major outage" },
+      { id: "search", name: "Search", status: "degraded_performance", description: "All systems operational" },
+      { id: "voice", name: "Voice", status: "partial_outage", description: "Maintenance complete" },
+      { id: "auth", name: "Identity", status: "major_outage", description: "A few requests are slow" },
+      { id: "dns", name: "DNS", status: "under_maintenance", description: "All services online" },
+      { id: "mail", name: "Mail", status: "unknown", description: "No known issues" },
+      {
+        id: "google",
+        name: "Google Workspace",
+        status: "advisory",
+        description: googleDescription,
+        incidents: [
+          {
+            id: "calendar",
+            name: "Google Calendar notifications",
+            shortlink: googleIncidentUrl,
+            incident_updates: [{ body: update, created_at: "2026-01-01T01:00:00Z" }],
+          },
+        ],
+      },
+      { id: "region", name: "Regional " + "x".repeat(1300), status: "major_outage" },
+    ];
+    const services = statuses.map(({ id, name }) =>
+      createService({
+        id,
+        name,
+        pageUrl: `https://example.com/${id}`,
+        type: "statuspage",
+      })
+    );
+    const byId = new Map(statuses.map((status) => [status.id, status]));
+    const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
+      catalog: createCatalog(
+        [{ name: "Services", services }],
+        services.map((service) => ({ categoryName: "Services", service }))
+      ),
+      checkService: async (service) => createStatus(service, byId.get(service.id)),
+    });
+    const channel = createChannel("channel-1");
+
+    try {
+      await runtime.registerGuild("guild-1", channel);
+      const embeds = (channel.send as jest.Mock).mock.calls.map(([payload]) => payload.embeds[0].toJSON());
+      expect(embeds.map((embed) => embed.title)).toEqual([
+        "API and Platform Status (Page 1)",
+        "Incident - Google Workspace",
+      ]);
+      const [summary, incident] = embeds;
+      const rows = summary.fields.flatMap((field: { value: string }) => field.value.split("\n"));
+      expect(rows).toEqual([
+        "✅ Cloud Storage",
+        "🟡 Search - Degraded",
+        "🟠 Voice - Partial outage",
+        "🔴 Identity - Major outage",
+        "🛠️ DNS - Maintenance",
+        "⚪ Mail - Status unavailable",
+        "🔵 Google Workspace - Service advisory",
+        expect.stringMatching(/^🔴 Regional x+(?:…|\.{3})? - Major outage$/u),
+      ]);
+      expect(rows.at(-1).length).toBeLessThanOrEqual(1024);
+      for (const count of ["Operational: 1", "Issues: 5", "Critical: 2", "Advisories: 1", "Unavailable: 1"]) {
+        expect(summary.description).toContain(count);
+      }
+      expect(incident.description).toContain(`🔵 ${googleDescription}`);
+      expect(incident.url).toBe(googleIncidentUrl);
+      expect(incident.fields).toEqual([
+        expect.objectContaining({
+          name: "Google Calendar notifications",
+          value: expect.stringContaining(googleIncidentUrl),
+        }),
+        expect.objectContaining({ name: "Updates", value: expect.stringContaining(update) }),
+      ]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("keeps the last good service status on the first failed retry and marks it unavailable on the second failure", async () => {
     const service = createService({
       id: "openai",
       name: "OpenAI",
@@ -703,7 +786,7 @@ describe("ApiStatusRuntime", () => {
       const finalPayload = asEmbedPayload(channel.__sentMessages[0].edit.mock.calls.at(-1)?.[0]);
       const finalEmbed = finalPayload.embeds[0].toJSON();
 
-      expect(finalEmbed.fields[0].value).toContain("\u26AA OpenAI - Unreachable");
+      expect(finalEmbed.fields[0].value).toBe("⚪ OpenAI - Status unavailable");
     } finally {
       await runtime.dispose();
     }
@@ -741,15 +824,13 @@ describe("ApiStatusRuntime", () => {
     try {
       await runtime.registerGuild("guild-1", channel);
       const degradedPayload = asEmbedPayload((channel.send as jest.Mock).mock.calls.at(-1)?.[0]);
-      expect(degradedPayload.embeds[0].toJSON().fields[0].value).toContain(
-        "\u{1F7E1} LastPass - Partially Degraded Service"
-      );
+      expect(degradedPayload.embeds[0].toJSON().fields[0].value).toBe("🟡 LastPass - Degraded");
 
       await jest.advanceTimersByTimeAsync(6);
       await flushScheduler();
 
       const recoveredPayload = asEmbedPayload(channel.__sentMessages[0].edit.mock.calls.at(-1)?.[0]);
-      expect(recoveredPayload.embeds[0].toJSON().fields[0].value).toContain("\u2705 LastPass");
+      expect(recoveredPayload.embeds[0].toJSON().fields[0].value).toBe("✅ LastPass");
     } finally {
       await runtime.dispose();
     }
@@ -919,25 +1000,25 @@ describe("ApiStatusRuntime", () => {
   });
 
   it("paginates all service rows in order within Discord's message and field limits", async () => {
-    const services = Array.from({ length: 80 }, (_, index) =>
+    const services = Array.from({ length: 96 }, (_, index) =>
       createService({
         id: `service-${index}`,
-        name: `Service ${index}`,
+        name: `Service ${index} - Worldwide document collaboration and file synchronization`,
         pageUrl: `https://example.com/${index}`,
         type: "statuspage",
       })
     );
+    const categories = ["Cloud", "Hosting", "Communications"].map((name, index) => ({
+      name,
+      services: services.slice(index * 32, (index + 1) * 32),
+    }));
     const catalog = createCatalog(
-      [{ name: "Huge Category", services }],
-      services.map((service) => ({ categoryName: "Huge Category", service }))
+      categories,
+      categories.flatMap(({ name, services: members }) => members.map((service) => ({ categoryName: name, service })))
     );
     const runtime = new ApiStatusRuntime(new DiscordWorkScheduler(1, 0), {
       catalog,
-      checkService: async (service) =>
-        createStatus(service, {
-          description: `${service.name} `.repeat(12),
-          status: "degraded_performance",
-        }),
+      checkService: async (service) => createStatus(service, { status: "degraded_performance" }),
       generalSweepMs: 80,
       publishDebounceMs: 0,
     });
@@ -954,9 +1035,7 @@ describe("ApiStatusRuntime", () => {
         expect(embed.title).toBe(`API and Platform Status (Page ${index + 1})`);
         return embed.fields.flatMap((field: { value: string }) => field.value.split("\n"));
       });
-      expect(rows.map((line) => line.slice(line.indexOf(" ") + 1).split(" - ")[0])).toEqual(
-        services.map((service) => service.name)
-      );
+      expect(rows).toEqual(services.map((service) => `🟡 ${service.name} - Degraded`));
       await jest.advanceTimersByTimeAsync(200);
       await flushScheduler();
 

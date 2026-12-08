@@ -416,6 +416,18 @@ describe("ApiStatusService statuspage fetching", () => {
     expect(status.incidents).toEqual([]);
   });
 
+  it.each([
+    ["Partial outage", "Service status update", "partial_outage"],
+    ["", "Partial service outage affecting logins", "partial_outage"],
+    ["", "Investigating slow downloads", "degraded_performance"],
+  ])("classifies an RSS item with state '%s' and title '%s' as %s", async (state, title, expected) => {
+    global.fetch = jest.fn(async () => textResponse(`<rss><channel><item>
+      <title>${title}</title><status>${state}</status><pubDate>Sat, 04 Apr 2026 04:33:00 GMT</pubDate>
+    </item></channel></rss>`));
+    const service = createStatuspageService({ type: "generic", rssUrl: "https://status.example.com/feed" });
+    expect((await checkSingleService(service)).status).toBe(expected);
+  });
+
   it("treats boilerplate incident wording without live issue context as operational", async () => {
     const fetchMock = jest.fn(async () =>
       textResponse(`<?xml version="1.0" encoding="utf-8"?>
