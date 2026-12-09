@@ -6,6 +6,7 @@
 !companion/relay/
 !companion/relay/server.mjs
 !companion/relay/batches.mjs
+!companion/relay/batch-formats.mjs
 !companion/relay/analytics.mjs
 !companion/cloudflare/
 !companion/cloudflare/analytics.mjs

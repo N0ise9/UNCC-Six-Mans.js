@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { uuid } from '../../src/services/companionProtocol.ts';
+import { queuedFormat, supportedFormats } from './batch-formats.mjs';
 
 const limit = 1048576;
 const day = 86400000;
@@ -27,18 +28,20 @@ export function batchQueue(db) {
   if (!db.prepare("PRAGMA table_info(batches)").all().some(column => column.name === "replay_mechanics")) {
     db.exec("ALTER TABLE batches ADD COLUMN replay_mechanics INTEGER NOT NULL DEFAULT 0 CHECK(replay_mechanics IN (0,1))");
   }
-  const insert = db.prepare(`INSERT INTO batches(link,id,digest,data,updated,replay_only,replay_summary,replay_mechanics)
-    SELECT ?,?,?,?,?,?,?,? FROM queue_size WHERE singleton=1 AND bytes+?<=?
+  if (!db.prepare("PRAGMA table_info(batches)").all().some(column => column.name === "format_version")) {
+    db.exec("ALTER TABLE batches ADD COLUMN format_version INTEGER");
+  }
+  const insert = db.prepare(`INSERT INTO batches(link,id,digest,data,updated,replay_only,replay_summary,replay_mechanics,format_version)
+    SELECT ?,?,?,?,?,?,?,?,? FROM queue_size WHERE singleton=1 AND bytes+?<=?
     ON CONFLICT(link,id) DO NOTHING`);
-  const status = db.prepare('SELECT state,digest,replay_only,replay_summary,replay_mechanics FROM batches WHERE link=? AND id=?');
+  const status = db.prepare(`SELECT state,digest,${queuedFormat} AS format FROM batches WHERE link=? AND id=?`);
   const pick = db.prepare(`SELECT link,id,length(data) AS size FROM batches WHERE state='pending'
-    AND (replay_only=0 OR (replay_summary=0 AND replay_mechanics=0 AND ?=1) OR (replay_summary=1 AND ?=1)
-      OR (replay_mechanics=1 AND ?=1)) ORDER BY updated,rowid LIMIT 9`);
+    AND ${queuedFormat} IN (1,?,?,?,?) ORDER BY updated,rowid LIMIT 9`);
   const read = db.prepare('SELECT data FROM batches WHERE link=? AND id=?');
   const update = db.prepare("UPDATE batches SET state=?,data=NULL,updated=? WHERE link=? AND id=? AND state='pending'");
   return {
     cleanup() { db.prepare('DELETE FROM batches WHERE updated<?').run(Date.now() - 7 * day); },
-    async put(req, link, id, stillAuthorized, replayOnly, replaySummary = false, replayMechanics = false) {
+    async put(req, link, id, stillAuthorized, format) {
       if (!uuid(id)) reject(400);
       if (req.headers['content-type']?.split(';')[0] !== 'application/gzip' || req.headers['content-encoding']) reject(415);
       if (Number(req.headers['content-length']) > limit) reject(413);
@@ -54,13 +57,11 @@ export function batchQueue(db) {
       if (size < 18 || body[0] !== 31 || body[1] !== 139 || body[2] !== 8 ||
           body.readUInt32LE(size - 4) > 32 * limit) reject(422);
       const digest = createHash('sha256').update(body).digest('hex');
-      if (insert.run(link, id, digest, body, Date.now(), Number(replayOnly), Number(replaySummary),
-          Number(replayMechanics), size, 320 * limit).changes) return 'pending';
+      if (insert.run(link, id, digest, body, Date.now(), Number(format > 1), Number(format === 3),
+          Number(format === 4), format, size, 320 * limit).changes) return 'pending';
       const known = status.get(link, id);
       if (!known) reject(429);
-      if (known.digest !== digest || (known.state === 'pending' &&
-          (known.replay_only !== Number(replayOnly) || known.replay_summary !== Number(replaySummary) ||
-           known.replay_mechanics !== Number(replayMechanics)))) reject(409);
+      if (known.digest !== digest || (known.state === 'pending' && known.format !== format)) reject(409);
       return known.state;
     },
     receipts(link, ids) {
@@ -72,8 +73,8 @@ export function batchQueue(db) {
       }
       return result;
     },
-    pull(replayPositions, replaySummaries = false, replayMechanics = false) {
-      const candidates = pick.all(Number(replayPositions === true), Number(replaySummaries === true), Number(replayMechanics === true)), items = [];
+    pull(capabilities = {}) {
+      const candidates = pick.all(...supportedFormats(capabilities)), items = [];
       let size = 0;
       for (const row of candidates) {
         if (items.length === 8 || size + row.size > 1572864) break;

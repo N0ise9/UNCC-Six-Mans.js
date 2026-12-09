@@ -554,7 +554,7 @@ export class RocketStats {
     let page;
     try {
       page = await this.relay("pull", {
-        analytics: true, replayMechanics: true, replayPositions: true, replaySummaries: true,
+        analytics: true, replayBoost: true, replayMechanics: true, replayPositions: true, replaySummaries: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;

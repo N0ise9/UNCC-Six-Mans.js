@@ -23,6 +23,9 @@ export async function readAnalyticsMechanics(
       SELECT DISTINCT ON (discord_id,game,key) discord_id,key,game_at,(value::text)::numeric AS occurrences
       FROM replay_counts CROSS JOIN LATERAL jsonb_each(counts)
       WHERE key=ANY($3::text[]) AND jsonb_typeof(value)='number'
+        -- The initial decoder could emit a zero for flicks without observing dodge inputs.
+        -- It emitted these movement counters only when those inputs were present.
+        AND (key<>'Flick' OR value<>'0'::jsonb OR counts ?| ARRAY['Wavedash','HalfFlip','SpeedFlip'])
       ORDER BY discord_id,game,key,started_at DESC,capture
     ), period_totals AS (
       SELECT discord_id,period,key,jsonb_build_object('count',sum(occurrences),'games',count(*)) AS metric

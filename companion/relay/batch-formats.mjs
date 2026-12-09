@@ -1,0 +1,14 @@
+// Pending rows from older Workers and Docker relays store the format in three separate flags.
+export const queuedFormat = `coalesce(format_version, CASE
+  WHEN replay_mechanics=1 THEN 4 WHEN replay_summary=1 THEN 3 WHEN replay_only=1 THEN 2 ELSE 1 END)`;
+
+export function uploadFormat(path) {
+  if (path.startsWith("/v2/batches/")) return 1;
+  const match = /^\/v([2-5])\/replay-batches\//.exec(path);
+  return match ? Number(match[1]) : 0;
+}
+
+export function supportedFormats(capabilities) {
+  return ["replayPositions", "replaySummaries", "replayMechanics", "replayBoost"]
+    .map((capability, index) => capabilities[capability] === true ? index + 2 : 0);
+}

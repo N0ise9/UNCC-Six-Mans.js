@@ -109,7 +109,8 @@ try {
   for (const [seq,record] of [
     [0,{kind:'replayPosition',utc:replayUtc,Arena:'Stadium_P',TeamNum:0,segment:0,Location:{X:0,Y:0,Z:0}}],
     [2147483647,{kind:'replaySummary',utc:replayUtc,self:{Goals:1}}],
-    [2147483646,{kind:'replayMechanics',utc:replayUtc,counts:{Whiff:0}}]
+    [2147483646,{kind:'replayMechanics',utc:replayUtc,counts:{Whiff:0}}],
+    [2147483645,{kind:'replayBoost',utc:replayUtc,pickups:0,pads:[],Arena:'Unknown'}]
   ]) assert.equal(await upload([{capture:randomUUID(),seq,record}]),400,'Replays require a capable batch consumer');
   assert.equal(await upload(records, 'wrong'), 401);
   assert.equal((await call('/v1/admin/pull', {}, token)).status, 401);

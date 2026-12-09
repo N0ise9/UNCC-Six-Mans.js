@@ -37,6 +37,10 @@ const boundedInteger = (max: number, min = 0): Rule =>
   v => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 const replayArena: Rule = v => typeof v === "string" && (v === "Unknown" || /^[a-z0-9_]{1,64}_p$/i.test(v));
 const teamCount = boundedInteger(8, 1);
+const pickupCount = boundedInteger(100000);
+const padCoordinate = boundedInteger(10000, -10000);
+const padSites: Rule = v => Array.isArray(v) && v.length <= 128 && v.every(p => Array.isArray(p) && p.length === 4
+  && team(p[0]) && padCoordinate(p[1]) && padCoordinate(p[2]) && pickupCount(p[3]) && p[3] > 0);
 const replayCounters = fields("Score Goals Shots Assists Saves", boundedInteger(10000000));
 export const replayMechanicNames = ["AirDribble", "DoubleTouch", "Whiff", "OwnGoal", "Flick", "Wavedash",
   "HalfFlip", "SpeedFlip", "FlipReset"] as const;
@@ -74,6 +78,7 @@ const rules: Record<string, Record<string, Rule>> = {
     .split(" ")) },
   end: { partial: bool, reason: oneOf(["match-ended", "stopped", "disconnected", "identity-changed", "match-changed",
     "left-match", "replay-playback", "player-left", "player-absent"]), winnerTeam: team },
+  replayBoost: { Arena: replayArena, gameKey: uuid, pads: padSites, pickups: pickupCount },
   replayMechanics: {
     counts: v => object(v) && Object.keys(v).length > 0 && shape(v, mechanicCounts), gameKey: uuid,
   },
@@ -96,7 +101,8 @@ const rules: Record<string, Record<string, Rule>> = {
   start: { gameKey: uuid, session: uuid, version: v => v === 1 },
 };
 const required: Record<string, string[]> = {
-  StatfeedEvent: ["stat"], end: ["partial", "reason"], replayMechanics: ["counts"],
+  StatfeedEvent: ["stat"], end: ["partial", "reason"], replayBoost: ["Arena", "pads", "pickups"],
+  replayMechanics: ["counts"],
   replayPosition: ["TeamNum", "Arena", "Location", "segment"], replaySummary: ["self"],
   sample: ["self", "game"], start: ["session", "version"],
 };
@@ -118,5 +124,11 @@ export function validEntry(v: unknown): v is CaptureEntry {
   if (r.kind === "start" && (r.session !== v.capture || v.seq !== 0)) return false;
   if (r.kind === "replaySummary" && v.seq !== 2147483647) return false;
   if (r.kind === "replayMechanics" && v.seq !== 2147483646) return false;
-  return shape(r, rules[r.kind], required[r.kind]);
+  if (!shape(r, rules[r.kind], required[r.kind])) return false;
+  if (r.kind === "replayBoost") {
+    const pads = r.pads as number[][];
+    return v.seq === 2147483645 && new Set(pads.map(([side, x, y]) => [side, x, y].join(","))).size === pads.length
+      && pads.reduce((n, pad) => n + pad[3], 0) <= (r.pickups as number);
+  }
+  return true;
 }

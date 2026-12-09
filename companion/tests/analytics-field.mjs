@@ -217,6 +217,47 @@ export async function testFieldAnalytics({admin, writer, migrate, indexAnalytics
       {zones:[1,4,7],passes:3,recordings:3},{zones:[7,4,1],passes:2,recordings:1}]});
     assert.deepEqual(stats.week.field.travel,{sequences:0,patterns:[]});
     assert.ok(tripStats.all.field.routes.every(r=>!Object.hasOwn(r,'zoneTrail')));
+    const padsMember=randomUUID(), padsUser='150000000000000010', padsGame=randomUUID(), liveCapture=randomUUID();
+    const zeroMember=randomUUID(), zeroUser='150000000000000011';
+    await player(padsMember,away,padsUser);
+    await player(zeroMember,away,zeroUser);
+    const pads=(memberId,game,age,arena,pickups,locations)=>writer.query(
+      `INSERT INTO norm_stats.replay_summaries(member_id,capture,game_key,started_at,scoreboard,context)
+       VALUES ($1,$2,$3,$4,'{}',$5)`,[memberId,randomUUID(),game,time(age,0),{boostPads:{arena,pickups,pads:locations}}]);
+    const bluePad={capture:liveCapture,seq:5,record:{kind:'BoostPickup',utc:time(2,550),Location:position(100,-3000)}};
+    await archive(padsMember,[sample(liveCapture,4,2,500,{TeamNum:0}),bluePad]);
+    await legacy(padsMember,{capture:liveCapture,seq:0,record:{kind:'start',utc:time(2,0),version:1,
+      session:liveCapture,gameKey:padsGame}});
+    await pads(padsMember,padsGame,2,'Stadium_P',5,[[1,-100,3000,2],[0,100,-3000,1]]);
+    await pads(padsMember,padsGame,2,'Stadium_P',4,[[1,-100,3000,1]]);
+    const livePreferred=randomUUID(), secondGame=randomUUID();
+    await writer.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,seq,finished)
+      VALUES ($1,$2,$3,-1,false)`,[padsMember,livePreferred,secondGame]);
+    await archive(padsMember,[
+      sample(livePreferred,1,1,10500,{TeamNum:0}),sample(livePreferred,3,1,11500,{TeamNum:0}),
+      ...[2,4].map((seq,i)=>({capture:livePreferred,seq,record:{kind:'BoostPickup',utc:time(1,10510+i*1000),
+        Location:position(-200,3000)}}))]);
+    await pads(padsMember,secondGame,1,'Stadium_P',3,[[0,0,0,1]]);
+    await pads(padsMember,null,7,'HoopsStadium_P',3,[[0,50,30,3]]);
+    await pads(padsMember,null,-1,'Stadium_P',10,[[0,0,0,10]]);
+    await pads(zeroMember,null,2,'Stadium_P',0,[]);
+    await drain();
+    const padsSnapshot=await buildRocketAnalytics(writer,away);
+    const padStats=padsSnapshot.players.find(p=>p.id===padsUser).styles;
+    assert.deepEqual(padStats.week.field.pickups,[[cell(100,-3000),3],[cell(-200,3000),2]]);
+    assert.deepEqual(padStats.week.field.boostPickups,{observed:8,liveMapped:2,replayMapped:3,replayGames:2});
+    assert.deepEqual(padStats.all.field.boostPickups,{observed:11,liveMapped:2,replayMapped:3,replayGames:3});
+    const zeroField=padsSnapshot.players.find(p=>p.id===zeroUser).styles.week.field;
+    assert.deepEqual(zeroField.boostPickups,{observed:0,liveMapped:0,replayMapped:0,replayGames:1});
+    assert.deepEqual(zeroField.pickups,[]);
+    // Several imports or reconnects can fall in the same minute. UUID order does not indicate recency.
+    for (let i=1;i<=4;i++) {
+      const capture='80000000-0000-4000-8000-00000000000'+i;
+      await archive(zeroMember,[sample(capture,0,2,i*10000,car),sample(capture,1,2,i*10000+1000,car)]);
+    }
+    await drain();
+    const sharedMinute=(await buildRocketAnalytics(writer,away)).players.find(p=>p.id===zeroUser).styles.all.field;
+    assert.deepEqual(sharedMinute.routes.map(r=>r.at),[40000,30000,20000].map(ms=>time(2,ms)));
     console.info('Rocket League field analytics passed populated-schema upgrade, both feed formats, rotation continuity and server isolation.');
   } finally {
     await admin.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away]]);

@@ -210,7 +210,8 @@ try {
     Start-Sleep -Milliseconds 350
     if (@(Get-Content $bulkLog).Count -ne 8 -or @(Get-Content (Join-Path $root 'deferred-summary')).Count -ne 1 -or
         @(Get-Content (Join-Path $root 'deferred-mechanics')).Count -ne 1 -or
-        $sync.StatusMessage -notlike '*61 queued for upload*8 awaiting confirmation*') {
+        @(Get-Content (Join-Path $root 'deferred-pads')).Count -ne 1 -or
+        $sync.StatusMessage -notlike '*65 queued for upload*8 awaiting confirmation*') {
         throw 'Replay backlog exceeded its window or reported the wrong pending counts'
     }
     $live = [guid]::NewGuid().ToString('D')
@@ -223,15 +224,15 @@ try {
     $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
     WaitFor {
         $requests = @(Get-Content $bulkLog)
-        @($requests -like '/v2/replay-batches/*').Count -eq 53 -and @($requests -like '/v3/replay-batches/*').Count -eq 4 -and
-        @($requests -like '/v4/replay-batches/*').Count -eq 2
+        @($requests -like '/v2/replay-batches/*').Count -eq 53 -and @($requests -like '/v3/replay-batches/*').Count -eq 2 -and
+        @($requests -like '/v4/replay-batches/*').Count -eq 2 -and @($requests -like '/v5/replay-batches/*').Count -eq 2
     } 'position uploads drained while the old host left scoreboards and mechanics pending'
     Mode 'backlog-drain'
     WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -File | Where-Object Extension -in '.gz','.sent','.committed').Count -eq 0 } 'all replay batches confirmed'
     $uploads = @(Get-Content $bulkLog)
-    if ($uploads.Count -ne 70 -or @($uploads | Sort-Object -Unique).Count -ne 70 -or
+    if ($uploads.Count -ne 74 -or @($uploads | Sort-Object -Unique).Count -ne 74 -or
         @($uploads -like '/v2/replay-batches/*').Count -ne 53 -or @($uploads -like '/v3/replay-batches/*').Count -ne 12 -or
-        @($uploads -like '/v4/replay-batches/*').Count -ne 4) {
+        @($uploads -like '/v4/replay-batches/*').Count -ne 4 -or @($uploads -like '/v5/replay-batches/*').Count -ne 4) {
         throw 'Replay upgrade lost, misrouted, or duplicated an upload'
     }
     [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))

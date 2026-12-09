@@ -55,7 +55,7 @@ const nonnegative = (v: unknown): number | null =>
 
 function collect(minutes: Map<string, Minute>, { capture, seq, record }: CaptureEntry) {
   // Replay scoreboards are projected at ingest and have no per-minute observations.
-  if (record.kind === "replaySummary" || record.kind === "replayMechanics") return;
+  if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost") return;
   const at = Date.parse(String(record.utc));
   const minute = new Date(Math.floor(at / 60000) * 60000).toISOString();
   const key = capture + minute;
@@ -350,18 +350,22 @@ export async function readAnalyticsTelemetry(pool: Pick<Pool, "query">, guild: s
     [guild, generatedAt, partial]
   );
   const result = new Map<string, Record<Period, AnalyticsStyle>>();
-  const fields = await readAnalyticsFields(pool, guild, generatedAt, partial);
-  for (const row of rows) {
-    const periods = result.get(row.discord_id) ?? {
-      all: emptyAnalyticsStyle(),
-      month: emptyAnalyticsStyle(),
-      quarter: emptyAnalyticsStyle(),
-      week: emptyAnalyticsStyle(),
-    };
-    periods[row.period] = style(row.values, row.captures, row.first_at, row.last_at);
-    const field = fields.get(row.discord_id)?.[row.period];
-    if (field) periods[row.period].field = field;
-    result.set(row.discord_id, periods);
+  const fields = await readAnalyticsFields(pool, guild, generatedAt, partial, index.BoostPickup);
+  function stylesFor(discordId: string) {
+    let periods = result.get(discordId);
+    if (!periods) {
+      periods = { all: emptyAnalyticsStyle(), month: emptyAnalyticsStyle(),
+        quarter: emptyAnalyticsStyle(), week: emptyAnalyticsStyle() };
+      result.set(discordId, periods);
+    }
+    return periods;
+  }
+  for (const row of rows)
+    stylesFor(row.discord_id)[row.period] = style(row.values, row.captures, row.first_at, row.last_at);
+  // A saved replay can contribute an identified pickup without a surviving position minute.
+  for (const [discordId, field] of fields) {
+    const periods = stylesFor(discordId);
+    for (const p of ["all", "month", "quarter", "week"] as const) periods[p].field = field[p];
   }
   return result;
 }

@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { object } from "../services/companionProtocol";
+import { readBoostPadMaps } from "./analyticsBoostPads";
 
 // Standard Soccar bounds and team orientation in Unreal units:
 // https://wiki.rlbot.org/botmaking/useful-game-values/
@@ -46,7 +47,6 @@ type Slot = {
 type LocatedEvent = { at: number; xy: XY; layer: "touches" | "pickups" };
 export type FieldObservations = { slots: Record<string, Slot>; events: Record<string, LocatedEvent> };
 type Cell = [number, number];
-type Layer = "occupancy" | "touches" | "pickups";
 type Route = { at: string; points: [number, number, number][]; source: Source; zoneTrail?: string };
 type TravelPattern = { zones: [number, number, number]; passes: number; recordings: number };
 type Period = "all" | "week" | "month" | "quarter";
@@ -54,6 +54,7 @@ const periods: Period[] = ["all", "week", "month", "quarter"];
 
 export function emptyField() {
   return {
+    boostPickups: { liveMapped: 0, observed: 0, replayGames: 0, replayMapped: 0 },
     columns,
     liveSeconds: 0,
     occupancy: [] as Cell[],
@@ -230,7 +231,7 @@ export function fieldSummary(data: FieldObservations, until?: number) {
 
 // Aggregate sparse minute histograms without shipping raw frames or loading the entire history into Node.
 export async function readAnalyticsFields(
-  pool: Pick<Pool, "query">, guild: string, generatedAt: string, partial: string
+  pool: Pick<Pool, "query">, guild: string, generatedAt: string, partial: string, boostIndex: number
 ) {
   const result = new Map<string, Record<Period, ReturnType<typeof emptyField>>>();
   const get = (id: string, period: Period) => {
@@ -247,7 +248,6 @@ export async function readAnalyticsFields(
     period: Period;
     occupancy: string;
     touches: string;
-    pickups: string;
     replay: string;
   }>(
     `
@@ -259,7 +259,7 @@ export async function readAnalyticsFields(
       UNION ALL SELECT p.discord_id,date_trunc('minute',$2::timestamptz),p.field_bins FROM
       jsonb_to_recordset($3::jsonb) p(discord_id text,field_bins jsonb))
     SELECT a.discord_id,r.period,(b.value->>0)::int AS cell,
-      sum((b.value->>1)::int) AS occupancy,sum((b.value->>2)::int) AS touches,sum((b.value->>3)::int) AS pickups,
+      sum((b.value->>1)::int) AS occupancy,sum((b.value->>2)::int) AS touches,
       sum((b.value->>4)::int) AS replay
     FROM bins a CROSS JOIN day
     CROSS JOIN LATERAL jsonb_array_elements(a.field_bins) b(value)
@@ -272,10 +272,19 @@ export async function readAnalyticsFields(
     const f = get(r.discord_id, r.period);
     f.replaySeconds += Number(r.replay);
     f.liveSeconds += Number(r.occupancy) - Number(r.replay);
-    for (const layer of ["occupancy", "touches", "pickups"] as Layer[]) {
+    for (const layer of ["occupancy", "touches"] as const) {
       const n = Number(r[layer]);
       if (n) f[layer].push([r.cell, n]);
     }
+  }
+  const pickups = await readBoostPadMaps(pool, guild, generatedAt, partial, boostIndex, standardArenas,
+    columns, rows, halfWidth, halfLength);
+  for (const r of pickups) {
+    const field = get(r.discord_id, r.period);
+    field.pickups = r.cells;
+    field.boostPickups = {
+      liveMapped: r.live_mapped, observed: r.observed, replayGames: r.replay_games, replayMapped: r.replay_mapped,
+    };
   }
   // Count movements within continuous minute routes only. Two consecutive observations establish a
   // zone visit. A one-frame wobble across a boundary does not split a visit or manufacture a return.
@@ -335,7 +344,7 @@ export async function readAnalyticsFields(
     SELECT m.discord_id,a.field_routes AS routes,day.today-(a.minute AT TIME ZONE 'UTC')::date AS age
     FROM norm_stats.members m CROSS JOIN day CROSS JOIN LATERAL (
       SELECT minute,field_routes FROM norm_stats.analytics_minutes WHERE member_id=m.id AND field_routes IS NOT NULL
-        AND minute<date_trunc('minute',$2::timestamptz) ORDER BY minute DESC,capture LIMIT 3
+        AND minute<date_trunc('minute',$2::timestamptz) ORDER BY minute DESC FETCH FIRST 3 ROWS WITH TIES
     ) a WHERE m.guild_id=$1 AND m.link IS NOT NULL
     UNION ALL SELECT p.discord_id,p.field_routes,0 FROM jsonb_to_recordset($3::jsonb)
       p(discord_id text,field_routes jsonb)

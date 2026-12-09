@@ -86,8 +86,9 @@ export function onFieldHabits({player, peers, peerLabel, period}) {
   const style = player.styles?.[period];
   const cards = [];
   if (style?.boostSamples > 0 && Number.isFinite(style.lowBoostPercent)) {
-    const seconds = style.boostSamples, low = style.lowBoostPercent;
-    const own = countFromShare(style.lowBoostSeconds,low,seconds);
+    const seconds = style.boostSamples;
+    const own = countFromShare(style.lowBoostSeconds,style.lowBoostPercent,seconds);
+    const low = own.exact ? own.count * 100 / seconds : style.lowBoostPercent;
     const sample = plural(seconds,"measured second");
     let body = own.exact && own.count === 0 ? player.name + " had at least 25 boost in all " + sample + "." :
       player.name + " spent " + (own.exact ? pct(100*own.count/seconds) : "about " + pct(low)) + " of " + sample + " below 25 boost.";
@@ -112,8 +113,9 @@ export function onFieldHabits({player, peers, peerLabel, period}) {
     cards.push({tag:"Boost management", title, body, practice});
   }
   if (style?.contactHeightSamples > 0 && Number.isFinite(style.highContactPercent)) {
-    const samples = style.contactHeightSamples, high = style.highContactPercent;
-    const hits = countFromShare(style.highContactCount,high,samples);
+    const samples = style.contactHeightSamples;
+    const hits = countFromShare(style.highContactCount,style.highContactPercent,samples);
+    const high = hits.exact ? hits.count * 100 / samples : style.highContactPercent;
     const measured = plural(samples,"measured contact");
     let body = player.name + " made " + (hits.exact ? number(hits.count,0) + " of " + measured : "about " + pct(high) + " of " + measured) +
       " at least 300 game units above the field.";
@@ -175,10 +177,12 @@ export function focusAreas(player, peers, period) {
     const own = measurement([player], period, option.key);
     const peer = measurement(peers, period, option.key);
     const min = option.key === "conversion" ? 12 : 3;
-    if (own.samples < min || peer.samples < min || peer.value <= 0) return null;
-    return { ...option, own, peer, gap: (own.value - peer.value) / peer.value };
+    if (own.samples < min || peer.samples < min) return null;
+    const gap = peer.value > 0 ? (own.value - peer.value) / peer.value : own.value > 0 ? Infinity : 0;
+    return { ...option, own, peer, gap };
   }).filter(Boolean).sort((a,b) => b.gap - a.gap);
-  return { strength: eligible.find(row => row.gap >= .1), practice: [...eligible].reverse().find(row => row.gap <= -.1) };
+  return { compared: eligible.length, strength: eligible.find(row => row.gap >= .1),
+    practice: [...eligible].reverse().find(row => row.gap <= -.1) };
 }
 
 export function finishingProjection(shooting, extraShots, percentagePoints, games) {
@@ -191,6 +195,10 @@ export function finishingProjection(shooting, extraShots, percentagePoints, game
 }
 
 export function boostProjection(style, target) {
-  if (!Number.isFinite(style?.lowBoostPercent) || !(style.boostSamples > 0) || !Number.isFinite(target)) return null;
-  return { baseline: style.boostSamples * style.lowBoostPercent / 100, projected: style.boostSamples * Math.min(100, Math.max(0,target)) / 100 };
+  if (!Number.isFinite(style?.lowBoostPercent) || !(style.boostSamples > 0) ||
+      (target !== undefined && !Number.isFinite(target))) return null;
+  const own = countFromShare(style.lowBoostSeconds,style.lowBoostPercent,style.boostSamples);
+  const baseline = own.exact ? own.count : style.boostSamples * style.lowBoostPercent / 100;
+  const projected = target === undefined ? baseline : style.boostSamples * Math.min(100,Math.max(0,target)) / 100;
+  return {baseline,projected};
 }

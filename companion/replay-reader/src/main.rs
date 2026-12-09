@@ -1,3 +1,4 @@
+mod boost;
 mod mechanics;
 
 use boxcars::{Attribute, HeaderProp, RemoteId, RigidBody, Vector3f};
@@ -7,7 +8,7 @@ use std::{
     fs::File,
     io::{self, Read, Seek, Write},
 };
-use subtr_actor::{ProcessorView, ReplayProcessor, TimeAdvance};
+use subtr_actor::{ArenaGeometry, ProcessorView, ReplayProcessor, TimeAdvance};
 
 const UNSUPPORTED: u8 = 4;
 const NO_OWNER: u8 = 3;
@@ -295,6 +296,9 @@ fn run() -> Result<(), u8> {
         Some(HeaderProp::Array(rows)) => Some(rows.len()),
         _ => None,
     };
+    let geometry = ArenaGeometry::for_replay_headers(&replay.properties);
+    let mut boosts = boost::ReplayBoost::new(geometry.as_ref());
+    let mut traversed = false;
     // Skip expensive inference on exceptionally long or non-soccar recordings.
     // Their positions and scoreboards still follow the ordinary import path.
     let mut mechanics = (paired.is_some()
@@ -341,9 +345,6 @@ fn run() -> Result<(), u8> {
         if let Ok(blue) = v.get_player_is_team_0(player) {
             summary["TeamNum"] = json!(if blue { 0 } else { 1 });
         }
-        if too_long {
-            return next;
-        }
         let after_match = v
             .get_replicated_state_name()
             .ok()
@@ -355,7 +356,18 @@ fn run() -> Result<(), u8> {
                     "MatchEnded" | "PostMatch" | "GameOver" | "Ended"
                 )
             });
-        if after_match
+        if !after_match
+            && v.get_game_state().is_none()
+            && !v.current_frame_boost_pad_events().is_empty()
+        {
+            let team = v.get_player_is_team_0(player).ok();
+            let has_car = v.get_normalized_player_rigid_body(player).is_ok();
+            for event in v.current_frame_boost_pad_events() {
+                boosts.observe(event, player, team, has_car);
+            }
+        }
+        if too_long
+            || after_match
             || v.get_game_state().is_some()
             || matches!(v.get_ball_has_been_hit(), Ok(false))
             || v.current_frame_demolish_events()
@@ -439,11 +451,12 @@ fn run() -> Result<(), u8> {
         too_long = points.len() > MAX_POINTS;
         next
     };
-    if paired.is_some()
-        && ReplayProcessor::new(&replay)
+    if paired.is_some() {
+        traversed = ReplayProcessor::new(&replay)
             .and_then(|mut p| p.process(&mut sample))
-            .is_err()
-    {
+            .is_ok();
+    }
+    if !traversed {
         // A partial network traversal can leave stale counters and positions. Use only the
         // independently attributable header when the processor did not finish.
         points.clear();
@@ -455,10 +468,12 @@ fn run() -> Result<(), u8> {
         merge_header_score(&mut summary, row);
     }
     let has_score = COUNTERS.iter().any(|key| summary.get(key).is_some());
+    let boost = traversed.then(|| boosts.finish()).flatten();
+    let counts = mechanics.and_then(|detector| detector.finish(paired.as_ref()?));
     if too_long {
         points.clear();
     }
-    if points.is_empty() && !has_score {
+    if points.is_empty() && !has_score && counts.is_none() && boost.is_none() {
         return Err(if too_long || oversized {
             LIMIT
         } else {
@@ -488,8 +503,11 @@ fn run() -> Result<(), u8> {
     }
     let mut output = json!({"id":match_id,"date":date,"startEpoch":epoch,"durationMs":duration,"arena":arena,"points":points,
         "summary": summary, "matchGuid": if ambiguous_guid {None} else {game_guid}});
-    if let Some(counts) = mechanics.and_then(|detector| detector.finish(paired.as_ref()?)) {
+    if let Some(counts) = counts {
         output["mechanics"] = counts;
+    }
+    if let Some(boost) = boost {
+        output["boost"] = boost;
     }
     if let Some((_, blue, orange)) = team_sizes
         .iter()
@@ -507,7 +525,7 @@ fn run() -> Result<(), u8> {
     }
     let mut bytes = serde_json::to_vec(&output).map_err(|_| UNSUPPORTED)?;
     if bytes.len() > 16 * 1024 * 1024 {
-        if !has_score {
+        if !has_score && output.get("boost").is_none() && output.get("mechanics").is_none() {
             return Err(LIMIT);
         }
         output["points"] = json!([]);

@@ -33,6 +33,27 @@ describe("saved replay scoreboards", () => {
   });
 });
 
+describe("replay boost pads", () => {
+  const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
+  const record = { Arena: "Stadium_P", kind: "replayBoost", utc: "2026-12-01T13:00:01Z", pickups: 8,
+    pads: [[0, 3072, 0, 5], [1, 3072, 0, 2]] };
+  const entry = { capture, record, seq: 2147483645 };
+  it("accepts partial locations and a measured zero, and rejects duplicate sites or inflated counts", async () => {
+    expect(validEntry(entry)).toBe(true);
+    expect(validEntry({ ...entry, record: { ...record, pickups: 0, pads: [] } })).toBe(true);
+    expect(validEntry({ ...entry, seq: 2 })).toBe(false);
+    for (const changes of [{ pickups: 6 }, { pickups: 1.1 }, { pads: [[0,0,0,0]] }, { pads: [[2,0,1,2]] },
+      { pads: [[1,9999999,0,1]] }, { pads: [[0,1,0,1],[0,1,0,1]] }, { name: "unexpected" },
+      { pads: Array.from({length:129}, (_,i) => [0,i,0,1]), pickups:129 }])
+      expect(validEntry({ ...entry, record: { ...record, ...changes } })).toBe(false);
+    const batch = await inspectTelemetryBatch(gzipSync(JSON.stringify(entry) + "\n").toString("base64"));
+    expect(batch.captures).toEqual([]);
+    expect(batch.replays).toMatchObject([{capture, scoreboard:{}, context:{
+      boostPads:{arena:record.Arena, pickups:8, pads:record.pads},
+    }}]);
+  });
+});
+
 describe("saved replay mechanics", () => {
   const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
   const record = { kind: "replayMechanics", utc: "2026-12-01T13:00:01Z", counts: { Whiff: 0, AirDribble: 2 } };

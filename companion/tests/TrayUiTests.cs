@@ -73,12 +73,21 @@ namespace NormCompanion
             var other = player("Steam|76561198012345000|0", 45);
             var guest = player("Steam|76561198012345678|1", 37);
             var own = player(verified, 2);
+            own["Shortcut"] = 3;
+            own["TeamNum"] = 1;
             state(new[] { other, guest });
             state(new[] { own, guest, own });
             Expect(rows.Count == 0, "Unverified seat, matching name, or duplicate roster entry started a game");
             state(new[] { other, own, guest });
+            Action<Json,bool> pickup = (actor,replay) => capture.Process(new Json { {"Event","BoostPickup"},
+                {"Data",new Json { {"Player",actor},{"bReplay",replay},{"BoostAmount",12},
+                    {"Location",new Json { {"X", 0},{"Y", 1024},{"Z", 73} }} }} }, verified);
+            pickup(other, false);
+            pickup(own, true);
+            pickup(own, false);
             capture.Finish("stopped", null);
-            Expect(rows.Count == 3 && rows[1].Contains("\"Goals\":2") && !rows.Any(r => r.Contains(verified) ||
+            Expect(rows.Count == 4 && rows[2].Contains("\"kind\":\"BoostPickup\"") && rows[2].Contains("\"Y\":1024") &&
+                rows[1].Contains("\"Goals\":2") && !rows.Any(r => r.Contains(verified) ||
                 r.Contains("Same name") || r.Contains("\"Goals\":37") || r.Contains("\"Goals\":45")), "Verified player roster isolation");
         }
 

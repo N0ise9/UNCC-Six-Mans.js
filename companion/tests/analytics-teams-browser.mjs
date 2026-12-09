@@ -34,20 +34,31 @@ players[2].styles = {all:{observedSeconds:1000,recordings:4,boostSamples:1000,lo
 players[4].styles = {all:{observedSeconds:1,recordings:1,boostSamples:1,lowBoostPercent:100,
   boostAverage:5,contactHeightSamples:1,highContactPercent:100}};
 players[0].styles.all.field = {columns:12,rows:15,touches:[[0,2],[179,6]],occupancy:[[0,3],[179,9]],liveSeconds:3,replaySeconds:9};
-players[0].styles.all.events = {BallHit:8};
+players[0].styles.all.events = {BallHit:8,BoostPickup:2};
+players[0].styles.all.field.pickups = [[179,4]];
+players[0].styles.all.field.boostPickups = {observed:6,replayGames:1,replayMapped:4,liveMapped:0};
+players[1].styles.all.field = {columns:12,rows:15,pickups:[],
+  boostPickups:{observed:0,replayGames:1,replayMapped:0,liveMapped:0}};
 players[0].styles.all.field.travel={sequences:12,patterns:[
   {zones:[1,4,7],passes:6,recordings:3},{zones:[6,3,0],passes:4,recordings:2},{zones:[1,4,1],passes:2,recordings:1}]};
 players[0].mechanics = {all:{AirDribble:{count:3,games:2},OwnGoal:{count:0,games:1}}};
 players[1].mechanics = {all:{AirDribble:{count:2,games:1}}};
 players[2].mechanics = {all:{AirDribble:{count:2,games:3}}};
 players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,12]],liveSeconds:0,replaySeconds:12}}};
+players[0].recent = [
+  {at:"2026-12-07T12:00:00Z",finished:false,source:"replay",replay:{blue:2,orange:2,durationMs:325000},goals:null,saves:0},
+  {at:"2026-11-28T12:00:00Z",finished:true,source:"both",goals:3,saves:2}
+];
 players[1].months = [{month:"2026-12",goals:8,reported:{goals:4}}];
+for (const p of players) p.windows.quarter = {totals:{games:20,finished:0},reported:{},shooting:{games:0,shots:0,goals:0}};
+players[0].styles.quarter={boostSamples:40000,observedSeconds:40000,lowBoostSeconds:1,lowBoostPercent:0};
 const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,
   generatedAt:"2026-12-08T12:00:00Z",players };
 const refreshed = structuredClone(snapshot);
 refreshed.generatedAt = "2026-12-08T12:06:00Z";
 refreshed.players[0].styles.all.lowBoostPercent = 55;
 refreshed.players[0].styles.all.boostAverage = 30;
+refreshed.players[3].name = refreshed.players[4].name = "Teammate";
 
 // This script runs inside the real dashboard at both viewport widths.
 async function check(expectedTeams) {
@@ -62,10 +73,44 @@ async function check(expectedTeams) {
     await waitForDashboard();
     const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
     change(byId("player"),"1"); change(byId("peer"),"2");
+    change(byId("basis"),"total");
+    const row = key => [...byId("comparison").children].find(r=>r.children[0].textContent===key);
+    verify(row("Goals").children[1].textContent==="21" && row("Goals").children[2].textContent==="3","total comparison on a named peer");
+    change(byId("basis"),"rate");
+    verify(row("Goals").children[1].textContent==="3" && row("Goals").children[2].textContent==="0.43","per-reporting-game comparison");
+    change(byId("trend-group"),"games");
+    const chartKey = key => byId("trend-chart").dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true}));
+    chartKey("Home");
+    verify(byId("chart-inspect").textContent.includes("3 goals"),"inspect oldest chart point");
+    chartKey("ArrowRight");
+    verify(byId("chart-inspect").textContent.includes("No reported value"),"chart inspection preserves an unreported game");
+    verify(byId("games").rows[0].cells[1].textContent.includes("2v2 observed") && byId("games").rows[0].cells[1].textContent.includes("5:25 saved") &&
+      byId("games").rows[0].cells[2].textContent==="—" && byId("games").rows[0].cells[5].textContent==="0","recent-game source and measured zero");
+    change(byId("rank-metric"),"saves");
+    verify(byId("roster-ranks").firstChild.querySelector("button").textContent==="Keeper","per-game roster sort");
+    const rosterSearch=byId("roster-search");
+    rosterSearch.value="passer";rosterSearch.dispatchEvent(new Event("input",{bubbles:true}));
+    byId("roster-ranks").querySelector("button").click();
+    verify(byId("player").value==="2" && byId("peer").value==="","opening a ranked player clears a self comparison");
+    rosterSearch.value="";rosterSearch.dispatchEvent(new Event("input",{bubbles:true}));
+    change(byId("player"),"1");change(byId("peer"),"2");
+    document.querySelector('[data-view="scenarios"]').click();
+    const input=(id,val)=>{byId(id).value=val;byId(id).dispatchEvent(new Event("input",{bubbles:true}));};
+    input("extra-shots","0");input("accuracy","0");input("game-count","7");
+    verify(byId("scenario-result").querySelector("strong").textContent==="21","shooting scenario returns actual goals with unchanged inputs");
+    input("accuracy","25");
+    verify(byId("scenario-result").querySelector("strong").textContent==="31.5","conversion changes are percentage points");
+    document.querySelector('[data-view="overview"]').click();
     change(byId("trend-group"),"months");
     verify(byId("trend-legend").textContent.includes("12-month average 2"),"monthly chart uses the matching peer window");
     change(byId("period"),"week");
     verify(byId("scorecards").textContent.includes("No comparable goals and shots"),"missing conversion shows unavailable coverage");
+    change(byId("period"),"quarter");
+    verify(byId("insights").textContent.includes("Build a comparison baseline"),"games without shared stat coverage cannot yield a comparison");
+    document.querySelector('[data-view="scenarios"]').click();
+    change(byId("scenario"),"boost");
+    verify(Number(byId("target-boost").value)===.0025 && byId("scenario-result").querySelector("strong").textContent==="1 sec",
+      "boost scenario preserves one measured second even when its rounded percentage is zero");
     change(byId("period"),"all");
     document.querySelector('[data-view="field"]').click();
     verify(byId("field-coverage").textContent.includes("3 seconds out of 123 active car seconds") &&
@@ -77,6 +122,16 @@ async function check(expectedTeams) {
     change(byId("player"),"1"); change(byId("field-layer"),"touches");
     verify(byId("field-layer").value === "touches" && byId("field-coverage").textContent.includes("8 contacts mapped"),"touch coverage on the field");
     verify(byId("zone-bars").textContent.includes("75%"),"six of eight touches in attacking third");
+    change(byId("field-layer"),"pickups");
+    verify(byId("field-coverage").textContent.includes("4 pickups mapped out of 6 recorded pickups") &&
+      byId("zone-bars").textContent.includes("100%"),"mapped replay pickups have measured coverage");
+    change(byId("player"),"2");
+    verify(byId("field-coverage").textContent.includes("Zero pickups reported across 1 analyzed replay"),
+      "a measured zero has evidence");
+    change(byId("player"),"3");
+    verify(byId("field-coverage").textContent.includes("unavailable") && byId("field-empty-detail").textContent.includes("Sync a saved replay"),
+      "missing pickup data gives a recovery path");
+    change(byId("player"),"1");
     byId("field-values").open = true;
     change(byId("field-layer"),"travel");
     verify(byId("travel-patterns").children.length===3 && byId("field-inspect").textContent.includes("6 passages across 3 recordings"),"ranked passes and recordings");
@@ -153,6 +208,11 @@ async function check(expectedTeams) {
     change(byId("player"),"1");
     change(byId("peer"),"2");
     const habits = byId("habits");
+    const pickups = () => [...byId("events").querySelectorAll("li")].find(item=>item.textContent.startsWith("Boost Pickup"));
+    verify(pickups()?.querySelector("strong").textContent==="6","recorded events show combined pickup coverage without counting live events twice");
+    change(byId("player"),"2");
+    verify(pickups()?.querySelector("strong").textContent==="0","analyzed replay with no pickups displays a measured zero");
+    change(byId("player"),"1");change(byId("peer"),"2");
     const move = name => [...byId("mechanics-results").rows].find(row => row.cells[0].textContent === name);
     verify(move("Air dribbles").cells[1].textContent.includes("1.5 / game") && move("Air dribbles").cells[1].textContent.includes("3 in 2 games"),
       "replay mechanics uses only the games that measured the selected move");
@@ -186,6 +246,11 @@ async function check(expectedTeams) {
     byId("refresh").click(); await waitForDashboard();
     verify(!byId("playstyle").hidden && byId("player").value==="1" && byId("peer").value==="2" &&
       byId("period").value==="all" && boostPractice(),"new snapshot updates habits and preserves current filters and tab");
+    change(byId("player"),"4"); change(byId("peer"),"5");
+    document.querySelector('[data-view="overview"]').click();
+    const columns=byId("comparison").querySelector(".column-head").children;
+    verify(columns[1].textContent==="Teammate · 4" && columns[2].textContent==="Teammate · 5",
+      "two players with the same displayed name remain distinguishable in the comparison");
     parent.postMessage("pass " + innerWidth,location.origin);
   } catch (e) { parent.postMessage("fail " + e.message,location.origin); }
 }

@@ -48,6 +48,8 @@ The companion reads the linked primary Steam or Epic player and uploads movement
 
 Open **Field map** in server analytics for credited ball contacts, located boost pickups, time on the pitch and player paths. **Typical travel paths** ranks repeated three-zone sequences and can isolate advances or rotations back toward the player's own goal. A zone visit needs two consecutive position samples. Overlapping sequences within each continuous minute of play count separately. The arrows connect the zones in order. **Recorded rotation paths** shows the actual coordinates for up to three recent stretches. Time and paths require car coordinates. Each player attacks toward the same end of the displayed pitch.
 
+**Boost pickups** includes pads attributed to the paired player in a saved replay. The map shows how many recorded pickups had a usable location and team side on a supported pitch. When a live recording and replay share a game key, the map uses the source with the most located pickups for that game. A measured zero is labeled with its replay coverage. An older recording without pickup evidence shows coverage as unavailable.
+
 Under **Play style → Replay mechanics**, compare air dribbles, backboard double touches, flicks, flip resets, wavedashes, half flips, speed flips, likely whiffs and possible own goals. The companion analyzes full replay frames locally and sends counts for the paired player. Each metric shows how many games provided usable evidence. Whiffs and own goals are estimates, so a deliberate fake or a difficult defensive play can be ambiguous. You can also ask `/norm` about a player's detected mechanics.
 
 ## Bot host and database

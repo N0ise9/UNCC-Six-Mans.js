@@ -27,7 +27,8 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
   }
   async function upload(token, entries, replay = false) {
     const bytes = gzipSync(entries.map(entry => JSON.stringify(entry)).join('\n')+'\n');
-    const route = { summary: '/v3/replay-batches/', mechanics: '/v4/replay-batches/', true: '/v2/replay-batches/' }[replay] ?? '/v2/batches/';
+    const route = { summary:'/v3/replay-batches/', mechanics:'/v4/replay-batches/', boost:'/v5/replay-batches/',
+      true:'/v2/replay-batches/' }[replay] ?? '/v2/batches/';
     const response = await fetch(origin+route+randomUUID(),{method:'PUT',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/gzip'},body:bytes});
     assert.equal(response.status,202);
@@ -158,6 +159,12 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     await captureSyncOutput(() => host.syncOnce());
     const early = (await buildRocketAnalytics(pool,guild)).players.find(player=>player.id===peer);
     assert.equal(early.windows.week.totals.games,1,'A mechanics upload alone must not manufacture a scoreboard');
+    const boost = {capture:replayCapture,seq:2147483645,record:{kind:'replayBoost',utc:time(1),
+      gameKey:matchKey,Arena:'Stadium_P',pickups:8,pads:[[0,-3072,0,5],[0,3072,0,2]]}};
+    await upload(peerToken,[boost],'boost');
+    const oldHost = await json('/v2/admin/pull',{replayPositions:true,replaySummaries:true,replayMechanics:true},key);
+    assert.deepEqual((await oldHost.json()).items,[]);
+    await captureSyncOutput(() => host.syncOnce());
     await upload(peerToken,[replayBoard],'summary');
     await upload(peerToken,[replayBoard],'summary');
     const positionsOnlyHost = await json('/v2/admin/pull',{replayPositions:true},key);
@@ -176,6 +183,8 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     const stored = await pool.query('SELECT scoreboard,context FROM norm_stats.replay_summaries WHERE capture=$1',[replayCapture]);
     assert.deepEqual(stored.rows.map(row=>row.context.mechanics),[{AirDribble:2,OwnGoal:0,Whiff:1}]);
     assert.equal(stored.rows[0].scoreboard.Goals,2);
+    assert.deepEqual(stored.rows[0].context.boostPads,{arena:'Stadium_P',pads:boost.record.pads,pickups:8});
+    assert.deepEqual((await host.playstyle(guild,peer)).lifetimeReplayBoostPickups,{measuredGames:1,observedPickups:8});
     assert.match(await host.stats(guild,peer),/Saved replays supplied the scoreboard for 1 of these games/);
     // A late-arriving live capture wins even when its measured counter is zero. Replay fills missing fields.
     await upload(peerToken,[{capture:anotherLive,seq:0,record:{kind:'start',utc:time(1),version:1,session:anotherLive,gameKey:matchKey}},

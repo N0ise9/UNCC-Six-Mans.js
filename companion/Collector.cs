@@ -385,7 +385,7 @@ namespace NormCompanion
                     CopyPosition(ball, row, "Location");
                     break;
                 case "BoostPickup":
-                    if (!IsOwner(Object(data, "Player"))) return;
+                    if (Flag(data, "bReplay") == true || !IsOwner(Object(data, "Player"))) return;
                     CopyNumber(data, row, "BoostAmount");
                     CopyPosition(data, row, "Location");
                     break;

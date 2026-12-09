@@ -144,7 +144,8 @@ function resetPeers(current = $("peer").value) {
 function selection() {
   const player = snapshot.players.find(p => p.id === $("player").value);
   const chosen = snapshot.players.find(p => p.id === $("peer").value);
-  return { player, peers:chosen ? [chosen] : snapshot.players.filter(p => p.id !== player.id), peerLabel:chosen?.name ?? "Server peers", period:$("period").value };
+  return { player, peers:chosen ? [chosen] : snapshot.players.filter(p => p.id !== player.id),
+    peerLabel:chosen ? label(chosen) : "Server peers", period:$("period").value };
 }
 function render() {
   if (!snapshot) return;
@@ -165,7 +166,7 @@ function render() {
   if (!player.windows[period].totals.games) identity.push("No recorded scoreboards for " + player.name + " in this period.");
   $("profile-identity").textContent = identity.join(" · ");
   $("profile-identity").hidden = !identity.length;
-  $("selection-summary").textContent = player.name + ", " + $("period").selectedOptions[0].text + ", compared with " + state.peerLabel + ".";
+  $("selection-summary").textContent = label(player) + ", " + $("period").selectedOptions[0].text + ", compared with " + state.peerLabel + ".";
   if (selectedView === "overview") overview(state);
   if (selectedView === "playstyle") playstyle(state);
   if (selectedView === "field") renderField(state);
@@ -200,7 +201,7 @@ function overview(state) {
     card("Saves / game",number(saves.value,2),plural(saves.samples,"reporting game"))
   );
   const totalsView = $("basis").value === "total";
-  const rows = [comparisonRow(totalsView ? "Recorded totals" : "Per reporting game",player.name,peerLabel,true)];
+  const rows = [comparisonRow(totalsView ? "Recorded totals" : "Per reporting game",label(player),peerLabel,true)];
   for (const [key,name] of Object.entries(counters)) {
     const format = value => number(totalsView && value.samples ? value.sum : value.value,2);
     rows.push(comparisonRow(name,format(measurement([player],period,key)),format(measurement(peers,period,key))));
@@ -216,16 +217,17 @@ function overview(state) {
   for (const [kind,area] of [["Strength",areas.strength],["Practice focus",areas.practice]]) {
     if (!area) continue;
     const fmt = area.key === "conversion" ? pct : value => number(value,2);
-    const evidence = fmt(area.own.value) + " for " + player.name + " versus " + fmt(area.peer.value) + " for " + peerLabel +
-      " across " + plural(area.own.samples,area.key === "conversion" ? "shot" : "reporting game") + " for this player. ";
+    const sample = area.key === "conversion" ? "shot" : "reporting game";
+    const evidence = label(player) + " averaged " + fmt(area.own.value) + " across " + plural(area.own.samples,sample) +
+      ". " + peerLabel + " averaged " + fmt(area.peer.value) + " across " + plural(area.peer.samples,sample) + ". ";
     notes.push(insight(kind,area.label,evidence + (kind === "Practice focus" ? area.drill :
       "Review a game where this showed up and look for a play you can repeat."),kind !== "Strength"));
   }
   if (!notes.length) {
-    const enough = totals.games >= 3 && peers.some(p => p.windows[period].totals.games >= 3);
+    const enough = areas.compared > 0;
     notes.push(insight("Match review",enough ? "Look beyond the scoreboard" : "Build a comparison baseline",
       enough ? "No clear difference emerged on the reported scoring measures. Use Play style to check how often you move at supersonic speed, play on the wall or run low on boost." :
-      "Record at least three games on each side to compare per-game production. Finishing comparisons also need 12 reported shots per side."));
+      "Scoring, assists and saves each need three games reporting that stat on each side. Shot conversion needs 12 comparable shots per side."));
   } else {
     notes.push(node("p","These comparisons describe recorded play. Position, match length and the chances you faced can all affect the result.","caption"));
   }
@@ -276,7 +278,7 @@ function renderTrend({player,peers,peerLabel,period}) {
   $("trend-description").textContent = months ? field + " per reporting game over the latest 12 UTC calendar months." :
     field + " in the latest synced games within this period. The game list includes up to 12 recent games per player.";
   const reference = months ? monthlyComparison(peers,snapshot.generatedAt,metric) : measurement(peers,period,metric).value;
-  $("trend-legend").replaceChildren(node("span",player.name + (months ? " · monthly rate" : " · per game")));
+  $("trend-legend").replaceChildren(node("span",label(player) + (months ? " · monthly rate" : " · per game")));
   if (reference !== null) $("trend-legend").append(node("span",peerLabel + (months ? " · 12-month average " : " · period average ") + number(reference,2)));
   const any = series.some(row => Number.isFinite(row.value));
   $("chart-space").hidden = !any;
@@ -445,7 +447,11 @@ function playstyle({player,peers,peerLabel,period}) {
   const habits = onFieldHabits({player,peers,peerLabel,period}).map(card => insight(card.tag,card.title,card.body,card.practice));
   if (!habits.length) habits.push(node("p","No boost readings or measured touch heights for this player in this period.","empty"));
   $("habits").replaceChildren(...habits);
-  const events = Object.entries(style?.events ?? {}).filter(([,count]) => Number.isFinite(count) && count > 0)
+  const counts = {...style?.events};
+  const pickups = style?.field?.boostPickups;
+  if (Number.isSafeInteger(pickups?.observed) && pickups.observed >= 0) counts.BoostPickup = pickups.observed;
+  const events = Object.entries(counts).filter(([name,count]) => Number.isFinite(count) &&
+    (count > 0 || (name === "BoostPickup" && pickups?.replayGames > 0 && count === 0)))
     .sort(([nameA,countA],[nameB,countB]) => countB-countA || nameA.localeCompare(nameB));
   if (!events.length) {
     $("events").replaceChildren(node("p","No player events were recorded in this period.","empty"));
@@ -474,7 +480,8 @@ function projection(label,value,detail,baseline) {
 }
 function scenarios({player,period}) {
   const shooting=player.windows[period].shooting, style=player.styles?.[period], finishing=$("scenario").value==="finishing";
-  const available=finishing ? finishingProjection(shooting,0,0,1) !== null : boostProjection(style,20) !== null;
+  const boost = boostProjection(style);
+  const available=finishing ? finishingProjection(shooting,0,0,1) !== null : boost !== null;
   $("scenario-work").hidden=!available;
   $("scenario-missing").hidden=available;
   if (!available) {
@@ -502,11 +509,12 @@ function scenarios({player,period}) {
         "Baseline uses "+plural(shooting.games,"game")+" with comparable goal and shot counts. Chance quality and match conditions are held constant.");
     };
   } else {
-    inputs.replaceChildren(slider("target-boost","Target time below 25 boost",0,100,.01,style.lowBoostPercent,pct));
+    const observed = boost.baseline * 100 / style.boostSamples;
+    inputs.replaceChildren(slider("target-boost","Target time below 25 boost",0,100,"any",observed,pct));
     update=() => {
       const target=Number($("target-boost").value), result=boostProjection(style,target);
       projection("Projected low-boost time",time(result.projected),
-        "Over the same "+time(style.boostSamples)+" with reported boost, the observed "+pct(style.lowBoostPercent)+
+        "Over the same "+time(style.boostSamples)+" with reported boost, the observed "+pct(observed)+
         " corresponds to about "+time(result.baseline)+". Your target is "+pct(target)+".",
         "Move the slider to explore how a different share would change the time spent below 25 boost.");
     };

@@ -194,17 +194,17 @@ impl Mechanics {
                         .count()
                 ),
             );
-            counts.insert(
-                "Flick".into(),
-                json!(
-                    graph
-                        .state::<FlickCalculator>()?
-                        .events()
-                        .iter()
-                        .filter(|e| &e.player == owner)
-                        .count()
-                ),
-            );
+            // The flick detector looks for the carrier's dodge. A missing dodge
+            // channel can still support other contact metrics but cannot rule out a flick.
+            let flicks = graph
+                .state::<FlickCalculator>()?
+                .events()
+                .iter()
+                .filter(|e| &e.player == owner)
+                .count();
+            if flicks > 0 || self.observed_controls >= 15. {
+                counts.insert("Flick".into(), json!(flicks));
+            }
             counts.insert(
                 "Whiff".into(),
                 json!(
@@ -317,6 +317,7 @@ mod tests {
         let counts = contacts.finish(&owner).unwrap();
         assert_eq!(counts["AirDribble"], 0);
         assert_eq!(counts["Whiff"], 0);
+        assert!(counts.get("Flick").is_none());
         assert!(counts.get("OwnGoal").is_none());
         assert!(counts.get("HalfFlip").is_none());
         assert!(counts.get("FlipReset").is_none());

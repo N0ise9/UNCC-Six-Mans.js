@@ -50,8 +50,7 @@ export class RocketPlaystyleWindow {
 
   observe(entry: CaptureEntry): void {
     const { capture, record, seq } = entry;
-    if (record.kind === "replayPosition" || record.kind === "replaySummary" || record.kind === "replayMechanics")
-      return;
+    if (typeof record.kind === "string" && record.kind.startsWith("replay")) return;
     this.recordings.add(capture);
     if (record.kind === "start") this.starts.add(capture);
     if (record.kind === "end") this.ends.set(capture, record.partial === true);
@@ -209,7 +208,7 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
     `
     SELECT r.capture, r.seq, r.payload AS record FROM norm_stats.records r
     JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2
-      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary','replayMechanics')
+      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary','replayMechanics','replayBoost')
     ORDER BY (r.payload->>'utc')::timestamptz DESC, r.capture, r.seq DESC LIMIT 2000`,
     [guild, user]
   );
@@ -218,14 +217,26 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
 }
 
 export async function readRocketPlaystyle(pool: Pool, guild: string, user: string) {
-  const [live, mechanics] = await Promise.all([
+  const at = new Date().toISOString();
+  const [live, mechanics, pickups] = await Promise.all([
     readRecentPlaystyle(pool, guild, user),
-    readAnalyticsMechanics(pool, guild, new Date().toISOString(), user),
+    readAnalyticsMechanics(pool, guild, at, user),
+    pool.query<{ games: number; total: number | null }>(`
+      SELECT count(*)::int AS games,sum(observed)::float8 AS total FROM (
+        SELECT max((r.context->'boostPads'->>'pickups')::int) AS observed FROM norm_stats.replay_summaries r
+        JOIN norm_stats.members m ON m.id=r.member_id
+        WHERE m.guild_id=$1 AND m.discord_id=$2 AND m.link IS NOT NULL AND r.started_at<=$3::timestamptz
+          AND r.context ? 'boostPads'
+        GROUP BY coalesce(r.game_key,r.capture)
+      ) per_game`, [guild, user, at]),
   ]);
   const measured = mechanics.get(user)?.all ?? {};
   const lifetimeReplayMechanics = Object.fromEntries(Object.entries(measured).map(([key, { count, games }]) =>
     [key, { count, measuredGames: games, perGame: Number((count / games).toPrecision(3)) }]));
-  return { ...live, lifetimeReplayMechanics };
+  const { games, total } = pickups.rows[0];
+  return {
+    ...live, lifetimeReplayBoostPickups: { measuredGames: games, observedPickups: total }, lifetimeReplayMechanics,
+  };
 }
 
 export type PlaystyleEvidence = Awaited<ReturnType<typeof readRocketPlaystyle>>;

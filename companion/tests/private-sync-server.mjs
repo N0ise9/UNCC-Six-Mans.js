@@ -46,14 +46,14 @@ server.on("request", (req, res) => {
     return;
   }
   if (mode.startsWith("backlog") && req.method === "PUT" &&
-      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/"].some(prefix => req.url.startsWith(prefix))) {
+      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/", "/v5/replay-batches/"].some(prefix => req.url.startsWith(prefix))) {
     req.resume();
-    const summary = req.url.startsWith("/v3/"), mechanics = req.url.startsWith("/v4/");
-    if (mode === "backlog-old-relay" && (summary || mechanics)) {
-      appendFileSync(join(directory, summary ? "deferred-summary" : "deferred-mechanics"), req.url + "\n");
+    const summary = req.url.startsWith("/v3/"), mechanics = req.url.startsWith("/v4/"), boosts = req.url.startsWith("/v5/");
+    if (mode === "backlog-old-relay" && (summary || mechanics || boosts)) {
+      appendFileSync(join(directory, summary ? "deferred-summary" : mechanics ? "deferred-mechanics" : "deferred-pads"), req.url + "\n");
       return res.writeHead(404).end();
     }
-    if (summary || mechanics) pendingSummaries.add(req.url.split("/").at(-1));
+    if (summary || mechanics || boosts) pendingSummaries.add(req.url.split("/").at(-1));
     appendFileSync(join(directory, "backlog-puts"), req.url + "\n");
     return res.writeHead(202, {"Content-Type":"application/json"}).end('{"status":"pending"}');
   }

@@ -21,8 +21,8 @@ export function fieldGrid(styles, layer) {
   const cells = Array(fieldSize).fill(0), thirds = [0,0,0];
   let total = 0, known = 0, peak = 0;
   for (const style of styles) {
-    const denominator = layer === "occupancy" ? style?.observedSeconds :
-      style?.events?.[layer === "touches" ? "BallHit" : "BoostPickup"];
+    const denominator = layer === "occupancy" ? style?.observedSeconds : layer === "touches" ?
+      style?.events?.BallHit : style?.field?.boostPickups?.observed ?? style?.events?.BoostPickup;
     if (Number.isFinite(denominator) && denominator >= 0) known += denominator;
     const field = style?.field;
     if (field?.columns !== columns || field.rows !== rows || !Array.isArray(field[layer])) continue;
@@ -288,11 +288,21 @@ export function fieldView() {
     $("travel-controls").hidden=layer!=="travel";
     $("field-scale").hidden=pathLayer(layer);
     $("field-help").hidden=pathLayer(layer);
-    const coverage=key==="occupancy" ? plural(own.total,"mapped second")+"."+
+    const pickup=style?.field?.boostPickups;
+    let coverage=key==="occupancy" ? plural(own.total,"mapped second")+"."+
       (own.known ? " Live positions cover "+plural(style?.field?.liveSeconds ?? 0,"second")+" out of "+
         plural(own.known,"active car second")+" observed live." : "")+
       (style?.field?.replaySeconds ? " Saved replays contribute "+plural(style.field.replaySeconds,"mapped second")+"." : "") :
       plural(own.total,layers[key].unit)+" mapped"+(own.known>=own.total ? " out of "+plural(own.known,layers[key].metric) : "")+".";
+    if (layer==="pickups") {
+      if (!own.known && !own.total) {
+        coverage=pickup?.replayGames ? "Zero pickups reported across "+plural(pickup.replayGames,"analyzed replay")+"." :
+          "Pickup coverage is unavailable for this player in this period.";
+      } else if (pickup) {
+        coverage=plural(own.total,"pickup")+" mapped out of "+plural(own.known,"recorded pickup")+". "+
+          plural(pickup.replayMapped,"mapped pickup")+" from saved replays and "+plural(pickup.liveMapped,"mapped pickup")+" from live recordings.";
+      }
+    }
     const overlap=key==="occupancy" && style?.field?.liveSeconds>0 && style?.field?.replaySeconds>0 ?
       " If a replay overlaps a live recording, both recordings can contribute a sample for that second." : "";
     $("field-coverage").textContent=coverage+overlap+" The map needs a usable location, team side and a supported arena.";
@@ -319,6 +329,12 @@ export function fieldView() {
     const noun=layer==="occupancy" ? "car positions" : layer==="routes" ? "continuous rotation paths" : layers[layer].unit+" locations";
     if (!hasData) {
       const empty=$("field-empty");empty.querySelector("h3").textContent="No mapped "+noun;
+      if (layer==="pickups") {
+        $("field-empty-detail").textContent=own.known ? "Pickups were recorded, but none had a usable pad location and team side on a supported pitch." :
+          pickup?.replayGames ? "The analyzed replays recorded zero pickups for this player in the selected period." :
+          "Sync a saved replay with pickup data using the updated companion. Boost meter readings alone cannot locate a pad.";
+        return;
+      }
       $("field-empty-detail").textContent=layer==="routes" || layer==="occupancy" ?
         "This view needs car positions from the live feed or an imported replay. Try Ball contacts or Boost pickups to explore recorded event locations." :
         "There are no usable "+noun+" for this player in the selected period. Try another map layer or time range.";

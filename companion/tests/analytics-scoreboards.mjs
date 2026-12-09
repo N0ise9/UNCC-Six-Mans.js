@@ -100,7 +100,7 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
       "INSERT INTO norm_stats.replay_summaries(member_id,capture,game_key,started_at,scoreboard,context) VALUES ($1,$2,$3,$4,'{}',$5)",
       [id,randomUUID(),key,time,{mechanics:counts}]);
     await mechanics(member,game,at(1,10),{AirDribble:2,OwnGoal:0});
-    await mechanics(member,game,at(1,20),{AirDribble:3,Whiff:1});
+    await mechanics(member,game,at(1,20),{AirDribble:3,Whiff:1,Flick:0});
     await mechanics(member,null,at(8),{Whiff:0,DoubleTouch:1});
     await mechanics(member,null,at(-1),{AirDribble:100});
     await mechanics(other,null,at(1),{OwnGoal:99});
@@ -118,6 +118,10 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
       AirDribble:{count:3,measuredGames:1,perGame:3},DoubleTouch:{count:1,measuredGames:1,perGame:1},
       Whiff:{count:1,measuredGames:2,perGame:0.5},OwnGoal:{count:0,measuredGames:1,perGame:0}});
     assert.deepEqual((await readRocketPlaystyle(pool,guild,empty)).lifetimeReplayMechanics,{});
+    await mechanics(member,null,at(1),{Flick:0,HalfFlip:0});
+    await mechanics(member,null,at(1),{Flick:2});
+    assert.deepEqual((await readRocketPlaystyle(pool,guild,discord)).lifetimeReplayMechanics.Flick,
+      {count:2,measuredGames:2,perGame:1});
     const unknown = await buildRocketAnalytics(pool,'120000000000000000');
     assert.equal(unknown.playerCount,0);
     assert.deepEqual(unknown.players,[]);

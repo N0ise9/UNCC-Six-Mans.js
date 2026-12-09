@@ -149,6 +149,24 @@ namespace NormCompanion
             var mechanicsFile = queue.Raw.Single(CaptureOutbox.IsReplayMechanics);
             Check(queue.Raw.Count == 3 && CaptureOutbox.IsReplayMechanics(CaptureOutbox.Compress(mechanicsFile).Single().Path),
                 "Mechanics import lost its distinct receipt/route or duplicated records.");
+            var pad = new[]{1,-3072,-4096,2};
+            header["boost"] = new Row {{"pickups",3}, {"pads",new[]{pad}}, {"OtherPlayer","private-opponent"}};
+            var recovered = ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath);
+            Check(recovered.Positions.SequenceEqual(analyzed.Positions) && recovered.Summary.SequenceEqual(analyzed.Summary) &&
+                recovered.Mechanics.SequenceEqual(analyzed.Mechanics), "Pad recovery changed existing batches.");
+            var boost = Lines(recovered.Boost).Single();
+            var pickup = (Row)boost["record"];
+            Check((int)boost["seq"] == Int32.MaxValue - 2 && (string)boost["capture"] == capture && (string)pickup["kind"] == "replayBoost" &&
+                (int)pickup["pickups"] == 3 && (string)pickup["gameKey"] == (string)report["gameKey"] && (string)pickup["Arena"] == "Stadium_P" &&
+                !Encoding.UTF8.GetString(recovered.Boost).Contains("private-opponent"), "Boost recovery must attach only own data to the same game.");
+            queue.QueueReplayBoost(capture,recovered.Boost);
+            queue.QueueReplayBoost(capture,recovered.Boost);
+            Check(queue.Raw.Count == 4 && queue.Raw.Count(CaptureOutbox.IsReplayBoost)==1, "Boost upgrade must use one new batch.");
+            header["boost"] = new Row {{"pickups",6}, {"pads",new[]{pad,pad}}};
+            bool rejected = false;
+            try { ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath); } catch(InvalidDataException) { rejected=true; }
+            Check(rejected, "Accepted duplicate replay boost sites.");
+            header.Remove("boost");
             header.Remove("mechanics");
             header.Remove("matchGuid");
             header["points"] = new object[0];

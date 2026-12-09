@@ -70,9 +70,15 @@ test("an unusable goals and shots pair leaves conversion unavailable and raw goa
   assert.equal(measurement([invalid,valid],"all","conversion").value,50);
 });
 test("coaching requires comparable evidence and distinguishes observed differences from thin samples",() => {
-  assert.deepEqual(focusAreas(player(5,12,1,1,1),[player(1,2,1,1,1)],"all"),{strength:undefined,practice:undefined});
+  assert.deepEqual(focusAreas(player(5,12,1,1,1),[player(1,2,1,1,1)],"all"),{compared:0,strength:undefined,practice:undefined});
   const focus=focusAreas(player(15,40,0,8,8),[player(8,40,12,8,8)],"all");
   assert.ok(focus.strength);assert.equal(focus.practice.key,"saves");
+  const peer=player(0,4,0,1,1);
+  const pooled=focusAreas(player(3,12,0,3,3),[peer,peer,peer],"all");
+  assert.equal(pooled.compared,3);
+  assert.equal(pooled.strength.key,"goals");
+  assert.equal(pooled.strength.peer.value,0);
+  assert.equal(pooled.practice,undefined);
 });
 test("boost coaching uses the selected window and a sufficiently sampled weighted comparison",() => {
   const boost = (boostSamples,lowBoostPercent) => ({boostSamples,lowBoostPercent});
@@ -104,6 +110,8 @@ test("a single low-boost reading in a large history remains visible even when th
   const row = onFieldHabits({player,peers:[],period:"all",peerLabel:"Server peers"})[0];
   assert.match(row.body,/<0\.1%/);
   assert.equal(row.practice,false);
+  assert.deepEqual(boostProjection(style),{baseline:1,projected:1});
+  assert.deepEqual(boostProjection(style,0),{baseline:1,projected:0});
 });
 test("car-state coverage separates active, reported, and observed seconds across players",() => {
   const flag = {key:"wallPercent",flag:"wall"};
