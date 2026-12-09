@@ -45,7 +45,7 @@ const measures = [
 ];
 const index = Object.fromEntries(measures.map((name, i) => [name, i]));
 type Frame = { seq: number; at: number; boost: number | null; speed: number | null; flags: (boolean | null)[] };
-type Event = { name: string; speed: number | null; height: number | null };
+type Event = { at?: number; name: string; speed: number | null; height: number | null };
 type Observations = { frames: Record<string, Frame>; events: Record<string, Event>; field?: FieldObservations };
 type Minute = Observations & { capture: string; minute: string };
 type Period = "week" | "month" | "quarter" | "all";
@@ -87,6 +87,7 @@ function collect(minutes: Map<string, Minute>, { capture, seq, record }: Capture
     const name = record.kind === "StatfeedEvent" ? record.stat : record.kind;
     if (typeof name !== "string" || !eventNames.some((n) => n === name)) return;
     event = {
+      at,
       height: object(record.Location) && typeof record.Location.Z === "number" ? record.Location.Z : null,
       name,
       speed: nonnegative(record.PostHitSpeed),
@@ -268,10 +269,13 @@ function style(values: number[], recordings: number, from: Date | null, to: Date
     events: Object.fromEntries(eventNames.filter((key) => n(key) > 0).map((key) => [key, n(key)])),
     field: emptyField(),
     flagSamples: Object.fromEntries(flags.map((key) => [key, n(key + "N")])),
+    flagTrueSeconds: Object.fromEntries(flags.map((key) => [key, n(key)])),
     from: from?.toISOString() ?? null,
     groundPercent: ratio("ground", "groundN", 100),
+    highContactCount: n("highContact"),
     highContactPercent: ratio("highContact", "contactHeightN", 100),
     lowBoostPercent: ratio("lowBoost", "boostN", 100),
+    lowBoostSeconds: n("lowBoost"),
     observedSeconds: n("seconds"),
     powerslidePercent: ratio("powerslide", "powerslideN", 100),
     recordings,
@@ -285,7 +289,7 @@ function style(values: number[], recordings: number, from: Date | null, to: Date
 export const emptyAnalyticsStyle = () => style([], 0, null, null);
 export type AnalyticsStyle = ReturnType<typeof emptyAnalyticsStyle>;
 
-export async function analyticsIndexPending(pool: Pool, guild: string) {
+export async function analyticsIndexPending(pool: Pick<Pool, "query">, guild: string) {
   const { rows } = await pool.query(
     `SELECT EXISTS(SELECT 1 FROM norm_stats.analytics_archives a JOIN norm_stats.members m
     ON m.id=a.member_id WHERE m.guild_id=$1 AND m.link IS NOT NULL AND (NOT a.indexed OR NOT a.field_indexed))
@@ -298,7 +302,25 @@ export async function analyticsIndexPending(pool: Pool, guild: string) {
   return rows[0].pending === true;
 }
 
-export async function readAnalyticsTelemetry(pool: Pool, guild: string) {
+export async function readAnalyticsTelemetry(pool: Pick<Pool, "query">, guild: string, generatedAt: string) {
+  // Completed minutes use stored rollups. Only the minute straddling the snapshot needs individual timestamps.
+  const boundary = await pool.query<{ discord_id: string; capture: string; observations: Observations }>(`
+    SELECT m.discord_id,b.capture,b.observations FROM norm_stats.analytics_minutes b
+    JOIN norm_stats.members m ON m.id=b.member_id
+    WHERE m.guild_id=$1 AND m.link IS NOT NULL AND b.minute=date_trunc('minute',$2::timestamptz)`,
+  [guild, generatedAt]);
+  const until = Date.parse(generatedAt);
+  const partial = JSON.stringify(boundary.rows.map(({ discord_id, capture, observations }) => {
+    const frames = Object.fromEntries(Object.entries(observations.frames).filter(([,frame]) => frame.at <= until));
+    // Older event records without a timestamp can be placed once this minute is complete.
+    const events = Object.fromEntries(Object.entries(observations.events).filter(([seq,event]) =>
+      (event.at ?? observations.field?.events[seq]?.at ?? Infinity) <= until));
+    const field = observations.field && fieldSummary(observations.field, until);
+    return {
+      capture, discord_id, field_bins: field?.bins, field_routes: field?.routes,
+      has_events: Object.keys(events).length > 0, ...summarize({ events, frames }),
+    };
+  }));
   const sums = measures.map((_, i) => "sum(measured[" + (i + 1) + "])").join(",");
   const { rows } = await pool.query<{
     discord_id: string;
@@ -309,19 +331,26 @@ export async function readAnalyticsTelemetry(pool: Pool, guild: string) {
     captures: number;
   }>(
     `
-    WITH day AS (SELECT date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today)
-    SELECT m.discord_id,r.period,ARRAY[${sums}] AS values,min(b.first_at) AS first_at,max(b.last_at) AS last_at,
-      count(DISTINCT b.capture) FILTER (
-        WHERE b.first_at IS NOT NULL OR b.observations->'events'<>'{}'::jsonb)::int AS captures
-    FROM norm_stats.analytics_minutes b JOIN norm_stats.members m ON b.member_id=m.id CROSS JOIN day
+    WITH day AS (SELECT date_trunc('day',$2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today),
+    minutes AS (
+      SELECT m.discord_id,b.minute,b.capture,b.first_at,b.last_at,b.measured,
+        b.observations->'events'<>'{}'::jsonb AS has_events
+      FROM norm_stats.analytics_minutes b JOIN norm_stats.members m ON m.id=b.member_id
+      WHERE m.guild_id=$1 AND m.link IS NOT NULL AND b.minute<date_trunc('minute',$2::timestamptz)
+      UNION ALL SELECT p.discord_id,date_trunc('minute',$2::timestamptz),p.capture,
+        p.first_at,p.last_at,p.measured,p.has_events
+      FROM jsonb_to_recordset($3::jsonb) p(discord_id text,capture uuid,first_at timestamptz,
+        last_at timestamptz,measured float8[],has_events boolean))
+    SELECT b.discord_id,r.period,ARRAY[${sums}] AS values,min(b.first_at) AS first_at,max(b.last_at) AS last_at,
+      count(DISTINCT b.capture) FILTER (WHERE b.first_at IS NOT NULL OR b.has_events)::int AS captures
+    FROM minutes b CROSS JOIN day
     CROSS JOIN (VALUES ('all',null::int),('week',6),('month',29),('quarter',89)) r(period,days)
-    WHERE m.guild_id=$1 AND m.link IS NOT NULL AND b.minute<day.today+interval '1 day'
-    AND (r.days IS NULL OR b.minute>=day.today-r.days*interval '1 day')
-    GROUP BY m.discord_id,r.period`,
-    [guild]
+    WHERE r.days IS NULL OR b.minute>=day.today-r.days*interval '1 day'
+    GROUP BY b.discord_id,r.period`,
+    [guild, generatedAt, partial]
   );
   const result = new Map<string, Record<Period, AnalyticsStyle>>();
-  const fields = await readAnalyticsFields(pool, guild);
+  const fields = await readAnalyticsFields(pool, guild, generatedAt, partial);
   for (const row of rows) {
     const periods = result.get(row.discord_id) ?? {
       all: emptyAnalyticsStyle(),

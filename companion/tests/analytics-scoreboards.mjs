@@ -87,6 +87,13 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
       {goals:5,shots:4,saves:2,assists:2,touches:1,demos:0,score:2});
     assert.equal(enriched.recent.filter(g=>g.source==='both').length,1);
     assert.equal(enriched.recent.find(g=>g.source==='replay').shots,null);
+    // A partial scoreboard can credit more goals than shots. Preserve both counters
+    // while keeping the unusable pair out of shooting comparisons and projections.
+    await summary(member,randomUUID(),null,at(1),{Goals:3,Shots:1},false);
+    const partial = (await buildRocketAnalytics(pool,guild)).players[0].windows.all;
+    assert.equal(partial.totals.goals,enriched.windows.all.totals.goals+3);
+    assert.equal(partial.totals.shots,enriched.windows.all.totals.shots+1);
+    assert.deepEqual(partial.shooting,enriched.windows.all.shooting);
     const unknown = await buildRocketAnalytics(pool,'120000000000000000');
     assert.equal(unknown.playerCount,0);
     assert.deepEqual(unknown.players,[]);

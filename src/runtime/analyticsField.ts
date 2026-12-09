@@ -162,7 +162,16 @@ function eventSide(slots: Record<string, Slot>, event: LocatedEvent) {
   return found?.side;
 }
 
-export function fieldSummary(data: FieldObservations) {
+export function fieldSummary(data: FieldObservations, until?: number) {
+  if (until !== undefined) {
+    const slots: FieldObservations["slots"] = {};
+    for (const [second, slot] of Object.entries(data.slots)) {
+      if (+second > Math.floor(until / 1000) % 60) continue;
+      if ((slot.at ?? 0) <= until) slots[second] = slot;
+      else if (slot.point && slot.point.at <= until) slots[second] = { cut: true, point: slot.point };
+    }
+    data = { events: Object.fromEntries(Object.entries(data.events).filter(([,event]) => event.at <= until)), slots };
+  }
   const cells = new Map<number, [number, number, number, number, number]>();
   const mark = (xy: XY, side: Team, layer: 1 | 2 | 3, replay = false) => {
     const [x, y] = normalize(xy, side);
@@ -216,7 +225,9 @@ export function fieldSummary(data: FieldObservations) {
 }
 
 // Aggregate sparse minute histograms without shipping raw frames or loading the entire history into Node.
-export async function readAnalyticsFields(pool: Pool, guild: string) {
+export async function readAnalyticsFields(
+  pool: Pick<Pool, "query">, guild: string, generatedAt: string, partial: string
+) {
   const result = new Map<string, Record<Period, ReturnType<typeof emptyField>>>();
   const get = (id: string, period: Period) => {
     let byPeriod = result.get(id);
@@ -236,17 +247,22 @@ export async function readAnalyticsFields(pool: Pool, guild: string) {
     replay: string;
   }>(
     `
-    WITH day AS (SELECT date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today)
-    SELECT m.discord_id,r.period,(b.value->>0)::int AS cell,
+    WITH day AS (SELECT date_trunc('day',$2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today),
+    bins AS (
+      SELECT m.discord_id,a.minute,a.field_bins FROM norm_stats.members m
+      JOIN norm_stats.analytics_minutes a ON a.member_id=m.id WHERE m.guild_id=$1 AND m.link IS NOT NULL
+      AND a.field_bins IS NOT NULL AND a.minute<date_trunc('minute',$2::timestamptz)
+      UNION ALL SELECT p.discord_id,date_trunc('minute',$2::timestamptz),p.field_bins FROM
+      jsonb_to_recordset($3::jsonb) p(discord_id text,field_bins jsonb))
+    SELECT a.discord_id,r.period,(b.value->>0)::int AS cell,
       sum((b.value->>1)::int) AS occupancy,sum((b.value->>2)::int) AS touches,sum((b.value->>3)::int) AS pickups,
       sum((b.value->>4)::int) AS replay
-    FROM norm_stats.members m JOIN norm_stats.analytics_minutes a ON a.member_id=m.id CROSS JOIN day
+    FROM bins a CROSS JOIN day
     CROSS JOIN LATERAL jsonb_array_elements(a.field_bins) b(value)
     CROSS JOIN (VALUES ('all',NULL::int),('week',6),('month',29),('quarter',89)) r(period,days)
-    WHERE m.guild_id=$1 AND m.link IS NOT NULL AND a.field_bins IS NOT NULL AND a.minute<day.today+interval '1 day'
-      AND (r.days IS NULL OR a.minute>=day.today-r.days*interval '1 day')
-    GROUP BY m.discord_id,r.period,cell ORDER BY cell`,
-    [guild]
+    WHERE r.days IS NULL OR a.minute>=day.today-r.days*interval '1 day'
+    GROUP BY a.discord_id,r.period,cell ORDER BY cell`,
+    [guild, generatedAt, partial]
   );
   for (const r of grid) {
     const f = get(r.discord_id, r.period);
@@ -261,13 +277,16 @@ export async function readAnalyticsFields(pool: Pool, guild: string) {
   // Do not select one path per minute: a minute can contain several disconnected sequences.
   const { rows: examples } = await pool.query<{ discord_id: string; routes: Route[]; age: number }>(
     `
-    WITH day AS (SELECT (now() AT TIME ZONE 'UTC')::date AS today)
+    WITH day AS (SELECT ($2::timestamptz AT TIME ZONE 'UTC')::date AS today)
     SELECT m.discord_id,a.field_routes AS routes,day.today-(a.minute AT TIME ZONE 'UTC')::date AS age
     FROM norm_stats.members m CROSS JOIN day CROSS JOIN LATERAL (
       SELECT minute,field_routes FROM norm_stats.analytics_minutes WHERE member_id=m.id AND field_routes IS NOT NULL
-        AND (minute AT TIME ZONE 'UTC')::date<=day.today ORDER BY minute DESC,capture LIMIT 3
-    ) a WHERE m.guild_id=$1 AND m.link IS NOT NULL ORDER BY a.minute DESC`,
-    [guild]
+        AND minute<date_trunc('minute',$2::timestamptz) ORDER BY minute DESC,capture LIMIT 3
+    ) a WHERE m.guild_id=$1 AND m.link IS NOT NULL
+    UNION ALL SELECT p.discord_id,p.field_routes,0 FROM jsonb_to_recordset($3::jsonb)
+      p(discord_id text,field_routes jsonb)
+    WHERE p.field_routes IS NOT NULL`,
+    [guild, generatedAt, partial]
   );
   for (const r of examples)
     for (const period of periods) {

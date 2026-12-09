@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boostProjection, finishingProjection, focusAreas, measurement, monthlySeries, recentGames, styleReading } from "../cloudflare/public/companion-assets/analytics-math.mjs";
+import { boostProjection, carStateReading, finishingProjection, focusAreas, measurement, monthlyComparison, monthlySeries,
+  onFieldHabits, recentGames, styleReading } from "../cloudflare/public/companion-assets/analytics-math.mjs";
 import { readSnapshot } from "../cloudflare/public/companion-assets/analytics-pages.mjs";
 import { boostBands, cellAt, cellName, defaultLayer, fieldGrid, fieldRoutes } from "../cloudflare/public/companion-assets/analytics-field.mjs";
 
@@ -54,10 +55,67 @@ test("periods use UTC calendar days, exclude future records and keep missing mon
   const points=monthlySeries(a,now,"goals");
   assert.equal(points.length,12);assert.equal(points.at(-3).value,null);assert.equal(points.at(-2).value,0);assert.equal(points.at(-1).value,1.5);
 });
+test("monthly trend comparisons pool only reporting games in the displayed 12 months",() => {
+  const now = "2026-01-08T03:22:00Z";
+  const row = (month,goals,n) => ({month,goals,reported:{goals:n}});
+  const a={months:[row("2025-01",99,1),row("2025-12",3,2),row("2026-01",7,1)]};
+  const b={months:[row("2026-01",0,2),row("2025-03",null,0)]};
+  assert.equal(monthlyComparison([a,b],now,"goals"),2);
+  assert.equal(monthlyComparison([a,b],now,"assists"),null);
+});
+test("an unusable goals and shots pair leaves conversion unavailable and raw goals visible",() => {
+  const invalid = player(3,1,0,1,1), valid=player(1,2,0,1,1);
+  assert.equal(measurement([invalid],"all","conversion").value,null);
+  assert.equal(measurement([invalid],"all","goals").value,3);
+  assert.equal(measurement([invalid,valid],"all","conversion").value,50);
+});
 test("coaching requires comparable evidence and distinguishes observed differences from thin samples",() => {
   assert.deepEqual(focusAreas(player(5,12,1,1,1),[player(1,2,1,1,1)],"all"),{strength:undefined,practice:undefined});
   const focus=focusAreas(player(15,40,0,8,8),[player(8,40,12,8,8)],"all");
   assert.ok(focus.strength);assert.equal(focus.practice.key,"saves");
+});
+test("boost coaching uses the selected window and a sufficiently sampled weighted comparison",() => {
+  const boost = (boostSamples,lowBoostPercent) => ({boostSamples,lowBoostPercent});
+  const owner = {name:"Player",styles:{all:boost(1000,35),week:boost(123,0)}};
+  const peer = (samples,percent) => ({styles:{all:boost(samples,percent),week:boost(samples,percent)}});
+  const card = (peers,period="all") => onFieldHabits({player:owner,peers,peerLabel:"Server peers",period})
+    .find(note => note.tag === "Boost management");
+  const baseline = peer(1000,15.6);
+  assert.equal(card([baseline]).practice,true);
+  assert.equal(card([baseline],"week").practice,false);
+  assert.notEqual(card([baseline],"week").title,card([baseline]).title);
+  assert.equal(card([]).practice,false);
+  assert.equal(card([peer(1,0)]).practice,false);
+  assert.equal(card([peer(150,0),peer(1000,40)]).practice,false);
+  assert.equal(card([baseline],"month"),undefined);
+});
+test("eight measured contacts below 300 units do not generate a high-touch drill",() => {
+  const style = {contactHeightSamples:8,highContactPercent:0};
+  const notes = onFieldHabits({player:{name:"Player",styles:{all:style}},peers:[],period:"all",peerLabel:"Server peers"});
+  const contact = notes.find(note => note.tag === "Ball contact");
+  assert.equal(contact.practice,false);
+  assert.match(contact.body,/\b8\b/);
+  assert.doesNotMatch(contact.body,/pick a high touch|review a high touch|find a high touch/i);
+});
+
+test("a single low-boost reading in a large history remains visible even when the stored rate rounds to zero",() => {
+  const style = {boostSamples:40000, lowBoostSeconds:1, lowBoostPercent:0};
+  const player = {name:"Player",styles:{all:style}};
+  const row = onFieldHabits({player,peers:[],period:"all",peerLabel:"Server peers"})[0];
+  assert.match(row.body,/<0\.1%/);
+  assert.equal(row.practice,false);
+});
+test("car-state coverage separates active, reported, and observed seconds across players",() => {
+  const flag = {key:"wallPercent",flag:"wall"};
+  const profile = stats => ({styles:{all:stats}});
+  const sparse = profile({observedSeconds:123,flagSamples:{wall:2},wallPercent:100});
+  const measured = profile({observedSeconds:50,flagSamples:{wall:40},flagTrueSeconds:{wall:10},wallPercent:25});
+  const absent = profile({observedSeconds:7});
+  assert.deepEqual(carStateReading([sparse,measured,absent],"all",flag),{active:12,known:42,observed:180,exact:true});
+  const rounded = profile({observedSeconds:40000,flagSamples:{wall:40000},wallPercent:100});
+  assert.equal(carStateReading([rounded],"all",flag).exact,false);
+  rounded.styles.all.flagTrueSeconds = {wall:39999};
+  assert.deepEqual(carStateReading([rounded],"all",flag),{active:39999,known:40000,observed:40000,exact:true});
 });
 test("practice models preserve the measured baseline and bound inputs at physically possible rates",() => {
   const shooting={games:10,goals:5,shots:20};
@@ -78,10 +136,14 @@ test("server comparisons use all snapshot pages from the same guild and viewer",
   assert.deepEqual(calls,[[1,3,"the-snapshot"],[2,3,"the-snapshot"]]);
   assert.deepEqual(whole.snapshot.players.map(p=>p.id),["0","1","2"]);
   assert.deepEqual(whole.viewer,"alex");
-  for (const change of [{request:"new"},{viewer:"other"},{part:0},{parts:4},{snapshot:{...page(1).snapshot,guild:{id:"guild-2"}}},
+  for (const change of [{request:"new"},{viewer:"other"},{part:0},{parts:4},
+    {snapshot:{...page(1).snapshot,generatedAt:"another time"}},{snapshot:{...page(1).snapshot,playerCount:1}},
+    {snapshot:{...page(1).snapshot,indexing:true}},{snapshot:{...page(1).snapshot,guild:{id:"guild-2"}}},
     {snapshot:page().snapshot}]) {
     await assert.rejects(readSnapshot(page(),async () => ({...page(1),...change})));
   }
+  const duplicate = {...page(),snapshot:{...page().snapshot,players:[{id:"0"},{id:"0"}]}};
+  await assert.rejects(readSnapshot(duplicate,async () => { throw Error("Unexpected paging"); }),/Duplicate player/);
   const old = {viewer:"alex",snapshot:page().snapshot};
   assert.equal(await readSnapshot(old,() => {throw Error("Unexpected paging");}),old);
 });

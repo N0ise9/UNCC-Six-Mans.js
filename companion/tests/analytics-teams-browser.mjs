@@ -24,21 +24,65 @@ const players = ["Finisher","Passer","Keeper","Flex","Rookie"].map((name,i) => (
     month:windowStats([13,1,1,0,0][i], [9,3,1,0,0][i], [6,0,2,0,0][i], [11,2,1,0,0][i]),
     week:windowStats(0,0,0,0) }
 }));
+players[0].styles = {all:{observedSeconds:123,recordings:1,boostSamples:123,lowBoostPercent:0,
+  boostAverage:82,contactHeightSamples:8,highContactPercent:0,flagSamples:{wall:23,boosting:123},
+  wallPercent:100,boostingPercent:33.33}};
+players[1].styles = {all:{observedSeconds:1000,recordings:4,boostSamples:1000,lowBoostPercent:15.6,
+  boostAverage:60,contactHeightSamples:60,highContactPercent:20}};
+players[2].styles = {all:{observedSeconds:1000,recordings:4,boostSamples:1000,lowBoostPercent:65,
+  boostAverage:24,contactHeightSamples:60,highContactPercent:80}};
+players[4].styles = {all:{observedSeconds:1,recordings:1,boostSamples:1,lowBoostPercent:100,
+  boostAverage:5,contactHeightSamples:1,highContactPercent:100}};
+players[0].styles.all.field = {columns:12,rows:15,touches:[[0,2],[179,6]],occupancy:[[0,3],[179,9]],liveSeconds:3,replaySeconds:9};
+players[0].styles.all.events = {BallHit:8};
+players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,12]],liveSeconds:0,replaySeconds:12}}};
+players[1].months = [{month:"2026-12",goals:8,reported:{goals:4}}];
 const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,
   generatedAt:"2026-12-08T12:00:00Z",players };
+const refreshed = structuredClone(snapshot);
+refreshed.generatedAt = "2026-12-08T12:06:00Z";
+refreshed.players[0].styles.all.lowBoostPercent = 55;
+refreshed.players[0].styles.all.boostAverage = 30;
 
 // This script runs inside the real dashboard at both viewport widths.
 async function check(expectedTeams) {
   const byId = id => document.getElementById(id);
   const verify = (condition,msg) => { if (!condition) throw Error(msg); };
+  const waitForDashboard = () => new Promise(resolve => {
+    if (!byId("dashboard").hidden) return resolve();
+    const observer = new MutationObserver(() => { if (!byId("dashboard").hidden) { observer.disconnect(); resolve(); } });
+    observer.observe(byId("dashboard"),{attributes:true,attributeFilter:["hidden"]});
+  });
   try {
-    if (byId("dashboard").hidden) await new Promise(resolve => {
-      const observer = new MutationObserver(() => { if (!byId("dashboard").hidden) { observer.disconnect(); resolve(); } });
-      observer.observe(byId("dashboard"),{attributes:true,attributeFilter:["hidden"]});
-    });
+    await waitForDashboard();
+    const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
+    change(byId("player"),"1"); change(byId("peer"),"2");
+    change(byId("trend-group"),"months");
+    verify(byId("trend-legend").textContent.includes("12-month average 2"),"monthly chart uses the matching peer window");
+    change(byId("period"),"week");
+    verify(byId("scorecards").textContent.includes("No comparable goals and shots"),"missing conversion shows unavailable coverage");
+    change(byId("period"),"all");
+    document.querySelector('[data-view="field"]').click();
+    verify(byId("field-coverage").textContent.includes("3 seconds out of 123 active car seconds") &&
+      byId("field-coverage").textContent.includes("9 mapped seconds") && byId("zone-bars").textContent.includes("75%"),
+      "field time uses mapped replay and live seconds while identifying measured live coverage");
+    change(byId("player"),"4");
+    verify(byId("zone-bars").textContent.includes("100%") && byId("field-coverage").textContent.includes("12 mapped seconds"),
+      "replay-only field time does not require live observations");
+    change(byId("player"),"1"); change(byId("field-layer"),"touches");
+    verify(byId("field-layer").value === "touches" && byId("field-coverage").textContent.includes("8 contacts mapped"),"touch coverage on the field");
+    verify(byId("zone-bars").textContent.includes("75%"),"six of eight touches in attacking third");
+    byId("field-values").open = true;
+    change(byId("player"),"2");
+    verify(byId("pitch-figure").hidden && !byId("field-empty").hidden,"map and cell values hidden for player without locations");
+    document.querySelector('[data-view="scenarios"]').click();
+    change(byId("scenario"),"boost");
+    const target = byId("target-boost");
+    verify(Number(target.value) === 15.6,"what-if starts at observed boost share");
+    target.value = "20"; target.dispatchEvent(new Event("input",{bubbles:true}));
+    verify(byId("scenario-result").textContent.includes("3.3 min"),"boost scenario projects the selected share of 1000 seconds");
     document.querySelector('[data-view="teams"]').click();
     const size = byId("team-size"), list = byId("best-list");
-    const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
     function checkRoles() {
       for (const side of ["best","worst"]) {
         const cards = byId(side + "-list").children, teams = expectedTeams[size.value][side];
@@ -93,20 +137,57 @@ async function check(expectedTeams) {
     verify(!byId("team-results").hidden && document.documentElement.scrollWidth <= innerWidth,"layout overflow");
     document.querySelector('[data-view="overview"]').click();
     verify(!byId("player").closest("label").hidden,"individual filters restored");
+    document.querySelector('[data-view="playstyle"]').click();
+    change(byId("player"),"1");
+    change(byId("peer"),"2");
+    const habits = byId("habits");
+    const metric = title => [...byId("style-metrics").children].find(card => card.querySelector("h3").textContent === title);
+    verify(metric("On the wall").querySelector("strong").textContent === "23 s confirmed" &&
+      metric("On the wall").textContent.includes("100 s unreported"),"sparse car-state reports distinguish confirmed and unknown seconds");
+    verify(metric("Using boost").querySelector("strong").textContent === "33.3%","fully observed car state reports its time share");
+    verify(metric("Supersonic").querySelector("strong").textContent === "—","unreported state is unavailable");
+    const boostPractice = () => [...habits.querySelectorAll(".practice")].some(card => /boost|pad/i.test(card.textContent));
+    verify(/boost/i.test(habits.textContent) && !boostPractice(),"zero low-boost seconds should not suggest boost practice");
+    verify(!/pick a high touch|review a high touch|find a high touch/i.test(habits.textContent),
+      "a player with zero high contacts should not be asked to review a high touch");
+    const firstHabits = habits.textContent;
+    change(byId("player"),"3");
+    verify(habits.textContent !== firstHabits && boostPractice(),"frequent low boost should produce different coaching");
+    change(byId("player"),"5");
+    verify(!habits.querySelector(".practice"),"a lone boost second or contact cannot establish a habit");
+    change(byId("period"),"week");
+    verify(!boostPractice() && habits.textContent !== firstHabits,"habits should honor the selected telemetry window");
+    change(byId("period"),"all");
+    change(byId("player"),"1"); change(byId("peer"),"2");
+    byId("refresh").click(); await waitForDashboard();
+    verify(/checked again/i.test(byId("updated").textContent) && !boostPractice(),"refresh explains an unchanged shared snapshot");
+    byId("refresh").click(); await waitForDashboard();
+    verify(!byId("playstyle").hidden && byId("player").value==="1" && byId("peer").value==="2" &&
+      byId("period").value==="all" && boostPractice(),"new snapshot updates habits and preserves current filters and tab");
     parent.postMessage("pass " + innerWidth,location.origin);
   } catch (e) { parent.postMessage("fail " + e.message,location.origin); }
 }
-test("team combinations through the dashboard on desktop and mobile", {skip:browser ? false : "Set CHROME_BIN to Chromium or Chrome"}, async t => {
+test("team combinations, player habits and refreshed snapshots on desktop and mobile", {skip:browser ? false : "Set CHROME_BIN to Chromium or Chrome"}, async t => {
+  const loads = new Map();
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,"http://localhost");
     if (url.pathname === "/") {
       res.setHeader("Content-Type","text/html");
       return res.end('<body><script>onmessage=e=>{if(e.origin===location.origin)document.body.append(e.data+";")}</script>' +
-        [1100,360].map(w=>'<iframe style="width:'+w+'px;height:800px;border:0" src="/analytics"></iframe>').join(""));
+        [1100,360].map(w=>'<iframe style="width:'+w+'px;height:800px;border:0" src="/analytics?frame='+w+'"></iframe>').join(""));
     }
     if (url.pathname === "/v2/analytics/data") {
       res.setHeader("Content-Type","application/json");
-      return res.end(JSON.stringify({ snapshot,viewer:"1" }));
+      const frame = new URL(req.headers.referer).searchParams.get("frame");
+      const part = Number(req.headers["x-analytics-part"] || 0);
+      if (part === 0) loads.set(frame, (loads.get(frame) || 0) + 1);
+      const report = loads.get(frame) <= 2 ? snapshot : refreshed;
+      const request = report.generatedAt;
+      if (part === 1 && (req.headers["x-analytics-request"] !== request || req.headers["x-analytics-guild"] !== report.guild.id)) {
+        res.writeHead(409); return res.end("{}");
+      }
+      return res.end(JSON.stringify({snapshot:{...report, players:part===0 ? report.players.slice(0,1) : report.players.slice(1)},
+        viewer:"1",part,parts:2,request}));
     }
     if (url.pathname === "/check.mjs") {
       res.setHeader("Content-Type","text/javascript");
@@ -115,7 +196,8 @@ test("team combinations through the dashboard on desktop and mobile", {skip:brow
     }
     if (url.pathname === "/analytics") {
       res.setHeader("Content-Type","text/html");
-      const html = await readFile(new URL("analytics.html",root),"utf8");
+      // Distinguish the two headless clients at the fixture server.
+      const html = (await readFile(new URL("analytics.html",root),"utf8")).replace('name="referrer" content="no-referrer"', 'name="referrer" content="same-origin"');
       return res.end(html.replace("</body>",'<script type="module" src="/check.mjs"></script></body>'));
     }
     if (!/^\/companion-assets\/[\w.-]+$/.test(url.pathname)) { res.writeHead(404); return res.end(); }

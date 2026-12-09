@@ -1,13 +1,11 @@
-import { counters, styleMetrics, measurement, styleReading, recentGames, monthlySeries, focusAreas, finishingProjection, boostProjection } from "./analytics-math.mjs";
+import { counters, styleMetrics, measurement, styleReading, carStateReading, onFieldHabits, number, pct, plural,
+  recentGames, monthlySeries, monthlyComparison, focusAreas, finishingProjection, boostProjection } from "./analytics-math.mjs";
 import { readSnapshot } from "./analytics-pages.mjs";
 import { boostBandChart, fieldView } from "./analytics-field.mjs";
 import { teamView } from "./analytics-teams.mjs";
 
 const $ = id => document.getElementById(id);
-const number = (value, digits = 1) => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:digits}) : "—";
 const date = (value, options = {month:"short",day:"numeric",year:"numeric"}) => new Date(value).toLocaleDateString(undefined,{...options,timeZone:"UTC"});
-const pct = value => Number.isFinite(value) ? number(value) + "%" : "—";
-const plural = (n, word, pluralWord = word + "s") => number(n,0) + " " + (n === 1 ? word : pluralWord);
 const time = seconds => seconds >= 3600 ? number(seconds / 3600) + " hr" : seconds >= 60 ? number(seconds / 60) + " min" : number(seconds) + " sec";
 const node = (tag, text, css) => {
   const el = document.createElement(tag);
@@ -102,7 +100,9 @@ async function load(ticket) {
 }
 
 function show(data, user) {
-  const previous = snapshot?.guild.id === data.guild.id ? $("player").value : null;
+  const sameGuild = snapshot?.guild.id === data.guild.id;
+  const sameSnapshot = sameGuild && snapshot.generatedAt === data.generatedAt;
+  const previous = sameGuild ? $("player").value : null;
   snapshot = data;
   viewer = user;
   duplicateNames = new Set();
@@ -120,13 +120,14 @@ function show(data, user) {
   $("player").replaceChildren(...sorted.map(p => option(p.id, label(p) + (p.id === viewer ? " (you)" : ""))));
   $("player").value = sorted.find(p => p.id === previous)?.id ?? sorted.find(p => p.id === viewer)?.id ??
     sorted.find(p => p.windows.all.totals.games > 0)?.id ?? sorted[0].id;
-  resetPeers();
+  resetPeers(sameGuild ? $("peer").value : "");
   const notes = [];
   if (data.playerCount > data.players.length) notes.push("Showing " + data.players.length + " of " + data.playerCount + " linked players. The server comparison uses the players shown.");
   if (data.indexing) notes.push("Norm is still indexing historical recordings. The dashboard shows the scoreboards and telemetry processed so far.");
   $("scope-note").textContent = notes.join(" ");
   $("scope-note").hidden = !notes.length;
-  $("updated").textContent = "Snapshot " + new Date(data.generatedAt).toLocaleString() + " · Date filters use UTC.";
+  $("updated").textContent = (sameSnapshot ? "Checked again. " : "") + "Snapshot from " +
+    new Date(data.generatedAt).toLocaleString() + ". Server snapshots are shared for up to 5 minutes. Date filters use UTC.";
   $("gate").hidden = true;
   $("dashboard").hidden = false;
   render();
@@ -135,8 +136,7 @@ function label(player) {
   return duplicateNames.has(player.name)
     ? player.name + " · " + player.id : player.name;
 }
-function resetPeers() {
-  const current = $("peer").value;
+function resetPeers(current = $("peer").value) {
   const peers = snapshot.players.filter(p => p.id !== $("player").value).sort((a,b) => a.name.localeCompare(b.name));
   $("peer").replaceChildren(option("","Server peers"),...peers.map(p => option(p.id,label(p))));
   if (peers.some(p => p.id === current)) $("peer").value = current;
@@ -195,7 +195,8 @@ function overview(state) {
   $("scorecards").replaceChildren(
     card("Recorded games",number(totals.games),plural(totals.finished,"confirmed finish","confirmed finishes")),
     card("Goals / game",number(goals.value,2),plural(goals.samples,"reporting game")),
-    card("Shot conversion",pct(conversion.value),number(shooting.goals) + " goals / " + plural(shooting.shots,"shot")),
+    card("Shot conversion",pct(conversion.value),shooting.games && shooting.goals <= shooting.shots ?
+      number(shooting.goals) + " goals / " + plural(shooting.shots,"shot") : "No comparable goals and shots reported"),
     card("Saves / game",number(saves.value,2),plural(saves.samples,"reporting game"))
   );
   const totalsView = $("basis").value === "total";
@@ -274,9 +275,9 @@ function renderTrend({player,peers,peerLabel,period}) {
   const field = counters[metric];
   $("trend-description").textContent = months ? field + " per reporting game over the latest 12 UTC calendar months." :
     field + " in the latest synced games within this period. The game list includes up to 12 recent games per player.";
-  const reference = measurement(peers,period,metric).value;
+  const reference = months ? monthlyComparison(peers,snapshot.generatedAt,metric) : measurement(peers,period,metric).value;
   $("trend-legend").replaceChildren(node("span",player.name + (months ? " · monthly rate" : " · per game")));
-  if (reference !== null) $("trend-legend").append(node("span",peerLabel + " · period average " + number(reference,2)));
+  if (reference !== null) $("trend-legend").append(node("span",peerLabel + (months ? " · 12-month average " : " · period average ") + number(reference,2)));
   const any = series.some(row => Number.isFinite(row.value));
   $("chart-space").hidden = !any;
   $("chart-empty").hidden = any;
@@ -361,35 +362,44 @@ function inspectPoint(index) {
   drawChart();
 }
 
+function carStateText({active, known, observed, exact}) {
+  if (!known) return "—";
+  const prefix = exact ? "" : "≈";
+  if (known === observed) return prefix + pct(active * 100 / known);
+  return prefix + number(active,0) + " s confirmed";
+}
+
 function playstyle({player,peers,peerLabel,period}) {
   boostBandChart({player,peers,peerLabel,period});
   const style = player.styles?.[period];
   const covered = style?.observedSeconds ?? 0;
   const stamp = style?.from && style?.to ? " · " + date(style.from) + " – " + date(style.to) : "";
-  $("style-coverage").textContent = covered ? time(covered) + " of observed play across " + plural(style.recordings,"recording segment") + stamp +
-    ". Each second contributes at most one active car frame per recording. Time shares use frames that reported the measurement." :
-    "No active car samples have been indexed for this player in the selected period. Scoreboard data and recorded events can still be available.";
+  $("style-coverage").textContent = covered ? time(covered) + " of live-feed play across " + plural(style.recordings,"recording segment") + stamp +
+    ". When a car state has gaps, its card shows how many seconds the game confirmed it was active. Saved replay paths appear in Field map." :
+    "No live car samples for this player in the selected period. Saved replays can still contribute scoreboards and field maps.";
   $("style-metrics").replaceChildren(...styleMetrics.map(spec => {
-    const own = styleReading([player],period,spec), other = styleReading(peers,period,spec);
-    const display = value => value === null ? "—" : number(value) + spec.unit;
     const item = node("section",undefined,"style-card");
-    item.append(node("h3",spec.title,"metric-label"),node("strong",display(own.value),"metric-number"),
-      node("small",peerLabel + " · " + display(other.value)),node("small",plural(own.samples,spec.source?.startsWith("contact") ? "contact" : "observed second") + " for " + player.name));
+    item.append(node("h3",spec.title,"metric-label"));
+    if (spec.flag) {
+      const own = carStateReading([player],period,spec), other = carStateReading(peers,period,spec);
+      const peerShare = other.known && other.known < other.observed ?
+        "seen in " + pct(other.active*100/other.observed) + " of " + number(other.observed,0) + " s" : carStateText(other);
+      const coverage = (own.known && own.observed > own.known ? "Seen in " + pct(own.active*100/own.observed) + " of " : "") +
+        plural(own.observed,"observed second") + (own.observed > own.known ? " · " + number(own.observed-own.known,0) + " s unreported" : "");
+      item.append(node("strong",carStateText(own),"metric-number"),node("small",peerLabel + " · " + peerShare),
+        node("small",coverage));
+    } else {
+      const own = styleReading([player],period,spec), other = styleReading(peers,period,spec);
+      const display = value => value === null ? "—" : spec.unit === "%" ? pct(value) : number(value) + spec.unit;
+      const count = spec.source.startsWith("contact") ? plural(own.samples,"measured contact") :
+        number(own.samples,0) + " of " + plural(covered,"observed second");
+      item.append(node("strong",display(own.value),"metric-number"),node("small",peerLabel + " · " + display(other.value)),
+        node("small",count + " for " + player.name));
+    }
     return item;
   }));
-  const habits = [];
-  if (style?.boostSamples > 0 && Number.isFinite(style.lowBoostPercent)) {
-    const peersLow = styleReading(peers,period,styleMetrics.find(spec => spec.key === "lowBoostPercent"));
-    const compare = peersLow.value !== null ? " The comparison is " + pct(peersLow.value) + "." : "";
-    habits.push(insight("Boost management","Plan the route back", player.name + " held less than 25 boost in " + pct(style.lowBoostPercent) +
-      " of " + plural(style.boostSamples,"observed second") + "." + compare +
-      " Review a low-boost rotation and count the small pads you could collect while covering the play.",true));
-  }
-  if (style?.contactHeightSamples > 0 && Number.isFinite(style.highContactPercent)) {
-    habits.push(insight("Ball contact","Review the first touch",pct(style.highContactPercent) + " of " + plural(style.contactHeightSamples,"reported contact") +
-      " occurred at least 300 game units above the field. Pick a high touch in a replay and check whether your next touch or a teammate’s follow-up was available."));
-  }
-  if (!habits.length) habits.push(node("p","Boost or touch measurements will unlock a more specific practice suggestion.","empty"));
+  const habits = onFieldHabits({player,peers,peerLabel,period}).map(card => insight(card.tag,card.title,card.body,card.practice));
+  if (!habits.length) habits.push(node("p","No boost readings or measured touch heights for this player in this period.","empty"));
   $("habits").replaceChildren(...habits);
   const events = Object.entries(style?.events ?? {}).filter(([,count]) => Number.isFinite(count) && count > 0)
     .sort(([nameA,countA],[nameB,countB]) => countB-countA || nameA.localeCompare(nameB));
@@ -445,17 +455,16 @@ function scenarios({player,period}) {
       projection("Expected goals over "+plural(games,"game"),number(result.projected,2),
         number(result.shots,2)+" shots per game × "+pct(result.conversion*100)+" conversion × "+games+
         " games. The observed baseline gives "+number(result.baseline,2)+" goals ("+change(difference)+" projected change).",
-        "Baseline uses "+plural(shooting.games,"game")+" reporting both goals and shots. Chance quality and match conditions are held constant.");
+        "Baseline uses "+plural(shooting.games,"game")+" with comparable goal and shot counts. Chance quality and match conditions are held constant.");
     };
   } else {
-    const start=Math.max(0,Math.round(style.lowBoostPercent)-5);
-    inputs.replaceChildren(slider("target-boost","Target time below 25 boost",0,100,1,start,pct));
+    inputs.replaceChildren(slider("target-boost","Target time below 25 boost",0,100,.01,style.lowBoostPercent,pct));
     update=() => {
       const target=Number($("target-boost").value), result=boostProjection(style,target);
       projection("Projected low-boost time",time(result.projected),
         "Over the same "+time(style.boostSamples)+" with reported boost, the observed "+pct(style.lowBoostPercent)+
         " corresponds to about "+time(result.baseline)+". Your target is "+pct(target)+".",
-        "This changes only the share of sampled seconds below 25 boost. Use it as a pad-routing practice target.");
+        "Move the slider to explore how a different share would change the time spent below 25 boost.");
     };
   }
   for (const input of inputs.querySelectorAll("input")) input.addEventListener("input",update);

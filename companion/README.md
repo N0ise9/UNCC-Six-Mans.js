@@ -20,7 +20,7 @@ Choose **Open server analytics** under **Discord sync** in the paired companion.
 
 Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Recent games identify scoreboards from saved replays and games with both sources. Each rate shows how much usable data went into it.
 
-The **Play style** tab uses one active car sample per recorded second so players at different capture rates can compare boost and movement. Contact measurements and credited events come from the game feed. The overview suggests practice drills when there is enough evidence. The **What if?** tab lets you change shot volume, conversion or time spent low on boost and see the projected change over a fixed amount of play.
+The **Play style** tab uses one active car sample per recorded second. Rocket League can omit car states such as boosting or supersonic. The dashboard shows confirmed active seconds and missing coverage for those recordings. Boost and contact cards describe the selected player’s measurements. A pad-routing drill requires at least two minutes of boost readings on each side covering at least 80% of observed time, with the player below 25 boost for at least a quarter of their readings and ten percentage points more often than the comparison. The **What if?** tab lets you vary shot volume, conversion or low-boost time over a fixed amount of play.
 
 Norm builds reports from PostgreSQL when someone opens the dashboard. The relay reuses a report for five minutes. If a browser session expires, open a new link from the app or Discord. Local-only recordings stay on the player's PC.
 

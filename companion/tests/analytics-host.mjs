@@ -128,6 +128,13 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.equal(all.speedAverage,500);
     assert.equal(week.flagSamples.ground,1);
     assert.equal(week.groundPercent,0);
+    // False and absent are distinct, including on older indexed observations.
+    assert.deepEqual(week.flagTrueSeconds,{boosting:0,ground:0,wall:0,powerslide:0,supersonic:1});
+    assert.equal(week.flagSamples.supersonic,1);
+    assert.equal(week.flagSamples.boosting,1);
+    assert.equal(week.flagSamples.wall,0);
+    assert.equal(week.lowBoostSeconds,1);
+    assert.equal(week.highContactCount,1);
     assert.equal(week.supersonicPercent,100);
     assert.equal(week.boostingPercent,0);
     assert.equal(all.boostingPercent,50);

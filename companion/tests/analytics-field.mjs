@@ -169,6 +169,28 @@ export async function testFieldAnalytics({admin, writer, migrate, indexAnalytics
     await migrate('08-field-analytics.sql');
     assert.equal(await indexAnalyticsPage(writer),false,'Replaying the migration must not reset a completed backfill');
     assert.ok(analyticsPages(indexed).every(page => Buffer.byteLength(JSON.stringify(page)) < 950000));
+    const timed = randomUUID(), timedUser = '150000000000000008', timedCapture = randomUUID();
+    await player(timed,away,timedUser);
+    const car = {TeamNum:0,Location:position(0,0),Boost:80};
+    const contact = (seq,ms) => ({capture:timedCapture,seq,record:{
+      kind:'BallHit',utc:time(0,ms),Location:position(0,0,400)
+    }});
+    await archive(timed,[
+      sample(timedCapture,1,7,86399500,car), // Immediately before this week's UTC window.
+      sample(timedCapture,2,0,10000,car),sample(timedCapture,3,0,11000,car),contact(4,11000),
+      sample(timedCapture,5,0,22000,car),sample(timedCapture,6,0,23000,car),contact(7,23000),
+      sample(timedCapture,8,0,60000,car),sample(timedCapture,9,-1,1000,car)
+    ]);
+    await drain();
+    const atSnapshot = await buildRocketAnalytics(writer,away,'Fixture',time(0,20000));
+    const stats = atSnapshot.players.find(p=>p.id===timedUser).styles;
+    assert.equal(stats.all.observedSeconds,3);
+    assert.equal(stats.week.observedSeconds,2);
+    assert.equal(stats.week.contactHeightSamples,1);
+    assert.equal(stats.week.to,time(0,11000));
+    assert.equal(count(stats.week.field.occupancy),2);
+    assert.equal(count(stats.week.field.touches),1);
+    assert.deepEqual(stats.week.field.routes.map(r => r.points.length),[2]);
     console.info('Rocket League field analytics passed populated-schema upgrade, both feed formats, rotation continuity and server isolation.');
   } finally {
     await admin.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away]]);

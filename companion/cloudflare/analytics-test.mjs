@@ -94,6 +94,18 @@ try {
   await page(second, 503, beta);
   const sameGuild = await redeem(await open(alpha, other), alpha);
   assert.deepEqual((await page(sameGuild, 200)).data.viewer, other);
+  assert.equal((await admin("pull", { analytics: true })).analytics, undefined);
+  await db.prepare(`UPDATE analytics_snapshots SET expires=0 WHERE guild='${alpha}'`).run();
+  await page(own, 202, alpha);
+  await page(sameGuild, 202, alpha);
+  const refreshJob = (await admin("pull", { analytics:true })).analytics;
+  assert.equal(refreshJob.guild,alpha);
+  assert.notEqual(refreshJob.request,a.request);
+  assert.equal((await admin("pull", { analytics:true })).analytics,undefined);
+  const refreshed = {...snapshot,generatedAt:"2026-12-09T06:05:00Z"};
+  await result(refreshJob,refreshed);
+  assert.deepEqual((await page(own,200,alpha)).data.snapshot,refreshed);
+  assert.deepEqual((await page(sameGuild,200,alpha)).data.snapshot,refreshed);
   await call("/v1/admin/revoke", 200, { body: { link: paired.link }, token: key });
   await page(own, 401);
   await page(sameGuild, 202);

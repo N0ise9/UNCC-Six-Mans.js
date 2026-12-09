@@ -2,16 +2,25 @@ export const periods = { all: 0, week: 7, month: 30, quarter: 90 };
 export const counters = { goals: "Goals", shots: "Shots", assists: "Assists", saves: "Saves", touches: "Touches", demos: "Demos", score: "Score" };
 export const styleMetrics = [
   { key: "boostAverage", title: "Average boost", source: "boostSamples", unit: "/100" },
-  { key: "lowBoostPercent", title: "Time below 25 boost", source: "boostSamples", unit: "%" },
-  { key: "speedAverage", title: "Car speed", source: "speedSamples", unit: " game units" },
+  { key: "lowBoostPercent", title: "Time below 25 boost", source: "boostSamples", count: "lowBoostSeconds", unit: "%" },
+  { key: "speedAverage", title: "Reported car speed", source: "speedSamples", unit: "" },
   { key: "supersonicPercent", title: "Supersonic", flag: "supersonic", unit: "%" },
-  { key: "groundPercent", title: "On the ground", flag: "ground", unit: "%" },
+  { key: "groundPercent", title: "Wheels in contact", flag: "ground", unit: "%" },
   { key: "wallPercent", title: "On the wall", flag: "wall", unit: "%" },
   { key: "boostingPercent", title: "Using boost", flag: "boosting", unit: "%" },
   { key: "powerslidePercent", title: "Powersliding", flag: "powerslide", unit: "%" },
-  { key: "contactSpeedAverage", title: "Post-hit ball speed", source: "contactSpeedSamples", unit: " game units" },
-  { key: "highContactPercent", title: "Touches at 300+ units high", source: "contactHeightSamples", unit: "%" },
+  { key: "contactSpeedAverage", title: "Reported post-hit ball speed", source: "contactSpeedSamples", unit: "" },
+  { key: "highContactPercent", title: "Touches at 300+ units high", source: "contactHeightSamples", count: "highContactCount", unit: "%" },
 ];
+
+export const number = (value, digits = 1) => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:digits}) : "—";
+export function pct(value) {
+  if (!Number.isFinite(value)) return "—";
+  if (value > 0 && value < .05) return "<0.1%";
+  if (value >= 99.95 && value < 100) return ">99.9%";
+  return number(value) + "%";
+}
+export const plural = (n, word, pluralWord = word + "s") => number(n,0) + " " + (n === 1 ? word : pluralWord);
 
 export function ratio(numerator, denominator) {
   return Number.isFinite(numerator) && denominator > 0 ? numerator / denominator : null;
@@ -25,6 +34,7 @@ export function measurement(players, period, metric) {
     if (!window) continue;
     const value = metric === "conversion" ? window.shooting?.goals : window.totals?.[metric];
     const count = metric === "conversion" ? window.shooting?.shots : window.reported?.[metric];
+    if (metric === "conversion" && (value > count || !window.shooting?.games)) continue;
     if (Number.isFinite(value) && (count > 0 || (metric === "conversion" && count === 0 && window.shooting?.games > 0))) {
       sum += value;
       samples += count;
@@ -41,11 +51,84 @@ export function styleReading(players, period, spec) {
     const value = style?.[spec.key];
     const count = spec.flag ? style?.flagSamples?.[spec.flag] : style?.[spec.source];
     if (Number.isFinite(value) && count > 0) {
-      sum += value * count;
+      const hits = style?.[spec.count];
+      sum += Number.isSafeInteger(hits) && hits >= 0 && hits <= count ? 100 * hits : value * count;
       samples += count;
     }
   }
   return { samples, value: ratio(sum, samples) };
+}
+
+// Older snapshots contain percentages rounded to two decimals. Below 10,000 samples the
+// original integer count is recoverable. Larger snapshots can only support an estimate.
+function countFromShare(exact, percent, samples) {
+  if (Number.isSafeInteger(exact) && exact >= 0 && exact <= samples) return {count:exact, exact:true};
+  return {count:Math.round(samples * percent / 100), exact:samples < 10000};
+}
+
+export function carStateReading(players, period, spec) {
+  let active = 0, known = 0, observed = 0, exact = true;
+  for (const player of players) {
+    const style = player.styles?.[period];
+    if (!style) continue;
+    const samples = style.flagSamples?.[spec.flag];
+    observed += Math.max(style.observedSeconds ?? 0, samples ?? 0);
+    if (!(samples > 0) || !Number.isFinite(style[spec.key])) continue;
+    const count = countFromShare(style.flagTrueSeconds?.[spec.flag], style[spec.key], samples);
+    active += count.count;
+    known += samples;
+    exact = exact && count.exact;
+  }
+  return {active, known, observed, exact};
+}
+
+export function onFieldHabits({player, peers, peerLabel, period}) {
+  const style = player.styles?.[period];
+  const cards = [];
+  if (style?.boostSamples > 0 && Number.isFinite(style.lowBoostPercent)) {
+    const seconds = style.boostSamples, low = style.lowBoostPercent;
+    const own = countFromShare(style.lowBoostSeconds,low,seconds);
+    const sample = plural(seconds,"measured second");
+    let body = own.exact && own.count === 0 ? player.name + " had at least 25 boost in all " + sample + "." :
+      player.name + " spent " + (own.exact ? pct(100*own.count/seconds) : "about " + pct(low)) + " of " + sample + " below 25 boost.";
+    const peersLow = styleReading(peers,period,styleMetrics.find(spec => spec.key === "lowBoostPercent"));
+    const peerTime = peers.reduce((sum,p) => sum + (p.styles?.[period]?.observedSeconds ?? p.styles?.[period]?.boostSamples ?? 0),0);
+    const comparable = peersLow.samples >= 120 && peersLow.samples >= peerTime * .8;
+    if (comparable) body += " For " + peerLabel + ", time below 25 was " + pct(peersLow.value) + ".";
+    const enough = seconds >= 120 && seconds >= (style.observedSeconds ?? seconds) * .8;
+    const practice = enough && comparable && low >= 25 && low - peersLow.value >= 10;
+    let title = "Boost in this sample";
+    if (enough && low <= 10) {
+      title = "Boost stayed available";
+      const bands = style.boostBands;
+      if (Array.isArray(bands) && bands.length === 4 && bands.reduce((a,b) => a+b,0) === seconds && bands[3] >= seconds * .6) {
+        title = "Usually at 75 boost or more";
+        body += " " + plural(bands[3],"second") + " were in the 75–100 range.";
+      }
+    } else if (practice) {
+      title = "Review low-boost rotations";
+      body += " Find a return to defense below 25 boost and check which small pads were on your route.";
+    } else if (enough && low >= 25) title = "Time spent low on boost";
+    cards.push({tag:"Boost management", title, body, practice});
+  }
+  if (style?.contactHeightSamples > 0 && Number.isFinite(style.highContactPercent)) {
+    const samples = style.contactHeightSamples, high = style.highContactPercent;
+    const hits = countFromShare(style.highContactCount,high,samples);
+    const measured = plural(samples,"measured contact");
+    let body = player.name + " made " + (hits.exact ? number(hits.count,0) + " of " + measured : "about " + pct(high) + " of " + measured) +
+      " at least 300 game units above the field.";
+    if (hits.exact && hits.count === 0) body = player.name + "’s " + measured + (samples === 1 ? " was" : " were all") + " below 300 game units.";
+    let title = "Contact height in this sample";
+    if (samples >= 12) {
+      if (high <= 20) title = "Mostly lower touches";
+      else if (high >= 60) title = "Mostly higher touches";
+      else title = "A mix of contact heights";
+      const example = high >= 60 ? "higher" : "lower";
+      body += " Watch a " + example + " touch and see who reached the ball next.";
+    }
+    cards.push({tag:"Ball contact", title, body, practice:false});
+  }
+  return cards;
 }
 
 export function recentGames(player, period, generatedAt) {
@@ -67,6 +150,18 @@ export function monthlySeries(player, generatedAt, metric) {
     const row = data.get(month);
     return { at: date.toISOString(), value: ratio(row?.[metric], row?.reported?.[metric]), count: row?.reported?.[metric] ?? 0 };
   });
+}
+
+export function monthlyComparison(players, generatedAt, metric) {
+  let total = 0, games = 0;
+  for (const player of players) {
+    for (const month of monthlySeries(player, generatedAt, metric)) {
+      if (month.value === null) continue;
+      total += month.value * month.count;
+      games += month.count;
+    }
+  }
+  return ratio(total, games);
 }
 
 export function focusAreas(player, peers, period) {

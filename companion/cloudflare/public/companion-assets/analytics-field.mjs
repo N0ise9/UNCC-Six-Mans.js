@@ -96,10 +96,10 @@ export function boostBandChart({player,peers,peerLabel,period}) {
   const own=boostBands([player.styles?.[period]]), peer=boostBands(peers.map(p=>p.styles?.[period]));
   const caption=$("boost-bands-caption"),legend=$("boost-bands-legend"),chart=$("boost-bands");
   if (!own.total && !peer.total) {
-    caption.textContent="No boost readings have been indexed for this comparison in the selected period.";
+    caption.textContent="Boost-level bands are unavailable for this comparison in the selected period.";
     legend.replaceChildren();chart.replaceChildren();return;
   }
-  caption.textContent="Share of sampled time at each boost level. "+player.name+" has "+plural(own.total,"reported second")+", compared with "+
+  caption.textContent="Share of seconds with a recorded boost-level band. "+player.name+" has "+plural(own.total,"second")+", compared with "+
     plural(peer.total,"second")+" for "+peerLabel+".";
   legend.replaceChildren(element("span",player.name),element("span",peerLabel));
   chart.replaceChildren(...["0–24 boost","25–49 boost","50–74 boost","75–100 boost"].map((name,i)=>
@@ -237,9 +237,10 @@ export function fieldView() {
     $("route-controls").hidden=layer!=="routes" || !routes.length;
     $("field-scale").hidden=layer==="routes";
     $("field-help").hidden=layer==="routes";
-    const coverage=key==="occupancy" ? plural(own.total,"mapped second")+" · "+
-      plural(style?.field?.liveSeconds ?? 0,"live second")+" · "+plural(style?.field?.replaySeconds ?? 0,"replay second")+
-      ". The live feed reported "+plural(own.known,"active car second")+"." :
+    const coverage=key==="occupancy" ? plural(own.total,"mapped second")+"."+
+      (own.known ? " Live positions cover "+plural(style?.field?.liveSeconds ?? 0,"second")+" out of "+
+        plural(own.known,"active car second")+" observed live." : "")+
+      (style?.field?.replaySeconds ? " Saved replays contribute "+plural(style.field.replaySeconds,"mapped second")+"." : "") :
       plural(own.total,layers[key].unit)+" mapped"+(own.known>=own.total ? " out of "+plural(own.known,layers[key].metric) : "")+".";
     const overlap=key==="occupancy" && style?.field?.liveSeconds>0 && style?.field?.replaySeconds>0 ?
       " If a replay overlaps a live recording, both recordings can contribute a sample for that second." : "";

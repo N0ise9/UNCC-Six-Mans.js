@@ -45,9 +45,9 @@ period_totals AS (
     'totals',jsonb_build_object('games',count(g.game),'finished',count(g.game) FILTER (WHERE g.finished),
       ${fields(counters, key => `sum(g.${key})`)}),
     'reported',jsonb_build_object(${fields(counters, key => `count(g.${key})`)}),
-    'shooting',jsonb_build_object('games',count(*) FILTER (WHERE goals IS NOT NULL AND shots IS NOT NULL),
-      'goals',coalesce(sum(goals) FILTER (WHERE shots IS NOT NULL),0),
-      'shots',coalesce(sum(shots) FILTER (WHERE goals IS NOT NULL),0))) AS result
+    'shooting',jsonb_build_object('games',count(*) FILTER (WHERE goals<=shots),
+      'goals',coalesce(sum(goals) FILTER (WHERE goals<=shots),0),
+      'shots',coalesce(sum(shots) FILTER (WHERE goals<=shots),0))) AS result
   FROM members m CROSS JOIN periods p LEFT JOIN games g ON g.member_id=m.id AND
     (p.days IS NULL OR g.day >= ($2::timestamptz AT TIME ZONE 'UTC')::date - (p.days - 1))
   GROUP BY m.id,p.period
@@ -74,29 +74,41 @@ SELECT m.discord_id,m.discord_username,m.steam_name,w.windows,
 FROM members m JOIN windows w ON w.id=m.id LEFT JOIN recent r ON r.member_id=m.id
 LEFT JOIN trends t ON t.member_id=m.id ORDER BY r.latest_at DESC NULLS LAST,m.discord_id`;
 
-export async function buildRocketAnalytics(pool: Pool, guild: string, guildName?: string) {
-  const generatedAt = new Date().toISOString();
-  const scores = await pool.query<PlayerScoreboard>(scoreboardSql, [guild, generatedAt]);
-  const telemetry = await readAnalyticsTelemetry(pool, guild);
-  const indexing = await analyticsIndexPending(pool, guild);
-  const empty = emptyAnalyticsStyle();
-  const players = scores.rows.map(row => ({
-    id: row.discord_id,
-    months: row.months,
-    name: row.discord_username || row.steam_name || row.discord_id,
-    recent: row.recent,
-    steamName: row.steam_name,
-    styles: telemetry.get(row.discord_id) ?? { all: empty, month: empty, quarter: empty, week: empty },
-    windows: row.windows,
-  }));
-  return {
-    generatedAt,
-    guild: { id: guild, name: guildName?.trim().slice(0, 100) || "Discord server" },
-    indexing,
-    playerCount: players.length,
-    players,
-    version: 1 as const,
-  };
+export async function buildRocketAnalytics(
+  pool: Pool, guild: string, guildName?: string, generatedAt = new Date().toISOString()
+) {
+  const client = await pool.connect();
+  try {
+    // An upload or indexing pass may commit while a large roster's scoreboards and maps are being read.
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const scores = await client.query<PlayerScoreboard>(scoreboardSql, [guild, generatedAt]);
+    const telemetry = await readAnalyticsTelemetry(client, guild, generatedAt);
+    const indexing = await analyticsIndexPending(client, guild);
+    const empty = emptyAnalyticsStyle();
+    const players = scores.rows.map(row => ({
+      id: row.discord_id,
+      months: row.months,
+      name: row.discord_username || row.steam_name || row.discord_id,
+      recent: row.recent,
+      steamName: row.steam_name,
+      styles: telemetry.get(row.discord_id) ?? { all: empty, month: empty, quarter: empty, week: empty },
+      windows: row.windows,
+    }));
+    await client.query("COMMIT");
+    return {
+      generatedAt,
+      guild: { id: guild, name: guildName?.trim().slice(0, 100) || "Discord server" },
+      indexing,
+      playerCount: players.length,
+      players,
+      version: 1 as const,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 type Snapshot = Awaited<ReturnType<typeof buildRocketAnalytics>>;
