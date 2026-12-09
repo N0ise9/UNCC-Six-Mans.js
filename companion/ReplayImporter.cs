@@ -27,9 +27,10 @@ namespace NormCompanion
         private DateTime? since, initialWatchFrom;
         private bool preferenceLoaded;
 
+        private readonly Action<string,string,string,string,bool,CancellationToken> seriesImport;
         internal ReplayImporter(string root, string demos, Func<string> owner, Func<string> pairing,
             Func<string,string,string,string> queue, Func<string,string,CancellationToken,string> read = null,
-            TimeSpan? interval = null)
+            TimeSpan? interval = null, Action<string,string,string,string,bool,CancellationToken> seriesImport = null)
         {
             this.root = Path.Combine(root, "replay-import");
             replayFolders = String.Equals(Path.GetFileName(demos), "Demos", StringComparison.OrdinalIgnoreCase)
@@ -39,6 +40,7 @@ namespace NormCompanion
             this.pairing = pairing;
             this.queue = queue;
             this.read = read ?? ReplayReader.Read;
+            this.seriesImport = seriesImport;
             this.interval = interval ?? TimeSpan.FromSeconds(20);
             worker = Task.Run((Func<Task>)RunAsync);
         }
@@ -248,6 +250,7 @@ namespace NormCompanion
                 receipt = Path.Combine(current,"coaching-receipts",revision);
                 if (File.Exists(receipt))
                 {
+                    if (File.Exists(receipt+".seriespending")) File.Delete(receipt+".seriespending");
                     if (manual) SetStatus(current,File.ReadAllText(receipt));
                     return true;
                 }
@@ -272,13 +275,34 @@ namespace NormCompanion
                     }
                     try
                     {
-                        SetStatus(current,"Reading saved replay…");
-                        var json = read(id,path,cancellation.Token);
-                        cancellation.Token.ThrowIfCancellationRequested();
-                        if (!Active(current,!manual)) return false;
-                        string result = json == null ? "Linked player not found in that replay." : queue(id,binding,json);
-                        if (result == null) throw new IOException("Replay handoff unavailable.");
+                        string result, metadata = null;
+                        string staged = receipt + ".seriespending";
+                        if (File.Exists(staged))
+                        {
+                            var saved = File.ReadAllLines(staged);
+                            if (saved.Length!=2) throw new InvalidDataException("Invalid staged replay handoff.");
+                            result = saved[0];
+                            metadata = saved[1];
+                        }
+                        else
+                        {
+                            SetStatus(current,"Reading saved replay…");
+                            var json = read(id,path,cancellation.Token);
+                            cancellation.Token.ThrowIfCancellationRequested();
+                            if (!Active(current,!manual)) return false;
+                            result = json == null ? "Linked player not found in that replay." : queue(id,binding,json);
+                            if (result == null) throw new IOException("Replay handoff unavailable.");
+                            if (json != null && seriesImport != null) metadata = ReplayUpload.SeriesMetadata(json);
+                            if (metadata != null) ReplayPreferenceFile.Write(staged,result+"\n"+metadata);
+                        }
+                        if (metadata != null && seriesImport != null)
+                        {
+                            bool originalFolder = Array.Exists(replayFolders,folder => String.Equals(Path.GetFullPath(folder),
+                                info.DirectoryName,StringComparison.OrdinalIgnoreCase));
+                            seriesImport(id,binding,path,metadata,originalFolder,cancellation.Token);
+                        }
                         ReplayPreferenceFile.Write(receipt,result);
+                        if (File.Exists(staged)) File.Delete(staged);
                         lock (gate) if (current == scope)
                         {
                             if (pendingUpgrades != null) pendingUpgrades.Remove(revision);
@@ -291,6 +315,15 @@ namespace NormCompanion
                 }
             }
             catch (OperationCanceledException) { return false; }
+            catch (PendingSeriesException pending)
+            {
+                lock (gate) if (current==scope && receipt!=null)
+                {
+                    retry[receipt] = pending.RetryAt;
+                    status = "Personal replay queued. Checking for a Norm series.";
+                }
+                return false;
+            }
             catch (Exception ex)
             {
                 if (!IsFileError(ex) && !(ex is UnsupportedReplayException) && !(ex is InvalidOperationException) &&

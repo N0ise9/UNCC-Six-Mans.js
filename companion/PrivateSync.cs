@@ -43,6 +43,11 @@ namespace NormCompanion
         private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck, nextMechanicsCheck, nextBoostCheck, nextCoachingCheck;
         private bool pairing, disposed;
         private int nextReplayLane;
+        private SeriesScope[] seriesScopes = new SeriesScope[0];
+        private DateTime scopeRefresh, scopesValidThrough, scopesFetched, seriesActivity, nextSeriesUpload;
+        private string scopeSession;
+        private bool legacySeriesRelay;
+        private DateTime lastStartCleanup;
         private string message = "Private sync is off.";
 
         private sealed class Device
@@ -398,9 +403,10 @@ namespace NormCompanion
             int mechanicsPending = queue.Sent.Count(CaptureOutbox.IsReplayMechanics);
             int boostPending = queue.Sent.Count(CaptureOutbox.IsReplayBoost);
             int coachingPending = queue.Sent.Count(CaptureOutbox.IsReplayCoaching);
-            int extraPending = queue.Sent.Count(CaptureOutbox.IsReplaySummary) + mechanicsPending + boostPending + coachingPending;
+            int seriesPending = queue.Sent.Count(CaptureOutbox.IsSeries);
+            int extraPending = queue.Sent.Count(CaptureOutbox.IsReplaySummary) + mechanicsPending + boostPending + coachingPending + seriesPending;
             string prefix = Path.Combine(directory, active.Id + "-replay-");
-            string[] tags = {"summary-", "", "mechanics-", "pads-", "review-"};
+            string[] tags = {"summary-", "", "mechanics-", "pads-", "review-", "series-"};
             for (int offset = 0; offset < tags.Length; offset++)
             {
                 int lane = (nextReplayLane + offset) % tags.Length;
@@ -409,6 +415,7 @@ namespace NormCompanion
                 if (lane == 2 && (now < nextMechanicsCheck || mechanicsPending >= 2)) continue;
                 if (lane == 3 && (now < nextBoostCheck || boostPending >= 2)) continue;
                 if (lane == 4 && (now < nextCoachingCheck || coachingPending >= 2)) continue;
+                if (lane == 5 && (now < nextSeriesUpload || seriesPending >= 2)) continue;
                 string tag = tags[lane];
                 // The capture UUID starts with a lowercase hexadecimal digit on every lane.
                 string ready = queue.Ready.GetViewBetween(prefix + tag + "0", prefix + tag + "g").Min;
@@ -470,6 +477,7 @@ namespace NormCompanion
                     {
                         await ReceiptsAsync(active, sent, token).ConfigureAwait(false);
                     }
+                    if (active != null) await RefreshSeriesScopes(active,token).ConfigureAwait(false);
                     string upload = null;
                     lock (gate)
                     {
@@ -565,6 +573,17 @@ namespace NormCompanion
             lock (gate)
             {
                 if (disposed || device != active) return false;
+                if (reply.StatusCode == HttpStatusCode.Forbidden && uploadPath != null && CaptureOutbox.IsSeries(uploadPath))
+                {
+                    // A missing or expired series grant does not revoke personal recording or its receipts.
+                    if (File.GetLastWriteTimeUtc(uploadPath) < DateTime.UtcNow.AddDays(-30))
+                    {
+                        queue.Update(uploadPath,"rejected");
+                        message = "An expired series batch was declined. Its local copy has been retained.";
+                    }
+                    else nextSeriesUpload = DateTime.UtcNow.AddMinutes(15);
+                    return false;
+                }
                 if ((int)reply.StatusCode == 401 || (int)reply.StatusCode == 403)
                 {
                     if (invalidDevice && active.Protocol == 2)
@@ -578,6 +597,11 @@ namespace NormCompanion
                 }
                 if ((int)reply.StatusCode == 404 || (int)reply.StatusCode == 405 || (int)reply.StatusCode == 426)
                 {
+                    if (uploadPath != null && CaptureOutbox.IsSeries(uploadPath))
+                    {
+                        nextSeriesUpload = DateTime.UtcNow.AddMinutes(15);
+                        return false;
+                    }
                     if (uploadPath != null && CaptureOutbox.IsReplayCoaching(uploadPath))
                     {
                         nextCoachingCheck = DateTime.UtcNow.AddMinutes(15);
@@ -628,7 +652,8 @@ namespace NormCompanion
         {
             var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-            string endpoint = CaptureOutbox.IsReplayCoaching(path) ? "/v6/replay-batches/" :
+            string endpoint = CaptureOutbox.IsSeries(path) ? "/v7/series-batches/" :
+                CaptureOutbox.IsReplayCoaching(path) ? "/v6/replay-batches/" :
                 CaptureOutbox.IsReplayBoost(path) ? "/v5/replay-batches/" :
                 CaptureOutbox.IsReplayMechanics(path) ? "/v4/replay-batches/" :
                 CaptureOutbox.IsReplaySummary(path) ? "/v3/replay-batches/" :
@@ -652,7 +677,7 @@ namespace NormCompanion
                     if (CaptureOutbox.IsReplay(path))
                         nextReplayLane = CaptureOutbox.IsReplaySummary(path) ? 1 :
                             CaptureOutbox.IsReplayMechanics(path) ? 3 : CaptureOutbox.IsReplayBoost(path) ? 4 :
-                            CaptureOutbox.IsReplayCoaching(path) ? 0 : 2;
+                            CaptureOutbox.IsReplayCoaching(path) ? 5 : CaptureOutbox.IsSeries(path) ? 0 : 2;
                     if (expected == "pending" && queue.Sent.Count == 1) lastReceipt = DateTime.UtcNow;
                     message = expected == "pending" ? "Batch received by relay. Waiting for Norm to save it." :
                               expected == "committed" ? "Norm confirmed storage of a private batch." :
@@ -731,7 +756,7 @@ namespace NormCompanion
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
             File.Delete(Path.Combine(directory, "trimmed"));
-            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "retained", "proof", "tmp", "pace", "backoff", "replayqueued" })
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "retained", "proof", "tmp", "pace", "backoff", "replayqueued", "seriesstart" })
                 foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 
@@ -740,6 +765,11 @@ namespace NormCompanion
             consent.Cancel();
             consent = new CancellationTokenSource();
             device = null;
+            seriesScopes = new SeriesScope[0];
+            scopesValidThrough = scopeRefresh = scopesFetched = seriesActivity = nextSeriesUpload = DateTime.MinValue;
+            scopeSession = null;
+            legacySeriesRelay = false;
+            lastStartCleanup = DateTime.MinValue;
             capture = receiptCursor = null;
             pairing = localLoss = false;
             nextUpload = lastReceipt = retryAfter = nextSummaryCheck = nextMechanicsCheck = nextBoostCheck = nextCoachingCheck = DateTime.MinValue;

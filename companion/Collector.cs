@@ -43,6 +43,8 @@ namespace NormCompanion
         public event Action<RosterPlayer[]> RosterChanged;
         public event Action<string, int, string> RecordWritten;
         internal event Action<string, string> ReplaySaveWindow;
+        internal Func<string,Guid,DateTime?,SeriesScope[]> SeriesScopes { get; set; }
+        internal Action<string,int,Json,string> SeriesFrame { get; set; }
 
         public Collector(string dataDirectory, Action<string> statusChanged)
         {
@@ -67,7 +69,7 @@ namespace NormCompanion
                     if (handler == null) return;
                     try { handler(id, sequence, json); }
                     catch (Exception) { SetStatus("Recording locally. Private sync could not queue this entry."); }
-                }, gameKeyPath, ReplaySaveWindow);
+                }, gameKeyPath, ReplaySaveWindow) { SeriesScopes = SeriesScopes, SeriesFrame = SeriesFrame };
                 try
                 {
                     using (var transport = new TcpClient(AddressFamily.InterNetwork))
@@ -282,6 +284,11 @@ namespace NormCompanion
         private long clockAdvancedAt = -10000;
         private int sequence;
         private bool ended, historyReplay;
+        internal Func<string,Guid,DateTime?,SeriesScope[]> SeriesScopes;
+        internal Action<string,int,Json,string> SeriesFrame;
+        private DateTime gameStarted, nextSeriesFrame;
+        private bool witnessedSeriesStart;
+        private bool sentFinalSeriesScore;
         private FileStream file;
         private StreamWriter writer;
 
@@ -309,6 +316,8 @@ namespace NormCompanion
             {
                 Finish("match-changed", null, received);
                 Reset(guid);
+                gameStarted = received;
+                witnessedSeriesStart = kind == "MatchCreated";
             }
             if (guid != null && sourceGuid != null && guid != sourceGuid) return;
             if (guid != null) sourceGuid = guid;
@@ -404,6 +413,7 @@ namespace NormCompanion
         private void State(Json data, string selected, DateTime received)
         {
             var players = Items(data, "Players").ToArray();
+            if (gameStarted == default(DateTime)) gameStarted = received;
             long now = clock.ElapsedMilliseconds;
             if (now >= nextRosterRefresh)
             {
@@ -451,14 +461,7 @@ namespace NormCompanion
             if (players.Count(MatchesOwnerTuple) != 1) ownerShortcut = null;
             ObserveReplaySave(game, player, now);
 
-            var self = new Json();
-            if (ownerTeam.HasValue) self["TeamNum"] = ownerTeam.Value;
-            foreach (string key in Scoreboard) CopyNumber(player, self, key);
-            foreach (string key in CarFlags) CopyBool(player, self, key);
-            CopyNumber(player, self, "Boost");
-            CopyNumber(player, self, "Speed");
-            CopyPosition(player, self, "Location");
-            CopyPosition(player, self, "Position");
+            var self = ProjectCar(player);
             var context = new Json();
             CopyNumber(game, context, "PlaylistId");
             CopyNumber(game, context, "TimeSeconds");
@@ -479,6 +482,15 @@ namespace NormCompanion
             }
             // The exporter sets the rate. Preserve every received state, including frames delivered together.
             Write("sample", new Json { { "self", self }, { "game", context } }, received);
+            bool finalScore = Flag(game,"bHasWinner") == true;
+            if (SeriesScopes != null && SeriesFrame != null && (received >= nextSeriesFrame || (finalScore && !sentFinalSeriesScore)))
+            {
+                nextSeriesFrame = received.AddSeconds(1);
+                sentFinalSeriesScore = finalScore;
+                var all = Value(data,"Players") as object[];
+                if (all != null && all.Length == players.Length)
+                    RecordSeriesFrame(players,context,ball,received,finalScore);
+            }
             samplesInWindow++;
             if (actorAt - rateWindow >= 2000)
             {
@@ -487,6 +499,56 @@ namespace NormCompanion
                 rateWindow = actorAt;
                 samplesInWindow = 0;
             }
+        }
+
+        private static Json ProjectCar(Json player)
+        {
+            var car = new Json();
+            var team = Integer(player,"TeamNum",0,1);
+            if (team.HasValue) car["TeamNum"] = team.Value;
+            foreach (string key in Scoreboard) CopyNumber(player,car,key);
+            foreach (string key in CarFlags) CopyBool(player,car,key);
+            CopyNumber(player,car,"Boost");
+            CopyNumber(player,car,"Speed");
+            CopyPosition(player,car,"Location");
+            CopyPosition(player,car,"Position");
+            return car;
+        }
+
+        private void RecordSeriesFrame(Json[] players, Json context, Json ball, DateTime received, bool complete)
+        {
+            Guid guid;
+            if (!Guid.TryParse(sourceGuid,out guid) || guid == Guid.Empty || Flag(context,"bReplay") == true) return;
+            var scopes = SeriesScopes(sessionId,guid,witnessedSeriesStart ? (DateTime?)gameStarted : null);
+            if (scopes.Length == 0 || !witnessedSeriesStart) return;
+            var ids = players.Select(p => SeriesScope.Canonical(Text(p,"PrimaryId"))).ToArray();
+            var teams = players.Select(p => Integer(p,"TeamNum",0,1) ?? -1).ToArray();
+            SeriesScope match = null;
+            int[] order = null;
+            foreach (var scope in scopes)
+            {
+                int[] indices;
+                if (scope.Closed.HasValue || !scope.Contains(gameStarted,received) || !scope.Order(ids,teams,out indices)) continue;
+                if (match != null) return;
+                match = scope; order = indices;
+            }
+            if (match == null) return;
+            var roster = new List<Json>();
+            for (int i = 0; i < order.Length; i++)
+            {
+                var car = ProjectCar(players[order[i]]);
+                car["slot"] = i; car["id"] = match.Digests[i];
+                roster.Add(car);
+            }
+            var game = new Json(context);
+            var ballAt = new Json();
+            CopyPosition(ball,ballAt,"Location");
+            if (ballAt.ContainsKey("Location")) game["BallLocation"] = ballAt["Location"];
+            var row = new Json {{"kind","seriesFrame"},{"source","live"},{"series",match.Post},
+                {"match",SeriesScope.Digest("norm-series-game-v1",match.Post,guid.ToString("N"))},
+                {"startedAt",gameStarted.ToString("o")},{"utc",received.ToString("o")},{"players",roster},{"game",game}};
+            if (complete) row["complete"] = true;
+            SeriesFrame(sessionId,sequence-1,row,owner);
         }
 
         private void SuspendReplaySave()
@@ -553,6 +615,10 @@ namespace NormCompanion
         private void Reset(string guid)
         {
             sourceGuid = guid;
+            gameStarted = default(DateTime);
+            witnessedSeriesStart = false;
+            nextSeriesFrame = default(DateTime);
+            sentFinalSeriesScore = false;
             ended = false;
             historyReplay = false;
             replayPaused = replayCountdown = false;

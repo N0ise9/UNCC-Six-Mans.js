@@ -7,7 +7,7 @@ use subtr_actor::{
         AirDribbleCalculator, DodgeResetCalculator, DoubleTapCalculator, FlickCalculator,
         HalfFlipCalculator, LivePlayState, SpeedFlipCalculator, TouchState, WavedashCalculator,
         WhiffCalculator, WhiffEventKind,
-        analysis_graph::{AnalysisNodeCollector, graph_with_builtin_analysis_nodes},
+        analysis_graph::{AnalysisGraph, AnalysisNodeCollector, graph_with_builtin_analysis_nodes},
     },
 };
 
@@ -15,6 +15,10 @@ use subtr_actor::{
 /// must not contribute a game full of zeroes. Never project the graph's roster.
 pub struct Mechanics {
     analysis: AnalysisNodeCollector,
+    player: PlayerMechanics,
+}
+
+pub(super) struct PlayerMechanics {
     last_active: Option<f32>,
     observed: f32,
     observed_controls: f32,
@@ -34,7 +38,7 @@ struct Redirect {
 }
 
 impl Mechanics {
-    pub fn new(has_reset_channel: bool, expected_goals: Option<usize>) -> Option<Self> {
+    pub(super) fn graph() -> Option<AnalysisNodeCollector> {
         let graph = graph_with_builtin_analysis_nodes([
             "air_dribble",
             "double_tap",
@@ -47,8 +51,53 @@ impl Mechanics {
             "kickoff",
         ])
         .ok()?;
+        Some(AnalysisNodeCollector::new(graph))
+    }
+    pub fn new(has_reset_channel: bool, expected_goals: Option<usize>) -> Option<Self> {
         Some(Self {
-            analysis: AnalysisNodeCollector::new(graph),
+            analysis: Self::graph()?,
+            player: PlayerMechanics::new(has_reset_channel, expected_goals),
+        })
+    }
+    pub fn frame(
+        &mut self,
+        view: &dyn ProcessorView,
+        frame: &Frame,
+        index: usize,
+        owner: &RemoteId,
+    ) -> Option<()> {
+        self.analysis
+            .process_frame(view, frame, index, frame.time)
+            .ok()?;
+        self.player
+            .frame(self.analysis.graph(), view, frame.time, owner)
+    }
+    pub fn touches(&self) -> &[subtr_actor::TouchEvent] {
+        self.analysis
+            .graph()
+            .state::<TouchState>()
+            .map(|s| s.touch_events.as_slice())
+            .unwrap_or_default()
+    }
+    pub fn finish(
+        mut self,
+        owner: &RemoteId,
+        coaching: &mut super::coaching::Coaching,
+    ) -> Option<Value> {
+        self.analysis.graph_mut().finish().ok()?;
+        let graph = self.analysis.graph();
+        if self.player.observed >= 15.
+            && let Some(kickoff) = graph.state::<subtr_actor::stats::KickoffCalculator>()
+        {
+            coaching.kickoffs(kickoff, owner);
+        }
+        self.player.counts(graph, owner)
+    }
+}
+
+impl PlayerMechanics {
+    pub(super) fn new(has_reset_channel: bool, expected_goals: Option<usize>) -> Self {
+        Self {
             last_active: None,
             observed: 0.,
             observed_controls: 0.,
@@ -59,19 +108,16 @@ impl Mechanics {
             own_goals: 0,
             redirect: None,
             ball_history: VecDeque::new(),
-        })
+        }
     }
 
     pub fn frame(
         &mut self,
+        graph: &AnalysisGraph,
         view: &dyn ProcessorView,
-        frame: &Frame,
-        index: usize,
+        t: f32,
         owner: &RemoteId,
     ) -> Option<()> {
-        let t = frame.time;
-        self.analysis.process_frame(view, frame, index, t).ok()?;
-        let graph = self.analysis.graph();
         let touch_state = graph.state::<TouchState>()?;
         let touches = &touch_state.touch_events;
         // A new ambiguous, simultaneous, non-owner or unattributed touch cancels any claim.
@@ -169,26 +215,9 @@ impl Mechanics {
         Some(())
     }
 
-    pub fn touches(&self) -> &[subtr_actor::TouchEvent] {
-        self.analysis
-            .graph()
-            .state::<TouchState>()
-            .map(|s| s.touch_events.as_slice())
-            .unwrap_or_default()
-    }
-
-    pub fn finish(
-        mut self,
-        owner: &RemoteId,
-        coaching: &mut super::coaching::Coaching,
-    ) -> Option<Value> {
+    pub(super) fn counts(self, graph: &AnalysisGraph, owner: &RemoteId) -> Option<Value> {
         if self.observed < 15. {
             return None;
-        }
-        self.analysis.graph_mut().finish().ok()?;
-        let graph = self.analysis.graph();
-        if let Some(kickoff) = graph.state::<subtr_actor::stats::KickoffCalculator>() {
-            coaching.kickoffs(kickoff, owner);
         }
         let mut counts = Map::new();
         if self.saw_touch {
@@ -321,16 +350,16 @@ mod tests {
         let mut coaching = crate::coaching::Coaching::default();
         assert!(build().finish(&owner, &mut coaching).is_none());
         let mut sparse = build();
-        sparse.observed = 14.9;
-        sparse.saw_touch = true;
+        sparse.player.observed = 14.9;
+        sparse.player.saw_touch = true;
         assert!(sparse.finish(&owner, &mut coaching).is_none());
         let mut physics_only = build();
-        physics_only.observed = 90.;
+        physics_only.player.observed = 90.;
         assert!(physics_only.finish(&owner, &mut coaching).is_none());
         let mut contacts = build();
-        contacts.observed = 90.;
-        contacts.saw_touch = true;
-        contacts.goals = 1; // Header and decoded goal stream disagree.
+        contacts.player.observed = 90.;
+        contacts.player.saw_touch = true;
+        contacts.player.goals = 1; // Header and decoded goal stream disagree.
         let counts = contacts.finish(&owner, &mut coaching).unwrap();
         assert_eq!(counts["AirDribble"], 0);
         assert_eq!(counts["Whiff"], 0);

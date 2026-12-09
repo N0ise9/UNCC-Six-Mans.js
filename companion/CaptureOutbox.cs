@@ -23,6 +23,9 @@ namespace NormCompanion
         private string open;
         private DateTime opened, lastFlush;
         private int rows, bytes;
+        private StreamWriter seriesWriter;
+        private string seriesOpen, seriesCapture;
+        private DateTime seriesOpened;
         internal readonly SortedSet<string> Raw = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> Ready = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> Sent = new SortedSet<string>(StringComparer.Ordinal);
@@ -84,6 +87,40 @@ namespace NormCompanion
         internal static bool IsReplayCoaching(string path)
         {
             return Path.GetFileName(path).IndexOf("-replay-review-", StringComparison.Ordinal) >= 0;
+        }
+        internal static bool IsSeries(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-series-",StringComparison.Ordinal) >= 0;
+        }
+
+        internal void QueueSeriesReplay(string capture, byte[] lines)
+        {
+            StageReplay(Path.Combine(directory,prefix + "replay-series-" + capture),lines);
+        }
+
+        internal void AppendSeries(string capture, string line, DateTime now)
+        {
+            if (seriesWriter != null && (seriesCapture != capture || now-seriesOpened >= window ||
+                seriesWriter.BaseStream.Length + 32768 > MaxRaw)) SealSeries();
+            if (seriesWriter == null)
+            {
+                seriesOpen = Path.Combine(directory,prefix+"replay-series-"+Guid.NewGuid().ToString("D")+".open");
+                seriesWriter = new StreamWriter(new FileStream(seriesOpen, FileMode.CreateNew, FileAccess.Write, FileShare.Read),Utf8);
+                seriesCapture = capture; seriesOpened = now;
+            }
+            seriesWriter.Write(line);
+            seriesWriter.Write('\n');
+            seriesWriter.Flush();
+        }
+
+        private void SealSeries()
+        {
+            if (seriesWriter == null) return;
+            seriesWriter.Dispose();
+            seriesWriter = null;
+            var raw = Path.ChangeExtension(seriesOpen,".raw");
+            File.Move(seriesOpen,raw);
+            Raw.Add(raw);
         }
         internal static string StableId(string name)
         {
@@ -195,6 +232,7 @@ namespace NormCompanion
 
         internal void Tick(DateTime now)
         {
+            if (seriesWriter != null && now-seriesOpened >= window) SealSeries();
             if (writer == null) return;
             if (now - opened >= window) Seal();
             else if ((now - lastFlush).TotalSeconds >= 1) { writer.Flush(); lastFlush = now; }
@@ -212,6 +250,7 @@ namespace NormCompanion
         }
         internal void Stop()
         {
+            SealSeries();
             if (writer == null) return;
             try { Seal(); }
             finally { if (writer != null) { writer.Dispose(); writer = null; } }

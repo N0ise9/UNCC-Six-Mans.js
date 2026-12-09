@@ -1,6 +1,7 @@
 mod boost;
 mod coaching;
 mod mechanics;
+mod series;
 
 use boxcars::{Attribute, HeaderProp, RemoteId, RigidBody, Vector3f};
 use serde_json::{Value, json};
@@ -197,6 +198,21 @@ fn physics(point: &mut Value, body: &RigidBody, ball: bool) {
     }
 }
 
+// Frame.time is the engine clock, which can already be many minutes into a server
+// session at kickoff. All processors, UTC timestamps and window checks need the
+// same elapsed clock, including the events computed by subtr-actor.
+fn normalize_clock(frames: &mut [boxcars::Frame]) {
+    if let Some(origin) = frames
+        .first()
+        .map(|f| f.time)
+        .filter(|v| v.is_finite() && *v >= 0.)
+    {
+        for f in frames {
+            f.time -= origin;
+        }
+    }
+}
+
 fn run() -> Result<(), u8> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() != 1 {
@@ -204,12 +220,18 @@ fn run() -> Result<(), u8> {
     }
     let mut owner = String::new();
     io::stdin()
-        .take(128)
+        .take(32768)
         .read_to_string(&mut owner)
         .map_err(|_| NO_OWNER)?;
     let file = File::open(&args[0]).map_err(|_| UNSUPPORTED)?;
     let size = file.metadata().map_err(|_| UNSUPPORTED)?.len();
-    let (replay, oversized) = read_replay(file, size)?;
+    let (mut replay, oversized) = read_replay(file, size)?;
+    if let Some(network) = &mut replay.network_frames {
+        normalize_clock(&mut network.frames);
+    }
+    if owner.starts_with('{') {
+        return series::export(&replay, &owner);
+    }
     let frames = replay
         .network_frames
         .as_ref()
@@ -592,6 +614,20 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_clock_offset_is_removed_from_all_replay_paths() {
+        let frame = |time| boxcars::Frame {
+            time,
+            delta: 0.04,
+            new_actors: vec![],
+            deleted_actors: vec![],
+            updated_actors: vec![],
+        };
+        let mut frames = [frame(1463.0), frame(1463.5), frame(1885.0)];
+        normalize_clock(&mut frames);
+        assert_eq!(frames.map(|f| f.time), [0., 0.5, 422.]);
+    }
 
     #[test]
     fn recovers_only_crc_valid_bounded_headers_when_body_is_missing_or_oversized() {

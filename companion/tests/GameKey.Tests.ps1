@@ -56,7 +56,7 @@ try {
     [void][IO.Directory]::CreateDirectory($dir)
     $fixturePath = Join-Path $dir 'GameKeyFixture.cs'
     [IO.File]::WriteAllText($fixturePath, $fixture)
-    Add-Type -Path @($fixturePath, (Join-Path $PSScriptRoot '..\Collector.cs'), (Join-Path $PSScriptRoot '..\MatchIdentity.cs'), (Join-Path $PSScriptRoot '..\RocketLeagueFeedDiagnostics.cs')) -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security
+    Add-Type -Path @($fixturePath, (Join-Path $PSScriptRoot '..\Collector.cs'), (Join-Path $PSScriptRoot '..\SeriesScope.cs'), (Join-Path $PSScriptRoot '..\MatchIdentity.cs'), (Join-Path $PSScriptRoot '..\RocketLeagueFeedDiagnostics.cs')) -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security
     [NormCompanion.GameKeyFixture]::Run($dir)
     'Private game key fixture checks passed.'
 } finally {

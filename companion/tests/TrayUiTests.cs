@@ -39,6 +39,7 @@ namespace NormCompanion
                     epic.Replace("4455", "4465"), "Spectator", null })
                     Expect(!MatchCapture.SamePlayer(epic, wrong), "Selected a different account or seat");
                 CheckVerifiedRoster(directory.FullName);
+                CheckSeriesCapture(directory.FullName);
                 new LauncherConfigFixture(Path.Combine(directory.FullName, "launcher-discovery")).CheckDiscovery();
                 foreach (int rate in new[] { 30, 45, 60, 90, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
@@ -574,7 +575,7 @@ namespace NormCompanion
                 IsFullyInView(version) && title.Parent == version.Parent && title.Right <= version.Left &&
                 title.Top < version.Bottom && version.Top < title.Bottom,
                 "Show the version next to the app name and expose the build identifier");
-            Expect(IsFullyInView(disclosure) && disclosure.Text.Contains("anonymous match context") &&
+            Expect(IsFullyInView(disclosure) && disclosure.Text.Contains("anonymous match context") && disclosure.Text.Contains("both teams") &&
                 disclosure.Text.Contains("Close") && disclosure.Text.Contains("tray"),
                 "The initial view must explain capture and how to exit the tray app");
 

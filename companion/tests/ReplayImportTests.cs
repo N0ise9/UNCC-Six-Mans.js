@@ -83,6 +83,7 @@ namespace NormCompanion
                     throw new Exception("Import removed a user's source replay.");
             }
             CheckPreferenceUpgrade(fixture);
+            CheckSeriesRetry(fixture);
             CheckScoreboardUpgrade(fixture);
             CheckImportIssue(fixture);
             ReplaySavePreferencesTests.Check(fixture);
@@ -196,6 +197,32 @@ namespace NormCompanion
                 if (importer.Enabled) throw new Exception("Switching back to a previous pairing lost its off preference.");
                 Thread.Sleep(130);
                 if (queued != 2) throw new Exception("A new pairing imported old replay files.");
+            }
+        }
+
+        private static void CheckSeriesRetry(string fixture)
+        {
+            var root=Path.Combine(fixture,"series-import");
+            var demos=Directory.CreateDirectory(Path.Combine(root,"Demos")).FullName;
+            var path=Replay(demos,"pending",true);
+            int reads=0,queues=0,checks=0;
+            Func<ReplayImporter> open=()=>new ReplayImporter(root,demos,()=>"Steam|76561198012345678|0",()=>"device",
+                (id,binding,json)=>{Interlocked.Increment(ref queues); return "Scoreboard queued.";},
+                (id,file,cancel)=>{Interlocked.Increment(ref reads); return "{\"matchGuid\":\"aabbccdd-1111-4444-aaaa-001122334455\",\"points\":[{\"private\":7}],\"durationMs\":300000}";},
+                TimeSpan.FromMilliseconds(50),(id,binding,file,meta,original,cancel)=>{
+                    if (!original || meta.Contains("points") || meta.Contains("private") || !meta.Contains("matchGuid"))
+                        throw new Exception("Series retry stored personal telemetry or lost game metadata");
+                    if (Interlocked.Increment(ref checks)==1) throw new PendingSeriesException(DateTime.UtcNow.AddDays(1));
+                });
+            using(var importer=open())
+            {
+                importer.Refresh(); importer.SelectFiles(new[]{path});
+                Until(()=>importer.Status.Contains("Checking for a Norm series"));
+            }
+            using(var restored=open())
+            {
+                restored.Refresh(); Until(()=>Volatile.Read(ref checks)==2);
+                if (reads!=1 || queues!=1) throw new Exception("Retrying the series lookup repeated personal replay processing");
             }
         }
 

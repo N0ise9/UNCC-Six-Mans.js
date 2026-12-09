@@ -80,17 +80,20 @@ namespace NormCompanion
             return result;
         }
 
-        private static DateTime Start(IDictionary<string,object> replay, long durationMs)
+        internal static DateTime Start(IDictionary<string,object> replay, long durationMs)
         {
             object epoch = Field(replay, "startEpoch");
             if (epoch != null) return new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(Integer(epoch,1420070400,4102444799));
             DateTime saved;
-            string[] formats = { "yyyy-MM-dd HH-mm-ss", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd:HH-mm-ss" };
-            if (!DateTime.TryParseExact(Field(replay, "date") as string, formats, CultureInfo.InvariantCulture,
-                    DateTimeStyles.None, out saved) || saved.Year < 2015 || saved.Year >= 2100)
-                throw new InvalidDataException("Replay has no usable date.");
+            if (!TrySavedLocal(replay,out saved)) throw new InvalidDataException("Replay has no usable date.");
             // Legacy replays timestamp the local save. Preserve the relative timeline against that approximate clock.
             return DateTime.SpecifyKind(saved,DateTimeKind.Local).ToUniversalTime().AddMilliseconds(-durationMs);
+        }
+        private static bool TrySavedLocal(IDictionary<string,object> replay, out DateTime saved)
+        {
+            string[] formats = { "yyyy-MM-dd HH-mm-ss", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd:HH-mm-ss" };
+            return DateTime.TryParseExact(Field(replay, "date") as string, formats, CultureInfo.InvariantCulture,
+                DateTimeStyles.None,out saved) && saved.Year>=2015 && saved.Year<2100;
         }
 
         internal sealed class Archive

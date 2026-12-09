@@ -260,7 +260,8 @@ export default class MessageBuilder {
     activeMatchEmbed.addFields({ name: "Reporting", value: reporting });
     if (companion) activeMatchEmbed.addFields({
       name: "Series Gameplay",
-      value: "When the linked players on both teams match the in-game roster, a paired companion can record stats for everyone in this series. See the breakdown in `/rl analytics`.",
+      value: "When the linked players on both teams match the in-game roster, a paired companion can record stats " +
+        "for everyone in this series. See the breakdown in `/rl analytics`.",
     });
 
     return {
