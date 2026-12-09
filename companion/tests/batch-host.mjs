@@ -6,6 +6,7 @@ import { mock } from 'node:test';
 import { startTestRelay } from '../cloudflare/test-fixture.mjs';
 
 const guild = '555555555555555555';
+const steamId = '76561198000000011';
 const otherGuild = '666666666666666666';
 const config = {getGuildConfigResult: () => ({config: {enabled: true, rocketLeagueStats: true}})};
 export async function captureSyncOutput(work) {
@@ -58,9 +59,12 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key, l
   const started = performance.now();
   try {
     for (let i=0; i<users; i++) {
-      const user = String(800000000000000000n+BigInt(i)), player = 'Steam|fixture'+i+'|0';
+      const user = String(800000000000000000n+BigInt(i));
+      const player = i === 2 ? 'Steam|'+steamId+'|0' : 'Steam|fixture'+i+'|0';
       const server = i % 3 === 2 ? otherGuild : guild;
-      await host.authorize(server,user,player);
+      const username = i === 1 ? 'second.player' : i === 2 ? 'away_player' : undefined;
+      await host.authorize(server,user,player,username);
+      if (i === 2) await host.updateSteamName(player, 'Demo Striker');
       const code = (await host.pair(server,user)).split(' ')[1];
       const paired = await post('/v1/pair',{code,playerId:player});
       assert.equal(paired.status,200);
@@ -102,7 +106,9 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key, l
     for (let i=0;i<pending.length;i++) {
       const {token,id,user,server} = pending[i];
       assert.deepEqual((await receipts(token,[id])).committed,[id]);
-      assert.match(await host.stats(server,user),new RegExp('(?:^|\\n)'+(i+1)+' goals'));
+      const report = await host.stats(server,user);
+      assert.match(report,new RegExp('(?:^|\\n)'+(i+1)+' goals'));
+      if (i === 2) assert.ok(report.includes(`Steam: Demo Striker (${steamId})`));
     }
     // The same Discord member's synced totals belong to the server they paired with.
     assert.match(await host.stats('777777777777777777', first.user), /No Rocket League stats have synced/);
@@ -150,8 +156,8 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key, l
     const firstSize = small[0].bytes.length + small[1].bytes.length;
     const firstPlayer = `${firstCount} new records, 2 batches (${firstSize} compressed bytes)`;
     assert.deepEqual(logs, [
-      `Away Server (${otherGuild})\n${pending[2].user} | ${single(small[3])}`,
-      `Home Server (${guild})\n${first.user} | ${firstPlayer}\n${pending[1].user} | ${single(small[2])}`
+      `Away Server (${otherGuild})\naway_player (${pending[2].user}) | ${single(small[3])} | Steam: Demo Striker (${steamId})`,
+      `Home Server (${guild})\n${first.user} | ${firstPlayer}\nsecond.player (${pending[1].user}) | ${single(small[2])}`
     ]);
     assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [], 'empty poll');
     console.info(`Imported ${count} validated records from ${users} paired device(s), ${zipped} bytes sent, ${raw} bytes decoded in ${((performance.now()-started)/1000).toFixed(1)}s.`);

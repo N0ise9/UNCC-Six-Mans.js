@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
+import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 
 type ConfigReader = Pick<GuildConfigStore, "getGuildConfigResult">;
@@ -14,12 +16,29 @@ interface Settings {
 interface SyncImport {
   guildId: string;
   discordId: string;
+  discordUsername: string | null;
+  steamAccount?: string;
   records: number;
   compressedBytes?: number;
+}
+function logName(value: string | null | undefined): string | undefined {
+  return value?.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
+}
+function steamAccountLabel(playerId: unknown, steamName: string | null, markdown = false): string | undefined {
+  const id = steamIdFromPlayerId(playerId);
+  if (!id) return undefined;
+  const name = logName(steamName);
+  return name ? `${markdown ? escapeMarkdown(name) : name} (${id})` : id;
 }
 export class VerificationError extends Error {}
 const providerAccount = (value: unknown): value is string =>
   typeof value === "string" && /^(?:Steam\|\d{17}|Epic\|[a-f0-9]{32})\|0$/.test(value);
+
+function profileName(value: string | undefined, maxLength: number): string | null {
+  if (!value?.trim() || [...value].length > maxLength || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) return null;
+  return value;
+}
+
 class RelayError extends Error {
   constructor(readonly status: number) {
     super("Private stats relay is unavailable.");
@@ -149,11 +168,55 @@ export class RocketStats {
     return data;
   }
 
-  async authorize(guild: string, user: string, player: string): Promise<void> {
+  async authorize(guild: string, user: string, player: string, username?: string): Promise<void> {
     if (!snowflake(guild) || !snowflake(user) || !playerId(player) || !this.enabled(guild) || !this.pool) {
       throw new Error("A verified platform ID and enabled private stats are required.");
     }
-    await this.guildTransaction(guild, (client) => this.bindMember(client, guild, user, player, randomUUID()));
+    await this.guildTransaction(guild, (client) =>
+      this.bindMember(client, guild, user, player, randomUUID(), username)
+    );
+  }
+
+  async missingDiscordUsernameIds(afterId = "", limit = 50): Promise<string[]> {
+    if (!this.pool || !Number.isSafeInteger(limit) || limit < 1) return [];
+    const { rows } = await this.pool.query<{ discord_id: string }>(
+      `SELECT DISTINCT discord_id FROM norm_stats.members
+       WHERE link IS NOT NULL AND discord_username IS NULL AND discord_id > $1 ORDER BY discord_id LIMIT $2`,
+      [afterId, Math.min(limit, 100)]
+    );
+    return rows.map(row => row.discord_id);
+  }
+
+  async updateDiscordUsername(user: string, username: string, onlyMissing = false): Promise<void> {
+    const name = profileName(username, 32);
+    if (!this.pool || !snowflake(user) || !name) return;
+    await this.pool.query(
+      `UPDATE norm_stats.members SET discord_username=$2
+       WHERE discord_id=$1 AND link IS NOT NULL AND discord_username IS DISTINCT FROM $2
+       AND (NOT $3::boolean OR discord_username IS NULL)`,
+      [user, name, onlyMissing]
+    );
+  }
+
+  async steamPlayerIds(afterId = "", limit = 50): Promise<string[]> {
+    if (!this.pool || !Number.isSafeInteger(limit) || limit < 1) return [];
+    const { rows } = await this.pool.query<{ player_id: string }>(
+      `SELECT DISTINCT player_id FROM norm_stats.members
+       WHERE link IS NOT NULL AND NOT self_reported AND player_id ~ '^Steam[|][0-9]{17}[|]0$' AND player_id > $1
+       ORDER BY player_id LIMIT $2`,
+      [afterId, Math.min(limit, 100)]
+    );
+    return rows.map(row => row.player_id);
+  }
+
+  async updateSteamName(player: string, username: string): Promise<void> {
+    const name = profileName(username, 128);
+    if (!this.pool || !/^Steam\|\d{17}\|0$/.test(player) || !name) return;
+    await this.pool.query(
+      `UPDATE norm_stats.members SET steam_name=$2
+       WHERE player_id=$1 AND link IS NOT NULL AND NOT self_reported AND steam_name IS DISTINCT FROM $2`,
+      [player, name]
+    );
   }
 
   private guildTransaction<T>(guild: string, run: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -165,7 +228,7 @@ export class RocketStats {
   }
 
   private async bindMember(db: PoolClient, guild: string, user: string, player: string, link: string,
-    selfReported = false) {
+    username?: string, selfReported = false) {
     if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
     const epic = normalizeEpicPlayerId(player);
     if (epic) {
@@ -181,11 +244,12 @@ export class RocketStats {
     }
     const result = await db.query<{ link: string; player_id: string }>(
       `
-      INSERT INTO norm_stats.members AS m(id, guild_id, discord_id, player_id, link, self_reported)
-      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+      INSERT INTO norm_stats.members AS m(id, guild_id, discord_id, player_id, link, self_reported, discord_username)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+        discord_username=coalesce(EXCLUDED.discord_username,m.discord_username),
         link=coalesce(m.link, EXCLUDED.link), self_reported=m.self_reported AND EXCLUDED.self_reported
       WHERE m.player_id=EXCLUDED.player_id RETURNING link, player_id`,
-      [randomUUID(), guild, user, player, link, selfReported]
+      [randomUUID(), guild, user, player, link, selfReported, profileName(username, 32)]
     );
     if (!result.rowCount) {
       throw new VerificationError("A different account is already linked. Ask a Bot Admin for help.");
@@ -193,14 +257,14 @@ export class RocketStats {
     return result.rows[0];
   }
 
-  async claimEpicAccount(guild: string, user: string, input: string) {
+  async claimEpicAccount(guild: string, user: string, input: string, username?: string) {
     if (!snowflake(guild) || !snowflake(user) || !this.pool || !this.enabled(guild)) {
       throw new VerificationError("Private Rocket League stats are disabled.");
     }
     const player = normalizeEpicPlayerId(input);
     if (!player) throw new VerificationError("Enter the 32-character Epic Account ID from your Epic account settings.");
     return this.guildTransaction(guild, async (client) => {
-      const member = await this.bindMember(client, guild, user, player, randomUUID(), true);
+      const member = await this.bindMember(client, guild, user, player, randomUUID(), username, true);
       if (member.player_id === player) {
         try {
           const result = await this.relay("epic-link", { guild, link: member.link, playerId: player, user }, 2);
@@ -258,7 +322,7 @@ export class RocketStats {
     });
   }
 
-  async finishVerification(guild: string, user: string, id: string) {
+  async finishVerification(guild: string, user: string, id: string, username?: string) {
     if (!uuid(id) || !this.pool || !this.enabled(guild)) {
       throw new VerificationError("Private Rocket League stats are disabled or the request has expired.");
     }
@@ -279,7 +343,7 @@ export class RocketStats {
       if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
       let link: string;
       try {
-        link = (await this.bindMember(client, guild, user, verified, id)).link;
+        link = (await this.bindMember(client, guild, user, verified, id, username)).link;
       } catch (error) {
         if (object(error) && error.code === "23505") {
           throw new VerificationError("This game account is already linked in this server. Ask a Bot Admin for help.");
@@ -292,7 +356,7 @@ export class RocketStats {
     });
   }
 
-  async pair(guild: string, user: string): Promise<string> {
+  async pair(guild: string, user: string, username?: string): Promise<string> {
     if (!this.enabled(guild) || !this.pool) throw new Error("Private stats are disabled.");
     // Serializes one-time code issuance against unlink/disable on the same member.
     return this.transaction(async (client) => {
@@ -301,6 +365,14 @@ export class RocketStats {
         [guild, user]
       );
       if (!rows[0]?.link) throw new Error("Ask a Bot Admin to verify your Rocket League account.");
+      const name = profileName(username, 32);
+      if (name) {
+        await client.query(
+          `UPDATE norm_stats.members SET discord_username=$3
+           WHERE guild_id=$1 AND discord_id=$2 AND discord_username IS DISTINCT FROM $3`,
+          [guild, user, name]
+        );
+      }
       return this.pairingCode(guild, user, rows[0].link, rows[0].player_id);
     });
   }
@@ -352,13 +424,12 @@ export class RocketStats {
     if (!this.enabled(guild) || !this.pool) throw new Error("Private stats are disabled.");
     const result = await this.pool.query(
       `
-      WITH mine AS (SELECT capture, seq, payload FROM norm_stats.records r JOIN norm_stats.members m ON m.id=r.member_id
-        WHERE m.guild_id=$1 AND m.discord_id=$2),
+      WITH member AS (SELECT id,player_id,steam_name FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2),
+      mine AS (SELECT capture, seq, payload FROM norm_stats.records r JOIN member m ON m.id=r.member_id),
       sessions AS (SELECT capture, coalesce(max(payload->>'gameKey') FILTER (WHERE payload->>'kind'='start'),
         capture::text) AS game FROM mine GROUP BY capture),
       summaries AS (SELECT coalesce(c.game_key::text,c.capture::text) AS game, c.*
-        FROM norm_stats.capture_summaries c JOIN norm_stats.members m ON c.member_id=m.id
-        WHERE m.guild_id=$1 AND m.discord_id=$2),
+        FROM norm_stats.capture_summaries c JOIN member m ON c.member_id=m.id),
       samples AS (SELECT game, payload->'self' AS s, (payload->>'utc')::timestamptz AS at, seq
         FROM mine JOIN sessions USING(capture) WHERE payload->>'kind'='sample'
         UNION ALL SELECT game, scoreboard, sample_at, seq FROM summaries WHERE scoreboard IS NOT NULL),
@@ -368,15 +439,20 @@ export class RocketStats {
         UNION SELECT game FROM summaries WHERE finished)
       SELECT count(*) AS captures, count(f.game) AS finished, sum((s->>'Goals')::numeric) AS goals,
         sum((s->>'Shots')::numeric) AS shots, sum((s->>'Assists')::numeric) AS assists, sum((s->>'Saves')::numeric)
-        AS saves FROM last_sample LEFT JOIN finished f USING(game)`,
+        AS saves, (SELECT player_id FROM member) AS player_id, (SELECT steam_name FROM member) AS steam_name
+        FROM last_sample LEFT JOIN finished f USING(game)`,
       [guild, user]
     );
     const r = result.rows[0];
+    const steamAccount = steamAccountLabel(r.player_id, r.steam_name, true);
+    const steamLine = steamAccount ? ["Steam: " + steamAccount] : [];
     if (!Number(r.captures)) {
-      return `No Rocket League stats have synced for ${playerLabel ?? "you"} in this server yet.`;
+      const message = `No Rocket League stats have synced for ${playerLabel ?? "you"} in this server yet.`;
+      return [message, ...steamLine].join("\n");
     }
     return [
       playerLabel ? `Recorded Rocket League stats for ${playerLabel}` : "Your recorded Rocket League stats",
+      ...steamLine,
       r.captures + " recordings · " + r.finished + " with a recorded finish",
       (r.goals ?? 0) +
         " goals · " +
@@ -450,7 +526,8 @@ export class RocketStats {
     }
     const result = await this.transaction(async (client) => {
       const { rows } = await client.query(
-        "SELECT id,guild_id,discord_id FROM norm_stats.members WHERE link=$1 FOR SHARE",
+        `SELECT id,guild_id,discord_id,discord_username,player_id,steam_name
+         FROM norm_stats.members WHERE link=$1 FOR SHARE`,
         [link]
       );
       if (!rows.length || !this.enabled(rows[0].guild_id)) return "rejected";
@@ -484,8 +561,10 @@ export class RocketStats {
       return {
         compressedBytes: batch.compressedBytes,
         discordId: rows[0].discord_id,
+        discordUsername: rows[0].discord_username,
         guildId: rows[0].guild_id,
         records: batch.count,
+        steamAccount: steamAccountLabel(rows[0].player_id, rows[0].steam_name),
       };
     });
     if (typeof result === "string") return result;
@@ -508,7 +587,8 @@ export class RocketStats {
         processed.push(item.id);
         if (!uuid(item.link) || !validEntry(item)) continue;
         const { rows } = await client.query(
-          "SELECT id,guild_id,discord_id FROM norm_stats.members WHERE link=$1 FOR SHARE",
+          `SELECT id,guild_id,discord_id,discord_username,player_id,steam_name
+           FROM norm_stats.members WHERE link=$1 FOR SHARE`,
           [item.link]
         );
         if (!rows.length) continue;
@@ -520,7 +600,13 @@ export class RocketStats {
             [rows[0].id, item.capture, item.seq, item.record]
           );
           if (result.rowCount) {
-            inserted.push({ discordId: rows[0].discord_id, guildId: guild, records: result.rowCount });
+            inserted.push({
+              discordId: rows[0].discord_id,
+              discordUsername: rows[0].discord_username,
+              guildId: guild,
+              records: result.rowCount,
+              steamAccount: steamAccountLabel(rows[0].player_id, rows[0].steam_name),
+            });
           }
         }
       }
@@ -534,12 +620,20 @@ export class RocketStats {
 
   private logSync(imports: SyncImport[]): void {
     if (!imports.length) return;
-    type Totals = { records: number; batches: number; compressedBytes: number };
+    type Totals = {
+      records: number;
+      batches: number;
+      compressedBytes: number;
+      username: string | null;
+      steamAccount?: string;
+    };
     const guilds = new Map<string, Map<string, Totals>>();
     for (const item of imports) {
       const players = guilds.get(item.guildId) ?? new Map<string, Totals>();
       guilds.set(item.guildId, players);
-      const totals = players.get(item.discordId) ?? { batches: 0, compressedBytes: 0, records: 0 };
+      const totals = players.get(item.discordId) ?? { batches: 0, compressedBytes: 0, records: 0, username: null };
+      totals.username = item.discordUsername ?? totals.username;
+      totals.steamAccount = item.steamAccount;
       totals.records += item.records;
       if (item.compressedBytes !== undefined) {
         totals.batches++;
@@ -549,14 +643,16 @@ export class RocketStats {
     }
     const timestamp = new Date().toISOString();
     for (const [guildId, players] of guilds) {
-      const name = this.guildName?.(guildId)?.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim() || "Unknown server";
+      const name = logName(this.guildName?.(guildId)) || "Unknown server";
       const lines = [`${name} (${guildId}) (${timestamp}) | Data Sync |`];
-      for (const [discordId, { records, batches, compressedBytes }] of players) {
+      for (const [discordId, { records, batches, compressedBytes, username, steamAccount }] of players) {
         let summary = `${records} new ${records === 1 ? "record" : "records"}`;
         if (batches) {
           summary += `, ${batches} ${batches === 1 ? "batch" : "batches"} (${compressedBytes} compressed bytes)`;
         }
-        lines.push(`${discordId} | ${summary}`);
+        const user = logName(username);
+        if (steamAccount) summary += ` | Steam: ${steamAccount}`;
+        lines.push(`${user ? `${user} (${discordId})` : discordId} | ${summary}`);
       }
       console.info(lines.join("\n"));
     }

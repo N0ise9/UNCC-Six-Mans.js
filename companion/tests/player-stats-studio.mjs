@@ -3,7 +3,7 @@ import { createStudioBFFClient } from '@prisma/studio-core/data/bff';
 import { createPostgresAdapter } from '@prisma/studio-core/data/postgres-core';
 
 // The caller supplies only the writer URL for its disposable database and the member it just enrolled.
-export async function testPlayerStatsStudio(StudioManager, database, discordId) {
+export async function testPlayerStatsStudio(StudioManager, database, discordId, discordUsername) {
   const previous = process.env.NORM_STATS_DATABASE_URL;
   let opened;
   const studio = new StudioManager({packaged: false, browserOpener: async url => { opened = new URL(url); }});
@@ -27,6 +27,7 @@ export async function testPlayerStatsStudio(StudioManager, database, discordId) 
     assert.ifError(readError);
     const member = page.rows.find(row => row.discord_id === discordId);
     assert.ok(member, 'The members grid displays the synced Discord account');
+    assert.equal(member.discord_username, discordUsername, 'The members grid displays the username alongside its Discord ID');
     const [modeError, mode] = await adapter.raw({sql: 'SHOW transaction_read_only'}, options);
     assert.ifError(modeError);
     assert.equal(mode.rows[0].transaction_read_only, 'on');

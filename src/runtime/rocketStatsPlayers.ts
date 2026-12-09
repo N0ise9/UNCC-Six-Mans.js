@@ -97,6 +97,7 @@ export function serverPlayerStats(
         ...(detail === "playstyle" ? { playstyle: await stats.playstyle(guildId, id) } : {}),
         reference: target.reference,
         totals: id === caller ? await stats.stats(guildId, id) : await stats.stats(guildId, id, "this player"),
+        username: target.username,
       });
     }
     return { players };

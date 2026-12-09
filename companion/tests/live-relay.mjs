@@ -164,7 +164,7 @@ try {
     try { await pool.query("SELECT 1"); ready = true; } catch { await wait(250); }
   }
   if (!ready) throw new Error("Disposable PostgreSQL startup timed out.");
-  for (const file of ["init.sql", "02-login.sql", "03-batches.sql", "04-verification.sql", "05-self-reported.sql"]) {
+  for (const file of ["init.sql", "02-login.sql", "03-batches.sql", "04-verification.sql", "05-self-reported.sql", "06-profile-names.sql"]) {
     execFileSync("docker", ["exec", "-i", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "NormPlayerStats"],
       { input: await readFile(new URL("../database/" + file, import.meta.url)), stdio: ["pipe", "pipe", "pipe"] });
   }

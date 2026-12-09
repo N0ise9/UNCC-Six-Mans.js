@@ -47,7 +47,9 @@ NORM_COMPANION_DOWNLOAD_URL=https://stats.example.org/companion
 
 From a configured, enabled server, a **Bot Admin** can run `/rl inspect password:<value>` with the host's existing `PRISMA_STUDIO_PASSWORD`. Norm opens Prisma Studio on the machine running the bot. The database is shared across guilds. The Discord reply is private and contains no player data.
 
-In the `norm_stats` schema, find a player in `members` by `guild_id` and `discord_id`. Use that row's `id` to filter `capture_summaries` by `member_id` for the last observed scoreboard, sample time, and completion flag. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
+In the `norm_stats` schema, find a player in `members` by `guild_id`, `discord_username`, or `discord_id`. For a linked Steam account, `steam_name` is the last available Steam profile name and `player_id` contains the Steam ID. Names can change. Use the member row's stable `id` to filter `capture_summaries` by `member_id` for the last observed scoreboard, sample time, and completion flag. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
+
+Norm gets Discord usernames from Discord and looks up Steam names using the linked primary Steam ID. Existing pairings pick up names in the background. Players can keep using the same companion. If a name is unavailable, the ID still identifies the account. The host can optionally set `STEAM_WEB_API_KEY` to use Valve's player summaries API. Without a key, Norm checks the public Steam Community profile.
 
 ## Companion updates
 
@@ -64,12 +66,13 @@ The first release build creates a publisher key under `data/rocket-stats/compani
 3. Setup builds the companion, creates a dedicated D1 queue, applies its schema, and deploys the Worker and download. It checks the public release and authenticated relay before saving `NORM_RELAY_URL`, `NORM_RELAY_KEY`, and `NORM_COMPANION_DOWNLOAD_URL` in the project `.env`. If the new hostname is still waiting for HTTPS activation, run `npm run cloudflare:setup -- --verify-only` to finish verification using the same build. Keep the installation state under `data/rocket-stats/cloudflare` private and backed up. Rerunning setup without arguments publishes an updated release.
 4. Run the updated Norm with those three settings and the existing `NORM_STATS_DATABASE_URL` in the environment used by the running bot. In Discord, a Bot Admin enables `/setup set rocket_league_stats:true`. Steam sign-in and self-reported Epic Account IDs work without any Epic developer setup. The manual pairing commands remain available for other accounts and split-screen guests.
 
-On an existing `NormPlayerStats` installation, apply the additive migrations before restarting Norm. They add compressed batches, capture summaries, temporary verification requests and a flag for self-reported accounts. Fresh installations run them during initialization.
+On an existing `NormPlayerStats` installation, apply the additive migrations before restarting Norm. They add compressed batches, capture summaries, temporary verification requests, a flag for self-reported accounts, and optional profile names. Fresh installations run them during initialization.
 
 ```powershell
 Get-Content -Raw companion/database/03-batches.sql | docker exec -i NormPlayerStats psql -X -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/04-verification.sql | docker exec -i NormPlayerStats psql -X -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/05-self-reported.sql | docker exec -i NormPlayerStats psql -X -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/06-profile-names.sql | docker exec -i NormPlayerStats psql -X -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Thirty continuously active devices produce 8,640 five-minute uploads in a day when each interval fits in a single batch. The Worker budgets new batches per UTC day across the account's relay installation and limits queued bytes. The companion splits oversized batches and retains pending uploads on disk through outages, subject to available disk space. Norm checks the relay once a minute and drains additional pages when a backlog exists. Monitor **Workers & Pages** for request/CPU metrics and **D1** for actual rows read, rows written, and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)

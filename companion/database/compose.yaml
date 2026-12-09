@@ -17,6 +17,7 @@ services:
       - ./03-batches.sql:/docker-entrypoint-initdb.d/03-batches.sql:ro
       - ./04-verification.sql:/docker-entrypoint-initdb.d/04-verification.sql:ro
       - ./05-self-reported.sql:/docker-entrypoint-initdb.d/05-self-reported.sql:ro
+      - ./06-profile-names.sql:/docker-entrypoint-initdb.d/06-profile-names.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

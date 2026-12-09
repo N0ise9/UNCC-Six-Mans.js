@@ -8,6 +8,7 @@ import {
   ChatInputCommandInteraction,
   Client,
   EmbedBuilder,
+  escapeMarkdown,
   MessageFlags,
   Message,
   PermissionFlagsBits,
@@ -41,6 +42,8 @@ import { reconcileTrackedMessages } from "./reconcileTrackedMessages";
 import { createScheduledCommandResponder } from "./createScheduledCommandResponder";
 import { handleSixMansRoleCommand } from "./SixMansRole";
 import { QueueRolePing } from "./QueueRolePing";
+import { RocketDiscordUsernames } from "./RocketDiscordUsernames";
+import { RocketSteamNames } from "./RocketSteamNames";
 import { RocketStats, VerificationError } from "./RocketStats";
 import { serverPlayerStats } from "./rocketStatsPlayers";
 import {
@@ -160,6 +163,8 @@ export class GuildRuntimeManager {
   private readonly operationalErrors = new OperationalErrorReporter();
   private readonly startupQueueSurfaceSnapshots = new Map<string, StartupQueueSurfaceSnapshot>();
   private readonly queueRolePing: QueueRolePing;
+  private readonly rocketUsernames: RocketDiscordUsernames;
+  private readonly rocketSteamNames: RocketSteamNames;
 
   constructor(
     private readonly client: Client,
@@ -174,10 +179,22 @@ export class GuildRuntimeManager {
     )
   ) {
     this.queueRolePing = new QueueRolePing(configStore, scheduler);
+    this.rocketUsernames = new RocketDiscordUsernames(rocketStats, client, scheduler, this.operationalErrors);
+    this.rocketSteamNames = new RocketSteamNames(rocketStats, this.operationalErrors);
   }
 
   startRocketStatsSync(): void {
     this.rocketStats.start();
+    this.rocketUsernames.start();
+    this.rocketSteamNames.start();
+  }
+
+  refreshRocketStatsUsername(discordId: string, username: string): Promise<void> {
+    return this.rocketUsernames.refresh(discordId, username);
+  }
+
+  refreshRocketStatsSteamName(playerId: string): void {
+    this.rocketSteamNames.refresh(playerId);
   }
 
   private guildNameForLog(guildId: string): string | undefined {
@@ -208,6 +225,8 @@ export class GuildRuntimeManager {
   }
 
   async dispose(): Promise<void> {
+    this.rocketUsernames.stop();
+    this.rocketSteamNames.stop();
     await this.rocketStats.dispose();
     for (const timer of this.queueTimers.values()) {
       clearInterval(timer);
@@ -685,8 +704,10 @@ export class GuildRuntimeManager {
       } else if (!config?.enabled || !config.rocketLeagueStats) {
         reply = "Rocket League stats are disabled for this server.";
       } else if (epicId !== null) {
-        const claim = await this.rocketStats.claimEpicAccount(guildId, interaction.user.id, epicId);
-        reply = `Your self-reported Epic account for this server is \`${claim.player}\`. `;
+        const claim = await this.rocketStats.claimEpicAccount(
+          guildId, interaction.user.id, epicId, interaction.user.username
+        );
+        reply = `The self-reported Epic account for ${discordStatsLabel(interaction.user)} is \`${claim.player}\`. `;
         if (claim.url) {
           reply += "Open the companion on your Rocket League PC to sync this player's stats.";
           components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -713,22 +734,22 @@ export class GuildRuntimeManager {
         if (member.bot || !interaction.options.getMember("member") || !isRocketPlayerId(playerId)) {
           reply = "Select a server member and provide their verified full Rocket League PrimaryId.";
         } else {
-          await this.rocketStats.authorize(guildId, member.id, playerId);
+          await this.rocketStats.authorize(guildId, member.id, playerId, member.username);
+          this.refreshRocketStatsSteamName(playerId);
           reply = "Game identity authorized. The member can run /rl pair privately.";
         }
       } else if (action === "pair") {
-        const code = await this.rocketStats.pair(guildId, interaction.user.id);
+        const code = await this.rocketStats.pair(guildId, interaction.user.id, interaction.user.username);
         reply = `Paste this private pairing code into Norm Companion App.\n\`\`\`\n${code}\n\`\`\``;
       } else if (action === "stats") {
         const player = interaction.options.getUser("player");
-        if (!player && interaction.options.data?.some((option) => option.name === "player")) {
-          reply = "Select a player who is a member of this server.";
-        } else if (!player || player.id === interaction.user.id) {
-          reply = await this.rocketStats.stats(guildId, interaction.user.id);
-        } else if (player.bot || !interaction.options.getMember("player")) {
+        if ((!player && interaction.options.data?.some((option) => option.name === "player")) ||
+            (player && player.id !== interaction.user.id && (player.bot || !interaction.options.getMember("player")))) {
           reply = "Select a player who is a member of this server.";
         } else {
-          reply = await this.rocketStats.stats(guildId, player.id, `<@${player.id}>`);
+          const target = player ?? interaction.user;
+          reply = await this.rocketStats.stats(guildId, target.id, discordStatsLabel(target));
+          await this.refreshRocketStatsUsername(target.id, target.username);
         }
       } else {
         reply = "Unknown Rocket League command.";
@@ -757,12 +778,15 @@ export class GuildRuntimeManager {
     try {
       const id = interaction.customId.slice("rl-verify:".length);
       if (!interaction.guildId) throw new VerificationError("Open the verification message in your server.");
-      const result = await this.rocketStats.finishVerification(interaction.guildId, interaction.user.id, id);
+      const result = await this.rocketStats.finishVerification(
+        interaction.guildId, interaction.user.id, id, interaction.user.username
+      );
       if (result.status === "pending") {
         content = "Finish signing in and confirm your account using the two private links in the original message, " +
           "then choose Get companion link again.";
       } else {
-        content = `Linked \`${result.player}\` to your Discord account in this server. ` +
+        this.refreshRocketStatsSteamName(result.player);
+        content = `Linked \`${result.player}\` to ${discordStatsLabel(interaction.user)} in this server. ` +
           "Open the companion on your Rocket League PC within five minutes to finish pairing.";
         components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder().setLabel("Open Norm Companion App").setStyle(ButtonStyle.Link).setURL(result.url)
@@ -2253,6 +2277,10 @@ export function logInteractionAudit(entry: {
     `${guildPrefix}(${formatInteractionAuditTimestamp()}) | ${entry.username} | ` +
       `${entry.action} | ${statusLabel} | ${entry.reason}`
   );
+}
+
+function discordStatsLabel(user: { id: string; username: string }): string {
+  return `@${escapeMarkdown(user.username)} (\`${user.id}\`)`;
 }
 
 function formatGuildLogLabel(guildId: string, guildName?: string): string {

@@ -7,7 +7,7 @@ export type ReadRocketStats = (
   players: readonly string[],
   detail: StatsDetail
 ) => Promise<
-  | { players: { reference: string; label: string; totals: string; playstyle?: object }[] }
+  | { players: { reference: string; label: string; username: string; totals: string; playstyle?: object }[] }
   | { clarification: StatsClarification; target?: string }
 >;
 
@@ -69,12 +69,13 @@ export async function rocketStatsToolResult(
     if ("clarification" in result)
       return JSON.stringify({ reason: result.clarification, status: "needs_clarification", target: result.target });
     return JSON.stringify({
-      players: result.players.map(({ label, playstyle, reference, totals }) => ({
+      players: result.players.map(({ label, playstyle, reference, totals, username }) => ({
         isRequester: reference === "$self",
         label,
         member: reference === "$self" ? `<@${requester}>` : reference,
         playstyle,
         totals,
+        username,
       })),
       status: "ok",
     });

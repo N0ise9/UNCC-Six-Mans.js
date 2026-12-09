@@ -132,6 +132,10 @@ function registerDiscordHandlers(client: Client, discordToken: string): void {
     });
   });
 
+  client.on("userUpdate", (before, user) => {
+    if (before.username !== user.username) void runtimeManager?.refreshRocketStatsUsername(user.id, user.username);
+  });
+
   client.on("interactionCreate", async (interaction) => {
     if (!interaction.inCachedGuild()) return;
     const action = interaction.isCommand()

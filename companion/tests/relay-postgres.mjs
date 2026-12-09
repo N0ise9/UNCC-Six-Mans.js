@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import pg from 'pg';
 import { createRelay } from '../relay/server.mjs';
 import { captureSyncOutput, testBatchHost } from './batch-host.mjs';
-import { testClaimedHost, testVerifiedHost } from './verified-host.mjs';
+import { testClaimedHost, testUsernameBackfill, testVerifiedHost } from './verified-host.mjs';
 import { testPlayerStatsStudio } from './player-stats-studio.mjs';
 
 const require = createRequire(import.meta.url);
@@ -35,10 +35,23 @@ try {
     try { await pool.query('SELECT 1'); ready = true; } catch { await wait(250); }
   }
   assert.ok(ready, 'Postgres started');
-  for (const file of ['init.sql', '02-login.sql', '03-batches.sql', '04-verification.sql', '05-self-reported.sql']) {
+  const migrate = async file => {
     execFileSync('docker', ['exec', '-i', container, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'NormPlayerStats'],
       {input: await readFile(new URL('../database/' + file, import.meta.url)), stdio: ['pipe', 'pipe', 'pipe']});
+  };
+  for (const file of ['init.sql', '02-login.sql', '03-batches.sql', '04-verification.sql', '05-self-reported.sql']) {
+    await migrate(file);
   }
+  const historical = randomUUID(), link = randomUUID(), capture = randomUUID();
+  await pool.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link)
+    VALUES($1,'123456789012345670','123456789012345671','Steam|old-test|0',$2)`, [historical,link]);
+  await pool.query("INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES($1,$2,0,'{}')", [historical,capture]);
+  await migrate('06-profile-names.sql');
+  await migrate('06-profile-names.sql');
+  assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
+    JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
+    [{discord_username:null,steam_name:null,link,capture}]);
+  await pool.query('DELETE FROM norm_stats.members WHERE id=$1', [historical]);
   releaseDir = await mkdtemp(path.join(os.tmpdir(), 'norm-relay-download-'));
   const expectedDownload = Buffer.from('companion release fixture');
   await writeFile(path.join(releaseDir, 'Norm Companion App.exe'), expectedDownload);
@@ -99,14 +112,15 @@ try {
   assert.equal(legacyStyle.coverage.partialEndsSeen, 1);
   assert.equal(legacyStyle.coverage.observedSeconds, 1);
   assert.deepEqual(legacyStyle.carSnapshots, {});
+  await host.updateDiscordUsername(user, 'legacy_player');
   const finished = batch(3, false);
   assert.equal(await upload([records[0], finished[0]]), 200);
-  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\n${user} | 1 new record`]);
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user}) | 1 new record`]);
   assert.equal(await upload(finished), 200);
-  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\n${user} | 2 new records`]);
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user}) | 2 new records`]);
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
   assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
-  await testPlayerStatsStudio(PrismaStudioManager, database('norm_stats_app', writerPassword), user);
+  await testPlayerStatsStudio(PrismaStudioManager, database('norm_stats_app', writerPassword), user, 'legacy_player');
   const download = await fetch(origin + '/companion');
   const page = await download.text();
   assert.ok(page.includes('<title>Norm Companion App</title>'));
@@ -155,6 +169,7 @@ try {
   await testBatchHost(RocketStats, database('norm_stats_app', writerPassword), pool, origin, key);
   await testVerifiedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testClaimedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
+  await testUsernameBackfill(RocketStats, database('norm_stats_app', writerPassword), pool);
   console.info('Private relay and isolated Postgres integration passed.');
 } finally {
   await host?.dispose();

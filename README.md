@@ -369,7 +369,7 @@ GitHub Actions behavior:
 ## Troubleshooting
 
 When Norm saves new Rocket League telemetry, the console and packaged log show a `Data Sync` entry for each
-affected server with a UTC timestamp. Each player line lists their Discord ID and new record count. Batched
+affected server with a UTC timestamp. Each player line lists their Discord ID, their username when available, and the new record count. Steam players also show their linked Steam ID and last available Steam profile name. Batched
 uploads also show the number of batches and the total compressed bytes received. Empty polls and repeated
 deliveries produce no sync entry.
 

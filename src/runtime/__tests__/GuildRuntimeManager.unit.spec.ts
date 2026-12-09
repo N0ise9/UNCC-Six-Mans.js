@@ -433,8 +433,8 @@ describe("GuildRuntimeManager", () => {
       try {
         await ask(`Who has more shots, ${first} or ${second}?`);
         expect(toolResult(create.mock.calls[1][0]).players).toEqual([
-          { isRequester: false, label: "Blue (@solstice)", member: first, totals: "10 shots" },
-          { isRequester: false, label: "Blue (@blue)", member: second, totals: "4 shots" },
+          { isRequester: false, label: "Blue (@solstice)", member: first, totals: "10 shots", username: "solstice" },
+          { isRequester: false, label: "Blue (@blue)", member: second, totals: "4 shots", username: "blue" },
         ]);
       } finally {
         await manager.dispose();
@@ -577,6 +577,7 @@ describe("GuildRuntimeManager", () => {
         player: "Steam|76561198000000001|0", status: "confirmed", url: "https://relay.example.org/verify/companion#test",
       })),
       pair: jest.fn(async () => "private-test-code"),
+      updateDiscordUsername: jest.fn(async () => undefined),
       stats: jest.fn(async (_guild: string, _user: string, label?: string) =>
         label ? `Recorded Rocket League stats for ${label}` : "Your recorded Rocket League stats"),
       unlink: jest.fn(async () => undefined),
@@ -592,12 +593,12 @@ describe("GuildRuntimeManager", () => {
         commandName: "rl",
         deferReply: jest.fn(async () => undefined),
         editReply: jest.fn(async (_payload: { content: string }) => undefined),
-        user: { id: "caller" },
+        user: { id: "caller", username: "caller.name" },
         options: {
           getSubcommand: () => action,
           getUser: (name: string) => name === "player"
-            ? (player ? { bot: false, id: player.id } : null)
-            : { id: "verified", bot: false },
+            ? (player ? { bot: false, id: player.id, username: "teammate" } : null)
+            : { id: "verified", bot: false, username: "verified.name" },
           getMember: (name: string) => name === "player"
             ? (player?.inGuild ? { id: player.id, user: { bot: false, id: player.id } } : null)
             : { id: "verified" },
@@ -620,7 +621,7 @@ describe("GuildRuntimeManager", () => {
       expect(await command("verify")).toContain("same browser");
       expect(stats.startVerification).toHaveBeenCalledWith("guild-1", "caller");
       expect(await command("verify", false, epicId)).toContain("self-reported Epic account");
-      expect(stats.claimEpicAccount).toHaveBeenCalledWith("guild-1", "caller", epicId);
+      expect(stats.claimEpicAccount).toHaveBeenCalledWith("guild-1", "caller", epicId, "caller.name");
       expect(stats.startVerification).toHaveBeenCalledTimes(1);
       stats.claimEpicAccount.mockResolvedValueOnce({ code: "private-legacy-code", player });
       expect(await command("verify", false, epicId)).toContain("private-legacy-code");
@@ -628,26 +629,28 @@ describe("GuildRuntimeManager", () => {
       expect(await command("verify", false, epicId)).toBe("Could not link your Epic account. Please try again.");
       const button = {
         customId: "rl-verify:test-request", deferReply: jest.fn(), editReply: jest.fn(),
-        guildId: "guild-1", user: { id: "caller" },
+        guildId: "guild-1", user: { id: "caller", username: "caller.name" },
       };
       await manager.handleVerificationButton(button as unknown as Parameters<typeof manager.handleVerificationButton>[0]);
       expect(button.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
-      expect(stats.finishVerification).toHaveBeenCalledWith("guild-1", "caller", "test-request");
+      expect(stats.finishVerification).toHaveBeenCalledWith("guild-1", "caller", "test-request", "caller.name");
       const handoff = button.editReply.mock.calls[0][0];
       expect(handoff.content).toContain("76561198000000001");
+      expect(handoff.content).toContain("@caller.name (`caller`)");
       expect(handoff.components[0].toJSON().components[0].url).toBe("https://relay.example.org/verify/companion#test");
       expect(await command("authorize")).toContain("Bot Admin");
       expect(stats.authorize).not.toHaveBeenCalled();
       await command("authorize", true);
-      expect(stats.authorize).toHaveBeenCalledWith("guild-1", "verified", "Epic|123|0");
+      expect(stats.authorize).toHaveBeenCalledWith("guild-1", "verified", "Epic|123|0", "verified.name");
       expect(await command("pair")).toContain("private-test-code");
-      expect(stats.pair).toHaveBeenCalledWith("guild-1", "caller");
-      expect(await command("stats")).toBe("Your recorded Rocket League stats");
-      expect(stats.stats).toHaveBeenCalledWith("guild-1", "caller");
+      expect(stats.pair).toHaveBeenCalledWith("guild-1", "caller", "caller.name");
+      expect(await command("stats")).toContain("@caller.name (`caller`)");
+      expect(stats.stats).toHaveBeenCalledWith("guild-1", "caller", "@caller.name (`caller`)");
       const picked = "111111111111111111";
       const pickedStats = await command("stats", false, null, { id: picked, inGuild: true });
-      expect(pickedStats).toContain(`<@${picked}>`);
-      expect(stats.stats).toHaveBeenLastCalledWith("guild-1", picked, `<@${picked}>`);
+      const pickedLabel = `@teammate (\`${picked}\`)`;
+      expect(pickedStats).toContain(pickedLabel);
+      expect(stats.stats).toHaveBeenLastCalledWith("guild-1", picked, pickedLabel);
       const count = stats.stats.mock.calls.length;
       await command("stats", false, null, { id: "888888888888888888", inGuild: false });
       expect(stats.stats).toHaveBeenCalledTimes(count);

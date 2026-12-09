@@ -1,6 +1,67 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 
+export async function testUsernameBackfill(RocketStats, database, pool) {
+  const guild = "112233440000000001", secondGuild = "112233440000000002";
+  const user = "999999999999999991", peer = "999999999999999992", unknown = "999999999999999993";
+  const player = "Steam|76561198000000003|0";
+  const host = new RocketStats({ getGuildConfigResult: () => ({ config: { enabled: true, rocketLeagueStats: true } }) },
+    { database, origin: "https://relay.example.org", key: randomBytes(32).toString("hex") });
+  host.relay = async () => ({ code: randomBytes(32).toString("base64url") });
+  const members = async () => (await pool.query(
+    "SELECT id,link,discord_username,steam_name FROM norm_stats.members WHERE discord_id=$1 ORDER BY guild_id", [user])).rows;
+  try {
+    await host.authorize(guild, user, player);
+    await host.authorize(secondGuild, user, player);
+    await host.authorize(guild, peer, "Steam|76561198000000004|0");
+    const original = await members();
+    assert.deepEqual(original.map(row => row.discord_username), [null, null]);
+    assert.deepEqual(await host.missingDiscordUsernameIds("999999999999999990", 1), [user]);
+    assert.deepEqual(await host.missingDiscordUsernameIds(user, 1), [peer]);
+    await host.authorize(guild, user, player, "current.name");
+    await host.updateDiscordUsername(user, "earlier.lookup", true);
+    assert.deepEqual(await members(), original.map((row, index) => ({
+      ...row, discord_username: index === 0 ? "current.name" : "earlier.lookup"
+    })));
+    await host.updateDiscordUsername(user, "RenamedUser");
+    for (const invalid of ["   ", "two\nlines", "x".repeat(33)]) {
+      await host.updateDiscordUsername(user, invalid);
+    }
+    assert.deepEqual(await members(), original.map(row => ({ ...row, discord_username: "RenamedUser" })));
+    await host.pair(guild, user, "current.handle");
+    assert.equal((await members())[0].discord_username, "current.handle");
+    await host.updateDiscordUsername(unknown, "never.linked");
+    assert.equal((await pool.query("SELECT 1 FROM norm_stats.members WHERE discord_id=$1", [unknown])).rowCount, 0);
+    assert.deepEqual(await host.missingDiscordUsernameIds("999999999999999990", 1), [peer]);
+
+    const rival = "Steam|76561198000000004|0";
+    assert.deepEqual(await host.steamPlayerIds("Steam|76561198000000002|0", 2), [player, rival]);
+    assert.deepEqual(await host.steamPlayerIds(player, 1), [rival]);
+    const beforeSteam = await members();
+    await host.updateSteamName(player, "Steam 🚀");
+    await host.updateSteamName(player, "");
+    await host.updateSteamName(player.replace("|0", "|1"), "other local player");
+    await host.authorize(guild, user, player);
+    assert.deepEqual(await members(), beforeSteam.map(row => ({ ...row, steam_name: "Steam 🚀" })));
+
+    const epic = "Epic|" + "a".repeat(32) + "|0";
+    await host.unlink(guild, user);
+    await host.authorize(guild, user, epic, "same.discord");
+    await host.updateSteamName(player, "Steam renamed"); // Previous account request completing after relink.
+    await host.updateSteamName(epic, "ignored");
+    assert.deepEqual((await members()).map(row => row.steam_name), [null, "Steam renamed"]);
+    assert.ok(!(await host.steamPlayerIds()).includes(epic));
+    await host.authorize(secondGuild, unknown, "Steam|76561198000000005|0");
+    await host.disableGuild(secondGuild);
+    assert.ok(!(await host.steamPlayerIds()).includes(player));
+    assert.ok(!(await host.missingDiscordUsernameIds(peer)).includes(unknown));
+    await host.updateDiscordUsername(user, "active.guild");
+    await host.updateSteamName(player, "late.refresh");
+    assert.deepEqual((await members()).map(row => [row.discord_username, row.steam_name]),
+      [["active.guild", null], ["RenamedUser", "Steam renamed"]]);
+  } finally { await host.dispose(); }
+}
+
 export async function testClaimedHost(RocketStats, database, pool) {
   const guild = "777777777777777777", user = "888888888888888888", other = "999999999999999999";
   const id = "abcdef1234567890".repeat(2), player = `Epic|${id}|0`;
@@ -19,7 +80,7 @@ export async function testClaimedHost(RocketStats, database, pool) {
     return { url: response };
   };
   const member = async (discord = user) => (await pool.query(
-    "SELECT id,link,player_id,self_reported FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2",
+    "SELECT id,link,player_id,self_reported,discord_username FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2",
     [guild, discord])).rows[0];
   try {
     await assert.rejects(host.claimEpicAccount(guild, user, id), /disabled/);
@@ -34,9 +95,10 @@ export async function testClaimedHost(RocketStats, database, pool) {
       assert.equal(await member(), undefined);
     }
     response = validUrl;
-    assert.deepEqual(await host.claimEpicAccount(guild, user, "  " + id.toUpperCase() + "  "), { player, url: validUrl });
+    assert.deepEqual(await host.claimEpicAccount(guild, user, "  " + id.toUpperCase() + "  ", "epic.member"), { player, url: validUrl });
     const original = await member();
     assert.equal(original.self_reported, true);
+    assert.equal(original.discord_username, "epic.member");
     assert.deepEqual(requests.at(-1).body, { guild, user, link: original.link, playerId: player });
     const pending = await pool.query("SELECT 1 FROM norm_stats.verifications WHERE guild_id=$1", [guild]);
     assert.equal(pending.rowCount, 0);
@@ -45,7 +107,7 @@ export async function testClaimedHost(RocketStats, database, pool) {
     assert.deepEqual(await member(), original);
     const requestCount = requests.length;
     await assert.rejects(host.claimEpicAccount(guild, other, id), /already linked/);
-    await assert.rejects(host.claimEpicAccount(guild, user, "a".repeat(32)), /already linked/);
+    await assert.rejects(host.claimEpicAccount(guild, user, "a".repeat(32), "different.name"), /already linked/);
     assert.equal(requests.length, requestCount);
     assert.deepEqual(await member(), original);
     assert.equal(await member(other), undefined);
@@ -107,7 +169,7 @@ export async function testVerifiedHost(RocketStats, database, pool) {
     return { url: origin + "/verify/companion#" + secret() };
   };
   const member = async () => (await pool.query(
-    "SELECT id,link,player_id FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2", [guild, user])).rows[0];
+    "SELECT id,link,player_id,discord_username FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2", [guild, user])).rows[0];
   try {
     const original = await host.startVerification(guild, user);
     const { id } = await host.startVerification(guild, user);
@@ -122,11 +184,12 @@ export async function testVerifiedHost(RocketStats, database, pool) {
     await assert.rejects(host.finishVerification(guild, user, id), /unavailable/);
     assert.equal(await member(), undefined);
     failHandoff = false;
-    const response = await host.finishVerification(guild, user, id);
+    const response = await host.finishVerification(guild, user, id, "steam.member");
     assert.equal(response.status, "confirmed");
     assert.equal(response.player, owner);
     const existing = await member();
     assert.equal(existing.player_id, owner);
+    assert.equal(existing.discord_username, "steam.member");
     await host.finishVerification(guild, user, id);
     assert.deepEqual(await member(), existing);
     const { id: conflict } = await host.startVerification(guild, other);
