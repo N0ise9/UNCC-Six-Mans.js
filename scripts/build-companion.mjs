@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { exeName, loadReleaseSigner, manifestName, modulus, publicKeyName, signRelease } from "./companion-update-release.mjs";
 import { writeAtomic } from "./private-files.mjs";
+import { buildReplayReader } from "./build-replay-reader.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const productName = "Norm Companion App";
@@ -59,6 +60,7 @@ try {
 [assembly: AssemblyMetadata("NormUpdateKey", "${publicKey}")]
 `);
   const exe = path.join(scratch, testsOnly ? "TrayUiTests.exe" : exeName);
+  const reader = buildReplayReader(project, scratch);
   const files = fs.readdirSync(source).filter((name) => name.endsWith(".cs")).sort().map((name) => path.join(source, name));
   if (testsOnly) {
     for (const name of fs.readdirSync(path.join(source, "tests")).filter((name) => name.endsWith(".cs")).sort()) {
@@ -71,6 +73,8 @@ try {
     testsOnly ? "/main:NormCompanion.TrayUiTests" : "/main:NormCompanion.Program",
     "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Web.Extensions.dll,System.Net.Http.dll,System.Security.dll",
     `/win32icon:${path.join(project, "media", "norm_icon.ico")}`,
+    `/resource:${reader.exe},NormCompanion.ReplayReader.exe`,
+    `/resource:${reader.licenses},NormCompanion.ReplayLicenses.txt`,
     `/resource:${path.join(project, "media", "norm_still_128.png")},NormCompanion.Mascot.png`,
     `/resource:${path.join(source, "arena.jpg")},NormCompanion.Arena.jpg`, `/out:${exe}`, metadata, ...files,
   ]);

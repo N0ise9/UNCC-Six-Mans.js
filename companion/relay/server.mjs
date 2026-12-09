@@ -138,7 +138,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         if (route === 'POST /v2/admin/analytics/clear') return await sendWebResponse(res, await clearAnalytics(analytics, b));
         if (route === 'POST /v2/admin/health') return json(res, {protocol: 2});
         if (route === 'POST /v2/admin/pull') {
-          const page = batches.pull();
+          const page = batches.pull(b.replayPositions === true);
           const job = b.analytics === true ? await nextAnalyticsJob(analytics) : null;
           return json(res, job ? { ...page, analytics: job } : page);
         }
@@ -190,7 +190,9 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         const response = req.method === 'POST' ? await redeemAnalytics(request, analytics, origin) : await analyticsData(request, analytics);
         return await sendWebResponse(res, response);
       }
-      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || req.method === 'PUT' && req.url.startsWith('/v2/batches/');
+      const replayUpload = req.url.startsWith('/v2/replay-batches/');
+      const batchUpload = req.method === 'PUT' && (req.url.startsWith('/v2/batches/') || replayUpload);
+      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || batchUpload;
       if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!isSecret(bearer)) fail(401);
       const link = findToken.get(hash(bearer))?.link;
@@ -208,9 +210,10 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         const body = await jsonBody(req);
         return json(res, batches.receipts(link, body.ids));
       }
-      if (req.method === 'PUT' && req.url.startsWith('/v2/batches/')) {
+      if (batchUpload) {
         limit('batches/' + link, 10);
-        const state = await batches.put(req, link, req.url.slice('/v2/batches/'.length), () => !!findToken.get(hash(bearer)));
+        const id = req.url.slice(replayUpload ? '/v2/replay-batches/'.length : '/v2/batches/'.length);
+        const state = await batches.put(req, link, id, () => !!findToken.get(hash(bearer)), replayUpload);
         return json(res, { status: state }, state === 'committed' ? 200 : state === 'pending' ? 202 : 422);
       }
       if (route === 'DELETE /v1/device') {

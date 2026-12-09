@@ -25,9 +25,9 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.equal(response.status,200);
     return (await response.json()).token;
   }
-  async function upload(token, entries) {
+  async function upload(token, entries, replay = false) {
     const bytes = gzipSync(entries.map(entry => JSON.stringify(entry)).join('\n')+'\n');
-    const response = await fetch(origin+'/v2/batches/'+randomUUID(),{method:'PUT',
+    const response = await fetch(origin+(replay ? '/v2/replay-batches/' : '/v2/batches/')+randomUUID(),{method:'PUT',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/gzip'},body:bytes});
     assert.equal(response.status,202);
   }
@@ -54,6 +54,16 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
   try {
     const ownerToken = await pair(guild,me,'striker'), peerToken = await pair(guild,peer,'keeper');
     const awayToken = await pair(away,me,'outside club');
+    const replayCapture = randomUUID();
+    const replay = [0,1,2,3].map(second => ({capture:replayCapture,seq:second,record:{
+      kind:'replayPosition',utc:time(1,second*1000+200),TeamNum:0,Arena:'Stadium_P',segment:second<2 ? 0 : 1,
+      Location:{X:second*100,Y:1000,Z:12}
+    }}));
+    await upload(peerToken,replay,true);
+    await upload(peerToken,replay,true);
+    const oldHostPage = await json('/v2/admin/pull',{},key);
+    assert.equal(oldHostPage.status,200);
+    assert.deepEqual((await oldHostPage.json()).items,[],'Older hosts must leave replay-only uploads pending');
     const latest = randomUUID(), older = randomUUID(), legacy = randomUUID();
     const first = frame(latest,1,1,10,{Boost:10,Speed:100,bOnGround:true,Goals:1,Shots:3});
     const lastInSecond = frame(latest,2,1,900,{Boost:40,Speed:200,bOnGround:false,bSupersonic:true,Goals:2,Shots:3});
@@ -98,11 +108,22 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.deepEqual(snapshot.players.map(p => p.name).sort(),['keeper','striker']);
     const striker = snapshot.players.find(p => p.id === me), keeper = snapshot.players.find(p => p.id === peer);
     assert.equal(keeper.windows.week.totals.saves,3);
+    assert.equal(keeper.windows.week.totals.games,1,'Importing replay positions must not create a second game');
+    assert.equal(keeper.styles.week.observedSeconds,1);
+    assert.equal(keeper.styles.week.recordings,1,'Replay-only tracking must not pad live style coverage');
+    const importedField = keeper.styles.week.field;
+    assert.deepEqual([importedField.liveSeconds,importedField.replaySeconds],[0,4]);
+    assert.equal(importedField.occupancy.reduce((n,row)=>n+row[1],0),4);
+    assert.deepEqual(importedField.routes.map(route=>[route.source,route.points.length]),[['replay',2],['replay',2]]);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM norm_stats.capture_summaries WHERE capture=$1',
+      [replayCapture])).rows[0].n,0);
     assert.deepEqual(striker.windows.all.shooting,{games:3,goals:6,shots:10});
     const {week,month,quarter,all} = striker.styles;
     assert.deepEqual([week.observedSeconds,month.observedSeconds,quarter.observedSeconds,all.observedSeconds],[2,3,3,4]);
     assert.deepEqual([week.boostAverage,month.boostAverage,all.boostAverage],[20,40,55]);
     assert.equal(week.lowBoostPercent,50);
+    assert.deepEqual(week.boostBands,[1,1,0,0]);
+    assert.deepEqual(all.boostBands,[1,1,0,2]);
     assert.equal(all.speedAverage,500);
     assert.equal(week.flagSamples.ground,1);
     assert.equal(week.groundPercent,0);

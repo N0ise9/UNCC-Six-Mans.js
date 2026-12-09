@@ -558,7 +558,7 @@ export class RocketStats {
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
-      page = await this.relay("pull", { analytics: true }, 2);
+      page = await this.relay("pull", { analytics: true, replayPositions: true }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
       // A running v1 Docker relay may be upgraded independently of the bot.
@@ -602,9 +602,10 @@ export class RocketStats {
       const owner = rows[0].id;
       const inserted = await client.query(
         `
-        INSERT INTO norm_stats.telemetry_batches(member_id,id,gzip,source_hash,record_count) VALUES ($1,$2,$3,$4,$5)
+        INSERT INTO norm_stats.telemetry_batches(member_id,id,gzip,source_hash,record_count,replay_only)
+        VALUES ($1,$2,$3,$4,$5,$6)
         ON CONFLICT DO NOTHING`,
-        [owner, id, batch.archive, batch.hash, batch.count]
+        [owner, id, batch.archive, batch.hash, batch.count, batch.captures.length === 0]
       );
       if (!inserted.rowCount) {
         const same = await client.query(

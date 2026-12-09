@@ -36,7 +36,7 @@ function terminalResponse(previous, hash) {
 const queryLink = (db, tokenHash) => db.prepare(
   "SELECT link, receipts, utc_day, accepted, bytes_waiting FROM links WHERE token=?").bind(tokenHash).first();
 
-async function upload(req, db, device, tokenHash, id) {
+async function upload(req, db, device, tokenHash, id, replayOnly) {
   if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/gzip" || req.headers.has("Content-Encoding")) fail(415);
   const body = await bytes(req, MAX_COMPRESSED);
   // This is temporary, quota-limited ingress. Gzip's size hint is untrusted: Norm enforces
@@ -51,14 +51,14 @@ async function upload(req, db, device, tokenHash, id) {
   // cost, and two halves fit D1's 2,000,000-byte bound-string limit.
   // The single guarded insert and triggers account for races among revocation, retries and other devices.
   const inserted = await db.prepare(`
-    INSERT INTO pending(link,batch,created,digest,body)
-    SELECT l.link,?,?,?,CAST(unhex(?) || unhex(?) AS BLOB) FROM links l CROSS JOIN queue_budget q
+    INSERT INTO pending(link,batch,created,digest,replay_only,body)
+    SELECT l.link,?,?,?,?,CAST(unhex(?) || unhex(?) AS BLOB) FROM links l CROSS JOIN queue_budget q
     WHERE l.token=? AND q.id=1 AND l.bytes_waiting+?<=? AND q.bytes_waiting+?<=?
       AND (l.utc_day<>? OR l.accepted<?) AND (q.utc_day<>? OR q.accepted<?)
       AND (CASE WHEN q.work_day=? THEN q.charged ELSE 0 END)+4+(q.pending_count+1)*5<=?
       AND instr(l.receipts,?)=0 AND instr(l.receipts,?)=0
     ON CONFLICT(link,batch) DO NOTHING RETURNING batch`)
-    .bind(id, time, hash, body.toString("hex", 0, 524288), body.toString("hex", 524288),
+    .bind(id, time, hash, Number(replayOnly), body.toString("hex", 0, 524288), body.toString("hex", 524288),
       tokenHash, body.length, DEVICE_WAITING, body.length, MAX_WAITING,
       day, DEVICE_DAILY, day, MAX_DAILY, day, WRITE_BUDGET, "|C" + id, "|R" + id).first();
   if (inserted) return json({ status: "pending" }, 202);
@@ -66,9 +66,9 @@ async function upload(req, db, device, tokenHash, id) {
   if (!current) throw new DeviceError();
   const finished = terminal(current.receipts, id);
   if (finished) return terminalResponse(finished, hash);
-  const waiting = await db.prepare("SELECT digest FROM pending WHERE link=? AND batch=?").bind(device.link, id).first();
+  const waiting = await db.prepare("SELECT digest,replay_only FROM pending WHERE link=? AND batch=?").bind(device.link, id).first();
   if (waiting) {
-    if (waiting.digest !== hash) fail(409);
+    if (waiting.digest !== hash || waiting.replay_only !== Number(replayOnly)) fail(409);
     return json({ status: "pending" }, 202);
   }
   // Client retains its file through capacity limits, daily rollover and temporary outages.
@@ -114,10 +114,11 @@ async function pair(db, b) {
   return json({ token, protocol: 2 });
 }
 
-async function pull(db, wantsAnalytics) {
+async function pull(db, wantsAnalytics, replayPositions) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
-    WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending ORDER BY rowid LIMIT 9),
+    WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending
+      ${replayPositions ? "" : "WHERE replay_only=0"} ORDER BY rowid LIMIT 9),
     measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
       row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
     SELECT p.link,p.batch,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
@@ -182,7 +183,7 @@ async function handle(req, env) {
           db.prepare("DELETE FROM links WHERE link=?").bind(body.link)
         ]);
         return json({});
-      case "POST /v2/admin/pull": return pull(db, body.analytics === true);
+      case "POST /v2/admin/pull": return pull(db, body.analytics === true, body.replayPositions === true);
       case "POST /v2/admin/ack": return acknowledge(db, body);
       case "POST /v2/admin/health":
         await db.prepare("SELECT 1 FROM links LIMIT 1").first();
@@ -224,10 +225,11 @@ async function handle(req, env) {
     return json({});
   }
   if (route === "POST /v2/receipts") return receipts(req, db, device);
-  if (req.method === "PUT" && path.startsWith("/v2/batches/")) {
-    const id = path.slice("/v2/batches/".length);
+  if (req.method === "PUT" && (path.startsWith("/v2/batches/") || path.startsWith("/v2/replay-batches/"))) {
+    const replayOnly = path.startsWith("/v2/replay-batches/");
+    const id = path.slice(replayOnly ? "/v2/replay-batches/".length : "/v2/batches/".length);
     if (!ID.test(id)) fail(400);
-    return upload(req, db, device, tokenHash, id);
+    return upload(req, db, device, tokenHash, id, replayOnly);
   }
   fail(404);
 }

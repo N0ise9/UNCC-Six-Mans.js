@@ -1,4 +1,6 @@
-import { normalizeEpicPlayerId } from "../companionProtocol";
+import { gzipSync, gunzipSync } from "node:zlib";
+import { inspectTelemetryBatch } from "../../runtime/telemetryBatch";
+import { normalizeEpicPlayerId, validEntry } from "../companionProtocol";
 
 describe("normalizeEpicPlayerId", () => {
   const id = "0123456789abcdef0123456789abcdef";
@@ -13,4 +15,50 @@ describe("normalizeEpicPlayerId", () => {
     "rejects invalid or guest account %s",
     value => expect(normalizeEpicPlayerId(value)).toBeUndefined()
   );
+});
+
+describe("saved-replay positions", () => {
+  const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
+  const record = {
+    Arena: "Stadium_P", Location: { X: 100, Y: -2200, Z: 17 }, TeamNum: 1,
+    kind: "replayPosition", segment: 2, utc: "2026-12-01T13:00:01Z",
+  };
+  const entry = { capture, record, seq: 1 };
+
+  it("accepts owner positions and excludes identities, scoreboards and invalid coordinates", () => {
+    expect(validEntry(entry)).toBe(true);
+    const vector = { X: 1, Y: -2, Z: 0 };
+    const quat = { ...vector, W: 0 };
+    const full = {
+      ...record, AngularVelocity: vector, Arena: "Future_Stadium_P", BallAngularVelocity: vector, BallLocation: vector,
+      BallRotation: quat, BallVelocity: vector, Dodge: true, DodgeImpulse: vector, DodgeTorque: vector, DoubleJump: false,
+      Jump: true, Rotation: quat, Steer: 255, Throttle: 0, Velocity: vector,
+    };
+    expect(validEntry({ ...entry, record: full })).toBe(true);
+    expect(validEntry({ ...entry, record: { ...record, Arena: "Unknown" } })).toBe(true);
+    for (const changes of [
+      { Name: "another player" }, { Goals: 1 }, { TeamNum: 2 }, { Arena: "arbitrary text" },
+      { segment: -1 }, { segment: 1.5 }, { Location: { X: 0, Z: 17 } }, { Location: { X: NaN, Y: 0, Z: 17 } },
+      { Rotation: vector }, { BallLocation: { ...vector, W: 1 } }, { Dodge: 1 }, { Throttle: 256 }, { Steer: 1.5 },
+    ]) {
+      expect(validEntry({ ...entry, record: { ...record, ...changes } })).toBe(false);
+    }
+  });
+
+  it("archives replay-only data without producing a live match scoreboard or completion", async () => {
+    const encoded = gzipSync(JSON.stringify(entry) + "\n").toString("base64");
+    const batch = await inspectTelemetryBatch(encoded);
+    expect(batch.count).toBe(1);
+    expect(JSON.parse(gunzipSync(batch.archive).toString("utf8"))).toEqual(entry);
+    expect(batch.captures).toEqual([]);
+  });
+
+  it("summarizes only live entries when a replay shares an archive", async () => {
+    const sample = { capture, record: { game: {}, kind: "sample", self: { Saves: 2 }, utc: record.utc }, seq: 3 };
+    const other = { ...entry, capture: "294cbcc9-192a-4982-be31-1b830f84b47a" };
+    const input = [other, entry, sample, { ...entry, seq: 200 }].map(e => JSON.stringify(e)).join("\n");
+    const batch = await inspectTelemetryBatch(gzipSync(input + "\n").toString("base64"));
+    expect(batch.count).toBe(4);
+    expect(batch.captures).toEqual([{ capture, finished: false, sample_at: record.utc, scoreboard: { Saves: 2 }, seq: 3 }]);
+  });
 });

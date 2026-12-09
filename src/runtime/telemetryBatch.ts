@@ -30,7 +30,7 @@ export async function inspectTelemetryBatch(encoded: unknown) {
   const gzip = Buffer.from(encoded, "base64");
   if (gzip.length > maxBatchBytes || gzip[0] !== 31 || gzip[1] !== 139) throw new Error("Invalid gzip batch.");
   const raw = await unzip(gzip, { maxOutputLength: maxInflated });
-  const captures = new Map<string, CaptureSummary>();
+  const captures = new Map<string, CaptureSummary | null>();
   const validated: string[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let offset = 0,
@@ -44,18 +44,20 @@ export async function inspectTelemetryBatch(encoded: unknown) {
     // Re-serialize validated values. Original bytes can contain duplicate keys hidden by a JSON parser.
     validated.push(JSON.stringify(entry));
     const { capture, record, seq } = entry;
-    let summary = captures.get(capture);
-    if (!summary) {
+    if (!captures.has(capture)) {
       if (captures.size >= 512) throw new Error("Too many captures in one batch.");
-      summary = { capture, finished: false, seq: -1 };
-      captures.set(capture, summary);
+      captures.set(capture, null);
     }
-    if (record.kind === "start" && typeof record.gameKey === "string") summary.game_key = record.gameKey;
-    if (record.kind === "end" && record.partial === false) summary.finished = true;
-    if (record.kind === "sample" && seq > summary.seq && object(record.self)) {
-      summary.seq = seq;
-      summary.sample_at = record.utc as string;
-      summary.scoreboard = record.self;
+    if (record.kind !== "replayPosition") {
+      const summary = captures.get(capture) ?? { capture, finished: false, seq: -1 };
+      captures.set(capture, summary);
+      if (record.kind === "start" && typeof record.gameKey === "string") summary.game_key = record.gameKey;
+      if (record.kind === "end" && record.partial === false) summary.finished = true;
+      if (record.kind === "sample" && seq > summary.seq && object(record.self)) {
+        summary.seq = seq;
+        summary.sample_at = record.utc as string;
+        summary.scoreboard = record.self;
+      }
     }
     offset = end + 1;
     if (count % 256 === 0) await yieldToBot();
@@ -64,7 +66,7 @@ export async function inspectTelemetryBatch(encoded: unknown) {
   const archive = await zip(validated.join("\n") + "\n", { level: 3 });
   return {
     archive,
-    captures: [...captures.values()],
+    captures: [...captures.values()].filter((item): item is CaptureSummary => item !== null),
     compressedBytes: gzip.length,
     count,
     hash: createHash("sha256").update(gzip).digest(),

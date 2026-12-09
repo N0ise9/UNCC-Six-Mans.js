@@ -49,6 +49,7 @@ export class RocketPlaystyleWindow {
 
   observe(entry: CaptureEntry): void {
     const { capture, record, seq } = entry;
+    if (record.kind === "replayPosition") return;
     this.recordings.add(capture);
     if (record.kind === "start") this.starts.add(capture);
     if (record.kind === "end") this.ends.set(capture, record.partial === true);
@@ -171,7 +172,7 @@ export async function readRocketPlaystyle(pool: Pool, guild: string, user: strin
     `
     SELECT CASE WHEN octet_length(b.gzip) <= $3 THEN b.gzip END AS data
     FROM norm_stats.telemetry_batches b JOIN norm_stats.members m ON m.id=b.member_id
-    WHERE m.guild_id=$1 AND m.discord_id=$2 ORDER BY b.received_at DESC, b.id DESC LIMIT 3`,
+    WHERE m.guild_id=$1 AND m.discord_id=$2 AND NOT b.replay_only ORDER BY b.received_at DESC, b.id DESC LIMIT 3`,
     [guild, user, maxPacked]
   );
   if (archives.rows.length) {
@@ -208,6 +209,7 @@ export async function readRocketPlaystyle(pool: Pool, guild: string, user: strin
     `
     SELECT r.capture, r.seq, r.payload AS record FROM norm_stats.records r
     JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2
+      AND r.payload->>'kind' IS DISTINCT FROM 'replayPosition'
     ORDER BY (r.payload->>'utc')::timestamptz DESC, r.capture, r.seq DESC LIMIT 2000`,
     [guild, user]
   );

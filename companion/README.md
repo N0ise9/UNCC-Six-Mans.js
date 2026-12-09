@@ -34,6 +34,14 @@ Leaving before the game ends saves a partial recording. Totals use the latest ob
 
 New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-rate capture preserves each received state update and supported event for the selected player. Some measurements, including car speed and boost, depend on which fields the game exposes. Paired apps group new records across games into roughly five-minute uploads. Recent play can take about six minutes to appear in Discord on a healthy connection. Sync can take longer while recovering from an outage.
 
+## Saved replays and field maps
+
+After pairing, open **More options** and enable **Import new saved replays**. The companion checks Rocket League’s Windows Documents replay folder while running and catches up after a restart. Use **Choose replay files…** for older saves or a different folder. Rocket League must first save a replay to disk. The original replay stays on the PC.
+
+The companion reads the linked primary Steam or Epic player and uploads movement at up to four samples per second, with available car and ball physics, steering, throttle, jump and dodge data. Some replay versions omit individual fields. Legacy saves use their local save date to approximate the match time. Opening a replay again on the same pairing does not add another copy. Replay imports use the normal sync budget and wait for a replay-capable Norm host. They contribute field positions without adding scoreboard games, results, or MMR.
+
+Open **Field map** in server analytics to switch between credited ball contacts, located boost pickups, time on the pitch and rotation paths. Time and paths require recorded car coordinates. Each player attacks toward the same end of the displayed pitch. The map labels the source and amount of data available.
+
 ## Bot host and database
 
 The bot needs a dedicated PostgreSQL database named `NormPlayerStats`. The supplied Docker Compose project creates a container of that name with its own named volume, `NormPlayerStats_data`, and a loopback-only port. The default is `127.0.0.1:55432`. Initialization creates the `norm_stats` schema and a limited `norm_stats_app` login. Keep the existing guild databases on their current containers and volumes.
@@ -44,10 +52,11 @@ For a new installation, generate separate random passwords for `NORM_STATS_ADMIN
 docker compose --env-file data/rocket-stats/database.env -f companion/database/compose.yaml up -d --wait
 ```
 
-The init scripts run on first boot with an empty stats volume. For an existing stats database already using profile names, apply the analytics migration once before starting the updated Norm:
+The init scripts run on first boot with an empty stats volume. For an existing stats database already using profile names, apply both analytics migrations in order before starting the updated Norm. Both scripts support repeat runs.
 
 ```powershell
 Get-Content -Raw companion/database/07-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/08-field-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
@@ -76,6 +85,8 @@ Players upgrading from a version released before automatic updates need to close
 The first release build creates a publisher key under `data/rocket-stats/companion-signing`. Back up that directory privately. Restoring it on a replacement build machine lets existing installations verify future releases. Distribute the executable and its matching `update.json` from the same build. Changing the executable after the manifest is signed invalidates the update.
 
 ## Set up the Cloudflare Free relay
+
+Building the companion from source on 64-bit Windows requires .NET Framework 4.8, a Rust MSVC toolchain (tested with 1.95), and the Visual Studio C++ build tools with a Windows SDK. Cargo builds the locked replay reader and includes it in the signed executable. Players only install the companion.
 
 1. Sign in to a free Cloudflare account. A public `workers.dev` hostname can serve both the API and the player download. The permanent database stays on the Norm host. [Cloudflare account](https://dash.cloudflare.com/sign-up) · [workers.dev hostnames](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
 2. On the Windows bot host, from the repository root, install the project's dependencies with `npm ci` on Node.js 24. Run `npm run cloudflare:setup`. Wrangler opens a browser if it needs authorization. If this account has never published a Worker, register its `workers.dev` subdomain when prompted or under **Workers & Pages** in the dashboard. Use `npm run cloudflare:setup -- --dry-run` for a local bundle check.

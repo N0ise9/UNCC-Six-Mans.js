@@ -42,7 +42,7 @@ namespace NormCompanion
                     token.ThrowIfCancellationRequested();
                     try
                     {
-                        SaveCommittedRanges(path, token);
+                        if (!CaptureOutbox.IsReplay(path)) SaveCommittedRanges(path, token);
                         token.ThrowIfCancellationRequested();
                         File.Delete(path);
                     }

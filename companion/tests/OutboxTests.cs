@@ -57,7 +57,7 @@ namespace NormCompanion
             using (var recovered = Connect(directory, null))
             {
                 if (recovered.PairedPlayerId != player) throw new Exception("Verified binding did not restore its owner");
-                recovered.SetOwner("Epic|some-manually-selected-player|0");
+                ReplayUploadTests.CheckPaired(recovered);
                 if (recovered.PairedPlayerId != null) throw new Exception("Manual selection kept old private identity");
             }
             string claim = new string('c', 43), claimDirectory = directory + "-claim";
@@ -79,6 +79,7 @@ namespace NormCompanion
 
         public static void Run(string directory)
         {
+            ReplayUploadTests.Run(Path.Combine(directory, "replays"));
             string device = Guid.NewGuid().ToString("N"), capture = Guid.NewGuid().ToString("D");
             var now = DateTime.UtcNow;
             var queue = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));

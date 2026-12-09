@@ -1,5 +1,7 @@
 import { counters, styleMetrics, measurement, styleReading, recentGames, monthlySeries, focusAreas, finishingProjection, boostProjection } from "./analytics-math.mjs";
 import { readSnapshot } from "./analytics-pages.mjs";
+import { boostBandChart, fieldView } from "./analytics-field.mjs";
+import { teamView } from "./analytics-teams.mjs";
 
 const $ = id => document.getElementById(id);
 const number = (value, digits = 1) => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:digits}) : "—";
@@ -14,6 +16,8 @@ const node = (tag, text, css) => {
   return el;
 };
 const option = (value, name) => new Option(name,value);
+const renderField = fieldView();
+const renderTeams = teamView();
 let snapshot, viewer, selectedView = "overview", chart, loadSequence = 0, retryTimer;
 let duplicateNames = new Set(), rosterLimit = 10;
 const requestOptions = {credentials:"same-origin",cache:"no-store",redirect:"error"};
@@ -146,6 +150,16 @@ function render() {
   if (!snapshot) return;
   const state = selection();
   const {player,period} = state;
+  const teams = selectedView === "teams";
+  for (const id of ["player","peer"]) $(id).closest("label").hidden = teams;
+  $("dashboard").classList.toggle("team-view", teams);
+  if (teams) {
+    $("profile-identity").hidden = true;
+    $("selection-summary").textContent = "Team combinations, " + $("period").selectedOptions[0].text + ".";
+    renderTeams(snapshot,period,label);
+    document.title = "Team combinations · " + snapshot.guild.name + " · Norm analytics";
+    return;
+  }
   const identity = [];
   if (player.steamName && player.steamName !== player.name) identity.push(player.name + " · Steam profile " + player.steamName);
   if (!player.windows[period].totals.games) identity.push("No recorded scoreboards for " + player.name + " in this period.");
@@ -154,6 +168,7 @@ function render() {
   $("selection-summary").textContent = player.name + ", " + $("period").selectedOptions[0].text + ", compared with " + state.peerLabel + ".";
   if (selectedView === "overview") overview(state);
   if (selectedView === "playstyle") playstyle(state);
+  if (selectedView === "field") renderField(state);
   if (selectedView === "scenarios") scenarios(state);
   document.title = player.name + " · " + snapshot.guild.name + " · Norm analytics";
 }
@@ -338,6 +353,7 @@ function inspectPoint(index) {
 }
 
 function playstyle({player,peers,peerLabel,period}) {
+  boostBandChart({player,peers,peerLabel,period});
   const style = player.styles?.[period];
   const covered = style?.observedSeconds ?? 0;
   const stamp = style?.from && style?.to ? " · " + date(style.from) + " – " + date(style.to) : "";

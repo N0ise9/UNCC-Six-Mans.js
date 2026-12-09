@@ -1,0 +1,281 @@
+import type { Pool } from "pg";
+import { object } from "../services/companionProtocol";
+
+// Standard Soccar bounds and team orientation in Unreal units:
+// https://wiki.rlbot.org/botmaking/useful-game-values/
+const halfWidth = 4096,
+  halfLength = 5120;
+const columns = 12,
+  rows = 15;
+// Verified standard-field packages from RLBot's GAME_MAP_TO_UPK and STANDARD_MAPS.
+// Wasteland_P (Badlands), ARC_P and NeoTokyo_P have different geometry than their standard editions.
+// https://github.com/RLBot/python-interface/blob/master/rlbot/utils/maps.py
+const standardArenas = new Set([
+  "arc_darc_p", "arc_standard_p", "beach_p", "beach_night_grs_p", "beach_night_p", "chn_stadium_day_p",
+  "chn_stadium_p", "cs_day_p", "cs_hw_p", "cs_p", "eurostadium_dusk_p", "eurostadium_night_p", "eurostadium_p",
+  "eurostadium_rainy_p", "eurostadium_snownight_p", "farm_grs_p", "farm_night_p", "farm_p", "ff_dusk_p",
+  "fni_stadium_p", "mall_day_p", "music_p", "neotokyo_arcade_p", "neotokyo_hax_p", "neotokyo_standard_p",
+  "neotokyo_toon_p", "outlaw_oasis_p", "outlaw_p", "paname_dusk_p", "park_night_p", "park_p", "park_rainy_p",
+  "park_snowy_p", "stadium_10a_p", "stadium_day_p", "stadium_foggy_p", "stadium_p", "stadium_race_day_p",
+  "stadium_winter_p", "street_p", "trainstation_dawn_p", "trainstation_night_p", "trainstation_p", "uf_day_p",
+  "underwater_grs_p", "underwater_p", "utopiastadium_dusk_p", "utopiastadium_lux_p", "utopiastadium_p",
+  "utopiastadium_snow_p", "wasteland_grs_p", "wasteland_night_s_p", "wasteland_s_p", "woods_night_p", "woods_p",
+]);
+const boundaries = new Set([
+  "start",
+  "end",
+  "CountdownBegin",
+  "RoundStarted",
+  "GoalScored",
+  "MatchPaused",
+  "MatchUnpaused",
+]);
+type XY = [number, number];
+type Team = 0 | 1;
+type Source = "live" | "replay";
+type Point = { seq: number; at: number; xy: XY; side: Team; source: Source };
+type Slot = {
+  side?: Team;
+  arena?: string;
+  segment?: number;
+  cut?: boolean;
+  at?: number;
+  seq?: number;
+  point?: Point;
+};
+type LocatedEvent = { at: number; xy: XY; layer: "touches" | "pickups" };
+export type FieldObservations = { slots: Record<string, Slot>; events: Record<string, LocatedEvent> };
+type Cell = [number, number];
+type Layer = "occupancy" | "touches" | "pickups";
+type Route = { at: string; points: [number, number, number][]; source: Source };
+type Period = "all" | "week" | "month" | "quarter";
+const periods: Period[] = ["all", "week", "month", "quarter"];
+
+export function emptyField() {
+  return {
+    columns,
+    liveSeconds: 0,
+    occupancy: [] as Cell[],
+    pickups: [] as Cell[],
+    replaySeconds: 0,
+    routes: [] as Route[],
+    rows,
+    touches: [] as Cell[],
+  };
+}
+export const newFieldObservations = (): FieldObservations => ({ events: {}, slots: {} });
+function coordinates(value: unknown): XY | undefined {
+  if (
+    !object(value) ||
+    typeof value.X !== "number" ||
+    typeof value.Y !== "number" ||
+    !Number.isFinite(value.X) ||
+    !Number.isFinite(value.Y) ||
+    Math.abs(value.X) > halfWidth ||
+    Math.abs(value.Y) > halfLength
+  )
+    return;
+  return [value.X, value.Y];
+}
+
+function mergeSlot(a: Slot, b: Slot) {
+  if (b.cut || (a.arena && b.arena && (a.side !== b.side || a.arena !== b.arena || a.segment !== b.segment)))
+    a.cut = true;
+  if (b.seq !== undefined && (a.seq === undefined || b.seq > a.seq)) {
+    a.seq = b.seq;
+    a.at = b.at;
+    a.side = b.side;
+    a.arena = b.arena;
+    a.segment = b.segment;
+  }
+  if (b.point && (!a.point || b.point.seq > a.point.seq)) a.point = b.point;
+}
+
+// A second can contain a kickoff, replay or team change between its first and last valid frame.
+// Keep such seconds as hard barriers even when a later upload supplies the other half.
+export function observeField(data: FieldObservations, record: Record<string, unknown>, seq: number, at: number) {
+  const second = Math.floor(at / 1000) % 60;
+  if (record.kind === "BallHit" || record.kind === "BoostPickup") {
+    const xy = coordinates(record.Location);
+    if (xy) data.events[seq] = { at, layer: record.kind === "BallHit" ? "touches" : "pickups", xy };
+  } else if (
+    record.kind === "replayPosition" ||
+    (record.kind === "sample" && object(record.self) && object(record.game))
+  ) {
+    const replay = record.kind === "replayPosition";
+    const self = replay ? record : (record.self as Record<string, unknown>);
+    const game = replay ? record : (record.game as Record<string, unknown>);
+    const s = data.slots[second] ?? (data.slots[second] = {});
+    const side = self.TeamNum,
+      arena = typeof game.Arena === "string" ? game.Arena.toLowerCase() : undefined;
+    if (
+      game.bReplay === true ||
+      game.bHasWinner === true ||
+      self.bHasCar === false ||
+      self.bDemolished === true ||
+      (side !== 0 && side !== 1) ||
+      typeof arena !== "string" ||
+      !standardArenas.has(arena)
+    ) {
+      s.cut = true;
+      return;
+    }
+    const xy = coordinates(self.Location) ?? coordinates(self.Position);
+    const sample: Slot = { arena, at, seq, side };
+    if (replay) sample.segment = record.segment as number;
+    if (xy) sample.point = { at, seq, side, source: replay ? "replay" : "live", xy };
+    mergeSlot(s, sample);
+  } else if (typeof record.kind === "string" && boundaries.has(record.kind)) {
+    const s = data.slots[second] ?? (data.slots[second] = {});
+    s.cut = true;
+  }
+}
+export function mergeField(target: FieldObservations, extra: FieldObservations) {
+  for (const [sec, slot] of Object.entries(extra.slots))
+    mergeSlot(target.slots[sec] ?? (target.slots[sec] = {}), slot);
+  for (const [seq, event] of Object.entries(extra.events)) if (!target.events[seq]) target.events[seq] = event;
+}
+function normalize([x, y]: XY, side: Team): XY {
+  const attack = side === 0 ? 1 : -1;
+  return [(1 - (attack * x) / halfWidth) / 2, (1 + (attack * y) / halfLength) / 2];
+}
+
+function eventSide(slots: Record<string, Slot>, event: LocatedEvent) {
+  const sec = Math.floor(event.at / 1000) % 60;
+  if (slots[sec]?.cut) return;
+  let found: Slot | undefined,
+    distance = Infinity;
+  for (let i = Math.max(0, sec - 2); i <= Math.min(59, sec + 2); i++) {
+    const s = slots[i];
+    if (!s || s.cut || s.at === undefined || s.side === undefined) continue;
+    const delta = Math.abs(event.at - s.at);
+    if (delta > 2000) continue;
+    // Do not borrow a side across a break or a team change around a touch/pickup.
+    if (Array.from({ length: Math.abs(i - sec) + 1 }, (_, j) => slots[Math.min(i, sec) + j]).some((v) => v?.cut))
+      continue;
+    if (found && (found.side !== s.side || found.arena !== s.arena)) return;
+    if (delta < distance) {
+      found = s;
+      distance = delta;
+    }
+  }
+  return found?.side;
+}
+
+export function fieldSummary(data: FieldObservations) {
+  const cells = new Map<number, [number, number, number, number, number]>();
+  const mark = (xy: XY, side: Team, layer: 1 | 2 | 3, replay = false) => {
+    const [x, y] = normalize(xy, side);
+    const cell =
+      Math.min(columns - 1, Math.floor(x * columns)) + columns * Math.min(rows - 1, Math.floor(y * rows));
+    const counts = cells.get(cell) ?? [cell, 0, 0, 0, 0];
+    counts[layer]++;
+    if (replay) counts[4]++;
+    cells.set(cell, counts);
+  };
+  const routes: Route[] = [];
+  let active: Route | undefined,
+    prev: Slot | undefined,
+    start = 0;
+  for (let s = 0; s < 60; s++) {
+    const slot = data.slots[s],
+      p = slot?.point;
+    if (slot && p) mark(p.xy, p.side, 1, p.source === "replay");
+    if (!slot || !p || slot.side === undefined || slot.cut) {
+      active = undefined;
+      prev = undefined;
+      continue;
+    }
+    const last = prev?.point,
+      dt = last ? p.at - last.at : 0;
+    if (
+      !active ||
+      !last ||
+      prev?.side !== slot.side ||
+      prev?.arena !== slot.arena ||
+      prev?.segment !== slot.segment ||
+      last.source !== p.source ||
+      dt <= 0 ||
+      dt > 1750 ||
+      p.seq <= last.seq ||
+      Math.hypot(p.xy[0] - last.xy[0], p.xy[1] - last.xy[1]) > 3 * dt + 180
+    ) {
+      start = p.at;
+      active = { at: new Date(start).toISOString(), points: [], source: p.source };
+    }
+    const [x, y] = normalize(p.xy, slot.side);
+    active.points.push([p.at - start, Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000]);
+    if (active.points.length === 2) routes.push(active);
+    prev = slot;
+  }
+  for (const e of Object.values(data.events)) {
+    const side = eventSide(data.slots, e);
+    if (side !== undefined) mark(e.xy, side, e.layer === "touches" ? 2 : 3);
+  }
+  return { bins: [...cells.values()], routes };
+}
+
+// Aggregate sparse minute histograms without shipping raw frames or loading the entire history into Node.
+export async function readAnalyticsFields(pool: Pool, guild: string) {
+  const result = new Map<string, Record<Period, ReturnType<typeof emptyField>>>();
+  const get = (id: string, period: Period) => {
+    let byPeriod = result.get(id);
+    if (!byPeriod) {
+      byPeriod = { all: emptyField(), month: emptyField(), quarter: emptyField(), week: emptyField() };
+      result.set(id, byPeriod);
+    }
+    return byPeriod[period];
+  };
+  const { rows: grid } = await pool.query<{
+    discord_id: string;
+    cell: number;
+    period: Period;
+    occupancy: string;
+    touches: string;
+    pickups: string;
+    replay: string;
+  }>(
+    `
+    WITH day AS (SELECT date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today)
+    SELECT m.discord_id,r.period,(b.value->>0)::int AS cell,
+      sum((b.value->>1)::int) AS occupancy,sum((b.value->>2)::int) AS touches,sum((b.value->>3)::int) AS pickups,
+      sum((b.value->>4)::int) AS replay
+    FROM norm_stats.members m JOIN norm_stats.analytics_minutes a ON a.member_id=m.id CROSS JOIN day
+    CROSS JOIN LATERAL jsonb_array_elements(a.field_bins) b(value)
+    CROSS JOIN (VALUES ('all',NULL::int),('week',6),('month',29),('quarter',89)) r(period,days)
+    WHERE m.guild_id=$1 AND m.link IS NOT NULL AND a.field_bins IS NOT NULL AND a.minute<day.today+interval '1 day'
+      AND (r.days IS NULL OR a.minute>=day.today-r.days*interval '1 day')
+    GROUP BY m.discord_id,r.period,cell ORDER BY cell`,
+    [guild]
+  );
+  for (const r of grid) {
+    const f = get(r.discord_id, r.period);
+    f.replaySeconds += Number(r.replay);
+    f.liveSeconds += Number(r.occupancy) - Number(r.replay);
+    for (const layer of ["occupancy", "touches", "pickups"] as Layer[]) {
+      const n = Number(r[layer]);
+      if (n) f[layer].push([r.cell, n]);
+    }
+  }
+  // The newest three eligible minutes suffice for the newest three snippets across all four nested periods.
+  // Do not select one path per minute: a minute can contain several disconnected sequences.
+  const { rows: examples } = await pool.query<{ discord_id: string; routes: Route[]; age: number }>(
+    `
+    WITH day AS (SELECT (now() AT TIME ZONE 'UTC')::date AS today)
+    SELECT m.discord_id,a.field_routes AS routes,day.today-(a.minute AT TIME ZONE 'UTC')::date AS age
+    FROM norm_stats.members m CROSS JOIN day CROSS JOIN LATERAL (
+      SELECT minute,field_routes FROM norm_stats.analytics_minutes WHERE member_id=m.id AND field_routes IS NOT NULL
+        AND (minute AT TIME ZONE 'UTC')::date<=day.today ORDER BY minute DESC,capture LIMIT 3
+    ) a WHERE m.guild_id=$1 AND m.link IS NOT NULL ORDER BY a.minute DESC`,
+    [guild]
+  );
+  for (const r of examples)
+    for (const period of periods) {
+      if (r.age >= { all: Infinity, month: 30, quarter: 90, week: 7 }[period]) continue;
+      const f = get(r.discord_id, period);
+      f.routes.push(...r.routes);
+      f.routes.sort((a, b) => b.at.localeCompare(a.at));
+      f.routes.splice(3);
+    }
+  return result;
+}

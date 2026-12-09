@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import {createHash, randomUUID} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+
+// Exercise the actual upgrade path with the same writer role used by the bot.
+// All database handles are supplied by the disposable PostgreSQL integration harness.
+export async function testFieldAnalytics({admin, writer, migrate, indexAnalyticsPage, buildRocketAnalytics, analyticsPages}) {
+  const guild = '150000000000000001', away = '150000000000000002';
+  const user = '150000000000000003', peer = '150000000000000004';
+  const longRouteUser = '150000000000000005', missingUser = '150000000000000006', breaksUser = '150000000000000007';
+  const member = randomUUID(), orange = randomUUID(), longRun = randomUUID(), missing = randomUUID(), otherGuild = randomUUID();
+  const breaks = randomUUID();
+  const history = randomUUID(), path = randomUUID(), otherPath = randomUUID();
+  const day = new Date();
+  day.setUTCHours(0,0,0,0);
+  const time = (age, ms) => new Date(day.getTime() - age * 86400000 + ms).toISOString();
+  const position = (x,y,z=17) => ({X:x,Y:y,Z:z});
+  const cell = (x,y) => Math.min(14,Math.floor((y + 5120) / 10240 * 15)) * 12 +
+    Math.min(11,Math.floor((4096 - x) / 8192 * 12));
+  const count = bins => bins.reduce((total,[,n]) => total+n,0);
+  const bin = (bins,key) => new Map(bins).get(key) ?? 0;
+  const sample = (capture,seq,age,ms,self,game={}) => ({capture,seq,record:{
+    kind:'sample',utc:time(age,ms),self,game:{Arena:'Stadium_P',PlaylistId:13,...game}
+  }});
+  const player = (id,server,discord) => writer.query(
+    'INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link) VALUES($1,$2,$3,$4,$5)',
+    [id,server,discord,'Steam|' + discord + '|0',randomUUID()]);
+  const legacy = (id,entry) => writer.query(
+    'INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES($1,$2,$3,$4)',
+    [id,entry.capture,entry.seq,entry.record]);
+  const archive = async (id,entries) => {
+    const gzip = gzipSync(entries.map(row => JSON.stringify(row)).join('\n') + '\n');
+    await writer.query(`INSERT INTO norm_stats.telemetry_batches(member_id,id,record_count,source_hash,gzip)
+      VALUES($1,$2,$3,$4,$5)`,[id,randomUUID(),entries.length,createHash('sha256').update(gzip).digest(),gzip]);
+  };
+  const drain = async () => {
+    let iterations = 0;
+    while (await indexAnalyticsPage(writer)) assert.ok(++iterations < 100,'Spatial backlog did not drain');
+  };
+  const report = () => buildRocketAnalytics(writer,guild,'Field fixture');
+  try {
+    await player(member,guild,user);
+    await player(orange,guild,peer);
+    await player(longRun,guild,longRouteUser);
+    await player(missing,guild,missingUser);
+    await player(breaks,guild,breaksUser);
+    await player(otherGuild,away,user);
+    // A pre-upgrade build recorded the raw position, but its indexed frame retained only speed/boost/flags.
+    const old = sample(history,2,8,500,{TeamNum:0,Location:position(-500,-1200),Speed:500,Boost:20});
+    const oldLegacy = sample(history,3,8,1500,{TeamNum:0,Position:position(500,1200),Speed:500,Boost:20});
+    await archive(member,[old]);
+    await legacy(member,oldLegacy);
+    await writer.query('UPDATE norm_stats.analytics_archives SET indexed=true WHERE member_id=$1',[member]);
+    await writer.query('UPDATE norm_stats.analytics_legacy SET pending_from=NULL WHERE member_id=$1',[member]);
+    const frames = Object.fromEntries([old,oldLegacy].map((row,i) => [String(i),{
+      seq:row.seq,at:Date.parse(row.record.utc),boost:20,speed:500,flags:[null,null,null,null,null]
+    }]));
+    await writer.query(`INSERT INTO norm_stats.analytics_minutes(member_id,capture,minute,observations,measured,first_at,last_at)
+      VALUES($1,$2,date_trunc('minute',$3::timestamptz),$4,ARRAY[2,40,2,2,1000,2]::float8[], $3,$5)`,
+      [member,history,old.record.utc,{frames,events:{}},oldLegacy.record.utc]);
+
+    await migrate('08-field-analytics.sql');
+    // An operator can leave the previous Norm executable running while applying the schema.
+    await writer.query('UPDATE norm_stats.analytics_archives SET indexed=true WHERE member_id=$1',[member]);
+    await writer.query('UPDATE norm_stats.analytics_legacy SET pending_from=NULL WHERE member_id=$1',[member]);
+    await migrate('08-field-analytics.sql');
+    await drain();
+    // Replacing just these observations must preserve the old scoreboard/playstyle values.
+    const historical = (await report()).players.find(p => p.id===user);
+    assert.equal(historical.styles.all.observedSeconds,2);
+    assert.equal(historical.styles.all.boostAverage,20);
+    assert.deepEqual([...historical.styles.all.field.occupancy].sort(),
+      [[cell(-500,-1200),1],[cell(500,1200),1]].sort(),'Already indexed raw data must gain positions on upgrade');
+    assert.deepEqual((await writer.query(
+      'SELECT payload FROM norm_stats.records WHERE member_id=$1 AND capture=$2 AND seq=$3',
+      [member,history,oldLegacy.seq])).rows[0].payload,oldLegacy.record);
+    assert.equal((await writer.query(
+      'SELECT gzip=($2::bytea) AS intact FROM norm_stats.telemetry_batches WHERE member_id=$1',
+      [member,gzipSync(JSON.stringify(old)+'\n')])).rows[0].intact,true,'Migration must preserve the archived bytes');
+
+    const blueFrame = (seq,sec,x,y) => sample(path,seq,1,sec*1000+200,{TeamNum:0,Location:position(x,y)});
+    const blue = [blueFrame(2,0,-300,-3200),blueFrame(4,1,0,-3000),blueFrame(6,2,300,-2800),
+      blueFrame(8,7,-200,700),blueFrame(10,8,0,900)];
+    const hit = {capture:path,seq:5,record:{kind:'BallHit',utc:time(1,1450),Location:position(700,-3200)}};
+    const pad = {capture:path,seq:9,record:{kind:'BoostPickup',utc:time(1,7450),Location:position(500,1200)}};
+    await archive(member,[...blue,
+      sample(path,1,1,10,{TeamNum:0,Location:position(-2200,2000)}),hit,pad,
+      sample(path,11,1,9200,{TeamNum:0,Location:position(200,1100)},{bReplay:true}),
+      sample(path,12,1,10200,{TeamNum:0,Location:position(200,1100),bDemolished:true}),
+      sample(path,13,1,11200,{TeamNum:0,Location:position(200,1100)},{bHasWinner:true}),
+      sample(path,14,1,12200,{TeamNum:0,Location:position(200,1100),bHasCar:false}),
+      sample(path,15,1,13200,{TeamNum:0,Speed:1}),
+      {capture:path,seq:16,record:{kind:'BallHit',utc:time(1,35000),Location:position(700,-3200)}},
+      {capture:path,seq:17,record:{kind:'end',utc:time(1,36000),reason:'disconnected',partial:true}}
+    ]);
+    // Replays between source protocols and a second archive ID must not increase occupancy.
+    await archive(member,[...blue,hit,pad]);
+    for(const entry of [...blue,hit,pad]) await legacy(member,entry);
+    for (const age of [30,90]) await legacy(member,sample(randomUUID(),1,age,500,{TeamNum:0,Location:position(0,0)}));
+    await archive(orange,blue.map(({seq,record}) => sample(otherPath,seq,1,Date.parse(record.utc)-Date.parse(time(1,0)),{
+      TeamNum:1,Position:position(-record.self.Location.X,-record.self.Location.Y)
+    })));
+    await archive(otherGuild,[sample(randomUUID(),1,1,0,{TeamNum:0,Position:position(3500,4500)})]);
+    const longCapture = randomUUID();
+    await archive(longRun,Array.from({length:145},(_,sec) => sample(longCapture,1+sec,1,sec*1000,
+      {TeamNum:0,Position:position(sec*10-800,0)})));
+    const bad = (seq,self,game) => sample(randomUUID(),seq,1,500,self,game);
+    await archive(missing,[
+      bad(1,{Location:position(0,0)},{}), bad(1,{TeamNum:0},{}),
+      bad(1,{TeamNum:0,Location:position(100000,0)},{}),
+      bad(1,{TeamNum:0,Location:position(0,0)},{Arena:'HoopsStadium_P'}),
+      bad(1,{TeamNum:0,Location:position(0,0)},{Arena:undefined,PlaylistId:undefined})
+    ]);
+    // Each pair is adjacent in wall-clock time, but the player cannot have travelled continuously
+    // between the two observations. These fixtures must never produce an example rotation path.
+    const replayCapture=randomUUID(),swapCapture=randomUUID(),resetCapture=randomUUID(),arenaCapture=randomUUID();
+    const trace = (capture,seq,ms,x,team=0,game={}) =>
+      sample(capture,seq,1,ms,{TeamNum:team,Location:position(x,0)},game);
+    await archive(breaks,[
+      trace(replayCapture,1,200,0), trace(replayCapture,2,700,100,0,{bReplay:true}), trace(replayCapture,3,1200,200),
+      trace(swapCapture,1,2200,0), trace(swapCapture,2,3200,0,1),
+      trace(resetCapture,1,4200,-3000), trace(resetCapture,2,5200,3000),
+      trace(arenaCapture,1,6200,0), trace(arenaCapture,2,7200,100,0,{Arena:'EuroStadium_P'}),
+      trace(randomUUID(),1,8200,0), trace(randomUUID(),1,9200,50),
+    ]);
+    await drain();
+    const indexed = await report();
+    assert.equal(indexed.indexing,false);
+    assert.equal(indexed.playerCount,5);
+    const me = indexed.players.find(p => p.id===user);
+    const teammate = indexed.players.find(p => p.id===peer);
+    assert.ok(me && teammate);
+    const field = me.styles.week.field;
+    assert.equal(field.columns,12);
+    assert.equal(field.rows,15);
+    assert.deepEqual([field,me.styles.month.field,me.styles.quarter.field,me.styles.all.field].map(f => count(f.occupancy)),
+      [5,7,8,9], 'Only observed seconds in each UTC window may contribute, including the partial game');
+    assert.deepEqual(field.occupancy,teammate.styles.week.field.occupancy,'Mirrored orange and blue positions must align');
+    const expected = new Map();
+    for (const {record} of blue) {
+      const key=cell(record.self.Location.X,record.self.Location.Y);
+      expected.set(key,(expected.get(key) ?? 0)+1);
+    }
+    assert.deepEqual(new Map(field.occupancy),expected,'Both rotated axes and rate-independent occupancy');
+    assert.equal(bin(field.touches,cell(700,-3200)),1);
+    assert.equal(count(field.touches),1,'Ignore overlapping touches and touches that lack nearby team/arena context');
+    assert.equal(bin(field.pickups,cell(500,1200)),1);
+    assert.deepEqual(field.routes.map(route=>route.points.length).sort(),[2,3],'Never connect the gap in the partial capture');
+    assert.deepEqual(field.routes.map(route=>route.points),teammate.styles.week.field.routes.map(route=>route.points));
+    for (const route of field.routes) {
+      assert.equal(route.points[0][0],0);
+      for (let n=0;n<route.points.length;n++){
+        const [elapsed,x,y]=route.points[n];
+        assert.ok(x>=0 && x<=1 && y>=0 && y<=1,'Only normalized coordinates can leave the host');
+        if (n) assert.equal(elapsed-route.points[n-1][0],1000);
+      }
+    }
+    const longField=indexed.players.find(p=>p.id===longRouteUser).styles.week.field;
+    assert.equal(count(longField.occupancy),145,'Route display bounds must never truncate the heatmap');
+    assert.ok(longField.routes.length>0 && longField.routes.length<=3);
+    assert.ok(longField.routes.every(route=>route.points.length>=2 && route.points.length<=60));
+    const empty=indexed.players.find(p=>p.id===missingUser).styles.all.field;
+    assert.equal(count(empty.occupancy),0);
+    assert.deepEqual(empty.routes,[]);
+    assert.deepEqual(indexed.players.find(p=>p.id===breaksUser).styles.week.field.routes,[],
+      'Route examples must break at replay, side swap, teleport, arena change and separate recordings');
+    assert.equal((await buildRocketAnalytics(writer,away)).players[0].styles.all.field.occupancy[0][0],cell(3500,4500));
+    assert.equal(await indexAnalyticsPage(writer),false,'Completed migration should leave no indexing loop');
+    await migrate('08-field-analytics.sql');
+    assert.equal(await indexAnalyticsPage(writer),false,'Replaying the migration must not reset a completed backfill');
+    assert.ok(analyticsPages(indexed).every(page => Buffer.byteLength(JSON.stringify(page)) < 950000));
+    console.info('Rocket League field analytics passed populated-schema upgrade, both feed formats, rotation continuity and server isolation.');
+  } finally {
+    await admin.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away]]);
+  }
+}

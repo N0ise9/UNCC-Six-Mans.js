@@ -18,6 +18,8 @@ Norm Companion App is an optional Windows tray app that records the selected pla
 
 Run `/rl analytics` in a stats-enabled Discord server or choose **Open server analytics** in a paired companion. The dashboard compares players and server benchmarks, charts scoring trends, and uses recorded boost, movement and contact data to suggest what to practice. Players can model changes in shot volume, finishing and boost use over the same amount of play.
 
+In **Teams**, compare hypothetical 2v2, 3v3 and 4v4 lineups for your server or selected players. Each lineup explains its scoring, setup and save coverage using the selected period’s per-player records. **Field map** plots credited touches and can show time in each third and rotation paths when a paired player opts into saved-replay import.
+
 In a server with Rocket League stats enabled, Epic players can enter their own Epic Account ID in the optional `epic_id` field of `/rl verify`. Norm treats that ID as self-reported. Running the command without the field opens the provider sign-in flow.
 
 Run `npm run cloudflare:setup` on the Windows bot host to build the companion and publish its download and HTTPS relay on your Cloudflare account. The companion checks for signed updates while running and installs them after Rocket League closes. Capture defaults to 120 Hz. Players can also choose 90, 60, 45, or 30 Hz. Paired companions upload compressed batches about every five minutes, and Norm stores them in the dedicated PostgreSQL database. [Norm Companion App setup](companion/README.md)

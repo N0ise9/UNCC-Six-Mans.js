@@ -273,6 +273,7 @@ namespace NormCompanion
             var rateLabel = new Label { Text = "Capture rate", AutoSize = true, Anchor = AnchorStyles.Left };
             AddRow(game, Actions(rateLabel, captureRate, chooseConfig));
             AddRow(options, game);
+            AddRow(options, ReplayOptions());
             var manual = Section("Manual player setup");
             var refresh = new CompanionButton();
             SetButton(refresh, "Refresh roster", (s, e) => { RefreshView(); PopulatePlayers(); });

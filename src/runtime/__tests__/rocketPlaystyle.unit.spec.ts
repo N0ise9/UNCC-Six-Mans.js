@@ -34,6 +34,7 @@ describe("Rocket League playstyle observations", () => {
   it("counts repeated events from overlapping archives once and distinguishes partial recordings", () => {
     const window = new RocketPlaystyleWindow();
     const hit = { capture, record: { Location: { Z: 310 }, PostHitSpeed: 900, kind: "BallHit" }, seq: 4 };
+    window.observe({ capture: "da8d8636-ad31-49d7-a082-23e6749d7c41", record: { kind: "replayPosition" }, seq: 1 });
     window.observe({ capture, record: { kind: "end", partial: true }, seq: 10 });
     window.observe(hit);
     window.observe({ capture, record: { kind: "start" }, seq: 0 });

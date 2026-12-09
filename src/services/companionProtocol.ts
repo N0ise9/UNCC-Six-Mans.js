@@ -30,6 +30,9 @@ function shape(v: unknown, rules: Record<string, Rule>, required: string[] = [])
 }
 const axes = fields("X Y Z", number);
 const vector: Rule = v => shape(v, axes, ["X", "Y", "Z"]);
+const fourAxes = { ...axes, W: number };
+const quaternion: Rule = v => shape(v, fourAxes, ["X", "Y", "Z", "W"]);
+const byte: Rule = v => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 255;
 const selfRules = {
   ...fields("Score Goals Shots Assists Saves Touches CarTouches Demos Boost Speed", number),
   ...fields("bHasCar bBoosting bOnGround bOnWall bPowersliding bDemolished bSupersonic", bool),
@@ -61,11 +64,23 @@ const rules: Record<string, Record<string, Rule>> = {
     .split(" ")) },
   end: { partial: bool, reason: oneOf(["match-ended", "stopped", "disconnected", "identity-changed", "match-changed",
     "left-match", "replay-playback", "player-left", "player-absent"]), winnerTeam: team },
+  replayPosition: {
+    Arena: v => typeof v === "string" && (v === "Unknown" || /^[a-z0-9_]{1,64}_p$/i.test(v)),
+    TeamNum: team,
+    segment: v => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 2147483647,
+    ...fields("Location Velocity AngularVelocity DodgeImpulse DodgeTorque", vector),
+    ...fields("BallLocation BallVelocity BallAngularVelocity", vector),
+    ...fields("Rotation BallRotation", quaternion),
+    ...fields("Steer Throttle CameraPitch CameraYaw", byte),
+    ...fields("BlueCount OrangeCount", v => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 8),
+    ...fields("Jump DoubleJump Dodge", bool),
+  },
   sample: { game, self },
   start: { gameKey: uuid, session: uuid, version: v => v === 1 },
 };
 const required: Record<string, string[]> = {
-  StatfeedEvent: ["stat"], end: ["partial", "reason"], sample: ["self", "game"], start: ["session", "version"],
+  StatfeedEvent: ["stat"], end: ["partial", "reason"], replayPosition: ["TeamNum", "Arena", "Location", "segment"],
+  sample: ["self", "game"], start: ["session", "version"],
 };
 for (const [kind, spec] of Object.entries(rules)) {
   spec.kind = value => value === kind;

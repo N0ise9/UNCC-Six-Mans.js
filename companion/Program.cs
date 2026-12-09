@@ -94,6 +94,7 @@ namespace NormCompanion
         private bool openingAnalytics;
         private readonly Label syncStatus = TextLabel("");
         private readonly PrivateSync sync;
+        private readonly ReplayImporter replays;
 
         private readonly object viewLock = new object();
         private string pendingStatus;
@@ -162,6 +163,9 @@ namespace NormCompanion
                 playerId = sync.PairedPlayerId ?? playerId;
             }
             catch (Exception) { syncStatus.Text = "Private sync unavailable. Captures stay on this device."; }
+            if (sync != null)
+                replays = new ReplayImporter(settingsDirectory, ReplayImporter.DefaultFolder(),
+                    () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay);
             ShowFirstRunIfNeeded();
             UpdateOwner();
             displayTimer.Interval = 400;
@@ -234,6 +238,7 @@ namespace NormCompanion
         private void BeginExit()
         {
             exiting = true;
+            if (replays != null) replays.Stop();
             StopUpdateChecks();
             Interlocked.Increment(ref generation);
             displayTimer.Stop();
@@ -254,6 +259,7 @@ namespace NormCompanion
         private async Task DrainWorkAsync()
         {
             await worker.ConfigureAwait(false);
+            if (replays != null) await replays.Completion.ConfigureAwait(false);
             // Finish any active INI discovery or atomic update before letting Windows close the process.
             try { await configWork.ConfigureAwait(false); }
             catch (Exception) { /* ConfigureAsync handles configuration errors. */ }
@@ -265,6 +271,7 @@ namespace NormCompanion
             if (release)
             {
                 resourcesDisposed = true;
+                if (replays != null) replays.Dispose();
                 DisposeUpdateChecks();
                 if (sync != null) sync.Dispose();
                 displayTimer.Dispose();
@@ -572,6 +579,7 @@ namespace NormCompanion
 
         private void UpdateButtons()
         {
+            RefreshReplayControls();
             var selected = players.SelectedItem as PlayerChoice;
             usePlayer.Enabled = !accountBusy && selected != null && !MatchCapture.SamePlayer(playerId, selected.Id);
             forgetPlayer.Enabled = !accountBusy && !String.IsNullOrEmpty(playerId);

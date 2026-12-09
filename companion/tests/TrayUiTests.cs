@@ -42,6 +42,7 @@ namespace NormCompanion
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSetupChoices();
                 CheckExistingPlayerSetup(directory.FullName);
+                ReplayImportTests.Check(directory.FullName);
                 CheckDualInstallWindow(directory.FullName);
                 CheckUpdatePolling(directory.FullName);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
@@ -371,7 +372,7 @@ namespace NormCompanion
             CheckReachable(more);
             more.PerformClick();
             Expect(advanced.Visible, "More options must expand the settings");
-            foreach (var field in new[] { "captureRate", "chooseConfig", "pair", "forgetPlayer" })
+            foreach (var field in new[] { "captureRate", "chooseConfig", "watchReplays", "importReplays", "pair", "forgetPlayer" })
                 CheckReachable(Field<Control>(form, field));
             more.PerformClick();
             Expect(!advanced.Visible, "Extra controls should collapse again");
@@ -419,6 +420,8 @@ namespace NormCompanion
                     {
                         await Until(() => Field<string>(form, "configuredPath") == installs.SteamUser &&
                             Field<object>(form, "workerStop") != null, "Steam player did not repair a saved Epic config on startup");
+                        Expect(Field<CheckBox>(form, "watchReplays").Enabled && !Field<CheckBox>(form, "watchReplays").Checked &&
+                            Field<Control>(form, "importReplays").Enabled, "Paired player could not choose optional replay import");
                         string configuredSteam = File.ReadAllText(installs.SteamUser);
                         Expect(configuredSteam.Contains("PacketSendRate=120") && Field<int>(form, "port") == steamPort &&
                             File.ReadAllText(installs.SteamDefault) == LauncherConfigFixture.InitialIni &&
@@ -426,6 +429,8 @@ namespace NormCompanion
                             "Steam setup must write only the selected Steam INI and listen on its port");
                         await (Task)typeof(CompanionWindow).GetMethod("ChangeOwnerAsync", Private)
                             .Invoke(form, new object[] { LauncherConfigFixture.EpicPlayer });
+                        Expect(!Field<Control>(form, "importReplays").Enabled && !Field<CheckBox>(form, "watchReplays").Enabled,
+                            "Unpaired player could import from a previous pairing");
                         Expect(Field<string>(form, "configuredPath") == installs.EpicDefault && Field<int>(form, "port") == epicPort &&
                             File.ReadAllText(installs.EpicDefault).Contains("PacketSendRate=120") &&
                             File.ReadAllText(installs.SteamUser) == configuredSteam, "Changing launcher must update the config and feed together");

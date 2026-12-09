@@ -63,7 +63,11 @@ namespace NormCompanion
             string name = Path.GetFileNameWithoutExtension(path);
             return name.Substring(name.Length - 36);
         }
-        private static string StableId(string name)
+        internal static bool IsReplay(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-", StringComparison.Ordinal) >= 0;
+        }
+        internal static string StableId(string name)
         {
             using (var sha = SHA256.Create())
             {
@@ -74,6 +78,27 @@ namespace NormCompanion
                 id[8] = (byte)((id[8] & 0x3f) | 0x80);
                 return new Guid(id).ToString("D");
             }
+        }
+
+        internal void QueueReplay(string captureId, byte[] lines)
+        {
+            string stem = Path.Combine(directory, prefix + "replay-" + captureId);
+            string receipt = stem + ".replayqueued";
+            if (File.Exists(receipt)) return;
+            string raw = stem + ".raw";
+            if (!File.Exists(raw))
+            {
+                string temp = raw + ".tmp";
+                try
+                {
+                    using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    { output.Write(lines, 0, lines.Length); output.Flush(true); }
+                    File.Move(temp, raw);
+                }
+                finally { File.Delete(temp); }
+            }
+            Raw.Add(raw);
+            using (File.Create(receipt)) { }
         }
 
         private void ImportLegacy()

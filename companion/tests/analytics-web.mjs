@@ -2,6 +2,35 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boostProjection, finishingProjection, focusAreas, measurement, monthlySeries, recentGames, styleReading } from "../cloudflare/public/companion-assets/analytics-math.mjs";
 import { readSnapshot } from "../cloudflare/public/companion-assets/analytics-pages.mjs";
+import { boostBands, cellAt, cellName, defaultLayer, fieldGrid, fieldRoutes } from "../cloudflare/public/companion-assets/analytics-field.mjs";
+
+test("boost distribution pools reported seconds and preserves unavailable historical measurements", () => {
+  assert.deepEqual(boostBands([{boostSamples:500},{boostBands:[1,2,7,0]},{boostBands:[0,4,1,5]}]),
+    {counts:[1,6,8,5],total:20});
+  assert.deepEqual(boostBands([{boostBands:[-1,2,0,2]}]),{counts:[0,0,0,0],total:0});
+});
+
+test("field maps pool reported positions by cell and preserve separate event and time denominators", () => {
+  const a={observedSeconds:90,events:{BallHit:8,BoostPickup:5},
+    field:{columns:12,rows:15,occupancy:[],touches:[[0,1],[143,2],[179,3]],pickups:[[104,3]]}};
+  const b={observedSeconds:25,events:{BallHit:20},field:{columns:12,rows:15,occupancy:[[64,12]],touches:[[0,15],[179,2]]}};
+  assert.equal(defaultLayer([a]),"touches");
+  assert.equal(defaultLayer([b]),"occupancy");
+  const touches=fieldGrid([a,b],"touches");
+  assert.equal(touches.total,23);assert.equal(touches.known,28);assert.equal(touches.peak,0);
+  assert.deepEqual(touches.thirds,[16,0,7]);
+  assert.equal(fieldGrid([a,b],"occupancy").total,12);assert.equal(fieldGrid([a,b],"pickups").total,3);
+  assert.deepEqual(fieldGrid([{}],"occupancy").thirds,[0,0,0]);
+  assert.equal(cellAt(0,0),0);assert.equal(cellAt(1,1),179);
+  assert.match(cellName(cellAt(.5,.5)),/Middle third.*central lane/);
+});
+
+test("rotation layers use only complete ordered normalized point sequences", () => {
+  const route={at:"2026-12-08T12:00:00Z",points:[[0,0,0],[1000,.5,.5],[2000,1,1]]};
+  const broken={...route,points:[route.points[0],[0,.5,.5]]};
+  assert.deepEqual(fieldRoutes({field:{routes:[route,broken,{...route,points:[[0,0,0],[500,1.2,1]]}]}}),[route]);
+  assert.deepEqual(fieldRoutes({}),[]);
+});
 
 function player(goals, shots, saves, games, savesReported) {
   return {windows:{all:{totals:{goals,shots,saves},reported:{goals:games,shots:games,saves:savesReported},shooting:{goals,shots,games}}}};

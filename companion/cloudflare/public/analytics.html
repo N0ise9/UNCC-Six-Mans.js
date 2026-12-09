@@ -42,7 +42,9 @@
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
+          <button type="button" data-view="field" aria-controls="field" aria-pressed="false">Field map</button>
           <button type="button" data-view="scenarios" aria-controls="scenarios" aria-pressed="false">What if?</button>
+          <button type="button" data-view="teams" aria-controls="teams" aria-pressed="false">Teams</button>
         </div>
         <p id="selection-summary" class="sr-only" aria-live="polite"></p>
         <section id="overview" aria-label="Player overview">
@@ -69,8 +71,49 @@
         </section>
         <section id="playstyle" aria-label="Play style" hidden>
           <section class="panel"><div class="panel-heading"><div><h2>Play style</h2><p id="style-coverage"></p></div></div><div id="style-metrics" class="style-grid"></div></section>
+          <section class="panel"><h2>Boost distribution</h2><p id="boost-bands-caption" class="caption"></p>
+            <div id="boost-bands-legend" class="field-peers"></div><div id="boost-bands" class="boost-bands"></div>
+          </section>
           <section class="panel"><h2>On-field habits</h2><p class="caption">Use the time and contact samples to decide what to review in your next replay.</p><div id="habits"></div></section>
           <section class="panel"><h2>Recorded events</h2><p class="caption">Events credited to this player in the selected period.</p><div id="events"></div></section>
+        </section>
+        <section id="field" aria-label="Field map" hidden>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>Field map</h2><p id="field-description"></p></div>
+              <label class="compact" for="field-layer">Map layer<select id="field-layer">
+                <option value="occupancy">Time spent</option><option value="touches">Ball contacts</option>
+                <option value="pickups">Boost pickups</option><option value="routes">Rotation paths</option>
+              </select></label>
+            </div>
+            <div class="field-layout">
+              <div class="pitch-panel">
+                <div id="pitch-figure" hidden>
+                  <div class="pitch-goal">Opponent goal</div>
+                  <canvas id="field-pitch" width="480" height="600" role="img" aria-label="Field map" aria-describedby="field-inspect"></canvas>
+                  <div class="pitch-goal">Own goal</div>
+                  <div id="field-scale" class="field-scale"><span>0</span><i aria-hidden="true"></i><span id="field-max"></span></div>
+                  <p id="field-inspect" class="field-readout" aria-live="polite"></p>
+                  <p id="field-help" class="field-help">Tap a cell or use the arrow keys to explore it.</p>
+                  <details id="field-values"><summary>Cell values</summary><div class="table-scroll">
+                    <table><caption id="field-table-caption"></caption><thead id="field-table-head"></thead><tbody id="field-table-body"></tbody></table>
+                  </div></details>
+                </div>
+                <div id="field-empty" class="pitch-empty"><h3>No mapped positions yet</h3><p id="field-empty-detail"></p></div>
+              </div>
+              <div class="field-side">
+                <section id="route-controls" hidden><h3>Recorded route</h3>
+                  <label for="field-route">Sequence<select id="field-route"></select></label>
+                  <label for="field-step">Trace the route <output id="field-elapsed" for="field-step"></output></label>
+                  <input id="field-step" type="range" min="0" max="1" step="1" value="0">
+                  <p class="caption" id="route-detail"></p>
+                </section>
+                <section><h3 id="zone-heading">Field thirds</h3><p class="caption" id="zone-caption"></p>
+                  <div class="field-peers" id="zone-legend"></div><div id="zone-bars"></div>
+                </section>
+                <section><h3>Map coverage</h3><p id="field-coverage" class="caption"></p></section>
+              </div>
+            </div>
+          </section>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>
           <section class="panel scenario-panel"><div class="panel-heading"><div><h2>What if?</h2><p>Change an input to see what it would mean over the same amount of play.</p></div>
@@ -79,6 +122,30 @@
           <div id="scenario-missing" class="empty" hidden></div>
           <div id="scenario-work"><div id="scenario-inputs"></div><div id="scenario-result" class="projection" aria-live="polite"></div></div>
           </section>
+        </section>
+        <section id="teams" aria-label="Team combinations" hidden>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>Team combinations</h2><p>See which players’ scoring, setup and saves could fit together on the same side.</p></div>
+              <label class="compact" for="team-size">Team size<select id="team-size"><option value="2">2v2</option><option value="3" selected>3v3</option><option value="4">4v4</option></select></label>
+            </div>
+            <label class="team-provisional" for="team-provisional"><input type="checkbox" id="team-provisional"><span>Include players with 1–2 games <small>Uses provisional ratings when only one or two games report a stat.</small></span></label>
+            <details class="team-pool"><summary>Choose player pool <span id="pool-count"></span></summary>
+              <div class="pool-tools"><label for="pool-search">Find a player<input type="search" id="pool-search" placeholder="Discord or Steam name"></label>
+                <div><button type="button" id="pool-all" class="subtle">Select all eligible</button><button type="button" id="pool-none" class="subtle">Clear selection</button></div></div>
+              <fieldset id="pool-choices"><legend class="sr-only">Players to include in the combinations</legend></fieldset>
+              <p id="pool-no-match" class="caption" hidden>No matching players.</p>
+            </details>
+            <p class="caption" id="team-coverage" role="status"></p>
+          </section>
+          <div class="team-columns" id="team-results" hidden>
+            <section class="panel fit-best" id="best-teams"><h2>Highest fit</h2><ol id="best-list"></ol></section>
+            <section class="panel fit-worst" id="worst-teams"><h2>Lowest fit</h2><ol id="worst-list"></ol></section>
+          </div>
+          <section class="panel" id="team-missing" hidden><h2 id="team-missing-title"></h2><p id="team-missing-detail" class="caption"></p></section>
+          <details class="panel team-method"><summary>How are combinations ranked?</summary>
+            <p>The model uses individual scoring, setup and save rates from the selected time range. The score describes how the players’ recorded contributions could fit together. Shared match results, opponent strength, communication and chemistry are outside this model. Recordings can come from different playlists.</p>
+            <p id="team-method-detail"></p>
+          </details>
         </section>
         <footer><span id="updated"></span><button class="subtle" type="button" id="refresh">Refresh data</button></footer>
       </div>

@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 
 namespace NormCompanion
 {
-    public sealed class PrivateSync : IDisposable
+    public sealed partial class PrivateSync : IDisposable
     {
         private static readonly Encoding Utf8 = new UTF8Encoding(false);
         private static readonly Regex Secret = new Regex(@"\A[A-Za-z0-9_-]{43}\z");
@@ -537,7 +537,8 @@ namespace NormCompanion
         {
             var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-            using (var reply = await SendContentAsync(new Uri(active.Origin), "/v2/batches/" + CaptureOutbox.Id(path),
+            string endpoint = CaptureOutbox.IsReplay(path) ? "/v2/replay-batches/" : "/v2/batches/";
+            using (var reply = await SendContentAsync(new Uri(active.Origin), endpoint + CaptureOutbox.Id(path),
                 HttpMethod.Put, active.Token, body, token).ConfigureAwait(false))
             {
                 if (!await HandleStatusAsync(active, reply).ConfigureAwait(false)) return;
@@ -631,7 +632,7 @@ namespace NormCompanion
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
             File.Delete(Path.Combine(directory, "trimmed"));
-            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "proof", "tmp", "pace" })
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "proof", "tmp", "pace", "replayqueued" })
                 foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 

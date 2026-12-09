@@ -1,0 +1,134 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace NormCompanion
+{
+    public sealed partial class PrivateSync
+    {
+        internal string ReplayPairingId
+        {
+            get
+            {
+                lock (gate) return !disposed && device != null && owner == device.Owner &&
+                    VerifiedPlayer.IsMatch(owner ?? "") ? device.Id : null;
+            }
+        }
+
+        internal bool QueueReplay(string expectedPlayerId, string expectedPairingId, string replayJson)
+        {
+            lock (gate) if (expectedPairingId == null || expectedPairingId != ReplayPairingId || expectedPlayerId != owner) return false;
+            string captureId;
+            byte[] lines = ReplayUpload.Encode(expectedPlayerId, replayJson, out captureId);
+            lock (gate)
+            {
+                if (expectedPairingId != ReplayPairingId || expectedPlayerId != owner || queue == null) return false;
+                queue.QueueReplay(captureId, lines);
+                return true;
+            }
+        }
+    }
+
+    // Construct the wire records from an explicit field list. Replay headers, account IDs,
+    // actor tables and unrecognized parser properties never enter the upload.
+    internal static class ReplayUpload
+    {
+        private const int MaxMs = 21600000;
+        private static readonly string[] Vectors = { "Velocity", "AngularVelocity", "BallLocation", "BallVelocity",
+            "BallAngularVelocity", "DodgeImpulse", "DodgeTorque", "Rotation", "BallRotation" };
+        private static object Field(IDictionary<string,object> row, string name)
+        {
+            object value;
+            return row != null && row.TryGetValue(name, out value) ? value : null;
+        }
+        private static long Integer(object value, long min, long max)
+        {
+            if (!(value is int) && !(value is long)) throw new InvalidDataException("Invalid replay integer.");
+            long n = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            if (n < min || n > max) throw new InvalidDataException("Replay integer outside bounds.");
+            return n;
+        }
+
+        private static Dictionary<string,object> Vector(object raw, bool rotation)
+        {
+            var source = raw as IDictionary<string,object>;
+            var result = new Dictionary<string,object>();
+            foreach (var key in rotation ? new[] {"X","Y","Z","W"} : new[] {"X","Y","Z"})
+            {
+                object v = Field(source, key);
+                if (!(v is int) && !(v is long) && !(v is decimal) && !(v is double))
+                    throw new InvalidDataException("Invalid replay coordinate.");
+                double n = Convert.ToDouble(v, CultureInfo.InvariantCulture);
+                if (Double.IsNaN(n) || Math.Abs(n) > (rotation ? 1 : 1000000)) throw new InvalidDataException("Replay coordinate outside bounds.");
+                result.Add(key, v);
+            }
+            return result;
+        }
+
+        private static DateTime Start(IDictionary<string,object> replay, long durationMs)
+        {
+            object epoch = Field(replay, "startEpoch");
+            if (epoch != null) return new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddSeconds(Integer(epoch,1420070400,4102444799));
+            DateTime saved;
+            string[] formats = { "yyyy-MM-dd HH-mm-ss", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd:HH-mm-ss" };
+            if (!DateTime.TryParseExact(Field(replay, "date") as string, formats, CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out saved) || saved.Year < 2015 || saved.Year >= 2100)
+                throw new InvalidDataException("Replay has no usable date.");
+            // Legacy replays timestamp the local save. Preserve the relative timeline against that approximate clock.
+            return DateTime.SpecifyKind(saved,DateTimeKind.Local).ToUniversalTime().AddMilliseconds(-durationMs);
+        }
+
+        internal static byte[] Encode(string player, string json, out string capture)
+        {
+            var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024, RecursionLimit = 12 };
+            var replay = serializer.DeserializeObject(json) as IDictionary<string,object>;
+            Guid replayId;
+            var points = Field(replay,"points") as IList;
+            if (points == null || points.Count == 0 || points.Count > 20000 ||
+                !Guid.TryParse(Field(replay,"id") as string, out replayId) || replayId == Guid.Empty)
+                throw new InvalidDataException("Unrecognized replay data.");
+            var arena = Field(replay,"arena") as string;
+            if (arena == null || !(arena == "Unknown" || Regex.IsMatch(arena, @"\A[A-Za-z0-9_]{1,64}_[pP]\z")))
+                throw new InvalidDataException("Invalid replay arena.");
+            var duration = Integer(Field(replay,"durationMs") ?? Field(points[points.Count-1] as IDictionary<string,object>,"ms"),0,MaxMs);
+            var start = Start(replay,duration);
+            capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
+            long previous = -1;
+            using (var buffer = new MemoryStream())
+            using (var writer = new StreamWriter(buffer,new UTF8Encoding(false),65536,true))
+            {
+                for (int seq = 0; seq < points.Count; seq++)
+                {
+                    var p = points[seq] as IDictionary<string,object>;
+                    long ms = Integer(Field(p,"ms"),0,duration);
+                    if (ms <= previous) throw new InvalidDataException("Out of order replay samples.");
+                    previous = ms;
+                    var record = new Dictionary<string,object> {
+                        {"kind","replayPosition"}, {"utc",start.AddMilliseconds(ms).ToString("O",CultureInfo.InvariantCulture)},
+                        {"TeamNum",Integer(Field(p,"TeamNum"),0,1)}, {"Arena",arena},
+                        {"segment",Integer(Field(p,"segment"),0,Int32.MaxValue)}, {"Location",Vector(Field(p,"Location"),false)}
+                    };
+                    foreach (string key in Vectors)
+                        if (Field(p,key) != null) record.Add(key,Vector(p[key],key.EndsWith("Rotation",StringComparison.Ordinal)));
+                    foreach (string key in new[] {"Throttle","Steer","CameraPitch","CameraYaw"})
+                        if (Field(p,key) != null) record.Add(key,Integer(p[key],0,255));
+                    foreach (string key in new[] {"BlueCount","OrangeCount"})
+                        if (Field(p,key) != null) record.Add(key,Integer(p[key],1,8));
+                    foreach (string key in new[] {"Jump","DoubleJump","Dodge"})
+                        if (Field(p,key) is bool) record.Add(key,p[key]);
+                    writer.Write(serializer.Serialize(new { capture, seq, record }));
+                    writer.Write('\n');
+                    if (buffer.Length > CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay is too large to sync.");
+                }
+                writer.Flush();
+                if (buffer.Length > CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay is too large to sync.");
+                return buffer.ToArray();
+            }
+        }
+    }
+}

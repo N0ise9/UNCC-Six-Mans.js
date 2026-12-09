@@ -14,6 +14,7 @@ import { testClaimedHost, testUsernameBackfill, testVerifiedHost } from './verif
 import { testPlayerStatsStudio } from './player-stats-studio.mjs';
 import { testAnalyticsScoreboards } from './analytics-scoreboards.mjs';
 import { testAnalyticsHost } from './analytics-host.mjs';
+import { testFieldAnalytics } from './analytics-field.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
@@ -58,6 +59,10 @@ try {
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
   await pool.query('DELETE FROM norm_stats.members WHERE id=$1', [historical]);
+  const spatialWriter = new pg.Pool({connectionString:database('norm_stats_app',writerPassword)});
+  try {
+    await testFieldAnalytics({admin:pool,writer:spatialWriter,migrate,indexAnalyticsPage,buildRocketAnalytics,analyticsPages});
+  } finally { await spatialWriter.end(); }
   releaseDir = await mkdtemp(path.join(os.tmpdir(), 'norm-relay-download-'));
   const expectedDownload = Buffer.from('companion release fixture');
   await writeFile(path.join(releaseDir, 'Norm Companion App.exe'), expectedDownload);
