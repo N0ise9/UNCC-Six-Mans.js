@@ -214,7 +214,7 @@ namespace NormCompanion
             else if (linksEnabled)
                 finalDetail.Text = "On this PC, run /rl verify in your Discord server and open Norm’s private companion link.";
             else
-                finalDetail.Text = "Browser links are off by default. Allow them to open the companion when you link your Discord account.";
+                finalDetail.Text = "Browser links are turned off for this copy. Turn them on to open your Discord pairing link.";
             finishBrowse.Visible = showGame && !checking && !configured;
             finishBrowse.Enabled = !busy;
             enable.Visible = IsDiscordPairingStep && !paired && !linksEnabled;

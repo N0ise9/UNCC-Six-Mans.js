@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace NormCompanion
 {
@@ -85,13 +84,22 @@ namespace NormCompanion
         {
             try
             {
-                using (var classes = Registry.CurrentUser.CreateSubKey(@"Software\Classes"))
-                    BrowserLaunch.SetEnabled(classes, Application.ExecutablePath, enabled);
+                if (browserRegistry != null)
+                    BrowserLaunch.SetEnabled(browserRegistry, Application.ExecutablePath, enabled);
                 browserLaunch.Checked = enabled;
             }
             catch (Exception ex)
             {
                 browserLaunch.Checked = !enabled;
+                if (browserRegistry != null)
+                {
+                    try
+                    {
+                        using (var classes = browserRegistry.OpenSubKey(@"Software\Classes"))
+                            browserLaunch.Checked = BrowserLaunch.Enabled(classes, Application.ExecutablePath);
+                    }
+                    catch (Exception readError) { if (!WindowsStartup.RegistryUnavailable(readError)) throw; }
+                }
                 ShowProblem("Could not update browser launch settings", ex);
             }
             if (setupWizard != null) setupWizard.SetPairState(browserLaunch.Checked, sync != null && sync.PairedPlayerId != null);

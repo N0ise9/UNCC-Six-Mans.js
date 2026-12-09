@@ -41,7 +41,7 @@ export function companionPage(selfReported = false) {
   return page("Connect Norm Companion App",
     `<p>${selfReported ? 'Check that the Epic Account ID shown below matches your own. Norm records the ID you entered in Discord as self-reported.' : 'Check that the Discord account and the Rocket League player you confirmed are yours.'}</p>
     <p id="who" class="identity"></p><p id="player" class="identity"></p>
-    <p>On your Rocket League PC, run Norm Companion App. Turn on <strong>Allow browser links to open this app</strong> during setup or under <strong>More options</strong>. If you need the app, choose <strong>Download for Windows</strong> and run the downloaded file first.</p>
+    <p>Run Norm Companion App once on your Rocket League PC before opening the link. Browser links are on by default. If you turned them off, enable <strong>Allow browser links to open this app</strong> under <strong>More options</strong> or during setup.</p>
     <div class="verify-actions">
     <a id="open" class="button primary" hidden>Open Norm Companion App</a>
     <a class="button secondary" href="/download/Norm%20Companion%20App.exe" download>Download for Windows</a></div>

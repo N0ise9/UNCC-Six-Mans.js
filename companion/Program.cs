@@ -68,7 +68,8 @@ namespace NormCompanion
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     using (var window = new CompanionWindow(dataRoot, updater: CompanionUpdater.CreateDefault(), startInTray: startInTray,
-                        replayKeySender: ReplaySaveKey.TryHold, startup: startup, fromSignIn: signIn))
+                        replayKeySender: ReplaySaveKey.TryHold, startup: startup, fromSignIn: signIn,
+                        browserRegistry: Registry.CurrentUser, mergedBrowserClasses: Registry.ClassesRoot))
                     {
                         // Create the handle on the UI thread before a second launch can request the window.
                         if (window.Handle == IntPtr.Zero) return;
@@ -152,6 +153,7 @@ namespace NormCompanion
         private bool accountBusy;
         private bool resourcesDisposed;
         private readonly WindowsStartup windowsStartup;
+        private readonly RegistryKey browserRegistry;
         private bool StartsWithWindows { get; set; }
         private bool started;
         internal event EventHandler CompanionStarted;
@@ -159,7 +161,8 @@ namespace NormCompanion
         internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<GameLauncher, string, bool, string> discoverConfig = null,
             Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false,
             Func<Keys,Func<bool>,CancellationToken,bool> replayKeySender = null,
-            WindowsStartup startup = null, bool fromSignIn = false)
+            WindowsStartup startup = null, bool fromSignIn = false, RegistryKey browserRegistry = null,
+            RegistryKey mergedBrowserClasses = null)
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
@@ -170,6 +173,7 @@ namespace NormCompanion
             resumeInTray = startInTray;
             if (resumeInTray) ShowInTaskbar = false;
             windowsStartup = startup;
+            this.browserRegistry = browserRegistry;
             try
             {
                 StartsWithWindows = fromSignIn || startup == null || startup.Restore();
@@ -191,11 +195,12 @@ namespace NormCompanion
 
             try
             {
-                using (var classes = Registry.CurrentUser.OpenSubKey(@"Software\Classes", true))
-                    browserLaunch.Checked = BrowserLaunch.RestoreEnabled(classes, Application.ExecutablePath);
+                browserLaunch.Checked = browserRegistry == null ||
+                    BrowserLaunch.RestoreEnabled(browserRegistry, Application.ExecutablePath, mergedBrowserClasses);
             }
             catch (System.Security.SecurityException) { browserLaunch.Enabled = false; }
             catch (UnauthorizedAccessException) { browserLaunch.Enabled = false; }
+            catch (IOException) { browserLaunch.Enabled = false; }
             browserLaunch.Click += (s, e) => SetBrowserLinks(browserLaunch.Checked);
             BuildDashboard(browserLaunch);
 

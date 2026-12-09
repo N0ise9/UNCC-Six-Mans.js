@@ -309,7 +309,7 @@ namespace NormCompanion
             OptionHelp(app, startup, "On by default. Opens in the system tray when you sign in to Windows. Double-click the tray icon to open the window.");
             browserLaunch.Name = "browserLaunch";
             AddRow(app, browserLaunch);
-            OptionHelp(app, browserLaunch, "Off by default. Allow Norm’s pairing links to open the companion from your browser.");
+            OptionHelp(app, browserLaunch, "On by default. Norm’s pairing links can open the companion from your browser.");
             AddRow(options, app);
 
             var recordings = Section("Local recordings");

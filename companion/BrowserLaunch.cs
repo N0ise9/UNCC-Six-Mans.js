@@ -10,6 +10,9 @@ namespace NormCompanion
     internal static class BrowserLaunch
     {
         private const string Scheme = "normcompanion";
+        private const string ClassesKey = @"Software\Classes";
+        private const string SettingsKey = @"Software\Norm Companion App";
+        private const string Preference = "BrowserLinksEnabled";
         private const string VerifyPrefix = "normcompanion://verify/";
         private static readonly Regex Handoff = new Regex(@"\A[A-Za-z0-9_-]{43}\z");
 
@@ -47,34 +50,70 @@ namespace NormCompanion
                     String.Equals(command.GetValue(null) as string, Command(executable), StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static bool RestoreEnabled(RegistryKey classes, string executable)
+        internal static bool RestoreEnabled(RegistryKey currentUser, string executable, RegistryKey mergedClasses = null)
         {
-            if (Enabled(classes, executable)) return true;
-            if (!String.Equals(Path.GetFileName(executable), "Norm Companion App.exe", StringComparison.OrdinalIgnoreCase))
-                return false;
-            // Upgrade only the previous opt-in for this same installation directory.
-            string previous = Path.Combine(Path.GetDirectoryName(executable), "NormCompanion.exe");
-            if (!Enabled(classes, previous)) return false;
-            using (var scheme = classes.OpenSubKey(Scheme))
-                if (scheme == null || !String.Equals(scheme.GetValue("") as string, "URL:Norm Companion", StringComparison.Ordinal))
+            if (currentUser == null) return false;
+            object preference;
+            using (var settings = currentUser.OpenSubKey(SettingsKey))
+                preference = settings == null ? null : settings.GetValue(Preference);
+            using (var classes = currentUser.OpenSubKey(ClassesKey))
+            using (var scheme = classes == null ? null : classes.OpenSubKey(Scheme))
+            {
+                bool registered = Enabled(classes, executable);
+                if (Object.Equals(preference, 0))
+                {
+                    if (registered) SetEnabled(currentUser, executable, false);
                     return false;
-            SetEnabled(classes, executable, true);
+                }
+                if (registered)
+                {
+                    if (preference == null)
+                        using (var settings = currentUser.CreateSubKey(SettingsKey))
+                            settings.SetValue(Preference, 1, RegistryValueKind.DWord);
+                    return true;
+                }
+                if (scheme == null)
+                {
+                    // A missing registration after initialization also respects removal through Windows.
+                    if (preference != null) return false;
+                    using (var existing = mergedClasses == null ? null : mergedClasses.OpenSubKey(Scheme))
+                        if (existing != null) return false;
+                }
+                else
+                {
+                    // Only migrate the known old executable in this installation's directory.
+                    string previous = Path.Combine(Path.GetDirectoryName(executable), "NormCompanion.exe");
+                    if (!String.Equals(Path.GetFileName(executable), "Norm Companion App.exe", StringComparison.OrdinalIgnoreCase) ||
+                        !String.Equals(scheme.GetValue("") as string, "URL:Norm Companion", StringComparison.Ordinal) ||
+                        !Enabled(classes, previous)) return false;
+                }
+            }
+            SetEnabled(currentUser, executable, true);
             return true;
         }
 
-        internal static void SetEnabled(RegistryKey classes, string executable, bool enable)
+        internal static void SetEnabled(RegistryKey currentUser, string executable, bool enable)
         {
-            if (!enable)
+            using (var settings = currentUser.CreateSubKey(SettingsKey))
+            using (var classes = currentUser.CreateSubKey(ClassesKey))
             {
-                if (Enabled(classes, executable)) classes.DeleteSubKeyTree(Scheme);
-                return;
-            }
-            using (var scheme = classes.CreateSubKey(Scheme))
-            using (var command = scheme.CreateSubKey(@"shell\open\command"))
-            {
-                command.SetValue("", Command(executable), RegistryValueKind.String);
-                scheme.SetValue("", "URL:Norm Companion App", RegistryValueKind.String);
-                scheme.SetValue("URL Protocol", "", RegistryValueKind.String);
+                if (!enable)
+                {
+                    using (var existing = classes.OpenSubKey(Scheme))
+                        if (existing != null && !Enabled(classes, executable)) return;
+                    classes.DeleteSubKeyTree(Scheme, false);
+                }
+                else
+                {
+                    using (var scheme = classes.CreateSubKey(Scheme))
+                    using (var command = scheme.CreateSubKey(@"shell\open\command"))
+                    {
+                        command.SetValue("", Command(executable), RegistryValueKind.String);
+                        scheme.SetValue("", "URL:Norm Companion App", RegistryValueKind.String);
+                        scheme.SetValue("URL Protocol", "", RegistryValueKind.String);
+                    }
+                }
+                settings.SetValue(Preference, enable ? 1 : 0, RegistryValueKind.DWord);
             }
         }
 

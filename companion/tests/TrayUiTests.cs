@@ -44,6 +44,7 @@ namespace NormCompanion
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSetupChoices();
+                CheckBrowserLinkWindow(directory.FullName);
                 CheckExistingPlayerSetup(directory.FullName);
                 ReplayImportTests.Check(directory.FullName);
                 ReplaySaveSchedulerTests.Check(directory.FullName);
@@ -119,28 +120,64 @@ namespace NormCompanion
             string key = @"Software\NormCompanionTest-" + Guid.NewGuid().ToString("N");
             try
             {
-                using (var classes = Registry.CurrentUser.CreateSubKey(key))
+                using (var root = Registry.CurrentUser.CreateSubKey(key))
                 {
-                    Expect(!BrowserLaunch.RestoreEnabled(classes, executable), "Browser launch must start disabled");
-                    BrowserLaunch.SetEnabled(classes, executable, true);
+                    Expect(BrowserLaunch.RestoreEnabled(root, executable), "A clean install must enable browser links on first launch");
+                    using (var classes = root.OpenSubKey(@"Software\Classes"))
                     using (var command = classes.OpenSubKey(@"normcompanion\shell\open\command"))
                         Expect((string)command.GetValue("") == "\"" + executable + "\" \"%1\"", "Protocol command quoting");
-                    Expect(BrowserLaunch.RestoreEnabled(classes, executable), "Browser registration missing");
-                    BrowserLaunch.SetEnabled(classes, executable + ".old", false);
-                    Expect(BrowserLaunch.Enabled(classes, executable), "Removing a different executable removed this registration");
-                    BrowserLaunch.SetEnabled(classes, executable, false);
+                    Expect(BrowserLaunch.RestoreEnabled(root, executable), "Browser registration missing on relaunch");
+                    BrowserLaunch.SetEnabled(root, executable + ".old", false);
+                    using (var classes = root.OpenSubKey(@"Software\Classes"))
+                        Expect(BrowserLaunch.Enabled(classes, executable), "Removing a different executable removed this registration");
+                    BrowserLaunch.SetEnabled(root, executable, false);
+                    const string moved = @"C:\New Folder\Norm companion (1).exe";
+                    Expect(!BrowserLaunch.RestoreEnabled(root, executable) && !BrowserLaunch.RestoreEnabled(root, moved),
+                        "Turning off browser links must persist after an update or move");
+                    using (var classes = root.OpenSubKey(@"Software\Classes"))
                     using (var scheme = classes.OpenSubKey("normcompanion"))
                         Expect(scheme == null, "Browser registration still present");
+                    BrowserLaunch.SetEnabled(root, moved, true);
+                    Expect(BrowserLaunch.RestoreEnabled(root, moved), "Players must be able to re-enable links from a renamed download");
+                    using (var classes = root.OpenSubKey(@"Software\Classes", true)) classes.DeleteSubKeyTree("normcompanion");
+                    Expect(!BrowserLaunch.RestoreEnabled(root, moved), "An externally removed browser registration must stay off");
+                }
+                using (var root = Registry.CurrentUser.CreateSubKey(key + @"\Legacy"))
+                using (var classes = root.CreateSubKey(@"Software\Classes"))
+                {
                     const string previous = @"C:\Temporary Fixture\NormCompanion.exe";
-                    BrowserLaunch.SetEnabled(classes, previous, true);
-                    using (var scheme = classes.OpenSubKey("normcompanion", true))
+                    using (var scheme = classes.CreateSubKey("normcompanion"))
+                    using (var command = scheme.CreateSubKey(@"shell\open\command"))
+                    {
                         scheme.SetValue("", "URL:Norm Companion");
-                    Expect(!BrowserLaunch.RestoreEnabled(classes, @"C:\Other Fixture\Norm Companion App.exe") &&
+                        scheme.SetValue("URL Protocol", "");
+                        command.SetValue("", "\"" + previous + "\" \"%1\"");
+                    }
+                    Expect(!BrowserLaunch.RestoreEnabled(root, @"C:\Other Fixture\Norm Companion App.exe") &&
                         BrowserLaunch.Enabled(classes, previous), "A different installation took over browser launch");
-                    Expect(BrowserLaunch.RestoreEnabled(classes, executable) && BrowserLaunch.Enabled(classes, executable) &&
+                    Expect(BrowserLaunch.RestoreEnabled(root, executable) && BrowserLaunch.Enabled(classes, executable) &&
                         !BrowserLaunch.Enabled(classes, previous), "Existing browser opt-in was not upgraded");
                     using (var scheme = classes.OpenSubKey("normcompanion"))
                         Expect((string)scheme.GetValue("") == "URL:Norm Companion App", "Protocol display name");
+                }
+                using (var root = Registry.CurrentUser.CreateSubKey(key + @"\Foreign"))
+                using (var scheme = root.CreateSubKey(@"Software\Classes\normcompanion"))
+                using (var command = scheme.CreateSubKey(@"shell\open\command"))
+                {
+                    const string foreignCommand = "\"C:\\Unknown Handler\\other.exe\" \"%1\"";
+                    command.SetValue("", foreignCommand);
+                    Expect(!BrowserLaunch.RestoreEnabled(root, executable) && (string)command.GetValue("") == foreignCommand,
+                        "Automatic registration overwrote an unrecognized association");
+                }
+                using (var root = Registry.CurrentUser.CreateSubKey(key + @"\MachineOnly"))
+                using (var merged = Registry.CurrentUser.CreateSubKey(key + @"\MergedClasses"))
+                using (var scheme = merged.CreateSubKey("normcompanion"))
+                {
+                    scheme.SetValue("URL Protocol", "");
+                    Expect(!BrowserLaunch.RestoreEnabled(root, executable, merged),
+                        "Automatic registration must respect a pre-existing machine-wide association");
+                    using (var shadow = root.OpenSubKey(@"Software\Classes\normcompanion"))
+                        Expect(shadow == null, "An automatic per-user registration shadowed the machine-wide association");
                 }
             }
             finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }
@@ -183,6 +220,43 @@ namespace NormCompanion
         private static T Named<T>(Control root, string name) where T : Control
         {
             return root.Controls.Find(name, true).OfType<T>().Single();
+        }
+
+        private static void CheckBrowserLinkWindow(string fixture)
+        {
+            string profile = Directory.CreateDirectory(Path.Combine(fixture, "browser-links-profile")).FullName;
+            string key = @"Software\NormCompanionTest-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var root = Registry.CurrentUser.CreateSubKey(key))
+                {
+                    using (var first = new CompanionWindow(profile, browserRegistry: root))
+                    {
+                        var links = Named<CheckBox>(first, "browserLaunch");
+                        var wizard = Named<SetupWizard>(first, "setupWizard");
+                        using (var classes = root.OpenSubKey(@"Software\Classes"))
+                            Expect(links.Checked && Field<bool>(wizard, "linksEnabled") &&
+                                BrowserLaunch.Enabled(classes, Application.ExecutablePath),
+                                "The fresh dashboard, setup wizard and registered handler must agree that browser links are on");
+                        Expect(links.AccessibleDescription.IndexOf("on by default", StringComparison.OrdinalIgnoreCase) >= 0,
+                            "The browser preference must explain the enabled default");
+                        typeof(CheckBox).GetMethod("OnClick", Private).Invoke(links, new object[] { EventArgs.Empty });
+                        Expect(!links.Checked && !Field<bool>(wizard, "linksEnabled"), "Opting out must also update setup");
+                    }
+                    using (var reopened = new CompanionWindow(profile, browserRegistry: root))
+                    {
+                        var links = Named<CheckBox>(reopened, "browserLaunch");
+                        using (var classes = root.OpenSubKey(@"Software\Classes"))
+                            Expect(!links.Checked && !BrowserLaunch.Enabled(classes, Application.ExecutablePath),
+                                "Opening the dashboard again must preserve an explicit opt-out");
+                        typeof(CheckBox).GetMethod("OnClick", Private).Invoke(links, new object[] { EventArgs.Empty });
+                        using (var classes = root.OpenSubKey(@"Software\Classes"))
+                            Expect(links.Checked && BrowserLaunch.Enabled(classes, Application.ExecutablePath),
+                                "The settings checkbox must be able to turn browser links back on");
+                    }
+                }
+            }
+            finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }
         }
 
         private static void CheckExistingPlayerSetup(string fixture)
