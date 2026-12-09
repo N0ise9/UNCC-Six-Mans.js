@@ -212,8 +212,9 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     await pool.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,discord_username,link)
       SELECT gen_random_uuid(),$1,(140000000000000000+n)::text,'Steam|'||(140000000000000000+n)::text||'|0',
         repeat('🏎',8)||n::text,gen_random_uuid() FROM generate_series(1,310) n`,[large]);
-    await pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,sample_at,scoreboard,finished)
-      SELECT m.id,gen_random_uuid(),now()-(n+1)*interval '5 days',jsonb_build_object('Goals',1,'Shots',2,'Saves',2),true
+    await pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,sample_at,scoreboard,finished,finished_at)
+      SELECT m.id,gen_random_uuid(),now()-(n+1)*interval '5 days',jsonb_build_object('Goals',1,'Shots',2,'Saves',2),true,
+        now()-(n+1)*interval '5 days'
       FROM norm_stats.members m CROSS JOIN generate_series(0,11) n WHERE guild_id=$1`,[large]);
     const expected = await buildRocketAnalytics(pool,large);
     assert.equal(expected.players.length,310);

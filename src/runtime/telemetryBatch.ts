@@ -12,10 +12,17 @@ const maxInflated = 32 * 1024 * 1024;
 export interface CaptureSummary {
   capture: string;
   finished: boolean;
+  finished_at?: string;
   game_key?: string;
   sample_at?: string;
   scoreboard?: Record<string, unknown>;
   seq: number;
+}
+
+// Validated UTC strings have fixed-width dates and up to seven fractional digits.
+// Removing the trailing Z keeps shorter fractions in order without rounding to milliseconds.
+export function earlierRecordedUtc(prior: string | undefined, at: string) {
+  return !prior || at.slice(0, -1) < prior.slice(0, -1) ? at : prior;
 }
 
 export async function inspectTelemetryBatch(encoded: unknown) {
@@ -80,7 +87,10 @@ export async function inspectTelemetryBatch(encoded: unknown) {
       const summary = captures.get(capture) ?? { capture, finished: false, seq: -1 };
       captures.set(capture, summary);
       if (record.kind === "start" && typeof record.gameKey === "string") summary.game_key = record.gameKey;
-      if (record.kind === "end" && record.partial === false) summary.finished = true;
+      if (record.kind === "end" && record.partial === false) {
+        summary.finished = true;
+        summary.finished_at = earlierRecordedUtc(summary.finished_at, record.utc as string);
+      }
       if (record.kind === "sample" && seq > summary.seq && object(record.self)) {
         summary.seq = seq;
         summary.sample_at = record.utc as string;

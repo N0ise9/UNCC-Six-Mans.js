@@ -771,11 +771,14 @@ export class RocketStats {
       // One upsert per capture, even for 36,000 frames. Capture parts may arrive in any order.
       await client.query(
         `
-        INSERT INTO norm_stats.capture_summaries AS old(member_id,capture,game_key,seq,sample_at,scoreboard,finished)
-        SELECT $1,capture,game_key,seq,sample_at,scoreboard,finished FROM jsonb_to_recordset($2::jsonb)
-        AS v(capture uuid,game_key uuid,seq integer,sample_at timestamptz,scoreboard jsonb,finished boolean)
+        INSERT INTO norm_stats.capture_summaries AS old(member_id,capture,game_key,seq,sample_at,scoreboard,
+          finished,finished_at)
+        SELECT $1,capture,game_key,seq,sample_at,scoreboard,finished,finished_at FROM jsonb_to_recordset($2::jsonb)
+        AS v(capture uuid,game_key uuid,seq integer,sample_at timestamptz,scoreboard jsonb,finished boolean,
+          finished_at timestamptz)
         ON CONFLICT(member_id,capture) DO UPDATE SET
           game_key=coalesce(old.game_key,excluded.game_key), finished=old.finished OR excluded.finished,
+          finished_at=least(old.finished_at,excluded.finished_at),
           sample_at=CASE WHEN excluded.seq>old.seq THEN excluded.sample_at ELSE old.sample_at END,
           scoreboard=CASE WHEN excluded.seq>old.seq THEN excluded.scoreboard ELSE old.scoreboard END,
           seq=greatest(old.seq,excluded.seq)`,

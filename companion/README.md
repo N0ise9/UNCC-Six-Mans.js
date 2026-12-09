@@ -97,7 +97,10 @@ Get-Content -Raw companion/database/13-anonymous-series.sql | docker exec -i Nor
 Get-Content -Raw companion/database/14-player-context-days.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/15-player-context-evidence.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/16-replay-teammate-review.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/17-capture-finish-time.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
+
+Norm counts a finished capture from its confirmed game-end timestamp. Migration 17 keeps previously confirmed finishes. For an older summary with no indexed end time, the upgrade time is the earliest historical snapshot that can confirm its finish.
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
 

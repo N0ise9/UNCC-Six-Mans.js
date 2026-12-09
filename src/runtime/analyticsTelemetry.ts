@@ -6,6 +6,7 @@ import { type CaptureEntry, object, validEntry } from "../services/companionProt
 import { type CoachMinute, collectCoach, mergeCoachMinutes } from "./analyticsCoachIndex";
 import { projectCoachCapture } from "./analyticsCoaching";
 import { indexReplayTeammates } from "./analyticsReplayTeammates";
+import { earlierRecordedUtc } from "./telemetryBatch";
 import {
   emptyField, fieldSummary, type FieldObservations, mergeField, newFieldObservations, observeField, readAnalyticsFields,
 } from "./analyticsField";
@@ -205,6 +206,7 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
     for (const row of archive.rows) {
       const minutes = new Map<string, Minute>();
       const coaching = new Map<string, CoachMinute>();
+      const finishes = new Map<string, string>();
       try {
         const raw = await unzip(row.gzip, { maxOutputLength: 32 * 1024 * 1024 });
         let count = 0;
@@ -213,6 +215,9 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
           if (end <= start || end - start > 16384 || ++count > 50000) throw new Error("Invalid telemetry archive");
           const entry: unknown = JSON.parse(raw.toString("utf8", start, end));
           if (!validEntry(entry)) throw new Error("Invalid archived record");
+          if (entry.record.kind === "end" && entry.record.partial === false) {
+            finishes.set(entry.capture, earlierRecordedUtc(finishes.get(entry.capture), entry.record.utc as string));
+          }
           if (row.core) collect(minutes, entry);
           if (row.coach) collectCoach(coaching, entry);
           start = end + 1;
@@ -226,6 +231,12 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
       }
       await mergeMinutes(client, row.member_id, minutes);
       await mergeCoachMinutes(client, row.member_id, coaching);
+      // During the upgrade an earlier host can still write untimed finish flags.
+      if (finishes.size) await client.query(`
+        UPDATE norm_stats.capture_summaries s SET finished_at=e.at
+        FROM jsonb_to_recordset($2::jsonb) e(capture uuid,at timestamptz)
+        WHERE s.member_id=$1 AND s.capture=e.capture AND s.finished AND (s.finished_at IS NULL OR e.at<s.finished_at)`,
+      [row.member_id, JSON.stringify([...finishes].map(([capture, at]) => ({ at, capture })))]);
       await client.query(`UPDATE norm_stats.analytics_archives SET indexed=true,field_indexed=true,coach_indexed=true
         WHERE member_id=$1 AND id=$2`, [
         row.member_id,

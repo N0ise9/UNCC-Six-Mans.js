@@ -128,6 +128,8 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key, l
     assert.equal((await submit(first.token,invalidId,firstBody)).status,409);
     const totals = (await pool.query('SELECT count(*) AS n,sum(record_count) AS entries FROM norm_stats.telemetry_batches')).rows[0];
     assert.equal(Number(totals.n),users); assert.equal(Number(totals.entries),count);
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM norm_stats.capture_summaries
+      WHERE finished AND finished_at=$1::timestamptz`,[new Date(Date.UTC(2026,1,1)+seconds*1000)])).rows[0].n,users);
     for (const [rate, example] of archiveExamples) {
       const stored = (await pool.query('SELECT gzip FROM norm_stats.telemetry_batches WHERE id=$1',[example.id])).rows[0];
       assert.ok(gunzipSync(stored.gzip).equals(gunzipSync(example.bytes)),

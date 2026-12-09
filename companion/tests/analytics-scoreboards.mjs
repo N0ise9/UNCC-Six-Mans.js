@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
 
 // The caller supplies its disposable PostgreSQL fixture. No configured bot database is used.
-export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages, readRocketPlaystyle) {
+export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages, readRocketPlaystyle, indexAnalyticsPage) {
   const guild = '120000000000000001', discord = '120000000000000002', empty = '120000000000000003';
   const member = randomUUID(), other = randomUUID(), revoked = randomUUID(), game = randomUUID();
   const day = new Date();
@@ -11,9 +12,9 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
   const who = async (id, server, user, name, link) =>
     pool.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,discord_username,link)
       VALUES ($1,$2,$3,$4,$5,$6)`, [id,server,user,'Steam|' + user + '|0',name,link]);
-  const summary = async (id, capture, key, time, board, finished, seq=8) =>
-    pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,sample_at,scoreboard,finished,seq)
-      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id,capture,key,time,board,finished,seq]);
+  const summary = async (id, capture, key, time, board, finished, seq=8, finishTime=finished ? time : null) =>
+    pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,sample_at,scoreboard,finished,seq,finished_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id,capture,key,time,board,finished,seq,finishTime]);
   const record = async (capture, seq, payload) =>
     pool.query('INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES ($1,$2,$3,$4)',
       [member,capture,seq,payload]);
@@ -178,6 +179,26 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     const [after]=await historicalSnapshot(3800);
     assert.deepEqual([after.source,after.goals,after.shots,after.assists,after.saves,after.replay.blue,after.finished],
       ['both',4,10,0,5,2,true]);
+    const separate=randomUUID();
+    await summary(member,separate,null,at(630,4000),{Goals:8},true,5,at(630,8000));
+    assert.equal((await historicalSnapshot(7000))[0].finished,false,'A valid earlier scoreboard cannot confirm a future finish');
+    assert.equal((await historicalSnapshot(8000))[0].finished,true,'The actual end is inclusive');
+    // The previous executable stored the finish flag while its raw batch was waiting to be indexed.
+    const handoff=randomUUID(), exact=at(630,10000).replace('.000Z','.000456Z');
+    await summary(member,handoff,null,at(630,9000),{Goals:9},true,7,null);
+    const archivedEnd={capture:handoff,seq:8,record:{kind:'end',utc:exact,partial:false,reason:'match-ended'}};
+    const archive=gzipSync(JSON.stringify(archivedEnd)+'\n');
+    await pool.query(`INSERT INTO norm_stats.telemetry_batches(member_id,id,record_count,source_hash,gzip)
+      VALUES($1,$2,1,$3,$4)`,[member,randomUUID(),createHash('sha256').update(archive).digest(),archive]);
+    assert.equal((await historicalSnapshot(10000))[0].finished,false,'An unindexed old-host end cannot finish a snapshot early');
+    while (await indexAnalyticsPage(pool)) { /* drain the fixture archive */ }
+    assert.equal((await historicalSnapshot(10000))[0].finished,false,'Preserve submillisecond finish time on archive recovery');
+    assert.equal((await historicalSnapshot(10001))[0].finished,true,'Old-host finish recovered from its validated archive');
+    assert.ok((await pool.query('SELECT finished_at=$3::timestamptz AS precise FROM norm_stats.capture_summaries WHERE member_id=$1 AND capture=$2',
+      [member,handoff,exact])).rows[0].precise);
+    await pool.query('UPDATE norm_stats.capture_summaries SET finished_at=NULL WHERE member_id=$1 AND capture=$2',[member,handoff]);
+    assert.equal((await historicalSnapshot(10000))[0].finished,false,'A fully indexed old-host finish uses an upper time bound');
+    assert.equal((await historicalSnapshot(10001))[0].finished,true,'An already-indexed old-host finish stays visible after restart');
   } finally {
     await pool.query('DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])',[[member,other,revoked,emptyMember]]);
   }

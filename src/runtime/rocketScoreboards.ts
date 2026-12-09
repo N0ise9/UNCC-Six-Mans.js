@@ -33,8 +33,16 @@ segments AS (
   SELECT member_id,capture,game_key::text,
     CASE WHEN sample_at<=${cutoff} THEN sample_at END,seq,
     CASE WHEN sample_at<=${cutoff} THEN scoreboard END,
-    finished AND (sample_at IS NULL OR sample_at<=${cutoff}),1 AS source
-  FROM norm_stats.capture_summaries JOIN members ON member_id=members.id
+    CASE WHEN s.finished THEN coalesce(s.finished_at,(
+      -- An older host can still commit a batch between the database upgrade and host restart.
+      -- Its coaching index retains the terminal time, including for an end-only upload.
+      SELECT to_timestamp(max((e.value->>'at')::double precision)/1000) + interval '1 millisecond'
+      FROM norm_stats.analytics_coach_minutes a CROSS JOIN LATERAL jsonb_each(a.observations->'events') e
+      WHERE a.member_id=s.member_id AND a.capture=s.capture AND e.value->>'kind'='end'
+        AND NOT EXISTS (SELECT 1 FROM norm_stats.analytics_archives q
+          WHERE q.member_id=s.member_id AND NOT q.coach_indexed)
+    ))<=${cutoff} END,1 AS source
+  FROM norm_stats.capture_summaries s JOIN members ON member_id=members.id
 ), keyed AS (
   SELECT *,coalesce(max(game_key) OVER (PARTITION BY member_id,capture),capture::text) AS game
   FROM segments

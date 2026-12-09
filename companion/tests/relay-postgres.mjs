@@ -77,6 +77,20 @@ try {
   await migrate('15-player-context-evidence.sql');
   await migrate('16-replay-teammate-review.sql');
   await migrate('16-replay-teammate-review.sql');
+  const unknownFinish=randomUUID(), upgradeStart=new Date();
+  await pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,finished) VALUES ($1,$2,true),($1,$3,true)`,
+    [historical,capture,unknownFinish]);
+  const indexedEnd=Date.parse('2025-07-01T10:05:00Z');
+  await pool.query(`INSERT INTO norm_stats.analytics_coach_minutes(member_id,capture,minute,observations)
+    VALUES ($1,$2,'2025-07-01T10:05:00Z',$3)`,[historical,capture,{frames:{},events:{17:{kind:'end',at:indexedEnd}}}]);
+  await migrate('17-capture-finish-time.sql');
+  await migrate('17-capture-finish-time.sql');
+  const upgradedFinishes=(await pool.query('SELECT capture,finished_at FROM norm_stats.capture_summaries WHERE member_id=$1',
+    [historical])).rows;
+  assert.equal(+upgradedFinishes.find(r=>r.capture===capture).finished_at,indexedEnd+1,
+    'Bound a millisecond-only historical finish at the end of that millisecond');
+  assert.ok(+upgradedFinishes.find(r=>r.capture===unknownFinish).finished_at>=+upgradeStart-5000,
+    'Preserve a confirmed historical finish without using an unverified game-clock time');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
@@ -236,7 +250,7 @@ try {
   await testVerifiedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testClaimedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testUsernameBackfill(RocketStats, database('norm_stats_app', writerPassword), pool);
-  await testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages, readRocketPlaystyle);
+  await testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages, readRocketPlaystyle, indexAnalyticsPage);
   await testAnalyticsHost(RocketStats, database('norm_stats_app', writerPassword), pool, key,
     indexAnalyticsPage, buildRocketAnalytics, analyticsPages);
   console.info('Private relay and isolated Postgres integration passed.');

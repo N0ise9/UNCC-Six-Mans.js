@@ -28,6 +28,7 @@ services:
       - ./14-player-context-days.sql:/docker-entrypoint-initdb.d/14-player-context-days.sql:ro
       - ./15-player-context-evidence.sql:/docker-entrypoint-initdb.d/15-player-context-evidence.sql:ro
       - ./16-replay-teammate-review.sql:/docker-entrypoint-initdb.d/16-replay-teammate-review.sql:ro
+      - ./17-capture-finish-time.sql:/docker-entrypoint-initdb.d/17-capture-finish-time.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s
