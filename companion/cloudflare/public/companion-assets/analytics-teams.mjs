@@ -19,9 +19,10 @@ function lineupCard(team, labels) {
   header.append(element("h3",names.join(" + ")),score);
   item.append(header);
   const roles = element("div",undefined,"team-roles");
-  for (const role of team.roles) {
-    const entry = element("span",role.label + " ");
-    entry.append(element("strong",labels.get(role.playerId) ?? role.name));
+  for (const [i,id] of team.ids.entries()) {
+    const assigned = team.roles.filter(role => role.playerId === id).map(role => role.label);
+    const entry = element("span");
+    entry.append(element("strong",names[i])," · ",assigned.length ? assigned.join(" + ") : "Team depth");
     roles.append(entry);
   }
   item.append(roles);

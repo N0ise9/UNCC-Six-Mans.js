@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { rankLineups } from "../cloudflare/public/companion-assets/analytics-lineups.mjs";
 
 const browser = [process.env.CHROME_BIN,
   path.join(process.env.ProgramFiles || "", "Google/Chrome/Application/chrome.exe"),
@@ -27,7 +28,7 @@ const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCoun
   generatedAt:"2026-12-08T12:00:00Z",players };
 
 // This script runs inside the real dashboard at both viewport widths.
-async function check() {
+async function check(expectedTeams) {
   const byId = id => document.getElementById(id);
   const verify = (condition,msg) => { if (!condition) throw Error(msg); };
   try {
@@ -38,14 +39,34 @@ async function check() {
     document.querySelector('[data-view="teams"]').click();
     const size = byId("team-size"), list = byId("best-list");
     const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
+    function checkRoles() {
+      for (const side of ["best","worst"]) {
+        const cards = byId(side + "-list").children, teams = expectedTeams[size.value][side];
+        verify(cards.length === teams.length,"matching lineup count for " + side);
+        for (let i = 0; i < teams.length; i++) {
+          const team = teams[i], card = cards[i];
+          const entries = card.querySelectorAll(".team-roles > span");
+          verify(card.querySelector("h3").textContent === team.names.join(" + "),"lineup heading order");
+          verify(entries.length === team.names.length,"one role entry per teammate for " + size.value + "v" + size.value);
+          team.names.forEach((name,index) => {
+            const roles = team.roles.filter(role => role.playerId === team.ids[index]).map(role => role.label);
+            verify(entries[index].querySelector("strong")?.textContent === name,"role entries follow lineup order");
+            verify(entries[index].textContent === name + " · " + (roles.join(" + ") || "Team depth"),"assigned roles for " + name);
+          });
+        }
+      }
+    }
     verify(size.value === "3" && list.children.length === 2,"default 3v3 results");
+    checkRoles();
     verify(/4 of 5 players eligible/.test(byId("team-coverage").textContent),"sample coverage");
     verify(!byId("worst-teams").hidden && document.querySelectorAll(".team-reason").length >= 4,"explained low and high fits");
     verify(/Smallest player sample 7 games/.test(list.textContent),"per-player sample size");
     verify(byId("player").closest("label").hidden,"irrelevant filters hidden");
     change(size,"4");
+    checkRoles();
     verify(list.children.length === 1 && byId("worst-teams").hidden,"single unique team");
     change(size,"2");
+    checkRoles();
     verify(list.children.length === 3 && byId("worst-list").children.length === 3,"six doubles combinations");
     document.querySelector(".team-pool summary").click();
     verify(document.querySelectorAll("#pool-choices input:checked").length === 4,"default all eligible");
@@ -89,7 +110,8 @@ test("team combinations through the dashboard on desktop and mobile", {skip:brow
     }
     if (url.pathname === "/check.mjs") {
       res.setHeader("Content-Type","text/javascript");
-      return res.end("(" + check.toString() + ")()");
+      const teams = Object.fromEntries([2,3,4].map(size => [size,rankLineups(players,"all",size)]));
+      return res.end("(" + check.toString() + ")(" + JSON.stringify(teams) + ")");
     }
     if (url.pathname === "/analytics") {
       res.setHeader("Content-Type","text/html");
