@@ -87,7 +87,7 @@ What these do:
 - `CONFIG_ENCRYPTION_KEY`: encrypts and decrypts stored per-guild database URLs
 - `NORM_HOME`: optional runtime-root override for `.env`, `.guild-instance-config.json`, generated media, and packaged extracted assets
 - `ENVIRONMENT`: optional runtime mode; `dev` enables development-only behavior in a few helper paths
-- `PRISMA_STUDIO_PASSWORD`: required by `/prisma` in addition to the `Bot Admin` role
+- `PRISMA_STUDIO_PASSWORD`: required by `/prisma` and `/rl inspect` in addition to the `Bot Admin` role
 - `conversation_budget_usd` sets the estimated spend per OpenAI conversation. The default is $50.
 - `conversation_token_limit` optionally sets an earlier raw token ceiling. Existing values now apply to cumulative usage across turns, including output. Leave it blank to use the dollar threshold alone.
 
@@ -229,6 +229,7 @@ Queue/admin commands:
 - `/clear`
 - `/6mans` (when role notifications are enabled)
 - `/prisma password:<value>`
+- `/rl inspect password:<value>` opens the shared `NormPlayerStats` database on the bot host
 
 OpenAI commands:
 - `/norm`
@@ -263,7 +264,7 @@ Text requests use Astra's default reasoning effort. The image tool returns PNG w
 and uses `moderation: "low"`. [Astra model documentation](https://developers.openai.com/api/docs/models/gpt-6.2-astra)
 and [image generation guide](https://developers.openai.com/api/docs/guides/tools-image-generation).
 
-`/prisma` behavior:
+`/prisma` and `/rl inspect` behavior:
 - requires the `Bot Admin` role
 - requires `PRISMA_STUDIO_PASSWORD` from the host `.env`
 - launches Prisma Studio on the machine running Norm
@@ -272,6 +273,8 @@ and [image generation guide](https://developers.openai.com/api/docs/guides/tools
 - applies a 60-second global cooldown after a successful launch
 - locks globally for 15 minutes after 3 failed password attempts within 10 minutes
 - uses Discord's normal TLS transport, but it is not end-to-end encrypted from the user directly to Norm because Discord processes slash command options
+
+Use `/prisma` for the invoking guild's Six Mans database. Use `/rl inspect` to browse Rocket League records across the host's guilds. It opens the `norm_stats` schema in the host's browser and sends a private confirmation in Discord. The inspector uses the existing `NORM_STATS_DATABASE_URL` and starts its database sessions with read-only transactions by default.
 
 ## Windows EXE / Packaging
 

@@ -11,10 +11,12 @@ import pg from 'pg';
 import { createRelay } from '../relay/server.mjs';
 import { captureSyncOutput, testBatchHost } from './batch-host.mjs';
 import { testClaimedHost, testVerifiedHost } from './verified-host.mjs';
+import { testPlayerStatsStudio } from './player-stats-studio.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const { RocketStats } = require('../../src/runtime/RocketStats.ts');
+const { PrismaStudioManager } = require('../../src/runtime/PrismaStudioManager.ts');
 // This test only accepts the container ID it created and never consumes a configured database URL.
 const adminPassword = randomBytes(24).toString('hex');
 const writerPassword = randomBytes(24).toString('hex');
@@ -104,6 +106,7 @@ try {
   assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\n${user} | 2 new records`]);
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
   assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
+  await testPlayerStatsStudio(PrismaStudioManager, database('norm_stats_app', writerPassword), user);
   const download = await fetch(origin + '/companion');
   const page = await download.text();
   assert.ok(page.includes('<title>Norm Companion App</title>'));

@@ -425,7 +425,10 @@ export class GuildRuntimeManager {
     }
   }
 
-  async handlePrismaCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+  async handlePrismaCommand(
+    interaction: ChatInputCommandInteraction,
+    database: "guild" | "playerStats" = "guild"
+  ): Promise<void> {
     const responder = createScheduledCommandResponder(interaction, this.scheduler, "prisma", "high");
     const password = interaction.options.getString("password", true);
 
@@ -461,9 +464,17 @@ export class GuildRuntimeManager {
     }
 
     try {
-      await this.prismaStudioManager.launchForGuild(configResult.config);
+      if (database === "playerStats") {
+        await this.prismaStudioManager.launchForPlayerStats();
+      } else {
+        await this.prismaStudioManager.launchForGuild(configResult.config);
+      }
       this.prismaStudioAccessGate.recordSuccessfulLaunch();
-      await responder.edit("Prisma Studio was launched on the host machine.");
+      await responder.edit(
+        database === "playerStats"
+          ? "Opened NormPlayerStats in Prisma Studio on the bot host."
+          : "Prisma Studio was launched on the host machine."
+      );
     } catch (error) {
       console.error(
         `[${this.formatGuildLogLabel(interaction.guildId, interaction.guild?.name)}] ` +
@@ -652,6 +663,7 @@ export class GuildRuntimeManager {
     const action = interaction.options.getSubcommand();
     if (action === "stats") await interaction.deferReply();
     else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (action === "inspect") return this.handlePrismaCommand(interaction, "playerStats");
     const responder = createScheduledCommandResponder(interaction, this.scheduler, "rocket-league");
     const epicId = action === "verify" ? interaction.options.getString("epic_id") : null;
     let reply: string;

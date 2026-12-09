@@ -2109,6 +2109,74 @@ describe("GuildRuntimeManager", () => {
     }
   });
 
+  describe("/rl inspect", () => {
+    function inspector() {
+      const studio = {
+        launchForGuild: jest.fn(async () => undefined),
+        launchForPlayerStats: jest.fn(async () => undefined),
+      };
+      const configs = { getGuildConfigResult: jest.fn(() => createConfigResult("guild-1")) };
+      const gate = new PrismaStudioAccessGate({ env: { PRISMA_STUDIO_PASSWORD: "studio-test" } });
+      const manager = new GuildRuntimeManager(
+        {} as Client, {} as OpenAI, configs as unknown as GuildConfigStore, new DiscordWorkScheduler(1, 0),
+        undefined, studio as unknown as PrismaStudioManager, gate, {} as RocketStats
+      );
+      async function run(commandName = "rl", password = "studio-test", roleName = "Bot Admin") {
+        const interaction = {
+          commandName,
+          deferReply: jest.fn(async () => undefined),
+          editReply: jest.fn(async (_message: string) => undefined),
+          guildId: "guild-1",
+          id: "studio-test-interaction",
+          member: { roles: { cache: new Collection([["role", { name: roleName }]]) } },
+          options: {
+            getString: jest.fn((name: string) => name === "password" ? password : null),
+            getSubcommand: jest.fn(() => "inspect"),
+          },
+        };
+        await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        return interaction.editReply;
+      }
+      return { configs, run, studio };
+    }
+
+    it("opens the host stats database and shares its launch cooldown with /prisma", async () => {
+      const { run, studio } = inspector();
+      const reply = await run();
+      expect(studio.launchForPlayerStats.mock.calls).toEqual([[]]);
+      expect(reply).toHaveBeenCalledWith(expect.stringMatching(/NormPlayerStats.*host/i));
+      expect(await run("prisma")).toHaveBeenCalledWith(expect.stringContaining("recently"));
+      expect(studio.launchForGuild).not.toHaveBeenCalled();
+    });
+
+    it("requires the Bot Admin role, the host password and an enabled guild", async () => {
+      const { configs, run, studio } = inspector();
+      expect(await run("rl", "studio-test", "Moderator")).toHaveBeenCalledWith(expect.stringContaining("Bot Admin"));
+      expect(await run("rl", "wrong")).toHaveBeenCalledWith(expect.stringContaining("rejected"));
+      expect(configs.getGuildConfigResult).not.toHaveBeenCalled();
+      configs.getGuildConfigResult.mockReturnValueOnce({ ...createConfigResult("guild-1"), enabled: false });
+      expect(await run()).toHaveBeenCalledWith(expect.stringContaining("/setup set"));
+      expect(studio.launchForPlayerStats).not.toHaveBeenCalled();
+      expect(studio.launchForGuild).not.toHaveBeenCalled();
+    });
+
+    it("keeps a launch failure private and allows a retry", async () => {
+      const { run, studio } = inspector();
+      const consoleError = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        studio.launchForPlayerStats.mockRejectedValueOnce(new Error("postgresql://fixture.invalid/NormPlayerStats"));
+        const reply = await run();
+        expect(reply).toHaveBeenCalledWith(expect.stringContaining("could not be completed"));
+        expect(JSON.stringify(reply.mock.calls)).not.toContain("fixture.invalid");
+        await run();
+        expect(studio.launchForPlayerStats).toHaveBeenCalledTimes(2);
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+  });
+
   it("rejects /prisma for users who are not Bot Admins", async () => {
     const prismaStudioManager = {
       launchForGuild: jest.fn(async () => undefined),

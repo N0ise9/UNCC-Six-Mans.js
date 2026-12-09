@@ -43,6 +43,12 @@ NORM_RELAY_KEY=<shared-random-relay-admin-key>
 NORM_COMPANION_DOWNLOAD_URL=https://stats.example.org/companion
 ```
 
+### Inspect stored player stats
+
+From a configured, enabled server, a **Bot Admin** can run `/rl inspect password:<value>` with the host's existing `PRISMA_STUDIO_PASSWORD`. Norm opens Prisma Studio on the machine running the bot. The database is shared across guilds. The Discord reply is private and contains no player data.
+
+In the `norm_stats` schema, find a player in `members` by `guild_id` and `discord_id`. Use that row's `id` to filter `capture_summaries` by `member_id` for the last observed scoreboard, sample time, and completion flag. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
+
 ## Companion updates
 
 The Windows release checks its download host shortly after startup and every six hours while running, including in the tray. It verifies the signed release before installation and waits for Rocket League to close and the companion to finish its work. The update reopens the executable from the same location and preserves the player's settings, pairing, and recordings. For automatic updates, launch the app as a regular Windows user and keep the executable in a folder that user can write to.

@@ -4,8 +4,13 @@ import {
   RESTPostAPIApplicationCommandsJSONBody,
   Routes,
   SlashCommandBuilder,
+  SlashCommandStringOption,
   SlashCommandSubcommandBuilder,
 } from "discord.js";
+
+function studioPassword(option: SlashCommandStringOption): SlashCommandStringOption {
+  return option.setName("password").setDescription("Host-side Prisma Studio password").setRequired(true);
+}
 
 function addMatchTierOptions(subcommand: SlashCommandSubcommandBuilder): SlashCommandSubcommandBuilder {
   let builder = subcommand;
@@ -41,9 +46,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
   const prismaCommand = new SlashCommandBuilder()
     .setName("prisma")
     .setDescription("Launch Prisma Studio for this guild's database on the host machine.")
-    .addStringOption((option) =>
-      option.setName("password").setDescription("Host-side Prisma Studio password").setRequired(true)
-    )
+    .addStringOption(studioPassword)
     .toJSON();
 
   const norm = new SlashCommandBuilder()
@@ -87,6 +90,12 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     )
     .addSubcommand((sub) => sub.setName("pair").setDescription("Get a private pairing code for Norm Companion App."))
     .addSubcommand((sub) => sub.setName("unlink").setDescription("Disconnect Norm Companion App from this server."))
+    .addSubcommand((sub) =>
+      sub
+        .setName("inspect")
+        .setDescription("Bot Admin: inspect the shared NormPlayerStats database on the bot host.")
+        .addStringOption(studioPassword)
+    )
     .addSubcommand((sub) =>
       sub
         .setName("revoke")

@@ -1,7 +1,9 @@
 import { ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import { ensurePrismaStudioAssetsExtracted } from "./PrismaStudioAssets";
+import { playerStatsStudioUrl } from "./playerStatsStudioUrl";
 import {
   getPrismaStudioCliPath,
   getPrismaStudioConfigPath,
@@ -14,7 +16,8 @@ import { GuildInstanceConfig } from "./types";
 type ManagedStudioProcess = {
   child: ChildProcess;
   exited: boolean;
-  guildId: string;
+  target: string;
+  databaseUrl: string;
   port: number;
 };
 
@@ -36,6 +39,9 @@ type PrismaStudioManagerOptions = {
 };
 
 const DEFAULT_PORT_CANDIDATES = Array.from({ length: 10 }, (_, index) => 5555 + index);
+// A stale stats browser tab must never reconnect to a writable guild Studio on the same origin.
+const PLAYER_STATS_PORT_CANDIDATES = Array.from({ length: 10 }, (_, index) => 5565 + index);
+const PLAYER_STATS_TARGET = "player-stats";
 const LOCALHOST = "127.0.0.1";
 
 export class PrismaStudioManager {
@@ -48,6 +54,8 @@ export class PrismaStudioManager {
   private readonly readyTimeoutMs: number;
   private readonly spawnProcess: typeof spawn;
   private activeProcess: ManagedStudioProcess | null = null;
+  private transition: Promise<void> = Promise.resolve();
+  private disposed = false;
   private readonly processOutput = new WeakMap<ChildProcess, StudioProcessOutput>();
 
   constructor(private readonly options: PrismaStudioManagerOptions = {}) {
@@ -66,17 +74,41 @@ export class PrismaStudioManager {
   }
 
   async dispose(): Promise<void> {
-    await this.stopActiveProcess();
+    this.disposed = true;
+    await this.serialize(() => this.stopActiveProcess());
   }
 
   async launchForGuild(config: GuildInstanceConfig): Promise<void> {
+    await this.launch(`guild:${config.guildId}`, config.databaseUrl);
+  }
+
+  async launchForPlayerStats(): Promise<void> {
+    await this.launch(PLAYER_STATS_TARGET, playerStatsStudioUrl(process.env.NORM_STATS_DATABASE_URL));
+  }
+
+  private serialize(action: () => Promise<void>): Promise<void> {
+    const result = this.transition.then(action);
+    // A failed launch must not block the next command or shutdown.
+    this.transition = result.catch(() => undefined);
+    return result;
+  }
+
+  private async launch(target: string, databaseUrl: string): Promise<void> {
+    if (this.disposed) throw new Error("Prisma Studio is shutting down.");
+    await this.serialize(() => this.openTarget(target, databaseUrl));
+  }
+
+  private async openTarget(target: string, databaseUrl: string): Promise<void> {
+    const isPlayerStats = target === PLAYER_STATS_TARGET;
+    const path = isPlayerStats ? "/#schema=norm_stats&table=members" : "";
     if (
       this.activeProcess &&
       !this.activeProcess.exited &&
-      this.activeProcess.guildId === config.guildId &&
+      this.activeProcess.target === target &&
+      this.activeProcess.databaseUrl === databaseUrl &&
       (await this.isPortOpenFn(this.activeProcess.port))
     ) {
-      await this.browserOpener(getStudioUrl(this.activeProcess.port));
+      await this.browserOpener(getStudioUrl(this.activeProcess.port) + path);
       return;
     }
 
@@ -87,13 +119,14 @@ export class PrismaStudioManager {
       await this.ensurePackagedAssets();
     }
 
-    const port = await this.resolvePort();
-    const child = this.spawnStudio(config.databaseUrl, port, packaged);
+    const port = await this.resolvePort(isPlayerStats ? PLAYER_STATS_PORT_CANDIDATES : this.portCandidates);
+    const child = this.spawnStudio(databaseUrl, port, packaged);
     const managed: ManagedStudioProcess = {
       child,
+      databaseUrl,
       exited: false,
-      guildId: config.guildId,
       port,
+      target,
     };
 
     child.once("exit", () => {
@@ -104,12 +137,17 @@ export class PrismaStudioManager {
     });
 
     this.activeProcess = managed;
-    await this.waitForStudioReady(port, child);
-    await this.browserOpener(getStudioUrl(port));
+    try {
+      await this.waitForStudioReady(port, child);
+      await this.browserOpener(getStudioUrl(port) + path);
+    } catch (error) {
+      await this.stopActiveProcess();
+      throw error;
+    }
   }
 
-  private async resolvePort(): Promise<number> {
-    for (const port of this.portCandidates) {
+  private async resolvePort(candidates: number[]): Promise<number> {
+    for (const port of candidates) {
       if (await this.isPortAvailableFn(port)) {
         return port;
       }
@@ -276,7 +314,7 @@ function formatStudioFailureDetails(output: StudioProcessOutput | null): string 
     return "";
   }
 
-  return combined.replace(/\s+/g, " ").trim();
+  return combined.replace(/\bpostgres(?:ql)?:\/\/[^\s"'<>]+/gi, "[database URL]").replace(/\s+/g, " ").trim();
 }
 
 function getStudioUrl(port: number): string {
@@ -289,8 +327,8 @@ async function openDefaultBrowser(url: string): Promise<void> {
 
   switch (process.platform) {
     case "win32":
-      command = "cmd.exe";
-      args = ["/c", "start", "", url];
+      command = "rundll32.exe";
+      args = ["url.dll,FileProtocolHandler", url];
       break;
     case "darwin":
       command = "open";
@@ -308,5 +346,6 @@ async function openDefaultBrowser(url: string): Promise<void> {
     windowsHide: true,
   });
 
+  await once(child, "spawn");
   child.unref();
 }
