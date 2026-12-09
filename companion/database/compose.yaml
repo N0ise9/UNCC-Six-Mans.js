@@ -23,6 +23,7 @@ services:
       - ./09-replay-scoreboards.sql:/docker-entrypoint-initdb.d/09-replay-scoreboards.sql:ro
       - ./10-coaching.sql:/docker-entrypoint-initdb.d/10-coaching.sql:ro
       - ./11-coach-series.sql:/docker-entrypoint-initdb.d/11-coach-series.sql:ro
+      - ./12-series-gameplay.sql:/docker-entrypoint-initdb.d/12-series-gameplay.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

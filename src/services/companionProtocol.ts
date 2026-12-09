@@ -129,6 +129,39 @@ export interface CaptureEntry {
   record: Fields;
   seq: number;
 }
+// Series frames travel exclusively via the roster-authorized v7 channel. The personal schema never accepts them.
+const seriesDigest = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+const seriesPlayer = {
+  ...selfRules, ...replayCounters, ...fields("Touches CarTouches Demos", boundedInteger(10000000)),
+  ...fields("Velocity AngularVelocity DodgeImpulse DodgeTorque", vector), Rotation: quaternion,
+  ...fields("Steer Throttle CameraPitch CameraYaw", byte), ...fields("Jump DoubleJump Dodge", bool),
+  Boost: (v: unknown) => typeof v === "number" && v >= 0 && v <= 100,
+  Speed: (v: unknown) => typeof v === "number" && v >= 0 && v <= 1000,
+  boostPickups: pickupCount,
+  id: seriesDigest,
+  mechanics: (v: unknown) => object(v) && Object.keys(v).length > 0 && shape(v, mechanicCounts),
+  slot: boundedInteger(15),
+};
+const seriesGame = {
+  ...gameRules, Arena: replayArena, ...fields("BallLocation BallVelocity BallAngularVelocity", vector),
+  BallRotation: quaternion, ...fields("blueScore orangeScore", boundedInteger(100000)), winnerTeam: team };
+export interface SeriesFrame {
+  kind: "seriesFrame"; series: string; match: string; source: "live" | "replay";
+  startedAt: string; utc: string; players: (Fields & { slot: number; id: string; TeamNum: 0 | 1 })[];
+  game: Fields; complete?: boolean;
+}
+export function validSeriesEntry(v: unknown): v is CaptureEntry & {record: SeriesFrame} {
+  if (!object(v) || Object.keys(v).length !== 3 || !uuid(v.capture) || !boundedInteger(2147483647)(v.seq) ||
+      !object(v.record)) return false;
+  const replay = v.record.source === "replay";
+  const players: Rule = p => Array.isArray(p) && p.length >= 2 && p.length <= 16 && p.length % 2 === 0 &&
+    p.every(row => shape(row, seriesPlayer, ["slot", "id", "TeamNum"]) &&
+      (replay || (!Object.hasOwn(row, "mechanics") && !Object.hasOwn(row, "boostPickups"))));
+  return shape(v.record, {
+    complete: bool, game: g => shape(g, seriesGame), kind: k => k === "seriesFrame", match: seriesDigest,
+    players, series: snowflake, source: oneOf(["live", "replay"]), startedAt: utc, utc,
+  }, ["kind", "series", "match", "startedAt", "source", "utc", "players", "game"]);
+}
 export function validEntry(v: unknown): v is CaptureEntry {
   if (!object(v) || !uuid(v.capture) || typeof v.seq !== "number" || !Number.isSafeInteger(v.seq)
     || v.seq < 0 || v.seq > 2147483647 || !object(v.record)) return false;

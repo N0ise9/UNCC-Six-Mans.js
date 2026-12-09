@@ -99,13 +99,13 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     .addSubcommand((sub) => sub.setName("analytics")
       .setDescription("Explore this server's player trends, comparisons and practice insights."))
     .addSubcommand((sub) => sub.setName("seriesgame")
-      .setDescription("Link your saved replay to a game in your Norm series for analytics.")
+      .setDescription("Link a replay from an older Norm series. New series are recognized automatically.")
       .addIntegerOption(opt => opt.setName("game").setDescription("Game number in this best of five")
         .setMinValue(1).setMaxValue(5).setRequired(true))
       .addStringOption(opt => opt.setName("recording")
         .setDescription("Your replay ID. Leave blank to list eligible recordings.").setMaxLength(36))
       .addStringOption(opt => opt.setName("series")
-        .setDescription("Discord match post ID. Defaults to your most recent series.").setMaxLength(20)))
+        .setDescription("Discord match post ID. Defaults to your most recent eligible older series.").setMaxLength(20)))
     .addSubcommand((sub) => sub.setName("unlink").setDescription("Disconnect Norm Companion App from this server."))
     .addSubcommand((sub) =>
       sub

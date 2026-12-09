@@ -226,8 +226,8 @@ describe("GuildRuntimeManager", () => {
     const sol = "222222222222222222";
     const outside = "888888888888888888";
 
-    function selectPlayers(players: string[], detail: "totals" | "playstyle" = "totals") {
-      return { output: [{ ...lookup, arguments: JSON.stringify({ detail, players }) }], status: "completed", usage };
+    function selectPlayers(players: string[], detail: "totals" | "playstyle" | "series" = "totals", seriesPostId: string | null = null) {
+      return { output: [{ ...lookup, arguments: JSON.stringify({ detail, players, seriesPostId }) }], status: "completed", usage };
     }
 
     function chat(enabled = true, configured = true, guildId = "guild-1") {
@@ -280,7 +280,8 @@ describe("GuildRuntimeManager", () => {
       const playstyle = jest.fn(async (_guild: string, _player: string): Promise<object> => ({
         carSnapshots: {}, coverage: { observedPlaytime: "0 seconds", recordingsSeen: 0, source: "recent uploads" },
       }));
-      const service = { configured, start: jest.fn(), dispose: jest.fn(), playstyle, stats };
+      const recentSeries = jest.fn(async (_guild: string, _players: readonly string[], _post?: string) => ({ recordedGames: 2 }));
+      const service = { configured, start: jest.fn(), dispose: jest.fn(), playstyle, recentSeries, stats };
       const manager = new GuildRuntimeManager({} as Client, context.openai, context.configStore, context.scheduler,
         undefined, undefined, undefined, service as unknown as RocketStats);
       jest.spyOn(manager, "ensureContext").mockResolvedValue(context);
@@ -294,7 +295,7 @@ describe("GuildRuntimeManager", () => {
         await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
         return interaction;
       }
-      return { ask, charge, create, createConversation, createItems, guild, listItems, manager, playstyle, stats };
+      return { ask, charge, create, createConversation, createItems, guild, listItems, manager, playstyle, recentSeries, stats };
     }
 
     function toolResult(request: Record<string, unknown>) {
@@ -309,13 +310,14 @@ describe("GuildRuntimeManager", () => {
     }
 
     it("lets Norm request its caller's totals, meters both responses and posts all chunks in the channel", async () => {
-      const { ask, charge, create, manager, playstyle, stats } = chat();
+      const { ask, charge, create, manager, playstyle, recentSeries, stats } = chat();
       create.mockResolvedValueOnce(selectPlayers(["$self"]))
         .mockResolvedValueOnce(textResponse("You have 14 goals. " + "a".repeat(2200)));
       try {
         const reply = await ask("How many goals have I scored?");
         expect(stats.mock.calls).toEqual([["guild-1", "player-1"]]);
         expect(playstyle).not.toHaveBeenCalled();
+        expect(recentSeries).not.toHaveBeenCalled();
         expect(create).toHaveBeenCalledTimes(2);
         const [[first, firstOptions], [answer, answerOptions]] = create.mock.calls;
         expect(first.instructions).toContain("give distances in meters");
@@ -346,6 +348,28 @@ describe("GuildRuntimeManager", () => {
           expect((part.flags ?? 0) & MessageFlags.Ephemeral).toBe(0);
         }
         expect(reply.deleteReply).not.toHaveBeenCalled();
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it("looks up one guild's series only when Norm requests it and resolves all named members first", async () => {
+      const { ask, create, manager, playstyle, recentSeries, stats } = chat();
+      const post = "111222333444555666";
+      try {
+        create.mockResolvedValueOnce(selectPlayers(["$self", "Sol"], "series", post)).mockResolvedValueOnce(textResponse("Two games."));
+        await ask("How did Sol and I do in this series?", riley);
+        expect(recentSeries.mock.calls).toEqual([["guild-1", [riley, sol], post]]);
+        expect(toolResult(create.mock.calls[1][0])).toEqual({ status: "ok", series: { recordedGames: 2 } });
+        create.mockResolvedValueOnce(selectPlayers([], "series")).mockResolvedValueOnce(textResponse("Two games in the newest series."));
+        await ask("Tell me about the server's latest series.");
+        expect(recentSeries).toHaveBeenLastCalledWith("guild-1", [], undefined);
+        create.mockResolvedValueOnce(selectPlayers([`<@${outside}>`], "series")).mockResolvedValueOnce(textResponse("Which member?"));
+        await ask("Review that player's series.");
+        expect(toolResult(create.mock.calls[5][0]).status).toBe("needs_clarification");
+        expect(recentSeries).toHaveBeenCalledTimes(2);
+        expect(playstyle).not.toHaveBeenCalled();
+        expect(stats).not.toHaveBeenCalled();
       } finally {
         await manager.dispose();
       }

@@ -1,20 +1,24 @@
 import type { FunctionTool } from "openai/resources/responses/responses";
 
-export type StatsDetail = "totals" | "playstyle";
+export type StatsDetail = "totals" | "playstyle" | "series";
 export type StatsClarification =
   "ambiguous_name" | "no_matching_member" | "membership_unavailable" | "name_search_incomplete" | "too_many_targets";
 export type ReadRocketStats = (
   players: readonly string[],
-  detail: StatsDetail
+  detail: StatsDetail,
+  seriesPostId?: string
 ) => Promise<
   | { players: { reference: string; label: string; username: string; totals: string; playstyle?: object }[] }
+  | { series: object | null }
   | { clarification: StatsClarification; target?: string }
 >;
 
 export const rocketLeagueStatsTool: FunctionTool = {
   description:
-    "Look up current synced Rocket League data for one to four members of this Discord server. " +
-    "Request totals for scoreboards or playstyle for recent live evidence, replay mechanics and boost pad pickups. " +
+    "Look up this Discord server's synced Rocket League data. For individual stats, name one to four members. " +
+    "Request totals for scoreboards, playstyle for individual live/replay evidence, or series for the most recent " +
+    "Six Mans series containing all named players. Series returns both teams, the first five recognized games, " +
+    "observed scores, mechanics and movement. Game numbers are capture order. Players report the official winner. " +
     "Replay mechanics are estimates per measured game. Missing moves lack coverage. Double touches include " +
     "goal-bound backboard follow-ups, whiffs are likely missed commitments, and possible own goals are defending " +
     "redirects toward the player's net shortly before an opposing goal. These patterns cannot determine intent.",
@@ -22,16 +26,20 @@ export const rocketLeagueStatsTool: FunctionTool = {
   parameters: {
     additionalProperties: false,
     properties: {
-      detail: { enum: ["totals", "playstyle"], type: "string" },
+      detail: { enum: ["totals", "playstyle", "series"], type: "string" },
       players: {
-        description: "Use $self for this message's author, or the member's Discord mention, username or display name.",
+        description: "Use $self for the author or a member's Discord mention, username or display name. " +
+          "For the server's latest series, use an empty array.",
         items: { type: "string" },
         maxItems: 4,
-        minItems: 1,
         type: "array",
       },
+      seriesPostId: {
+        description: "For a specific series use its Discord Active Match message ID. Otherwise use null.",
+        type: ["string", "null"],
+      },
     },
-    required: ["players", "detail"],
+    required: ["players", "detail", "seriesPostId"],
     type: "object",
   },
   strict: true,
@@ -53,24 +61,30 @@ export async function rocketStatsToolResult(
   if (
     !args ||
     typeof args !== "object" ||
-    Object.keys(args).length !== 2 ||
+    !Object.keys(args).every(key => ["players", "detail", "seriesPostId"].includes(key)) ||
     !("players" in args) ||
     !Array.isArray(args.players) ||
-    args.players.length < 1 ||
     args.players.length > 4 ||
     !args.players.every((p): p is string => typeof p === "string" && !!p.trim() && p.length <= 100) ||
     !("detail" in args) ||
-    (args.detail !== "totals" && args.detail !== "playstyle")
+    (args.detail !== "totals" && args.detail !== "playstyle" && args.detail !== "series") ||
+    (args.detail !== "series" && !args.players.length)
   )
+    return JSON.stringify({ status: "invalid_arguments" });
+  const post = "seriesPostId" in args ? args.seriesPostId : null;
+  if (post !== null && (args.detail !== "series" || typeof post !== "string" || !/^\d{17,20}$/.test(post)))
     return JSON.stringify({ status: "invalid_arguments" });
 
   try {
     const result = await read(
       args.players.map((p) => p.trim()),
-      args.detail
+      args.detail,
+      typeof post === "string" ? post : undefined
     );
     if ("clarification" in result)
       return JSON.stringify({ reason: result.clarification, status: "needs_clarification", target: result.target });
+    if ("series" in result)
+      return JSON.stringify({ series: result.series, status: result.series ? "ok" : "no_matching_series" });
     return JSON.stringify({
       players: result.players.map(({ label, playstyle, reference, totals, username }) => ({
         isRequester: reference === "$self",

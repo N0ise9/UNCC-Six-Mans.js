@@ -5,11 +5,15 @@ import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } 
 import type { GuildConfigStore } from "./GuildConfigStore";
 import { scoreboardCtes } from "./rocketScoreboards";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
+import { readSeriesGameplay } from "./analyticsSeriesGameplay";
 import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
 import { indexAnalyticsPage } from "./analyticsTelemetry";
-import { closeReviewSeries, openReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
+import { closeReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
+import {
+  closeGameplay, inspectSeriesBatch, openGameplay, publishGameplayScopes, storeSeriesBatch,
+} from "./seriesGameplay";
 
 type ConfigReader = Pick<GuildConfigStore, "getGuildConfigResult">;
 interface Settings {
@@ -79,6 +83,14 @@ export class RocketStats {
   private indexTimer?: NodeJS.Timeout;
   private indexing?: Promise<void>;
   private nextAnalyticsWarning = 0;
+  private nextSeriesPublish = 0;
+  private readonly pendingSeriesOpens = new Map<string, {
+    at: Date; guild: string; match: string; post: string; teams: [string[], string[]];
+  }>();
+  private readonly pendingSeriesCloses = new Map<string, {
+    guild: string; post: string; match: string; at: Date | null;
+  }>();
+  private readonly confirmedMatches = new Set<string>();
 
   constructor(
     private readonly configs: ConfigReader,
@@ -363,12 +375,45 @@ export class RocketStats {
     });
   }
 
-  async recordSeriesRoster(guild: string, post: string, players: string[], openedAt: Date) {
-    if (this.pool && this.enabled(guild)) await openReviewSeries(this.pool, guild, post, players, openedAt);
+  async recordSeriesRoster(guild: string, post: string, teams: [string[], string[]], openedAt: Date, match: string) {
+    if (!this.pool || !this.enabled(guild)) return;
+    const key = guild + ":" + match;
+    this.confirmedMatches.add(key);
+    if (!this.pendingSeriesOpens.has(key))
+      this.pendingSeriesOpens.set(key, { at: openedAt, guild, match, post, teams });
+    await this.flushSeriesOpen(key);
+    this.wake();
   }
 
-  async closeSeriesRoster(guild: string, post: string) {
-    if (this.pool && this.enabled(guild)) await closeReviewSeries(this.pool, guild, post);
+  private async flushSeriesOpen(key: string) {
+    const pending = this.pendingSeriesOpens.get(key);
+    if (!pending) return;
+    const { at, guild, match, post, teams } = pending;
+    if (this.enabled(guild))
+      await this.guildTransaction(guild, client => openGameplay(client, guild, post, match, teams, at));
+    if (pending === this.pendingSeriesOpens.get(key)) this.pendingSeriesOpens.delete(key);
+    this.nextSeriesPublish = 0;
+  }
+
+  async closeSeriesRoster(guild: string, post: string, match: string, at: Date | null = new Date()) {
+    if (!this.pool) return;
+    const key = guild + ":" + match;
+    this.confirmedMatches.delete(key);
+    if (!this.pendingSeriesCloses.has(key)) this.pendingSeriesCloses.set(key, { at, guild, match, post });
+    await this.flushSeriesClose(key);
+    this.wake();
+  }
+
+  private async flushSeriesClose(key: string) {
+    const pending = this.pendingSeriesCloses.get(key);
+    if (!pending) return;
+    await this.flushSeriesOpen(key);
+    await this.guildTransaction(pending.guild, async (client) => {
+      await closeReviewSeries(client, pending.guild, pending.post);
+      await closeGameplay(client, pending.guild, pending.match, pending.at);
+    });
+    if (pending === this.pendingSeriesCloses.get(key)) this.pendingSeriesCloses.delete(key);
+    this.nextSeriesPublish = 0;
   }
 
   async linkSeriesGame(guild: string, user: string, game: number, recording: string | null, post: string | null) {
@@ -423,8 +468,14 @@ export class RocketStats {
         links,
       ]);
       const ids = members.rows.map((r) => r.id);
-      if (user) await client.query("DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])", [ids]);
-      else await client.query("UPDATE norm_stats.members SET link=NULL WHERE id=ANY($1::uuid[])", [ids]);
+      // Retiring one identity immediately closes its full-roster grants; the individual data cascades at unlink.
+      await client.query(`UPDATE norm_stats.gameplay_series SET closed_at=greatest(opened_at,now()),published_at=NULL
+        WHERE guild_id=$1 AND closed_at IS NULL AND ($2::text IS NULL OR $2=ANY(expected))`, [guild, user ?? null]);
+      if (user) {
+        await client.query(`UPDATE norm_stats.gameplay_series SET expected=array_replace(expected,$2,NULL)
+          WHERE guild_id=$1 AND $2=ANY(expected)`, [guild, user]);
+        await client.query("DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])", [ids]);
+      } else await client.query("UPDATE norm_stats.members SET link=NULL WHERE id=ANY($1::uuid[])", [ids]);
       await client.query(
         `INSERT INTO norm_stats.analytics_invalidations AS old(guild_id,revision,close_sessions) VALUES($1,$2,$3)
          ON CONFLICT(guild_id) DO UPDATE SET revision=excluded.revision,
@@ -443,6 +494,28 @@ export class RocketStats {
   async playstyle(guild: string, user: string) {
     if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
     return readRocketPlaystyle(this.pool, guild, user);
+  }
+
+  async recentSeries(guild: string, members: readonly string[], post?: string) {
+    if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
+    return this.transaction(async client => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const [series] = await readSeriesGameplay(client, guild, new Date().toISOString(), { members, post });
+      if (!series) return null;
+      const team = (slot: number) => slot < series.teamSize ? "blue" : "orange";
+      return {
+        closedAt: series.closed,
+        games: series.games.map((game, index) => ({
+          finishObserved: game.complete, liveFeed: game.live, observedScore: game.scores, players: game.players,
+          recordedGame: index + 1, savedReplay: game.replay, startedAt: game.started,
+        })),
+        openedAt: series.opened, playersPerTeam: series.teamSize, recordedGames: series.recordedGameCount,
+        roster: series.roster.map(p => ({
+          member: `<@${p.id}>`, slot: p.slot, team: team(p.slot), username: p.username,
+        })),
+        seriesPostId: series.id,
+      };
+    });
   }
 
   async openAnalytics(guild: string, user: string): Promise<string> {
@@ -555,6 +628,23 @@ export class RocketStats {
     }
     const imports: SyncImport[] = [];
     try {
+      // If a manual report succeeded during a stats-DB outage, commit its original timestamp before draining data.
+      for (const key of this.pendingSeriesCloses.keys()) await this.flushSeriesClose(key);
+      for (const key of this.pendingSeriesOpens.keys()) await this.flushSeriesOpen(key);
+      if (Date.now() >= this.nextSeriesPublish) {
+        this.nextSeriesPublish = Date.now() + 30_000;
+        await publishGameplayScopes(this.pool, (guild, match) => {
+          const key = guild + ":" + match;
+          if (this.pendingSeriesCloses.has(key)) return undefined;
+          const result = this.configs.getGuildConfigResult(guild);
+          if (result?.error) throw new Error("Guild settings unavailable.");
+          if (!result?.config?.enabled || !result.config.rocketLeagueStats || !result.config.matchMessageIds?.[match]) {
+            this.confirmedMatches.delete(key);
+            return false;
+          }
+          return this.confirmedMatches.has(key) ? true : undefined;
+        }, scope => this.relay("series/scope", scope, 2)).catch(() => this.warn());
+      }
       await this.invalidateAnalytics().catch(() => this.warnAnalytics());
       return await this.pullTelemetry(imports);
     } finally {
@@ -570,7 +660,7 @@ export class RocketStats {
     try {
       page = await this.relay("pull", {
         analytics: true, replayBoost: true, replayCoaching: true, replayMechanics: true,
-        replayPositions: true, replaySummaries: true,
+        replayPositions: true, replaySummaries: true, seriesGameplay: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
@@ -583,14 +673,41 @@ export class RocketStats {
     const receipts = [];
     for (const item of page.items) {
       if (!object(item) || !uuid(item.id) || !uuid(item.link)) throw new Error("Invalid batch identifier.");
-      const status = await this.importBatch(item.link, item.id, item.body, imports);
-      receipts.push({ id: item.id, link: item.link, status });
+      const status = item.format === 7 ? await this.importSeriesBatch(item.link, item.id, item.body, imports)
+        : await this.importBatch(item.link, item.id, item.body, imports);
+      if (status !== "pending") receipts.push({ id: item.id, link: item.link, status });
     }
     if (receipts.length) await this.relay("ack", { items: receipts }, 2);
-    this.draining = page.more === true;
+    this.draining = page.more === true && receipts.length > 0;
     const legacy = page.legacy === true ? await this.pullLegacy(imports) : 0;
     if (page.analytics) await this.answerAnalytics(page.analytics).catch(() => this.warnAnalytics());
     return receipts.length + legacy;
+  }
+
+  private async importSeriesBatch(
+    link: string, id: string, encoded: unknown, imports: SyncImport[]
+  ): Promise<"rejected" | "committed" | "pending"> {
+    let batch;
+    try { batch = await inspectSeriesBatch(encoded); } catch { return "rejected"; }
+    const result = await this.transaction(async (client) => {
+      const { rows } = await client.query(
+        "SELECT id,guild_id,discord_id,discord_username FROM norm_stats.members WHERE link=$1 FOR SHARE", [link]
+      );
+      if (!rows.length || !this.enabled(rows[0].guild_id)) return "rejected" as const;
+      const member = rows[0];
+      const count = await storeSeriesBatch(client, member.guild_id, member.id, id, batch,
+        match => this.confirmedMatches.has(member.guild_id + ":" + match));
+      if (count === null) return "pending" as const;
+      if (count < 0) return "rejected" as const;
+      if (!count) return "committed" as const;
+      return {
+        compressedBytes: batch.compressedBytes, discordId: member.discord_id, discordUsername: member.discord_username,
+        guildId: member.guild_id, records: count,
+      };
+    });
+    if (typeof result === "string") return result;
+    imports.push(result);
+    return "committed";
   }
 
   private async importBatch(

@@ -16,8 +16,10 @@ import { testAnalyticsScoreboards } from './analytics-scoreboards.mjs';
 import { testAnalyticsHost } from './analytics-host.mjs';
 import { testFieldAnalytics } from './analytics-field.mjs';
 import { testCoachSeries } from './analytics-series.mjs';
+import { testSeriesHost, testSeriesIngest } from './series-gameplay.mjs';
 import { testCoachingGames } from './analytics-coach-games.mjs';
 import { testCoachTeammates } from './analytics-coach-teams.mjs';
+import { testGameplayProjection } from './analytics-series-gameplay.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
@@ -65,6 +67,8 @@ try {
   await migrate('10-coaching.sql');
   await migrate('11-coach-series.sql');
   await migrate('11-coach-series.sql');
+  await migrate('12-series-gameplay.sql');
+  await migrate('12-series-gameplay.sql');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
@@ -72,9 +76,11 @@ try {
   const spatialWriter = new pg.Pool({connectionString:database('norm_stats_app',writerPassword)});
   try {
     await testCoachSeries(spatialWriter,require('../../src/runtime/rocketSeriesReviews.ts'));
+    await testSeriesIngest(spatialWriter,require('../../src/runtime/seriesGameplay.ts'),require('../../src/services/companionProtocol.ts'));
     await testFieldAnalytics({admin:pool,writer:spatialWriter,migrate,indexAnalyticsPage,buildRocketAnalytics,analyticsPages});
     await testCoachingGames(spatialWriter,indexAnalyticsPage,buildRocketAnalytics);
     await testCoachTeammates(spatialWriter);
+    await testGameplayProjection(spatialWriter,require('../../src/runtime/analyticsSeriesGameplay.ts').readSeriesGameplay);
   } finally { await spatialWriter.end(); }
   releaseDir = await mkdtemp(path.join(os.tmpdir(), 'norm-relay-download-'));
   const expectedDownload = Buffer.from('companion release fixture');
@@ -197,6 +203,7 @@ try {
   assert.equal((await pool.query('SELECT self_reported FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2',
     [guild, user])).rows[0].self_reported, true);
   await host.unlink(guild, user);
+  await testSeriesHost(RocketStats, database('norm_stats_app', writerPassword), pool, origin, key);
   await testBatchHost(RocketStats, database('norm_stats_app', writerPassword), pool, origin, key);
   await testVerifiedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testClaimedHost(RocketStats, database('norm_stats_app', writerPassword), pool);

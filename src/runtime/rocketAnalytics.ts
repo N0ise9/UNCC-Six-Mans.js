@@ -4,6 +4,7 @@ import { readAnalyticsCoaching } from "./analyticsCoaching";
 import { emptyTeamCoaching, readAnalyticsCoachTeams } from "./analyticsCoachTeams";
 import { analyticsIndexPending, emptyAnalyticsStyle, readAnalyticsTelemetry } from "./analyticsTelemetry";
 import { scoreboardCounters as counters, scoreboardCtes } from "./rocketScoreboards";
+import { readSeriesGameplay, seriesHistoryLimit } from "./analyticsSeriesGameplay";
 
 const monthlyCounters = ["goals", "shots", "assists", "saves"] as const;
 type Counter = typeof counters[number];
@@ -89,6 +90,7 @@ export async function buildRocketAnalytics(
     const telemetry = await readAnalyticsTelemetry(client, guild, generatedAt);
     const coaching = await readAnalyticsCoaching(client, guild, generatedAt);
     const coachTeams = await readAnalyticsCoachTeams(client, guild, generatedAt);
+    const seriesGameplay = await readSeriesGameplay(client, guild, generatedAt);
     const indexing = await analyticsIndexPending(client, guild);
     const empty = emptyAnalyticsStyle();
     const players = scores.rows.map(row => ({
@@ -110,6 +112,9 @@ export async function buildRocketAnalytics(
       indexing,
       playerCount: players.length,
       players,
+      seriesCount: seriesGameplay.length,
+      seriesGameplay,
+      seriesHistoryLimit,
       version: 1 as const,
     };
   } catch (error) {
@@ -126,22 +131,24 @@ type Snapshot = Awaited<ReturnType<typeof buildRocketAnalytics>>;
 // 1 MiB limit accommodates the request ID and multipart envelope.
 export function analyticsPages(snapshot: Snapshot): Snapshot[] {
   const limit = 950_000;
-  const newPage = (): Snapshot => ({ ...snapshot, players: [] });
+  const newPage = (): Snapshot => ({ ...snapshot, players: [], seriesGameplay: [] });
   const pages: Snapshot[] = [];
   let page = newPage();
   const baseBytes = Buffer.byteLength(JSON.stringify(page));
   let bytes = baseBytes;
-  for (const player of snapshot.players) {
-    const playerBytes = Buffer.byteLength(JSON.stringify(player));
-    if (baseBytes + playerBytes >= limit) throw new Error("A player analytics summary exceeds the page size.");
-    if (bytes + playerBytes + (page.players.length ? 1 : 0) >= limit) {
+  function append<T>(value: T, items: (p: Snapshot) => T[]) {
+    const itemBytes = Buffer.byteLength(JSON.stringify(value));
+    if (baseBytes + itemBytes >= limit) throw new Error("An analytics summary exceeds the page size.");
+    if (bytes + itemBytes + (items(page).length ? 1 : 0) >= limit) {
       pages.push(page);
       page = newPage();
       bytes = baseBytes;
     }
-    bytes += playerBytes + (page.players.length ? 1 : 0);
-    page.players.push(player);
+    bytes += itemBytes + (items(page).length ? 1 : 0);
+    items(page).push(value);
   }
+  for (const player of snapshot.players) append(player, p => p.players);
+  for (const series of snapshot.seriesGameplay) append(series, p => p.seriesGameplay);
   pages.push(page);
   return pages;
 }

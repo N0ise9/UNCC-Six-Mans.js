@@ -57,9 +57,9 @@ export function serverPlayerStats(
   scheduler: DiscordWorkScheduler,
   stats: RocketStats
 ): ReadRocketStats {
-  return async (selectors, detail) => {
+  return async (selectors, detail, seriesPostId) => {
     if (interaction.guildId !== guildId) return { clarification: "membership_unavailable" };
-    if (!selectors.length) return { clarification: "no_matching_member" };
+    if (!selectors.length && detail !== "series") return { clarification: "no_matching_member" };
     if (selectors.length > 4) return { clarification: "too_many_targets" };
     const targets = new Map<string, { reference: string; label: string; username: string }>();
     const caller = interaction.user.id;
@@ -86,6 +86,7 @@ export function serverPlayerStats(
     }
 
     // Resolve the complete comparison before reading anyone's stats.
+    if (detail === "series") return { series: await stats.recentSeries(guildId, [...targets.keys()], seriesPostId) };
     const members = Array.from(targets);
     const players = [];
     for (const [id, target] of members) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-export async function testCoachSeries(pool, { openReviewSeries, closeReviewSeries, tagReviewGame }) {
+export async function testCoachSeries(pool, { closeReviewSeries, tagReviewGame }) {
   const guild = "181000000000000000",
     away = "182000000000000000",
     user = "183000000000000000",
@@ -28,7 +28,8 @@ export async function testCoachSeries(pool, { openReviewSeries, closeReviewSerie
         [id, replay, new Date(start.getTime() + 30000)]
       );
     }
-    await openReviewSeries(pool, guild, post, [user], start);
+    await pool.query("INSERT INTO norm_stats.coach_series_rosters(member_id,series_id,opened_at) VALUES ($1,$2,$3)",
+      [member, post, start]);
     await closeReviewSeries(pool, guild, post);
     assert.match(await tagReviewGame(pool, guild, user, 1, null, null), new RegExp(capture));
     assert.doesNotMatch(await tagReviewGame(pool, guild, user, 1, null, null), new RegExp(otherCapture));
@@ -43,6 +44,11 @@ export async function testCoachSeries(pool, { openReviewSeries, closeReviewSerie
       (await pool.query("SELECT ordinal FROM norm_stats.coach_series_games WHERE member_id=$1", [member])).rows,
       [{ ordinal: 2 }]
     );
+    await pool.query(`INSERT INTO norm_stats.gameplay_series(guild_id,series_id,match_id,opened_at,team_size,expected)
+      VALUES($1,$2,'restored',now(),1,$3)`, [guild, post, [user, away]]);
+    assert.match(await tagReviewGame(pool, guild, user, 1, null, null), /automatically/);
+    assert.match(await tagReviewGame(pool, guild, user, 3, capture, post), /could not be linked/);
+    await pool.query("DELETE FROM norm_stats.gameplay_series WHERE guild_id=$1", [guild]);
     await pool.query("UPDATE norm_stats.replay_summaries SET started_at=now()+interval '1 day' WHERE member_id=$1", [
       member,
     ]);
@@ -53,6 +59,7 @@ export async function testCoachSeries(pool, { openReviewSeries, closeReviewSerie
       0
     );
   } finally {
+    await pool.query("DELETE FROM norm_stats.gameplay_series WHERE guild_id=$1", [guild]);
     await pool.query("DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])", [[member, other]]);
   }
 }

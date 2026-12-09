@@ -1,16 +1,7 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { snowflake, uuid } from "../services/companionProtocol";
 
-export async function openReviewSeries(pool: Pool, guild: string, post: string, players: string[], openedAt: Date) {
-  await pool.query(
-    `INSERT INTO norm_stats.coach_series_rosters(member_id,series_id,opened_at)
-    SELECT id,$2,$4 FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL AND discord_id=ANY($3::text[])
-    ON CONFLICT DO NOTHING`,
-    [guild, post, players, openedAt]
-  );
-}
-
-export async function closeReviewSeries(pool: Pool, guild: string, post: string) {
+export async function closeReviewSeries(pool: Pool | PoolClient, guild: string, post: string) {
   await pool.query(
     `UPDATE norm_stats.coach_series_rosters r SET closed_at=now() FROM norm_stats.members m
     WHERE r.member_id=m.id AND m.guild_id=$1 AND r.series_id=$2 AND r.closed_at IS NULL`,
@@ -38,6 +29,8 @@ export async function tagReviewGame(
   const eligible = `WITH series AS (
     SELECT r.* FROM norm_stats.coach_series_rosters r JOIN norm_stats.members m ON r.member_id=m.id
     WHERE m.guild_id=$1 AND m.discord_id=$2 AND m.link IS NOT NULL AND ($3::text IS NULL OR r.series_id=$3)
+      AND NOT EXISTS (SELECT 1 FROM norm_stats.gameplay_series s
+        WHERE s.guild_id=m.guild_id AND s.series_id=r.series_id)
     ORDER BY opened_at DESC,series_id DESC LIMIT 1
   ), recordings AS (
     SELECT s.member_id,s.series_id,r.capture,r.started_at FROM series s JOIN norm_stats.replay_summaries r
@@ -59,8 +52,9 @@ export async function tagReviewGame(
         ORDER BY r.started_at LIMIT 16`,
       args
     );
-    if (!rows.length) return "I couldn’t find a Norm series you were paired for on this server.";
-    if (!rows[0].capture) return "Your series is recorded. Try again after a saved replay from it has synced.";
+    if (!rows.length)
+      return "No older series is available to link. New series appear automatically in Series Gameplay.";
+    if (!rows[0].capture) return "There are no synced replays available for this older series.";
     return (
       "Choose your replay, then run `/rl seriesgame` again with its recording ID and series `" +
       rows[0].series_id +
@@ -91,7 +85,7 @@ export async function tagReviewGame(
     );
     if (!rows.length) {
       await client.query("ROLLBACK");
-      return "That replay could not be linked. Leave the recording ID blank to see your eligible replays.";
+      return "That replay could not be linked. Leave the recording ID blank to list replays from older series.";
     }
     const { member_id, series_id } = rows[0];
     // Repeating a command is harmless. Moving a mislabeled replay also frees its old ordinal.

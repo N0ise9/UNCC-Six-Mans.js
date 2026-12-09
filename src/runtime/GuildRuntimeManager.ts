@@ -159,6 +159,7 @@ export class GuildRuntimeManager {
   private readonly contexts = new Map<string, GuildContext>();
   private readonly contextLoads = new Map<string, Promise<GuildRuntimeLoadResult>>();
   private readonly queueTimers = new Map<string, NodeJS.Timeout>();
+  private readonly pendingSeriesRestores = new WeakSet<GuildContext>();
   private readonly queueMessageCreates = new Map<string, Promise<Message | undefined>>();
   private readonly renderCoordinators = new Map<string, RenderCoordinator>();
   private readonly operationalErrors = new OperationalErrorReporter();
@@ -986,6 +987,25 @@ export class GuildRuntimeManager {
     await this.refreshQueueSurface(context);
     this.clearStartupQueueSurfaceSnapshot(context.guildId);
     this.startQueueTimer(context);
+    if (context.config.rocketLeagueStats && this.rocketStats.configured)
+      void this.restoreSeriesRosters(context).catch(() => {
+        this.pendingSeriesRestores.add(context);
+        console.warn("Could not restore Rocket League series capture. Retrying on the next queue refresh.");
+      });
+  }
+
+  private async restoreSeriesRosters(context: GuildContext): Promise<void> {
+    for (const [match, post] of Object.entries(context.config.matchMessageIds ?? {})) {
+      const teams = await context.repositories.activeMatch.getMatchTeamsById(match);
+      if (context.config.matchMessageIds?.[match] !== post) continue;
+      if (!teams.blueTeam.length || !teams.orangeTeam.length) {
+        await this.rocketStats.closeSeriesRoster(context.guildId, post, match, null);
+        continue;
+      }
+      // Previously opened scopes keep their original start; a missing scope begins at restoration.
+      await this.rocketStats.recordSeriesRoster(context.guildId, post,
+        [teams.blueTeam.map(p => p.id), teams.orangeTeam.map(p => p.id)], new Date(), match);
+    }
   }
 
   private async createContext(config: GuildInstanceConfig): Promise<GuildContext> {
@@ -1258,6 +1278,10 @@ export class GuildRuntimeManager {
     });
     if (!message) return "The reporting message could not be posted. Run the command again.";
     this.bindMatchMessage(context, id, message.id);
+    if (context.config.rocketLeagueStats && this.rocketStats.configured)
+      void this.rocketStats.recordSeriesRoster(context.guildId, message.id,
+        [teams.blueTeam.map(p => p.id), teams.orangeTeam.map(p => p.id)], message.createdAt, id)
+        .catch(() => console.warn("Could not restore Rocket League series capture."));
     return `Reporting buttons restored for ${id}. Use the winning team’s button to confirm the result. ${message.url}`;
   }
 
@@ -1683,9 +1707,10 @@ export class GuildRuntimeManager {
         if (activeMatchMessage) {
           this.bindMatchMessage(context, activeMatch.blue.players[0]!.matchId, activeMatchMessage.id);
           if (context.config.rocketLeagueStats && this.rocketStats.configured) {
-            const players = [...activeMatch.blue.players, ...activeMatch.orange.players].map(p => p.id);
             void this.rocketStats.recordSeriesRoster(
-              context.guildId, activeMatchMessage.id, players, activeMatchMessage.createdAt
+              context.guildId, activeMatchMessage.id,
+              [activeMatch.blue.players.map(p => p.id), activeMatch.orange.players.map(p => p.id)],
+              activeMatchMessage.createdAt, activeMatch.blue.players[0]!.matchId
             ).catch(() => console.warn("Could not save the roster for Rocket League series review."));
           }
         }
@@ -1710,8 +1735,8 @@ export class GuildRuntimeManager {
 
   private closeMatchMessage(context: GuildContext, matchId: string, messageId: string): void {
     context.surfaceRegistry.close(messageId, "match");
-    if (context.config.rocketLeagueStats && this.rocketStats.configured)
-      void this.rocketStats.closeSeriesRoster(context.guildId, messageId)
+    if (this.rocketStats.configured)
+      void this.rocketStats.closeSeriesRoster(context.guildId, messageId, matchId)
         .catch(() => console.warn("Could not close the Rocket League series review window."));
     try {
       context.config = context.configStore.updateMatchMessage(
@@ -2199,6 +2224,14 @@ export class GuildRuntimeManager {
   }
 
   private async runQueueTimer(context: GuildContext): Promise<void> {
+    if (this.pendingSeriesRestores.has(context) && context.config.rocketLeagueStats) {
+      try {
+        await this.restoreSeriesRosters(context);
+        this.pendingSeriesRestores.delete(context);
+      } catch {
+        // A stats or guild database can still be starting. Queue processing continues normally.
+      }
+    }
     let playersToRender: ReadonlyArray<Readonly<PlayerInQueue>> | null = null;
     const release = await context.queueMutex.acquire();
     try {
