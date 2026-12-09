@@ -36,7 +36,8 @@ namespace NormCompanion
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Norm Companion");
-                    using (var window = new CompanionWindow(dataRoot, updater: CompanionUpdater.CreateDefault(), startInTray: startInTray))
+                    using (var window = new CompanionWindow(dataRoot, updater: CompanionUpdater.CreateDefault(), startInTray: startInTray,
+                        replayKeySender: ReplaySaveKey.TryHold))
                     {
                         // Create the handle on the UI thread before a second launch can request the window.
                         if (window.Handle == IntPtr.Zero) return;
@@ -95,6 +96,8 @@ namespace NormCompanion
         private readonly Label syncStatus = TextLabel("");
         private readonly PrivateSync sync;
         private readonly ReplayImporter replays;
+        private readonly ReplaySavePreferences replaySavePreferences;
+        private readonly ReplaySaveScheduler replaySaveScheduler;
 
         private readonly object viewLock = new object();
         private string pendingStatus;
@@ -118,7 +121,8 @@ namespace NormCompanion
         private bool resourcesDisposed;
 
         internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<GameLauncher, string, bool, string> discoverConfig = null,
-            Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false)
+            Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false,
+            Func<Keys,Func<bool>,CancellationToken,bool> replayKeySender = null)
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
@@ -164,8 +168,14 @@ namespace NormCompanion
             }
             catch (Exception) { syncStatus.Text = "Private sync unavailable. Captures stay on this device."; }
             if (sync != null)
+            {
                 replays = new ReplayImporter(settingsDirectory, ReplayImporter.DefaultFolder(),
                     () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay);
+                replaySavePreferences = new ReplaySavePreferences(settingsDirectory, () => sync.PairedPlayerId, () => sync.ReplayPairingId);
+                if (replayKeySender != null)
+                    replaySaveScheduler = new ReplaySaveScheduler(settingsDirectory, () => sync.ReplayPairingId,
+                        replaySavePreferences.ActiveSaveKey, replayKeySender);
+            }
             ShowFirstRunIfNeeded();
             UpdateOwner();
             displayTimer.Interval = 400;
@@ -238,12 +248,12 @@ namespace NormCompanion
         private void BeginExit()
         {
             exiting = true;
+            if (replaySaveScheduler != null) replaySaveScheduler.Stop();
             if (replays != null) replays.Stop();
             StopUpdateChecks();
-            Interlocked.Increment(ref generation);
+            StopCollector();
             displayTimer.Stop();
             tray.Visible = false;
-            if (workerStop != null) workerStop.Cancel();
         }
 
         private async Task ExitAsync(bool applyingUpdate = false)
@@ -259,6 +269,7 @@ namespace NormCompanion
         private async Task DrainWorkAsync()
         {
             await worker.ConfigureAwait(false);
+            if (replaySaveScheduler != null) await replaySaveScheduler.Completion.ConfigureAwait(false);
             if (replays != null) await replays.Completion.ConfigureAwait(false);
             // Finish any active INI discovery or atomic update before letting Windows close the process.
             try { await configWork.ConfigureAwait(false); }
@@ -271,6 +282,7 @@ namespace NormCompanion
             if (release)
             {
                 resourcesDisposed = true;
+                if (replaySaveScheduler != null) replaySaveScheduler.Dispose();
                 if (replays != null) replays.Dispose();
                 DisposeUpdateChecks();
                 if (sync != null) sync.Dispose();
@@ -451,8 +463,7 @@ namespace NormCompanion
             UpdateButtons();
             try
             {
-                Interlocked.Increment(ref generation);
-                if (workerStop != null) workerStop.Cancel();
+                StopCollector();
                 Task unpaired = sync == null ? Task.FromResult(0) : sync.UnpairAsync();
                 await Task.WhenAll(worker, unpaired);
                 if (exiting) return;
@@ -536,8 +547,7 @@ namespace NormCompanion
                 // The previous listener must finish before new device credentials can accept any records.
                 changingOwner = true;
                 restart = true;
-                Interlocked.Increment(ref generation);
-                if (workerStop != null) workerStop.Cancel();
+                StopCollector();
                 await worker;
                 if (exiting) return;
                 await sync.RedeemVerifiedAsync(relay, handoff, confirmed);
@@ -650,11 +660,19 @@ namespace NormCompanion
             finally { accountBusy = false; if (!exiting) UpdateButtons(); }
         }
 
+        private int StopCollector()
+        {
+            int session = Interlocked.Increment(ref generation);
+            if (workerStop != null) workerStop.Cancel();
+            if (replaySaveScheduler != null)
+                lock (viewLock) replaySaveScheduler.Observe(null, null);
+            return session;
+        }
+
         private async Task RestartCollectorAsync()
         {
             if (exiting || changingOwner || setupWizard != null) return;
-            int session = Interlocked.Increment(ref generation);
-            if (workerStop != null) workerStop.Cancel();
+            int session = StopCollector();
             await worker;
             if (exiting || session != generation) return;
             if (workerStop != null) workerStop.Dispose();
@@ -687,6 +705,12 @@ namespace NormCompanion
                     var collector = new Collector(captureDirectory, text => SetStatus(session, text));
                     activeCollector = collector;
                     if (!String.IsNullOrWhiteSpace(activePlayer)) collector.PlayerId = activePlayer;
+                    if (replaySaveScheduler != null && !String.IsNullOrEmpty(activePlayer))
+                        collector.ReplaySaveWindow += (player, game) => {
+                            lock (viewLock)
+                                if (session == Volatile.Read(ref generation) && !token.IsCancellationRequested)
+                                    replaySaveScheduler.Observe(player, game);
+                        };
                     if (sync != null && !String.IsNullOrEmpty(activePlayer))
                         collector.RecordWritten += (capture, seq, json) =>
                         {

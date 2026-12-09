@@ -29,6 +29,7 @@ namespace NormCompanion
             try
             {
                 CheckBrowserLaunch();
+                ReplaySaveKeyTests.Check();
                 UpdateDownloadTests.Run(directory.FullName);
                 const string epic = "Epic|00112233445566778899aabbccddeeff|0";
                 Expect(MatchCapture.SamePlayer(epic, "Epic|00112233445566778899AABBCCDDEEFF|0"), "Epic UID hex case");
@@ -43,6 +44,7 @@ namespace NormCompanion
                 CheckSetupChoices();
                 CheckExistingPlayerSetup(directory.FullName);
                 ReplayImportTests.Check(directory.FullName);
+                ReplaySaveSchedulerTests.Check(directory.FullName);
                 CheckDualInstallWindow(directory.FullName);
                 CheckUpdatePolling(directory.FullName);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
@@ -372,7 +374,7 @@ namespace NormCompanion
             CheckReachable(more);
             more.PerformClick();
             Expect(advanced.Visible, "More options must expand the settings");
-            foreach (var field in new[] { "captureRate", "chooseConfig", "watchReplays", "importReplays", "pair", "forgetPlayer" })
+            foreach (var field in new[] { "captureRate", "chooseConfig", "saveReplays", "replayKey", "watchReplays", "importReplays", "pair", "forgetPlayer" })
                 CheckReachable(Field<Control>(form, field));
             more.PerformClick();
             Expect(!advanced.Visible, "Extra controls should collapse again");
@@ -387,7 +389,7 @@ namespace NormCompanion
             File.WriteAllText(Path.Combine(state, "player-id.txt"), LauncherConfigFixture.EpicPlayer);
             File.WriteAllText(Path.Combine(state, "game-config.txt"), installs.EpicDefault);
             using (var relay = new FixtureFeed())
-            using (var steamFeed = new FixtureFeed())
+            using (var steamFeed = new FixtureFeed(30, 120, replayPlayer: LauncherConfigFixture.SteamPlayer))
             using (var epicFeed = new FixtureFeed())
             {
                 // Restore a verified Steam device even when the older plain-text owner and config both point at Epic.
@@ -402,9 +404,16 @@ namespace NormCompanion
 
         private static void CheckDualInstallSelection(LauncherConfigFixture installs, string state, int steamPort, int epicPort)
         {
+            int requests = 0;
             using (var form = new CompanionWindow(state, discoverConfig: installs.Find,
-                configureGame: (file, hz) => RocketLeagueSettings.Configure(file, hz, null, true)))
+                configureGame: (file, hz) => RocketLeagueSettings.Configure(file, hz, null, true),
+                replayKeySender: (key, allowed, stop) => {
+                    if (key != Keys.F7 || !allowed() || stop.IsCancellationRequested) return false;
+                    Interlocked.Increment(ref requests);
+                    return true;
+                }))
             {
+                var prefs = Field<ReplaySavePreferences>(form, "replaySavePreferences");
                 string steamIni = LauncherConfigFixture.InitialIni.Replace("49124", steamPort.ToString());
                 string epicIni = LauncherConfigFixture.InitialIni.Replace("49124", epicPort.ToString());
                 File.WriteAllText(installs.SteamUser, steamIni);
@@ -420,8 +429,16 @@ namespace NormCompanion
                     {
                         await Until(() => Field<string>(form, "configuredPath") == installs.SteamUser &&
                             Field<object>(form, "workerStop") != null, "Steam player did not repair a saved Epic config on startup");
-                        Expect(Field<CheckBox>(form, "watchReplays").Enabled && !Field<CheckBox>(form, "watchReplays").Checked &&
-                            Field<Control>(form, "importReplays").Enabled, "Paired player could not choose optional replay import");
+                        Expect(Field<CheckBox>(form, "watchReplays").Enabled && Field<CheckBox>(form, "watchReplays").Checked &&
+                            Field<Control>(form, "importReplays").Enabled, "Newly paired player did not start watching for new saved replays");
+                        Expect(Field<CheckBox>(form, "saveReplays").Checked && Field<ComboBox>(form, "replayKey").Enabled &&
+                            Object.Equals(Field<ComboBox>(form,"replayKey").SelectedItem,Keys.None),
+                            "Newly paired player did not use the detected in-game replay save key");
+                        prefs.Change(prefs.Current(), true, Keys.F7);
+                        form.Hide();
+                        await Until(() => Volatile.Read(ref requests) == 1,
+                            "The paired live collector did not request the configured save key while running in the tray");
+                        form.OpenWindow();
                         string configuredSteam = File.ReadAllText(installs.SteamUser);
                         Expect(configuredSteam.Contains("PacketSendRate=120") && Field<int>(form, "port") == steamPort &&
                             File.ReadAllText(installs.SteamDefault) == LauncherConfigFixture.InitialIni &&
@@ -429,7 +446,8 @@ namespace NormCompanion
                             "Steam setup must write only the selected Steam INI and listen on its port");
                         await (Task)typeof(CompanionWindow).GetMethod("ChangeOwnerAsync", Private)
                             .Invoke(form, new object[] { LauncherConfigFixture.EpicPlayer });
-                        Expect(!Field<Control>(form, "importReplays").Enabled && !Field<CheckBox>(form, "watchReplays").Enabled,
+                        Expect(!Field<Control>(form, "importReplays").Enabled && !Field<CheckBox>(form, "watchReplays").Enabled &&
+                            !Field<CheckBox>(form, "saveReplays").Enabled && !Field<ComboBox>(form, "replayKey").Enabled,
                             "Unpaired player could import from a previous pairing");
                         Expect(Field<string>(form, "configuredPath") == installs.EpicDefault && Field<int>(form, "port") == epicPort &&
                             File.ReadAllText(installs.EpicDefault).Contains("PacketSendRate=120") &&

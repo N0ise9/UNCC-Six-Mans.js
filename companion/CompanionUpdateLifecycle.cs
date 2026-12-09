@@ -40,7 +40,7 @@ namespace NormCompanion
             var collector = activeCollector;
             return !exiting && !resourcesDisposed && setupWizard == null && !accountBusy && !changingOwner &&
                 pendingHandoff == null && configWork.IsCompleted && chooseConfig.Enabled &&
-                !menu.Visible && !players.DroppedDown && !captureRate.DroppedDown &&
+                !menu.Visible && !players.DroppedDown && !captureRate.DroppedDown && !replayKey.DroppedDown &&
                 // Common file pickers and native message boxes disable their owner during their nested message loop.
                 IsWindowEnabled(Handle) && (collector == null || !collector.FeedConnected) && !runningGameStart().HasValue;
         }

@@ -42,6 +42,7 @@ namespace NormCompanion
         public string PlayerId { get { return playerId; } set { playerId = value; } }
         public event Action<RosterPlayer[]> RosterChanged;
         public event Action<string, int, string> RecordWritten;
+        internal event Action<string, string> ReplaySaveWindow;
 
         public Collector(string dataDirectory, Action<string> statusChanged)
         {
@@ -66,7 +67,7 @@ namespace NormCompanion
                     if (handler == null) return;
                     try { handler(id, sequence, json); }
                     catch (Exception) { SetStatus("Recording locally. Private sync could not queue this entry."); }
-                }, gameKeyPath);
+                }, gameKeyPath, ReplaySaveWindow);
                 try
                 {
                     using (var transport = new TcpClient(AddressFamily.InterNetwork))
@@ -255,6 +256,7 @@ namespace NormCompanion
         private readonly Action<string> status;
         private readonly Action<string, int, string> recordWritten;
         private readonly string gameKeyPath;
+        private readonly Action<string, string> replaySaveWindow;
         private readonly JavaScriptSerializer serializer = new JavaScriptSerializer();
         private readonly DateTime clockOrigin = DateTime.UtcNow;
         private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -274,19 +276,24 @@ namespace NormCompanion
         private long actorAt, lastFlushAt, rateWindow, nextRosterRefresh;
         private int samplesInWindow;
         private string sessionId;
+        private string replayMatchKey;
+        private int? replayClock;
+        private bool replayPaused, replayCountdown;
+        private long clockAdvancedAt = -10000;
         private int sequence;
         private bool ended, historyReplay;
         private FileStream file;
         private StreamWriter writer;
 
         internal MatchCapture(string directory, Action<RosterPlayer[]> publishRoster, Action<string> status,
-            Action<string, int, string> recordWritten, string gameKeyPath = null)
+            Action<string, int, string> recordWritten, string gameKeyPath = null, Action<string, string> replaySaveWindow = null)
         {
             this.directory = directory;
             this.publishRoster = publishRoster;
             this.status = status;
             this.recordWritten = recordWritten;
             this.gameKeyPath = gameKeyPath;
+            this.replaySaveWindow = replaySaveWindow;
         }
 
         // An observer can recognize their own match after a reconnect; other players and installations get different keys.
@@ -361,6 +368,16 @@ namespace NormCompanion
                 historyReplay = true;
             }
             if (historyReplay) return;
+            // These transitions arrive before the next UpdateState (or with no following updates at all).
+            if (kind == "CountdownBegin" || kind == "GoalScored")
+            {
+                replayCountdown = true;
+                SuspendReplaySave();
+            }
+            else if (kind == "RoundStarted") replayCountdown = false;
+            else if (kind == "MatchPaused") { replayPaused = true; SuspendReplaySave(); }
+            else if (kind == "MatchUnpaused") replayPaused = false;
+            else if (kind == "PodiumStart") { replayPaused = true; SuspendReplaySave(); }
             if (kind == "UpdateState") { State(data, selected, received); return; }
             if (kind == "MatchEnded")
             {
@@ -442,6 +459,7 @@ namespace NormCompanion
             var matches = players.Where(p => SamePlayer(selected, Text(p, "PrimaryId"))).ToArray();
             if (matches.Length != 1)
             {
+                SuspendReplaySave();
                 if (writer != null) { Finish("player-absent", null, received); ended = true; }
                 status(String.IsNullOrEmpty(selected) ? "Select yourself from the Rocket League roster." : "Waiting for your player in a match.");
                 return;
@@ -462,6 +480,7 @@ namespace NormCompanion
                 samplesInWindow = 0;
                 var start = new Json { { "session", sessionId }, { "version", 1 } };
                 string gameKey = GameKey(selected, sourceGuid);
+                replayMatchKey = gameKey ?? sessionId;
                 if (gameKey != null) start["gameKey"] = gameKey;
                 Write("start", start, received);
                 status(gameKey == null && !String.IsNullOrWhiteSpace(sourceGuid)
@@ -473,6 +492,7 @@ namespace NormCompanion
             ownerTeam = Integer(player, "TeamNum", 0, 1);
             actorAt = clock.ElapsedMilliseconds;
             if (players.Count(MatchesOwnerTuple) != 1) ownerShortcut = null;
+            ObserveReplaySave(game, player, now);
 
             var self = new Json();
             if (ownerTeam.HasValue) self["TeamNum"] = ownerTeam.Value;
@@ -510,6 +530,33 @@ namespace NormCompanion
                 rateWindow = actorAt;
                 samplesInWindow = 0;
             }
+        }
+
+        private void SuspendReplaySave()
+        {
+            replayClock = null;
+            clockAdvancedAt = -10000;
+            if (replaySaveWindow != null) replaySaveWindow(null, null);
+        }
+
+        private void ObserveReplaySave(Json game, Json player, long now)
+        {
+            if (replaySaveWindow == null) return;
+            int? seconds = Integer(game, "TimeSeconds", 0, 86400);
+            if (replayPaused || replayCountdown || !ownerTeam.HasValue || Flag(player, "bHasCar") != true ||
+                Flag(game, "bReplay") != false || Flag(game, "bHasWinner") != false ||
+                !seconds.HasValue || (Flag(game, "bHasTarget") == true && !MatchesOwnerTuple(Object(game, "Target"))))
+            {
+                SuspendReplaySave();
+                return;
+            }
+            // An advancing match clock distinguishes play from lobby, kickoff, paused or frozen frames.
+            // This also works when a reconnect misses RoundStarted and during a count-up overtime.
+            if (replayClock.HasValue && seconds != replayClock && Math.Abs(seconds.Value - replayClock.Value) <= 2)
+                clockAdvancedAt = now;
+            replayClock = seconds;
+            if (now - clockAdvancedAt <= 1500) replaySaveWindow(owner, replayMatchKey);
+            else replaySaveWindow(null, null);
         }
 
         private bool MatchesOwnerTuple(Json actor)
@@ -551,12 +598,15 @@ namespace NormCompanion
             sourceGuid = guid;
             ended = false;
             historyReplay = false;
+            replayPaused = replayCountdown = false;
+            SuspendReplaySave();
             nextRosterRefresh = 0;
             SetRoster(new RosterPlayer[0]);
         }
 
         internal void Finish(string reason, int? winner, DateTime? arrival = null)
         {
+            SuspendReplaySave();
             if (writer == null) return;
             try
             {

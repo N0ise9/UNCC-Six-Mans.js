@@ -36,7 +36,11 @@ New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-ra
 
 ## Saved replays and field maps
 
-After pairing, open **More options** and enable **Import new saved replays**. The companion checks Rocket League’s Windows Documents replay folder while running and catches up after a restart. Use **Choose replay files…** for older saves or a different folder. Rocket League must first save a replay to disk. The original replay stays on the PC.
+The replay-save shortcut and automatic import both start on when you pair a Steam or Epic player. Use **More options → Saved replays** to change either setting independently. The shortcut holds the configured **Save Replay** key once during live play while Rocket League is in focus. If you remapped Save Replay in the game, check the selected keyboard key in the companion. Rocket League shows a message when it queues the save. Finish any save prompt the game displays. [Rocket League replay controls](https://www.rocketleague.com/news/patch-notes-v1-17)
+
+The companion watches the Windows Documents replay folders used by Steam and Epic and catches up after a restart. Use **Choose replay files…** to import an older save or a file in a different folder. The original replay stays on the PC.
+
+In Rocket League, use **Save Replay** during the game or save an available replay later from **Profile → Match History**. Match History covers the latest 20 matches within the past 30 days. [Rocket League’s Match History guide](https://www.rocketleague.com/news/introducing-rocket-league-match-history-and-player-profiles)
 
 The companion reads the linked primary Steam or Epic player and uploads movement at up to four samples per second, with available car and ball physics, steering, throttle, jump and dodge data. Some replay versions omit individual fields. Legacy saves use their local save date to approximate the match time. Opening a replay again on the same pairing does not add another copy. Replay imports use the normal sync budget and wait for a replay-capable Norm host. They contribute field positions without adding scoreboard games, results, or MMR.
 

@@ -24,13 +24,15 @@ namespace NormCompanion
         private TcpClient current;
         private readonly int rate, frames;
         private readonly bool encodeData;
+        private readonly string replayPlayer;
         internal int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
 
-        internal FixtureFeed(int rate = 0, int frames = 1, bool encodeData = true)
+        internal FixtureFeed(int rate = 0, int frames = 1, bool encodeData = true, string replayPlayer = null)
         {
             this.rate = rate;
             this.frames = frames;
             this.encodeData = encodeData;
+            this.replayPlayer = replayPlayer;
             listener.Start();
             server = Task.Run((Action)Serve);
         }
@@ -81,8 +83,12 @@ namespace NormCompanion
                             {
                                 // A late producer wakes up with two or more due frames. The collector must keep all of them.
                                 while (rate > 0 && runtime.Elapsed.TotalSeconds < (double)i / rate) Thread.Sleep(1);
-                                SendEvent(stream, serializer, "UpdateState",
-                                    state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}");
+                                string tick = replayPlayer == null
+                                    ? state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}"
+                                    : serializer.Serialize(new { MatchGuid = MatchId, Players = new[] { new {
+                                        PrimaryId = replayPlayer, TeamNum = 0, bHasCar = true } }, Game = new {
+                                        bHasWinner = false, bReplay = false, TimeSeconds = 300 - i / rate } });
+                                SendEvent(stream, serializer, "UpdateState", tick);
                             }
                             if (rate > 0)
                             {

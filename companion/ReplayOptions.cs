@@ -7,12 +7,31 @@ namespace NormCompanion
     internal sealed partial class CompanionWindow
     {
         private readonly CheckBox watchReplays = new CheckBox { Name = "watchReplays", Text = "Import new saved replays", AutoSize = true };
+        private readonly CheckBox saveReplays = new CheckBox { Name = "saveReplays", Text = "Automatically mark matches to save", AutoSize = true };
+        private readonly ComboBox replayKey = new ComboBox { Name = "replayKey", Width = 170 };
+        private readonly Label saveStatus = TextLabel("");
+        private ReplaySavePreferences.Settings shownSaveSettings;
         private readonly CompanionButton importReplays = new CompanionButton { Name = "importReplays" };
         private readonly Label replayStatus = TextLabel("");
 
         private Control ReplayOptions()
         {
             var section = Section("Saved replays");
+            saveReplays.ForeColor = CompanionStyle.Ink;
+            saveReplays.Click += (s,e) => ChangeSaveSettings();
+            StyleList(replayKey,"In-game Save Replay keyboard binding");
+            replayKey.FormattingEnabled = true;
+            replayKey.Format += (s,e) => {
+                var key = (Keys)e.ListItem;
+                e.Value = key == Keys.None ? "Use game binding" : ReplaySavePreferences.Label(key);
+            };
+            foreach (Keys key in ReplaySavePreferences.Choices()) replayKey.Items.Add(key);
+            replayKey.SelectionChangeCommitted += (s,e) => ChangeSaveSettings();
+            AddRow(section,saveReplays);
+            AddRow(section,Actions(new Label { Text="Save replay key", AutoSize=true, Anchor=AnchorStyles.Left },replayKey));
+            saveStatus.ForeColor = CompanionStyle.Muted;
+            saveStatus.MaximumSize = new System.Drawing.Size(350,0);
+            AddRow(section,saveStatus);
             watchReplays.ForeColor = CompanionStyle.Ink;
             watchReplays.Click += (s,e) => {
                 if (replays == null) return;
@@ -29,11 +48,37 @@ namespace NormCompanion
             return section;
         }
 
+        private void ChangeSaveSettings()
+        {
+            if (replaySavePreferences == null || shownSaveSettings == null || !(replayKey.SelectedItem is Keys)) return;
+            try { replaySavePreferences.Change(shownSaveSettings,saveReplays.Checked,(Keys)replayKey.SelectedItem); }
+            catch (Exception ex) { ShowProblem("Could not save the replay key setting",ex); }
+            RefreshReplayControls();
+        }
+
         private void RefreshReplayControls()
         {
             if (exiting) return;
             if (replays != null) replays.Refresh();
             bool available = !accountBusy && replays != null && replays.Available;
+            shownSaveSettings = replaySavePreferences == null ? null : replaySavePreferences.Current();
+            bool saveAvailable = !accountBusy && shownSaveSettings != null && shownSaveSettings.Device != null;
+            bool saving = shownSaveSettings != null && shownSaveSettings.Enabled;
+            saveReplays.Checked = saving;
+            saveReplays.Enabled = saveAvailable;
+            replayKey.Enabled = saveAvailable && saving;
+            Keys chosen = shownSaveSettings == null ? Keys.None : shownSaveSettings.Override;
+            if (!Object.Equals(replayKey.SelectedItem,chosen)) replayKey.SelectedItem = chosen;
+            Keys effective = chosen != Keys.None ? chosen : shownSaveSettings == null ? Keys.None : shownSaveSettings.Detected;
+            saveStatus.Visible = saveAvailable && saving;
+            string saveText = effective == Keys.None ? "Choose the keyboard key bound to Save Replay in Rocket League." :
+                "Holds " + ReplaySavePreferences.Label(effective) + " while Rocket League is in focus. Confirm any save prompt in-game.";
+            if (saveAvailable && saving && replaySaveScheduler != null)
+            {
+                var last = replaySaveScheduler.LastShortcutUtc(shownSaveSettings.Device);
+                if (last.HasValue) saveText += " Last shortcut sent at " + last.Value.ToLocalTime().ToString("t") + ".";
+            }
+            if (saveStatus.Text != saveText) saveStatus.Text = saveText;
             watchReplays.Enabled = importReplays.Enabled = available;
             watchReplays.Checked = replays != null && replays.Enabled;
             string text = replays == null ? "Pair with Discord to import a replay." : replays.Status;
@@ -49,6 +94,10 @@ namespace NormCompanion
             })
             {
                 string folder = ReplayImporter.DefaultFolder();
+                string epicFolder = Path.Combine(Path.GetDirectoryName(folder),"DemosEpic");
+                if (Directory.Exists(epicFolder) && (!Directory.Exists(folder) ||
+                    (shownSaveSettings != null && (shownSaveSettings.Player ?? "").StartsWith("Epic|",StringComparison.Ordinal))))
+                    folder = epicFolder;
                 if (Directory.Exists(folder)) dialog.InitialDirectory = folder;
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 try { replays.SelectFiles(dialog.FileNames); }

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -12,7 +11,8 @@ namespace NormCompanion
     internal sealed class ReplayImporter : IDisposable
     {
         private readonly object gate = new object();
-        private readonly string root, demos;
+        private readonly string root;
+        private readonly string[] replayFolders;
         private readonly Func<string> owner, pairing;
         private readonly Func<string,string,string,bool> queue;
         private readonly Func<string,string,CancellationToken,string> read;
@@ -23,14 +23,17 @@ namespace NormCompanion
         private readonly TimeSpan interval;
         private CancellationTokenSource reading;
         private string player, device, scope, status;
-        private DateTime? since;
+        private DateTime? since, initialWatchFrom;
+        private bool preferenceLoaded;
 
         internal ReplayImporter(string root, string demos, Func<string> owner, Func<string> pairing,
             Func<string,string,string,bool> queue, Func<string,string,CancellationToken,string> read = null,
             TimeSpan? interval = null)
         {
             this.root = Path.Combine(root, "replay-import");
-            this.demos = demos;
+            replayFolders = String.Equals(Path.GetFileName(demos), "Demos", StringComparison.OrdinalIgnoreCase)
+                ? new[] { demos, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(demos)), "DemosEpic") }
+                : new[] { demos };
             this.owner = owner;
             this.pairing = pairing;
             this.queue = queue;
@@ -51,36 +54,46 @@ namespace NormCompanion
                 // The device changes even if the same Rocket League player pairs with another guild.
                 var nextDevice = pairing();
                 var nextPlayer = owner();
-                if (!Supported(nextPlayer) || String.IsNullOrEmpty(nextDevice) || nextDevice != pairing())
+                if (!ReplayPreferenceFile.Supported(nextPlayer) || String.IsNullOrEmpty(nextDevice) || nextDevice != pairing())
                     nextDevice = nextPlayer = null;
-                if (nextDevice == device && nextPlayer == player) return;
-                CancelRead();
-                device = nextDevice;
-                player = nextPlayer;
-                scope = device == null ? null : Path.Combine(root, Hash(player + "|" + device));
-                status = null;
-                since = null;
-                retry.Clear();
-                if (scope != null)
+                if (nextDevice != device || nextPlayer != player)
                 {
-                    DateTime value;
-                    try
-                    {
-                        var state = File.ReadAllText(Path.Combine(scope, "watch-since"));
-                        if (DateTime.TryParseExact(state, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value))
-                            since = value.ToUniversalTime();
-                    }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
+                    CancelRead();
+                    device = nextDevice;
+                    player = nextPlayer;
+                    scope = device == null ? null : Path.Combine(root, ReplayPreferenceFile.Hash(player + "|" + device));
+                    status = null;
+                    since = null;
+                    preferenceLoaded = false;
+                    // Older builds removed the timestamp when switched off and kept the pairing folder.
+                    initialWatchFrom = scope != null && !Directory.Exists(scope) ? (DateTime?)DateTime.UtcNow : null;
+                    retry.Clear();
+                    Wake();
                 }
-                Wake();
+                if (scope == null || preferenceLoaded) return;
+                try
+                {
+                    string state = Path.Combine(scope,"watch-since");
+                    string saved;
+                    try { saved = File.ReadAllText(state); }
+                    catch (FileNotFoundException) { saved = null; }
+                    catch (DirectoryNotFoundException) { saved = null; }
+                    DateTime value;
+                    if (saved == null) SavePreference(initialWatchFrom);
+                    else if (DateTime.TryParseExact(saved, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value))
+                        since = value.ToUniversalTime();
+                    preferenceLoaded = true;
+                    status = null;
+                }
+                catch (IOException) { status = "Replay import will retry reading your settings."; }
+                catch (UnauthorizedAccessException) { status = "Replay import will retry reading your settings."; }
             }
         }
 
-        private static bool Supported(string id)
+        private void SavePreference(DateTime? from)
         {
-            if (id == null) return false;
-            return System.Text.RegularExpressions.Regex.IsMatch(id, @"\A(?:Steam\|[0-9]{17}|Epic\|[a-fA-F0-9]{32})\|0\z");
+            ReplayPreferenceFile.Write(Path.Combine(scope,"watch-since"), from.HasValue ? from.Value.ToString("O",CultureInfo.InvariantCulture) : "off");
+            since = from;
         }
 
         internal bool Available { get { lock (gate) return scope != null; } }
@@ -96,20 +109,10 @@ namespace NormCompanion
             Refresh();
             lock (gate)
             {
-                if (scope == null || since.HasValue == enabled) return;
-                var state = Path.Combine(scope,"watch-since");
-                if (enabled)
-                {
-                    var now = DateTime.UtcNow;
-                    Write(state,now.ToString("O",CultureInfo.InvariantCulture));
-                    since = now;
-                }
-                else
-                {
-                    File.Delete(state);
-                    since = null;
-                    CancelRead();
-                }
+                if (scope == null || (preferenceLoaded && since.HasValue == enabled)) return;
+                SavePreference(enabled ? (DateTime?)DateTime.UtcNow : null);
+                preferenceLoaded = true;
+                if (!enabled) CancelRead();
                 status = null;
                 Wake();
             }
@@ -125,7 +128,7 @@ namespace NormCompanion
                 {
                     string path = Path.GetFullPath(file);
                     if (!IsReplay(path)) continue;
-                    Write(Path.Combine(scope, "manual", Hash(path.ToUpperInvariant())),path);
+                    ReplayPreferenceFile.Write(Path.Combine(scope, "manual", ReplayPreferenceFile.Hash(path.ToUpperInvariant())),path);
                 }
                 retry.Clear();
                 status = "Checking selected replays…";
@@ -136,25 +139,6 @@ namespace NormCompanion
         private static bool IsReplay(string file)
         {
             return Path.IsPathRooted(file) && String.Equals(Path.GetExtension(file), ".replay", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static string Hash(string text)
-        {
-            using (var hash = SHA256.Create())
-                return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text)),0,16).Replace("-", "");
-        }
-
-        private static void Write(string target, string value)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(target));
-            string temp = Path.Combine(Path.GetDirectoryName(target),Guid.NewGuid().ToString("N")+".tmp");
-            try
-            {
-                File.WriteAllText(temp,value,new UTF8Encoding(false));
-                if (File.Exists(target)) File.Replace(temp,target,null);
-                else File.Move(temp,target);
-            }
-            finally { File.Delete(temp); }
         }
 
         private async Task RunAsync()
@@ -201,13 +185,17 @@ namespace NormCompanion
                     catch (Exception ex) { if (!IsFileError(ex)) throw; }
                 }
             }
-            if (!enabledAt.HasValue || !Directory.Exists(demos)) return;
-            foreach (var file in new DirectoryInfo(demos).EnumerateFiles("*.replay",SearchOption.TopDirectoryOnly))
+            if (!enabledAt.HasValue) return;
+            foreach (string folder in replayFolders)
             {
-                if (!Active(current,true)) return;
-                lock (gate) if (since != enabledAt) return;
-                // The watermark survives idle periods and restarts. Older replays require an explicit file choice.
-                if (IsReplay(file.FullName) && file.LastWriteTimeUtc >= enabledAt.Value) TryFile(current,file.FullName,false);
+                if (!Directory.Exists(folder)) continue;
+                foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.replay",SearchOption.TopDirectoryOnly))
+                {
+                    if (!Active(current,true)) return;
+                    lock (gate) if (since != enabledAt) return;
+                    // The watermark survives idle periods and restarts. Older replays require an explicit file choice.
+                    if (IsReplay(file.FullName) && file.LastWriteTimeUtc >= enabledAt.Value) TryFile(current,file.FullName,false);
+                }
             }
         }
 
@@ -218,7 +206,7 @@ namespace NormCompanion
             try
             {
                 if (!info.Exists) return false;
-                string revision = Hash(info.FullName.ToUpperInvariant() + "|" + info.Length.ToString(CultureInfo.InvariantCulture) +
+                string revision = ReplayPreferenceFile.Hash(info.FullName.ToUpperInvariant() + "|" + info.Length.ToString(CultureInfo.InvariantCulture) +
                     "|" + info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
                 receipt = Path.Combine(current,"receipts",revision);
                 if (File.Exists(receipt))
@@ -254,7 +242,7 @@ namespace NormCompanion
                         if (!Active(current,!manual)) return false;
                         if (json != null && !queue(id,binding,json)) throw new IOException("Replay handoff unavailable.");
                         string result = json == null ? "Linked player not found in that replay." : "Replay queued for sync.";
-                        Write(receipt,result);
+                        ReplayPreferenceFile.Write(receipt,result);
                         SetStatus(current,result);
                         return true;
                     }
