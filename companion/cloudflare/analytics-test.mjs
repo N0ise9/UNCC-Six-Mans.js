@@ -27,12 +27,12 @@ async function fixture() {
   } };
 }
 const { dispatch, endpoint, db, close } = await fixture();
-async function call(path, status, { body, token, cookie, guild, part, request, refresh, origin, method = "POST" } = {}) {
+async function call(path, status, { body, token, cookie, guild, part, request, refresh, origin, item, method = "POST" } = {}) {
   const res = await dispatch(endpoint + path, { method, headers: {
     ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}),
     ...(cookie ? { Cookie: cookie } : {}), ...(guild ? { "X-Analytics-Guild": guild } : {}), ...(origin ? { Origin: origin } : {}),
     ...(part !== undefined ? { "X-Analytics-Part": String(part) } : {}), ...(request ? { "X-Analytics-Request": request } : {}),
-    ...(refresh ? { "X-Analytics-Refresh": refresh } : {})
+    ...(refresh ? { "X-Analytics-Refresh": refresh } : {}), ...(item ? {"X-Walkthrough-Item":item} : {})
   }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const data = await res.json();
   assert.equal(res.status, status, path + " " + JSON.stringify(data).slice(0, 200));
@@ -202,5 +202,30 @@ try {
   if (process.argv.includes("--sqlite")) db.prepare("UPDATE analytics_access SET expires=0 WHERE guild=?").run(beta);
   else await db.prepare("UPDATE analytics_access SET expires=0 WHERE guild=?").bind(beta).run();
   await page(second, 401);
+  const walkCookie = await redeem(await open(alpha),alpha);
+  const item = "game/" + "a".repeat(32);
+  const walk = (status, options={}) => call("/v2/analytics/walkthrough",status,{method:"GET",cookie:walkCookie,guild:alpha,item,...options});
+  await walk(401,{guild:beta});
+  await walk(400,{item:"bad/category"});
+  await walk(202);
+  await walk(202);
+  assert.equal((await admin("pull",{})).walkthrough,undefined);
+  const walkJob = (await admin("pull",{walkthrough:true})).walkthrough;
+  assert.equal(walkJob.guild,alpha);
+  assert.equal(walkJob.item,item);
+  assert.equal((await admin("pull",{walkthrough:true})).walkthrough,undefined);
+  const writePart = (part,data,overrides={}) => admin("walkthrough/result",{...walkJob,part,parts:2,data,...overrides});
+  assert.equal((await writePart(1,"Yg==",{guild:beta})).accepted,false);
+  assert.equal((await writePart(1,"Yg==")).accepted,true);
+  await walk(202);
+  assert.equal((await writePart(0,"YQ==")).accepted,true);
+  const walked = (await walk(200)).data;
+  assert.deepEqual(walked,{part:0,parts:2,request:walkJob.request,data:"YQ=="});
+  await walk(400,{part:1});
+  await walk(409,{part:1,request:randomUUID()});
+  assert.equal((await walk(200,{part:1,request:walked.request})).data.data,"Yg==");
+  await admin("analytics/clear",{guild:alpha,dataOnly:true});
+  await walk(409,{part:1,request:walked.request});
+  assert.equal((await writePart(0,"YQ==")).accepted,false);
   console.log("Guild analytics passed one-time access, server isolation, lease, bounded results, stale results, revocation and expiration.");
 } finally { await close(); }

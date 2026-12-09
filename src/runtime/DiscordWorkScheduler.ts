@@ -1,3 +1,4 @@
+import { logTimestamp } from "./logTime";
 import { RateLimitError } from "discord.js";
 
 type TaskPriority = "high" | "normal" | "low";
@@ -113,7 +114,7 @@ export class DiscordWorkScheduler {
       this.sortQueue();
       if (task.attempts === 1) {
         console.warn(
-          `[${new Date().toISOString()}] [DiscordWorkScheduler] ${task.label} reached a ` +
+          `[${logTimestamp()}] [DiscordWorkScheduler] ${task.label} reached a ` +
             `${retry.global ? "global " : ""}rate limit. Retrying in ${retry.retryAfterMs}ms.`
         );
       }
@@ -183,7 +184,7 @@ export class DiscordWorkScheduler {
     const result = await task.execute();
     if (task.attempts > 1) {
       console.info(
-        `[${new Date().toISOString()}] [DiscordWorkScheduler] ${task.label} ` +
+        `[${logTimestamp()}] [DiscordWorkScheduler] ${task.label} ` +
           `recovered after ${task.attempts} rate limits.`
       );
     }

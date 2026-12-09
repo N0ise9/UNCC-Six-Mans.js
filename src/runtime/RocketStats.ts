@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
@@ -8,6 +10,8 @@ import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { readSeriesGameplay } from "./analyticsSeriesGameplay";
 import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
 import { indexAnalyticsPage } from "./analyticsTelemetry";
+import { buildWalkthroughPage, buildWalkthroughMatch } from "./walkthrough";
+import { logTimestamp } from "./logTime";
 import { closeReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
@@ -17,6 +21,7 @@ import {
 } from "./seriesGameplay";
 
 type ConfigReader = Pick<GuildConfigStore, "getGuildConfigResult">;
+const gzipWalkthrough = promisify(gzip);
 interface Settings {
   database?: string;
   origin?: string;
@@ -27,7 +32,6 @@ interface SyncImport {
   discordId: string;
   discordUsername: string | null;
   steamAccount?: string;
-  records: number;
   compressedBytes?: number;
 }
 function logName(value: string | null | undefined): string | undefined {
@@ -84,6 +88,7 @@ export class RocketStats {
   private indexTimer?: NodeJS.Timeout;
   private indexing?: Promise<void>;
   private nextAnalyticsWarning = 0;
+  private walkthroughActiveUntil = 0;
   private nextSeriesPublish = 0;
   private readonly pendingSeriesOpens = new Map<string, {
     at: Date; guild: string; match: string; post: string; teams: [string[], string[]];
@@ -576,6 +581,44 @@ export class RocketStats {
     console.warn("Rocket League analytics could not refresh. Check the analytics migration and relay connection.");
   }
 
+  private async answerWalkthrough(job: unknown) {
+    if (!this.pool || !object(job) || !snowflake(job.guild) || !uuid(job.request) || typeof job.item !== "string") {
+      return;
+    }
+    const { guild, request, item } = job;
+    const result = (values: Record<string, unknown>) =>
+      this.relay("walkthrough/result", { guild, request, ...values }, 2);
+    let packed: Buffer;
+    try {
+      if (!this.enabled(guild)) {
+        await result({ status: "missing" });
+        return;
+      }
+      const report = item.startsWith("catalog/")
+        ? await buildWalkthroughPage(this.pool, guild, item.slice(8) || null)
+        : await buildWalkthroughMatch(this.pool, guild, item.slice(5));
+      if (!report || !this.enabled(guild)) {
+        await result({ status: "missing" });
+        return;
+      }
+      packed = await gzipWalkthrough(JSON.stringify(report));
+    } catch {
+      this.warnAnalytics();
+      await result({ status: "failed" });
+      return;
+    }
+    const partBytes = 384 * 1024;
+    const parts = Math.ceil(packed.length / partBytes);
+    if (parts > 48) {
+      await result({ status: "failed" });
+      return;
+    }
+    for (let part = 0; part < parts; part++) {
+      const data = packed.subarray(part * partBytes, (part + 1) * partBytes).toString("base64");
+      if (!(await result({ data, part, parts })).accepted) break;
+    }
+  }
+
   async stats(guild: string, user: string, playerLabel?: string): Promise<string> {
     if (!this.enabled(guild) || !this.pool) throw new Error("Private stats are disabled.");
     const result = await this.pool.query(
@@ -678,7 +721,7 @@ export class RocketStats {
       page = await this.relay("pull", {
         analytics: true, anonymousSeries: true, deviceProfiles: true, playerContext: true, replayBoost: true,
         replayCoaching: true, replayContextScoreboards: true, replayMechanics: true, replayPositions: true,
-        replaySummaries: true, seriesGameplay: true,
+        replaySummaries: true, seriesGameplay: true, walkthrough: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
@@ -700,6 +743,8 @@ export class RocketStats {
     this.draining = page.more === true && receipts.length > 0;
     const legacy = page.legacy === true ? await this.pullLegacy(imports) : 0;
     if (page.analytics) await this.answerAnalytics(page.analytics).catch(() => this.warnAnalytics());
+    if (page.walkthrough) await this.answerWalkthrough(page.walkthrough).catch(() => this.warnAnalytics());
+    if (page.analytics || page.walkthrough) this.walkthroughActiveUntil = Date.now() + 120_000;
     if (page.profileRequests) await this.publishDeviceProfiles(page.profileRequests).catch(() => this.warn());
     return receipts.length + legacy;
   }
@@ -726,7 +771,7 @@ export class RocketStats {
       if (!count) return "committed" as const;
       return {
         compressedBytes: batch.compressedBytes, discordId: member.discord_id, discordUsername: member.discord_username,
-        guildId: member.guild_id, records: count,
+        guildId: member.guild_id,
       };
     });
     if (typeof result === "string") return result;
@@ -803,7 +848,6 @@ export class RocketStats {
         discordId: rows[0].discord_id,
         discordUsername: rows[0].discord_username,
         guildId: rows[0].guild_id,
-        records: batch.count,
         steamAccount: steamAccountLabel(rows[0].player_id, rows[0].steam_name),
       };
     });
@@ -844,7 +888,6 @@ export class RocketStats {
               discordId: rows[0].discord_id,
               discordUsername: rows[0].discord_username,
               guildId: guild,
-              records: result.rowCount,
               steamAccount: steamAccountLabel(rows[0].player_id, rows[0].steam_name),
             });
           }
@@ -861,7 +904,6 @@ export class RocketStats {
   private logSync(imports: SyncImport[]): void {
     if (!imports.length) return;
     type Totals = {
-      records: number;
       batches: number;
       compressedBytes: number;
       username: string | null;
@@ -871,28 +913,28 @@ export class RocketStats {
     for (const item of imports) {
       const players = guilds.get(item.guildId) ?? new Map<string, Totals>();
       guilds.set(item.guildId, players);
-      const totals = players.get(item.discordId) ?? { batches: 0, compressedBytes: 0, records: 0, username: null };
+      const totals = players.get(item.discordId) ?? { batches: 0, compressedBytes: 0, username: null };
       totals.username = item.discordUsername ?? totals.username;
-      totals.steamAccount = item.steamAccount;
-      totals.records += item.records;
+      totals.steamAccount = item.steamAccount ?? totals.steamAccount;
       if (item.compressedBytes !== undefined) {
         totals.batches++;
         totals.compressedBytes += item.compressedBytes;
       }
       players.set(item.discordId, totals);
     }
-    const timestamp = new Date().toISOString();
+    const timestamp = logTimestamp();
     for (const [guildId, players] of guilds) {
       const name = logName(this.guildName?.(guildId)) || "Unknown server";
       const lines = [`${name} (${guildId}) (${timestamp}) | Data Sync |`];
-      for (const [discordId, { records, batches, compressedBytes, username, steamAccount }] of players) {
-        let summary = `${records} new ${records === 1 ? "record" : "records"}`;
-        if (batches) {
-          summary += `, ${batches} ${batches === 1 ? "batch" : "batches"} (${compressedBytes} compressed bytes)`;
-        }
+      for (const [discordId, { batches, compressedBytes, username, steamAccount }] of players) {
         const user = logName(username);
-        if (steamAccount) summary += ` | Steam: ${steamAccount}`;
-        lines.push(`${user ? `${user} (${discordId})` : discordId} | ${summary}`);
+        const fields = [user ? `${user} (${discordId})` : discordId];
+        if (batches) {
+          const unit = batches === 1 ? "batch" : "batches";
+          fields.push(`${batches} ${unit} (${compressedBytes} compressed bytes)`);
+        }
+        if (steamAccount) fields.push(`Steam: ${steamAccount}`);
+        lines.push(fields.join(" | "));
       }
       console.info(lines.join("\n"));
     }
@@ -910,6 +952,7 @@ export class RocketStats {
       this.running = this.syncOnce()
         .then(() => {
           if (this.draining) next = 250;
+          else if (Date.now() < this.walkthroughActiveUntil) next = 5000;
         })
         .catch(() => {
           this.warn();

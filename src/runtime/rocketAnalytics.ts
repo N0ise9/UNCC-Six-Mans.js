@@ -122,6 +122,7 @@ export async function buildRocketAnalytics(
       seriesGameplay,
       seriesHistoryLimit,
       version: 1 as const,
+      walkthrough: true,
     };
   } catch (error) {
     await client.query("ROLLBACK");

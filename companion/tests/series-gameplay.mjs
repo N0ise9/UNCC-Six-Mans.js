@@ -62,7 +62,7 @@ export async function testSeriesHost(RocketStats, database, pool, origin, key) {
       globalThis.fetch = (url, options) => String(url) === origin + "/v2/admin/ack"
         ? Promise.resolve(new Response("", { status: 503 })) : original(url, options);
       const logs = await captureSyncOutput(() => assert.rejects(host.syncOnce(), /relay is unavailable/));
-      assert.deepEqual(logs, [`Series Server (${guild})\n${discord[0]} | 1 new record, 1 batch (${body.length} compressed bytes)`]);
+      assert.deepEqual(logs, [`Series Server (${guild})\n${discord[0]} | 1 batch (${body.length} compressed bytes)`]);
     } finally { globalThis.fetch = original; }
     assert.deepEqual(await captureSyncOutput(async () => { assert.equal(await host.syncOnce(), 1); }), []);
     assert.deepEqual(await receipts(), [id]);

@@ -18,7 +18,7 @@ describe("OperationalErrorReporter", () => {
     fail("address A");
     fail("address B");
     expect(console.error).toHaveBeenCalledTimes(1);
-    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("06:00:00.000Z] Queue edit failed"));
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("01:00:00 EST] Queue edit failed"));
     jest.advanceTimersByTime(300_000);
     fail("address C");
     expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("3 failures in 300s"));

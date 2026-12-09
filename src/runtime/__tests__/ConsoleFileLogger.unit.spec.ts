@@ -49,7 +49,7 @@ describe("ConsoleFileLogger", () => {
     const stderr = createWritableTarget();
     const logger = startConsoleFileLogger({
       execPath,
-      now: new Date(2026, 3, 7, 12, 34, 56),
+      now: new Date("2026-04-07T16:34:56Z"),
       packaged: true,
       stderr,
       stdout,
@@ -74,7 +74,7 @@ describe("ConsoleFileLogger", () => {
 
     const logger = startConsoleFileLogger({
       execPath,
-      now: new Date(2026, 3, 7, 12, 34, 56),
+      now: new Date("2026-04-07T16:34:56Z"),
       packaged: true,
       stderr: createWritableTarget(),
       stdout: createWritableTarget(),
@@ -96,7 +96,7 @@ describe("ConsoleFileLogger", () => {
 
     const logger = startConsoleFileLogger({
       execPath,
-      now: new Date(2026, 3, 7, 12, 34, 56),
+      now: new Date("2026-04-07T16:34:56Z"),
       packaged: true,
       stderr: createWritableTarget(),
       stdout: createWritableTarget(),

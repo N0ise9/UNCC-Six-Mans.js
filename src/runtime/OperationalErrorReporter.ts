@@ -1,3 +1,4 @@
+import { logTimestamp } from "./logTime";
 import { stripVTControlCharacters } from "node:util";
 
 const REMINDER_MS = 5 * 60_000;
@@ -101,7 +102,7 @@ export class OperationalErrorReporter {
         reportedCount: 1,
         windowStartedAt: now,
       });
-      console.error(`[${new Date(now).toISOString()}] ${label} failed: ${description}`);
+      console.error(`[${logTimestamp(new Date(now))}] ${label} failed: ${description}`);
       return;
     }
 
@@ -116,7 +117,7 @@ export class OperationalErrorReporter {
     previous.reportedCauses.add(description);
     previous.reportedCount = previous.count;
     console.error(
-      `[${new Date(now).toISOString()}] ${label} still failing (${previous.count} failures in ` +
+      `[${logTimestamp(new Date(now))}] ${label} still failing (${previous.count} failures in ` +
         `${elapsed(previous.firstAt, now)}): ${description}`
     );
   }
@@ -128,7 +129,7 @@ export class OperationalErrorReporter {
     const now = Date.now();
     const attempts = previous.count === 1 ? "attempt" : "attempts";
     console.info(
-      `[${new Date(now).toISOString()}] ${previous.label} recovered after ` +
+      `[${logTimestamp(new Date(now))}] ${previous.label} recovered after ` +
         `${previous.count} failed ${attempts} over ${elapsed(previous.firstAt, now)}.`
     );
   }
@@ -137,8 +138,8 @@ export class OperationalErrorReporter {
     const previous = this.failures.get(key);
     if (previous && previous.count > previous.reportedCount) {
       console.info(
-        `[${new Date().toISOString()}] ${previous.label} stopped with ${previous.count} failures. ` +
-          `last failure at ${new Date(previous.lastAt).toISOString()}: ${previous.description}`
+        `[${logTimestamp()}] ${previous.label} stopped with ${previous.count} failures. ` +
+          `last failure at ${logTimestamp(new Date(previous.lastAt))}: ${previous.description}`
       );
     }
     this.failures.delete(key);

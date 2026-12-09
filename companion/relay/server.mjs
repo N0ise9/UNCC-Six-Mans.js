@@ -10,6 +10,7 @@ import { analyticsOriginFor, sendWebResponse, sqliteAnalytics } from './analytic
 import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from '../cloudflare/device-profile.mjs';
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from '../cloudflare/series-scopes.mjs';
 import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from '../cloudflare/analytics.mjs';
+import { finishWalkthrough, nextWalkthroughJob, walkthroughData } from '../cloudflare/walkthrough.mjs';
 import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
 
 const hash = value => createHash('sha256').update(value).digest();
@@ -84,6 +85,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
     prep('DELETE FROM analytics_access WHERE expires<=?').run(time);
     prep('DELETE FROM series_scopes WHERE refreshed<?').run(scopeExpiry(time));
     prep('DELETE FROM analytics_snapshots WHERE expires<=?').run(time);
+    prep('DELETE FROM walkthrough_jobs WHERE expires<=?').run(time);
   };
   cleanup();
   const timer = setInterval(cleanup, 60000).unref();
@@ -137,18 +139,20 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       const bearer = (req.headers.authorization || '').match(/^Bearer ([^\s]{1,512})$/)?.[1];
       if (req.url.startsWith('/v1/admin/') || req.url.startsWith('/v2/admin/')) {
         if (!bearer || !timingSafeEqual(hash(bearer), adminHash)) fail(401);
-        const b = await jsonBody(req, route === 'POST /v2/admin/analytics/result' ? 1024 * 1024 : maxBody);
+        const b = await jsonBody(req, ['POST /v2/admin/analytics/result','POST /v2/admin/walkthrough/result'].includes(route) ? 1024 * 1024 : maxBody);
         if (route === 'POST /v2/admin/analytics/open') return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), b));
         if (route === 'POST /v2/admin/device/profiles') return await sendWebResponse(res, await publishDeviceProfiles(analytics, b));
         if (route === 'POST /v2/admin/series/scope') return await sendWebResponse(res, await publishSeriesScope(analytics, b));
         if (route === 'POST /v2/admin/analytics/result') return await sendWebResponse(res, await finishAnalytics(analytics, b));
+        if (route === 'POST /v2/admin/walkthrough/result') return await sendWebResponse(res, await finishWalkthrough(analytics, b));
         if (route === 'POST /v2/admin/analytics/clear') return await sendWebResponse(res, await clearAnalytics(analytics, b));
         if (route === 'POST /v2/admin/health') return json(res, {protocol: 2});
         if (route === 'POST /v2/admin/pull') {
           const page = batches.pull(b);
           const job = b.analytics === true ? await nextAnalyticsJob(analytics) : null;
+          const walkthrough = b.walkthrough === true ? await nextWalkthroughJob(analytics) : null;
           const profileRequests = b.deviceProfiles === true ? await requestDeviceProfiles(analytics) : [];
-          return json(res, { ...page, ...(job ? { analytics: job } : {}), ...(profileRequests.length ? {profileRequests} : {}) });
+          return json(res, { ...page, ...(job ? { analytics: job } : {}), ...(walkthrough ? {walkthrough} : {}), ...(profileRequests.length ? {profileRequests} : {}) });
         }
         if (route === 'POST /v2/admin/ack') {
           execTx(() => batches.ack(b.items));
@@ -189,12 +193,13 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         if (!result.changes) fail(403);
         return json(res, { protocol: 2, token });
       }
-      if (route === 'POST /v2/analytics/session' || route === 'GET /v2/analytics/data') {
+      if (route === 'POST /v2/analytics/session' || route === 'GET /v2/analytics/data' || route === 'GET /v2/analytics/walkthrough') {
         const bucket = req.method === 'GET' ? analyticsRateBucket(req.headers['x-analytics-part'], req.headers['x-analytics-request']) : 0;
         limit('analytics/browser/' + req.socket.remoteAddress + '/' + bucket, 240);
         const origin = analyticsOrigin(req);
         const request = new Request(origin + req.url, { headers: req.headers, method: req.method,
           ...(req.method === 'POST' ? { body: req, duplex: 'half' } : {}) });
+        if (route === 'GET /v2/analytics/walkthrough') return await sendWebResponse(res, await walkthroughData(request,analytics));
         const response = req.method === 'POST' ? await redeemAnalytics(request, analytics, origin) : await analyticsData(request, analytics);
         return await sendWebResponse(res, response);
       }

@@ -1,0 +1,57 @@
+.walk-selection {display:flex;align-items:end;flex-wrap:wrap;gap:.8rem 1.5rem}
+.walk-selection>div {flex:1 1 15rem}
+.walk-selection label {flex:1 1 23rem;min-width:0}
+#walk-status {flex-basis:100%;margin:0}
+#walk-status:empty,#walk-gap:empty {display:none}
+.walk-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.walk-field {margin:0;min-width:0;padding:0;overflow:hidden;background:#12201a}
+.walk-field figcaption {padding:.6rem .9rem;display:flex;min-height:3rem;align-items:center;justify-content:space-between;gap:.5rem;background:var(--panel);border-bottom:1px solid var(--line)}
+.walk-field canvas {display:block;width:100%;height:auto;aspect-ratio:1.53;background:#12201a}
+#walk-3d {touch-action:none;cursor:grab}
+#walk-3d:active {cursor:grabbing}
+#walk-3d:focus-visible {outline:2px solid var(--lime);outline-offset:-3px}
+.walk-camera {display:flex;gap:.28rem}
+.walk-camera button {font-size:.72rem;min-height:1.85rem;padding:.2rem .5rem}
+.walk-camera [aria-pressed=true] {border-color:var(--sky);color:var(--sky)}
+#walk-camera-hint {font-size:.72rem;padding:.45rem .8rem;margin:0}
+.walk-legend,.walk-transport {display:flex;align-items:center;gap:.6rem 1.1rem;flex-wrap:wrap}
+.walk-legend {margin:.65rem .2rem .85rem;font-size:.78rem;color:var(--muted)}
+.walk-legend span {display:inline-flex;align-items:center;gap:.36rem;overflow-wrap:anywhere}
+.walk-legend i {width:.64rem;height:.64rem;flex:none;background:#afc0b6;border-radius:50%}
+.walk-legend .blue {background:#74c9ff}.walk-legend .orange {background:#ffaf72}
+.walk-legend .ball {background:#fff1cb}.walk-legend .pad {background:transparent;border:1px solid #b99050}
+.walk-legend .projected {background:transparent;border:2px dashed var(--lime)}
+#walk-gap {margin:.55rem .2rem;color:var(--muted)}
+#walk-coverage {margin:0 .2rem .75rem}
+#walk-coverage:empty {display:none}
+#walk-first {margin:0 0 .7rem}
+.walk-transport label {display:flex;align-items:center;gap:.45rem;margin-left:auto}
+.walk-transport select {width:auto;min-height:2.15rem}
+#walk-play {color:#182416;background:var(--lime);border-color:var(--lime);min-width:5.3rem}
+#walk-clock {font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
+#walk-live-event {color:var(--accent);font-size:.85rem}
+.walk-timeline {display:grid;grid-template-columns:5.4rem minmax(0,1fr);grid-template-rows:1.65rem 1.2rem 1.65rem;align-items:center;margin:.75rem .35rem .85rem 0;gap:0 .6rem}
+.walk-lane-label {color:var(--muted);font-size:.71rem;line-height:1}
+.walk-lane-label:last-child {grid-column:1;grid-row:3}
+#walk-seek {appearance:auto;grid-column:2;grid-row:2;width:100%;accent-color:var(--lime);padding:0;margin:0;cursor:pointer}
+.walk-marks {position:relative;grid-column:2;height:100%;margin:0 7px}
+.walk-coach-marks {grid-row:3}
+.walk-marks button {position:absolute;top:0;transform:translateX(-50%);min-height:0;height:100%;width:1.15rem;border:0;padding:0;background:transparent;color:var(--accent)}
+.walk-marks button:before {content:"";display:block;width:.43rem;height:.7rem;margin:auto;background:currentColor;border-radius:2px 2px 0 0}
+.walk-marks button:hover,.walk-marks button:focus-visible {color:white}
+.walk-coach-marks button {color:var(--lime)}
+.walk-coach-marks button:before {width:.52rem;height:.52rem;transform:rotate(45deg);border-radius:1px}
+#walk-moment {max-width:38rem}
+.walk-review h3 {overflow-wrap:anywhere}
+#walk-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.65rem}
+#walk-options article {border:1px solid var(--line);border-radius:.3rem;background:#151d17;padding:.85rem;margin-top:.85rem}
+#walk-options p {color:var(--muted);font-size:.85rem;margin:.4rem 0 .7rem}
+#walk-options>.caption {grid-column:1/-1}
+#walk-options button {font-size:.8rem}
+#walk-options button[aria-pressed=true] {color:var(--lime);border-color:var(--lime)}
+#walk-original {margin-top:.8rem}
+@media (max-width:700px) {
+  .walk-fields {grid-template-columns:minmax(0,1fr);gap:.65rem}
+  .walk-timeline {grid-template-columns:4.6rem minmax(0,1fr)}
+  .walk-camera button {min-height:2.15rem}
+}

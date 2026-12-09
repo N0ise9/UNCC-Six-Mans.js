@@ -17,6 +17,7 @@ import {
   TextChannel,
 } from "discord.js";
 import { DateTime } from "luxon";
+import { logTimestamp } from "./logTime";
 import OpenAI from "openai";
 import { createPrismaClient } from "../prisma";
 import AsyncMutex from "../utils/AsyncMutex";
@@ -2327,10 +2328,6 @@ function normalizeDiscordPayload(payload: unknown): unknown {
   return normalized;
 }
 
-function formatInteractionAuditTimestamp(now = DateTime.now()): string {
-  return now.toFormat("MM-dd-yyyy hh:mm:ss");
-}
-
 function getMissingRequiredSetupFields(input: SetupConfigMergeInput): string[] {
   const missingFields: string[] = [];
   if (!input.queueChannelId) {
@@ -2382,7 +2379,7 @@ export function logInteractionAudit(entry: {
   const guildPrefix = entry.guildId ? `[${formatGuildLogLabel(entry.guildId, entry.guildName)}] ` : "";
   const statusLabel = entry.status === "ignored" ? "IGNORED" : "PROCESSED";
   console.info(
-    `${guildPrefix}(${formatInteractionAuditTimestamp()}) | ${entry.username} | ` +
+    `${guildPrefix}(${logTimestamp()}) | ${entry.username} | ` +
       `${entry.action} | ${statusLabel} | ${entry.reason}`
   );
 }

@@ -26,6 +26,10 @@ Choose **Open server analytics** under **Discord Sync with Norm** in the paired 
 
 Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Recent games identify scoreboards from saved replays and games with both sources. Each rate shows how much usable data went into it.
 
+Open **Match walkthrough** and choose a recording by its Eastern date and time. The match picker includes recordings from everyone in your server. Play or pause, or drag the elapsed-time slider in either direction. Both fields follow the same clock. Use the 3D camera controls to view the same play from another angle. Norm shows Discord names from matching linked players' recordings and recognized Six Mans rosters. Other recorded cars stay anonymous. Older recordings can have gaps, missing height, or only a scoreboard.
+
+Event markers above the slider jump to plays such as goals and demolitions. Coaching markers below the slider open a linked player's decision or execution review. Select an alternative to preview how the car and ball might have moved over the next few seconds. The preview is a projection based on the observed play. The recorded sequence remains available for comparison.
+
 Distances on the dashboard use meters, with smaller distances shown in centimeters or millimeters and distances over 1,000 meters shown in kilometers. Car and ball speeds use km/h. Observation time scales from milliseconds to days. Replay review keeps game clocks and replay timestamps in clock notation so you can find the play.
 
 The **Play style** tab uses one active car sample per recorded second. Rocket League can omit car states such as boosting or supersonic. The dashboard shows confirmed active seconds and missing coverage for those recordings. Boost and contact cards describe the selected player’s measurements. A pad-routing drill requires at least two minutes of boost readings on each side covering at least 80% of observed time, with the player below 25 boost for at least a quarter of their readings and ten percentage points more often than the comparison. The **What if?** tab lets you vary shot volume, conversion or low-boost time over a fixed amount of play.
@@ -98,11 +102,14 @@ Get-Content -Raw companion/database/14-player-context-days.sql | docker exec -i 
 Get-Content -Raw companion/database/15-player-context-evidence.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/16-replay-teammate-review.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/17-capture-finish-time.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/18-walkthrough.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm counts a finished capture from its confirmed game-end timestamp. Migration 17 keeps previously confirmed finishes. For an older summary with no indexed end time, the upgrade time is the earliest historical snapshot that can confirm its finish.
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
+
+The walkthrough reuses the movement index. After migration, Norm revisits existing archives and legacy rows in batches to recover recorded heights. It builds the requested match on demand and the relay caches the compressed result for up to five minutes.
 
 ```dotenv
 NORM_STATS_DATABASE_URL=postgresql://norm_stats_app:<writer-password>@127.0.0.1:55432/NormPlayerStats

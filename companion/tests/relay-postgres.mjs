@@ -85,6 +85,8 @@ try {
     VALUES ($1,$2,'2025-07-01T10:05:00Z',$3)`,[historical,capture,{frames:{},events:{17:{kind:'end',at:indexedEnd}}}]);
   await migrate('17-capture-finish-time.sql');
   await migrate('17-capture-finish-time.sql');
+  await migrate('18-walkthrough.sql');
+  await migrate('18-walkthrough.sql');
   const upgradedFinishes=(await pool.query('SELECT capture,finished_at FROM norm_stats.capture_summaries WHERE member_id=$1',
     [historical])).rows;
   assert.equal(+upgradedFinishes.find(r=>r.capture===capture).finished_at,indexedEnd+1,
@@ -99,6 +101,9 @@ try {
   try {
     const {testReplayTeammateReview} = await import("./analytics-replay-teammates.mjs");
     await testReplayTeammateReview(spatialWriter, require("../../src/runtime/analyticsReplayTeammates.ts"));
+    const {testWalkthrough} = await import("./analytics-walkthrough.mjs");
+    await testWalkthrough(spatialWriter,require("../../src/runtime/walkthrough.ts"),
+      require("../../src/runtime/analyticsReplayTeammates.ts").indexReplayTeammates);
     await testCoachSeries(spatialWriter,require('../../src/runtime/rocketSeriesReviews.ts'));
     await testSeriesIngest(spatialWriter,require('../../src/runtime/seriesGameplay.ts'),require('../../src/services/companionProtocol.ts'));
     await testFieldAnalytics({admin:pool,writer:spatialWriter,migrate,indexAnalyticsPage,buildRocketAnalytics,analyticsPages});
@@ -162,7 +167,7 @@ try {
   assert.equal(await upload(records), 200);
   assert.equal(await upload(records), 200);
   const fresh = await captureSyncOutput(async () => { assert.equal(await host.syncOnce(), 3); });
-  assert.deepEqual(fresh, [`Legacy Server (${guild})\n${user} | 3 new records`]);
+  assert.deepEqual(fresh, [`Legacy Server (${guild})\n${user}`]);
   assert.equal(await upload(records), 200);
   const retry = await captureSyncOutput(async () => { assert.equal(await host.syncOnce(), 3); });
   assert.deepEqual(retry, [], 'legacy duplicates are acknowledged silently');
@@ -182,10 +187,10 @@ try {
   assert.deepEqual(await getProfile(),{playerId:player,discordId:user,discordUsername:null,platformUsername:null});
   const finished = batch(3, false);
   assert.equal(await upload([records[0], finished[0]]), 200);
-  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user}) | 1 new record`]);
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user})`]);
   assert.deepEqual(await getProfile(),{playerId:player,discordId:user,discordUsername:'legacy_player',platformUsername:null});
   assert.equal(await upload(finished), 200);
-  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user}) | 2 new records`]);
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user})`]);
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
   // /rl stats uses the database clock. A bad device clock on a reconnect cannot
   // replace the valid live scoreboard for the same game.

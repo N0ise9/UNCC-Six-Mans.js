@@ -15,6 +15,7 @@ import {
   resolveRuntimeRoot,
 } from "../runtimePaths";
 import { APP_VERSION } from "../appMetadata";
+import { logTimestamp } from "../logTime";
 
 describe("runtimePaths", () => {
   const originalNormHome = process.env["NORM_HOME"];
@@ -74,7 +75,7 @@ describe("runtimePaths", () => {
 
   it("builds console log paths beside the packaged executable", () => {
     process.env["NORM_HOME"] = sourceRoot;
-    const now = new Date(2026, 3, 7, 12, 34, 56);
+    const now = new Date("2026-04-07T16:34:56Z");
 
     expect(getPackagedExecutableDirectory({ execPath: packagedExecPath })).toBe(path.resolve(portableRoot));
     expect(getConsoleLogFilename(now)).toBe("console_log-2026-04-07_12-34-56.txt");
@@ -82,6 +83,11 @@ describe("runtimePaths", () => {
     expect(getConsoleLogPath({ execPath: packagedExecPath, now })).toBe(
       path.resolve(portableRoot, "console_log-2026-04-07_12-34-56.txt")
     );
+  });
+
+  it("distinguishes the two Eastern 1:30 AMs when daylight saving time ends", () => {
+    expect(logTimestamp(new Date("2026-11-01T05:30:00Z"))).toBe("2026-11-01 01:30:00 EDT");
+    expect(logTimestamp(new Date("2026-11-01T06:30:00Z"))).toBe("2026-11-01 01:30:00 EST");
   });
 
   it("matches only bot-owned console log filenames", () => {

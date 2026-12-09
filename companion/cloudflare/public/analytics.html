@@ -10,6 +10,7 @@
   <link rel="icon" href="/companion-assets/norm.png" type="image/png">
   <link rel="preload" href="/companion-assets/barlow-condensed.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/companion-assets/analytics.css">
+  <link rel="stylesheet" href="/companion-assets/walkthrough.css">
   <script type="module" src="/companion-assets/analytics.js"></script>
 </head>
 <body>
@@ -42,6 +43,7 @@
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
           <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
+          <button type="button" data-view="walkthrough" aria-controls="walkthrough" aria-pressed="false" hidden>Match walkthrough</button>
           <button type="button" data-view="series" aria-controls="series" aria-pressed="false">Series Gameplay</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
           <button type="button" data-view="field" aria-controls="field" aria-pressed="false">Field map</button>
@@ -197,6 +199,45 @@
             <section class="panel" id="series-history-panel" hidden>
               <h2>Linked replay review</h2><p class="caption">Measurements from player-linked replays, using the game numbers assigned at the time.</p>
               <div id="series-history"></div>
+            </section>
+          </div>
+        </section>
+        <section id="walkthrough" aria-labelledby="walk-title" hidden>
+          <section class="panel walk-selection">
+            <div><h2 id="walk-title">Match walkthrough</h2><p class="caption">Choose a server recording. Match times are Eastern.</p></div>
+            <label for="walk-match">Recording<select id="walk-match"></select></label>
+            <button type="button" id="walk-more" class="subtle" hidden>Load earlier matches</button>
+            <p id="walk-status" class="caption" role="status"></p>
+            <button type="button" id="walk-retry" hidden>Try again</button>
+          </section>
+          <div id="walk-game" hidden>
+            <div id="walk-fields" class="walk-fields">
+              <figure class="panel walk-field"><figcaption><h3>Top-down</h3></figcaption>
+                <canvas id="walk-top" role="img" aria-label="Top-down field at the playhead"></canvas></figure>
+              <figure class="panel walk-field"><figcaption><h3>3D field</h3><div class="walk-camera" role="group" aria-label="3D camera">
+                <button type="button" id="walk-orbit" aria-pressed="true">Orbit</button><button type="button" id="walk-pan" aria-pressed="false">Pan</button><button type="button" id="walk-reset-camera">Reset</button></div></figcaption>
+                <canvas id="walk-3d" role="img" tabindex="0" aria-label="Interactive 3D field at the playhead" aria-describedby="walk-camera-hint"></canvas>
+                <p id="walk-camera-hint" class="caption">Drag or use the arrow keys to orbit or pan. Use + and − to zoom.</p></figure>
+            </div>
+            <div id="walk-legend" class="walk-legend" aria-label="Map legend"></div>
+            <p id="walk-coverage" class="caption"></p>
+            <p id="walk-gap" class="caption"></p>
+            <button type="button" id="walk-first" class="subtle" hidden>Jump to first position</button>
+            <section class="panel walk-playback" aria-label="Playback">
+              <div class="walk-transport"><button id="walk-play" type="button">Play</button>
+                <output id="walk-clock" for="walk-seek" aria-live="off"></output>
+                <span id="walk-live-event" hidden></span>
+                <label for="walk-speed">Playback speed<select id="walk-speed"><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+              </div>
+              <div class="walk-timeline"><span class="walk-lane-label">Game events</span><div class="walk-marks" id="walk-events" role="group" aria-label="Game events"></div>
+                <label class="sr-only" for="walk-seek">Elapsed match time</label><input type="range" id="walk-seek" min="0" step="1" value="0">
+                <div class="walk-marks walk-coach-marks" id="walk-coach-marks" role="group" aria-label="Coaching points"></div><span class="walk-lane-label">Coaching</span></div>
+              <label for="walk-moment">Jump to a moment<select id="walk-moment"></select></label>
+            </section>
+            <section class="panel walk-review" aria-labelledby="walk-coaching-title">
+              <h3 id="walk-coaching-title">Decision review</h3>
+              <p id="walk-coach-note" class="caption"></p><div id="walk-options"></div>
+              <button id="walk-original" class="subtle" type="button" hidden>Watch recorded play</button>
             </section>
           </div>
         </section>

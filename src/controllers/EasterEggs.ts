@@ -2,6 +2,7 @@
 import { ChatInputCommandInteraction } from "discord.js";
 import type { ResponseCreateParamsNonStreaming, ResponseInputItem } from "openai/resources/responses/responses";
 import * as fs from "fs";
+import { logTimestamp } from "../runtime/logTime";
 import { GuildContext } from "../runtime/types";
 import { createScheduledCommandResponder } from "../runtime/createScheduledCommandResponder";
 import { buildGeneratedMediaPath } from "../runtime/generatedMediaRetention";
@@ -80,7 +81,7 @@ type AttachmentInputType = "input_file" | "input_image";
 type AttachmentDownloadFailure = { reportedMissing: boolean; url: string } | { type: AttachmentInputType };
 
 function normLogPrefix(context: GuildContext): string {
-  return `[${new Date().toISOString()}] [${context.guildId}] /norm`;
+  return `[${logTimestamp()}] [${context.guildId}] /norm`;
 }
 
 function chunkMessage(text: string, max = 1999): string[] {

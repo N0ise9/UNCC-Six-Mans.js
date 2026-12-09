@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {gzipSync} from 'node:zlib';
+import {gunzipSync,gzipSync} from 'node:zlib';
 import {startTestRelay} from '../cloudflare/test-fixture.mjs';
 import {captureSyncOutput} from './batch-host.mjs';
 
@@ -53,13 +53,33 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.equal(response.status,status);
     return response.json();
   }
+  async function walkthrough(cookie,server,item,extra={}) {
+    return fetch(origin+'/v2/analytics/walkthrough',{headers:{Cookie:cookie,'X-Analytics-Guild':server,
+      'X-Walkthrough-Item':item,...extra}});
+  }
+  async function readWalkthrough(cookie,server,item) {
+    assert.equal((await walkthrough(cookie,server,item)).status,202);
+    await captureSyncOutput(()=>host.syncOnce());
+    const response=await walkthrough(cookie,server,item);
+    assert.equal(response.status,200);
+    const first=await response.json(), chunks=[Buffer.from(first.data,'base64')];
+    assert.equal(first.part,0);
+    for (let i=1;i<first.parts;i++) {
+      const next=await walkthrough(cookie,server,item,{'X-Analytics-Part':String(i),'X-Analytics-Request':first.request});
+      assert.equal(next.status,200);
+      const part=await next.json();
+      assert.deepEqual([part.request,part.part,part.parts],[first.request,i,first.parts]);
+      chunks.push(Buffer.from(part.data,'base64'));
+    }
+    return JSON.parse(gunzipSync(Buffer.concat(chunks)).toString('utf8'));
+  }
   try {
     const ownerToken = await pair(guild,me,'striker'), peerToken = await pair(guild,peer,'keeper');
     const awayToken = await pair(away,me,'outside club');
     const replayCapture = randomUUID();
     const replay = [0,1,2,3].map(second => ({capture:replayCapture,seq:second,record:{
       kind:'replayPosition',utc:time(1,second*1000+200),TeamNum:0,Arena:'Stadium_P',segment:second<2 ? 0 : 1,
-      Location:{X:second*100,Y:1000,Z:12}
+      Location:{X:second*100,Y:1000,Z:12},BallLocation:{X:second*100,Y:800,Z:300}
     }}));
     await upload(peerToken,replay,true);
     await upload(peerToken,replay,true);
@@ -108,6 +128,17 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.equal(snapshot.guild.name,'Home Club');
     assert.equal(snapshot.playerCount,2);
     assert.deepEqual(snapshot.players.map(p => p.name).sort(),['keeper','striker']);
+    assert.equal((await walkthrough(discord,away,'catalog/')).status,401);
+    const catalog=await readWalkthrough(discord,guild,'catalog/');
+    const recording=catalog.matches.find(m=>m.recorder==='keeper' && m.source==='replay');
+    assert.ok(recording,'A viewer without a paired device can browse a peer’s indexed match');
+    assert.ok(catalog.matches.every(m=>m.recorder!=='outside club'));
+    const detail=await readWalkthrough(discord,guild,'game/'+recording.id);
+    const actor=detail.players.find(p=>p.linked && p.name==='keeper');
+    assert.ok(actor,'The projection labels the linked recorder with their Discord name');
+    assert.ok(detail.frames.some(f=>f.cars.some(c=>c.id===actor.id && c.p[0]===200 && c.p[2]===12) && f.ball?.[2]===300),
+      'The host returns measured car and ball coordinates through the authenticated browser session');
+    assert.ok(detail.frames.some(f=>f.cut),'Segment discontinuities reach the playback client');
     const striker = snapshot.players.find(p => p.id === me), keeper = snapshot.players.find(p => p.id === peer);
     assert.equal(keeper.windows.week.totals.saves,3);
     assert.equal(keeper.windows.week.totals.games,1,'Importing replay positions must not create a second game');
@@ -198,6 +229,9 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     await page(another,away,202);
     await captureSyncOutput(() => host.syncOnce());
     assert.deepEqual((await page(another,away,200)).snapshot.players.map(p => p.name),['outside club']);
+    assert.equal((await walkthrough(another,away,'game/'+recording.id)).status,202);
+    await captureSyncOutput(()=>host.syncOnce());
+    assert.equal((await walkthrough(another,away,'game/'+recording.id)).status,404,'Another guild cannot resolve a copied recording ID');
 
     await host.unlink(guild,me);
     await captureSyncOutput(() => host.syncOnce());

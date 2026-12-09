@@ -7,6 +7,8 @@ import { teamView } from "./analytics-teams.mjs";
 import { seriesView } from "./analytics-series.mjs";
 import { renderPlayerContext } from "./analytics-series-context.mjs";
 import { coachView, coachPreview } from "./analytics-coach.mjs";
+import { walkthroughView } from "./walkthrough.mjs";
+import { loadWalkthroughPage, loadWalkthroughMatch } from "./walkthrough-transport.mjs";
 
 const $ = id => document.getElementById(id);
 const date = (value, options = {month:"short",day:"numeric",year:"numeric"}) => new Date(value).toLocaleDateString(undefined,{...options,timeZone:"UTC"});
@@ -21,6 +23,7 @@ const renderField = fieldView();
 const renderTeams = teamView();
 const renderSeries = seriesView();
 const renderCoach = coachView();
+const walkthrough = walkthroughView({loadPage:loadWalkthroughPage,loadMatch:loadWalkthroughMatch});
 let snapshot, viewer, selectedView = "overview", chart, loadSequence = 0, retryTimer;
 let duplicateNames = new Set(), rosterLimit = 10;
 const requestOptions = {credentials:"same-origin",cache:"no-store",redirect:"error"};
@@ -29,6 +32,7 @@ let guild;
 try { guild = sessionStorage.getItem(scopeKey); } catch { /* Storage may be disabled. */ }
 
 function gate(title, message, retry = false, guide = false) {
+  walkthrough.hide();
   $("dashboard").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
@@ -137,7 +141,9 @@ function show(data, user) {
     new Date(data.generatedAt).toLocaleString() + ". Refresh can request new data once a minute per server. Date filters use UTC.";
   $("gate").hidden = true;
   $("dashboard").hidden = false;
-  render();
+  const walkTab = document.querySelector('[data-view="walkthrough"]');
+  walkTab.hidden = data.walkthrough !== true;
+  showView(walkTab.hidden && selectedView === "walkthrough" ? "overview" : selectedView);
 }
 function label(player) {
   return duplicateNames.has(player.name)
@@ -160,6 +166,16 @@ function render() {
   const {player,period} = state;
   const teams = selectedView === "teams";
   const series = selectedView === "series";
+  const walking = selectedView === "walkthrough";
+  $("player").closest(".filters").hidden = walking;
+  if (walking) {
+    $("profile-identity").hidden = true;
+    $("selection-summary").textContent = "Match walkthrough for " + snapshot.guild.name + ".";
+    walkthrough.open(snapshot.guild.id,snapshot.generatedAt);
+    document.title = "Match walkthrough · " + snapshot.guild.name + " · Norm analytics";
+    return;
+  }
+  walkthrough.hide();
   $("player").closest("label").hidden = teams || series;
   $("peer").closest("label").hidden = teams || series || selectedView === "coaching";
   $("dashboard").classList.toggle("team-view", teams || series);
@@ -215,7 +231,7 @@ function overview(state) {
   const saves = measurement([player],period,"saves");
   const conversion = measurement([player],period,"conversion");
   $("scorecards").replaceChildren(
-    card("Recorded games",number(totals.games),plural(totals.finished,"confirmed finish","confirmed finishes")),
+    card("Recorded games",number(totals.games),number(totals.finished) + " finished"),
     card("Goals / game",number(goals.value,2),plural(goals.samples,"reporting game")),
     card("Shot conversion",pct(conversion.value),shooting.games && shooting.goals <= shooting.shots ?
       number(shooting.goals) + " goals / " + plural(shooting.shots,"shot") : "No comparable goals and shots reported"),
@@ -308,7 +324,7 @@ function renderTrend({player,peers,peerLabel,period}) {
   const rows = recent.map(game => {
     const tr = node("tr");
     const source = game.source === "replay" ? "Saved replay" : game.source === "both" ? "Live + replay" : "";
-    const status = game.finished ? "Finished" : "Partial / unconfirmed";
+    const status = game.finished ? "Finished" : "Finish unknown";
     const coverage = [source,status].filter(Boolean);
     const replay = game.replay;
     if (replay?.blue && replay.orange) coverage.push(replay.blue + "v" + replay.orange + " observed");
@@ -387,7 +403,7 @@ function carStateText({active, known, observed, exact}) {
   if (!known) return "—";
   const prefix = exact ? "" : "≈";
   if (known === observed) return prefix + pct(active * 100 / known);
-  return prefix + formatDuration(active) + " confirmed";
+  return prefix + formatDuration(active);
 }
 
 const mechanicLabels = {
@@ -441,7 +457,7 @@ function playstyle({player,peers,peerLabel,period}) {
   const covered = style?.observedSeconds ?? 0;
   const stamp = style?.from && style?.to ? " · " + date(style.from) + " – " + date(style.to) : "";
   $("style-coverage").textContent = covered ? formatDuration(covered) + " of live-feed play across " + plural(style.recordings,"recording segment") + stamp +
-    ". When a car state has gaps, its card shows how long the game confirmed it was active. Saved replay paths appear in Field map." :
+    ". For car states with gaps, cards show the recorded time active. Saved replay paths appear in Field map." :
     "No live car samples for this player in the selected period. Saved replays can still contribute mechanics, scoreboards and field maps.";
   $("style-metrics").replaceChildren(...styleMetrics.map(spec => {
     const item = node("section",undefined,"style-card");
@@ -586,6 +602,6 @@ window.addEventListener("hashchange",() => {
   const ticket=takeTicket();
   if (ticket) load(ticket);
 });
-window.addEventListener("pagehide",() => {clearTimeout(retryTimer);++loadSequence;});
+window.addEventListener("pagehide",() => {walkthrough.hide();clearTimeout(retryTimer);++loadSequence;});
 window.addEventListener("pageshow",event => {if (event.persisted) load();});
 load(takeTicket());

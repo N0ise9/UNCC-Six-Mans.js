@@ -2,6 +2,7 @@ import path from "path";
 import dotenv from "dotenv";
 import { isSea } from "node:sea";
 import { APP_VERSION } from "./appMetadata";
+import { easternLogTime } from "./logTime";
 
 const DEFAULT_CONFIG_FILENAME = ".guild-instance-config.json";
 const INTERNAL_RUNTIME_DIRECTORY = ".norm-internal";
@@ -58,14 +59,7 @@ export function getPackagedExecutableDirectory(options?: { execPath?: string }):
 }
 
 export function getConsoleLogFilename(now = new Date()): string {
-  const year = now.getFullYear();
-  const month = `${now.getMonth() + 1}`.padStart(2, "0");
-  const day = `${now.getDate()}`.padStart(2, "0");
-  const hour = `${now.getHours()}`.padStart(2, "0");
-  const minute = `${now.getMinutes()}`.padStart(2, "0");
-  const second = `${now.getSeconds()}`.padStart(2, "0");
-
-  return `console_log-${year}-${month}-${day}_${hour}-${minute}-${second}.txt`;
+  return `console_log-${easternLogTime(now).toFormat("yyyy-MM-dd_HH-mm-ss")}.txt`;
 }
 
 export function isConsoleLogFilename(fileName: string): boolean {

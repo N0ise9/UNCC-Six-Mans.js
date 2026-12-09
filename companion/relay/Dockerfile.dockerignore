@@ -11,6 +11,7 @@
 !companion/cloudflare/
 !companion/cloudflare/analytics.mjs
 !companion/cloudflare/device-profile.mjs
+!companion/cloudflare/walkthrough.mjs
 !companion/cloudflare/series-scopes.mjs
 !companion/cloudflare/relay-http.mjs
 !companion/cloudflare/migrations/
@@ -19,6 +20,7 @@
 !companion/cloudflare/migrations/0010_anonymous_series.sql
 !companion/cloudflare/migrations/0011_analytics_refresh.sql
 !companion/cloudflare/migrations/0012_device_profiles.sql
+!companion/cloudflare/migrations/0013_walkthrough.sql
 !companion/cloudflare/public/
 !companion/cloudflare/public/companion.html
 !companion/cloudflare/public/analytics.html

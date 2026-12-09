@@ -1,0 +1,252 @@
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
+import type { Pool } from "pg";
+import type { PlayerContext } from "../services/companionProtocol";
+import type { CoachEvent, CoachFrame } from "./analyticsCoachIndex";
+import { WalkthroughTimeline } from "./walkthroughTimeline";
+
+type Database = Pick<Pool, "query">;
+const unzip = promisify(gunzip);
+const pageSize = 40;
+const gameId = /^[0-9a-f]{32}$/;
+
+// Guild and active membership are enforced before resolving recording identities. Only an explicit
+// shared replay fingerprint joins different recorders. Member-local keys join their own sources.
+const catalog = `WITH members AS MATERIALIZED (
+  SELECT id,discord_username FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
+), capture_sources AS (
+  SELECT r.member_id,r.capture,r.game_key,r.context->>'sharedGame' AS shared,r.started_at AS first_at,
+    r.started_at+coalesce((r.context->>'durationMs')::int,0)*interval '1 millisecond' AS last_at,
+    true AS replay,false AS live,r.started_at AS replay_start
+  FROM norm_stats.replay_summaries r JOIN members m ON m.id=r.member_id
+  UNION ALL
+  SELECT c.member_id,c.capture,NULL,NULL,c.first_at,c.last_at,
+    c.report->>'source'='replay',c.report->>'source'='live',NULL
+  FROM norm_stats.analytics_coach_captures c JOIN members m ON m.id=c.member_id
+  UNION ALL
+  SELECT l.member_id,l.capture,l.game_key,NULL,l.sample_at,coalesce(l.finished_at,l.sample_at),false,true,NULL
+  FROM norm_stats.capture_summaries l JOIN members m ON m.id=l.member_id
+  UNION ALL
+  SELECT e.member_id,e.capture,nullif(e.game_key,e.capture),NULL,min(e.recorded_start),max(e.recorded_end),
+    bool_or(e.source='replay'),bool_or(e.source='live'),NULL
+  FROM norm_stats.player_context_evidence e JOIN members m ON m.id=e.member_id
+  WHERE e.recorded_start IS NOT NULL GROUP BY e.member_id,e.capture,e.game_key
+  UNION ALL
+  SELECT a.member_id,a.capture,NULL,NULL,coalesce(min(a.first_at),min(a.minute)),coalesce(max(a.last_at),max(a.minute)),
+    false,true,NULL FROM norm_stats.analytics_minutes a JOIN members m ON m.id=a.member_id
+  WHERE NOT EXISTS(SELECT FROM norm_stats.analytics_coach_captures c
+    WHERE c.member_id=a.member_id AND c.capture=a.capture)
+    AND NOT EXISTS(SELECT FROM norm_stats.replay_summaries r WHERE r.member_id=a.member_id AND r.capture=a.capture)
+  GROUP BY a.member_id,a.capture
+), captures AS (
+  SELECT member_id,capture,coalesce(max(game_key::text),capture::text) AS personal,max(shared) AS shared,
+    min(first_at) AS first_at,max(last_at) AS last_at,bool_or(replay) AS replay,bool_or(live) AS live,
+    min(replay_start) AS replay_start
+  FROM capture_sources GROUP BY member_id,capture
+), kickoffs AS (
+  SELECT *,coalesce(min(replay_start) OVER local_game,min(first_at) OVER local_game) AS kickoff,
+    md5($1||'/recording/'||coalesce(max(shared) OVER local_game,
+    member_id::text||'/'||personal)) AS id FROM captures
+    WINDOW local_game AS (PARTITION BY member_id,personal)
+), personal AS (
+  SELECT *,kickoff-max(kickoff-first_at) OVER (PARTITION BY id) AS origin FROM kickoffs
+), recorded AS (
+  SELECT p.id,date_trunc('milliseconds',min(origin)) AS started_at,
+    greatest(0,extract(epoch FROM max(last_at-origin))*1000)::float8 AS duration_ms,
+    CASE WHEN bool_or(replay) AND bool_or(live) THEN 'both' WHEN bool_or(live) THEN 'live' ELSE 'replay' END AS source,
+    string_agg(DISTINCT coalesce(m.discord_username,'Linked player'),', '
+      ORDER BY coalesce(m.discord_username,'Linked player')) AS recorder
+  FROM personal p JOIN members m ON m.id=p.member_id WHERE p.first_at IS NOT NULL GROUP BY p.id
+), authorized_series AS (
+  SELECT s.guild_id,s.series_id,g.game_key,g.started_at,g.last_at,
+    md5($1||'/series/'||s.series_id||'/'||g.game_key) AS id
+  FROM norm_stats.gameplay_series s JOIN norm_stats.gameplay_games g USING(guild_id,series_id)
+  WHERE s.guild_id=$1 AND NOT s.withdrawn AND EXISTS (
+    SELECT FROM norm_stats.gameplay_roster r JOIN norm_stats.members m ON m.id=r.member_id AND m.link=r.link
+    WHERE r.guild_id=s.guild_id AND r.series_id=s.series_id AND m.guild_id=s.guild_id)
+), catalog AS (
+  SELECT * FROM recorded UNION ALL
+  SELECT id,date_trunc('milliseconds',started_at),greatest(0,extract(epoch FROM(last_at-started_at))*1000)::float8,
+    'series','Series roster' FROM authorized_series
+)`;
+
+type CatalogEntry = { id: string; started_at: Date; duration_ms: number; source: string; recorder: string };
+const publicEntry = (r: CatalogEntry) => ({
+  durationMs: Math.round(r.duration_ms),
+  id: r.id,
+  recorder: r.recorder,
+  source: r.source,
+  startedAt: r.started_at.toISOString(),
+});
+export async function buildWalkthroughPage(pool: Database, guild: string, cursor: string | null = null) {
+  let time: Date | null = null,
+    id: string | null = null;
+  if (cursor) {
+    const m = /^(\d{1,13})\.([0-9a-f]{32})$/.exec(cursor);
+    if (!m) return { matches: [], nextCursor: null };
+    time = new Date(Number(m[1]));
+    id = m[2];
+  }
+  const { rows } = await pool.query<CatalogEntry>(
+    catalog +
+      `
+    SELECT * FROM catalog WHERE ($2::timestamptz IS NULL OR (started_at,id)<($2::timestamptz,$3::text))
+    ORDER BY started_at DESC,id DESC LIMIT $4`,
+    [guild, time, id, pageSize + 1]
+  );
+  const page = rows.slice(0, pageSize),
+    last = page.at(-1);
+  return {
+    matches: page.map(publicEntry),
+    nextCursor: rows.length > pageSize && last ? last.started_at.getTime() + "." + last.id : null,
+  };
+}
+
+type Recording = {
+  member_id: string;
+  capture: string;
+  personal: string;
+  name: string;
+  local_start: Date;
+  arena: string | null;
+  context: boolean;
+};
+type CoachMinute = { observations: { frames: Record<string, CoachFrame>; events: Record<string, CoachEvent> } };
+
+async function* readContext(pool: Database, guild: string, r: Recording) {
+  // A long match can contain hundreds of compressed minutes. Only keep one page in
+  // memory at a time and release each decoded minute before reading the next one.
+  type Evidence = { game_key: string; source: string; minute: number; gzip: Buffer };
+  let after: Evidence | undefined;
+  for (;;) {
+    const { rows }: { rows: Evidence[] } = await pool.query<Evidence>(`SELECT e.game_key,e.source,e.minute,e.gzip
+      FROM norm_stats.player_context_evidence e JOIN norm_stats.members m ON m.id=e.member_id AND m.link IS NOT NULL
+      WHERE m.guild_id=$1 AND e.member_id=$2 AND e.capture=$3 AND e.game_key=ANY($4::uuid[])
+        AND ($5::uuid IS NULL OR (e.game_key,e.source,e.minute)>($5::uuid,$6::text,$7::int))
+      ORDER BY e.game_key,e.source,e.minute LIMIT 12`,
+    [guild, r.member_id, r.capture, [r.personal, r.capture], after?.game_key, after?.source, after?.minute]);
+    for (const row of rows) {
+      const samples: Omit<PlayerContext, "gameKey" | "source">[] = JSON.parse(
+        (await unzip(row.gzip, { maxOutputLength: 2097152 })).toString("utf8")
+      );
+      for (const sample of samples) yield sample;
+    }
+    if (rows.length < 12) return;
+    after = rows.at(-1);
+  }
+}
+
+async function personalTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry) {
+  const { rows: recordings } = await pool.query<Recording>(
+    catalog +
+      `
+    SELECT p.member_id,p.capture,p.personal,p.origin AS local_start,
+      r.context->>'arena' AS arena,coalesce(m.discord_username,'Linked player') AS name,
+      EXISTS(SELECT FROM norm_stats.player_context_evidence e WHERE e.member_id=p.member_id AND e.capture=p.capture
+        AND e.game_key IN(p.personal::uuid,p.capture))
+        AS context
+    FROM personal p JOIN members m ON m.id=p.member_id LEFT JOIN norm_stats.replay_summaries r USING(member_id,capture)
+    WHERE p.id=$2 ORDER BY p.replay DESC NULLS LAST, p.member_id,p.first_at,p.capture`,
+    [guild, id]
+  );
+  if (!recordings.length) return null;
+  const duration = Math.round(entry.duration_ms);
+  const hasContext = recordings.some((r) => r.context);
+  const interval = Math.max(hasContext || entry.source === "live" ? 1000 : 250, Math.ceil(duration / 4800 / 250) * 250);
+  const timeline = new WalkthroughTimeline(duration, interval);
+  const members = [...new Set(recordings.map((r) => r.member_id))];
+  for (const [index, r] of recordings.entries()) {
+    const player = "p" + members.indexOf(r.member_id),
+      scope = "c" + index;
+    // Use each recorder's replay kickoff, with the same lead-in for both clocks.
+    const anchor = +r.local_start;
+    timeline.player(player, r.name, null, true);
+    if (r.arena && (!timeline.arena || timeline.arena === "Unknown")) timeline.arena = r.arena;
+    const args = [guild, r.member_id, r.capture];
+    const minutes = await pool.query<CoachMinute>(
+      `SELECT a.observations FROM norm_stats.analytics_coach_minutes a
+      JOIN norm_stats.members m ON m.id=a.member_id AND m.link IS NOT NULL
+      WHERE m.guild_id=$1 AND a.member_id=$2 AND a.capture=$3 ORDER BY minute`,
+      args
+    );
+    for (const row of minutes.rows) {
+      for (const f of Object.values(row.observations.frames).sort((a, b) => a.at - b.at)) {
+        timeline.personal(f.at - anchor, f, player, r.name, scope);
+      }
+      for (const e of Object.values(row.observations.events)) timeline.coachEvent(e.at - anchor, e, player);
+    }
+    if (!r.context) continue;
+    for await (const s of readContext(pool, guild, r)) {
+      timeline.context(Date.parse(s.utc) - anchor, s, player, r.name, scope);
+    }
+  }
+  return { ...publicEntry(entry), durationMs: duration, ...timeline.finish() };
+}
+
+async function seriesTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry) {
+  const selected = await pool.query<{ series_id: string; game_key: string }>(
+    catalog +
+      `
+    SELECT series_id,game_key FROM authorized_series WHERE id=$2`,
+    [guild, id]
+  );
+  if (!selected.rowCount) return null;
+  const { series_id, game_key } = selected.rows[0];
+  const interval = Math.max(1000, Math.ceil(entry.duration_ms / 4800 / 1000) * 1000);
+  const timeline = new WalkthroughTimeline(Math.round(entry.duration_ms), interval);
+  type Sample = {
+    slot: number;
+    at: Date;
+    name: string | null;
+    linked: boolean;
+    data: Record<string, unknown>;
+    game: Record<string, unknown>;
+  };
+  // Select a single reporter for the whole team observation at each tick. Combining each
+  // reporter's "best" per-car sample would create a formation that nobody observed.
+  const { rows } = await pool.query<Sample>(
+    `WITH named AS (
+    SELECT f.slot,f.at,f.recorded_at,f.reporter,f.source,f.data,f.game,
+      coalesce(m.discord_username,'Linked player') AS name,true AS linked
+    FROM norm_stats.gameplay_player_frames f JOIN norm_stats.gameplay_roster r USING(guild_id,series_id,slot)
+    JOIN norm_stats.members m ON m.id=r.member_id AND m.guild_id=r.guild_id AND m.link=r.link
+    WHERE f.guild_id=$1 AND f.series_id=$2 AND f.game_key=$3
+  ), samples AS (
+    SELECT * FROM named UNION ALL SELECT slot,at,recorded_at,reporter,source,data,game,NULL,false
+    FROM norm_stats.gameplay_anonymous_frames WHERE guild_id=$1 AND series_id=$2 AND game_key=$3
+  ), tracks AS (
+    SELECT at,reporter,source,count(*) FILTER(WHERE data ? 'Location' OR data ? 'Position') AS n
+    FROM samples s WHERE EXISTS (
+      SELECT FROM norm_stats.gameplay_roster r JOIN norm_stats.members m ON m.id=r.member_id AND m.link=r.link
+      WHERE r.guild_id=$1 AND r.series_id=$2 AND r.member_id=s.reporter AND m.guild_id=$1)
+    GROUP BY at,reporter,source
+  ), selected AS (
+    SELECT DISTINCT ON (at) at,reporter,source FROM tracks ORDER BY at,n DESC,source='replay' DESC,reporter
+  ) SELECT s.slot,s.recorded_at AS at,s.name,s.linked,s.data,s.game FROM samples s
+    JOIN selected USING(at,reporter,source)
+    WHERE EXISTS(SELECT FROM norm_stats.gameplay_series WHERE guild_id=$1 AND series_id=$2 AND NOT withdrawn)
+    ORDER BY s.recorded_at,s.slot`,
+    [guild, series_id, game_key]
+  );
+  for (const r of rows) {
+    const team = r.data.TeamNum === 1 ? "Orange car " : r.data.TeamNum === 0 ? "Blue car " : "Car ";
+    timeline.series(
+      +r.at - +entry.started_at,
+      "s" + r.slot,
+      r.name ?? team + ((r.slot % 8) + 1),
+      r.linked,
+      r.data,
+      r.game
+    );
+  }
+  return { ...publicEntry(entry), ...timeline.finish() };
+}
+
+export async function buildWalkthroughMatch(pool: Database, guild: string, id: string) {
+  if (!gameId.test(id)) return null;
+  const { rows } = await pool.query<CatalogEntry>(catalog + " SELECT * FROM catalog WHERE id=$2", [guild, id]);
+  if (rows.length !== 1) return null;
+  return rows[0].source === "series"
+    ? seriesTimeline(pool, guild, id, rows[0])
+    : personalTimeline(pool, guild, id, rows[0]);
+}

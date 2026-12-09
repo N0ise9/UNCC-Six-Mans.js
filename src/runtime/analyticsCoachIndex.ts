@@ -13,6 +13,8 @@ export type CoachFrame = {
   segment?: number;
   car?: XY;
   ball?: XY;
+  carZ?: number;
+  ballZ?: number;
   boost?: number;
   clock?: number;
   ot?: boolean;
@@ -63,8 +65,10 @@ function xy(v: unknown): XY | undefined {
   return [Math.round(v.X), Math.round(v.Y)];
 }
 function putFrame(target: Observations, slot: number, frame: CoachFrame) {
-  const old = target.frames[slot],
-    newest = !old || old.seq < frame.seq ? frame : old;
+  const old = target.frames[slot];
+  const enriched = old && old.seq === frame.seq && old.at === frame.at &&
+    ((old.carZ === undefined && frame.carZ !== undefined) || (old.ballZ === undefined && frame.ballZ !== undefined));
+  const newest = !old || old.seq < frame.seq || enriched ? frame : old;
   if (old && (old.barrier || frame.barrier || frame.side !== old.side || frame.segment !== old.segment))
     newest.barrier = true;
   target.frames[slot] = newest;
@@ -79,7 +83,9 @@ const liveEvents = new Set([
   "MatchUnpaused",
   "BallHit",
   "BoostPickup",
+  "Demolish",
 ]);
+const playerStats = new Set(["FirstTouch", "Shot", "Save", "EpicSave", "Demolish", "Goal", "Assist"]);
 
 export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, record }: CaptureEntry) {
   const kind = String(record.kind),
@@ -104,20 +110,19 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       side: side(self.TeamNum),
       source: replay ? "replay" : "live",
     };
-    if (
-      !arena ||
-      !standardArenas.has(arena.toLowerCase()) ||
-      frame.side === undefined ||
-      game.bReplay === true ||
-      game.bHasWinner === true ||
-      self.bHasCar === false ||
-      self.bDemolished === true
-    )
-      frame.barrier = true;
-    else {
-      frame.car = xy(self.Location) ?? xy(self.Position);
-      frame.ball = xy(game.BallLocation);
+    if (game.bReplay !== true && game.bHasWinner !== true) {
+      const car = object(self.Location) ? self.Location : self.Position;
+      if (self.bHasCar !== false && self.bDemolished !== true && object(car)) {
+        frame.car = xy(car);
+        if (frame.car && typeof car.Z === "number") frame.carZ = Math.round(car.Z);
+      }
+      const ball = game.BallLocation;
+      frame.ball = xy(ball);
+      if (frame.ball && object(ball) && typeof ball.Z === "number") frame.ballZ = Math.round(ball.Z);
     }
+    if (!arena || !standardArenas.has(arena.toLowerCase()) || frame.side === undefined ||
+        game.bReplay === true || game.bHasWinner === true || self.bHasCar === false || self.bDemolished === true)
+      frame.barrier = true;
   } else if (kind === "replayCoach") {
     event = {
       at,
@@ -140,7 +145,7 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
     };
   } else if (
     liveEvents.has(kind) ||
-    (kind === "StatfeedEvent" && ["FirstTouch", "Shot"].includes(String(record.stat)))
+    (kind === "StatfeedEvent" && playerStats.has(String(record.stat)))
   ) {
     event = {
       at,

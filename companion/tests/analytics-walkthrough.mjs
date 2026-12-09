@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
+
+export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthroughMatch}, indexContext) {
+  const db = await pool.connect(), guild = "walkthrough-test";
+  const members = [randomUUID(),randomUUID()], captures = members.map(()=>randomUUID());
+  const shared = "c".repeat(64), base = Date.UTC(2026,10,1,5,30);
+  const at = (s,shift=0)=>new Date(base+shift+1000*s).toISOString();
+  const xyz = (x,y,z)=>({X:x,Y:y,Z:z});
+  const contextKey = randomUUID(), legacy = randomUUID();
+  try {
+    await db.query("BEGIN");
+    for (let i=0;i<2;i++) {
+      await db.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link,discord_username)
+        VALUES ($1,$2,$3,$4,$5,$6)`,[members[i],guild,"walk-snow-"+i,"walk-platform-"+i,randomUUID(),["atlas","nova"][i]]);
+      const shift = i*1800000;
+      await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)
+        VALUES($1,$2,$3,'{}',$4)`,[members[i],captures[i],at(0,shift),{arena:"Stadium_P",durationMs:9000,sharedGame:shared}]);
+      const loc = xyz(300,i*400,30);
+      await db.query(`INSERT INTO norm_stats.analytics_coach_minutes VALUES ($1,$2,$3,$4)`,[members[i],captures[i],at(0,shift),{
+        events:{3:{seq:3,at:base+shift+3000,kind:"replayCoach",event:"goal",side:1},
+          ...(i ? {5:{seq:5,at:base+shift+3090,kind:"StatfeedEvent",stat:"Goal"}} : {})},frames:{
+          4:{seq:4,at:base+shift+1000,source:"replay",side:i,car:[loc.X,loc.Y],carZ:loc.Z,ball:[10,20],ballZ:335},
+        }}]);
+    }
+    // One recorder's companion connected eight seconds before kickoff.
+    const early=randomUUID();
+    await db.query(`UPDATE norm_stats.replay_summaries SET game_key=$2 WHERE capture=$1`,[captures[0],early]);
+    await db.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,sample_at,finished)
+      VALUES ($1,$2,$3,$4,true)`,[members[0],randomUUID(),early,at(-8)]);
+    const sample = {kind:"playerContext",utc:at(1),second:1,selfTeam:0,teamSize:1,opponentSize:1,
+      self:xyz(300,0,30),teammates:[],opponents:[{...xyz(300,400,30),slot:0}],ball:xyz(10,20,335)};
+    await db.query(`INSERT INTO norm_stats.player_context_evidence
+      (member_id,game_key,capture,source,minute,observations,gzip) VALUES ($1,$2,$2,'replay',0,1,$3),
+      ($1,$4,$4,'live',0,1,$5)`,[members[0],captures[0],gzipSync(JSON.stringify([sample])),contextKey,
+      gzipSync(JSON.stringify([{...sample,utc:at(101)}]))]);
+    await indexContext(db);
+    await db.query(`INSERT INTO norm_stats.analytics_minutes(member_id,capture,minute,observations,measured,first_at,last_at)
+      VALUES ($1,$2,$3,'{}','{}',$3,$4)`,[members[0],legacy,at(200),at(209)]);
+    const {matches} = await buildWalkthroughPage(db,guild);
+    assert.equal(matches.length,3,"Shared replays merge and context-only and legacy-only captures remain selectable");
+    const header = matches.find(g=>g.source==="both");
+    assert.equal(header.durationMs,17000,"Both clocks keep the longest common lead-in plus the recorded game");
+    assert.equal(header.startedAt,at(-8));
+    const detail = await buildWalkthroughMatch(db,guild,header.id);
+    assert.equal(detail.players.filter(p=>p.linked).length,2);
+    assert.deepEqual(detail.players.filter(p=>p.linked).map(p=>p.name).sort(),["atlas","nova"]);
+    const sampleFrame = detail.frames.find(f=>f.t===9000);
+    assert.equal(sampleFrame.cars.length,2,"Linked and anonymous observations at the same measured location share a marker");
+    assert.deepEqual(sampleFrame.ball,[10,20,335]);
+    assert.equal(detail.pads.length,34);
+    assert.equal(detail.pads.filter(p=>p.large).length,6);
+    assert.deepEqual(detail.events.map(e=>[e.t,e.label]),[[11000,"Orange goal"]]);
+    assert.equal(detail.events[0].playerId,detail.players.find(p=>p.name==="nova").id);
+    assert.equal(await buildWalkthroughMatch(db,"neighbour-server",header.id),null);
+    assert.deepEqual(await buildWalkthroughPage(db,guild,"unrecognised cursor"),{matches:[],nextCursor:null});
+    const ctx = await buildWalkthroughMatch(db,guild,matches.find(r=>r.startedAt===at(100)).id);
+    assert.deepEqual(ctx.frames.find(f=>f.t===1000).ball,[10,20,335]);
+    const empty = await buildWalkthroughMatch(db,guild,matches.find(r=>r.startedAt===at(200)).id);
+    assert.equal(empty.frames.length,0,"A summary-only capture must not invent geometry");
+    const series=randomUUID(), game=randomUUID();
+    await db.query(`INSERT INTO norm_stats.gameplay_series(guild_id,series_id,match_id,opened_at,team_size,expected)
+      VALUES ($1,$2,'series',$3,1,$4)`,[guild,series,at(300),["walk-snow-0","walk-snow-1"]]);
+    await db.query(`INSERT INTO norm_stats.gameplay_games(guild_id,series_id,game_key,started_at,last_at,live,replay,complete,team_scores)
+      VALUES($1,$2,$3,$4,$5,true,false,true,'{}')`,[guild,series,game,at(300),at(310)]);
+    for (const [i,member] of members.entries()) {
+      await db.query(`INSERT INTO norm_stats.gameplay_roster(guild_id,series_id,slot,discord_id,member_id,player_id,link)
+        SELECT guild_id,$2,$3,discord_id,id,player_id,link FROM norm_stats.members WHERE id=$1`,[member,series,i]);
+      await db.query(`INSERT INTO norm_stats.gameplay_player_frames(guild_id,series_id,game_key,slot,reporter,source,at,recorded_at,data,game)
+        VALUES($1,$2,$3,$4,$5,'live',$6,$6,$7,$8)`,[guild,series,game,i,members[0],at(301),
+        {TeamNum:i,Location:xyz(350,i*600,22)},{Arena:"Stadium_P",BallLocation:xyz(0,80,135)}]);
+    }
+    const selected=(await buildWalkthroughPage(db,guild)).matches.find(m=>m.source==="series");
+    const seriesDetail=await buildWalkthroughMatch(db,guild,selected.id);
+    assert.deepEqual(seriesDetail.players.map(p=>[p.name,p.team,p.linked]),[["atlas",0,true],["nova",1,true]]);
+    assert.deepEqual(seriesDetail.frames[0].ball,[0,80,135]);
+    assert.equal(await buildWalkthroughMatch(db,"neighbour-server",selected.id),null);
+    await db.query("UPDATE norm_stats.gameplay_series SET withdrawn=true WHERE guild_id=$1 AND series_id=$2",[guild,series]);
+    assert.ok(!(await buildWalkthroughPage(db,guild)).matches.some(m=>m.id===selected.id));
+    assert.equal(await buildWalkthroughMatch(db,guild,selected.id),null);
+    await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)
+      SELECT $1,gen_random_uuid(),$2,'{}','{}' FROM generate_series(1,45)`,[members[0],at(500)]);
+    const firstPage=await buildWalkthroughPage(db,guild);
+    const secondPage=await buildWalkthroughPage(db,guild,firstPage.nextCursor);
+    assert.equal(firstPage.matches.length,40);
+    assert.equal(secondPage.nextCursor,null);
+    assert.equal(new Set([...firstPage.matches,...secondPage.matches].map(m=>m.id)).size,48);
+    await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[members[1]]);
+    const unlinked=await buildWalkthroughMatch(db,guild,header.id);
+    assert.ok(!unlinked.players.some(p=>p.name==="nova"));
+    assert.ok(!JSON.stringify(unlinked).includes("nova"));
+    await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[members[0]]);
+    assert.deepEqual((await buildWalkthroughPage(db,guild)).matches,[]);
+    assert.equal(await buildWalkthroughMatch(db,guild,header.id),null);
+    console.info("Walkthrough keeps synchronized linked opponents, context and legacy games, pagination and withdrawal scoped.");
+  } finally { await db.query("ROLLBACK"); db.release(); }
+}

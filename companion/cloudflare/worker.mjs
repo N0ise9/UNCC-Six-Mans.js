@@ -7,6 +7,7 @@ import { object, playerId, snowflake, uuid } from "../../src/services/companionP
 import { queuedFormat, supportedFormats, uploadFormat } from "../relay/batch-formats.mjs";
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from "./series-scopes.mjs";
 import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from "./device-profile.mjs";
+import { finishWalkthrough, nextWalkthroughJob, walkthroughData } from "./walkthrough.mjs";
 
 const MAX_COMPRESSED = 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
@@ -140,9 +141,10 @@ async function pull(db, capabilities) {
     ...(row.format_version >= 7 ? {format:row.format_version} : {})
   }));
   const analytics = capabilities.analytics === true ? await nextAnalyticsJob(db) : null;
+  const walkthrough = capabilities.walkthrough === true ? await nextWalkthroughJob(db) : null;
   const profileRequests = capabilities.deviceProfiles === true ? await requestDeviceProfiles(db) : [];
   return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}),
-    ...(profileRequests.length ? { profileRequests } : {}) });
+    ...(walkthrough ? {walkthrough} : {}), ...(profileRequests.length ? { profileRequests } : {}) });
 }
 
 async function acknowledge(db, b) {
@@ -181,7 +183,7 @@ async function handle(req, env) {
   const db = env.DB;
   if (path.startsWith("/v1/admin/") || path.startsWith("/v2/admin/")) {
     if (!bearer || !timingSafeEqual(await digest(Buffer.from(bearer)), await digest(Buffer.from(env.NORM_RELAY_KEY)))) fail(401);
-    const body = await jsonBody(req, route === "POST /v2/admin/analytics/result" ? 1024 * 1024 : undefined);
+    const body = await jsonBody(req, ["POST /v2/admin/analytics/result","POST /v2/admin/walkthrough/result"].includes(route) ? 1024 * 1024 : undefined);
     if (req.method === "POST" && (path === "/v2/admin/verify" || path.startsWith("/v2/admin/verify/"))) {
       return adminVerification(path, body, db, url.origin);
     }
@@ -190,6 +192,7 @@ async function handle(req, env) {
       case "POST /v2/admin/device/profiles": return publishDeviceProfiles(db, body);
       case "POST /v2/admin/series/scope": return publishSeriesScope(db, body);
       case "POST /v2/admin/analytics/result": return finishAnalytics(db, body);
+      case "POST /v2/admin/walkthrough/result": return finishWalkthrough(db, body);
       case "POST /v2/admin/analytics/clear": return clearAnalytics(db, body);
       case "POST /v2/admin/epic-link": return issueEpicClaim(body, db, url.origin);
       case "POST /v1/admin/enroll": return enroll(db, body);
@@ -210,9 +213,10 @@ async function handle(req, env) {
       default: fail(404);
     }
   }
-  if (route === "POST /v2/analytics/session" || route === "GET /v2/analytics/data") {
+  if (route === "POST /v2/analytics/session" || route === "GET /v2/analytics/data" || route === "GET /v2/analytics/walkthrough") {
     const bucket = req.method === "GET" ? analyticsRateBucket(req.headers.get("X-Analytics-Part"), req.headers.get("X-Analytics-Request")) : 0;
     await limit(env, "analytics-browser:" + ip + ":" + bucket);
+    if (route === "GET /v2/analytics/walkthrough") return walkthroughData(req, db);
     return req.method === "POST" ? redeemAnalytics(req, db, url.origin) : analyticsData(req, db);
   }
   if (route === "POST /v2/verify/preview" || route === "POST /v2/verify/redeem") {
@@ -267,7 +271,8 @@ export async function expire(db, time = now()) {
     db.prepare("DELETE FROM verification WHERE expires<?").bind(time),
     db.prepare("DELETE FROM analytics_access WHERE expires<=?").bind(time),
     db.prepare("DELETE FROM series_scopes WHERE refreshed<?").bind(scopeExpiry(time)),
-    db.prepare("DELETE FROM analytics_snapshots WHERE expires<=?").bind(time)
+    db.prepare("DELETE FROM analytics_snapshots WHERE expires<=?").bind(time),
+    db.prepare("DELETE FROM walkthrough_jobs WHERE expires<=?").bind(time)
   ]);
 }
 export default {

@@ -55,16 +55,18 @@ function summarize(frames: Omit<PlayerContext,"gameKey"|"source">[]): Minute {
 }
 
 export async function indexReplayTeammates(db: PoolClient): Promise<boolean> {
-  const {rows} = await db.query<{member_id:string; game_key:string; capture:string; minute:number; gzip:Buffer}>(`
-    SELECT member_id,game_key,capture,minute,gzip FROM norm_stats.player_context_evidence e
-    WHERE source='replay' AND teammate_review IS NULL
-    ORDER BY member_id,game_key,capture,minute LIMIT 12 FOR UPDATE SKIP LOCKED`);
+  type Evidence = {member_id:string; game_key:string; capture:string; source:string; minute:number; gzip:Buffer};
+  const {rows} = await db.query<Evidence>(`
+    SELECT member_id,game_key,capture,source,minute,gzip FROM norm_stats.player_context_evidence e
+    WHERE (source='replay' AND teammate_review IS NULL) OR recorded_start IS NULL
+    ORDER BY member_id,game_key,capture,source,minute LIMIT 12 FOR UPDATE SKIP LOCKED`);
   for (const row of rows) {
     const frames = JSON.parse((await unzip(row.gzip,{maxOutputLength:2097152})).toString("utf8"));
     const review = summarize(frames);
-    await db.query(`UPDATE norm_stats.player_context_evidence SET teammate_review=$5 WHERE member_id=$1
-      AND game_key=$2 AND capture=$3 AND source='replay' AND minute=$4`,
-    [row.member_id,row.game_key,row.capture,row.minute,review]);
+    await db.query(`UPDATE norm_stats.player_context_evidence SET teammate_review=$6,recorded_start=$7,recorded_end=$8
+      WHERE member_id=$1 AND game_key=$2 AND capture=$3 AND source=$4 AND minute=$5`,
+    [row.member_id,row.game_key,row.capture,row.source,row.minute,
+      row.source==="replay" ? review : null,review.start,review.end]);
   }
   return rows.length > 0;
 }

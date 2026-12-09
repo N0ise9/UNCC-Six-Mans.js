@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { rankLineups } from "../cloudflare/public/companion-assets/analytics-lineups.mjs";
 
 const browser = [process.env.CHROME_BIN,
@@ -84,13 +85,33 @@ const seriesGameplay = [{id:"active",opened:reviewedAt,closed:null,teamSize:2,
       movement:{averageSpeedKmh:50,speedSeconds:60,averageBoost:75,boostSeconds:60,positionSeconds:60,aheadSeconds:i?12:30}},
       ...(i===0 ? [{slot:2,scoreboard:{Shots:1}}] : [])]
   }))}];
-const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,seriesGameplay,seriesCount:1,
+const snapshot = { version:1,walkthrough:true,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,seriesGameplay,seriesCount:1,
   generatedAt:"2026-12-08T12:00:00Z",players };
 const refreshed = structuredClone(snapshot);
 refreshed.generatedAt = "2026-12-08T12:06:00Z";
 refreshed.players[0].styles.all.lowBoostPercent = 55;
 refreshed.players[0].styles.all.boostAverage = 30;
 refreshed.players[3].name = refreshed.players[4].name = "Teammate";
+
+const recordings=[
+  {id:"winter",startedAt:"2026-12-09T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"replay"},
+  {id:"summer",startedAt:"2026-07-08T03:22:10Z",durationMs:0,recorder:"Keeper",source:"live"},
+];
+function walkthroughFixture(item) {
+  if (item==="catalog/") return {matches:recordings.slice(0,1),nextCursor:"more"};
+  if (item==="catalog/more") return {matches:recordings.slice(1),nextCursor:null};
+  const players=[{id:"one",name:"Finisher",team:0,linked:true},{id:"anon",team:1,linked:false}];
+  const detail={...recordings[1],players,frames:[],events:[],pads:[],suggestions:[]};
+  if (item==="game/summer") return detail;
+  if (item!=="game/winter") throw Error("Unexpected walkthrough fixture request");
+  const frames=Array.from({length:13},(_,i)=>({t:i*1000,ball:[400,-900+i*150,260],cars:[
+    {id:"one",p:[0,-1800+i*250,null]},{id:"anon",p:[-1000,2000,35]}]}));
+  return {...detail,...recordings[0],frames,standardPitch:true,pads:[{x:3072,y:4096,large:true}],
+    events:[{t:7000,label:"Goal",playerId:"one"}],suggestions:[{t:3000,playerId:"one",kind:"decision",
+      title:"Hold the near post",detail:"A teammate can reach the ball first.",options:[{label:"Defend the near post",
+        outcome:"Leaves a shorter route to the goal line.",path:[{t:3000,car:[0,-1050,null],ball:[400,-450,260]},
+          {t:5000,car:[600,-3000,null],ball:[0,-1200,130]}]}]}]};
+}
 
 // This script runs inside the real dashboard at both viewport widths.
 async function check(expectedTeams) {
@@ -104,6 +125,43 @@ async function check(expectedTeams) {
   try {
     await waitForDashboard();
     const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
+    document.querySelector('[data-view="walkthrough"]').click();
+    const walk=id=>byId("walk-"+id);
+    const waitForWalk = ready => new Promise(resolve=>{
+      if (ready()) return resolve();
+      const obs=new MutationObserver(()=>{if(ready()){obs.disconnect();resolve();}});
+      obs.observe(byId("walkthrough"),{attributes:true,childList:true,characterData:true,subtree:true});
+    });
+    await waitForWalk(()=>!walk("game").hidden);
+    verify(walk("match").selectedOptions[0].text.includes("10:22:10 PM EST") &&
+      walk("legend").textContent.includes("Finisher") && walk("coverage").textContent.includes("height"),
+      "Eastern winter recording date, linked car identity and measured height coverage");
+    const beforeTop=walk("top").toDataURL(),before3d=walk("3d").toDataURL();
+    walk("events").querySelector("button").click();
+    verify(walk("seek").value==="7000" && walk("clock").textContent==="0:07 / 0:12" && walk("live-event").textContent.includes("Goal") &&
+      walk("top").toDataURL()!==beforeTop && walk("3d").toDataURL()!==before3d,"event seeks and redraws both views");
+    walk("coach-marks").querySelector("button").click();
+    verify(walk("seek").value==="3000" && walk("coaching-title").textContent.includes("Finisher"),"coaching marker selects linked player's decision");
+    const recordedTop=walk("top").toDataURL(),recorded3d=walk("3d").toDataURL();
+    walk("options").querySelector("button").click();
+    verify(walk("play").textContent==="Pause" && !walk("original").hidden && walk("legend").textContent.includes("Projected") &&
+      walk("top").toDataURL()!==recordedTop && walk("3d").toDataURL()!==recorded3d,"alternative playback overlays paths on both fields");
+    walk("original").click();walk("play").click();
+    verify(walk("play").textContent==="Play" && walk("original").hidden && walk("top").toDataURL()===recordedTop,"return to the observed play and pause");
+    const turn = () => walk("3d").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
+    turn();const turned=walk("3d").toDataURL();walk("pan").click();turn();
+    verify(turned!==recorded3d && walk("3d").toDataURL()!==turned && walk("top").toDataURL()===recordedTop,
+      "orbit and pan change only the three-dimensional view");
+    walk("seek").value=1000;walk("seek").dispatchEvent(new Event("input",{bubbles:true}));
+    verify(walk("clock").textContent==="0:01 / 0:12" && walk("moment").value==="","reverse seek restores recorded state");
+    walk("more").click();
+    await waitForWalk(()=>walk("match").options.length===2);
+    verify(walk("match").options[1].text.includes("11:22:10 PM EDT") && walk("more").hidden,"older games use Eastern daylight time");
+    const fields=[walk("top"),walk("3d")].map(el=>el.getBoundingClientRect());
+    verify((innerWidth<700 ? fields[0].bottom<=fields[1].top : fields[0].right<=fields[1].left) &&
+      document.documentElement.scrollWidth<=innerWidth,"two fields are adjacent on desktop and stack on mobile");
+    change(walk("match"),"summer");await waitForWalk(()=>walk("fields").hidden && !walk("game").hidden);
+    verify(walk("play").disabled && !walk("coach-marks").childElementCount && !walk("options").childElementCount,"scoreboard-only game clears old advice and positions");
     document.querySelector('[data-view="series"]').click();
     verify(byId("series-select").options.length===2 && byId("series-status").textContent.includes("2 recognized games"),"server series and historical reviews");
     verify(byId("series-scoreboards").textContent.includes("Orange team") && byId("series-scoreboards").textContent.includes("Keeper"),"show both rosters from one recording");
@@ -339,7 +397,7 @@ async function check(expectedTeams) {
       "server peer mechanics pool observations across player-games");
     change(byId("peer"),"2");
     const metric = title => [...byId("style-metrics").children].find(card => card.querySelector("h3").textContent === title);
-    verify(metric("On the wall").querySelector("strong").textContent === "23 seconds confirmed" &&
+    verify(metric("On the wall").querySelector("strong").textContent === "23 seconds" &&
       metric("On the wall").textContent.includes("1.67 minutes unreported"),"sparse car-state reports distinguish confirmed and unknown time");
     verify(metric("Average car speed").querySelector("strong").textContent === "29.2 km/h" &&
       metric("Average car speed").querySelector("small").textContent.includes("82.8 km/h"),"player and peer car speeds reflect the feed's metric scale");
@@ -376,7 +434,7 @@ async function check(expectedTeams) {
     parent.postMessage("pass " + innerWidth,location.origin);
   } catch (e) { parent.postMessage("fail " + e.message,location.origin); }
 }
-test("team combinations, player habits and refreshed snapshots on desktop and mobile", {skip:browser ? false : "Set CHROME_BIN to Chromium or Chrome"}, async t => {
+test("match walkthroughs, teams, player habits and refreshed snapshots on desktop and mobile", {skip:browser ? false : "Set CHROME_BIN to Chromium or Chrome"}, async t => {
   const loads = new Map();
   const refreshHeaders = new Map();
   const server = createServer(async (req,res) => {
@@ -401,6 +459,12 @@ test("team combinations, player habits and refreshed snapshots on desktop and mo
       return res.end(JSON.stringify({snapshot:{...report,seriesGameplay:part===0 ? [] : report.seriesGameplay,
         players:part===0 ? report.players.slice(0,1) : report.players.slice(1)},
         viewer:"1",part,parts:2,request}));
+    }
+    if (url.pathname === "/v2/analytics/walkthrough") {
+      if (req.headers["x-analytics-guild"]!==snapshot.guild.id) {res.writeHead(403);return res.end();}
+      const page=walkthroughFixture(req.headers["x-walkthrough-item"]);
+      res.setHeader("Content-Type","application/json");
+      return res.end(JSON.stringify({request:"fixture",part:0,parts:1,data:gzipSync(JSON.stringify(page)).toString("base64")}));
     }
     if (url.pathname === "/check.mjs") {
       res.setHeader("Content-Type","text/javascript");

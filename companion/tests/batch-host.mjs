@@ -16,9 +16,8 @@ export async function captureSyncOutput(work) {
     return info.mock.calls.map(({arguments: args}) => {
       assert.equal(args.length, 1);
       const [header, ...players] = args[0].split('\n');
-      const timestamp = / \((\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)\) \| Data Sync \|$/.exec(header);
-      assert.ok(timestamp, 'sync header includes the UTC timestamp and Data Sync label');
-      assert.equal(new Date(timestamp[1]).toISOString(), timestamp[1]);
+      const timestamp = / \((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d E[DS]T)\) \| Data Sync \|$/.exec(header);
+      assert.ok(timestamp, 'sync header includes the Eastern timestamp and Data Sync label');
       return [header.slice(0, timestamp.index), ...players.sort()].join('\n');
     }).sort();
   } finally { info.mock.restore(); }
@@ -153,10 +152,9 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key, l
       assert.equal((await post('/v1/records',{records:[row]},first.token)).status,200);
     }
     const logs = await captureSyncOutput(() => host.syncOnce());
-    const single = batch => `${batch.count} new records, 1 batch (${batch.bytes.length} compressed bytes)`;
-    const firstCount = small[0].count + small[1].count + Number(legacy);
+    const single = batch => `1 batch (${batch.bytes.length} compressed bytes)`;
     const firstSize = small[0].bytes.length + small[1].bytes.length;
-    const firstPlayer = `${firstCount} new records, 2 batches (${firstSize} compressed bytes)`;
+    const firstPlayer = `2 batches (${firstSize} compressed bytes)`;
     assert.deepEqual(logs, [
       `Away Server (${otherGuild})\naway_player (${pending[2].user}) | ${single(small[3])} | Steam: Demo Striker (${steamId})`,
       `Home Server (${guild})\n${first.user} | ${firstPlayer}\nsecond.player (${pending[1].user}) | ${single(small[2])}`

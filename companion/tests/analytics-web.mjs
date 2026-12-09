@@ -4,6 +4,19 @@ import { boostProjection, carStateReading, finishingProjection, focusAreas, meas
   onFieldHabits, recentGames, styleReading } from "../cloudflare/public/companion-assets/analytics-math.mjs";
 import { readSnapshot } from "../cloudflare/public/companion-assets/analytics-pages.mjs";
 import { boostBands, cellAt, cellName, defaultLayer, fieldGrid, fieldRoutes } from "../cloudflare/public/companion-assets/analytics-field.mjs";
+import { observedFrame } from "../cloudflare/public/companion-assets/walkthrough-field.mjs";
+
+test("walkthrough playback preserves missing heights, camera cuts, gaps and anonymous observation identities",()=>{
+  const a={t:0,ball:[0,0,null],cars:[{id:"linked",p:[0,0,100]},{id:"anonymous",p:[100,200,0]}]};
+  const b={t:1000,ball:[200,0,300],cars:[{id:"linked",p:[200,100,200]},{id:"anonymous",p:[300,0,0]}]};
+  const actors=new Map([["anonymous",{tracked:false}]]);
+  assert.deepEqual(observedFrame([a,b],500,actors),{ball:[100,0,null],
+    cars:[{id:"linked",p:[100,50,150]},{id:"anonymous",p:[100,200,0]}]});
+  assert.equal(observedFrame([a,{...b,cut:true}],500,actors),null);
+  assert.equal(observedFrame([a,{...b,t:10000}],3000,actors),null);
+  assert.equal(observedFrame([a,b],4000,actors),null);
+  assert.deepEqual(observedFrame([a,{...b,t:4000}],2000,actors,4000).ball,[100,0,null]);
+});
 
 test("boost distribution pools reported seconds and preserves unavailable historical measurements", () => {
   assert.deepEqual(boostBands([{boostSamples:500},{boostBands:[1,2,7,0]},{boostBands:[0,4,1,5]}]),

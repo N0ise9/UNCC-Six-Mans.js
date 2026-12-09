@@ -18,6 +18,8 @@ Norm Companion App is an optional Windows tray app that records the selected pla
 
 Run `/rl analytics` in a stats-enabled Discord server or choose **Open server analytics** in a paired companion. The dashboard compares players and server benchmarks, charts scoring trends, and uses recorded boost, movement and contact data to suggest what to practice. Players can model changes in shot volume, finishing and boost use over the same amount of play.
 
+Open **Match walkthrough** to review an indexed match from anyone in the server. Pick the recording by Eastern date and time, then play or scrub through the synchronized overhead and 3D fields. Select an event above the timeline to jump to it. Select a coaching marker below it to see what a linked player could try and preview the projected movement on both fields. The walkthrough shows the cars, ball and height measurements available in that recording.
+
 Open **Play style → Spacing and rotation** to see a linked player's teammate spacing, distance to the nearest opponent, and time as the deepest defender across their matches. **Include other cars in match analysis** is on by default and requires both automatic replay saving and automatic import. Unlinked players contribute match context and stay anonymous.
 
 In **Series Gameplay**, one paired player can sync a private Six Mans replay for both teams. Norm checks the series window, team sizes and linked accounts. The tab shows team totals and individual breakdowns for linked players. Fully linked rosters also support live team capture.
@@ -379,11 +381,12 @@ GitHub Actions behavior:
 ## Troubleshooting
 
 When Norm saves new Rocket League telemetry, the console and packaged log show a `Data Sync` entry for each
-affected server with a UTC timestamp. Each player line lists their Discord ID, their username when available, and the new record count. Steam players also show their linked Steam ID and last available Steam profile name. Batched
+affected server with an Eastern timestamp (EST or EDT). Each person appears on one line with their Discord ID and
+their username when available. Steam players also show their linked Steam ID and last available Steam profile name. Batched
 uploads also show the number of batches and the total compressed bytes received. Empty polls and repeated
 deliveries produce no sync entry.
 
-Recurring failures to edit Discord messages, publish status updates, or reach a guild database have UTC timestamps.
+Recurring failures to edit Discord messages, publish status updates, or reach a guild database have Eastern timestamps.
 Norm logs each distinct cause once per operation and guild in a five-minute window. A successful attempt logs
 the failure count and elapsed time. For example, `ENOTFOUND` means the
 host could not resolve a name, while `UND_ERR_CONNECT_TIMEOUT` means it could not establish a connection in time.

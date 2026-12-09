@@ -62,7 +62,7 @@ export async function redeemAnalytics(req, db, origin) {
   return response;
 }
 
-function browserCredential(req) {
+export function browserCredential(req) {
   const guild = req.headers.get("X-Analytics-Guild");
   if (guild !== null && !snowflake(guild)) fail(400);
   const candidates = [];
@@ -173,7 +173,8 @@ export async function finishAnalytics(db, body) {
 
 export async function clearAnalytics(db, body) {
   if (!snowflake(body.guild) || (body.dataOnly !== undefined && typeof body.dataOnly !== "boolean")) fail(400);
-  const commands = [db.prepare("DELETE FROM analytics_snapshots WHERE guild=?").bind(body.guild)];
+  const commands = [db.prepare("DELETE FROM analytics_snapshots WHERE guild=?").bind(body.guild),
+    db.prepare("DELETE FROM walkthrough_jobs WHERE guild=?").bind(body.guild)];
   if (!body.dataOnly) commands.push(db.prepare("DELETE FROM analytics_access WHERE guild=?").bind(body.guild));
   await db.batch(commands);
   return json({});
