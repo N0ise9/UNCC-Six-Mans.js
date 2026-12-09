@@ -4,6 +4,7 @@ import { readSnapshot } from "./analytics-pages.mjs";
 import { formatDuration } from "./analytics-units.mjs";
 import { boostBandChart, fieldView } from "./analytics-field.mjs";
 import { teamView } from "./analytics-teams.mjs";
+import { seriesView } from "./analytics-series.mjs";
 import { coachView, coachPreview } from "./analytics-coach.mjs";
 
 const $ = id => document.getElementById(id);
@@ -17,6 +18,7 @@ const node = (tag, text, css) => {
 const option = (value, name) => new Option(name,value);
 const renderField = fieldView();
 const renderTeams = teamView();
+const renderSeries = seriesView();
 const renderCoach = coachView();
 let snapshot, viewer, selectedView = "overview", chart, loadSequence = 0, retryTimer;
 let duplicateNames = new Set(), rosterLimit = 10;
@@ -154,9 +156,17 @@ function render() {
   const state = selection();
   const {player,period} = state;
   const teams = selectedView === "teams";
-  $("player").closest("label").hidden = teams;
-  $("peer").closest("label").hidden = teams || selectedView === "coaching";
-  $("dashboard").classList.toggle("team-view", teams);
+  const series = selectedView === "series";
+  $("player").closest("label").hidden = teams || series;
+  $("peer").closest("label").hidden = teams || series || selectedView === "coaching";
+  $("dashboard").classList.toggle("team-view", teams || series);
+  if (series) {
+    $("profile-identity").hidden = true;
+    $("selection-summary").textContent = "Series Gameplay, " + $("period").selectedOptions[0].text + ".";
+    renderSeries(snapshot, period, label);
+    document.title = "Series Gameplay · " + snapshot.guild.name + " · Norm analytics";
+    return;
+  }
   if (teams) {
     $("profile-identity").hidden = true;
     $("selection-summary").textContent = "Team combinations, " + $("period").selectedOptions[0].text + ".";

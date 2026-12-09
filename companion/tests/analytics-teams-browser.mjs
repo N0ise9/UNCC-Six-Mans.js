@@ -61,7 +61,16 @@ players[0].recent = [
 players[1].months = [{month:"2026-12",goals:8,reported:{goals:4}}];
 for (const p of players) p.windows.quarter = {totals:{games:20,finished:0},reported:{},shooting:{games:0,shots:0,goals:0}};
 players[0].styles.quarter={boostSamples:40000,observedSeconds:40000,lowBoostSeconds:1,lowBoostPercent:0};
-const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,
+players[0].coachTeams.series = [{id:"prior",games:[{game:1,at:"2026-11-02T10:00:00Z",seconds:60,
+  aheadSeconds:30,medianRecoverySeconds:2,recoveryCount:2,kickoffs:1,nextKickoffShotsFor:1}]}];
+const seriesGameplay = [{id:"active",opened:reviewedAt,closed:null,teamSize:2,
+  roster:["1","2","3","4"].map((id,slot) => ({id,slot})), games:[0,1].map(i => ({
+    key:"g"+i,started:new Date(Date.parse(reviewedAt)+i*360000).toISOString(),live:true,replay:i===0,complete:i===0,
+    scores:{blue:1,orange:0},players:[{slot:0,scoreboard:{Goals:1,Saves:0,Shots:3,...(i===0?{Whiff:0,boostPickups:4}:{})},
+      movement:{averageSpeedKmh:50,speedSeconds:60,averageBoost:75,boostSeconds:60,positionSeconds:60,aheadSeconds:i?12:30}},
+      ...(i===0 ? [1,2,3].map(slot=>({slot,scoreboard:{Shots:1}})) : [])]
+  }))}];
+const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,seriesGameplay,seriesCount:1,
   generatedAt:"2026-12-08T12:00:00Z",players };
 const refreshed = structuredClone(snapshot);
 refreshed.generatedAt = "2026-12-08T12:06:00Z";
@@ -81,6 +90,23 @@ async function check(expectedTeams) {
   try {
     await waitForDashboard();
     const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
+    document.querySelector('[data-view="series"]').click();
+    verify(byId("series-select").options.length===2 && byId("series-status").textContent.includes("2 recognized games"),"server series and historical reviews");
+    verify(byId("series-scoreboards").textContent.includes("Orange team") && byId("series-scoreboards").textContent.includes("Keeper"),"show both rosters from one recording");
+    verify(byId("series-timeline").textContent.includes("Partial") && byId("series-trend").textContent.includes("-30 pp"),"early end coverage and later positional change");
+    verify(byId("series-pressure").childElementCount===1 && byId("series-pressure").textContent.includes("Blue 4 · Orange 2"),"shot shares require complete roster coverage");
+    verify(document.documentElement.scrollWidth<=innerWidth,"series tables and picker stay within the viewport");
+    change(byId("series-game"),"g0");
+    verify(byId("series-positions").textContent.includes("50 km/h") && byId("series-positions").textContent.includes("1 minute") &&
+      byId("series-scoreboards").querySelector("tbody tr").cells[2].textContent==="1","game-specific stats, pace and coverage");
+    verify(byId("series-mechanics").textContent.includes("Likely whiffs") &&
+      byId("series-mechanics").querySelector("tbody tr").cells[3].textContent==="0","observed zero in replay mechanics");
+    change(byId("series-game"),"g1");
+    verify(byId("series-mechanics-panel").hidden,"missing replay counts remain unavailable");
+    change(byId("series-select"),"prior");
+    verify(!byId("series-history-panel").hidden && byId("series-history").textContent.includes("2 seconds (2)"),"historical linked replay remains readable");
+    change(byId("series-select"),"active");
+    document.querySelector('[data-view="overview"]').click();
     change(byId("player"),"1"); change(byId("peer"),"2");
     byId("open-coaching").click();
     verify(!byId("coaching").hidden && byId("coach-plays").querySelectorAll("canvas").length===3,"review a real field path for three distinct plays");
@@ -308,7 +334,8 @@ test("team combinations, player habits and refreshed snapshots on desktop and mo
       if (part === 1 && (req.headers["x-analytics-request"] !== request || req.headers["x-analytics-guild"] !== report.guild.id)) {
         res.writeHead(409); return res.end("{}");
       }
-      return res.end(JSON.stringify({snapshot:{...report, players:part===0 ? report.players.slice(0,1) : report.players.slice(1)},
+      return res.end(JSON.stringify({snapshot:{...report,seriesGameplay:part===0 ? [] : report.seriesGameplay,
+        players:part===0 ? report.players.slice(0,1) : report.players.slice(1)},
         viewer:"1",part,parts:2,request}));
     }
     if (url.pathname === "/check.mjs") {

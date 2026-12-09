@@ -107,3 +107,13 @@ footer{justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-top:.7rem;f
 .coach-note{border-left:2px solid var(--sky);padding-left:.75rem;margin-top:.85rem;color:var(--ink)}
 .coach-findings h3{margin:.9rem 0 .4rem}
 @media(max-width:560px){.coach-entry{align-items:flex-start;flex-direction:column}.coach-findings{gap:0}.coach-plays{grid-template-columns:minmax(0,1fr)}}
+#series .panel-heading label{max-width:100%;min-width:0}
+#series .panel-heading select{min-width:0;max-width:100%}
+#series-scoreboards h3,#series-history h3{margin-top:1.2rem}
+#series-scoreboards h3:first-child{color:var(--sky)}
+#series-scoreboards h3:not(:first-child){color:var(--accent)}
+#series-scoreboards tbody tr:last-child{font-weight:700;border-top:2px solid var(--line)}
+#series tbody th{color:var(--ink)}
+.series-pressure-row{display:grid;grid-template-columns:auto minmax(2rem,1fr) auto;align-items:center;gap:.8rem;margin:.65rem 0;font-size:.85rem;font-variant-numeric:tabular-nums}
+.series-pressure-bar{display:flex;height:.55rem;border-radius:.25rem;overflow:hidden;background:var(--line)}
+.series-pressure-bar .blue{background:var(--sky)}.series-pressure-bar .orange{background:var(--accent)}

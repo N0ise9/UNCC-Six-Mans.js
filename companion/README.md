@@ -102,6 +102,8 @@ From a configured, enabled server, a **Bot Admin** can run `/rl inspect password
 
 In the `norm_stats` schema, find a player in `members` by `guild_id`, `discord_username`, or `discord_id`. For a linked Steam account, `steam_name` is the last available Steam profile name and `player_id` contains the Steam ID. Names can change. Use the member row's stable `id` to filter `capture_summaries` by `member_id` for the last live scoreboard, sample time, and completion flag. The replay-derived scoreboard and replay start time are in `replay_summaries` under the same member ID. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
 
+For a series, filter `gameplay_series` by guild and the original Active Match post ID (`series_id`). The same keys identify its roster in `gameplay_roster` and its observed games in `gameplay_games`. Use a game’s `game_key` and a player’s roster `slot` to find their counters in `gameplay_player_summaries` or their sampled telemetry in `gameplay_player_frames`.
+
 Norm gets Discord usernames from Discord and looks up Steam names using the linked primary Steam ID. Existing pairings pick up names in the background. Players can keep using the same companion. If a name is unavailable, the ID still identifies the account. The host can optionally set `STEAM_WEB_API_KEY` to use Valve's player summaries API. Without a key, Norm checks the public Steam Community profile.
 
 ## Companion updates

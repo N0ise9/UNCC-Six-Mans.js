@@ -112,7 +112,8 @@ export async function nextAnalyticsJob(db) {
 export async function finishAnalytics(db, body) {
   const { guild, request, snapshot, part = 0, parts = 1 } = body;
   if (!snowflake(guild) || !uuid(request) || !(snapshot === null ||
-    (object(snapshot) && snapshot.version === 1 && snapshot.guild?.id === guild && Array.isArray(snapshot.players)))) fail(400);
+    (object(snapshot) && snapshot.version === 1 && snapshot.guild?.id === guild && Array.isArray(snapshot.players) &&
+      (snapshot.seriesGameplay === undefined || Array.isArray(snapshot.seriesGameplay))))) fail(400);
   if (!Number.isInteger(parts) || parts < 1 || parts > 128 || !Number.isInteger(part) || part < 0 || part >= parts) fail(400);
   const time = now();
   if (snapshot === null) {
@@ -126,6 +127,7 @@ export async function finishAnalytics(db, body) {
   // Every part repeats the same report metadata. A different generation or report cannot be spliced into this one.
   const metadata = { ...snapshot };
   delete metadata.players;
+  delete metadata.seriesGameplay;
   const data = JSON.stringify(snapshot);
   const [manifest, digest] = await Promise.all([hashText(JSON.stringify(metadata)), hashText(data)]);
   await db.batch([

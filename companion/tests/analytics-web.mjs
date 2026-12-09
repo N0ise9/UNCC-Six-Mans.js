@@ -162,4 +162,22 @@ test("server comparisons use all snapshot pages from the same guild and viewer",
   await assert.rejects(readSnapshot(duplicate,async () => { throw Error("Unexpected paging"); }),/Duplicate player/);
   const old = {viewer:"alex",snapshot:page().snapshot};
   assert.equal(await readSnapshot(old,() => {throw Error("Unexpected paging");}),old);
+  const seriesPage = part => {
+    const p = page(part);
+    p.snapshot.seriesCount = 2;
+    p.snapshot.seriesGameplay = part === 1 ? [] : [{id:"series-"+part}];
+    return p;
+  };
+  const seriesReport = await readSnapshot(seriesPage(0), async part => seriesPage(part));
+  assert.deepEqual(seriesReport.snapshot.seriesGameplay.map(s=>s.id),["series-0","series-2"]);
+  await assert.rejects(readSnapshot(seriesPage(0),async part => {
+    const p=seriesPage(part);
+    if(part===2) p.snapshot.seriesGameplay=p.snapshot.seriesGameplay.map(()=>({id:"series-0"}));
+    return p;
+  }),/Duplicate series/);
+  await assert.rejects(readSnapshot(seriesPage(0),async part => {
+    const p=seriesPage(part);
+    p.snapshot.seriesGameplay=[];
+    return p;
+  }),/Incomplete series/);
 });

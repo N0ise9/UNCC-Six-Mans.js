@@ -452,47 +452,6 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
       chemistry,
       "Needs synchronized same-team recordings from at least two paired players. Whole-team exposure needs everyone on that side."
     );
-  const series = section(
-    "Best-of-five adjustments",
-    "Compare explicitly linked games in order. Use /rl seriesgame in Discord to label your own synced replay."
-  );
-  let shown = 0;
-  for (const entry of player.coachTeams?.series ?? []) {
-    const all = inScope(entry.games, period, snapshot.generatedAt, size).sort((a, b) => a.game - b.game);
-    if (!all.length) continue;
-    series.append(
-      n("h3", "Series · " + stamp(all[0].at)),
-      table(
-        ["Game", "Observed play", "Ahead of ball", "Median recovery", "First kickoff shot by your team"],
-        all.map((g) => [
-          g.game,
-          formatDuration(g.seconds),
-          ratio(Math.round(g.aheadSeconds), Math.round(g.seconds)),
-          Number.isFinite(g.medianRecoverySeconds)
-            ? formatDuration(g.medianRecoverySeconds) + " (" + g.recoveryCount + ")"
-            : "—",
-          ratio(g.nextKickoffShotsFor, g.kickoffs),
-        ])
-      )
-    );
-    const first = all.find((g) => g.game === 1),
-      later = all.filter((g) => g.game > 1 && g.seconds > 0),
-      laterSeconds = sum(later, "seconds");
-    if (first?.seconds > 0 && laterSeconds)
-      series.append(
-        n(
-          "p",
-          "You were ahead of the ball for " +
-            num((100 * first.aheadSeconds) / first.seconds) +
-            "% of observed play in Game 1 and " +
-            num((100 * sum(later, "aheadSeconds")) / laterSeconds) +
-            "% in the other linked games. Compare how early you turned back as the series progressed.",
-          "coach-note"
-        )
-      );
-    shown++;
-  }
-  if (!shown) empty(series, "Linked games will appear here, including observed play from games called early.");
 }
 export function coachView() {
   let draw;

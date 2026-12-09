@@ -42,6 +42,7 @@
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
           <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
+          <button type="button" data-view="series" aria-controls="series" aria-pressed="false">Series Gameplay</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
           <button type="button" data-view="field" aria-controls="field" aria-pressed="false">Field map</button>
           <button type="button" data-view="scenarios" aria-controls="scenarios" aria-pressed="false">What if?</button>
@@ -147,6 +148,44 @@
             <div id="coach-plays" class="coach-plays" aria-live="polite"></div>
           </section>
           <div id="coach-findings" class="coach-findings"></div>
+        </section>
+        <section id="series" aria-label="Series Gameplay" hidden>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>Series Gameplay</h2><p>Explore the teams, games and players in a Norm series.</p></div>
+              <label class="compact" for="series-select">Series<select id="series-select"></select></label>
+            </div>
+            <p id="series-status" class="caption" role="status"></p>
+            <div id="series-timeline"></div>
+          </section>
+          <div id="series-detail" hidden>
+            <section class="panel" id="series-pressure-panel" hidden>
+              <h2>Shot pressure by game</h2><p class="caption">Share of credited shots for each Norm team. A game appears when every roster slot reported shots for both sides.</p>
+              <div id="series-pressure"></div>
+            </section>
+            <section class="panel">
+              <div class="panel-heading"><h2>Team and player stats</h2>
+                <label class="compact" for="series-game">Show<select id="series-game"></select></label>
+              </div>
+              <p id="series-coverage" class="caption"></p>
+              <div id="series-scoreboards"></div>
+            </section>
+            <section class="panel" id="series-position-panel" hidden>
+              <h2>Positioning and pace</h2><p class="caption" id="series-position-note"></p>
+              <div id="series-positions"></div>
+            </section>
+            <section class="panel" id="series-trend-panel" hidden>
+              <h2>How positioning changed</h2><p class="caption">Time ahead of the ball in the first recorded game compared with later games, weighted by measured playtime.</p>
+              <div id="series-trend"></div>
+            </section>
+            <section class="panel" id="series-mechanics-panel" hidden>
+              <h2>Replay mechanics and boost pickups</h2><p class="caption">Counts come from saved replays. A zero means the replay measured the event and found none. A dash means it supplied no count.</p>
+              <div id="series-mechanics"></div>
+            </section>
+            <section class="panel" id="series-history-panel" hidden>
+              <h2>Linked replay review</h2><p class="caption">Measurements from player-linked replays, using the game numbers assigned at the time.</p>
+              <div id="series-history"></div>
+            </section>
+          </div>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>
           <section class="panel scenario-panel"><div class="panel-heading"><div><h2>What if?</h2><p>Change an input to see what it would mean over the same amount of play.</p></div>
