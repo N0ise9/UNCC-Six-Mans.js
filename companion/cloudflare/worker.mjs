@@ -13,12 +13,16 @@ const MAX_EXPANDED = 32 * 1024 * 1024;
 const MAX_PULL = Math.floor(1.8 * 1024 * 1024);
 const MAX_DAILY = 10000;
 const DEVICE_DAILY = 480;
+const DAY = 86400;
 // The emulated D1 costs are 4 rows for insertion and 4 for receipt + removal. Reserve
 // one extra deletion write, even for last night's backlog, and leave 10k/day for other work.
 const WRITE_BUDGET = 90000;
+// Use the D1 statement's clock for admission and its insert trigger, including requests in flight at midnight.
+const utcDay = `unixepoch()/${DAY}`;
+const withinDailyBudget = `(l.utc_day<>${utcDay} OR l.accepted<?) AND (q.utc_day<>${utcDay} OR q.accepted<?)
+  AND (CASE WHEN q.work_day=${utcDay} THEN q.charged ELSE 0 END)+4+(q.pending_count+1)*5<=?`;
 const MAX_WAITING = 260 * 1024 * 1024;
 const DEVICE_WAITING = 32 * 1024 * 1024;
-const DAY = 86400;
 const TTL = DAY;
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -37,7 +41,7 @@ function terminalResponse(previous, hash) {
   return json({ status: previous.status }, previous.status === "committed" ? 200 : 422);
 }
 const queryLink = (db, tokenHash) => db.prepare(
-  "SELECT link, receipts, utc_day, accepted, bytes_waiting FROM links WHERE token=?").bind(tokenHash).first();
+  "SELECT link, receipts FROM links WHERE token=?").bind(tokenHash).first();
 
 async function upload(req, db, device, tokenHash, id, format) {
   if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/gzip" || req.headers.has("Content-Encoding")) fail(415);
@@ -50,33 +54,35 @@ async function upload(req, db, device, tokenHash, id, format) {
   const previous = terminal(device.receipts, id);
   if (previous) return terminalResponse(previous, hash);
   if ((format === 7 || format === 8) && !(await readSeriesScopes(db, device.link)).length) fail(403);
-  const time = now(), day = Math.floor(time / DAY);
   // D1.bind expands a Buffer into a JS number array. Native hex encoding avoids that CPU
   // cost, and two halves fit D1's 2,000,000-byte bound-string limit.
   // The single guarded insert and triggers account for races among revocation, retries and other devices.
   const inserted = await db.prepare(`
     INSERT INTO pending(link,batch,created,digest,replay_only,replay_summary,replay_mechanics,format_version,body)
-    SELECT l.link,?,?,?,?,?,?,?,CAST(unhex(?) || unhex(?) AS BLOB) FROM links l CROSS JOIN queue_budget q
+    SELECT l.link,?,unixepoch(),?,?,?,?,?,CAST(unhex(?) || unhex(?) AS BLOB) FROM links l CROSS JOIN queue_budget q
     WHERE l.token=? AND q.id=1 AND l.bytes_waiting+?<=? AND q.bytes_waiting+?<=?
-      AND (l.utc_day<>? OR l.accepted<?) AND (q.utc_day<>? OR q.accepted<?)
-      AND (CASE WHEN q.work_day=? THEN q.charged ELSE 0 END)+4+(q.pending_count+1)*5<=?
+      AND ${withinDailyBudget}
       AND instr(l.receipts,?)=0 AND instr(l.receipts,?)=0
     ON CONFLICT(link,batch) DO NOTHING RETURNING batch`)
-    .bind(id, time, hash, Number(format > 1), Number(format === 3), Number(format === 4), format,
+    .bind(id, hash, Number(format > 1), Number(format === 3), Number(format === 4), format,
       body.toString("hex", 0, 524288), body.toString("hex", 524288),
       tokenHash, body.length, DEVICE_WAITING, body.length, MAX_WAITING,
-      day, DEVICE_DAILY, day, MAX_DAILY, day, WRITE_BUDGET, "|C" + id, "|R" + id).first();
+      DEVICE_DAILY, MAX_DAILY, WRITE_BUDGET, "|C" + id, "|R" + id).first();
   if (inserted) return json({ status: "pending" }, 202);
-  const current = await queryLink(db, tokenHash);
+  const current = await db.prepare(`SELECT l.receipts,p.digest,${queuedFormat} AS format,
+    CASE WHEN q.id IS NULL OR (${withinDailyBudget}) THEN 0 ELSE ${DAY} - (unixepoch()%${DAY}) END AS daily_wait
+    FROM links l LEFT JOIN queue_budget q ON q.id=1
+    LEFT JOIN pending p ON p.link=l.link AND p.batch=? WHERE l.token=?`)
+    .bind(DEVICE_DAILY, MAX_DAILY, WRITE_BUDGET, id, tokenHash).first();
   if (!current) throw new DeviceError();
   const finished = terminal(current.receipts, id);
   if (finished) return terminalResponse(finished, hash);
-  const waiting = await db.prepare(`SELECT digest,${queuedFormat} AS format FROM pending WHERE link=? AND batch=?`).bind(device.link, id).first();
-  if (waiting) {
-    if (waiting.digest !== hash || waiting.format !== format) fail(409);
+  if (current.digest) {
+    if (current.digest !== hash || current.format !== format) fail(409);
     return json({ status: "pending" }, 202);
   }
-  // Client retains its file through capacity limits, daily rollover and temporary outages.
+  if (current.daily_wait) return json({ error: "daily_upload_limit" }, 429, current.daily_wait);
+  // Pending bytes can be freed by the next host acknowledgement.
   fail(429, 300);
 }
 

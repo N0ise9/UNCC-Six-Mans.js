@@ -41,6 +41,7 @@ namespace NormCompanion
         private string receiptCursor;
         private string owner, capture;
         private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck, nextMechanicsCheck, nextBoostCheck, nextCoachingCheck;
+        private DateTime dailyUploadReset;
         private bool pairing, disposed;
         private int nextReplayLane;
         private SeriesScope[] seriesScopes = new SeriesScope[0];
@@ -93,7 +94,11 @@ namespace NormCompanion
                 {
                     string detail = "";
                     if (queue != null && queue.Ready.Count + queue.Raw.Count > 0)
+                    {
+                        if (dailyUploadReset > DateTime.UtcNow)
+                            detail += " Daily upload limit reached. Uploads resume at " + dailyUploadReset.ToLocalTime().ToString("g") + " local time.";
                         detail += " " + (queue.Ready.Count + queue.Raw.Count) + " queued for upload.";
+                    }
                     if (queue != null && queue.Sent.Count > 0)
                         detail += " " + queue.Sent.Count + " awaiting confirmation.";
                     if (queue != null && queue.Rejected > 0)
@@ -373,6 +378,7 @@ namespace NormCompanion
                 DateTime maxPace = DateTime.UtcNow + uploadInterval;
                 nextUpload = due < maxPace ? due : maxPace; // Migrate the previous four-minute spacing.
                 retryAfter = ReadDue(saved, ".backoff");
+                dailyUploadReset = ReadDue(saved, ".upload-reset");
                 localLoss = File.Exists(Path.Combine(directory, "trimmed"));
                 message = saved.SelfReported ? "Paired with your self-reported Epic ID." : "Private sync is paired.";
                 if (retryAfter > DateTime.UtcNow) message = RetryMessage();
@@ -402,7 +408,7 @@ namespace NormCompanion
 
         private string NextBatch(Device active, DateTime now)
         {
-            if (now < retryAfter || now < nextUpload || queue.Sent.Count >= PendingTotalLimit) return null;
+            if (now < retryAfter || now < nextUpload || now < dailyUploadReset || queue.Sent.Count >= PendingTotalLimit) return null;
             // Live filenames start with a timestamp and sort ahead of replay files.
             string candidate = queue.Ready.Min;
             if (candidate == null || !CaptureOutbox.IsReplay(candidate)) return candidate;
@@ -601,17 +607,20 @@ namespace NormCompanion
 
         private async Task<bool> HandleStatusAsync(Device active, HttpResponseMessage reply, string uploadPath = null)
         {
-            bool invalidDevice = false;
-            if (reply.StatusCode == HttpStatusCode.Unauthorized)
+            bool invalidDevice = false, dailyUploadLimit = false;
+            if (reply.StatusCode == HttpStatusCode.Unauthorized || ((int)reply.StatusCode == 429 && uploadPath != null))
             {
                 try
                 {
                     var error = await ResponseJson(reply).ConfigureAwait(false);
                     object code, version;
-                    invalidDevice = error.TryGetValue("error", out code) && Object.Equals(code, "invalid_device") &&
-                        error.TryGetValue("protocol", out version) && Object.Equals(version, 2);
+                    if (error.TryGetValue("error", out code))
+                    {
+                        invalidDevice = Object.Equals(code, "invalid_device") && error.TryGetValue("protocol", out version) && Object.Equals(version, 2);
+                        dailyUploadLimit = Object.Equals(code, "daily_upload_limit");
+                    }
                 }
-                catch (Exception) { /* An intermediary can return an HTML error, including a generic 401. */ }
+                catch (Exception) { /* Older relays and intermediaries can return errors without a JSON code. */ }
             }
             lock (gate)
             {
@@ -689,6 +698,14 @@ namespace NormCompanion
                         if (delay > TimeSpan.Zero)
                         {
                             var due = now.UtcDateTime.AddTicks(Math.Min(delay.Ticks, DateTime.MaxValue.Ticks - now.Ticks - 1));
+                            if (dailyUploadLimit)
+                            {
+                                // This quota applies to new uploads. Receipts for accepted batches can still be collected.
+                                dailyUploadReset = due;
+                                SaveDue(active, ".upload-reset", due);
+                                message = "Private sync connected.";
+                                return false;
+                            }
                             if (due > retryAfter) retryAfter = due;
                         }
                     }
@@ -819,7 +836,7 @@ namespace NormCompanion
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
             File.Delete(Path.Combine(directory, "trimmed"));
-            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "retained", "proof", "tmp", "pace", "backoff", "replayqueued", "seriesstart", "context-choice" })
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "retained", "proof", "tmp", "pace", "backoff", "upload-reset", "replayqueued", "seriesstart", "context-choice" })
                 foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 
@@ -841,6 +858,7 @@ namespace NormCompanion
             capture = receiptCursor = null;
             pairing = localLoss = false;
             nextUpload = lastReceipt = retryAfter = nextSummaryCheck = nextMechanicsCheck = nextBoostCheck = nextCoachingCheck = DateTime.MinValue;
+            dailyUploadReset = DateTime.MinValue;
             nextReplayLane = 0;
             message = status;
             try

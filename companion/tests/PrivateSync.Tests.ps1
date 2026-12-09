@@ -257,6 +257,27 @@ try {
     WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -File | Where-Object Extension -in '.gz','.sent','.committed').Count -eq 0 } 'confirmed spatial and header backlog'
     $newPuts = @(Get-Content $bulkLog | Select-Object -Skip $uploads.Count)
     if ($newPuts.Count -ne 18 -or @($newPuts | Sort-Object -Unique).Count -ne 18) { throw 'Lost or duplicated a context batch' }
+
+    $beforeQuota = @(Get-Content $bulkLog).Count
+    [NormCompanion.OutboxTests]::SeedContextBacklog($bulkDir,$sync)
+    $sync.Dispose()
+    Mode 'backlog-daily'
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor { $sync.StatusMessage -like '*daily upload limit*resume at * local time*17 queued for upload*1 awaiting confirmation*' } 'daily quota with one earlier receipt pending'
+    $status = $sync.StatusMessage
+    $quotaDetails = $status.Substring($status.IndexOf('Daily upload limit'))
+    $sync.Dispose()
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    if (-not $sync.StatusMessage.EndsWith($quotaDetails)) { throw 'Restart lost the daily quota explanation or resume time' }
+    Mode 'backlog-drain'
+    WaitFor { $sync.StatusMessage -like '*daily upload limit*17 queued for upload*' -and
+        @(Get-ChildItem -LiteralPath $bulkDir -Filter '*.sent').Count -eq 0 } 'receipt confirmed during daily upload pause'
+    WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -File | Where-Object Extension -in '.gz','.sent','.committed').Count -eq 0 } 'automatic uploads after the quota reset'
+    $afterQuota = @(Get-Content $bulkLog | Select-Object -Skip $beforeQuota)
+    if ((Test-Path (Join-Path $root 'early-quota-put')) -or $afterQuota.Count -ne 18 -or
+        @($afterQuota | Sort-Object -Unique).Count -ne 18 -or $sync.StatusMessage -like '*daily upload limit*') {
+        throw 'Daily quota recovery uploaded early, lost or duplicated batches, or kept an expired status'
+    }
     [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))
     [NormCompanion.CaptureCleanupTests]::Run((Join-Path $root 'cleanup'))
     'Windows private sync passed cross-game batching, confirmed recording cleanup, durable receipts, migrations and 120 Hz buffering.'

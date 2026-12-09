@@ -149,7 +149,9 @@ Get-Content -Raw companion/database/05-self-reported.sql | docker exec -i NormPl
 Get-Content -Raw companion/database/06-profile-names.sql | docker exec -i NormPlayerStats psql -X -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
-Thirty continuously active devices produce 8,640 five-minute live uploads in a day when each interval fits in a single batch. Replays share the same limits of 480 new batches per device and 10,000 installation-wide per UTC day. A companion with a backlog can send a batch every eight seconds while space is available. It reserves room for live play and shows how many batches are waiting for Norm to confirm. Norm checks the relay once a minute and drains additional pages when a backlog exists. Monitor **Workers & Pages** for request/CPU metrics and **D1** for actual rows read, rows written, and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+Thirty continuously active devices produce 8,640 five-minute live uploads in a day when each interval fits in a single batch. Replays share the same limits of 480 new batches per device and 10,000 installation-wide per UTC day. One replay can use several batches. When the relay reaches a daily upload limit, the companion keeps the remaining batches, shows the reset time in your local time zone, and resumes automatically at midnight UTC. It continues checking for confirmation of earlier uploads during the wait.
+
+A companion with a backlog can send a batch every eight seconds while space is available. It reserves room for live play and shows how many batches are waiting for Norm to confirm. Norm checks the relay once a minute and drains additional pages when a backlog exists. Monitor **Workers & Pages** for request/CPU metrics and **D1** for actual rows read, rows written, and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
 
 ### Optional Epic sign-in
 

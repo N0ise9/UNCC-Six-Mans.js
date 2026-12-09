@@ -74,17 +74,40 @@ try {
   const large = await ask("/v2/admin/pull", {});
   assert.equal(large.more, true); assert.equal(large.items.length, 1);
   assert.deepEqual(Buffer.from(large.items[0].body, "base64"), bigBody);
+  const dailyLimit = async () => {
+    const before = Math.floor(Date.now()/1000);
+    const response = await req("/v2/batches/" + randomUUID(), body, token, "PUT");
+    const after = Math.floor(Date.now()/1000);
+    const midnight = (Math.floor(before/86400) + 1) * 86400;
+    assert.equal(response.status, 429);
+    assert.deepEqual(await response.json(), { error: "daily_upload_limit" });
+    const delay = Number(response.headers.get("retry-after"));
+    assert.ok(delay >= Math.max(1, midnight - after) && delay <= midnight - before);
+  };
   await db.prepare("UPDATE queue_budget SET accepted=10000 WHERE id=1").run();
-  await batch(randomUUID(), body, token, 429);
+  await dailyLimit();
+  await batch(large.items[0].id, bigBody, token, 202);
+  await batch(large.items[0].id, body, token, 409);
+  assert.equal((await batch(id, body, token, 200)).status, "committed");
   await db.prepare("UPDATE queue_budget SET utc_day=-1 WHERE id=1").run();
   await batch(randomUUID(), body, token, 202);
   // Simulate cross-midnight pending backlog near the reserved limit. Retiring these is
   // allowed; even if today's accepted count is low the relay does not spend their reserve.
   await db.prepare("UPDATE queue_budget SET charged=89980 WHERE id=1").run();
-  await batch(randomUUID(), body, token, 429);
-  await db.prepare("UPDATE queue_budget SET charged=0 WHERE id=1").run();
+  await dailyLimit();
+  await db.prepare("UPDATE queue_budget SET work_day=-1 WHERE id=1").run();
+  await batch(randomUUID(), body, token, 202);
   await db.prepare("UPDATE links SET accepted=480 WHERE link=?").bind(owner.link).run();
-  await batch(randomUUID(), body, token, 429);
+  await dailyLimit();
+  assert.deepEqual((await ask("/v2/receipts", { ids: [id] }, token)).committed, [id]);
+  await db.prepare("UPDATE links SET utc_day=-1 WHERE link=?").bind(owner.link).run();
+  await batch(randomUUID(), body, token, 202);
+  await db.prepare("UPDATE queue_budget SET bytes_waiting=bytes_waiting+? WHERE id=1").bind(260*1024*1024).run();
+  const full = await req("/v2/batches/" + randomUUID(), body, token, "PUT");
+  assert.equal(full.status, 429);
+  assert.equal(full.headers.get("retry-after"), "300");
+  assert.notEqual((await full.json()).error, "daily_upload_limit");
+  await db.prepare("UPDATE queue_budget SET bytes_waiting=bytes_waiting-? WHERE id=1").bind(260*1024*1024).run();
   await ask("/v1/admin/revoke", { link: owner.link });
   await batch(id, body, token, 401);
   await ask("/v1/admin/enroll", owner, admin, 403);

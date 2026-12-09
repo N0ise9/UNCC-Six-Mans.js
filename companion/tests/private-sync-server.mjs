@@ -8,6 +8,7 @@ const server = createRelay({ filename: ":memory:", adminKey: process.env.NORM_SY
 const [handleRequest] = server.listeners("request");
 server.removeListener("request", handleRequest);
 let analyticsRequests = 0;
+let dailyUploadAttempts = 0, dailyResetTime = 0;
 const pendingSummaries = new Set();
 const pendingScoreboards = new Set();
 server.on("request", (req, res) => {
@@ -57,6 +58,13 @@ server.on("request", (req, res) => {
       ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/", "/v5/replay-batches/",
         "/v9/context-batches/", "/v10/context-batches/"].some(prefix => req.url.startsWith(prefix))) {
     req.resume();
+    if (Date.now() < dailyResetTime) appendFileSync(join(directory, "early-quota-put"), req.url + "\n");
+    if (mode === "backlog-daily" && ++dailyUploadAttempts === 2) {
+      const delay = 6;
+      dailyResetTime = Date.now() + delay * 1000;
+      return res.writeHead(429, {"Content-Type":"application/json", "Retry-After":String(delay)})
+        .end(JSON.stringify({error:"daily_upload_limit"}));
+    }
     const summary = req.url.startsWith("/v3/"), mechanics = req.url.startsWith("/v4/"), boosts = req.url.startsWith("/v5/");
     if (req.url.startsWith("/v10/")) {
       if (mode === "backlog-positions-only") {
