@@ -16,8 +16,40 @@ namespace NormCompanion
         private static void Main(string[] args)
         {
             if (CompanionUpdater.RunHelperIfRequested(args)) return;
-            bool startInTray = args.Length == 1 && args[0] == "--norm-updated-tray";
+            bool signIn = args.Length == 1 && args[0] == WindowsStartup.SignInArgument;
+            bool startInTray = signIn || (args.Length == 1 && args[0] == "--norm-updated-tray");
             if (!startInTray && !BrowserLaunch.Accepts(args)) return;
+            string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Norm Companion");
+            if (!startInTray) { RunCompanion(args, dataRoot, false, false); return; }
+            try
+            {
+                // A background launch must not open WinForms' unhandled-exception dialog.
+                // Exiting also lets the update helper roll back a build that couldn't start.
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+                RunCompanion(args, dataRoot, true, signIn);
+            }
+            catch (Exception ex)
+            {
+                Environment.ExitCode = 1;
+                try
+                {
+                    Directory.CreateDirectory(dataRoot);
+                    File.WriteAllText(Path.Combine(dataRoot, "last-background-error.txt"),
+                        DateTime.UtcNow.ToString("O") + " " + ex.GetType().Name);
+                }
+                catch (Exception) { /* Startup may have failed because the profile cannot be written. */ }
+            }
+        }
+
+        private static void RunCompanion(string[] args, string dataRoot, bool startInTray, bool signIn)
+        {
+            var startup = new WindowsStartup(Registry.CurrentUser, Application.ExecutablePath);
+            if (signIn)
+            {
+                // A stale command can already be queued when the player disables startup or moves the app.
+                try { if (!startup.RegisteredForThisCopy()) return; }
+                catch (Exception ex) { if (WindowsStartup.RegistryUnavailable(ex)) return; throw; }
+            }
             string handoff = args.Length == 1 ? BrowserLaunch.VerifiedHandoff(args[0]) : null;
             bool firstInstance;
             using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\NormCompanion.Open"))
@@ -35,9 +67,8 @@ namespace NormCompanion
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
-                    string dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Norm Companion");
                     using (var window = new CompanionWindow(dataRoot, updater: CompanionUpdater.CreateDefault(), startInTray: startInTray,
-                        replayKeySender: ReplaySaveKey.TryHold))
+                        replayKeySender: ReplaySaveKey.TryHold, startup: startup, fromSignIn: signIn))
                     {
                         // Create the handle on the UI thread before a second launch can request the window.
                         if (window.Handle == IntPtr.Zero) return;
@@ -54,9 +85,9 @@ namespace NormCompanion
                                 catch (InvalidOperationException) { /* The window has closed. */ }
                             }))
                             {
-                                window.Shown += (s, e) => CompanionUpdater.SignalReady();
-                                if (handoff != null) window.Shown += (s, e) => window.OpenVerification(handoff);
-                                Application.Run(window);
+                                window.CompanionStarted += (s, e) => CompanionUpdater.SignalReady();
+                                if (handoff != null) window.CompanionStarted += (s, e) => window.OpenVerification(handoff);
+                                window.RunCompanion();
                             }
                         }
                         finally { wait.Unregister(null); }
@@ -120,10 +151,15 @@ namespace NormCompanion
         private bool changingOwner;
         private bool accountBusy;
         private bool resourcesDisposed;
+        private readonly WindowsStartup windowsStartup;
+        private bool StartsWithWindows { get; set; }
+        private bool started;
+        internal event EventHandler CompanionStarted;
 
         internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<GameLauncher, string, bool, string> discoverConfig = null,
             Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false,
-            Func<Keys,Func<bool>,CancellationToken,bool> replayKeySender = null)
+            Func<Keys,Func<bool>,CancellationToken,bool> replayKeySender = null,
+            WindowsStartup startup = null, bool fromSignIn = false)
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
@@ -132,11 +168,13 @@ namespace NormCompanion
             this.updater = updater;
             captureStatusText = status.Text;
             resumeInTray = startInTray;
-            if (resumeInTray)
+            if (resumeInTray) ShowInTaskbar = false;
+            windowsStartup = startup;
+            try
             {
-                Opacity = 0;
-                ShowInTaskbar = false;
+                StartsWithWindows = fromSignIn || startup == null || startup.Restore();
             }
+            catch (Exception ex) { if (!WindowsStartup.RegistryUnavailable(ex)) throw; }
             ClientSize = new Size(650, 488);
             MinimumSize = SizeFromClientSize(new Size(410, 365));
             settingsDirectory = dataRoot;
@@ -169,6 +207,7 @@ namespace NormCompanion
                 playerId = sync.PairedPlayerId ?? playerId;
             }
             catch (Exception) { syncStatus.Text = "Private sync unavailable. Captures stay on this device."; }
+            InitializeRetentionOption();
             if (sync != null)
             {
                 replays = new ReplayImporter(settingsDirectory, ReplayImporter.DefaultFolder(),
@@ -183,13 +222,45 @@ namespace NormCompanion
             displayTimer.Interval = 400;
             displayTimer.Tick += (s, e) => RefreshView();
             VisibleChanged += (s, e) => { displayTimer.Enabled = Visible && !exiting; if (Visible) RefreshView(); };
-            Shown += async (s, e) =>
+            Shown += (s, e) => StartCompanion();
+            CompanionStarted += async (s, e) =>
             {
-                if (resumeInTray) Hide();
                 StartUpdateChecks();
                 await ConfigureAsync(initialConfigPath);
                 await RestartCollectorAsync();
             };
+        }
+
+        private void SetStartsWithWindows(bool selected)
+        {
+            if (windowsStartup != null) windowsStartup.SetEnabled(selected);
+            StartsWithWindows = selected;
+        }
+
+        private void StartCompanion()
+        {
+            if (started || exiting) return;
+            started = true;
+            if (CompanionStarted != null) CompanionStarted(this, EventArgs.Empty);
+        }
+
+        internal void RunCompanion()
+        {
+            if (!resumeInTray) { Application.Run(this); return; }
+            // Application.Run(form) always shows its main form. A tray launch needs only
+            // a message loop and a hidden handle for the collector, updater and Open requests.
+            using (var context = new ApplicationContext())
+            {
+                FormClosedEventHandler closed = (s, e) => context.ExitThread();
+                FormClosed += closed;
+                try
+                {
+                    if (Handle == IntPtr.Zero) return;
+                    BeginInvoke(new Action(StartCompanion));
+                    Application.Run(context);
+                }
+                finally { FormClosed -= closed; }
+            }
         }
 
         private static Label TextLabel(string text)
@@ -217,7 +288,6 @@ namespace NormCompanion
             {
                 resumeInTray = false;
                 ShowInTaskbar = true;
-                Opacity = 1;
             }
             Show();
             WindowState = FormWindowState.Normal;
@@ -545,7 +615,7 @@ namespace NormCompanion
                     "Pair this PC with " + confirmed.PlayerId + " and sync future recordings to " +
                     relay.Authority + " when this account appears in a match?" + Environment.NewLine + Environment.NewLine +
                     "Anyone in your paired Discord server can ask about your stats and play style. " +
-                    "After Norm saves a full recording, the companion removes its copy from this PC.", Text, MessageBoxButtons.YesNo,
+                    PairingDialog.RecordingNotice(sync.KeepSyncedRecordings), Text, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 // The previous listener must finish before new device credentials can accept any records.
                 changingOwner = true;
@@ -614,7 +684,7 @@ namespace NormCompanion
         private async Task PairAsync()
         {
             if (sync == null || accountBusy || String.IsNullOrWhiteSpace(playerId)) return;
-            string pairingString = PairingDialog.Prompt(this);
+            string pairingString = PairingDialog.Prompt(this, sync.KeepSyncedRecordings);
             if (String.IsNullOrWhiteSpace(pairingString) || exiting) return;
             accountBusy = true;
             UpdateButtons();
@@ -801,7 +871,13 @@ namespace NormCompanion
 
         private void ShowProblem(string message, Exception ex)
         {
-            if (!exiting) MessageBox.Show(this, message + Environment.NewLine + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (exiting) return;
+            if (resumeInTray)
+            {
+                syncStatus.Text = message + ". " + ex.Message;
+                return;
+            }
+            MessageBox.Show(this, message + Environment.NewLine + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 }

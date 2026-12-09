@@ -30,6 +30,7 @@ namespace NormCompanion
             try
             {
                 CheckBrowserLaunch();
+                CheckWindowsStartup(directory.FullName);
                 ReplaySaveKeyTests.Check();
                 UpdateDownloadTests.Run(directory.FullName);
                 const string epic = "Epic|00112233445566778899aabbccddeeff|0";
@@ -145,6 +146,35 @@ namespace NormCompanion
             finally { Registry.CurrentUser.DeleteSubKeyTree(key, false); }
         }
 
+        private static void CheckWindowsStartup(string fixture)
+        {
+            string key = @"Software\NormCompanionTests\" + Guid.NewGuid().ToString("N");
+            string path = Path.Combine(fixture,"A folder with spaces","Norm Companion App.exe");
+            using (var root = Registry.CurrentUser.CreateSubKey(key))
+            try
+            {
+                var startup = new WindowsStartup(root,path);
+                var moved = new WindowsStartup(root,Path.Combine(fixture,"Other folder","Companion.exe"));
+                Expect(!startup.RegisteredForThisCopy(), "Sign-in must ignore stale unregistered launches");
+                Expect(startup.Restore() && startup.RegisteredForThisCopy(), "Fresh release must register sign-in startup");
+                using (var run = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true))
+                {
+                    Expect((string)run.GetValue("Norm Companion App") == "\"" + path + "\" " + WindowsStartup.SignInArgument,
+                        "Windows must launch the quoted executable with exactly the tray startup argument");
+                    run.SetValue("Test other app","fixture");
+                    Expect(moved.Restore() && !startup.RegisteredForThisCopy() && moved.RegisteredForThisCopy(),
+                        "Starting from the new location must refresh an enabled registration");
+                    moved.SetEnabled(false);
+                    Expect(!moved.RegisteredForThisCopy() && !startup.Restore() && run.GetValue("Test other app") != null,
+                        "Turning off startup must survive a relaunch or path change and preserve other registrations");
+                    moved.SetEnabled(true);
+                    run.DeleteValue("Norm Companion App");
+                    Expect(!moved.Restore() && !moved.RegisteredForThisCopy(), "A removed Windows startup entry must stay off");
+                }
+            }
+            finally { Registry.CurrentUser.DeleteSubKeyTree(key,false); }
+        }
+
         private static T Field<T>(Control control, string name)
         {
             return (T)control.GetType().GetField(name, Private).GetValue(control);
@@ -205,12 +235,15 @@ namespace NormCompanion
             {
                 Exception failure = null;
                 var tray = Field<NotifyIcon>(form, "tray");
-                form.Shown += async delegate
+                bool wasVisible = false;
+                form.VisibleChanged += (s,e) => wasVisible |= form.Visible;
+                form.CompanionStarted += async delegate
                 {
                     try
                     {
                         var timer = Field<System.Windows.Forms.Timer>(form, "updateTimer");
-                        Expect(!form.Visible && timer.Enabled && !Field<System.Windows.Forms.Timer>(form, "displayTimer").Enabled,
+                        Expect(!wasVisible && !form.Visible && !IsWindowVisible(form.Handle) && timer.Enabled &&
+                            !Field<System.Windows.Forms.Timer>(form, "displayTimer").Enabled,
                             "A hidden companion must check for updates independently of its dashboard");
                         timer.Interval = 1;
                         await Until(() => timer.Enabled && timer.Interval == TimeSpan.FromMinutes(15).TotalMilliseconds,
@@ -221,11 +254,14 @@ namespace NormCompanion
                     catch (Exception ex) { failure = ex; }
                     tray.ContextMenuStrip.Items[1].PerformClick();
                 };
-                Application.Run(form);
+                form.RunCompanion();
                 if (failure != null) throw new InvalidOperationException("Update polling fixture failed", failure);
                 Expect(offline.Cancelled && form.IsDisposed, "Explicit tray Close must cancel the check and exit");
             }
         }
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
 
         private static void CheckManualUpdates(string fixture)
         {
@@ -449,10 +485,20 @@ namespace NormCompanion
         private static void CheckWindowLayout(CompanionWindow form)
         {
             var disclosure = form.Controls.Find("captureDisclosure", true).OfType<Label>().Single();
-            var browserLaunch = form.Controls.Find("browserLaunch", true).OfType<CheckBox>().Single();
-            var more = form.Controls.Find("moreOptions", true).OfType<Button>().Single();
-            var advanced = form.Controls.Find("advancedOptions", true).Single();
-            Expect(!advanced.Visible, "Extra controls should start collapsed");
+            var more = Named<Button>(form, "moreOptions");
+            var advanced = Named<TableLayoutPanel>(form, "advancedOptions");
+            var browserLaunch = Named<CheckBox>(advanced, "browserLaunch");
+            var folder = Named<Button>(advanced, "openCaptureFolder");
+            var startup = Named<CheckBox>(advanced, "startWithWindows");
+            var retention = Named<CheckBox>(advanced, "keepRecordings");
+            var title = Named<Label>(form, "companionTitle");
+            var version = Named<Label>(form, "companionVersion");
+            Expect(!advanced.Visible && !browserLaunch.Visible && !folder.Visible, "More options must hide browser links and folder actions by default");
+            Expect(version.Text == CompanionVersion.Display && version.Text.StartsWith("v") &&
+                version.AccessibleDescription == CompanionVersion.BuildDetail && version.AccessibleDescription.Contains("Build ") &&
+                IsFullyInView(version) && title.Parent == version.Parent && title.Right <= version.Left &&
+                title.Top < version.Bottom && version.Top < title.Bottom,
+                "Show the version next to the app name and expose the build identifier");
             Expect(IsFullyInView(disclosure) && disclosure.Text.Contains("anonymous match context") &&
                 disclosure.Text.Contains("Close") && disclosure.Text.Contains("tray"),
                 "The initial view must explain capture and how to exit the tray app");
@@ -465,10 +511,25 @@ namespace NormCompanion
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Height;
             Expect(disclosure.ClientSize.Height - disclosure.Padding.Vertical >= textHeight,
                 "The disclosure is clipped at minimum width");
-            CheckReachable(browserLaunch);
+            Expect(IsFullyInView(version) && IsFullyInView(title) && title.Right <= version.Left, "Keep the header version legible at minimum width");
             CheckReachable(more);
             more.PerformClick();
             Expect(advanced.Visible, "More options must expand the settings");
+            foreach (var control in new Control[] { startup, browserLaunch, retention, folder }) CheckReachable(control);
+            Expect(startup.Checked && !retention.Checked && retention.Enabled, "Startup should default on and retention off before pairing");
+            var clickCheckbox = typeof(CheckBox).GetMethod("OnClick", Private);
+            clickCheckbox.Invoke(retention, new object[] { EventArgs.Empty });
+            Expect(retention.Checked && Field<PrivateSync>(form, "sync").KeepSyncedRecordings, "The retention option must save the checked state");
+            clickCheckbox.Invoke(retention, new object[] { EventArgs.Empty });
+            Expect(!retention.Checked && !Field<PrivateSync>(form, "sync").KeepSyncedRecordings, "The retention option must save the unchecked state");
+            clickCheckbox.Invoke(startup, new object[] { EventArgs.Empty });
+            Expect(!startup.Checked && !(bool)typeof(CompanionWindow).GetProperty("StartsWithWindows", Private).GetValue(form, null),
+                "The startup option must turn off sign-in startup");
+            clickCheckbox.Invoke(startup, new object[] { EventArgs.Empty });
+            foreach (var control in new Control[] { startup, browserLaunch, retention, Field<Control>(form, "captureRate"),
+                Field<Control>(form, "replayKey"), Field<Control>(form, "saveReplays"), Field<Control>(form, "watchReplays") })
+                Expect(control.AccessibleDescription.IndexOf("default", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "Document the default value for " + control.Name);
             foreach (var field in new[] { "captureRate", "chooseConfig", "saveReplays", "replayKey", "watchReplays", "importReplays", "pair", "forgetPlayer" })
                 CheckReachable(Field<Control>(form, field));
             more.PerformClick();
@@ -647,18 +708,21 @@ namespace NormCompanion
                     (path, hz) => RocketLeagueSettings.Configure(path, hz, null, launch != 0, candidate => candidate != blockedTcp),
                     startInTray: launch == 1))
                 {
-                    form.Opacity = 0;
+                    if (launch != 1) form.Opacity = 0;
                     form.ShowInTaskbar = false;
                     var tray = Field<NotifyIcon>(form, "tray");
                     Expect(form.Text == "Norm Companion App" && tray.Text == form.Text, "Window and tray product name");
                     tray.Visible = false;
-                    form.Shown += async delegate
+                    bool wasVisible = false;
+                    form.VisibleChanged += (s,e) => wasVisible |= form.Visible;
+                    form.CompanionStarted += async delegate
                     {
                         try
                         {
                             if (launch == 1)
                             {
-                                Expect(!form.Visible && !form.ShowInTaskbar, "A tray update must resume in the tray");
+                                Expect(!wasVisible && !form.Visible && !form.ShowInTaskbar && !IsWindowVisible(form.Handle),
+                                    "A tray update must start without ever showing the window");
                                 form.OpenWindow();
                                 Expect(form.Visible && form.ShowInTaskbar && form.Opacity == 1,
                                     "Tray Open must restore a window after an update");
@@ -759,7 +823,7 @@ namespace NormCompanion
                         catch (Exception ex) { failure = ex; }
                         tray.ContextMenuStrip.Items[1].PerformClick();
                     };
-                    Application.Run(form);
+                    form.RunCompanion();
                     if (failure != null) throw new InvalidOperationException("Window fixture failed", failure);
                     Expect(form.IsDisposed && Field<Task>(form, "worker").IsCompleted, "Tray Close must drain the collector and exit");
                 }

@@ -193,7 +193,7 @@ namespace NormCompanion
             local.Enabled = !busy && !paired;
             discord.Enabled = !busy && (paired || discordAvailable);
             discordDetail.Text = !paired && !discordAvailable ? "For manual pairing, finish local setup and use More options." :
-                "Anyone in your paired server can ask about your stats and play style. Match files are removed from this PC after sync.";
+                "Anyone in your paired server can ask about your stats and play style. By default, the companion removes its recordings after sync. You can keep them in More options.";
 
             bool showGame = choice == RecordingChoice.Local || paired;
             if (showGame)
@@ -214,7 +214,7 @@ namespace NormCompanion
             else if (linksEnabled)
                 finalDetail.Text = "On this PC, run /rl verify in your Discord server and open Norm’s private companion link.";
             else
-                finalDetail.Text = "Let your browser open the companion when you link your Discord account.";
+                finalDetail.Text = "Browser links are off by default. Allow them to open the companion when you link your Discord account.";
             finishBrowse.Visible = showGame && !checking && !configured;
             finishBrowse.Enabled = !busy;
             enable.Visible = IsDiscordPairingStep && !paired && !linksEnabled;

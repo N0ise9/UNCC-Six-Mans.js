@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$sources = 'PrivateSync.cs','ReplayUpload.cs','ReplayCoaching.cs','MatchIdentity.cs','CaptureOutbox.cs','CaptureCleanup.cs' | ForEach-Object { Join-Path $PSScriptRoot "..\$_" }
+$sources = 'PrivateSync.cs','ReplayUpload.cs','ReplayCoaching.cs','MatchIdentity.cs','CaptureOutbox.cs','CaptureCleanup.cs','RecordingRetention.cs' | ForEach-Object { Join-Path $PSScriptRoot "..\$_" }
 $sources += 'OutboxTests.cs','CaptureCleanupTests.cs','ReplayUploadTests.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 Add-Type -Path $sources -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security,System.Net.Http
 $root = Join-Path ([IO.Path]::GetTempPath()) ('norm-sync-' + [guid]::NewGuid())

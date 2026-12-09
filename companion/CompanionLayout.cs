@@ -45,6 +45,8 @@ namespace NormCompanion
         private readonly Font statusFont = new Font("Segoe UI Semibold", 16, FontStyle.Regular);
         private readonly Font sectionFont = new Font("Segoe UI Semibold", 12, FontStyle.Regular);
         private readonly TableLayoutPanel rosterActions = Column();
+        private readonly ToolTip versionTip = new ToolTip();
+        private readonly CheckBox keepRecordings = new CheckBox { Name = "keepRecordings", Text = "Keep recordings after sync", AutoSize = true };
         private Bitmap mascot;
 
         private static TableLayoutPanel Column()
@@ -84,43 +86,78 @@ namespace NormCompanion
             return panel;
         }
 
+        private static void OptionHelp(TableLayoutPanel section, Control control, string text)
+        {
+            control.AccessibleDescription = text;
+            var detail = TextLabel(text);
+            detail.ForeColor = CompanionStyle.Muted;
+            detail.Margin = new Padding(control is CheckBox ? 20 : 0, 1, 0, 9);
+            AddRow(section, detail);
+        }
+
         private TableLayoutPanel Header()
         {
-            var bar = Column();
-            bar.ColumnCount = 4;
-            bar.ColumnStyles.Clear();
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            bar.Margin = new Padding(0, 0, 0, 14);
+            var brand = new FlowLayoutPanel {
+                Name = "companionBrand", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = false, Anchor = AnchorStyles.Left, Margin = Padding.Empty
+            };
             using (Stream stream = typeof(CompanionWindow).Assembly.GetManifestResourceStream("NormCompanion.Mascot.png"))
             using (var source = new Bitmap(stream)) mascot = new Bitmap(source);
-            bar.Controls.Add(new PictureBox {
+            brand.Controls.Add(new PictureBox {
                 Image = mascot, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(36, 36),
                 Anchor = AnchorStyles.Left, TabStop = false, Margin = new Padding(0, 0, 7, 0)
-            }, 0, 0);
+            });
             var title = TextLabel(Application.ProductName);
+            title.Name = "companionTitle";
             title.Font = titleFont;
             title.Anchor = AnchorStyles.Left;
             title.Margin = Padding.Empty;
-            bar.Controls.Add(title, 1, 0);
+            brand.Controls.Add(title);
+            var version = TextLabel(CompanionVersion.Display);
+            version.Name = "companionVersion";
+            version.ForeColor = CompanionStyle.Muted;
+            version.Anchor = AnchorStyles.Left;
+            version.Margin = new Padding(6, 0, 0, 0);
+            version.AccessibleName = "Version " + CompanionVersion.Display;
+            version.AccessibleDescription = CompanionVersion.BuildDetail;
+            versionTip.SetToolTip(version, CompanionVersion.BuildDetail);
+            brand.Controls.Add(version);
+
             SetButton(checkForUpdates, "Check for updates", (s, e) => StartUpdateCheck(true));
-            checkForUpdates.Anchor = AnchorStyles.Right;
             checkForUpdates.Padding = new Padding(5, 1, 5, 1);
-            checkForUpdates.Margin = new Padding(4, 0, 0, 0);
-            bar.Controls.Add(checkForUpdates, 2, 0);
+            var links = Actions(checkForUpdates);
+            links.Anchor = AnchorStyles.Right;
+            links.WrapContents = false;
+            checkForUpdates.Margin = Padding.Empty;
             if (BrowserLaunch.VerifiedRelay() != null)
             {
                 var guide = new LinkLabel {
-                    Name = "setupGuide", Text = "Setup guide", AutoSize = true, Anchor = AnchorStyles.Right,
+                    Name = "setupGuide", Text = "Setup guide", AutoSize = true, Anchor = AnchorStyles.Left,
                     LinkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : CompanionStyle.Muted,
                     ActiveLinkColor = CompanionStyle.Accent, LinkBehavior = LinkBehavior.HoverUnderline,
-                    Margin = new Padding(6, 0, 0, 0), TabStop = true
+                    Margin = new Padding(8, 0, 0, 0), TabStop = true
                 };
                 guide.LinkClicked += (s, e) => OpenSetupGuide();
-                bar.Controls.Add(guide, 3, 0);
+                links.Controls.Add(guide);
             }
+            var bar = Column();
+            bar.ColumnCount = 2;
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bar.Margin = new Padding(0, 0, 0, 14);
+            bar.Controls.Add(brand, 0, 0);
+            bar.Controls.Add(links, 1, 0);
+            // Move both actions below the brand as a unit on narrow windows.
+            bar.SizeChanged += (s, e) => {
+                bool stack = bar.ClientSize.Width < brand.PreferredSize.Width + links.PreferredSize.Width + 10;
+                if (stack == (bar.GetRow(links) == 1)) return;
+                bar.SuspendLayout();
+                if (!stack) bar.SetColumnSpan(brand, 1);
+                bar.SetCellPosition(links, new TableLayoutPanelCellPosition(stack ? 0 : 1, stack ? 1 : 0));
+                if (stack) bar.SetColumnSpan(brand, 2);
+                links.Anchor = stack ? AnchorStyles.Left : AnchorStyles.Right;
+                links.Margin = stack ? new Padding(0, 4, 0, 0) : Padding.Empty;
+                bar.ResumeLayout(true);
+            };
             return bar;
         }
 
@@ -225,10 +262,6 @@ namespace NormCompanion
             syncStatus.ForeColor = CompanionStyle.Muted;
             syncStatus.Margin = new Padding(0, 0, 0, 4);
             AddRow(discord, syncStatus);
-            browserLaunch.Name = "browserLaunch";
-            browserLaunch.ForeColor = CompanionStyle.Ink;
-            browserLaunch.Margin = new Padding(0, 3, 0, 2);
-            AddRow(discord, browserLaunch);
             SetButton(disconnect, "Disconnect", async (s, e) => await DisconnectAsync());
             SetButton(analytics, "Open server analytics", async (s, e) => await OpenServerAnalyticsAsync(), true);
             analytics.Visible = false;
@@ -240,28 +273,63 @@ namespace NormCompanion
             AddRow(accounts, discord);
             AddRow(page, accounts);
 
-            var folder = new CompanionButton();
-            SetButton(folder, "Open capture folder", (s, e) => OpenCaptureFolder(), true);
-            var options = AdvancedOptions();
+            var options = AdvancedOptions(browserLaunch);
             var more = new CompanionButton { Name = "moreOptions" };
             bool expanded = false;
             SetButton(more, "More options", (s, e) => {
                 expanded = !expanded;
                 options.Visible = expanded;
                 more.Text = expanded ? "Fewer options" : "More options";
-                if (expanded) viewport.ScrollControlIntoView(options);
+                if (expanded) viewport.ScrollControlIntoView(options.GetControlFromPosition(0, 0));
             });
-            AddRow(page, Actions(folder, more));
+            AddRow(page, Actions(more));
             AddRow(page, options);
             AddRow(page, disclosure);
         }
 
-        private TableLayoutPanel AdvancedOptions()
+        private TableLayoutPanel AdvancedOptions(CheckBox browserLaunch)
         {
             var options = Column();
             options.Name = "advancedOptions";
             options.Padding = new Padding(0, 8, 0, 0);
             options.Visible = false;
+            var app = Section("Companion settings");
+            var startup = new CheckBox {
+                Name = "startWithWindows", Text = "Start with Windows", AutoSize = true, Checked = StartsWithWindows
+            };
+            startup.Click += (s, e) => {
+                try { SetStartsWithWindows(startup.Checked); }
+                catch (Exception ex)
+                {
+                    startup.Checked = StartsWithWindows;
+                    ShowProblem("Could not change Windows startup", ex);
+                }
+            };
+            AddRow(app, startup);
+            OptionHelp(app, startup, "On by default. Opens in the system tray when you sign in to Windows. Double-click the tray icon to open the window.");
+            browserLaunch.Name = "browserLaunch";
+            AddRow(app, browserLaunch);
+            OptionHelp(app, browserLaunch, "Off by default. Allow Norm’s pairing links to open the companion from your browser.");
+            AddRow(options, app);
+
+            var recordings = Section("Local recordings");
+            AddRow(recordings, keepRecordings);
+            keepRecordings.Click += (s, e) => {
+                try { sync.KeepSyncedRecordings = keepRecordings.Checked; }
+                catch (Exception ex)
+                {
+                    InitializeRetentionOption();
+                    ShowProblem("Could not change recording storage", ex);
+                }
+            };
+            OptionHelp(recordings, keepRecordings, "Off by default. The companion removes its local recording after Norm confirms sync. Turn this on to keep a copy in your capture folder.");
+            var folder = new CompanionButton { Name = "openCaptureFolder" };
+            SetButton(folder, "Open capture folder", (s, e) => OpenCaptureFolder());
+            folder.Anchor = AnchorStyles.Left;
+            AddRow(recordings, folder);
+            OptionHelp(recordings, folder, "Open File Explorer to view, copy or remove the companion’s match recordings. Rocket League keeps its own replay files in the game’s replay folder.");
+            AddRow(options, recordings);
+
             var game = Section("Game settings");
             config.ForeColor = CompanionStyle.Muted;
             config.Margin = new Padding(0, 0, 0, 5);
@@ -277,7 +345,11 @@ namespace NormCompanion
             captureRate.SelectionChangeCommitted += async (s, e) =>
                 await ConfigureAsync(configuredPath, (int)captureRate.SelectedItem);
             var rateLabel = new Label { Text = "Capture rate", AutoSize = true, Anchor = AnchorStyles.Left };
-            AddRow(game, Actions(rateLabel, captureRate, chooseConfig));
+            AddRow(game, Actions(rateLabel, captureRate));
+            OptionHelp(game, captureRate, "The default is " + RocketLeagueSettings.DefaultCaptureRate + " Hz. Higher rates request more frequent game samples and can produce larger recordings.");
+            chooseConfig.Anchor = AnchorStyles.Left;
+            AddRow(game, chooseConfig);
+            OptionHelp(game, chooseConfig, "By default the companion looks for the config for your game launcher. Choose it yourself if Rocket League is installed somewhere else.");
             AddRow(options, game);
             AddRow(options, ReplayOptions());
             var manual = Section("Manual player setup");
@@ -286,8 +358,15 @@ namespace NormCompanion
             SetButton(forgetPlayer, "Reset player", async (s, e) => await ChangeOwnerAsync(null));
             SetButton(pair, "Pair with Norm…", async (s, e) => await PairAsync());
             AddRow(manual, Actions(refresh, forgetPlayer, pair));
+            OptionHelp(manual, pair, "Refresh the in-game roster to choose a player. Reset player clears your selection and disconnects Discord sync. To pair manually, enter a private code from /rl pair.");
             AddRow(options, manual);
             return options;
+        }
+
+        private void InitializeRetentionOption()
+        {
+            keepRecordings.Enabled = sync != null;
+            keepRecordings.Checked = sync != null && sync.KeepSyncedRecordings;
         }
 
         private static void StyleList(ComboBox list, string name)
@@ -315,6 +394,7 @@ namespace NormCompanion
         private void DisposeDashboardResources()
         {
             if (mascot != null) mascot.Dispose();
+            versionTip.Dispose();
             dashboardFont.Dispose();
             titleFont.Dispose();
             statusFont.Dispose();

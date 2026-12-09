@@ -19,14 +19,16 @@ namespace NormCompanion
     internal sealed class CaptureCleanup
     {
         private readonly string directory, prefix, matches;
+        private readonly RecordingRetention retention;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private int scheduled = 1;
         private DateTime nextSweep;
 
-        internal CaptureCleanup(string directory, string prefix)
+        internal CaptureCleanup(string directory, string prefix, RecordingRetention retention)
         {
             this.directory = directory;
             this.prefix = prefix;
+            this.retention = retention;
             matches = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(directory)), "captures", "matches");
         }
         internal void Schedule() { Interlocked.Exchange(ref scheduled, 1); }
@@ -37,7 +39,8 @@ namespace NormCompanion
             nextSweep = DateTime.UtcNow.AddHours(1);
             try
             {
-                foreach (string path in Directory.GetFiles(directory, prefix + "*.committed"))
+                foreach (string path in Directory.GetFiles(directory, prefix + "*.committed")
+                    .Concat(Directory.GetFiles(directory, prefix + "*.retained")))
                 {
                     token.ThrowIfCancellationRequested();
                     try
@@ -87,7 +90,7 @@ namespace NormCompanion
         {
             internal string Path, Capture;
             internal int First, Last;
-            internal bool EndsCapture;
+            internal bool EndsCapture, Retain;
         }
 
         private Range ParseRange(string path)
@@ -98,8 +101,12 @@ namespace NormCompanion
             if (parts.Length != 5 || !Guid.TryParseExact(parts[0], "D", out id) ||
                 !Int32.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out first) ||
                 !Int32.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out last) ||
-                first > last || (parts[3] != "end" && parts[3] != "part") || parts[4] != "proof") return null;
-            return new Range { Path = path, Capture = id.ToString("D"), First = first, Last = last, EndsCapture = parts[3] == "end" };
+                first > last || parts[4] != "proof") return null;
+            string type = parts[3];
+            bool keep = type == "keep-end" || type == "keep-part";
+            if (!keep && type != "end" && type != "part") return null;
+            return new Range { Path = path, Capture = id.ToString("D"), First = first, Last = last,
+                EndsCapture = type == "end" || type == "keep-end", Retain = keep };
         }
 
         private static bool Unwrap(string line, out string capture, out int seq, out string record)
@@ -148,6 +155,7 @@ namespace NormCompanion
         }
         private void SaveCommittedRanges(string path, CancellationToken token)
         {
+            bool keep = Path.GetExtension(path) == ".retained";
             byte[] bytes = CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked);
             using (var packed = new MemoryStream(bytes, false))
             using (var zip = new GZipStream(packed, CompressionMode.Decompress))
@@ -165,7 +173,7 @@ namespace NormCompanion
                     if (!Unwrap(line, out capture, out seq, out record)) throw new InvalidDataException();
                     if (capture != active || seq != (long)last + 1)
                     {
-                        if (active != null) SaveRange(active, first, last, tail, Digest(hash), token);
+                        if (active != null) SaveRange(active, first, last, tail, Digest(hash), keep, token);
                         hash.Initialize();
                         active = capture;
                         first = seq;
@@ -174,14 +182,14 @@ namespace NormCompanion
                     last = seq;
                     tail = record;
                 }
-                if (active != null) SaveRange(active, first, last, tail, Digest(hash), token);
+                if (active != null) SaveRange(active, first, last, tail, Digest(hash), keep, token);
             }
         }
-        private void SaveRange(string capture, int first, int last, string tail, byte[] hash, CancellationToken token)
+        private void SaveRange(string capture, int first, int last, string tail, byte[] hash, bool keep, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             string name = String.Format(CultureInfo.InvariantCulture, "{0}{1}.{2}.{3}.{4}.proof", prefix, capture,
-                first, last, IsMarker(tail, "end", null) ? "end" : "part");
+                first, last, (keep ? "keep-" : "") + (IsMarker(tail, "end", null) ? "end" : "part"));
             string dest = Path.Combine(directory, name);
             if (File.Exists(dest)) return; // Replaying an interrupted committed batch.
             string temp = dest + ".tmp";
@@ -250,6 +258,8 @@ namespace NormCompanion
                 next = (long)range.Last + 1;
             }
             if (!ranges[ranges.Count - 1].EndsCapture) return false;
+            // A match can span confirmations made under different settings. Keep it if any part was retained.
+            if (ranges.Any(range => range.Retain) || retention.Keep) return true;
 
             // Collector denies delete sharing until its gzip trailer is written and its file is closed.
             // Mark the exact handle we verified for deletion; no path reopen or replacement race.
@@ -288,9 +298,11 @@ namespace NormCompanion
                 }
                 catch (InvalidDataException) { return true; } // Preserve modified, incomplete and damaged local archives.
                 token.ThrowIfCancellationRequested();
-                byte delete = 1;
-                if (!SetFileInformationByHandle(file.SafeFileHandle, 4, ref delete, 1))
-                    throw new IOException("Could not remove confirmed recording.", Marshal.GetHRForLastWin32Error());
+                retention.DeleteUnlessKept(() => {
+                    byte delete = 1;
+                    if (!SetFileInformationByHandle(file.SafeFileHandle, 4, ref delete, 1))
+                        throw new IOException("Could not remove confirmed recording.", Marshal.GetHRForLastWin32Error());
+                });
             }
             return true;
         }

@@ -16,6 +16,7 @@ namespace NormCompanion
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         private readonly string directory, prefix;
         private readonly CaptureCleanup cleanup;
+        private readonly RecordingRetention retention;
         private readonly TimeSpan window;
         private long next;
         private StreamWriter writer;
@@ -28,13 +29,14 @@ namespace NormCompanion
         internal bool Damaged { get; private set; }
         internal int Rejected { get; private set; }
 
-        internal CaptureOutbox(string directory, string deviceId, TimeSpan window)
+        internal CaptureOutbox(string directory, string deviceId, TimeSpan window, RecordingRetention retention = null)
         {
             this.directory = directory;
             this.prefix = deviceId + "-";
             this.window = window;
             Directory.CreateDirectory(directory);
-            cleanup = new CaptureCleanup(directory, prefix);
+            this.retention = retention ?? new RecordingRetention(Path.GetDirectoryName(Path.GetFullPath(directory)));
+            cleanup = new CaptureCleanup(directory, prefix, this.retention);
             foreach (string path in Files("tmp")) File.Delete(path); // Interrupted atomic write.
             ImportLegacy();
             foreach (string path in Files("open"))
@@ -288,6 +290,7 @@ namespace NormCompanion
             {
                 if (Ready.Contains(part.Path) || Sent.Contains(Path.ChangeExtension(part.Path, ".sent")) ||
                     File.Exists(Path.ChangeExtension(part.Path, ".committed")) ||
+                    File.Exists(Path.ChangeExtension(part.Path, ".retained")) ||
                     File.Exists(Path.ChangeExtension(part.Path, ".rejected"))) continue;
                 if (!File.Exists(part.Path)) File.Move(part.Path + ".tmp", part.Path);
                 Ready.Add(part.Path);
@@ -299,7 +302,8 @@ namespace NormCompanion
         {
             if (status == "committed")
             {
-                string committed = Path.ChangeExtension(path, ".committed");
+                // Persist the choice with the receipt so a restart or a subsequent toggle cannot undo it.
+                string committed = Path.ChangeExtension(path, retention.Keep ? ".retained" : ".committed");
                 if (File.Exists(committed)) File.Delete(path);
                 else File.Move(path, committed);
                 Ready.Remove(path);

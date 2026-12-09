@@ -45,16 +45,18 @@ try {
   const previousBuild = !testsOnly && fs.existsSync(previous) ? JSON.parse(fs.readFileSync(previous, "utf8")).build : 0;
   const build = Math.max(Date.now(), (state.updateBuild || 0) + 1, previousBuild + 1);
   if (!Number.isSafeInteger(build)) throw new Error("Invalid previous companion build number.");
-  const version = JSON.parse(fs.readFileSync(path.join(project, "package.json"), "utf8")).version;
-  const numericVersion = /^\d+\.\d+\.\d+/.exec(version)?.[0];
-  if (!numericVersion) throw new Error("The project version could not be used for Windows version metadata.");
+  const version = fs.readFileSync(path.join(source, "VERSION"), "utf8").trim();
+  if (!/^\d+\.\d+\.\d+$/.test(version) || version.split(".").some(part => Number(part) > 65534)) {
+    throw new Error("The companion version must contain three valid Windows version numbers.");
+  }
   const metadata = path.join(scratch, "Version.cs");
   fs.writeFileSync(metadata, `using System.Reflection;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyTitle("${productName}")]
 [assembly: AssemblyProduct("${productName}")]
-[assembly: AssemblyVersion("${numericVersion}.0")]
-[assembly: AssemblyFileVersion("${numericVersion}.0")]
+[assembly: AssemblyVersion("${version}.0")]
+[assembly: AssemblyFileVersion("${version}.0")]
+[assembly: AssemblyInformationalVersion("${version}+${build}")]
 [assembly: AssemblyMetadata("NormRelayOrigin", "${relayOrigin(state)}")]
 [assembly: AssemblyMetadata("NormUpdateBuild", "${build}")]
 [assembly: AssemblyMetadata("NormUpdateKey", "${publicKey}")]

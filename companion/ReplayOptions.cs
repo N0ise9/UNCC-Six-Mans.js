@@ -28,7 +28,9 @@ namespace NormCompanion
             foreach (Keys key in ReplaySavePreferences.Choices()) replayKey.Items.Add(key);
             replayKey.SelectionChangeCommitted += (s,e) => ChangeSaveSettings();
             AddRow(section,saveReplays);
+            OptionHelp(section, saveReplays, "On by default when paired. The companion sends your Save Replay shortcut once per match while Rocket League is in focus.");
             AddRow(section,Actions(new Label { Text="Save replay key", AutoSize=true, Anchor=AnchorStyles.Left },replayKey));
+            OptionHelp(section, replayKey, "By default, use Rocket League’s Save Replay binding. Choose a key here if the companion cannot detect it.");
             saveStatus.ForeColor = CompanionStyle.Muted;
             saveStatus.MaximumSize = new System.Drawing.Size(350,0);
             AddRow(section,saveStatus);
@@ -40,9 +42,11 @@ namespace NormCompanion
                 RefreshReplayControls();
             };
             AddRow(section,watchReplays);
+            OptionHelp(section, watchReplays, "On by default when paired. Import newly saved Rocket League replays to add positioning and other details to your server stats.");
             SetButton(importReplays,"Choose replay files…",ChooseReplays);
             importReplays.Anchor = AnchorStyles.Left;
             AddRow(section,importReplays);
+            OptionHelp(section, importReplays, "Choose individual replay files to import, including older matches.");
             replayStatus.ForeColor = CompanionStyle.Muted;
             AddRow(section,replayStatus);
             return section;

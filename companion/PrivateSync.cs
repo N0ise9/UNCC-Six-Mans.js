@@ -28,6 +28,7 @@ namespace NormCompanion
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly HttpClient client;
         private readonly string directory, credentialPath;
+        private readonly RecordingRetention retention;
         private CaptureOutbox queue;
         private readonly TimeSpan window, uploadInterval, receiptInterval;
         private const int PendingSummaryLimit = 6, PendingReplayLimit = 8, PendingTotalLimit = 10;
@@ -68,6 +69,11 @@ namespace NormCompanion
         }
 
         public string PairedPlayerId { get { lock (gate) return device == null ? null : device.Owner; } }
+        internal bool KeepSyncedRecordings
+        {
+            get { return retention.Keep; }
+            set { retention.Keep = value; }
+        }
         public string StatusMessage
         {
             get
@@ -97,6 +103,7 @@ namespace NormCompanion
             TimeSpan uploadInterval, TimeSpan receiptInterval, int tickMilliseconds)
         {
             directory = Path.Combine(Path.GetFullPath(stateDirectory), "private-sync");
+            retention = new RecordingRetention(Path.GetDirectoryName(directory));
             credentialPath = Path.Combine(directory, "pair.dpapi");
             this.window = window;
             this.uploadInterval = uploadInterval;
@@ -238,7 +245,7 @@ namespace NormCompanion
                         var fresh = new Device { Origin = origin.GetLeftPart(UriPartial.Authority), Token = (string)issued,
                             Owner = currentPlayerId, Id = Guid.NewGuid().ToString("N"), Protocol = protocol,
                             Verified = fromHandoff && !confirmed.SelfReported, SelfReported = fromHandoff && confirmed.SelfReported };
-                        var freshQueue = new CaptureOutbox(directory, fresh.Id, window);
+                        var freshQueue = new CaptureOutbox(directory, fresh.Id, window, retention);
                         SaveDevice(fresh);
                         owner = currentPlayerId;
                         capture = null;
@@ -348,7 +355,7 @@ namespace NormCompanion
                 // The protected binding restores the confirmed selection after a crash between file writes.
                 owner = saved.Owner;
                 device = saved;
-                queue = new CaptureOutbox(directory, saved.Id, window);
+                queue = new CaptureOutbox(directory, saved.Id, window, retention);
                 DateTime due = ReadDue(saved, ".pace");
                 DateTime maxPace = DateTime.UtcNow + uploadInterval;
                 nextUpload = due < maxPace ? due : maxPace; // Migrate the previous four-minute spacing.
@@ -724,7 +731,7 @@ namespace NormCompanion
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
             File.Delete(Path.Combine(directory, "trimmed"));
-            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "proof", "tmp", "pace", "backoff", "replayqueued" })
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "retained", "proof", "tmp", "pace", "backoff", "replayqueued" })
                 foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 

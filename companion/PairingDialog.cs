@@ -6,7 +6,15 @@ namespace NormCompanion
 {
     internal static class PairingDialog
     {
-        internal static string Prompt(Form owner)
+        internal static string RecordingNotice(bool keepRecordings)
+        {
+            return (keepRecordings
+                ? "After Norm saves a full recording, the companion keeps its copy on this PC."
+                : "After Norm saves a full recording, the companion removes its copy from this PC.") +
+                " You can change this in More options.";
+        }
+
+        internal static string Prompt(Form owner, bool keepRecordings)
         {
             using (var titleFont = new Font(owner.Font.FontFamily, 18F, FontStyle.Bold))
             using (var dialog = new Form
@@ -34,7 +42,8 @@ namespace NormCompanion
                 };
                 var hint = new Label
                 {
-                    Text = "Paste the code from Norm’s private Discord reply. Anyone in that server can ask about your stats and play style. The app removes each match file after Norm saves it.",
+                    Text = "Paste the code from Norm’s private Discord reply. Anyone in that server can ask about your stats and play style. " +
+                        RecordingNotice(keepRecordings),
                     ForeColor = CompanionStyle.Muted, AutoSize = true, Dock = DockStyle.Fill,
                     Margin = new Padding(0, 0, 0, 18), UseMnemonic = false
                 };

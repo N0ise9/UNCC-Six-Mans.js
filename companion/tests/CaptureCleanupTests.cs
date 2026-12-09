@@ -65,6 +65,44 @@ namespace NormCompanion
             queue.Update(SentBatch(directory, device, capture, rows, 0, 1), "committed");
             queue.CleanupCommitted(CancellationToken.None);
             if (!File.Exists(recording)) throw new Exception("A recording without its closing record was deleted");
+            CheckRetention(Path.Combine(profile, "retention"));
+        }
+
+        private static void CheckRetention(string profile)
+        {
+            using (var sync = new PrivateSync(profile, null))
+            {
+                if (sync.KeepSyncedRecordings) throw new Exception("Fresh installs must remove confirmed recordings by default");
+                sync.KeepSyncedRecordings = true;
+            }
+            using (var sync = new PrivateSync(profile, null))
+                if (!sync.KeepSyncedRecordings) throw new Exception("Retention changed across an unpaired restart");
+
+            string directory = Path.Combine(profile, "private-sync");
+            string device = Guid.NewGuid().ToString("N");
+            string capture = Guid.NewGuid().ToString("D");
+            string[] rows = Records(capture);
+            string kept = WriteRecording(profile, capture, rows);
+            byte[] original = File.ReadAllBytes(kept);
+            var retention = new RecordingRetention(profile);
+            var queue = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5), retention);
+            queue.Update(SentBatch(directory, device, capture, rows, 2), "committed");
+            // Turning retention off after acknowledgment (before cleanup) must not undo the player's choice.
+            retention.Keep = false;
+            queue = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));
+            queue.CleanupCommitted(CancellationToken.None);
+            queue.Update(SentBatch(directory, device, capture, rows, 0, 1), "committed");
+            queue.CleanupCommitted(CancellationToken.None);
+            if (!File.Exists(kept) || !original.SequenceEqual(File.ReadAllBytes(kept)))
+                throw new Exception("A confirmed, retained recording was changed or deleted");
+            if (Directory.GetFiles(directory).Length != 0) throw new Exception("Kept recordings should release all sync bookkeeping");
+
+            capture = Guid.NewGuid().ToString("D");
+            rows = Records(capture);
+            string next = WriteRecording(profile, capture, rows);
+            queue.Update(SentBatch(directory, device, capture, rows, 0, 1, 2), "committed");
+            queue.CleanupCommitted(CancellationToken.None);
+            if (File.Exists(next) || !File.Exists(kept)) throw new Exception("Opting out must only delete newly confirmed recordings");
         }
 
         private static string[] Records(string capture)
