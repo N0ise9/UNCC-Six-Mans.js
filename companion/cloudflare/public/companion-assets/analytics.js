@@ -7,7 +7,7 @@ const $ = id => document.getElementById(id);
 const number = (value, digits = 1) => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:digits}) : "—";
 const date = (value, options = {month:"short",day:"numeric",year:"numeric"}) => new Date(value).toLocaleDateString(undefined,{...options,timeZone:"UTC"});
 const pct = value => Number.isFinite(value) ? number(value) + "%" : "—";
-const plural = (n, word) => number(n,0) + " " + word + (n === 1 ? "" : "s");
+const plural = (n, word, pluralWord = word + "s") => number(n,0) + " " + (n === 1 ? word : pluralWord);
 const time = seconds => seconds >= 3600 ? number(seconds / 3600) + " hr" : seconds >= 60 ? number(seconds / 60) + " min" : number(seconds) + " sec";
 const node = (tag, text, css) => {
   const el = document.createElement(tag);
@@ -193,7 +193,7 @@ function overview(state) {
   const saves = measurement([player],period,"saves");
   const conversion = measurement([player],period,"conversion");
   $("scorecards").replaceChildren(
-    card("Recorded games",number(totals.games),plural(totals.finished,"confirmed finish")),
+    card("Recorded games",number(totals.games),plural(totals.finished,"confirmed finish","confirmed finishes")),
     card("Goals / game",number(goals.value,2),plural(goals.samples,"reporting game")),
     card("Shot conversion",pct(conversion.value),number(shooting.goals) + " goals / " + plural(shooting.shots,"shot")),
     card("Saves / game",number(saves.value,2),plural(saves.samples,"reporting game"))
