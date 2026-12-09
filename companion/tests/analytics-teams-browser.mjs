@@ -162,6 +162,8 @@ async function check(expectedTeams) {
       document.documentElement.scrollWidth<=innerWidth,"two fields are adjacent on desktop and stack on mobile");
     change(walk("match"),"summer");await waitForWalk(()=>walk("fields").hidden && !walk("game").hidden);
     verify(walk("play").disabled && !walk("coach-marks").childElementCount && !walk("options").childElementCount,"scoreboard-only game clears old advice and positions");
+    verify(walk("gap").textContent.includes("only the live recording") && walk("gap").textContent.includes("Match History") &&
+      walk("gap").textContent.includes("Choose replay files"),"empty live recording explains how the recorder can recover the maps");
     document.querySelector('[data-view="series"]').click();
     verify(byId("series-select").options.length===2 && byId("series-status").textContent.includes("2 recognized games"),"server series and historical reviews");
     verify(byId("series-scoreboards").textContent.includes("Orange team") && byId("series-scoreboards").textContent.includes("Keeper"),"show both rosters from one recording");

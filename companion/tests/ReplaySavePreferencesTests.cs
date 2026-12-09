@@ -15,7 +15,8 @@ namespace NormCompanion
         {
             const string steam = "Steam|76561198012345678|0", epic = "Epic|00001111222233334444555566667777|0";
             string owner=steam, device="first", store=Path.Combine(fixture,"shortcut-profile"), game=Path.Combine(fixture,"shortcut-game");
-            Func<ReplaySavePreferences> open = () => new ReplaySavePreferences(store,()=>owner,()=>device,game,TimeSpan.Zero);
+            string redirected = Path.Combine(fixture,"shortcut-redirect");
+            Func<ReplaySavePreferences> open = () => new ReplaySavePreferences(store,()=>owner,()=>device,new[] { redirected,game },TimeSpan.Zero);
             var prefs=open();
             var before=prefs.Current();
             Expect(before.Enabled && before.Override==Keys.None && prefs.ActiveSaveKey(steam,"first")==Keys.Back,
@@ -26,6 +27,11 @@ namespace NormCompanion
             string pad="GamepadBindings=(Action=\"AutoSaveReplay\",Key=\"XboxTypeS_Back\")";
             File.WriteAllText(ini,pad+"\n"+pc+"\n[Other preset]\n"+pc);
             Expect(prefs.ActiveSaveKey(steam,"first")==Keys.F3,"The watcher missed a newly created game binding.");
+            string otherIni = Path.Combine(Directory.CreateDirectory(Path.Combine(redirected,"Config")).FullName,"TAInput.ini");
+            File.WriteAllText(otherIni,pc.Replace("F3","F7"));
+            Expect(prefs.ActiveSaveKey(steam,"first")==Keys.None,"Conflicting local and redirected bindings were silently guessed.");
+            File.Delete(otherIni);
+            Expect(prefs.ActiveSaveKey(steam,"first")==Keys.F3,"A binding vanished when the redirected Documents file was removed.");
             File.AppendAllText(ini,"\n"+pc.Replace("F3","F7"));
             Expect(prefs.ActiveSaveKey(steam,"first")==Keys.None,"Conflicting in-game bindings should require a key choice.");
             foreach (string invalid in new[]{"None","LeftControl","F4 + Alt","F10","Foo",""})

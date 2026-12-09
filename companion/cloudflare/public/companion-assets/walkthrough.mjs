@@ -30,8 +30,12 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (!game || !active) return;
     const frame=observedFrame(game.frames,t,players,game.sampleMs);
     const covered=frame?.cars?.length || frame?.ball;
-    const gap=!firstPosition ? "This recording has no tracked positions. The field maps need car or ball positions from a saved replay or a live recording. If you have the replay file, import it under Saved replays in the companion." :
-      !covered ? "No positions were recorded at this point." : "";
+    let gap="";
+    if (!firstPosition) {
+      gap=game.source==="live"
+        ? "Norm has only the live recording for this match. It contains no car or ball positions for the maps. On the recorder’s PC, open Profile → Match History in Rocket League and save the replay if it is still available. The companion can import the file automatically with Import new saved replays enabled, or you can select it under More options → Saved replays → Choose replay files."
+        : "This recording has no tracked car or ball positions for the maps.";
+    } else if (!covered) gap="No positions were recorded at this point.";
     if ($("gap").textContent!==gap) $("gap").textContent=gap;
     $("first").hidden=!(firstPosition && firstPosition.t>t && !covered);
     seek.value=String(t);

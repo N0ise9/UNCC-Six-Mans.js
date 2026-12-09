@@ -11,6 +11,8 @@ namespace NormCompanion
 {
     public sealed partial class PrivateSync
     {
+        internal event Action<string,string> ReplayFileQueued;
+
         internal string ReplayPairingId
         {
             get
@@ -32,15 +34,15 @@ namespace NormCompanion
                 if (archive.Positions.Length > 0) queue.QueueReplay(archive.Capture, archive.Positions);
                 if (archive.Boost != null) queue.QueueReplayBoost(archive.Capture, archive.Boost);
                 if (archive.Coaching != null) queue.QueueReplayCoaching(archive.Capture, archive.Coaching);
-                if (archive.Mechanics != null)
-                {
-                    queue.QueueReplayMechanics(archive.Capture, archive.Mechanics);
-                    return archive.Boost == null ? "Replay stats and mechanics queued for sync." : "Replay stats, mechanics and boost pickups queued for sync.";
-                }
-                if (archive.Boost != null) return "Replay stats and boost pickups queued for sync.";
-                if (archive.Summary == null) return "Positions queued for sync.";
-                return archive.Positions.Length > 0 ? "Scoreboard and positions queued for sync." : "Scoreboard queued for sync.";
+                if (archive.Mechanics != null) queue.QueueReplayMechanics(archive.Capture, archive.Mechanics);
             }
+            var queued = ReplayFileQueued;
+            if (queued != null && archive.GameKey != null) queued(expectedPairingId, archive.GameKey);
+            if (archive.Mechanics != null)
+                return archive.Boost == null ? "Replay stats and mechanics queued for sync." : "Replay stats, mechanics and boost pickups queued for sync.";
+            if (archive.Boost != null) return "Replay stats and boost pickups queued for sync.";
+            if (archive.Summary == null) return "Positions queued for sync.";
+            return archive.Positions.Length > 0 ? "Scoreboard and positions queued for sync." : "Scoreboard queued for sync.";
         }
     }
 
@@ -98,7 +100,7 @@ namespace NormCompanion
 
         internal sealed class Archive
         {
-            public string Capture;
+            public string Capture, GameKey;
             public byte[] Positions, Summary, Mechanics, Boost, Coaching;
         }
 
@@ -155,15 +157,14 @@ namespace NormCompanion
             foreach (var key in new[] {"Score","Goals","Shots","Assists","Saves"})
                 if (Field(rawSummary,key) != null) scoreboard.Add(key,Integer(rawSummary[key],0,10000000));
             Guid game;
-            string gameKey = null;
             var boost = BoostSummary(Field(replay,"boost") as IDictionary<string,object>);
-            if ((scoreboard.Count > 0 || counts.Count > 0 || boost != null) && Guid.TryParse(Field(replay,"matchGuid") as string, out game) && game != Guid.Empty)
-                gameKey = MatchIdentity.Derive(keyPath,player,game.ToString("D"));
+            if (Guid.TryParse(Field(replay,"matchGuid") as string, out game) && game != Guid.Empty)
+                archive.GameKey = MatchIdentity.Derive(keyPath,player,game.ToString("D"));
             if (boost != null)
             {
                 boost.Add("utc",start.ToString("O",CultureInfo.InvariantCulture));
                 boost.Add("Arena",arena);
-                if (gameKey != null) boost.Add("gameKey",gameKey);
+                if (archive.GameKey != null) boost.Add("gameKey",archive.GameKey);
                 archive.Boost = Encoding.UTF8.GetBytes(serializer.Serialize(new {capture, seq = Int32.MaxValue - 2, record=boost}) + "\n");
             }
             if (counts.Count > 0)
@@ -171,7 +172,7 @@ namespace NormCompanion
                 var record = new Dictionary<string,object> {
                     {"kind","replayMechanics"},{"utc", start.ToString("O",CultureInfo.InvariantCulture)},{"counts",counts}
                 };
-                if (gameKey != null) record.Add("gameKey",gameKey);
+                if (archive.GameKey != null) record.Add("gameKey",archive.GameKey);
                 archive.Mechanics = Encoding.UTF8.GetBytes(serializer.Serialize(new {capture, seq = Int32.MaxValue - 1, record}) + "\n");
             }
             if (scoreboard.Count > 0)
@@ -184,7 +185,7 @@ namespace NormCompanion
                 if (durationValue != null) record.Add("durationMs",duration);
                 foreach (var key in new[] {"BlueCount","OrangeCount"})
                     if (Field(replay,key) != null) record.Add(key,Integer(replay[key],1,8));
-                if (gameKey != null) record.Add("gameKey",gameKey);
+                if (archive.GameKey != null) record.Add("gameKey",archive.GameKey);
                 archive.Summary = Encoding.UTF8.GetBytes(serializer.Serialize(new { capture, seq = Int32.MaxValue, record }) + "\n");
             }
             else if (points.Count == 0 && counts.Count == 0 && boost == null) throw new InvalidDataException("Replay has no player stats or positions.");

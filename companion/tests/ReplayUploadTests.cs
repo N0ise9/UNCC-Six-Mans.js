@@ -194,14 +194,27 @@ namespace NormCompanion
         internal static void CheckPaired(PrivateSync sync)
         {
             string pair = sync.ReplayPairingId;
+            string queuedDevice = null, queuedGame = null;
+            sync.ReplayFileQueued += (device, game) => { queuedDevice = device; queuedGame = game; };
             Check(!String.IsNullOrEmpty(pair) && sync.QueueReplay(Other,pair,"invalid fixture") == null &&
                 sync.QueueReplay(Owner,null,"invalid fixture") == null && sync.QueueReplay(Owner,"stale-pair","invalid fixture") == null,
                 "Stale account or pairing was accepted.");
             string fixture = Fixture(1500,true);
             Check(sync.QueueReplay(Owner,pair,fixture) == "Positions queued for sync." && sync.QueueReplay(Owner,pair,fixture) != null,
                 "Expected idempotent replay handoff on the verified pairing.");
+            Check(queuedDevice == null, "A file without a match ID was attributed to an autosave request.");
+            var serializer = new JavaScriptSerializer();
+            var header = serializer.Deserialize<Row>(fixture);
+            string match = Guid.NewGuid().ToString("D");
+            header["matchGuid"] = match;
+            var identified = serializer.Serialize(header);
+            Guid gameKey;
+            Check(sync.QueueReplay(Owner,pair,identified) != null && queuedDevice == pair &&
+                Guid.TryParse(queuedGame,out gameKey) && gameKey.ToString("D") != match,
+                "The verified positions-only replay failed to report a private match key to the local save status.");
             sync.SetOwner(Other);
-            Check(sync.ReplayPairingId == null && sync.QueueReplay(Owner,pair,fixture) == null,
+            queuedDevice = null;
+            Check(sync.ReplayPairingId == null && sync.QueueReplay(Owner,pair,identified) == null && queuedDevice == null,
                 "Revoked pairing could still queue a replay.");
         }
     }

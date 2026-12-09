@@ -86,7 +86,7 @@ namespace NormCompanion
                                 string tick = replayPlayer == null
                                     ? state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}"
                                     : serializer.Serialize(new { MatchGuid = MatchId, Players = new[] { new {
-                                        PrimaryId = replayPlayer, TeamNum = 0, bHasCar = true } }, Game = new {
+                                        PrimaryId = replayPlayer, TeamNum = 0 } }, Game = new {
                                         bHasWinner = false, bReplay = false, TimeSeconds = 300 - i / rate } });
                                 SendEvent(stream, serializer, "UpdateState", tick);
                             }

@@ -45,7 +45,13 @@ namespace NormCompanion
                 Check(active == null,"Spectator team was accepted.");
                 player["TeamNum"]=0; player["bHasCar"]=false; tick(292); tick(291);
                 Check(active == null,"A player without a car qualified.");
-                player["bHasCar"]=true; game["bHasTarget"]=true;
+                player.Remove("bHasCar"); tick(291); tick(290);
+                Check(active == first,"A playing account's normal feed can omit the spectator-only bHasCar field.");
+                player["bDemolished"]=true; tick(290); tick(289);
+                Check(active == null,"A demolished player qualified with the car-presence field absent.");
+                player.Remove("bDemolished"); player["bHasCar"]="invalid"; tick(289); tick(288);
+                Check(active == null,"Malformed car presence was accepted as omitted.");
+                player.Remove("bHasCar"); game["bHasTarget"]=true;
                 game["Target"]=new Json {{"Name","Another player"},{"TeamNum",1},{"Shortcut",3}};
                 tick(290); tick(289);
                 Check(active == null,"Someone else's spectator target qualified.");
@@ -81,10 +87,18 @@ namespace NormCompanion
                 tick(match);
                 Check(attempts == 0,"Unpaired device generated input.");
                 pair="first"; tick(match);
-                Check(attempts == 1 && sent == 0 && scheduler.LastShortcutUtc(pair) == null,"Foreground skip was marked delivered.");
+                var waiting = scheduler.LastStatus(pair);
+                Check(attempts == 1 && sent == 0 && waiting != null && waiting.Game == match &&
+                    waiting.Stage == ReplaySaveScheduler.SaveStage.Eligible,"Foreground skip was marked delivered.");
                 focused=true; tick(match); tick(match); scheduler.Observe(null,null); tick(match);
-                Check(sent == 1 && scheduler.LastShortcutUtc(pair).HasValue && !scheduler.LastShortcutUtc("another").HasValue,
+                Check(sent == 1 && scheduler.LastStatus(pair).Stage == ReplaySaveScheduler.SaveStage.Sent &&
+                    scheduler.LastStatus("another") == null,
                     "Repeated frames/reconnect delivered the same match twice or leaked another pairing's status.");
+                scheduler.RecordQueuedReplay("another",match);
+                scheduler.RecordQueuedReplay(pair,next);
+                scheduler.RecordQueuedReplay(pair,null);
+                Check(scheduler.LastStatus("another")==null && scheduler.LastStatus(pair).Stage==ReplaySaveScheduler.SaveStage.Sent,
+                    "Unrelated replay file or pairing was reported as a match.");
                 binding=Keys.None; tick(next);
                 Check(sent == 1,"Disabled save preference generated input.");
             }
@@ -92,9 +106,18 @@ namespace NormCompanion
             {
                 binding=Keys.F8;
                 resumed.Observe(Owner,match); resumed.Completion.GetAwaiter().GetResult();
-                Check(sent == 1,"Restart duplicated a successful shortcut.");
+                Check(sent == 1 && resumed.LastStatus(pair).Stage==ReplaySaveScheduler.SaveStage.Sent,
+                    "Restart duplicated a successful shortcut or lost its status.");
+                resumed.RecordQueuedReplay(pair,match.ToUpperInvariant());
+                var verified = resumed.LastStatus(pair);
+                Check(verified.Stage==ReplaySaveScheduler.SaveStage.Queued,"A matching file discovered after restart was not recognized.");
+                resumed.RecordQueuedReplay(pair,match);
+                Check(resumed.LastStatus(pair).AtUtc==verified.AtUtc,"Reimporting replaced the original queue timestamp.");
                 resumed.Observe(Owner,next); resumed.Completion.GetAwaiter().GetResult();
                 Check(sent == 2,"New game was suppressed by an older game's receipt.");
+                resumed.RecordQueuedReplay(pair,match);
+                Check(resumed.LastStatus(pair).Game==next && resumed.LastStatus(pair).Stage==ReplaySaveScheduler.SaveStage.Sent,
+                    "A late import changed the result for the newer match.");
             }
             using (var started = new ManualResetEventSlim())
             using (var proceed = new ManualResetEventSlim())
@@ -108,11 +131,11 @@ namespace NormCompanion
                 Check(started.Wait(3000),"Test hold did not start.");
                 pair="other";
                 proceed.Set(); scheduler.Completion.GetAwaiter().GetResult();
-                Check(!scheduler.LastShortcutUtc("first").HasValue && Directory.GetFiles(
+                Check(scheduler.LastStatus("first").Game==interrupted && scheduler.LastStatus("first").Stage==ReplaySaveScheduler.SaveStage.Eligible && Directory.GetFiles(
                     Path.Combine(root,"replay-shortcuts"),Guid.Parse(interrupted).ToString("N")+".sent").Length == 0,
                     "Pairing change failed to release an incomplete shortcut.");
                 scheduler.Stop(); scheduler.Observe(Owner, next);
-                Check(!scheduler.LastShortcutUtc("other").HasValue,"Stopped scheduler delivered input.");
+                Check(scheduler.LastStatus("other")==null,"Stopped scheduler delivered input.");
             }
         }
     }

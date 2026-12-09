@@ -39,7 +39,7 @@ namespace NormCompanion
                     Interlocked.Increment(ref queued);
                     return "Scoreboard queued for sync.";
                 };
-                Func<ReplayImporter> open = () => new ReplayImporter(profile,demos,()=>owner,()=>device,
+                Func<ReplayImporter> open = () => new ReplayImporter(profile,new[]{demos},()=>owner,()=>device,
                     queue,read,TimeSpan.FromMilliseconds(50));
                 using (var importer = open())
                 {
@@ -84,6 +84,7 @@ namespace NormCompanion
                     throw new Exception("Import removed a user's source replay.");
             }
             CheckPreferenceUpgrade(fixture);
+            CheckRedirectedFolders(fixture);
             CheckSeriesRetry(fixture);
             CheckContextReselection(fixture);
             CheckReplayHeader(fixture);
@@ -116,7 +117,7 @@ namespace NormCompanion
                 examinedFile.Length.ToString(CultureInfo.InvariantCulture) + "|" + examinedFile.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
             ReplayPreferenceFile.Write(Path.Combine(scope,"pickup-receipts",examinedRevision),"Replay stats and boost pickups queued for sync.");
             int calls = 0;
-            Func<ReplayImporter> open = () => new ReplayImporter(profile,folder,()=>player,()=>device,
+            Func<ReplayImporter> open = () => new ReplayImporter(profile,new[]{folder},()=>player,()=>device,
                 (id,pair,json)=>"Scoreboard queued for sync.",(id,path,token)=>{
                     if (path != selected && path != scored && path != examined) throw new Exception("Upgrade read an unselected replay.");
                     Interlocked.Increment(ref calls); return "{}";
@@ -134,7 +135,7 @@ namespace NormCompanion
             var folder = Directory.CreateDirectory(Path.Combine(fixture,"issue-demos")).FullName;
             string broken = Replay(folder,"bad format",true), good = Replay(folder,"readable",true);
             int queued = 0;
-            using (var importer = new ReplayImporter(Path.Combine(fixture,"issue-profile"),folder,
+            using (var importer = new ReplayImporter(Path.Combine(fixture,"issue-profile"),new[]{folder},
                 ()=>"Steam|76561198012345678|0",()=>"issue-pair",
                 (id,pair,json)=>{ Interlocked.Increment(ref queued); return "Scoreboard queued for sync."; },
                 (id,path,token)=>{ if (path == broken) throw UnsupportedReplayException.FromExit(4); return "{}"; },
@@ -154,7 +155,7 @@ namespace NormCompanion
             string source = Directory.CreateDirectory(Path.Combine(fixture,"watch-folders","Demos")).FullName;
             string epic = Path.Combine(Path.GetDirectoryName(source),"DemosEpic");
             int queued = 0;
-            Func<ReplayImporter> open = () => new ReplayImporter(profile,source,()=>player,()=>device,
+            Func<ReplayImporter> open = () => new ReplayImporter(profile,new[]{source},()=>player,()=>device,
                 (id,pair,json) => { Interlocked.Increment(ref queued); return "Scoreboard queued for sync."; }, (id,path,token) => "{}",
                 TimeSpan.FromMilliseconds(40));
 
@@ -203,13 +204,53 @@ namespace NormCompanion
             }
         }
 
+        private static void CheckRedirectedFolders(string fixture)
+        {
+            const string player = "Steam|76561198012345678|0", device = "redirected-documents";
+            var profile = Path.Combine(fixture,"redirected-profile");
+            var known = Path.Combine(profile,"Redirected","Demos");
+            var local = Path.Combine(profile,"Local","Demos");
+            var epic = Path.Combine(Path.GetDirectoryName(local),"DemosEpic");
+            var scope = Path.Combine(profile,"replay-import",ReplayPreferenceFile.Hash(player + "|" + device));
+            ReplayPreferenceFile.Write(Path.Combine(scope,"watch-since"),DateTime.UtcNow.AddHours(-2).ToString("O",CultureInfo.InvariantCulture));
+            int queued = 0;
+            Func<ReplayImporter> open = () => new ReplayImporter(profile,new[]{known,local},()=>player,()=>device,
+                (id,pair,json)=>{ Interlocked.Increment(ref queued); return "Replay queued for sync."; },
+                (id,path,token)=>{ if (path.Contains("before opt-in")) throw new Exception("Imported an older save."); return "{}"; },
+                TimeSpan.FromMilliseconds(40));
+            using (var importer = open())
+            {
+                Until(()=>importer.Status.Contains("No Rocket League replay folder found"));
+                Directory.CreateDirectory(Path.GetDirectoryName(known));
+                File.WriteAllText(known,"Unreadable as a directory.");
+                Directory.CreateDirectory(local);
+                Directory.CreateDirectory(epic);
+                Replay(local,"before opt-in",true);
+                Until(()=>importer.Status.Contains("No new replay file") && importer.Status.Contains("Could not read a replay folder"));
+                var steamSave = Replay(local,"Steam match",false);
+                File.SetLastWriteTimeUtc(steamSave,DateTime.UtcNow.AddMinutes(-2));
+                var epicSave = Replay(epic,"Epic match",false);
+                File.SetLastWriteTimeUtc(epicSave,DateTime.UtcNow.AddMinutes(-1));
+                Until(()=>Volatile.Read(ref queued)==2 && importer.Status.Contains("Epic match.replay"));
+                if (importer.BrowseFolder(true)!=epic || importer.BrowseFolder(false)!=local)
+                    throw new Exception("Replay picker did not find the local launcher folders.");
+            }
+            using (var importer = open())
+            {
+                Until(()=>importer.Status.Contains("Epic match.replay"));
+                if (queued!=2) throw new Exception("Restart duplicated uploads from the local Documents folder.");
+                importer.SetEnabled(false);
+                if (importer.Status.Contains("Epic match.replay")) throw new Exception("Disabling the watcher retained its old status.");
+            }
+        }
+
         private static void CheckSeriesRetry(string fixture)
         {
             var root=Path.Combine(fixture,"series-import");
             var demos=Directory.CreateDirectory(Path.Combine(root,"Demos")).FullName;
             var path=Replay(demos,"pending",true);
             int reads=0,queues=0,checks=0;
-            Func<ReplayImporter> open=()=>new ReplayImporter(root,demos,()=>"Steam|76561198012345678|0",()=>"device",
+            Func<ReplayImporter> open=()=>new ReplayImporter(root,new[]{demos},()=>"Steam|76561198012345678|0",()=>"device",
                 (id,binding,json)=>{Interlocked.Increment(ref queues); return "Scoreboard queued.";},
                 (id,file,cancel)=>{Interlocked.Increment(ref reads); return "{\"matchGuid\":\"aabbccdd-1111-4444-aaaa-001122334455\",\"points\":[{\"private\":7}],\"durationMs\":300000}";},
                 TimeSpan.FromMilliseconds(50),(id,binding,file,meta,original,cancel)=>{
@@ -264,7 +305,7 @@ namespace NormCompanion
             personal.Publish(priorSummary,packed);
             personal.Update(packed.Single().Path,"committed");
             int reads=0,checks=0,queues=0,enabled=0;
-            Func<ReplayImporter> open=()=>new ReplayImporter(root,folder,()=>owner,()=>device,
+            Func<ReplayImporter> open=()=>new ReplayImporter(root,new[]{folder},()=>owner,()=>device,
                 (id,binding,json)=>{
                     personal.QueueReplay(capture,new byte[]{10},true);
                     personal.QueueReplay(capture,new byte[]{10});

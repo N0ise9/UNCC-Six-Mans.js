@@ -21,23 +21,28 @@ namespace NormCompanion
         private static readonly Regex KeyName = new Regex(@"\bKey\s*=\s*""([^""]*)""",RegexOptions.IgnoreCase);
         private readonly object gate = new object();
         private readonly Func<string> owner, pairing;
-        private readonly string root, gameData;
+        private readonly string root;
+        private readonly string[] gameFolders;
         private readonly TimeSpan inputInterval;
-        private string player, device, settingsFile, inputPath;
-        private DateTime inputModified;
-        private long inputLength;
+        private sealed class InputBinding
+        {
+            public DateTime Modified;
+            public long Length;
+            public Keys Key;
+        }
+        private readonly Dictionary<string,InputBinding> inputBindings = new Dictionary<string,InputBinding>(StringComparer.OrdinalIgnoreCase);
+        private string player, device, settingsFile;
         private bool enabled, loaded;
         private Keys keyOverride, detected;
         private DateTime nextInputCheck;
 
-        internal ReplaySavePreferences(string root,Func<string> owner,Func<string> pairing,string gameData = null,TimeSpan? inputInterval = null)
+        internal ReplaySavePreferences(string root,Func<string> owner,Func<string> pairing,string[] gameFolders = null,TimeSpan? inputInterval = null)
         {
             this.root = Path.Combine(root,"replay-save");
             this.owner = owner;
             this.pairing = pairing;
             this.inputInterval = inputInterval ?? TimeSpan.FromSeconds(10);
-            this.gameData = gameData ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                @"My Games\Rocket League\TAGame");
+            this.gameFolders = gameFolders ?? ReplayImporter.DefaultGameFolders();
         }
 
         internal Settings Current()
@@ -89,7 +94,7 @@ namespace NormCompanion
                 loaded = enabled = false;
                 keyOverride = detected = Keys.None;
                 nextInputCheck = DateTime.MinValue;
-                inputPath = null;
+                inputBindings.Clear();
                 settingsFile = device == null ? null : Path.Combine(root,ReplayPreferenceFile.Hash(player+"|"+device)+".txt");
             }
             if (device == null) return;
@@ -131,31 +136,45 @@ namespace NormCompanion
         {
             // Both launchers commonly use Config. Prefer a launcher-specific file if one is present.
             string[] folders = epic ? new[] {"ConfigEpic","Config"} : new[] {"Config"};
-            foreach (string folder in folders)
+            Keys? found = null;
+            foreach (string game in gameFolders)
             {
-                try
+                foreach (string folder in folders)
                 {
-                    string path = Path.Combine(gameData,folder,"TAInput.ini");
-                    using (var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                    var binding = ReadInputFile(Path.Combine(game,folder,"TAInput.ini"));
+                    if (!binding.HasValue) continue;
+                    // If two Documents trees disagree, use the player's explicit key choice.
+                    if (found.HasValue && found != binding) return Keys.None;
+                    found = binding;
+                    break;
+                }
+            }
+            return found ?? Keys.Back;
+        }
+
+        private Keys? ReadInputFile(string path)
+        {
+            try
+            {
+                using (var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                {
+                    if (file.Length > 2 * 1024 * 1024) return Keys.None;
+                    var modified = File.GetLastWriteTimeUtc(path);
+                    InputBinding cached;
+                    if (inputBindings.TryGetValue(path,out cached) && cached.Modified == modified && cached.Length == file.Length)
+                        return cached.Key;
                     using (var reader = new StreamReader(file,true))
                     {
-                        if (file.Length > 2 * 1024 * 1024) { inputPath = null; return Keys.None; }
-                        var modified = File.GetLastWriteTimeUtc(path);
-                        if (path == inputPath && inputModified == modified && inputLength == file.Length) return detected;
                         var binding = ReadBinding(reader);
-                        inputPath = path;
-                        inputModified = modified;
-                        inputLength = file.Length;
+                        inputBindings[path] = new InputBinding { Modified=modified, Length=file.Length, Key=binding };
                         return binding;
                     }
                 }
-                catch (FileNotFoundException) { }
-                catch (DirectoryNotFoundException) { }
-                catch (IOException) { inputPath = null; return Keys.None; }
-                catch (UnauthorizedAccessException) { inputPath = null; return Keys.None; }
             }
-            inputPath = null;
-            return Keys.Back;
+            catch (FileNotFoundException) { inputBindings.Remove(path); return null; }
+            catch (DirectoryNotFoundException) { inputBindings.Remove(path); return null; }
+            catch (IOException) { return Keys.None; }
+            catch (UnauthorizedAccessException) { return Keys.None; }
         }
 
         internal static Keys ReadBinding(TextReader input)

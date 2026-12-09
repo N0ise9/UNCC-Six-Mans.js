@@ -22,7 +22,7 @@ namespace NormCompanion
         private readonly Task worker;
         private readonly TimeSpan interval;
         private CancellationTokenSource reading;
-        private string player, device, scope, status, lastIssue;
+        private string player, device, scope, status, watchStatus, lastIssue;
         private HashSet<string> pendingUpgrades;
         private bool upgradesWithContext;
         internal const string ContextReceipts = "walkthrough-demo-receipts";
@@ -31,15 +31,27 @@ namespace NormCompanion
 
         private readonly Action<string,string,string,string,bool,CancellationToken> seriesImport;
         private readonly Func<string,bool> contextEnabled;
-        internal ReplayImporter(string root, string demos, Func<string> owner, Func<string> pairing,
+        internal ReplayImporter(string root, IEnumerable<string> demoFolders, Func<string> owner, Func<string> pairing,
             Func<string,string,string,string> queue, Func<string,string,CancellationToken,string> read = null,
             TimeSpan? interval = null, Action<string,string,string,string,bool,CancellationToken> seriesImport = null,
             Func<string,bool> contextEnabled = null)
         {
             this.root = Path.Combine(root, "replay-import");
-            replayFolders = String.Equals(Path.GetFileName(demos), "Demos", StringComparison.OrdinalIgnoreCase)
-                ? new[] { demos, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(demos)), "DemosEpic") }
-                : new[] { demos };
+            var folders = new List<string>();
+            var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var candidate in demoFolders)
+            {
+                if (String.IsNullOrEmpty(candidate)) continue;
+                var folder = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+                if (!unique.Add(folder)) continue;
+                folders.Add(folder);
+                if (String.Equals(Path.GetFileName(folder),"Demos",StringComparison.OrdinalIgnoreCase))
+                {
+                    var epic = Path.Combine(Path.GetDirectoryName(folder),"DemosEpic");
+                    if (unique.Add(epic)) folders.Add(epic);
+                }
+            }
+            replayFolders = folders.ToArray();
             this.owner = owner;
             this.pairing = pairing;
             this.queue = queue;
@@ -50,9 +62,26 @@ namespace NormCompanion
             worker = Task.Run((Func<Task>)RunAsync);
         }
 
-        internal static string DefaultFolder()
+        internal static string[] DefaultGameFolders()
         {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"My Games\Rocket League\TAGame\Demos");
+            var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments,Environment.SpecialFolderOption.DoNotVerify);
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var local = String.IsNullOrEmpty(profile) ? null : Path.Combine(profile,"Documents");
+            var folders = new List<string>();
+            foreach (var root in new[] {documents,local})
+            {
+                if (String.IsNullOrEmpty(root)) continue;
+                var game = Path.GetFullPath(Path.Combine(root,@"My Games\Rocket League\TAGame"));
+                if (!folders.Exists(folder=>String.Equals(folder,game,StringComparison.OrdinalIgnoreCase))) folders.Add(game);
+            }
+            return folders.ToArray();
+        }
+
+        internal string BrowseFolder(bool epic)
+        {
+            var preferred = epic ? "DemosEpic" : "Demos";
+            return Array.Find(replayFolders,folder => String.Equals(Path.GetFileName(folder),preferred,StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(folder)) ?? Array.Find(replayFolders,Directory.Exists);
         }
 
         internal void Refresh()
@@ -71,6 +100,7 @@ namespace NormCompanion
                     player = nextPlayer;
                     scope = device == null ? null : Path.Combine(root, ReplayPreferenceFile.Hash(player + "|" + device));
                     status = null;
+                    watchStatus = null;
                     lastIssue = null;
                     pendingUpgrades = null;
                     since = null;
@@ -108,6 +138,7 @@ namespace NormCompanion
             get { lock (gate) {
                 var text = status ?? (scope == null ? "Pair a Steam or Epic player to import saved replays." :
                     since.HasValue ? "Watching for newly saved replays." : "Choose an existing replay or enable automatic import.");
+                if (since.HasValue && watchStatus != null) text += Environment.NewLine + watchStatus;
                 return lastIssue == null ? text : text + Environment.NewLine + lastIssue;
             } }
         }
@@ -122,6 +153,7 @@ namespace NormCompanion
                 preferenceLoaded = true;
                 if (!enabled) CancelRead();
                 status = null;
+                watchStatus = null;
                 Wake();
             }
         }
@@ -196,21 +228,39 @@ namespace NormCompanion
             bool includeContext = enabledAt.HasValue && seriesImport != null && contextEnabled(pairing());
             var upgrades = Upgrades(current,includeContext);
             if (!enabledAt.HasValue && upgrades.Count == 0) return;
+            bool foundFolder = false, readError = false;
+            FileInfo latest = null;
             foreach (string folder in replayFolders)
             {
-                if (!Directory.Exists(folder)) continue;
-                foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.replay",SearchOption.TopDirectoryOnly))
+                try
                 {
-                    if (!Active(current,false)) return;
-                    lock (gate) if (since != enabledAt) return;
-                    if (!IsReplay(file.FullName)) continue;
-                    if (enabledAt.HasValue && file.LastWriteTimeUtc >= enabledAt.Value) TryFile(current,file.FullName,false);
-                    else if (upgrades.Count != 0)
+                    foreach (var file in new DirectoryInfo(folder).EnumerateFiles("*.replay",SearchOption.TopDirectoryOnly))
                     {
-                        var selectedRevision = Revision(file);
-                        if (upgrades.Contains(selectedRevision)) TryFile(current,file.FullName,true,selectedRevision);
+                        if (!Active(current,false)) return;
+                        lock (gate) if (since != enabledAt) return;
+                        if (!IsReplay(file.FullName)) continue;
+                        if (enabledAt.HasValue && file.LastWriteTimeUtc >= enabledAt.Value)
+                        {
+                            if (latest == null || file.LastWriteTimeUtc > latest.LastWriteTimeUtc) latest = file;
+                            TryFile(current,file.FullName,false);
+                        }
+                        else if (upgrades.Count != 0)
+                        {
+                            var selectedRevision = Revision(file);
+                            if (upgrades.Contains(selectedRevision)) TryFile(current,file.FullName,true,selectedRevision);
+                        }
                     }
+                    foundFolder = true;
                 }
+                catch (DirectoryNotFoundException) { } // A launcher may create its folder after the first save.
+                catch (Exception ex) { if (!IsFileError(ex)) throw; readError = true; }
+            }
+            if (enabledAt.HasValue)
+            {
+                string observation = latest != null ? "Latest replay file found: " + latest.Name + " (" + latest.LastWriteTime.ToString("g") + ")." :
+                    foundFolder ? "No new replay file found since automatic import was enabled." : "No Rocket League replay folder found.";
+                if (readError) observation += Environment.NewLine + "Could not read a replay folder. Check folder access. The companion will retry.";
+                lock (gate) if (current == scope && since == enabledAt) watchStatus = observation;
             }
         }
 

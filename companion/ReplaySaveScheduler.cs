@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ namespace NormCompanion
     internal sealed class ReplaySaveScheduler : IDisposable
     {
         private readonly object gate = new object();
+        private readonly object statusGate = new object();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly CancellationTokenSource stop = new CancellationTokenSource();
         private readonly string directory;
@@ -17,8 +19,8 @@ namespace NormCompanion
         private readonly Func<string,string,Keys> activeKey;
         private readonly Func<Keys,Func<bool>,CancellationToken,bool> send;
         private readonly int retryMs;
-        private string owner, match, completed, lastDevice;
-        private DateTime lastSent;
+        private string owner, match, completed, statusDevice;
+        private MatchStatus status;
         private long frameAt, nextAttempt;
         private int generation;
         private bool stopped;
@@ -34,9 +36,77 @@ namespace NormCompanion
             this.retryMs = retryMs;
         }
 
-        internal DateTime? LastShortcutUtc(string device)
+        internal enum SaveStage { Eligible, Sent, Queued }
+
+        internal sealed class MatchStatus
         {
-            lock (gate) return device != null && device == lastDevice ? lastSent : (DateTime?)null;
+            internal readonly string Game;
+            internal readonly SaveStage Stage;
+            internal readonly DateTime AtUtc;
+            internal MatchStatus(string game, SaveStage stage, DateTime atUtc)
+            {
+                Game = game;
+                Stage = stage;
+                AtUtc = atUtc;
+            }
+        }
+
+        private string StatusPath(string device)
+        {
+            return Path.Combine(directory, "latest", ReplayPreferenceFile.Hash(device) + ".txt");
+        }
+
+        internal MatchStatus LastStatus(string device)
+        {
+            lock (statusGate)
+            {
+                if (String.IsNullOrEmpty(device)) return null;
+                if (statusDevice == device) return status;
+                statusDevice = device;
+                status = null;
+                try
+                {
+                    string saved = ReplayPreferenceFile.ReadOptional(StatusPath(device));
+                    if (saved == null) return null;
+                    string[] parts = saved.Split('\n');
+                    Guid id;
+                    SaveStage stage;
+                    DateTime time;
+                    if (parts.Length == 3 && Guid.TryParseExact(parts[0], "D", out id) &&
+                        Enum.TryParse(parts[1], out stage) && Enum.IsDefined(typeof(SaveStage), stage) &&
+                        DateTime.TryParseExact(parts[2], "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out time) &&
+                        time.Kind == DateTimeKind.Utc)
+                        status = new MatchStatus(id.ToString("D"), stage, time);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                return status;
+            }
+        }
+
+        private void SetStage(string device, string game, SaveStage stage)
+        {
+            lock (statusGate)
+            {
+                MatchStatus prior = LastStatus(device);
+                bool same = prior != null && prior.Game == game;
+                if ((!same && stage != SaveStage.Eligible) || (same && stage <= prior.Stage)) return;
+                status = new MatchStatus(game, stage, DateTime.UtcNow);
+                try
+                {
+                    ReplayPreferenceFile.Write(StatusPath(device), game + "\n" + stage + "\n" +
+                        status.AtUtc.ToString("o", CultureInfo.InvariantCulture));
+                }
+                catch (IOException) { } // Recording a diagnostic must not prevent saving or importing the match.
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        internal void RecordQueuedReplay(string device, string gameKey)
+        {
+            Guid id;
+            if (!String.IsNullOrEmpty(device) && Guid.TryParseExact(gameKey, "D", out id))
+                SetStage(device, id.ToString("D"), SaveStage.Queued);
         }
 
         // Runs on the collector thread. Only a candidate play window starts a background task.
@@ -74,6 +144,7 @@ namespace NormCompanion
             Func<bool> allowed = () => Live(window) && pairing() == device && activeKey(player, device) == key;
             Guid id;
             if (!Guid.TryParseExact(game, "D", out id) || !allowed()) return;
+            SetStage(device, id.ToString("D"), SaveStage.Eligible);
             // This ID is installation- and owner-specific. When the feed omits a match ID it is
             // the local capture ID, so only that uninterrupted capture can be deduplicated.
             string receipt = Path.Combine(directory, id.ToString("N") + ".sent");
@@ -95,12 +166,8 @@ namespace NormCompanion
                 sent = send(key, allowed, stop.Token);
                 if (sent)
                 {
-                    lock (gate)
-                    {
-                        completed = game;
-                        lastDevice = device;
-                        lastSent = DateTime.UtcNow;
-                    }
+                    lock (gate) completed = game;
+                    SetStage(device, id.ToString("D"), SaveStage.Sent);
                     foreach (var path in Directory.EnumerateFiles(directory, "*.sent"))
                         if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-7)) File.Delete(path);
                 }

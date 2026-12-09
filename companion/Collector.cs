@@ -655,7 +655,11 @@ namespace NormCompanion
         {
             if (replaySaveWindow == null) return;
             int? seconds = Integer(game, "TimeSeconds", 0, 86400);
-            if (replayPaused || replayCountdown || !ownerTeam.HasValue || Flag(player, "bHasCar") != true ||
+            // Player POV can omit the spectator-only bHasCar field. State() has already
+            // matched exactly one roster entry to the paired account; require an active
+            // team, a live advancing clock and the correct camera target in both formats.
+            if (replayPaused || replayCountdown || !ownerTeam.HasValue ||
+                (player.ContainsKey("bHasCar") && Flag(player, "bHasCar") != true) || Flag(player, "bDemolished") == true ||
                 Flag(game, "bReplay") != false || Flag(game, "bHasWinner") != false ||
                 !seconds.HasValue || (Flag(game, "bHasTarget") == true && !MatchesOwnerTuple(Object(game, "Target"))))
             {

@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Windows.Forms;
 
 namespace NormCompanion
@@ -58,6 +57,7 @@ namespace NormCompanion
             AddRow(section,importReplays);
             OptionHelp(section, importReplays, "Choose individual replay files to import, including older matches.");
             replayStatus.Tag = ThemeRole.Muted;
+            replayStatus.MaximumSize = new System.Drawing.Size(350,0);
             AddRow(section,replayStatus);
             return section;
         }
@@ -97,11 +97,24 @@ namespace NormCompanion
             Keys effective = chosen != Keys.None ? chosen : shownSaveSettings == null ? Keys.None : shownSaveSettings.Detected;
             saveStatus.Visible = saveAvailable && saving;
             string saveText = effective == Keys.None ? "Choose the keyboard key bound to Save Replay in Rocket League." :
-                "Holds " + ReplaySavePreferences.Label(effective) + " while Rocket League is in focus. Confirm any save prompt in-game.";
-            if (saveAvailable && saving && replaySaveScheduler != null)
+                "Holds " + ReplaySavePreferences.Label(effective) + " while Rocket League is in focus.";
+            if (effective != Keys.None && saveAvailable && saving && replaySaveScheduler != null)
             {
-                var last = replaySaveScheduler.LastShortcutUtc(shownSaveSettings.Device);
-                if (last.HasValue) saveText += " Last shortcut sent at " + last.Value.ToLocalTime().ToString("t") + ".";
+                var last = replaySaveScheduler.LastStatus(shownSaveSettings.Device);
+                if (last != null)
+                {
+                    string time = last.AtUtc.ToLocalTime().ToString("g");
+                    if (last.Stage == ReplaySaveScheduler.SaveStage.Queued)
+                        saveText += " Matching replay queued for upload at " + time + ".";
+                    else if (last.Stage == ReplaySaveScheduler.SaveStage.Sent)
+                    {
+                        saveText += " Shortcut sent at " + time + ". Confirm any in-game save prompt.";
+                        // Only a derived match ID can be recognized again in a saved replay.
+                        saveText += last.Game[14] == '8' ? " No matching replay has been queued." :
+                            " This recording has no match ID for checking the saved file.";
+                    }
+                    else saveText += " Latest eligible match at " + time + ". No completed shortcut hold was recorded.";
+                }
             }
             if (saveStatus.Text != saveText) saveStatus.Text = saveText;
             watchReplays.Enabled = importReplays.Enabled = available;
@@ -120,12 +133,9 @@ namespace NormCompanion
                 Multiselect = true, RestoreDirectory = true, Title = "Import saved Rocket League replays"
             })
             {
-                string folder = ReplayImporter.DefaultFolder();
-                string epicFolder = Path.Combine(Path.GetDirectoryName(folder),"DemosEpic");
-                if (Directory.Exists(epicFolder) && (!Directory.Exists(folder) ||
-                    (shownSaveSettings != null && (shownSaveSettings.Player ?? "").StartsWith("Epic|",StringComparison.Ordinal))))
-                    folder = epicFolder;
-                if (Directory.Exists(folder)) dialog.InitialDirectory = folder;
+                bool epic = shownSaveSettings != null && (shownSaveSettings.Player ?? "").StartsWith("Epic|",StringComparison.Ordinal);
+                string folder = replays.BrowseFolder(epic);
+                if (folder != null) dialog.InitialDirectory = folder;
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 try { replays.SelectFiles(dialog.FileNames); }
                 catch (Exception ex) { ShowProblem("Could not select these replays",ex); }

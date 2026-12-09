@@ -218,13 +218,17 @@ namespace NormCompanion
             InitializeRetentionOption();
             if (sync != null)
             {
-                replays = new ReplayImporter(settingsDirectory, ReplayImporter.DefaultFolder(),
-                    () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay, seriesImport: sync.ImportSeriesReplay,
-                    contextEnabled: sync.ContextEnabled);
-                replaySavePreferences = new ReplaySavePreferences(settingsDirectory, () => sync.PairedPlayerId, () => sync.ReplayPairingId);
+                var gameFolders = ReplayImporter.DefaultGameFolders();
+                replaySavePreferences = new ReplaySavePreferences(settingsDirectory, () => sync.PairedPlayerId, () => sync.ReplayPairingId, gameFolders);
                 if (replayKeySender != null)
+                {
                     replaySaveScheduler = new ReplaySaveScheduler(settingsDirectory, () => sync.ReplayPairingId,
                         replaySavePreferences.ActiveSaveKey, replayKeySender);
+                    sync.ReplayFileQueued += replaySaveScheduler.RecordQueuedReplay;
+                }
+                replays = new ReplayImporter(settingsDirectory, Array.ConvertAll(gameFolders,folder=>Path.Combine(folder,"Demos")),
+                    () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay, seriesImport: sync.ImportSeriesReplay,
+                    contextEnabled: sync.ContextEnabled);
             }
             ShowFirstRunIfNeeded();
             FollowWindowsTheme(RefreshThemeControls);
