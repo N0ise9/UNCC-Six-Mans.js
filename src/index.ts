@@ -122,6 +122,7 @@ function registerProcessLifecycleHandlers(): void {
 function registerDiscordHandlers(client: Client, discordToken: string): void {
   client.on("clientReady", async (readyClient) => {
     await runSafely("clientReady", async () => {
+      runtimeManager?.startRocketStatsSync();
       await runClientReadyStartup({
         configStore,
         discordToken,

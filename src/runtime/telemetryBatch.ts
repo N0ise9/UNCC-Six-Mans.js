@@ -62,5 +62,11 @@ export async function inspectTelemetryBatch(encoded: unknown) {
   }
   if (!count) throw new Error("Empty telemetry batch.");
   const archive = await zip(validated.join("\n") + "\n", { level: 3 });
-  return { archive, captures: [...captures.values()], count, hash: createHash("sha256").update(gzip).digest() };
+  return {
+    archive,
+    captures: [...captures.values()],
+    compressedBytes: gzip.length,
+    count,
+    hash: createHash("sha256").update(gzip).digest(),
+  };
 }

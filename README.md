@@ -365,6 +365,11 @@ GitHub Actions behavior:
 
 ## Troubleshooting
 
+When Norm saves new Rocket League telemetry, the console and packaged log show a `Data Sync` entry for each
+affected server with a UTC timestamp. Each player line lists their Discord ID and new record count. Batched
+uploads also show the number of batches and the total compressed bytes received. Empty polls and repeated
+deliveries produce no sync entry.
+
 Recurring failures to edit Discord messages, publish status updates, or reach a guild database have UTC timestamps.
 Norm logs each distinct cause once per operation and guild in a five-minute window. A successful attempt logs
 the failure count and elapsed time. For example, `ENOTFOUND` means the

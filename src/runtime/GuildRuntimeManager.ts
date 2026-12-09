@@ -169,19 +169,23 @@ export class GuildRuntimeManager {
     private readonly apiStatusRuntime?: ApiStatusRuntime,
     private readonly prismaStudioManager: PrismaStudioManager = new PrismaStudioManager(),
     private readonly prismaStudioAccessGate: PrismaStudioAccessGate = new PrismaStudioAccessGate(),
-    private readonly rocketStats: RocketStats = new RocketStats(configStore)
+    private readonly rocketStats: RocketStats = new RocketStats(configStore, undefined, (guildId) =>
+      this.guildNameForLog(guildId)
+    )
   ) {
     this.queueRolePing = new QueueRolePing(configStore, scheduler);
-    if (this.rocketStats.configured) this.rocketStats.start();
+  }
+
+  startRocketStatsSync(): void {
+    this.rocketStats.start();
+  }
+
+  private guildNameForLog(guildId: string): string | undefined {
+    return this.client.guilds?.cache.get(guildId)?.name ?? this.contexts.get(guildId)?.guildName;
   }
 
   private formatGuildLogLabel(guildId: string, guildName?: string): string {
-    return formatGuildLogLabel(
-      guildId,
-      guildName ??
-        this.contexts.get(guildId)?.guildName ??
-        (this.client as Partial<Client>).guilds?.cache.get(guildId)?.name
-    );
+    return formatGuildLogLabel(guildId, guildName ?? this.guildNameForLog(guildId));
   }
 
   private formatRenderLogLabel(key: string): string {

@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import pg from 'pg';
 import { createRelay } from '../relay/server.mjs';
-import { testBatchHost } from './batch-host.mjs';
+import { captureSyncOutput, testBatchHost } from './batch-host.mjs';
 import { testClaimedHost, testVerifiedHost } from './verified-host.mjs';
 
 const require = createRequire(import.meta.url);
@@ -48,7 +48,7 @@ try {
   const player = 'Steam|12345|0';
   let enabled = true;
   const config = {getGuildConfigResult: id => ({config: {enabled: true, rocketLeagueStats: id === guild && enabled}})};
-  host = new RocketStats(config, {database: database('norm_stats_app', writerPassword), key, origin});
+  host = new RocketStats(config, {database: database('norm_stats_app', writerPassword), key, origin}, () => 'Legacy Server');
   assert.ok(host.configured);
   assert.equal(new RocketStats(config, {database: 'invalid', origin, key}).configured, false);
   assert.equal(new RocketStats(config, {database: database('postgres', adminPassword), origin: 'http://example.org', key}).configured, false);
@@ -85,9 +85,11 @@ try {
   }
   assert.equal(await upload(records), 200);
   assert.equal(await upload(records), 200);
-  assert.equal(await host.syncOnce(), 3);
+  const fresh = await captureSyncOutput(async () => { assert.equal(await host.syncOnce(), 3); });
+  assert.deepEqual(fresh, [`Legacy Server (${guild})\n${user} | 3 new records`]);
   assert.equal(await upload(records), 200);
-  assert.equal(await host.syncOnce(), 3);
+  const retry = await captureSyncOutput(async () => { assert.equal(await host.syncOnce(), 3); });
+  assert.deepEqual(retry, [], 'legacy duplicates are acknowledged silently');
   assert.match(await host.stats(guild, user), /2 goals/);
   assert.match(await host.stats(guild, other), /No Rocket League stats have synced/);
   const legacyStyle = await host.playstyle(guild, user);
@@ -95,8 +97,11 @@ try {
   assert.equal(legacyStyle.coverage.partialEndsSeen, 1);
   assert.equal(legacyStyle.coverage.observedSeconds, 1);
   assert.deepEqual(legacyStyle.carSnapshots, {});
-  assert.equal(await upload(batch(3, false)), 200);
-  await host.syncOnce();
+  const finished = batch(3, false);
+  assert.equal(await upload([records[0], finished[0]]), 200);
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\n${user} | 1 new record`]);
+  assert.equal(await upload(finished), 200);
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\n${user} | 2 new records`]);
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
   assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
   const download = await fetch(origin + '/companion');
@@ -124,7 +129,7 @@ try {
   }
   enabled = false;
   assert.equal(await upload(batch(4, true)), 200);
-  await host.syncOnce();
+  assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [], 'revoked grants create no sync log');
   assert.equal(await upload(records), 401);
   assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
   enabled = true;

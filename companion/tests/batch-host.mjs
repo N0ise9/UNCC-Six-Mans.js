@@ -2,10 +2,26 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
+import { mock } from 'node:test';
 import { startTestRelay } from '../cloudflare/test-fixture.mjs';
 
 const guild = '555555555555555555';
+const otherGuild = '666666666666666666';
 const config = {getGuildConfigResult: () => ({config: {enabled: true, rocketLeagueStats: true}})};
+export async function captureSyncOutput(work) {
+  const info = mock.method(console, 'info', () => {});
+  try {
+    await work();
+    return info.mock.calls.map(({arguments: args}) => {
+      assert.equal(args.length, 1);
+      const [header, ...players] = args[0].split('\n');
+      const timestamp = / \((\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)\) \| Data Sync \|$/.exec(header);
+      assert.ok(timestamp, 'sync header includes the UTC timestamp and Data Sync label');
+      assert.equal(new Date(timestamp[1]).toISOString(), timestamp[1]);
+      return [header.slice(0, timestamp.index), ...players.sort()].join('\n');
+    }).sort();
+  } finally { info.mock.restore(); }
+}
 function game(seconds, rate, userIndex) {
   const capture = randomUUID(), gameKey = randomUUID();
   const start = Date.UTC(2026,1,1);
@@ -27,8 +43,9 @@ function game(seconds, rate, userIndex) {
   return { count:records.length, bytes:gzipSync(raw), size:Buffer.byteLength(raw) };
 }
 
-async function exercise(hostType, database, pool, origin, rates, seconds, key) {
-  const host = new hostType(config, {database,key,origin});
+async function exercise(hostType, database, pool, origin, rates, seconds, key, legacy = false) {
+  const guildName = id => id === guild ? 'Home\nServer' : 'Away Server';
+  const host = new hostType(config, {database,key,origin}, guildName);
   const post = (path,body,token) => fetch(origin+path,{method:'POST',body:JSON.stringify(body),
     headers:{'content-type':'application/json',...(token ? {Authorization:'Bearer '+token} : {})}});
   const submit = (token,id,body) => fetch(origin+'/v2/batches/'+id,{method:'PUT',body,
@@ -42,8 +59,9 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key) {
   try {
     for (let i=0; i<users; i++) {
       const user = String(800000000000000000n+BigInt(i)), player = 'Steam|fixture'+i+'|0';
-      await host.authorize(guild,user,player);
-      const code = (await host.pair(guild,user)).split(' ')[1];
+      const server = i % 3 === 2 ? otherGuild : guild;
+      await host.authorize(server,user,player);
+      const code = (await host.pair(server,user)).split(' ')[1];
       const paired = await post('/v1/pair',{code,playerId:player});
       assert.equal(paired.status,200);
       const {token,protocol} = await paired.json();
@@ -54,7 +72,7 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key) {
       if (!archiveExamples.has(rate)) archiveExamples.set(rate, {id, bytes: batch.bytes});
       assert.ok(batch.bytes.length<1048576 && batch.size<32*1048576);
       assert.equal((await submit(token,id,batch.bytes)).status,202);
-      pending.push({token,id,user});
+      pending.push({token,id,user,server});
       zipped += batch.bytes.length; raw += batch.size; count += batch.count;
     }
     const first = pending[0];
@@ -71,15 +89,20 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key) {
     try {
       globalThis.fetch = (url, init) => String(url) === origin+'/v2/admin/ack'
         ? Promise.resolve(new Response('', {status:503})) : realFetch(url, init);
-      await assert.rejects(host.syncOnce(), /relay is unavailable/);
+      const committed = await captureSyncOutput(() => assert.rejects(host.syncOnce(), /relay is unavailable/));
+      assert.ok(committed.length > 0, 'commits are logged even when the relay acknowledgement fails');
     } finally { globalThis.fetch = realFetch; }
     let delivered = 0;
-    for (let n=0; n<=users+1 && delivered<users+1; n++) delivered += await host.syncOnce();
+    const redelivery = await captureSyncOutput(async () => { delivered = await host.syncOnce(); });
+    assert.deepEqual(redelivery, [], 'redelivered and rejected batches have no new records to log');
+    for (let n=0; n<=users+1 && delivered<users+1; n++) {
+      await captureSyncOutput(async () => { delivered += await host.syncOnce(); });
+    }
     assert.equal(delivered,users+1);
     for (let i=0;i<pending.length;i++) {
-      const {token,id,user} = pending[i];
+      const {token,id,user,server} = pending[i];
       assert.deepEqual((await receipts(token,[id])).committed,[id]);
-      assert.match(await host.stats(guild,user),new RegExp('(?:^|\\n)'+(i+1)+' goals'));
+      assert.match(await host.stats(server,user),new RegExp('(?:^|\\n)'+(i+1)+' goals'));
     }
     // The same Discord member's synced totals belong to the server they paired with.
     assert.match(await host.stats('777777777777777777', first.user), /No Rocket League stats have synced/);
@@ -109,15 +132,37 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key) {
       [guild,first.user])).rows[0];
     const different = await host.importBatch(member.link,first.id,game(1,60,0).bytes.toString('base64'));
     assert.equal(different,'rejected');
+    assert.equal((await submit(pending[3].token,randomUUID(),invalid)).status,202);
+    assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [], 'rejected-only poll');
+    // Two batches from one member, a teammate and a second guild must share only the appropriate log blocks.
+    const small = [0,0,1,2].map(index => game(1,30,index));
+    const clients = [first, first, pending[1], pending[2]];
+    for (const [index, client] of clients.entries()) {
+      assert.equal((await submit(client.token,randomUUID(),small[index].bytes)).status,202);
+    }
+    if (legacy) {
+      const row = {capture:randomUUID(),seq:0,record:{kind:'BallHit',utc:new Date().toISOString()}};
+      assert.equal((await post('/v1/records',{records:[row]},first.token)).status,200);
+    }
+    const logs = await captureSyncOutput(() => host.syncOnce());
+    const single = batch => `${batch.count} new records, 1 batch (${batch.bytes.length} compressed bytes)`;
+    const firstCount = small[0].count + small[1].count + Number(legacy);
+    const firstSize = small[0].bytes.length + small[1].bytes.length;
+    const firstPlayer = `${firstCount} new records, 2 batches (${firstSize} compressed bytes)`;
+    assert.deepEqual(logs, [
+      `Away Server (${otherGuild})\n${pending[2].user} | ${single(small[3])}`,
+      `Home Server (${guild})\n${first.user} | ${firstPlayer}\n${pending[1].user} | ${single(small[2])}`
+    ]);
+    assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [], 'empty poll');
     console.info(`Imported ${count} validated records from ${users} paired device(s), ${zipped} bytes sent, ${raw} bytes decoded in ${((performance.now()-started)/1000).toFixed(1)}s.`);
   } finally {
-    for (const {user} of pending) await host.unlink(guild,user);
+    for (const {server,user} of pending) await host.unlink(server,user);
     await host.dispose();
   }
 }
 
 export async function testBatchHost(hostType,database,pool,standalone,key) {
-  await exercise(hostType,database,pool,standalone,[30,45,60,90,120],3,key);
+  await exercise(hostType,database,pool,standalone,[30,45,60,90,120],3,key,true);
   // All thirty simulated PCs share the test machine's IP and complete five minutes in seconds.
   const mf=await startTestRelay(key, {requestLimit:600});
   try { await exercise(hostType,database,pool,(await mf.ready).origin,Array(30).fill(120),300,key); }

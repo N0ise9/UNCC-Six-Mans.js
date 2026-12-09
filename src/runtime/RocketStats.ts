@@ -11,6 +11,12 @@ interface Settings {
   origin?: string;
   key?: string;
 }
+interface SyncImport {
+  guildId: string;
+  discordId: string;
+  records: number;
+  compressedBytes?: number;
+}
 export class VerificationError extends Error {}
 const providerAccount = (value: unknown): value is string =>
   typeof value === "string" && /^(?:Steam\|\d{17}|Epic\|[a-f0-9]{32})\|0$/.test(value);
@@ -54,7 +60,8 @@ export class RocketStats {
       database: process.env.NORM_STATS_DATABASE_URL,
       key: process.env.NORM_RELAY_KEY,
       origin: process.env.NORM_RELAY_URL,
-    }
+    },
+    private readonly guildName?: (guildId: string) => string | undefined
   ) {
     this.origin = relayOrigin(settings.origin);
     this.key = settings.key;
@@ -394,15 +401,25 @@ export class RocketStats {
       await this.relay("revoke", { link });
       await this.pool.query("DELETE FROM norm_stats.revocations WHERE link=$1", [link]);
     }
+    const imports: SyncImport[] = [];
+    try {
+      return await this.pullTelemetry(imports);
+    } finally {
+      // An acknowledgement or a later batch can fail after earlier transactions have committed.
+      this.logSync(imports);
+    }
+  }
+
+  private async pullTelemetry(imports: SyncImport[]): Promise<number> {
     this.draining = false;
-    if (Date.now() < this.legacyUntil) return this.pullLegacy();
+    if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
       page = await this.relay("pull", {}, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
       // A running v1 Docker relay may be upgraded independently of the bot.
-      const count = await this.pullLegacy();
+      const count = await this.pullLegacy(imports);
       this.legacyUntil = Date.now() + 600000;
       return count;
     }
@@ -410,24 +427,32 @@ export class RocketStats {
     const receipts = [];
     for (const item of page.items) {
       if (!object(item) || !uuid(item.id) || !uuid(item.link)) throw new Error("Invalid batch identifier.");
-      const status = await this.importBatch(item.link, item.id, item.body);
+      const status = await this.importBatch(item.link, item.id, item.body, imports);
       receipts.push({ id: item.id, link: item.link, status });
     }
     if (receipts.length) await this.relay("ack", { items: receipts }, 2);
     this.draining = page.more === true;
-    const legacy = page.legacy === true ? await this.pullLegacy() : 0;
+    const legacy = page.legacy === true ? await this.pullLegacy(imports) : 0;
     return receipts.length + legacy;
   }
 
-  private async importBatch(link: string, id: string, encoded: unknown): Promise<"committed" | "rejected"> {
+  private async importBatch(
+    link: string,
+    id: string,
+    encoded: unknown,
+    imports: SyncImport[] = []
+  ): Promise<"committed" | "rejected"> {
     let batch;
     try {
       batch = await inspectTelemetryBatch(encoded);
     } catch {
       return "rejected";
     }
-    return this.transaction(async (client) => {
-      const { rows } = await client.query("SELECT id,guild_id FROM norm_stats.members WHERE link=$1 FOR SHARE", [link]);
+    const result = await this.transaction(async (client) => {
+      const { rows } = await client.query(
+        "SELECT id,guild_id,discord_id FROM norm_stats.members WHERE link=$1 FOR SHARE",
+        [link]
+      );
       if (!rows.length || !this.enabled(rows[0].guild_id)) return "rejected";
       const owner = rows[0].id;
       const inserted = await client.query(
@@ -456,16 +481,25 @@ export class RocketStats {
           seq=greatest(old.seq,excluded.seq)`,
         [owner, JSON.stringify(batch.captures)]
       );
-      return "committed";
+      return {
+        compressedBytes: batch.compressedBytes,
+        discordId: rows[0].discord_id,
+        guildId: rows[0].guild_id,
+        records: batch.count,
+      };
     });
+    if (typeof result === "string") return result;
+    imports.push(result);
+    return "committed";
   }
 
-  private async pullLegacy(): Promise<number> {
+  private async pullLegacy(imports: SyncImport[]): Promise<number> {
     const { items } = await this.relay("pull", {});
     if (!Array.isArray(items) || items.length > 200) throw new Error("Invalid relay batch.");
     if (!items.length) return 0;
-    const ids = await this.transaction(async (client) => {
+    const { ids, inserted } = await this.transaction(async (client) => {
       const processed: number[] = [];
+      const inserted: SyncImport[] = [];
       const enabled = new Map<string, boolean>();
       for (const item of items) {
         if (!object(item) || typeof item.id !== "number" || !Number.isSafeInteger(item.id) || item.id <= 0) {
@@ -473,23 +507,59 @@ export class RocketStats {
         }
         processed.push(item.id);
         if (!uuid(item.link) || !validEntry(item)) continue;
-        const { rows } = await client.query("SELECT id,guild_id FROM norm_stats.members WHERE link=$1 FOR SHARE", [
-          item.link,
-        ]);
+        const { rows } = await client.query(
+          "SELECT id,guild_id,discord_id FROM norm_stats.members WHERE link=$1 FOR SHARE",
+          [item.link]
+        );
         if (!rows.length) continue;
         const guild = String(rows[0].guild_id);
         if (!enabled.has(guild)) enabled.set(guild, this.enabled(guild));
-        if (enabled.get(guild))
-          await client.query(
+        if (enabled.get(guild)) {
+          const result = await client.query(
             "INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
             [rows[0].id, item.capture, item.seq, item.record]
           );
+          if (result.rowCount) {
+            inserted.push({ discordId: rows[0].discord_id, guildId: guild, records: result.rowCount });
+          }
+        }
       }
-      return processed;
+      return { ids: processed, inserted };
     });
+    imports.push(...inserted);
     await this.relay("ack", { ids });
     if (ids.length === 200) this.draining = true;
     return ids.length;
+  }
+
+  private logSync(imports: SyncImport[]): void {
+    if (!imports.length) return;
+    type Totals = { records: number; batches: number; compressedBytes: number };
+    const guilds = new Map<string, Map<string, Totals>>();
+    for (const item of imports) {
+      const players = guilds.get(item.guildId) ?? new Map<string, Totals>();
+      guilds.set(item.guildId, players);
+      const totals = players.get(item.discordId) ?? { batches: 0, compressedBytes: 0, records: 0 };
+      totals.records += item.records;
+      if (item.compressedBytes !== undefined) {
+        totals.batches++;
+        totals.compressedBytes += item.compressedBytes;
+      }
+      players.set(item.discordId, totals);
+    }
+    const timestamp = new Date().toISOString();
+    for (const [guildId, players] of guilds) {
+      const name = this.guildName?.(guildId)?.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim() || "Unknown server";
+      const lines = [`${name} (${guildId}) (${timestamp}) | Data Sync |`];
+      for (const [discordId, { records, batches, compressedBytes }] of players) {
+        let summary = `${records} new ${records === 1 ? "record" : "records"}`;
+        if (batches) {
+          summary += `, ${batches} ${batches === 1 ? "batch" : "batches"} (${compressedBytes} compressed bytes)`;
+        }
+        lines.push(`${discordId} | ${summary}`);
+      }
+      console.info(lines.join("\n"));
+    }
   }
 
   private wake(): void {
