@@ -87,10 +87,11 @@ namespace NormCompanion
         private TableLayoutPanel Header()
         {
             var bar = Column();
-            bar.ColumnCount = 3;
+            bar.ColumnCount = 4;
             bar.ColumnStyles.Clear();
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bar.Margin = new Padding(0, 0, 0, 14);
             using (Stream stream = typeof(CompanionWindow).Assembly.GetManifestResourceStream("NormCompanion.Mascot.png"))
@@ -104,6 +105,11 @@ namespace NormCompanion
             title.Anchor = AnchorStyles.Left;
             title.Margin = Padding.Empty;
             bar.Controls.Add(title, 1, 0);
+            SetButton(checkForUpdates, "Check for updates", (s, e) => StartUpdateCheck(true));
+            checkForUpdates.Anchor = AnchorStyles.Right;
+            checkForUpdates.Padding = new Padding(5, 1, 5, 1);
+            checkForUpdates.Margin = new Padding(4, 0, 0, 0);
+            bar.Controls.Add(checkForUpdates, 2, 0);
             if (BrowserLaunch.VerifiedRelay() != null)
             {
                 var guide = new LinkLabel {
@@ -113,7 +119,7 @@ namespace NormCompanion
                     Margin = new Padding(6, 0, 0, 0), TabStop = true
                 };
                 guide.LinkClicked += (s, e) => OpenSetupGuide();
-                bar.Controls.Add(guide, 2, 0);
+                bar.Controls.Add(guide, 3, 0);
             }
             return bar;
         }

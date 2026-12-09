@@ -18,33 +18,38 @@ namespace NormCompanion
         private const long Version = 1750000000001;
         private static readonly Uri Origin = new Uri("https://fixture.invalid");
 
-        private sealed class ReleaseHost : HttpMessageHandler
+        internal sealed class ReleaseHost : HttpMessageHandler
         {
             internal string Manifest;
             internal byte[] Candidate;
             internal bool Redirect;
+            internal TaskCompletionSource<bool> ManifestGate;
+            internal int ManifestRequests;
             internal int ExecutableRequests;
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
             {
                 if (request.Method != HttpMethod.Get || request.Headers.Authorization != null)
                     throw new InvalidOperationException("Update check must be a credential-free GET.");
                 string url = request.RequestUri.AbsoluteUri;
                 if (url == "https://fixture.invalid/download/update.json")
                 {
+                    Interlocked.Increment(ref ManifestRequests);
+                    var gate = ManifestGate;
+                    if (gate != null) await gate.Task.ConfigureAwait(false);
                     var response = new HttpResponseMessage(Redirect ? HttpStatusCode.Redirect : HttpStatusCode.OK);
                     if (Redirect) response.Headers.Location = new Uri("https://elsewhere.invalid/manifest");
                     response.Content = new StringContent(Manifest);
-                    return Task.FromResult(response);
+                    return response;
                 }
                 if (url != "https://fixture.invalid/download/Norm%20Companion%20App.exe")
                     throw new InvalidOperationException("Unexpected companion download address: " + url);
                 ExecutableRequests++;
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Candidate) });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Candidate) };
             }
         }
 
-        private static string Manifest(RSA rsa, long build, int size, string digest)
+        internal static string Manifest(RSA rsa, long build, int size, string digest)
         {
             string message = String.Format(CultureInfo.InvariantCulture,
                 "Norm Companion App update v1\n{0}\n{1}\n{2}\n", build, size, digest);

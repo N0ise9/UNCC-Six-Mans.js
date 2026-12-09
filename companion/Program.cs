@@ -80,6 +80,7 @@ namespace NormCompanion
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly System.Windows.Forms.Timer displayTimer = new System.Windows.Forms.Timer();
         private readonly Label status = TextLabel("Starting listener…");
+        private string captureStatusText;
         private readonly Label restartNotice = TextLabel("Stats ports updated. Restart Rocket League to connect.");
         private readonly Label config = TextLabel("Looking for Rocket League settings…");
         private readonly Label owner = TextLabel("");
@@ -129,6 +130,7 @@ namespace NormCompanion
             Font = dashboardFont;
             StartPosition = FormStartPosition.CenterScreen;
             this.updater = updater;
+            captureStatusText = status.Text;
             resumeInTray = startInTray;
             if (resumeInTray)
             {
@@ -749,7 +751,8 @@ namespace NormCompanion
                 updated = pendingRoster;
                 if (!players.DroppedDown) pendingRoster = null;
             }
-            if (text != null && status.Text != text) status.Text = text;
+            if (text != null) captureStatusText = text;
+            RefreshCaptureStatus();
             if (updated != null && !players.DroppedDown)
             {
                 roster = updated;

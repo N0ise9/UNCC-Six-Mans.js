@@ -89,7 +89,7 @@ Norm gets Discord usernames from Discord and looks up Steam names using the link
 
 ## Companion updates
 
-The Windows release checks its download host shortly after startup and every six hours while running, including in the tray. It verifies the signed release before installation and waits for Rocket League to close and the companion to finish its work. The update reopens the executable from the same location and preserves the player's settings, pairing, and recordings. For automatic updates, launch the app as a regular Windows user and keep the executable in a folder that user can write to.
+The Windows release checks its download host shortly after startup and every six hours while running, including in the tray. To check now, click **Check for updates** beside **Setup guide**. **Game capture** shows the result. Once the companion has verified a new release, it waits for Rocket League to close and the companion to finish its work before restarting. The update reopens the executable from the same location and preserves the player's settings, pairing, and recordings. For automatic updates, launch the app as a regular Windows user and keep the executable in a folder that user can write to.
 
 Players upgrading from a version released before automatic updates need to close the game, choose **Close** from the companion's tray menu, replace the old executable with the current download, and open it once.
 

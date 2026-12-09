@@ -48,6 +48,7 @@ namespace NormCompanion
                 ReplaySaveSchedulerTests.Check(directory.FullName);
                 CheckDualInstallWindow(directory.FullName);
                 CheckUpdatePolling(directory.FullName);
+                CheckManualUpdates(directory.FullName);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
                 Console.WriteLine("Companion setup wizard, loopback capture, privacy, tray, player selection, restart, shutdown and browser association checks passed.");
                 return 0;
@@ -223,6 +224,90 @@ namespace NormCompanion
                 Application.Run(form);
                 if (failure != null) throw new InvalidOperationException("Update polling fixture failed", failure);
                 Expect(offline.Cancelled && form.IsDisposed, "Explicit tray Close must cancel the check and exit");
+            }
+        }
+
+        private static void CheckManualUpdates(string fixture)
+        {
+            string profile = Directory.CreateDirectory(Path.Combine(fixture, "manual-updater-profile")).FullName;
+            File.WriteAllText(Path.Combine(profile, "setup-v1.state"), "complete");
+            var bytes = Encoding.UTF8.GetBytes("staged fixture payload");
+            string digest;
+            using (var stream = new MemoryStream(bytes)) digest = CompanionRelease.HashOf(stream);
+            var host = new UpdateDownloadTests.ReleaseHost { Candidate = bytes };
+            using (var rsa = new RSACryptoServiceProvider(3072) { PersistKeyInCsp = false })
+            using (var client = new HttpClient(host))
+            using (var form = new CompanionWindow(profile, discoverConfig: (launcher, saved, chosen) => null,
+                updater: new CompanionUpdater(new Uri("https://fixture.invalid"), 1,
+                    Convert.ToBase64String(rsa.ExportParameters(false).Modulus), Path.Combine(profile, "updates"), client)))
+            {
+                form.Opacity = 0;
+                form.ShowInTaskbar = false;
+                var tray = Field<NotifyIcon>(form, "tray");
+                tray.Visible = false;
+                Exception failure = null;
+                form.Shown += async delegate
+                {
+                    try
+                    {
+                        var check = Named<Button>(form, "checkForUpdates");
+                        var status = Field<Label>(form, "status");
+                        var timer = Field<System.Windows.Forms.Timer>(form, "updateTimer");
+                        if (BrowserLaunch.VerifiedRelay() != null)
+                        {
+                            var guide = Named<LinkLabel>(form, "setupGuide");
+                            var checkBounds = check.RectangleToScreen(check.ClientRectangle);
+                            var guideBounds = guide.RectangleToScreen(guide.ClientRectangle);
+                            Expect(IsFullyInView(guide) && checkBounds.Top < guideBounds.Bottom &&
+                                guideBounds.Top < checkBounds.Bottom && !guideBounds.IntersectsWith(checkBounds),
+                                "Setup guide and update check must be visible side by side");
+                        }
+                        form.Size = form.MinimumSize;
+                        CheckReachable(check);
+
+                        host.Manifest = UpdateDownloadTests.Manifest(rsa, 1, bytes.Length, digest);
+                        host.ManifestGate = new TaskCompletionSource<bool>();
+                        check.PerformClick();
+                        check.PerformClick();
+                        await Until(() => host.ManifestRequests == 1 && status.Text.Contains("Checking for updates"),
+                            "Clicking Check for updates should immediately start one check and show progress in Game Capture");
+                        host.ManifestGate.SetResult(true);
+                        await Until(() => timer.Enabled && check.Enabled && status.Text.Contains("No update available"),
+                            "Checking the installed version should show that no update is available");
+                        Expect(host.ManifestRequests == 1 && host.ExecutableRequests == 0, "Repeated clicks duplicated the check");
+
+                        host.Manifest = "{}";
+                        check.PerformClick();
+                        await Until(() => timer.Enabled && check.Enabled && status.Text.Contains("Try again"),
+                            "An invalid manifest should give a retry message in Game Capture");
+                        Expect(host.ExecutableRequests == 0, "An invalid update produced a download");
+
+                        host.Manifest = UpdateDownloadTests.Manifest(rsa, 2, bytes.Length, digest);
+                        host.ManifestGate = new TaskCompletionSource<bool>();
+                        timer.Interval = 1;
+                        await Until(() => host.ManifestRequests == 3, "Scheduled check did not start");
+                        check.PerformClick();
+                        Expect(status.Text.Contains("Checking for updates"), "Manual click should join a scheduled check already in progress");
+                        // A disabled owner simulates an open native dialog. The fixture must never launch an installer.
+                        form.Enabled = false;
+                        host.ManifestGate.SetResult(true);
+                        await Until(() => timer.Enabled && status.Text.Contains("Update found") && status.Text.Contains("restart"),
+                            "A verified update should announce the pending restart in Game Capture");
+                        Expect(host.ManifestRequests == 3 && host.ExecutableRequests == 1, "Joining a scheduled check downloaded twice");
+                        string notice = status.Text;
+                        typeof(CompanionWindow).GetField("pendingStatus", Private).SetValue(form, "New capture status");
+                        typeof(CompanionWindow).GetMethod("RefreshView", Private).Invoke(form, null);
+                        Expect(status.Text == notice, "A capture refresh erased the pending restart notice");
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    finally
+                    {
+                        if (host.ManifestGate != null) host.ManifestGate.TrySetResult(true);
+                        tray.ContextMenuStrip.Items[1].PerformClick();
+                    }
+                };
+                Application.Run(form);
+                if (failure != null) throw new InvalidOperationException("Manual update UI fixture failed", failure);
             }
         }
 
