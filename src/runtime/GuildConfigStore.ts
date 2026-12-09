@@ -11,6 +11,11 @@ interface GuildConfigFile {
   version: 1;
 }
 
+interface MatchMessageFile {
+  guilds: Record<string, { messages: Record<string, string>; scope: string }>;
+  version: 1;
+}
+
 export interface ConversationUsage {
   costMicros: number;
   tokens: number;
@@ -33,9 +38,11 @@ type GuildRuntimeFieldUpdates = {
 
 export class GuildConfigStore {
   private readonly filePath: string;
+  private readonly matchMessagePath: string;
 
   constructor(filePath?: string) {
     this.filePath = filePath ?? getGuildConfigPath();
+    this.matchMessagePath = this.filePath + ".match-messages.json";
   }
 
   getConfigPath(): string {
@@ -158,7 +165,7 @@ export class GuildConfigStore {
     }
 
     this.writeFile(file);
-    return this.decryptGuildConfig(updated);
+    return this.decryptGuildConfig(updated, true);
   }
 
   updateGuildRuntimeFields(guildId: string, fields: GuildRuntimeFieldUpdates): GuildInstanceConfig {
@@ -187,11 +194,63 @@ export class GuildConfigStore {
     return this.decryptGuildConfig(updated);
   }
 
-  private decryptGuildConfig(config: GuildInstanceStoredConfig): GuildInstanceConfig {
-    return {
-      ...config,
-      databaseUrl: this.decryptValue(config.databaseUrl),
-    };
+  updateMatchMessage(
+    guildId: string, matchId: string, messageId: string, close = false,
+    expected?: Pick<GuildInstanceConfig, "databaseUrl" | "queueChannelId">
+  ): GuildInstanceConfig {
+    // A recovery tool may run beside an older Norm. Only read its primary config; writes belong in the sidecar.
+    const file = this.readFile(false);
+    const guild = file.guilds.find((entry) => entry.guildId === guildId);
+    if (!guild) throw new Error(`No stored guild config for ${guildId}.`);
+    const databaseUrl = this.decryptValue(guild.databaseUrl);
+    if (expected && (databaseUrl !== expected.databaseUrl || guild.queueChannelId !== expected.queueChannelId))
+      throw new Error("The guild database or queue channel changed before the match message could be saved.");
+    const stored = this.readMatchMessages();
+    const scope = this.matchMessageScope(guild, databaseUrl);
+    const current = stored.guilds[guildId];
+    const bindings = { ...(current?.scope === scope ? current.messages : undefined) };
+    if (close) {
+      if (bindings[matchId] !== messageId) return { ...guild, databaseUrl, matchMessageIds: bindings };
+      delete bindings[matchId];
+    } else {
+      if (Object.entries(bindings).some(([id, message]) => message === messageId && id !== matchId))
+        throw new Error("This message already belongs to another match.");
+      bindings[matchId] = messageId;
+    }
+    if (Object.keys(bindings).length) stored.guilds[guildId] = { messages: bindings, scope };
+    else delete stored.guilds[guildId];
+    this.writeFile(stored, this.matchMessagePath);
+    return { ...guild, databaseUrl, matchMessageIds: bindings };
+  }
+
+  private decryptGuildConfig(config: GuildInstanceStoredConfig, pruneStale = false): GuildInstanceConfig {
+    const databaseUrl = this.decryptValue(config.databaseUrl);
+    const stored = this.readMatchMessages();
+    const binding = stored.guilds[config.guildId];
+    if (binding && binding.scope === this.matchMessageScope(config, databaseUrl))
+      return { ...config, databaseUrl, matchMessageIds: binding.messages };
+    if (binding && pruneStale) {
+      delete stored.guilds[config.guildId];
+      this.writeFile(stored, this.matchMessagePath);
+    }
+    return { ...config, databaseUrl };
+  }
+
+  private matchMessageScope(config: GuildInstanceStoredConfig, databaseUrl: string): string {
+    // The scope survives credentials being re-encrypted with a new IV without putting the URL in this file.
+    return crypto.createHmac("sha256", this.getEncryptionKey())
+      .update(JSON.stringify([config.guildId, config.queueChannelId, databaseUrl])).digest("hex");
+  }
+
+  private readMatchMessages(): MatchMessageFile {
+    if (!fs.existsSync(this.matchMessagePath)) return { guilds: {}, version: 1 };
+    const file = JSON.parse(fs.readFileSync(this.matchMessagePath, "utf8")) as MatchMessageFile;
+    if (file?.version !== 1 || !file.guilds || typeof file.guilds !== "object" || Array.isArray(file.guilds) ||
+      !Object.values(file.guilds).every(entry => entry && typeof entry.scope === "string" && entry.messages &&
+        typeof entry.messages === "object" && !Array.isArray(entry.messages) &&
+        Object.values(entry.messages).every(id => typeof id === "string")))
+      throw new Error("Invalid match-message binding file.");
+    return file;
   }
 
   private decryptGuildConfigResult(config: GuildInstanceStoredConfig): GuildConfigReadResult {
@@ -258,7 +317,7 @@ export class GuildConfigStore {
     return crypto.createHash("sha256").update(keyMaterial).digest();
   }
 
-  private readFile(): GuildConfigFile {
+  private readFile(saveUpgrades = true): GuildConfigFile {
     if (!fs.existsSync(this.filePath)) {
       return {
         guilds: [],
@@ -282,15 +341,15 @@ export class GuildConfigStore {
       version: 1,
     };
 
-    if (hasLegacyGuildConfigEntries(parsed.guilds ?? [])) {
+    if (saveUpgrades && hasLegacyGuildConfigEntries(parsed.guilds ?? [])) {
       this.writeFile(normalizedFile);
     }
 
     return normalizedFile;
   }
 
-  private writeFile(file: GuildConfigFile): void {
-    const temporaryPath = `${this.filePath}.${crypto.randomUUID()}.tmp`;
+  private writeFile(file: GuildConfigFile | MatchMessageFile, destination = this.filePath): void {
+    const temporaryPath = `${destination}.${crypto.randomUUID()}.tmp`;
     const descriptor = fs.openSync(temporaryPath, "wx", 0o600);
     try {
       try {
@@ -298,7 +357,7 @@ export class GuildConfigStore {
       } finally {
         fs.closeSync(descriptor);
       }
-      fs.renameSync(temporaryPath, this.filePath);
+      fs.renameSync(temporaryPath, destination);
     } catch (error) {
       fs.rmSync(temporaryPath, { force: true });
       throw error;

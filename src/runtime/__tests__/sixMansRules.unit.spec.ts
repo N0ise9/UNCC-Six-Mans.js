@@ -201,6 +201,14 @@ describe("sixMansRules", () => {
     });
   });
 
+  it("confirms either team's matching report if both teams already have a stored vote", () => {
+    const teams = {
+      blueTeam: [ActiveMatchBuilder.single({ id: "blue-1", team: Team.Blue, reportedTeam: Team.Blue })],
+      orangeTeam: [ActiveMatchBuilder.single({ id: "orange-1", team: Team.Orange, reportedTeam: Team.Blue })],
+    };
+    for (const id of ["blue-1","orange-1"]) expect(resolveMatchReport(teams, id, Team.Blue).kind).toBe("confirm");
+  });
+
   it("ignores reports from users who are not in the active match", () => {
     const teams = {
       blueTeam: [ActiveMatchBuilder.single({ id: "blue-1", team: Team.Blue, reportedTeam: null })],

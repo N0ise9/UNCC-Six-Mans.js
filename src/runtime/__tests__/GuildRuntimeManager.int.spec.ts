@@ -39,6 +39,7 @@ function allowQueueSurface(
 }
 
 function allowMatchSurface(context: GuildContext, message: Message): void {
+  context.config = context.configStore.updateMatchMessage(context.guildId, "match-1", message.id);
   context.surfaceRegistry.upsert(message.id, "match", {
     allowedActions: new Set<string>([ButtonCustomID.BrokenQueue, ButtonCustomID.ReportBlue, ButtonCustomID.ReportOrange]),
     state: "match_active",
@@ -466,6 +467,49 @@ describe("GuildRuntimeManager six mans integration", () => {
     expect(leaderboardRows).toHaveLength(6);
     expect(leaderboardRows.filter((player) => player.playerId.startsWith("blue")).every((player) => player.mmr === 110)).toBe(true);
     expect(leaderboardRows.filter((player) => player.playerId.startsWith("orange")).every((player) => player.mmr === 90)).toBe(true);
+  });
+
+  it("settles matching stored reports only once across two bot sessions", async () => {
+    const first = await createTrackedManagerContext("guild-simultaneous-report");
+    const second = await createTrackedManagerContext("guild-simultaneous-report");
+    const message = createDiscordMessage({ embeds: [{ title: "Current Match" }], id: "match-message-1" });
+    await seedActiveMatch(prisma, [
+      { id: "blue-1", reportedTeam: Team.Blue, team: Team.Blue },
+      { id: "orange-1", reportedTeam: Team.Blue, team: Team.Orange },
+    ]);
+    allowMatchSurface(first.context, message);
+    allowMatchSurface(second.context, message);
+    await Promise.all([first, second].map(({ manager, context }) => manager.handleButtonInteraction(
+      context, createButtonInteraction(ButtonCustomID.ReportBlue, message, "blue-1")
+    )));
+    expect(await prisma.activeMatch.count()).toBe(0);
+    expect(await prisma.leaderboard.findMany({ select: { losses: true, mmr: true, wins: true }, orderBy: {playerId:"asc"} }))
+      .toEqual([{losses:0,mmr:110,wins:1},{losses:1,mmr:90,wins:0}]);
+  });
+
+  it("rolls back the leaderboard and keeps the match available when settlement fails", async () => {
+    const { manager, context } = await createTrackedManagerContext("guild-settle-rollback");
+    const message = createDiscordMessage({ embeds: [{ title: "Current Match" }], id: "match-message-1" });
+    await seedActiveMatch(prisma, [
+      {id:"blue-1",team:Team.Blue,reportedTeam:Team.Blue},
+      {id:"orange-1",team:Team.Orange},
+    ]);
+    allowMatchSurface(context, message);
+    // This fixture runs against the disposable test database. Block the last step after all ratings were written.
+    await prisma.$executeRaw`CREATE TABLE match_settlement_test (
+      player_id text REFERENCES "ActiveMatch"("playerId"))`;
+    try {
+      await prisma.$executeRaw`INSERT INTO match_settlement_test VALUES ('blue-1')`;
+      await expect(manager.handleButtonInteraction(context,
+        createButtonInteraction(ButtonCustomID.ReportBlue, message, "orange-1"))).rejects.toThrow();
+      expect(await prisma.activeMatch.count()).toBe(2);
+      expect(await prisma.leaderboard.count()).toBe(0);
+    } finally {
+      await prisma.$executeRaw`DROP TABLE match_settlement_test`;
+    }
+    await manager.handleButtonInteraction(context, createButtonInteraction(ButtonCustomID.ReportBlue, message, "orange-1"));
+    expect(await prisma.activeMatch.count()).toBe(0);
+    expect(await prisma.leaderboard.count()).toBe(2);
   });
 
   it("applies the event mmr multiplier only to the winning team", async () => {

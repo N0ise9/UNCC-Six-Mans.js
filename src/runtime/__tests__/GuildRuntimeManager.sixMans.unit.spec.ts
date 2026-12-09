@@ -1,4 +1,4 @@
-import { Client, Message } from "discord.js";
+import { Client, ComponentType, Message, MessageFlags } from "discord.js";
 import { DateTime } from "luxon";
 import OpenAI from "openai";
 import { ActiveMatchCreated } from "../../domain/match";
@@ -10,6 +10,7 @@ import { MenuCustomID } from "../../utils/MessageHelper/MessageBuilder";
 import { GuildRuntimeManager } from "../GuildRuntimeManager";
 import { DiscordWorkScheduler } from "../DiscordWorkScheduler";
 import { GuildConfigStore } from "../GuildConfigStore";
+import type { MatchRepositories } from "../GuildRepositories";
 import { QueueRolePing } from "../QueueRolePing";
 import { GuildContext } from "../types";
 import {
@@ -55,12 +56,13 @@ function activeMatchPlayer(id: string, team: Team, overrides: Partial<PlayerInAc
 }
 
 function createMockRepositories(overrides: RepositoryOverrides = {}): GuildContext["repositories"] {
-  return {
+  const repositories = {
     activeMatch: {
       addActiveMatch: jest.fn(async () => undefined),
       getAllBrokenQueueVotesInActiveMatch: jest.fn(async () => 0),
       getAllBrokenQueueVotersInActiveMatch: jest.fn(async () => ({ blueTeam: [], orangeTeam: [] })),
       getAllPlayersInActiveMatch: jest.fn(async () => ({ blueTeam: [], orangeTeam: [] })),
+      getMatchTeamsById: jest.fn(async () => ({ blueTeam: [], orangeTeam: [] })),
       getPlayerInActiveMatch: jest.fn(async () => null),
       isPlayerInActiveMatch: jest.fn(async () => false),
       removeAllPlayersInActiveMatch: jest.fn(async () => undefined),
@@ -104,7 +106,12 @@ function createMockRepositories(overrides: RepositoryOverrides = {}): GuildConte
       updateBallChaserInQueue: jest.fn(async () => undefined),
       ...(overrides.queue ?? {}),
     },
+    withLockedMatch: async <T>(matchId: string, playerId: string, work: (repos: MatchRepositories) => Promise<T>) => {
+      const player = await repositories.activeMatch.getPlayerInActiveMatch(playerId);
+      return player?.matchId === matchId ? work(repositories) : null;
+    },
   } as unknown as GuildContext["repositories"];
+  return repositories;
 }
 
 function allowQueueSurface(context: GuildContext, message: Message, actions: string[], values?: string[]): void {
@@ -115,8 +122,8 @@ function allowQueueSurface(context: GuildContext, message: Message, actions: str
   });
 }
 
-function createManager(): GuildRuntimeManager {
-  return new GuildRuntimeManager({} as Client, {} as OpenAI, {} as GuildConfigStore, new DiscordWorkScheduler(1, 0));
+function createManager(client = {} as Client): GuildRuntimeManager {
+  return new GuildRuntimeManager(client, {} as OpenAI, {} as GuildConfigStore, new DiscordWorkScheduler(1, 0));
 }
 
 async function flushSurfaceWindow(context: GuildContext, ms = 0): Promise<void> {
@@ -165,6 +172,7 @@ function createInMemoryRepositories(
         orangeTeam: activeMatchState.filter((player) => player.team === Team.Orange && player.brokenQueue),
       })),
       getAllPlayersInActiveMatch: jest.fn(async () => getActiveTeams()),
+      getMatchTeamsById: jest.fn(async () => getActiveTeams()),
       getPlayerInActiveMatch: jest.fn(
         async (id: string) => activeMatchState.find((player) => player.id === id) ?? null
       ),
@@ -276,6 +284,97 @@ describe("GuildRuntimeManager six mans interactions", () => {
   afterEach(async () => {
     jest.useRealTimers();
     infoSpy.mockRestore();
+  });
+
+  describe("/recover-match", () => {
+    const id = "123-ABC";
+    const savedTeams: ActiveMatchTeams = {
+      blueTeam: [activeMatchPlayer("blue-player", Team.Blue, { matchId: id, reportedTeam: Team.Orange })],
+      orangeTeam: [activeMatchPlayer("orange-player", Team.Orange, { matchId: id, reportedTeam: Team.Orange })],
+    };
+
+    function recoveryFixture() {
+      const teams = jest.fn(async (matchId: string) => matchId === id ? savedTeams : {blueTeam: [], orangeTeam: []});
+      const repos = createMockRepositories({ activeMatch: { getMatchTeamsById: teams } });
+      const context = createGuildRuntimeTestContext(repos);
+      const manager = createManager({user: {id: "bot-user"}} as Client);
+      jest.spyOn(manager, "ensureContext").mockResolvedValue(context);
+      const message = {
+        author: {id: "bot-user"},
+        components: [{
+          components: [ButtonCustomID.ReportBlue, ButtonCustomID.ReportOrange]
+            .map(customId => ({ customId, type: ComponentType.Button })),
+          type: ComponentType.ActionRow,
+        }],
+        id: "restored-message",
+        url: "https://discord.test/restored-message",
+      };
+      const send = context.channels.queueChannel.send as jest.Mock;
+      send.mockResolvedValue(message);
+      const fetch = jest.fn(async () => message);
+      Object.assign(context.channels.queueChannel, { id: context.config.queueChannelId, messages: { fetch } });
+      let calls = 0;
+      async function run(matchId: string, role = "Bot Admin") {
+        const interaction = {
+          channelId: "admin-channel",
+          commandName: "recover-match",
+          deferReply: jest.fn(),
+          editReply: jest.fn(),
+          guildId: context.guildId,
+          id: "recovery-" + (++calls),
+          member: { roles: { cache: [{name: role}] } },
+          options: {getString: jest.fn((key: string, required: boolean) =>
+            key === "match_id" && required ? matchId : undefined)},
+          user: { username: "operator" },
+        };
+        await manager.handleSlashCommand(interaction as unknown as Parameters<GuildRuntimeManager["handleSlashCommand"]>[0]);
+        expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+        return interaction.editReply;
+      }
+      return { context, fetch, message, repos, run, send, teams };
+    }
+
+    it("restores existing Orange reports and reuses the same guild queue message without applying the result", async () => {
+      const { context, fetch, message, repos, run, send, teams } = recoveryFixture();
+      expect(await run(" 123-abc ")).toHaveBeenCalledWith(expect.stringContaining(message.url));
+      expect(teams).toHaveBeenCalledWith(id);
+      const payload = send.mock.calls[0][0];
+      const embed = payload.embeds[0].toJSON();
+      expect(embed.footer.text).toContain(id);
+      expect(embed.fields).toEqual(expect.arrayContaining([
+        expect.objectContaining({value: "<@blue-player>"}),
+        expect.objectContaining({value: "<@orange-player>"}),
+        expect.objectContaining({name: "Reporting", value: expect.stringMatching(/both teams reported.*Orange/i)}),
+      ]));
+      expect(payload.components[0].toJSON().components).toEqual(expect.arrayContaining([
+        expect.objectContaining({custom_id: ButtonCustomID.ReportOrange}),
+        expect.objectContaining({custom_id: ButtonCustomID.ReportBlue}),
+      ]));
+      expect(payload.allowedMentions).toEqual({parse: []});
+      expect(context.config.matchMessageIds?.[id]).toBe(message.id);
+      expect(await run(id)).toHaveBeenCalledWith(expect.stringContaining(message.url));
+      expect(fetch).toHaveBeenCalledWith(message.id);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(context.surfaceRegistry.isInteractionAllowed(message.id, ButtonCustomID.ReportOrange)).toBe(true);
+      expect(repos.activeMatch.updatePlayerInActiveMatch).not.toHaveBeenCalled();
+      expect(repos.activeMatch.removeAllPlayersInActiveMatch).not.toHaveBeenCalled();
+      expect(repos.activeMatch.addActiveMatch).not.toHaveBeenCalled();
+      expect(repos.leaderboard.updatePlayersStats).not.toHaveBeenCalled();
+    });
+
+    it("rejects non-admin callers before inspecting or publishing a match", async () => {
+      const { run, send, teams } = recoveryFixture();
+      expect(await run(id, "Moderator")).toHaveBeenCalledWith(expect.stringContaining("Bot Admin"));
+      expect(teams).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("leaves a completed or missing match closed", async () => {
+      const { context, run, send } = recoveryFixture();
+      expect(await run("321-zzz")).toHaveBeenCalledWith(expect.stringMatching(/no active.*match/i));
+      expect(send).not.toHaveBeenCalled();
+      expect(context.configStore.updateMatchMessage).not.toHaveBeenCalled();
+    });
   });
 
   it("requests a role ping only after a successful join starts an empty queue", async () => {
@@ -987,14 +1086,7 @@ describe("GuildRuntimeManager six mans interactions", () => {
     const context = createGuildRuntimeTestContext(repositories, {
       queueMessage: createDiscordMessage({ id: "queue-message-1" }),
     });
-    context.surfaceRegistry.upsert(matchMessage.id, "match", {
-      allowedActions: new Set<string>([
-        ButtonCustomID.BrokenQueue,
-        ButtonCustomID.ReportBlue,
-        ButtonCustomID.ReportOrange,
-      ]),
-      state: "match_active",
-    });
+    manager.bindMatchMessage(context, "match-1", matchMessage.id);
 
     await manager.handleButtonInteraction(
       context,
@@ -1009,6 +1101,32 @@ describe("GuildRuntimeManager six mans interactions", () => {
     expect(context.repositories.activeMatch.updatePlayerInActiveMatch).not.toHaveBeenCalled();
     expect(matchMessage.edit).not.toHaveBeenCalled();
     expect(matchMessage.delete).not.toHaveBeenCalled();
+  });
+
+  it("restores a bound partial report after restart and rejects both a superseded post and a player's different match", async () => {
+    const manager = createManager();
+    const repos = createInMemoryRepositories([], [
+      activeMatchPlayer("blue-1", Team.Blue, { reportedTeam: Team.Blue }),
+      activeMatchPlayer("orange-1", Team.Orange),
+      activeMatchPlayer("wrong-player", Team.Orange, { matchId: "match-2" }),
+    ]);
+    const first = createGuildRuntimeTestContext(repos);
+    const old = createDiscordMessage({ id: "old-match-post", embeds: [{title:"Teams are set!"}] });
+    const message = createDiscordMessage({ id: "active-match-post", embeds: [{title:"Teams are set!"}] });
+    manager.bindMatchMessage(first, "match-1", old.id);
+    manager.bindMatchMessage(first, "match-1", message.id);
+    const fresh = createGuildRuntimeTestContext(repos, { config:first.config, configStore:first.configStore });
+    expect(fresh.surfaceRegistry.get(message.id)).toBeNull();
+    await manager.handleButtonInteraction(fresh, createButtonInteraction(ButtonCustomID.ReportBlue, old, "orange-1"));
+    await manager.handleButtonInteraction(fresh, createButtonInteraction(ButtonCustomID.ReportBlue, message, "wrong-player"));
+    await manager.handleButtonInteraction(fresh, createButtonInteraction(ButtonCustomID.BrokenQueue, message, "wrong-player"));
+    expect(repos.activeMatch.updatePlayerInActiveMatch).not.toHaveBeenCalled();
+    expect(repos.leaderboard.updatePlayersStats).not.toHaveBeenCalled();
+    await manager.handleButtonInteraction(fresh, createButtonInteraction(ButtonCustomID.ReportBlue, message, "orange-1"));
+    await manager.handleButtonInteraction(fresh, createButtonInteraction(ButtonCustomID.ReportBlue, message, "orange-1"));
+    await fresh.scheduler.drain();
+    expect(repos.leaderboard.updatePlayersStats).toHaveBeenCalledTimes(1);
+    expect(fresh.config.matchMessageIds).toEqual({});
   });
 
   it("serializes rapid join and leave requests from the same user into one deterministic final state", async () => {
@@ -1083,14 +1201,7 @@ describe("GuildRuntimeManager six mans interactions", () => {
     const context = createGuildRuntimeTestContext(repositories, {
       queueMessage: createDiscordMessage({ id: "queue-message-1" }),
     });
-    context.surfaceRegistry.upsert(matchMessage.id, "match", {
-      allowedActions: new Set<string>([
-        ButtonCustomID.BrokenQueue,
-        ButtonCustomID.ReportBlue,
-        ButtonCustomID.ReportOrange,
-      ]),
-      state: "match_active",
-    });
+    manager.bindMatchMessage(context, "match-1", matchMessage.id);
 
     await Promise.all([
       manager.handleButtonInteraction(
@@ -1373,14 +1484,7 @@ describe("GuildRuntimeManager six mans interactions", () => {
     const context = createGuildRuntimeTestContext(repositories, {
       queueMessage: createDiscordMessage({ id: "queue-message-1" }),
     });
-    context.surfaceRegistry.upsert(matchMessage.id, "match", {
-      allowedActions: new Set<string>([
-        ButtonCustomID.BrokenQueue,
-        ButtonCustomID.ReportBlue,
-        ButtonCustomID.ReportOrange,
-      ]),
-      state: "match_active",
-    });
+    manager.bindMatchMessage(context, "match-1", matchMessage.id);
 
     await manager.handleButtonInteraction(
       context,

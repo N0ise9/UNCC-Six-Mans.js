@@ -56,6 +56,7 @@ export interface GuildInstanceConfig {
   lastRolePingAt?: string;
   leaderboardChannelId: string;
   leaderboardMessageIds?: string[];
+  matchMessageIds?: Record<string, string>;
   openAiConversationId?: string;
   queueChannelId: string;
   queueMessageId?: string;

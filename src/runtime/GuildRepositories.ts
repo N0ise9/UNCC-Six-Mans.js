@@ -1,4 +1,4 @@
-import { ActiveMatch, PrismaClient } from "../prisma";
+import { ActiveMatch, Prisma, PrismaClient } from "../prisma";
 import { DateTime } from "luxon";
 import { Team } from "../types/common";
 import { generateRandomId, splitArray, waitForAllPromises } from "../utils";
@@ -25,7 +25,7 @@ class GuildEventRepository {
   private static readonly cacheTtlMs = 60 * 1000;
   private currentEventCache: { event: Event; expiresAt: number } | null = null;
 
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(private readonly prisma: Prisma.TransactionClient) {}
 
   async getCurrentEvent(): Promise<Event> {
     const currentEvent = await this.findCurrentEvent();
@@ -99,7 +99,7 @@ class GuildEventRepository {
 
 class GuildLeaderboardRepository {
   constructor(
-    private readonly prisma: PrismaClient,
+    private readonly prisma: Prisma.TransactionClient,
     private readonly eventRepository: GuildEventRepository
   ) {}
 
@@ -305,7 +305,7 @@ class GuildQueueRepository {
 
 class GuildActiveMatchRepository {
   constructor(
-    private readonly prisma: PrismaClient,
+    private readonly prisma: Prisma.TransactionClient,
     private readonly leaderboardRepository: GuildLeaderboardRepository
   ) {}
 
@@ -381,26 +381,15 @@ class GuildActiveMatchRepository {
   }
 
   async getAllPlayersInActiveMatch(playerInMatchId: string): Promise<ActiveMatchTeams> {
-    const allPlayersInMatch = await this.prisma.activeMatch
-      .findUnique({
-        select: {
-          id: true,
-        },
-        where: {
-          playerId: playerInMatchId,
-        },
-      })
-      .then((match) => {
-        if (!match) {
-          return [] as ActiveMatch[];
-        }
+    const match = await this.prisma.activeMatch.findUnique({
+      select: { id: true },
+      where: { playerId: playerInMatchId },
+    });
+    return match ? this.getMatchTeamsById(match.id) : { blueTeam: [], orangeTeam: [] };
+  }
 
-        return this.prisma.activeMatch.findMany({
-          where: {
-            id: match.id,
-          },
-        });
-      });
+  async getMatchTeamsById(matchId: string): Promise<ActiveMatchTeams> {
+    const allPlayersInMatch = await this.prisma.activeMatch.findMany({ where: { id: matchId } });
 
     const allPlayersInActiveMatch = await waitForAllPromises(allPlayersInMatch, async (playerInMatch) => {
       return await this.getPlayerInActiveMatchWithMmr(playerInMatch);
@@ -485,6 +474,8 @@ class GuildActiveMatchRepository {
   }
 }
 
+export type MatchRepositories = Pick<GuildRepositories, "activeMatch" | "event" | "leaderboard">;
+
 export class GuildRepositories {
   readonly activeMatch: GuildActiveMatchRepository;
   readonly event: GuildEventRepository;
@@ -500,5 +491,22 @@ export class GuildRepositories {
 
   getPrismaClient(): PrismaClient {
     return this.prisma;
+  }
+
+  async withLockedMatch<T>(
+    matchId: string,
+    playerId: string,
+    work: (repositories: MatchRepositories) => Promise<T>
+  ): Promise<T | null> {
+    return this.prisma.$transaction(async (tx) => {
+      // Lock the same rows in the same order for a report, cancellation, or retry from another bot session.
+      const roster = await tx.$queryRaw<Array<{ playerId: string }>>`
+        SELECT "playerId" FROM "ActiveMatch" WHERE id=${matchId} ORDER BY "playerId" FOR UPDATE`;
+      if (!roster.some(row => row.playerId === playerId)) return null;
+      const event = new GuildEventRepository(tx);
+      const leaderboard = new GuildLeaderboardRepository(tx, event);
+      const activeMatch = new GuildActiveMatchRepository(tx, leaderboard);
+      return work({ activeMatch, event, leaderboard });
+    });
   }
 }

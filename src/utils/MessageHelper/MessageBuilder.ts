@@ -193,6 +193,7 @@ export default class MessageBuilder {
         { name: "🔷 Blue Team 🔷", value: blueTeam.join("\n") },
         { name: "🔶 Orange Team 🔶", value: orangeTeam.join("\n") },
       ],
+      footer: { text: "Match ID · " + blue.players[0]!.matchId },
       thumbnail: { url: this.normIconURL },
       title: "Teams are set!",
     });
@@ -239,10 +240,27 @@ export default class MessageBuilder {
       });
     }
 
-    activeMatchEmbed.addFields({ name: "Reporting", value: "Use the buttons to report which team won the match." });
+    const reports = [...blue.players, ...orange.players].filter(p => p.reportedTeam != null);
+    let reporting = "Use the buttons to report which team won the match.";
+    let buttons = ButtonBuilder.activeMatchButtons();
+    if (reports.length) {
+      const winner = reports[0].reportedTeam;
+      const matching = reports.filter(p => p.reportedTeam === winner);
+      const team = winner === Team.Blue ? "Blue" : "Orange";
+      if (matching.length !== reports.length) {
+        reporting = "The saved reports disagree. Use the button for the team that won.";
+      } else if (matching.some(p => p.team !== matching[0].team)) {
+        reporting = `Both teams reported **${team}**. A player in this match can confirm using the ${team} button.`;
+      } else {
+        const other = matching[0].team === Team.Blue ? "Orange" : "Blue";
+        reporting = `**${team}** was reported as the winner. A player from **${other}** must confirm the result.`;
+      }
+      buttons = this.winnerButtons(matching.length === reports.length ? winner : null);
+    }
+    activeMatchEmbed.addFields({ name: "Reporting", value: reporting });
 
     return {
-      components: [ButtonBuilder.withCompanionLink(ButtonBuilder.activeMatchButtons(), companion)],
+      components: [ButtonBuilder.withCompanionLink(buttons, companion)],
       embeds: [activeMatchEmbed],
     };
   }
@@ -348,6 +366,7 @@ export default class MessageBuilder {
         { name: "🔷 Blue Team 🔷", value: blueTeam.join("\n") },
         { name: "🔶 Orange Team 🔶", value: orangeTeam.join("\n") },
       ],
+      footer: { text: "Match ID · " + blue.players[0]!.matchId },
       title: "Teams are set!",
     });
 
@@ -614,33 +633,27 @@ export default class MessageBuilder {
     };
   }
 
+  private static winnerButtons(winner: Team | null) {
+    const blue = new CustomButton({ customId: ButtonCustomID.ReportBlue });
+    const orange = new CustomButton({ customId: ButtonCustomID.ReportOrange });
+    if (winner === Team.Blue) blue.setStyle(ButtonStyle.Primary);
+    if (winner === Team.Orange) orange.setStyle(ButtonStyle.Primary);
+    return new ActionRowBuilder<ButtonBuilder>({ components: [blue, orange] });
+  }
+
   static reportedTeamButtons(
     buttonInteraction: ButtonInteraction,
     activeMatchEmbed: MessageEmbed,
     companion = false
   ): MessageOptions {
-    let reportedTeam;
-    const reportBlue = new CustomButton({ customId: ButtonCustomID.ReportBlue });
-    const reportOrange = new CustomButton({ customId: ButtonCustomID.ReportOrange });
-
-    switch (buttonInteraction.customId) {
-      case ButtonCustomID.ReportBlue: {
-        reportBlue.setStyle(ButtonStyle.Primary);
-        reportedTeam = "**Blue Team**";
-        break;
-      }
-      case ButtonCustomID.ReportOrange: {
-        reportOrange.setStyle(ButtonStyle.Primary);
-        reportedTeam = "**Orange Team**";
-        break;
-      }
-    }
+    const winner = buttonInteraction.customId === ButtonCustomID.ReportBlue ? Team.Blue : Team.Orange;
+    const reportedTeam = winner === Team.Blue ? "**Blue Team**" : "**Orange Team**";
     const newField: EmbedField = {
       inline: false,
       name: "Reporting",
       value:
         "<@" +
-        buttonInteraction.user +
+        buttonInteraction.user.id +
         "> reported " +
         reportedTeam +
         " as the winner.\nAwaiting confirmation from the other team...\n" +
@@ -659,12 +672,7 @@ export default class MessageBuilder {
     }
 
     return {
-      components: [
-        ButtonBuilder.withCompanionLink(
-          new ActionRowBuilder<ButtonBuilder>({ components: [reportBlue, reportOrange] }),
-          companion
-        ),
-      ],
+      components: [ButtonBuilder.withCompanionLink(this.winnerButtons(winner), companion)],
       embeds: [embed],
     };
   }

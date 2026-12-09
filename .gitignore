@@ -1,5 +1,6 @@
 .env
 .env.test.local
+.guild-instance-config.json.match-messages.json
 __pycache__/
 data/
 norm-relay.sqlite

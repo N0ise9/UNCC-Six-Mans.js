@@ -7,6 +7,7 @@ import {
   ChannelType,
   ChatInputCommandInteraction,
   Client,
+  ComponentType,
   EmbedBuilder,
   escapeMarkdown,
   MessageFlags,
@@ -29,7 +30,7 @@ import { ButtonCustomID } from "../utils/MessageHelper/CustomButtons";
 import { ApiStatusRuntime } from "./ApiStatusRuntime";
 import { GuildConfigReadResult, GuildConfigStore, maskSecret } from "./GuildConfigStore";
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
-import { GuildRepositories } from "./GuildRepositories";
+import { GuildRepositories, MatchRepositories } from "./GuildRepositories";
 import { InteractiveSurfaceRegistry } from "./InteractiveSurfaceRegistry";
 import {
   describeOperationalError,
@@ -378,7 +379,7 @@ export class GuildRuntimeManager {
       return;
     }
 
-    if (interaction.commandName === "kick" || interaction.commandName === "clear") {
+    if (["kick", "clear", "recover-match"].includes(interaction.commandName)) {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await this.handleAdminCommand(context, interaction);
       return;
@@ -1190,6 +1191,11 @@ export class GuildRuntimeManager {
     const release = await context.queueMutex.acquire();
     try {
       switch (interaction.commandName) {
+        case "recover-match": {
+          const id = interaction.options.getString("match_id", true).trim().toUpperCase();
+          await responder.edit(await this.recoverMatchMessage(context, id));
+          return;
+        }
         case "kick": {
           const playerToRemove = interaction.options.getUser("player");
           if (!playerToRemove) {
@@ -1215,6 +1221,42 @@ export class GuildRuntimeManager {
     }
   }
 
+  private async recoverMatchMessage(context: GuildContext, id: string): Promise<string> {
+    const teams = await context.repositories.activeMatch.getMatchTeamsById(id);
+    if (!teams.blueTeam.length || !teams.orangeTeam.length) {
+      return "No active two-team match with that ID in this server.";
+    }
+    const channel = context.channels.queueChannel;
+    const tracked = context.config.matchMessageIds?.[id];
+    if (tracked) {
+      try {
+        const existing = await channel.messages.fetch(tracked);
+        const hasButton = (action: ButtonCustomID) => existing.components.some(row =>
+          row.type === ComponentType.ActionRow && row.components.some(button =>
+            button.type === ComponentType.Button && button.customId === action && !button.disabled
+          )
+        );
+        if (existing.author.id === this.client.user?.id && hasButton(ButtonCustomID.ReportBlue) &&
+          hasButton(ButtonCustomID.ReportOrange)) {
+          this.bindMatchMessage(context, id, existing.id);
+          return `Match ${id} already has reporting buttons. ${existing.url}`;
+        }
+      } catch (error) {
+        if (!isUnknownDiscordMessage(error)) throw error;
+      }
+    }
+    const event = await context.repositories.event.getCurrentEvent();
+    const payload = await MessageBuilder.activeMatchMessage(
+      describeActiveMatch(teams), event.mmrMult, context.config.rocketLeagueStats === true
+    );
+    const message = await this.scheduler.enqueue(() => channel.send({ ...payload, allowedMentions: { parse: [] } }), {
+      label: "recover-match", priority: "normal", rateLimitKey: getChannelSendLane(channel.id),
+    });
+    if (!message) return "The reporting message could not be posted. Run the command again.";
+    this.bindMatchMessage(context, id, message.id);
+    return `Reporting buttons restored for ${id}. Use the winning team’s button to confirm the result. ${message.url}`;
+  }
+
   async handleButtonInteraction(context: GuildContext, interaction: ButtonInteraction): Promise<void> {
     const action = describeButtonInteractionAction(interaction.customId);
     const message = interaction.message;
@@ -1235,7 +1277,14 @@ export class GuildRuntimeManager {
 
     const release = await context.queueMutex.acquire();
     try {
-      if (!context.surfaceRegistry.isInteractionAllowed(message.id, interaction.customId)) {
+      const matchAction = interaction.customId === ButtonCustomID.BrokenQueue ||
+        interaction.customId === ButtonCustomID.ReportBlue || interaction.customId === ButtonCustomID.ReportOrange;
+      const matchId = matchAction ? Object.entries(context.config.matchMessageIds ?? {})
+        .find(([, id]) => id === message.id)?.[0] : undefined;
+      if (matchId && !context.surfaceRegistry.get(message.id))
+        context.surfaceRegistry.upsert(message.id, "match", matchSurfaceState());
+      const allowed = context.surfaceRegistry.isInteractionAllowed(message.id, interaction.customId);
+      if ((matchAction && !matchId) || !allowed) {
         auditResult = {
           reason: `stale interaction on message ${message.id}`,
           status: "ignored",
@@ -1298,15 +1347,17 @@ export class GuildRuntimeManager {
               break;
             }
             case ButtonCustomID.ReportBlue: {
-              auditResult = await this.handleMatchReport(context, interaction, Team.Blue, postCommitEffects);
+              auditResult = await this.handleMatchReport(context, interaction, matchId!, Team.Blue, postCommitEffects);
               break;
             }
             case ButtonCustomID.ReportOrange: {
-              auditResult = await this.handleMatchReport(context, interaction, Team.Orange, postCommitEffects);
+              auditResult = await this.handleMatchReport(
+                context, interaction, matchId!, Team.Orange, postCommitEffects
+              );
               break;
             }
             case ButtonCustomID.BrokenQueue: {
-              auditResult = await this.handleBrokenQueueVote(context, interaction, postCommitEffects);
+              auditResult = await this.handleBrokenQueueVote(context, interaction, matchId!, postCommitEffects);
               break;
             }
             default:
@@ -1404,6 +1455,7 @@ export class GuildRuntimeManager {
   private async handleBrokenQueueVote(
     context: GuildContext,
     interaction: ButtonInteraction,
+    matchId: string,
     postCommitEffects: PostCommitEffect[]
   ): Promise<InteractionAuditResult> {
     const message = interaction.message;
@@ -1414,33 +1466,28 @@ export class GuildRuntimeManager {
       };
     }
 
-    const playerInMatch = await context.repositories.activeMatch.isPlayerInActiveMatch(interaction.user.id);
-    if (!playerInMatch) {
-      return {
-        reason: "user is not part of the active match",
-        status: "ignored",
-      };
-    }
-
-    const playerVoting = await context.repositories.activeMatch.getPlayerInActiveMatch(interaction.user.id);
-    if (!playerVoting) {
-      return {
-        reason: "active match state could not find the player",
-        status: "ignored",
-      };
-    }
-
-    const vote = playerVoting?.brokenQueue === false;
-    await context.repositories.activeMatch.updatePlayerInActiveMatch(interaction.user.id, {
-      brokenQueue: vote,
+    const userId = interaction.user.id;
+    const result = await context.repositories.withLockedMatch(matchId, userId, async (repositories) => {
+      const playerVoting = await repositories.activeMatch.getPlayerInActiveMatch(userId);
+      if (playerVoting?.matchId !== matchId) return null;
+      const vote = !playerVoting.brokenQueue;
+      await repositories.activeMatch.updatePlayerInActiveMatch(userId, { brokenQueue: vote });
+      const votes = await repositories.activeMatch.getAllBrokenQueueVotesInActiveMatch(userId);
+      if (votes >= 4) {
+        await repositories.activeMatch.removeAllPlayersInActiveMatch(userId);
+        return { cancelled: true as const };
+      }
+      const teams = await repositories.activeMatch.getAllBrokenQueueVotersInActiveMatch(userId);
+      const currentMatch = await getActiveMatch({ repositories }, userId);
+      const event = await repositories.event.getCurrentEvent();
+      const payload = await MessageBuilder.voteBrokenQueueMessage(
+        currentMatch, teams, votes, event.mmrMult, context.config.rocketLeagueStats === true
+      );
+      return { cancelled: false as const, payload, vote };
     });
-
-    const brokenQueueVotes = await context.repositories.activeMatch.getAllBrokenQueueVotesInActiveMatch(
-      interaction.user.id
-    );
-    if (brokenQueueVotes >= 4) {
-      context.surfaceRegistry.close(message.id, "match");
-      await context.repositories.activeMatch.removeAllPlayersInActiveMatch(interaction.user.id);
+    if (!result) return { reason: "user is not part of the active match", status: "ignored" };
+    if (result.cancelled) {
+      this.closeMatchMessage(context, matchId, message.id);
       postCommitEffects.push(() => this.deleteMatchSurface(context, message));
       return {
         reason: "broken queue vote reached threshold and cancelled the match",
@@ -1448,21 +1495,10 @@ export class GuildRuntimeManager {
       };
     }
 
-    const teams = await context.repositories.activeMatch.getAllBrokenQueueVotersInActiveMatch(interaction.user.id);
-    const currentMatch = await getActiveMatch(context, interaction.user.id);
-    const event = await context.repositories.event.getCurrentEvent();
-    const payload = await MessageBuilder.voteBrokenQueueMessage(
-      currentMatch,
-      teams,
-      brokenQueueVotes,
-      event.mmrMult,
-      context.config.rocketLeagueStats === true
-    );
-
-    postCommitEffects.push(() => this.editMatchSurface(context, message, payload));
+    postCommitEffects.push(() => this.editMatchSurface(context, message, result.payload));
 
     return {
-      reason: vote ? "recorded broken queue vote" : "removed broken queue vote",
+      reason: result.vote ? "recorded broken queue vote" : "removed broken queue vote",
       status: "processed",
     };
   }
@@ -1577,6 +1613,7 @@ export class GuildRuntimeManager {
   private async handleMatchReport(
     context: GuildContext,
     interaction: ButtonInteraction,
+    matchId: string,
     team: Team,
     postCommitEffects: PostCommitEffect[]
   ): Promise<InteractionAuditResult> {
@@ -1588,17 +1625,9 @@ export class GuildRuntimeManager {
       };
     }
 
-    const playerInMatch = await context.repositories.activeMatch.isPlayerInActiveMatch(interaction.user.id);
-    if (!playerInMatch) {
-      return {
-        reason: "user is not part of the active match",
-        status: "ignored",
-      };
-    }
-
-    const reportResolution = await checkReport(context, team, interaction.user.id);
+    const reportResolution = await checkReport(context, team, interaction.user.id, matchId);
     if (reportResolution.kind === "confirm") {
-      context.surfaceRegistry.close(message.id, "match");
+      this.closeMatchMessage(context, matchId, message.id);
       postCommitEffects.push(() => this.deleteMatchSurface(context, message));
       postCommitEffects.push(() => this.refreshLeaderboard(context));
       return {
@@ -1609,7 +1638,8 @@ export class GuildRuntimeManager {
 
     if (reportResolution.kind === "ignore") {
       return {
-        reason: "matching report from the same team is already recorded",
+        reason: reportResolution.reporter ?
+          "matching report from the same team is already recorded" : "user is not part of the active match",
         status: "ignored",
       };
     }
@@ -1647,7 +1677,7 @@ export class GuildRuntimeManager {
       })
       .then((activeMatchMessage) => {
         if (activeMatchMessage) {
-          context.surfaceRegistry.upsert(activeMatchMessage.id, "match", matchSurfaceState());
+          this.bindMatchMessage(context, activeMatch.blue.players[0]!.matchId, activeMatchMessage.id);
         }
       })
       .catch((error) => {
@@ -1658,6 +1688,31 @@ export class GuildRuntimeManager {
       });
   }
 
+  bindMatchMessage(context: GuildContext, matchId: string, messageId: string): void {
+    const previous = context.config.matchMessageIds?.[matchId];
+    context.config = context.configStore.updateMatchMessage(context.guildId, matchId, messageId, false, context.config);
+    if (previous && previous !== messageId) {
+      context.surfaceRegistry.close(previous, "match");
+      this.cancelCollapsedRender(this.getMatchRenderKey(context.guildId, previous));
+    }
+    context.surfaceRegistry.upsert(messageId, "match", matchSurfaceState());
+  }
+
+  private closeMatchMessage(context: GuildContext, matchId: string, messageId: string): void {
+    context.surfaceRegistry.close(messageId, "match");
+    try {
+      context.config = context.configStore.updateMatchMessage(
+        context.guildId, matchId, messageId, true, context.config
+      );
+    } catch (error) {
+      // Settlement already committed. Continue with Discord cleanup even if the local config is unavailable.
+      console.warn(
+        `[${this.formatGuildLogLabel(context.guildId, context.guildName)}] Could not remove message binding ` +
+        `for completed match ${matchId}: ${toErrorMessage(error)}`
+      );
+    }
+  }
+
   private async runPostCommitEffects(effects: PostCommitEffect[]): Promise<void> {
     for (const effect of effects) {
       await effect();
@@ -1665,6 +1720,7 @@ export class GuildRuntimeManager {
   }
 
   private editMatchSurface(context: GuildContext, message: Message, payload: Parameters<Message["edit"]>[0]): void {
+    if (context.surfaceRegistry.get(message.id)?.state === "closed") return;
     const key = this.getMatchRenderKey(context.guildId, message.id);
     const fingerprint = fingerprintDiscordPayload(payload);
     if (context.surfaceRegistry.get(message.id) && !this.shouldRequestCollapsedRender(key, fingerprint)) {
@@ -2622,21 +2678,7 @@ async function startMatch(
     context.repositories.queue.removeAllBallChasersFromQueue(),
   ]);
 
-  const teams = await context.repositories.activeMatch.getAllPlayersInActiveMatch(createdTeams[0].id);
-  const { blueProbabilityDecimal, orangeProbabilityDecimal } = calculateProbabilityDecimal(teams);
-
-  return {
-    blue: {
-      mmrStake: calculateMMR(blueProbabilityDecimal),
-      players: teams.blueTeam,
-      winProbability: calculateProbability(blueProbabilityDecimal),
-    },
-    orange: {
-      mmrStake: calculateMMR(orangeProbabilityDecimal),
-      players: teams.orangeTeam,
-      winProbability: calculateProbability(orangeProbabilityDecimal),
-    },
-  };
+  return getActiveMatch(context, createdTeams[0].id);
 }
 
 async function createRandomMatch(context: GuildContext): Promise<ActiveMatchCreated> {
@@ -2655,8 +2697,14 @@ async function createOneVOneMatch(context: GuildContext): Promise<ActiveMatchCre
   ]);
 }
 
-async function getActiveMatch(context: GuildContext, playerInMatchId: string): Promise<ActiveMatchCreated> {
+async function getActiveMatch(
+  context: { repositories: Pick<GuildRepositories, "activeMatch"> }, playerInMatchId: string
+): Promise<ActiveMatchCreated> {
   const teams = await context.repositories.activeMatch.getAllPlayersInActiveMatch(playerInMatchId);
+  return describeActiveMatch(teams);
+}
+
+function describeActiveMatch(teams: ActiveMatchTeams): ActiveMatchCreated {
   const { blueProbabilityDecimal, orangeProbabilityDecimal } = calculateProbabilityDecimal(teams);
 
   return {
@@ -2692,50 +2740,46 @@ async function createMatchFromChosenTeams(context: GuildContext): Promise<Active
 async function checkReport(
   context: GuildContext,
   reportedTeam: Team,
-  playerInMatchId: string
+  playerInMatchId: string,
+  matchId: string
 ): Promise<ReturnType<typeof resolveMatchReport>> {
-  const teams = await context.repositories.activeMatch.getAllPlayersInActiveMatch(playerInMatchId);
-  const reportResolution = resolveMatchReport(teams, playerInMatchId, reportedTeam);
-
-  switch (reportResolution.kind) {
-    case "ignore":
-      return reportResolution;
-    case "record":
-      await reportMatch(context, reportedTeam, reportResolution.reporter, teams);
-      return reportResolution;
-    case "confirm":
-      await confirmMatch(context, reportedTeam, teams, playerInMatchId);
-      return reportResolution;
-  }
+  const result = await context.repositories.withLockedMatch(matchId, playerInMatchId, async (repositories) => {
+    const teams = await repositories.activeMatch.getMatchTeamsById(matchId);
+    const resolution = resolveMatchReport(teams, playerInMatchId, reportedTeam);
+    if (resolution.kind === "record") await reportMatch(repositories, reportedTeam, resolution.reporter, teams);
+    if (resolution.kind === "confirm") await confirmMatch(repositories, reportedTeam, teams, playerInMatchId);
+    return resolution;
+  });
+  return result ?? { kind: "ignore", reportedTeam, reporter: null };
 }
 
 async function reportMatch(
-  context: GuildContext,
+  repositories: MatchRepositories,
   team: Team,
   reporter: PlayerInActiveMatch,
   teams: ActiveMatchTeams
 ): Promise<void> {
   await waitForAllPromises([...teams.blueTeam, ...teams.orangeTeam], async (player) => {
-    await context.repositories.activeMatch.updatePlayerInActiveMatch(player.id, {
+    await repositories.activeMatch.updatePlayerInActiveMatch(player.id, {
       reportedTeam: player.id === reporter.id ? team : null,
     });
   });
 }
 
 async function confirmMatch(
-  context: GuildContext,
+  repositories: MatchRepositories,
   winner: Team,
   teams: ActiveMatchTeams,
   playerInMatchId: string
 ): Promise<void> {
   const { blueProbabilityDecimal, orangeProbabilityDecimal } = calculateProbabilityDecimal(teams);
   const mmr = calculateMMR(winner === Team.Blue ? blueProbabilityDecimal : orangeProbabilityDecimal);
-  const event = await context.repositories.event.getCurrentEvent();
+  const event = await repositories.event.getCurrentEvent();
   const updateStats: Array<{ id: string; losses?: number; mmr: number; wins?: number }> = [];
 
   await waitForAllPromises([...teams.blueTeam, ...teams.orangeTeam], async (player) => {
     const isPlayerOnWinningTeam = player.team === winner;
-    const playerStats = await context.repositories.leaderboard.getPlayerStats(player.id);
+    const playerStats = await repositories.leaderboard.getPlayerStats(player.id);
     if (playerStats) {
       updateStats.push(
         isPlayerOnWinningTeam
@@ -2767,10 +2811,8 @@ async function confirmMatch(
     }
   });
 
-  await Promise.all([
-    context.repositories.leaderboard.updatePlayersStats(updateStats),
-    context.repositories.activeMatch.removeAllPlayersInActiveMatch(playerInMatchId),
-  ]);
+  await repositories.leaderboard.updatePlayersStats(updateStats);
+  await repositories.activeMatch.removeAllPlayersInActiveMatch(playerInMatchId);
 }
 
 async function leaderboardToStrings(context: GuildContext): Promise<Array<string>> {

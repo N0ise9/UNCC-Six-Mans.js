@@ -37,6 +37,13 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
 
   const clearCommand = new SlashCommandBuilder().setName("clear").setDescription("Clears the queue.").toJSON();
 
+  const recoverMatch = new SlashCommandBuilder()
+    .setName("recover-match")
+    .setDescription("Bot Admin: restore the reporting buttons for an active Six Mans match.")
+    .addStringOption(option => option.setName("match_id").setDescription("Active match ID, e.g. ABC-123")
+      .setRequired(true).setMaxLength(7))
+    .toJSON();
+
   const sixMansCommand = new SlashCommandBuilder()
     .setName("6mans")
     .setDescription("Toggle the 6 Mans role to receive queue notifications.")
@@ -184,6 +191,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
     setup,
     kickCommand,
     clearCommand,
+    recoverMatch,
     sixMansCommand,
     prismaCommand,
     norm,

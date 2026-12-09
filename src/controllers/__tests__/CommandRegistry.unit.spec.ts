@@ -65,7 +65,7 @@ describe("registerAllSlashCommands", () => {
     const [, payload] = put.mock.calls[0] ?? [];
     const commands = (payload as { body: Array<{ name: string }> }).body;
 
-    expect(commands.map((command) => command.name)).toEqual(["setup", "kick", "clear", "6mans", "prisma", "norm", "rl"]);
+    expect(commands.map((command) => command.name)).toEqual(["setup", "kick", "clear", "recover-match", "6mans", "prisma", "norm", "rl"]);
   });
 
   it.each(["startup", "guild join"])("clears the default /setup permission restriction on %s", async (registration) => {

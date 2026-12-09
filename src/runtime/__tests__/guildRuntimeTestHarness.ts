@@ -89,11 +89,19 @@ export function createGuildRuntimeTestContext(
   overrides: Partial<GuildContext> = {}
 ): GuildContext {
   const config = overrides.config ?? createGuildConfig(overrides.guildId ?? "guild-1");
+  let stored = config;
   const configStore = {
-    updateGuildRuntimeFields: jest.fn((_guildId: string, fields: Partial<GuildInstanceConfig>) => ({
-      ...config,
-      ...fields,
-    })),
+    updateGuildRuntimeFields: jest.fn((_guildId: string, fields: Partial<GuildInstanceConfig>) => {
+      stored = { ...stored, ...fields };
+      return stored;
+    }),
+    updateMatchMessage: jest.fn((_guildId: string, matchId: string, messageId: string, close = false) => {
+      const ids = { ...stored.matchMessageIds };
+      if (!close) ids[matchId] = messageId;
+      else if (ids[matchId] === messageId) delete ids[matchId];
+      stored = { ...stored, matchMessageIds: ids };
+      return stored;
+    }),
   } as unknown as GuildConfigStore;
   const queueChannel = {
     send: jest.fn(async () => createDiscordMessage({ id: "queue-message-1" })),

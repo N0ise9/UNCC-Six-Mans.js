@@ -98,6 +98,7 @@ What these do:
 Important notes:
 - `.env` is bot-wide only
 - `.guild-instance-config.json` stores guild config
+- Back up its sibling `.guild-instance-config.json.match-messages.json` with it. This file connects active matches to their Discord reporting buttons across restarts.
 - each stored guild `databaseUrl` is encrypted at rest with `CONFIG_ENCRYPTION_KEY`
 - do not rotate `CONFIG_ENCRYPTION_KEY` casually or old stored guild DB URLs will stop decrypting
 - legacy `.env` values like `queue_channel_id`, `leaderboard_channel_id`, `guild_id`, `conversation_id`, and per-guild `DATABASE_URL` are not part of the active runtime anymore
@@ -231,6 +232,7 @@ Queue/admin commands:
 - `/setup disable`
 - `/kick`
 - `/clear`
+- `/recover-match match_id:<id>` lets a Bot Admin restore a live match’s reporting buttons in its queue channel. Existing reports carry over. A player from the opposing side confirms the same winner to apply the result. If both sides already reported the same winner, either side can confirm.
 - `/6mans` (when role notifications are enabled)
 - `/prisma password:<value>`
 - `/rl inspect password:<value>` opens the shared `NormPlayerStats` database on the bot host

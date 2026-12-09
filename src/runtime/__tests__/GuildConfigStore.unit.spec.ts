@@ -1,4 +1,5 @@
 import fs from "fs";
+import { execFileSync } from "child_process";
 import os from "os";
 import path from "path";
 import { GuildConfigStore } from "../GuildConfigStore";
@@ -27,10 +28,46 @@ describe("GuildConfigStore", () => {
   }
 
   function cleanup(filePath: string): void {
+    fs.rmSync(filePath + ".match-messages.json", { force: true });
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
   }
+
+  it("keeps match message bindings scoped to the guild and database through restart and replacement", () => {
+    const { filePath, store } = createStore();
+    const config = { guildId:"guild", databaseUrl:"postgres://one", leaderboardChannelId:"board", queueChannelId:"queue" };
+    try {
+      store.setGuildConfig(config);
+      store.setGuildConfig({ ...config, guildId:"other" });
+      const originalBytes = fs.readFileSync(filePath, "utf8");
+      // A separate recovery process binds the original message while the old host still has its primary snapshot.
+      execFileSync(process.execPath, ["--require", "tsx/cjs", "-e", [
+        'const { GuildConfigStore } = require("./src/runtime/GuildConfigStore.ts");',
+        'new GuildConfigStore(process.argv[1]).updateMatchMessage("guild", "match-a", "old");',
+      ].join("\n"), filePath], { env: { ...process.env, CONFIG_ENCRYPTION_KEY: "unit-test-config-key" } });
+      expect(fs.readFileSync(filePath, "utf8")).toBe(originalBytes);
+      expect(fs.readFileSync(filePath + ".match-messages.json", "utf8")).not.toContain(config.databaseUrl);
+      const legacyFile = JSON.parse(originalBytes);
+      legacyFile.guilds[0].queueMessageId = "new-queue-message";
+      fs.writeFileSync(filePath, JSON.stringify(legacyFile));
+      const reloaded = new GuildConfigStore(filePath);
+      expect(reloaded.getGuildConfig("guild")).toMatchObject({ matchMessageIds: { "match-a": "old" }, queueMessageId: "new-queue-message" });
+      reloaded.updateMatchMessage("guild","match-b","second");
+      reloaded.updateMatchMessage("guild","match-a","new");
+      store.updateMatchMessage("guild","match-a","old",true);
+      expect(store.setGuildConfig(config).matchMessageIds).toEqual({ "match-a":"new", "match-b":"second" });
+      expect(store.getGuildConfig("other")?.matchMessageIds).toBeUndefined();
+      expect(() => store.updateMatchMessage("guild","match-b","new")).toThrow(/another match/);
+      expect(store.updateMatchMessage("guild","match-a","new",true).matchMessageIds).toEqual({ "match-b":"second" });
+      expect(store.setGuildConfig({ ...config, databaseUrl:"postgres://two" }).matchMessageIds).toBeUndefined();
+      expect(store.setGuildConfig(config).matchMessageIds).toBeUndefined();
+      store.updateMatchMessage("guild", "match-c", "third");
+      expect(store.setGuildConfig({ ...config, queueChannelId: "other-channel" }).matchMessageIds).toBeUndefined();
+      expect(() => store.updateMatchMessage("guild", "match-c", "old-channel", false, config)).toThrow(/queue channel changed/);
+      expect(store.setGuildConfig(config).matchMessageIds).toBeUndefined();
+    } finally { cleanup(filePath); }
+  });
 
   it("keeps cumulative usage by conversation across guilds, active ID changes, and reloads", () => {
     const { filePath, store } = createStore();

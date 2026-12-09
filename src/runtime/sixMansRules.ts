@@ -226,7 +226,6 @@ export function resolveMatchReport(
 ): MatchReportResolution {
   const players = [...teams.blueTeam, ...teams.orangeTeam];
   const reporter = players.find((player) => player.id === playerInMatchId) ?? null;
-  const previousReporter = players.find((player) => player.reportedTeam !== null);
 
   if (!reporter) {
     return {
@@ -236,24 +235,17 @@ export function resolveMatchReport(
     };
   }
 
-  if (previousReporter?.team === reporter.team && previousReporter.reportedTeam === reportedTeam) {
+  const agreeing = players.filter((player) => player.reportedTeam === reportedTeam);
+  if (agreeing.some((player) => player.team !== reporter.team)) {
     return {
-      kind: "ignore",
-      reportedTeam,
-      reporter,
-    };
-  }
-
-  if (previousReporter?.reportedTeam !== reportedTeam || previousReporter?.id === reporter.id) {
-    return {
-      kind: "record",
+      kind: "confirm",
       reportedTeam,
       reporter,
     };
   }
 
   return {
-    kind: "confirm",
+    kind: agreeing.length ? "ignore" : "record",
     reportedTeam,
     reporter,
   };
