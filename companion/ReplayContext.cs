@@ -27,9 +27,15 @@ namespace NormCompanion
         private void ImportPlayerContext(string player,string binding,string path,Json personal,
             int duration,Guid matchId,string capture,long generation,CancellationToken stop)
         {
-            lock (gate) if (ContextGeneration(binding) != generation || queue == null || queue.HasReplayContext(capture)) return;
+            bool headerOnly;
+            lock (gate)
+            {
+                if (ContextGeneration(binding) != generation || queue == null || queue.HasReplayContext(capture,"-full2")) return;
+                headerOnly = queue.HasReplayContext(capture,"");
+                if (headerOnly && queue.HasReplayContext(capture,"-header")) return;
+            }
             var start = ReplayUpload.Start(personal,duration);
-            string input = new JavaScriptSerializer().Serialize(new {context=player});
+            string input = new JavaScriptSerializer().Serialize(new Json {{headerOnly ? "contextScoreboard" : "context", player}});
             var json = ReplayReader.Read(input,path,stop);
             if (json == null) return;
             var key = matchId == Guid.Empty ? null : MatchIdentity.Derive(Path.Combine(Path.GetDirectoryName(directory),
@@ -37,7 +43,7 @@ namespace NormCompanion
             var bytes = ReplayUpload.ContextFrames(json,capture,key,start,duration);
             lock (gate)
                 if (ContextGeneration(binding) == generation && queue != null && bytes.Length > 0)
-                    queue.QueueReplayContext(capture,bytes);
+                    queue.QueueReplayContext(capture,bytes,headerOnly ? "-header" : "-full2");
         }
     }
 
@@ -57,17 +63,22 @@ namespace NormCompanion
                     var frame = item as Json;
                     long second = Integer(Field(frame,"second"),0,duration/1000);
                     long side = Integer(Field(frame,"selfTeam"),0,1);
-                    long team = Integer(Field(frame,"teamSize"),1,8), others = Integer(Field(frame,"opponentSize"),1,8);
+                    long team = Integer(Field(frame,"teamSize"),1,8);
+                    var final = Field(frame,"finalScoreboard") as Json;
+                    bool opponentSizeKnown = Field(frame,"opponentSize") != null;
+                    long others = opponentSizeKnown ? Integer(frame["opponentSize"],1,8) : 0;
                     var self = ContextGeometry.ObservedCar(Field(frame,"self"),false);
                     var mates = Field(frame,"teammates") as IList;
                     var opponents = Field(frame,"opponents") as IList;
                     if (second<=previous || self==null || mates==null || opponents==null ||
-                        mates.Count>=team || opponents.Count>others || mates.Count+opponents.Count==0)
+                        mates.Count>=team || opponents.Count>others || mates.Count+opponents.Count==0 ||
+                        (!opponentSizeKnown && (final==null || final.ContainsKey("opponentSize"))))
                         throw new InvalidDataException("Invalid replay context geometry.");
                     previous=second;
                     var record = new Json {{"kind","playerContext"},{"source","replay"},{"second",second},
                         {"utc",start.AddSeconds(second).ToString("o",CultureInfo.InvariantCulture)},{"self",self},
-                        {"selfTeam",side},{"teamSize",team},{"opponentSize",others}};
+                        {"selfTeam",side},{"teamSize",team}};
+                    if (opponentSizeKnown) record["opponentSize"]=others;
                     foreach (var field in new[]{"teammates","opponents"})
                     {
                         var positions = (field=="teammates" ? mates : opponents).Cast<object>()
@@ -77,6 +88,7 @@ namespace NormCompanion
                     }
                     var ball=ContextGeometry.Position(Field(frame,"ball"));
                     if (ball!=null) record["ball"]=ball;
+                    if (final != null) record["finalScoreboard"] = FinalScoreboard(final);
                     if (key!=null) record["gameKey"]=key;
                     writer.WriteLine(serializer.Serialize(new {capture,record}));
                     if (buffer.Length>CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay context exceeds sync limit.");
@@ -85,6 +97,37 @@ namespace NormCompanion
                 if (buffer.Length>CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay context exceeds sync limit.");
                 return buffer.ToArray();
             }
+        }
+
+        private static Json FinalScoreboard(Json source)
+        {
+            var board = new Json {{"selfTeam",Integer(Field(source,"selfTeam"),0,1)},
+                {"self",FinalCounters(Field(source,"self"))}};
+            foreach (var side in new[]{"teammates","opponents"})
+            {
+                bool own = side=="teammates";
+                string sizeKey = own ? "teamSize" : "opponentSize";
+                var cars = Field(source,side) as IList;
+                if (cars==null) throw new InvalidDataException("Invalid replay scoreboard roster.");
+                if (own || source.ContainsKey(sizeKey) || cars.Count>0)
+                {
+                    long size = Integer(Field(source,sizeKey),1,8);
+                    if (cars.Count>size-(own ? 1 : 0)) throw new InvalidDataException("Invalid replay scoreboard roster.");
+                    board[sizeKey] = size;
+                }
+                board[side] = cars.Cast<object>().Select(FinalCounters).ToArray();
+            }
+            return board;
+        }
+
+        private static Json FinalCounters(object value)
+        {
+            var car=value as Json;
+            var scores=new Json();
+            foreach (string field in new[]{"Score","Goals","Assists","Saves","Shots"})
+                if (Field(car,field)!=null) scores[field]=Integer(car[field],0,10000000);
+            if (scores.Count==0) throw new InvalidDataException("Empty replay scoreboard.");
+            return scores;
         }
     }
 }

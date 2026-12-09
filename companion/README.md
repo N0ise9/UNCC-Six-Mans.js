@@ -6,6 +6,8 @@ Norm Companion App runs on Windows with .NET Framework 4.8. It listens to Rocket
 
 The companion follows your Windows app color mode and accent color. Changing the Windows theme updates the open dashboard and setup wizard immediately. Windows contrast themes use your system colors.
 
+**Rocket League player** shows your selected platform and account ID. Once paired, it also shows your Discord username and ID, plus the platform username when available. A name shown as **In-game** comes from your matching player in Rocket League. You can check both accounts here whenever you open the companion.
+
 1. Choose **Open or download Norm Companion App** on an active match in an enabled Discord server. Download `Norm Companion App.exe`, keep it in a stable folder, and run it once. **Allow browser links to open this app** is on by default. You can turn it off under **More options**. Your browser may ask for confirmation when you open a link.
 2. On first launch, choose **Continue** if the wizard finds your game. If you have both Steam and Epic installed, choose **Set up the game later** and then **Sync with Discord** to pair first. The companion looks for the installation that matches your linked account. If you record locally and the wizard asks for a config, select the file from the launcher you use. Choose **Finish setup** to open the dashboard. You can also finish setup and choose the file later under **More options**. Once the game is configured, launch or restart it from that launcher. Players with an existing pairing open directly to the dashboard.
 3. To link to Discord, use one of these commands in a participating server. If you previously turned browser links off, you can turn them back on during setup or under **More options**:
@@ -30,7 +32,7 @@ The **Play style** tab uses one active car sample per recorded second. Rocket Le
 
 Choose **Open replay review** on the overview to see up to three examples of a finding. The mini-pitches show the player and ball moving toward the right-hand attacking goal. Use the game clock when available, or the displayed replay offset to find a play in your saved replay. Choose a time range and team size to compare defensive returns, clearances, boost routes, kickoffs, or shots across up to 12 recent games. Each percentage shows how many observations had a known outcome. New companion versions can enrich previously imported replays that are still available locally.
 
-**Observed teammate chemistry** uses matching same-team recordings from players who sync to this Discord server. Whole-team coverage requires every teammate to be observed.
+**Replay review → Replay teammates** shows the combined goals, assists, shots, saves and score of the other players on your team. Choose a replay to see how many teammates reported each counter. Norm uses the final scoreboard when the replay includes it and otherwise uses the best-covered observation for that counter. Choose **All recorded time** for older saves. **Chemistry with linked teammates** uses overlapping same-team recordings from players who sync to the same Discord server.
 
 **Play style → Spacing and rotation** uses available car and ball positions in regular matches as well as series. Compare a linked player's average teammate distance, nearest opponent, distance to the ball and time as the deepest or furthest-forward teammate. Each metric shows its own observation time. Opponents and teammates outside a recognized series contribute positions anonymously. Their names and player IDs stay on the PC.
 
@@ -40,7 +42,7 @@ When everyone is linked, a paired companion running before kickoff can also capt
 
 Full-roster telemetry samples the teams about once per second. Choose a game to compare the last observed scoreboards, shot pressure, boost and positioning. A supported replay can also supply pickup and mechanics counts. The tab identifies partial games and shows how much play contributed to each measure. The dashboard includes the latest 30 eligible series. The relay can recognize newly imported replays from a series that closed within the last 30 days.
 
-Norm builds reports from PostgreSQL when someone opens the dashboard. The relay reuses a report for five minutes. If a browser session expires, open a new link from the app or Discord. Local-only recordings stay on the player's PC.
+Norm builds reports from PostgreSQL when someone opens the dashboard. The relay shares each report for up to five minutes. Click **Refresh** to request a fresh report once the current one is a minute old. Viewers on the same server share the update. If a browser session expires, open a new link from the app or Discord. Local-only recordings stay on the player's PC.
 
 **Disconnect** stops future uploads and clears pending uploads on the device. Use `/rl unlink` to revoke the server grant and delete the stored stats for that member in that guild. Switching players clears the previous device pairing. One companion can be paired with one guild at a time.
 
@@ -94,6 +96,7 @@ Get-Content -Raw companion/database/12-series-gameplay.sql | docker exec -i Norm
 Get-Content -Raw companion/database/13-anonymous-series.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/14-player-context-days.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/15-player-context-evidence.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/16-replay-teammate-review.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
@@ -115,7 +118,7 @@ For a series, filter `gameplay_series` by guild and the original Active Match po
 
 `player_context_frames` stores measured distances and rotation roles for the linked member by game and observed second. `player_context_evidence` keeps compressed match observations, including available car positions, boost and scoreboard counters, using slots scoped to that recording. In recognized series, `gameplay_anonymous_frames` and `gameplay_anonymous_summaries` use game-local slots for unlinked cars. These slots contribute to team totals and linked-player positioning.
 
-Norm gets Discord usernames from Discord and looks up Steam names using the linked primary Steam ID. Existing pairings pick up names in the background. Players can keep using the same companion. If a name is unavailable, the ID still identifies the account. The host can optionally set `STEAM_WEB_API_KEY` to use Valve's player summaries API. Without a key, Norm checks the public Steam Community profile.
+Norm gets Discord usernames from Discord and looks up Steam names using the linked primary Steam ID. The paired companion shows its Discord ID immediately and picks up available names on Norm's next sync. The relay refreshes those names when that companion checks again after 15 minutes. The host can optionally set `STEAM_WEB_API_KEY` to use Valve's player summaries API. Without a key, Norm checks the public Steam Community profile.
 
 ## Companion updates
 

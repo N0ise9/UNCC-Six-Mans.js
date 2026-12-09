@@ -235,6 +235,28 @@ try {
         @($uploads -like '/v4/replay-batches/*').Count -ne 4 -or @($uploads -like '/v5/replay-batches/*').Count -ne 4) {
         throw 'Replay upgrade lost, misrouted, or duplicated an upload'
     }
+    [NormCompanion.OutboxTests]::SeedContextBacklog($bulkDir,$sync)
+    $sync.Dispose()
+    $sync = $null
+    Mode 'backlog-positions-only'
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -Filter '*.sent').Count -eq 7 } 'five spatial uploads plus the summary and position lanes'
+    $newPuts = @(Get-Content $bulkLog | Select-Object -Skip $uploads.Count)
+    if (@($newPuts -like '/v9/context-batches/*').Count -ne 5 -or
+        @($newPuts -like '/v3/replay-batches/*').Count -ne 1 -or @($newPuts -like '/v2/replay-batches/*').Count -ne 1 -or
+        @(Get-Content (Join-Path $root 'deferred-scoreboard-context')).Count -ne 1) {
+        throw 'Spatial backlog unfairly blocked another lane or retried the unsupported endpoint'
+    }
+    $sync.Dispose()
+    $sync = $null
+    Mode 'backlog-old-context-host'
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor { @(Get-Content $bulkLog | Where-Object { $_ -like '/v9/context-batches/*' }).Count -eq 8 -and
+        @(Get-ChildItem -LiteralPath $bulkDir -Filter '*.sent').Count -eq 2 } 'unconfirmed new headers left room for older context'
+    Mode 'backlog-drain'
+    WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -File | Where-Object Extension -in '.gz','.sent','.committed').Count -eq 0 } 'confirmed spatial and header backlog'
+    $newPuts = @(Get-Content $bulkLog | Select-Object -Skip $uploads.Count)
+    if ($newPuts.Count -ne 18 -or @($newPuts | Sort-Object -Unique).Count -ne 18) { throw 'Lost or duplicated a context batch' }
     [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))
     [NormCompanion.CaptureCleanupTests]::Run((Join-Path $root 'cleanup'))
     'Windows private sync passed cross-game batching, confirmed recording cleanup, durable receipts, migrations and 120 Hz buffering.'

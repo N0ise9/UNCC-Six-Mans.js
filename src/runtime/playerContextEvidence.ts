@@ -30,6 +30,26 @@ function measurementCount(value: unknown): number {
   return 1;
 }
 
+function sampleDetail({finalScoreboard, ...sample}: Frame) {
+  // A header is an independent scoreboard observed at the end of a replay. Its anonymous
+  // rows have no stable car slots. Keep the sampled geometry even if the header has more counters.
+  if (finalScoreboard && !sample.ball && [sample.self, ...sample.teammates, ...sample.opponents].every(
+    car => car.X === undefined && car.slot === undefined && car.car &&
+      Object.keys(car.car).every(key => ["Goals", "Assists", "Shots", "Saves", "Score"].includes(key))
+  )) return 0;
+  return measurementCount(sample);
+}
+
+function mergeSample(prior: Frame, incoming: Frame): Frame {
+  const difference = sampleDetail(incoming) - sampleDetail(prior);
+  const takeIncoming = difference > 0 || (difference === 0 && Date.parse(incoming.utc) > Date.parse(prior.utc));
+  const sample = takeIncoming ? incoming : prior;
+  const oldBoard = prior.finalScoreboard, newBoard = incoming.finalScoreboard;
+  const board = oldBoard && newBoard ? (measurementCount(newBoard) > measurementCount(oldBoard) ? newBoard : oldBoard)
+    : oldBoard ?? newBoard;
+  return sample.finalScoreboard === board ? sample : { ...sample, finalScoreboard: board };
+}
+
 const pack = (frames: Frame[]) => compress(JSON.stringify(frames.sort((a,b) => a.second-b.second)), { level: 4 });
 export type EvidenceWindows = Map<string, Window>;
 
@@ -56,9 +76,9 @@ export async function storeEvidence(db: PoolClient, owner: string, windows: Evid
       const prior = seconds.get(frame.second);
       // A newly decoded, richer sample may replace a sparse observation. Never infer identity across
       // two samples or splice observations from different instants into an invented car trajectory.
-      const detail = prior ? measurementCount(frame) - measurementCount(prior) : 1;
-      if (!prior || detail > 0 || (detail === 0 && Date.parse(frame.utc) > Date.parse(prior.utc))) {
-        seconds.set(frame.second, frame);
+      const merged = prior ? mergeSample(prior, frame) : frame;
+      if (merged !== prior) {
+        seconds.set(frame.second, merged);
         updates++;
       }
     }

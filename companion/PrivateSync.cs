@@ -47,7 +47,8 @@ namespace NormCompanion
         private DateTime scopeRefresh, scopesValidThrough, scopesFetched, seriesActivity, nextSeriesUpload;
         private string scopeSession;
         private bool legacySeriesRelay;
-        private DateTime nextContextCheck;
+        private DateTime nextContextCheck, nextScoreboardContextCheck;
+        private bool scoreboardContextConfirmed;
         private DateTime lastStartCleanup;
         private string message = "Private sync is off.";
 
@@ -60,6 +61,10 @@ namespace NormCompanion
             public int Protocol { get; set; }
             public bool Verified { get; set; }
             public bool SelfReported { get; set; }
+            public string DiscordId { get; set; }
+            public string DiscordUsername { get; set; }
+            public string PlatformUsername { get; set; }
+            public string ObservedUsername { get; set; }
         }
 
         internal sealed class LinkPreview
@@ -408,6 +413,7 @@ namespace NormCompanion
             int coachingPending = queue.Sent.Count(CaptureOutbox.IsReplayCoaching);
             int seriesPending = queue.Sent.Count(CaptureOutbox.IsSeries);
             int contextPending = queue.Sent.Count(CaptureOutbox.IsReplayContext);
+            int scoreboardContextPending = queue.Sent.Count(CaptureOutbox.IsScoreboardContext);
             int extraPending = queue.Sent.Count(CaptureOutbox.IsReplaySummary) + mechanicsPending + boostPending + coachingPending + seriesPending + contextPending;
             string prefix = Path.Combine(directory, active.Id + "-replay-");
             string[] tags = {"summary-", "", "mechanics-", "pads-", "review-", "series-", "guests-", "spatial-"};
@@ -421,10 +427,21 @@ namespace NormCompanion
                 if (lane == 3 && (now < nextBoostCheck || boostPending >= 2)) continue;
                 if (lane == 4 && (now < nextCoachingCheck || coachingPending >= 2)) continue;
                 if ((lane == 5 || lane == 6) && (now < nextSeriesUpload || seriesPending >= 2)) continue;
-                if (lane == 7 && (now < nextContextCheck || contextPending >= 2)) continue;
+                // Leave one optional slot for a scoreboard or another enrichment even if the host is behind.
+                if (lane == 7 && contextPending >= PendingSummaryLimit - 1) continue;
                 string tag = tags[lane];
                 // The capture UUID starts with a lowercase hexadecimal digit on every lane.
-                string ready = queue.Ready.GetViewBetween(prefix + tag + "0", prefix + tag + "g").Min;
+                var candidates = queue.Ready.GetViewBetween(prefix + tag + "0", prefix + tag + "g");
+                string ready;
+                if (lane == 7)
+                {
+                    bool positions = now >= nextContextCheck;
+                    bool scores = now >= nextScoreboardContextCheck && (scoreboardContextConfirmed || scoreboardContextPending < 2);
+                    if (!positions && !scores) continue;
+                    ready = positions && scores ? candidates.Min :
+                        candidates.FirstOrDefault(p => CaptureOutbox.IsScoreboardContext(p) == scores);
+                }
+                else ready = candidates.Min;
                 if (ready != null) return ready;
             }
             return null;
@@ -523,6 +540,7 @@ namespace NormCompanion
                         }
                     }
                     if (upload != null || sent != null) failures = 0;
+                    if (active != null) await RefreshAccountProfile(active, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { if (!token.IsCancellationRequested) Retry(active, ++failures); }
                 catch (Exception) { Retry(active, ++failures); }
@@ -624,7 +642,8 @@ namespace NormCompanion
                 {
                     if (uploadPath != null && CaptureOutbox.IsReplayContext(uploadPath))
                     {
-                        nextContextCheck = DateTime.UtcNow.AddMinutes(15);
+                        if (CaptureOutbox.IsScoreboardContext(uploadPath)) nextScoreboardContextCheck = DateTime.UtcNow.AddMinutes(15);
+                        else nextContextCheck = DateTime.UtcNow.AddMinutes(15);
                         return false;
                     }
                     if (uploadPath != null && CaptureOutbox.IsSeries(uploadPath))
@@ -682,7 +701,8 @@ namespace NormCompanion
         {
             var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-            string endpoint = CaptureOutbox.IsReplayContext(path) ? "/v9/context-batches/" :
+            string endpoint = CaptureOutbox.IsReplayContext(path) ?
+                (CaptureOutbox.IsScoreboardContext(path) ? "/v10/context-batches/" : "/v9/context-batches/") :
                 CaptureOutbox.IsGuestSeries(path) ? "/v8/series-batches/" :
                 CaptureOutbox.IsSeries(path) ? "/v7/series-batches/" :
                 CaptureOutbox.IsReplayCoaching(path) ? "/v6/replay-batches/" :
@@ -706,6 +726,7 @@ namespace NormCompanion
                     if (active != device || disposed || !queue.Ready.Contains(path)) return;
                     KnownV2(active);
                     queue.Update(path, expected);
+                    if (expected == "committed" && CaptureOutbox.IsScoreboardContext(path)) scoreboardContextConfirmed = true;
                     if (CaptureOutbox.IsReplay(path))
                         nextReplayLane = CaptureOutbox.IsReplaySummary(path) ? 1 :
                             CaptureOutbox.IsReplayMechanics(path) ? 3 : CaptureOutbox.IsReplayBoost(path) ? 4 :
@@ -755,7 +776,11 @@ namespace NormCompanion
                     KnownV2(active);
                     foreach (string path in paths)
                         if (queue.Sent.Contains(path) && (contextAllowed || !CaptureOutbox.IsMatchContext(path)))
+                        {
+                            if (statuses[CaptureOutbox.Id(path)] == "committed" && CaptureOutbox.IsScoreboardContext(path))
+                                scoreboardContextConfirmed = true;
                             queue.Update(path, statuses[CaptureOutbox.Id(path)]);
+                        }
                     message = queue.Sent.Count > 0 ? "Waiting for Norm to save private batches." : "Private sync connected.";
                 }
             }
@@ -803,9 +828,13 @@ namespace NormCompanion
             consent.Cancel();
             consent = new CancellationTokenSource();
             device = null;
+            profileRequested = false;
+            nextProfileCheck = DateTime.MinValue;
             contextAllowed = contextNeedsCleanup = false;
             seriesScopes = new SeriesScope[0];
             scopesValidThrough = scopeRefresh = scopesFetched = seriesActivity = nextSeriesUpload = nextContextCheck = DateTime.MinValue;
+            nextScoreboardContextCheck = DateTime.MinValue;
+            scoreboardContextConfirmed = false;
             scopeSession = null;
             legacySeriesRelay = false;
             lastStartCleanup = DateTime.MinValue;

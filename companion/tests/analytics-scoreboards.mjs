@@ -152,6 +152,32 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     assert.equal(unknown.playerCount,0);
     assert.deepEqual(unknown.players,[]);
     assert.deepEqual(analyticsPages(unknown),[unknown]);
+    // Exercise the historical snapshot cutoff on a single mixed game. The later capture
+    // holds the shared game key, while the earlier legacy upload supplies the visible score.
+    const cutoffGame=randomUUID(), cutoffCapture=randomUUID(), laterCapture=randomUUID();
+    const futureReplay=randomUUID(), earlierReplay=randomUUID();
+    await record(cutoffCapture,1,{kind:'sample',utc:at(630,1000),game:{},self:{Goals:1}});
+    await record(cutoffCapture,2,{kind:'sample',utc:at(630,3000),game:{},self:{Goals:2}});
+    await record(cutoffCapture,3,{kind:'end',utc:at(630,3200),partial:false,reason:'match-ended'});
+    await summary(member,cutoffCapture,cutoffGame,at(630,3400),{Goals:3},false);
+    await summary(member,laterCapture,cutoffGame,at(630,3600),{Goals:4},true);
+    const datedReplay=(capture,time,board,blue)=>pool.query(`INSERT INTO norm_stats.replay_summaries
+      (member_id,capture,game_key,started_at,scoreboard,context) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [member,capture,cutoffGame,time,board,{blue}]);
+    await datedReplay(earlierReplay,at(630,500),{Shots:3,Assists:0},1);
+    await datedReplay(futureReplay,at(630,3800),{Shots:10,Saves:5},2);
+    const historicalSnapshot=async ms=>(await buildRocketAnalytics(pool,guild,'Historical fixture',at(630,ms)))
+      .players.find(p=>p.id===discord).recent;
+    const [beforeLive]=await historicalSnapshot(500);
+    assert.equal(beforeLive.source,'replay');
+    assert.equal(beforeLive.goals,null);
+    const during=await historicalSnapshot(1500);
+    assert.equal(during.length,1);
+    assert.deepEqual([during[0].source,during[0].goals,during[0].shots,during[0].assists,during[0].saves,
+      during[0].replay.blue,during[0].finished],['both',1,3,0,null,1,false]);
+    const [after]=await historicalSnapshot(3800);
+    assert.deepEqual([after.source,after.goals,after.shots,after.assists,after.saves,after.replay.blue,after.finished],
+      ['both',4,10,0,5,2,true]);
   } finally {
     await pool.query('DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])',[[member,other,revoked,emptyMember]]);
   }

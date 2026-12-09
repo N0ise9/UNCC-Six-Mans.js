@@ -162,9 +162,9 @@ export async function testSeriesHost(RocketStats, database, pool, origin, key) {
     const sample = {kind:"playerContext",utc,gameKey,source:"live",second:5,selfTeam:0,teamSize:3,opponentSize:2,
       self:{X:0,Y:0,Z:1700},teammates:[{X:30,Y:40,Z:0},{X:0,Y:100,Z:200}],opponents:[{X:300,Y:400,Z:1000}],
       ball:{X:0,Y:10,Z:80}};
-    const uploadContext = async (samples, rejection = false, wire = s => s) => {
+    const uploadContext = async (samples, rejection = false, wire = s => s, version = 9) => {
       const batch = randomUUID(), body = gzipSync(wire(samples.map(s=>JSON.stringify({capture,record:s})).join("\n")+"\n"));
-      assert.equal((await fetch(origin+"/v9/context-batches/"+batch,{method:"PUT",headers:{
+      assert.equal((await fetch(origin+"/v"+version+"/context-batches/"+batch,{method:"PUT",headers:{
         Authorization:"Bearer "+outside,"Content-Type":"application/gzip"},body})).status,202);
       const logs = await captureSyncOutput(()=>host.syncOnce());
       const receipt = await (await post("/v2/receipts",{ids:[batch]},outside)).json();
@@ -220,6 +220,32 @@ export async function testSeriesHost(RocketStats, database, pool, origin, key) {
     assert.equal((await readContext()).length,2,"scoreboard-only samples never imply a position");
     assert.deepEqual(decoded[0].opponents[0].car,richer.opponents[0].car);
     assert.equal(decoded[0].opponents[1].slot,1);
+    const finalScoreboard = {selfTeam:0,teamSize:2,opponentSize:2,self:{Score:101,Shots:2},
+      teammates:[{Score:85,Goals:0,Shots:1}],opponents:[{Goals:1},{Goals:0}]};
+    const header = {kind:"playerContext",source:"replay",utc,gameKey,second:5,selfTeam:0,teamSize:2,opponentSize:2,
+      self:{car:finalScoreboard.self},teammates:finalScoreboard.teammates.map(car=>({car})),
+      opponents:finalScoreboard.opponents.map(car=>({car})),finalScoreboard};
+    assert.equal(validPlayerContext({capture,record:header}),false);
+    assert.equal(validPlayerContext({capture,record:header},10),true);
+    assert.equal(validPlayerContext({capture,record:{...header,source:"live"}},10),false);
+    const noOpponents = {...finalScoreboard,opponents:[]};
+    delete noOpponents.opponentSize;
+    assert.equal(validPlayerContext({capture,record:{...header,finalScoreboard:noOpponents}},10),true);
+    assert.equal(validPlayerContext({capture,record:{...header,finalScoreboard:{...noOpponents,opponents:[{Goals:0}]}}},10),false);
+    assert.equal(validPlayerContext({capture,record:{...header,finalScoreboard:{...noOpponents,teammates:[]}}},10),false);
+    for (const bad of [{...finalScoreboard,teamSize:1},{...finalScoreboard,self:{Goals:-1}},
+      {...finalScoreboard,teammates:[{Score:12,Name:"guest"}]}]) {
+      assert.equal(validPlayerContext({capture,record:{...header,finalScoreboard:bad}},10),false);
+    }
+    assert.equal((await uploadContext([header,{...header,second:8}],false,undefined,10)).length,1);
+    assert.deepEqual(await uploadContext([header],false,undefined,10),[],"re-import is silent");
+    await uploadContext([{...richer,second:8}]);
+    const merged = JSON.parse(gunzipSync((await evidence()).rows[1].gzip).toString());
+    for (const second of [5,8]) {
+      const actual = merged.find(f=>f.second===second);
+      assert.deepEqual(actual.finalScoreboard,finalScoreboard);
+      assert.deepEqual(actual.opponents,richer.opponents,"positions and stable slots survive either order");
+    }
     await pool.query("DELETE FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2",[guild,outsider]);
     assert.equal((await evidence()).rowCount,0,"forgetting the linked player removes their anonymous match evidence");
     console.info("Ordinary context validated sparse coverage, team direction, live/replay deduplication and anonymous inputs.");

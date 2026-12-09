@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { type CaptureEntry, object, validEntry } from "../services/companionProtocol";
 import { readAnalyticsMechanics } from "./analyticsMechanics";
 import { readPlayerContext } from "./analyticsPlayerContext";
+import { readReplayTeammates } from "./analyticsReplayTeammates";
 
 const unzip = promisify(gunzip);
 const maxPacked = 2 * 1024 * 1024;
@@ -233,10 +234,11 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
 
 export async function readRocketPlaystyle(pool: Pool, guild: string, user: string) {
   const at = new Date().toISOString();
-  const [live, mechanics, context, pickups] = await Promise.all([
+  const [live, mechanics, context, replayTeammates, pickups] = await Promise.all([
     readRecentPlaystyle(pool, guild, user),
     readAnalyticsMechanics(pool, guild, at, user),
     readPlayerContext(pool, guild, at, user),
+    readReplayTeammates(pool, guild, at, user),
     pool.query<{ games: number; total: number | null }>(`
       SELECT count(*)::int AS games,sum(observed)::float8 AS total FROM (
         SELECT max((r.context->'boostPads'->>'pickups')::int) AS observed FROM norm_stats.replay_summaries r
@@ -254,6 +256,10 @@ export async function readRocketPlaystyle(pool: Pool, guild: string, user: strin
   return {
     ...live, lifetimeReplayBoostPickups: { measuredGames: games, observedPickups: total }, lifetimeReplayMechanics,
     positioning: { last30Days: positioning?.month ?? null, lifetime: positioning?.all ?? null },
+    recentReplayTeammates: (replayTeammates.get(user) ?? []).map(
+      ({at, averageTeammateDistanceM, counters, format, teammateSpacingSeconds, teammates}) =>
+        ({at, averageTeammateDistanceM, counters, format, teammateSpacingSeconds, teammates})
+    ),
   };
 }
 

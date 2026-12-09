@@ -170,10 +170,16 @@ export function validSeriesEntry(v: unknown, format: 7 | 8 = 7): v is CaptureEnt
 }
 export interface ContextPosition { X: number; Y: number; Z: number }
 export interface ContextCar extends Partial<ContextPosition> { car?: Fields; slot?: number }
+type HeaderCounters = Partial<Record<"Score" | "Goals" | "Shots" | "Saves" | "Assists", number>>;
+export interface ReplayContextScoreboard {
+  selfTeam: 0 | 1; teamSize: number; opponentSize?: number;
+  self: HeaderCounters; teammates: HeaderCounters[]; opponents: HeaderCounters[];
+}
 export interface PlayerContext {
   kind: "playerContext"; source: "live" | "replay"; utc: string; second: number; gameKey?: string;
   selfTeam: 0 | 1; teamSize?: number; opponentSize?: number;
   self: ContextCar; ball?: ContextPosition; teammates: ContextCar[]; opponents: ContextCar[];
+  finalScoreboard?: ReplayContextScoreboard;
 }
 const positionBounds = fields("X Y Z", v => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 30000);
 const contextPosition: Rule = v => shape(v, positionBounds, ["X", "Y", "Z"]);
@@ -203,14 +209,27 @@ const playerContextRules = {
   source: oneOf(["live", "replay"]),
   teamSize: teamCount, teammates: contextCars(7), utc,
 };
-export function validPlayerContext(v: unknown): v is { capture: string; record: PlayerContext } {
+const headerCar: Rule = v => object(v) && Object.keys(v).length > 0 && shape(v, replayCounters);
+const headerSide = (max: number): Rule => v => Array.isArray(v) && v.length <= max && v.every(headerCar);
+const headerRules = {
+  opponentSize: teamCount, opponents: headerSide(8), self: headerCar, selfTeam: team,
+  teamSize: teamCount, teammates: headerSide(7),
+};
+const finalScoreboard: Rule = v => {
+  if (!shape(v, headerRules, ["self","selfTeam","teamSize","teammates","opponents"])) return false;
+  const board = v as ReplayContextScoreboard;
+  return board.teammates.length < board.teamSize && board.opponents.length <= (board.opponentSize ?? 0) &&
+    board.teammates.length + board.opponents.length > 0;
+};
+const replayContextRules = { ...playerContextRules, finalScoreboard };
+export function validPlayerContext(v: unknown, format: 9 | 10 = 9): v is { capture: string; record: PlayerContext } {
   if (!object(v) || Object.keys(v).length !== 2 || !uuid(v.capture) ||
-      !shape(v.record, playerContextRules,
+      !shape(v.record, format === 10 ? replayContextRules : playerContextRules,
         ["kind","utc","second","source","self","selfTeam","teammates","opponents"])) {
     return false;
   }
   const frame = v.record as PlayerContext;
-  return frame.teammates.length + frame.opponents.length > 0 &&
+  return (format !== 10 || frame.source === "replay") && frame.teammates.length + frame.opponents.length > 0 &&
     frame.teammates.length < (frame.teamSize ?? 8) && frame.opponents.length <= (frame.opponentSize ?? 8);
 }
 export function validEntry(v: unknown): v is CaptureEntry {

@@ -24,6 +24,7 @@ namespace NormCompanion
         private CancellationTokenSource reading;
         private string player, device, scope, status, lastIssue;
         private HashSet<string> pendingUpgrades;
+        private bool upgradesWithContext;
         private DateTime? since, initialWatchFrom;
         private bool preferenceLoaded;
 
@@ -191,7 +192,8 @@ namespace NormCompanion
                     catch (Exception ex) { if (!IsFileError(ex)) throw; }
                 }
             }
-            var upgrades = Upgrades(current);
+            bool includeContext = enabledAt.HasValue && seriesImport != null && contextEnabled(pairing());
+            var upgrades = Upgrades(current,includeContext);
             if (!enabledAt.HasValue && upgrades.Count == 0) return;
             foreach (string folder in replayFolders)
             {
@@ -211,22 +213,25 @@ namespace NormCompanion
             }
         }
 
-        private HashSet<string> Upgrades(string current)
+        private HashSet<string> Upgrades(string current,bool includeContext)
         {
-            lock (gate) if (current == scope && pendingUpgrades != null) return pendingUpgrades;
+            lock (gate) if (current == scope && pendingUpgrades != null && upgradesWithContext == includeContext) return pendingUpgrades;
             var remaining = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var previousName in new[] {"receipts", "scoreboard-receipts", "mechanics-receipts", "pickup-receipts"})
+            const string coaching = "coaching-receipts";
+            foreach (var previousName in new[] {"receipts", "scoreboard-receipts", "mechanics-receipts", "pickup-receipts", coaching})
             {
+                if (previousName == coaching && !includeContext) continue;
                 var previous = Path.Combine(current,previousName);
                 if (!Directory.Exists(previous)) continue;
+                var target = Path.Combine(current,previousName == coaching ? "context-receipts" : coaching);
                 foreach (var receipt in Directory.EnumerateFiles(previous))
                 {
                     string revision = Path.GetFileName(receipt);
-                    if (revision.Length == 32 && !File.Exists(Path.Combine(current,"coaching-receipts",revision)) &&
+                    if (revision.Length == 32 && !File.Exists(Path.Combine(target,revision)) &&
                         File.ReadAllText(receipt).EndsWith("queued for sync.",StringComparison.Ordinal)) remaining.Add(revision);
                 }
             }
-            lock (gate) if (current == scope) pendingUpgrades = remaining;
+            lock (gate) if (current == scope) { pendingUpgrades = remaining; upgradesWithContext = includeContext; }
             return remaining;
         }
 
@@ -246,15 +251,17 @@ namespace NormCompanion
                 string revision = Revision(info);
                 if (expectedRevision != null && revision != expectedRevision) return false;
                 receipt = Path.Combine(current,"coaching-receipts",revision);
+                string contextReceipt = Path.Combine(current,"context-receipts",revision);
                 string previousResult = File.Exists(receipt) ? File.ReadAllText(receipt) : null;
-                bool checkContext = seriesImport != null && expectedRevision == null && contextEnabled(pairing());
-                // A deliberate re-selection can restore context removed from the upload queue by an
-                // opt-out. The per-lane queue receipts deduplicate everything already handed off.
-                bool revisit = previousResult != null && manual && checkContext &&
-                    previousResult.EndsWith("queued for sync.",StringComparison.Ordinal);
+                bool checkContext = seriesImport != null && Enabled && contextEnabled(pairing());
+                // Recheck only already-imported revisions on upgrade. A deliberate selection can also
+                // restore a discarded upload. Completed and opted-out automatic passes stay receipted.
+                bool selected = manual && expectedRevision == null;
+                bool revisit = previousResult != null && checkContext && previousResult.EndsWith("queued for sync.",StringComparison.Ordinal) &&
+                    (selected || !File.Exists(contextReceipt));
                 if (previousResult != null && !revisit)
                 {
-                    if (manual) SetStatus(current,previousResult);
+                    if (selected) SetStatus(current,previousResult);
                     return true;
                 }
                 lock (gate)
@@ -289,7 +296,8 @@ namespace NormCompanion
                         }
                         else
                         {
-                            SetStatus(current,"Reading saved replay…");
+                            SetStatus(current,revisit ? "Checking a previously synced replay for teammate and opponent data…" :
+                                "Reading saved replay…");
                             var json = read(id,path,cancellation.Token);
                             cancellation.Token.ThrowIfCancellationRequested();
                             if (!Active(current,!manual)) return false;
@@ -298,16 +306,20 @@ namespace NormCompanion
                             if (json != null && checkContext) metadata = ReplayUpload.SeriesMetadata(json);
                             if (metadata != null) ReplayPreferenceFile.Write(staged,result+"\n"+metadata);
                         }
-                        if (metadata != null && checkContext && contextEnabled(binding))
+                        bool checkedContext = false;
+                        if (metadata != null && checkContext && Enabled && contextEnabled(binding))
                         {
                             bool originalFolder = Array.Exists(replayFolders,folder => String.Equals(Path.GetFullPath(folder),
                                 info.DirectoryName,StringComparison.OrdinalIgnoreCase));
                             try
                             {
                                 seriesImport(id,binding,path,metadata,originalFolder,cancellation.Token);
+                                checkedContext = true;
                             }
                             catch (ContextSettingChangedException) { } // Personal data was queued independently.
                         }
+                        if (seriesImport != null)
+                            ReplayPreferenceFile.Write(contextReceipt, checkedContext ? "checked" : "skipped");
                         if (previousResult == null) ReplayPreferenceFile.Write(receipt,result);
                         if (File.Exists(staged)) File.Delete(staged);
                         lock (gate) if (current == scope)

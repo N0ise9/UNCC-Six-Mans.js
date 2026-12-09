@@ -32,13 +32,13 @@ function summarize(capture: string, r: PlayerContext) {
   };
 }
 
-export async function inspectPlayerContext(encoded: unknown) {
+export async function inspectPlayerContext(encoded: unknown, format: 9 | 10 = 9) {
   const rows: ReturnType<typeof summarize>[] = [];
   const evidence: EvidenceWindows = new Map();
   const seconds = new Map<string, Set<number>>();
   const latest = Date.now() + 300000;
   const info = await readGameplayBatch(encoded, (entry) => {
-    if (!validPlayerContext(entry)) throw new Error("Invalid player context.");
+    if (!validPlayerContext(entry, format)) throw new Error("Invalid player context.");
     const row = summarize(entry.capture, entry.record);
     const at = Date.parse(row.recorded_at);
     if (at < Date.UTC(2015, 0) || at > latest) throw new Error("Invalid context date.");

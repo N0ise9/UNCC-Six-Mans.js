@@ -74,7 +74,7 @@
         </section>
         <section id="playstyle" aria-label="Play style" hidden>
           <section class="panel"><div class="panel-heading"><div><h2>Play style</h2><p id="style-coverage"></p></div></div><div id="style-metrics" class="style-grid"></div></section>
-          <section class="panel"><h2>Spacing and rotation</h2><p id="match-context-note" class="caption"></p><div id="match-context" class="series-context-grid"></div></section>
+          <section class="panel"><h2 id="match-context-heading" tabindex="-1">Spacing and rotation</h2><p id="match-context-note" class="caption"></p><button id="context-all-time" type="button" class="subtle" hidden>Show all recorded time</button><div id="match-context" class="series-context-grid"></div></section>
           <section class="panel" aria-labelledby="mechanics-heading">
             <h2 id="mechanics-heading">Replay mechanics</h2><p id="mechanics-coverage" class="caption"></p>
             <div id="mechanics-table" class="table-scroll" hidden><table>
@@ -147,6 +147,14 @@
               <option value="recovery">Defensive recoveries</option><option value="clearance">First touches and clearances</option>
               <option value="boost">Boost routes</option><option value="kickoff">Kickoffs</option><option value="shot">Shot selection</option></select></label>
             <div id="coach-plays" class="coach-plays" aria-live="polite"></div>
+          </section>
+          <section class="panel" aria-labelledby="replay-teammates-heading">
+            <div class="panel-heading"><h2 id="replay-teammates-heading">Replay teammates</h2>
+              <label class="compact" for="teammate-replay" hidden>Saved replay<select id="teammate-replay"></select></label></div>
+            <p id="teammate-replay-note" class="caption"></p>
+            <div id="teammate-replay-stats" aria-live="polite"></div>
+            <button id="replay-all-time" type="button" class="subtle" hidden>Show all recorded time</button>
+            <button id="open-match-context" type="button" class="subtle" hidden>View spacing across matches</button>
           </section>
           <div id="coach-findings" class="coach-findings"></div>
         </section>

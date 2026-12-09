@@ -27,11 +27,12 @@ async function fixture() {
   } };
 }
 const { dispatch, endpoint, db, close } = await fixture();
-async function call(path, status, { body, token, cookie, guild, part, request, origin, method = "POST" } = {}) {
+async function call(path, status, { body, token, cookie, guild, part, request, refresh, origin, method = "POST" } = {}) {
   const res = await dispatch(endpoint + path, { method, headers: {
     ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}),
     ...(cookie ? { Cookie: cookie } : {}), ...(guild ? { "X-Analytics-Guild": guild } : {}), ...(origin ? { Origin: origin } : {}),
-    ...(part !== undefined ? { "X-Analytics-Part": String(part) } : {}), ...(request ? { "X-Analytics-Request": request } : {})
+    ...(part !== undefined ? { "X-Analytics-Part": String(part) } : {}), ...(request ? { "X-Analytics-Request": request } : {}),
+    ...(refresh ? { "X-Analytics-Refresh": refresh } : {})
   }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const data = await res.json();
   assert.equal(res.status, status, path + " " + JSON.stringify(data).slice(0, 200));
@@ -58,14 +59,39 @@ async function redeem({ url }, expectedGuild) {
   await call("/v2/analytics/session", 401, { body });
   return header.split(";")[0];
 }
-async function device() {
-  const member = { guild: alpha, user, link: randomUUID(), playerId: "Steam|12345|0" };
+async function device(overrides = {}) {
+  const member = { guild: alpha, user, link: randomUUID(), playerId: "Steam|12345|0", ...overrides };
   const enrollment = await call("/v1/admin/enroll", 200, { body: member, token: key });
   const paired = await call("/v1/pair", 200, { body: { code: enrollment.data.code, playerId: member.playerId } });
   return { token: paired.data.token, link: member.link };
 }
 try {
   const paired = await device();
+  const profile = (token,status=200) => call("/v2/device/profile",status,{method:"GET",token}).then(r=>r.data);
+  const bound = {link:paired.link,guild:alpha,user,playerId:"Steam|12345|0",discordUsername:"testuser",platformUsername:"Steam player"};
+  const expected = {playerId:bound.playerId,discordId:user,discordUsername:null,platformUsername:null};
+  assert.equal((await profile(null,401)).error, "invalid_device");
+  assert.deepEqual(await profile(paired.token),expected);
+  assert.equal((await admin("pull",{})).profileRequests,undefined);
+  assert.deepEqual((await admin("pull",{deviceProfiles:true})).profileRequests,[paired.link]);
+  assert.equal((await admin("pull",{deviceProfiles:true})).profileRequests,undefined,"Profile requests are leased");
+  await call("/v2/admin/device/profiles",401,{body:{profiles:[bound]},token:paired.token});
+  await call("/v2/device/profile?user="+other,400,{method:"GET",token:paired.token});
+  await admin("device/profiles",{profiles:[{...bound,discordUsername:"invalid\nname"}]},400);
+  await admin("device/profiles",{profiles:[{...bound,user:other},{...bound,guild:beta},{...bound,playerId:"Epic|other|0"}]});
+  assert.deepEqual(await profile(paired.token),expected,"A mismatched identity cannot populate this profile");
+  await admin("device/profiles",{profiles:[bound]});
+  assert.deepEqual(await profile(paired.token),{...expected,discordUsername:bound.discordUsername,platformUsername:bound.platformUsername});
+  const another = await device({user:other,playerId:"Epic|other|0"});
+  assert.deepEqual(await profile(another.token),{...expected,playerId:"Epic|other|0",discordId:other});
+  await call("/v1/admin/revoke",200,{body:{link:another.link},token:key});
+  assert.equal((await profile(another.token,401)).error,"invalid_device");
+  assert.equal((await admin("pull",{deviceProfiles:true})).profileRequests,undefined,"Revocation cascades and fresh names do not requeue");
+  await db.prepare("UPDATE device_profiles SET refreshed=unixepoch()-901").run();
+  assert.equal((await profile(paired.token)).discordUsername,bound.discordUsername);
+  assert.deepEqual((await admin("pull",{deviceProfiles:true})).profileRequests,[paired.link]);
+  await admin("device/profiles",{profiles:[{...bound,discordUsername:"renamed",platformUsername:null}]});
+  assert.deepEqual(await profile(paired.token),{...expected,discordUsername:"renamed"});
   await call("/v2/analytics/open", 401, { body: {} });
   await call("/v2/analytics/open", 400, { token: paired.token, body: { guild: beta, user: other } });
   await call("/v2/admin/analytics/open", 401, { token: paired.token, body: { guild: beta, user: other } });
@@ -145,6 +171,27 @@ try {
   await page(wide, 409, gamma, 1, a.request);
   await page(second, 401, gamma, 1, retry.request);
   await page(wide, 400, gamma, 3, retry.request);
+  const manual = (status, cookie=wide, extra={}) => call("/v2/analytics/data",status,{
+    method:"GET",cookie,guild:gamma,refresh:"1",...extra
+  });
+  await manual(401,second);
+  await manual(403,wide,{origin:"https://elsewhere.test"});
+  await manual(400,wide,{part:1,request:retry.request});
+  await manual(200);
+  assert.equal((await admin("pull",{analytics:true})).analytics,undefined,"a recent report is already fresh");
+  await db.prepare(`UPDATE analytics_snapshots SET expires=unixepoch()+200 WHERE guild='${gamma}'`).run();
+  await manual(401,second);
+  await page(wide,200,gamma);
+  assert.equal((await admin("pull",{analytics:true})).analytics,undefined,"ordinary page opens reuse the cached report");
+  await Promise.all([manual(202),manual(202)]);
+  const requestedRefresh = (await admin("pull",{analytics:true})).analytics;
+  assert.equal(requestedRefresh.guild,gamma);
+  assert.equal((await admin("pull",{analytics:true})).analytics,undefined,"all viewers share the regeneration");
+  assert.deepEqual((await page(wide,200,gamma,1,retry.request)).data.snapshot,pages[1]);
+  await page(second,401,gamma,1,retry.request);
+  await result(requestedRefresh,makeSnapshot(gamma));
+  assert.equal((await manual(200)).data.request,requestedRefresh.request);
+  assert.deepEqual((await page(wide,200,gamma,2,retry.request)).data.snapshot,pages[2]);
   await admin("analytics/clear", { guild: gamma, dataOnly:true });
   await page(wide, 409, gamma, 1, retry.request);
   await page(wide, 202, gamma);

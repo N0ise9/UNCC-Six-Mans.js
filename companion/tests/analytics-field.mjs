@@ -258,6 +258,33 @@ export async function testFieldAnalytics({admin, writer, migrate, indexAnalytics
     await drain();
     const sharedMinute=(await buildRocketAnalytics(writer,away)).players.find(p=>p.id===zeroUser).styles.all.field;
     assert.deepEqual(sharedMinute.routes.map(r=>r.at),[40000,30000,20000].map(ms=>time(2,ms)));
+    // Live and replay clocks disagree intentionally. Only an explicit game key can match them.
+    const mappedMember=randomUUID(), mappedUser='150000000000000012';
+    await player(mappedMember,away,mappedUser);
+    const mappedGame=randomUUID(), replayOne=randomUUID(), replayTwo=randomUUID(), live=randomUUID();
+    const replayTrack=(capture,ys,ms)=>ys.map((y,i)=>({capture,seq:i,record:{kind:'replayPosition',
+      utc:time(2,ms+i*1000),Arena:'Stadium_P',TeamNum:0,segment:0,Location:position(0,y)}}));
+    const saveReplayKey=(capture,game)=>writer.query(`INSERT INTO norm_stats.replay_summaries
+      (member_id,capture,game_key,started_at,scoreboard,context) VALUES ($1,$2,$3,$4,'{}','{}')`,
+      [mappedMember,capture,game,time(2,1000)]);
+    await saveReplayKey(replayOne,mappedGame);
+    await saveReplayKey(replayTwo,mappedGame);
+    await legacy(mappedMember,{capture:live,seq:0,record:{kind:'start',utc:time(2,0),version:1,session:live,gameKey:mappedGame}});
+    const unknown=randomUUID(), shortLive=randomUUID(), shortReplay=randomUUID(), secondMapped=randomUUID();
+    await writer.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,seq,finished)
+      VALUES ($1,$2,$3,-1,false)`,[mappedMember,shortLive,secondMapped]);
+    await saveReplayKey(shortReplay,secondMapped);
+    await archive(mappedMember,[...trip(live,2,1,up),{capture:live,seq:8,record:{kind:'BallHit',utc:time(2,5600),Location:position(0,0)}},
+      ...replayTrack(replayOne,[...back,-2200],70000),...replayTrack(replayTwo,up,130000),
+      ...trip(unknown,2,200,up),...trip(shortLive,2,400,up),...replayTrack(shortReplay,[0,0],500000)]);
+    await drain();
+    const fieldSources=(await buildRocketAnalytics(writer,away)).players.find(p=>p.id===mappedUser).styles.week.field;
+    assert.deepEqual([fieldSources.liveSeconds,fieldSources.replaySeconds,count(fieldSources.occupancy)],[12,7,19],
+      'A matched game contributes only its most complete source while unrelated recordings are kept');
+    assert.equal(count(fieldSources.touches),1,'Keep the live-only contact when the replay supplies positions');
+    assert.deepEqual(fieldSources.travel,{sequences:3,patterns:[{zones:[1,4,7],passes:2,recordings:2}]});
+    assert.deepEqual(fieldSources.routes.map(r=>r.at),[time(2,400000),time(2,200000),time(2,70000)],
+      'Recent rotation examples must use the same position sources as the heatmap and skip duplicate uploads');
     console.info('Rocket League field analytics passed populated-schema upgrade, both feed formats, rotation continuity and server isolation.');
   } finally {
     await admin.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away]]);

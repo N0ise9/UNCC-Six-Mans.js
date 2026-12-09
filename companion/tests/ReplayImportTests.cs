@@ -85,6 +85,7 @@ namespace NormCompanion
             CheckPreferenceUpgrade(fixture);
             CheckSeriesRetry(fixture);
             CheckContextReselection(fixture);
+            CheckReplayHeader(fixture);
             CheckScoreboardUpgrade(fixture);
             CheckImportIssue(fixture);
             ReplaySavePreferencesTests.Check(fixture);
@@ -246,28 +247,69 @@ namespace NormCompanion
             var receipt=Path.Combine(profile,"coaching-receipts",revision);
             ReplayPreferenceFile.Write(receipt,"Scoreboard queued for sync.");
             ReplayPreferenceFile.Write(Path.Combine(profile,"watch-since"),"off");
+            Replay(folder,"historical replay that was never imported",true);
             int reads=0,checks=0,queues=0,enabled=0;
-            using (var importer = new ReplayImporter(root,folder,()=>owner,()=>device,
+            Func<ReplayImporter> open=()=>new ReplayImporter(root,folder,()=>owner,()=>device,
                 (id,binding,json)=>{Interlocked.Increment(ref queues);return "Scoreboard queued for sync.";},
-                (id,path,cancel)=>{Interlocked.Increment(ref reads);return "{\"id\":\"28d4044c-6e5b-4c8e-85e6-b45c756599ca\",\"durationMs\":100}";},
+                (id,path,cancel)=>{
+                    if (path!=file.FullName) throw new Exception("Context upgrade examined an unselected historical replay");
+                    Interlocked.Increment(ref reads);
+                    return "{\"id\":\"28d4044c-6e5b-4c8e-85e6-b45c756599ca\",\"durationMs\":100}";
+                },
                 TimeSpan.FromMilliseconds(50),(id,binding,path,metadata,original,stop)=>{
                     if (Interlocked.Increment(ref checks)==1) throw new ContextSettingChangedException();
-                },binding=>Volatile.Read(ref enabled)!=0))
+                },binding=>Volatile.Read(ref enabled)!=0);
+            string contextReceipt=Path.Combine(profile,"context-receipts",revision);
+            using (var importer = open())
             {
                 importer.Refresh();
                 importer.SelectFiles(new[]{file.FullName}); Thread.Sleep(180);
                 if (reads!=0) throw new Exception("Manual re-selection bypassed context being off.");
                 Interlocked.Exchange(ref enabled,1);
                 Thread.Sleep(150);
-                if (reads!=0) throw new Exception("Enabling context automatically re-read old personal imports.");
+                if (reads!=0) throw new Exception("A disabled replay watcher re-read old personal imports.");
+                importer.SetEnabled(true);
+                Until(()=>File.Exists(contextReceipt) && File.ReadAllText(contextReceipt)=="skipped");
+                Thread.Sleep(150);
+                if (reads!=1 || checks!=1 || queues!=0) throw new Exception("A canceled context upgrade resent data or retried an opt-out.");
                 importer.SelectFiles(new[]{file.FullName});
-                Until(()=>Volatile.Read(ref checks)==1);
-                Until(()=>!File.Exists(receipt+".seriespending"));
-                importer.SelectFiles(new[]{file.FullName});
-                Until(()=>Volatile.Read(ref checks)==2);
-                Until(()=>!File.Exists(receipt+".seriespending"));
-                if (reads!=2 || checks!=2 || queues!=0) throw new Exception("Previously queued personal telemetry was resent.");
+                Until(()=>File.ReadAllText(contextReceipt)=="checked" && !File.Exists(receipt+".seriespending"));
             }
+            using (var restored=open()) { restored.Refresh(); Thread.Sleep(180); }
+            if (reads!=2 || checks!=2 || queues!=0) throw new Exception("Context upgrade ignored a durable receipt or resent personal telemetry.");
+        }
+
+        private static void CheckReplayHeader(string fixture)
+        {
+            var capture = Guid.NewGuid().ToString("D");
+            var self = new { Score=100 };
+            var mate = new { Score=0, Goals=0, Name="private guest" };
+            var board = new { selfTeam=1, teamSize=2, opponentSize=1, self,
+                teammates=new[]{mate},opponents=new[]{new { Saves=1 }} };
+            var sample = new { second=7, selfTeam=1,teamSize=2,opponentSize=1,
+                self=new { X=12,Y=40,Z=0 },teammates=new[]{new { X=50,Y=0,Z=15,slot=2 }},
+                opponents=new[]{new { car=new { Goals=0 }}},finalScoreboard=board };
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+            var bytes = ReplayUpload.ContextFrames(serializer.Serialize(new[]{sample}),capture,null,DateTime.UtcNow,7000);
+            var json = System.Text.Encoding.UTF8.GetString(bytes);
+            if (json.Contains("private guest") || !json.Contains("\"Goals\":0") || !json.Contains("\"slot\":2") ||
+                !json.Contains("\"finalScoreboard\"") || !json.Contains("\"second\":7"))
+                throw new Exception("Final counters lost a zero, exposed a name or replaced the sampled geometry.");
+            var partialBoard=new { selfTeam=1,teamSize=2,self,teammates=new[]{mate},opponents=new object[0] };
+            var partialRow=new { second=7,selfTeam=1,teamSize=2,self=new { car=self },
+                teammates=new[]{new { car=mate }},opponents=new object[0],finalScoreboard=partialBoard };
+            var partial=ReplayUpload.ContextFrames(serializer.Serialize(new[]{partialRow}),capture,null,DateTime.UtcNow,7000);
+            if (System.Text.Encoding.UTF8.GetString(partial).Contains("opponentSize"))
+                throw new Exception("Missing opponents in an end scoreboard acquired a fabricated roster size.");
+            var outbox = new CaptureOutbox(Path.Combine(fixture,"header-outbox"),"fixture",TimeSpan.FromMinutes(5));
+            outbox.QueueReplayContext(capture,bytes,"-header");
+            var parts = CaptureOutbox.Compress(System.Linq.Enumerable.Single(outbox.Raw));
+            if (!outbox.HasReplayContext(capture,"-header") || outbox.HasReplayContext(capture,"") ||
+                !CaptureOutbox.IsScoreboardContext(parts[0].Path) || CaptureOutbox.IsScoreboardContext("x-replay-spatial-"+capture+"--"+capture+".gz"))
+                throw new Exception("A scoreboard upgrade used the old replay receipt or delivery format.");
+            outbox.DiscardMatchContext();
+            if (outbox.HasReplayContext(capture,"-header") || outbox.Raw.Count!=0)
+                throw new Exception("Opting out left an anonymous replay upgrade queued.");
         }
 
         private static void Until(Func<bool> complete)

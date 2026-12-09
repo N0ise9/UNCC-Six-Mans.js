@@ -1,4 +1,4 @@
-import { recentGames } from "./analytics-math.mjs";
+import { pct, recentGames } from "./analytics-math.mjs";
 import { formatDistance, formatDuration } from "./analytics-units.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -18,11 +18,12 @@ const types = {
 const roles = { taker: "Taker", cheat: "Cheat up", boost: "Go for boost", unknown: "Unclassified" };
 const num = (value) => (Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: 1 }) : "—");
 const sum = (rows, key) => rows.reduce((s, r) => s + (r[key] ?? 0), 0);
-const ratio = (value, total) => (total ? num((100 * value) / total) + "% (" + value + "/" + total + ")" : "—");
+const ratio = (value, total) => (total ? pct((100 * value) / total) + " (" + value + "/" + total + ")" : "—");
 const stamp = (when) =>
   new Date(when).toLocaleString(undefined, {
     month: "short",
     day: "numeric",
+    year: "numeric",
     hour: "numeric",
     minute: "2-digit",
     timeZone: "UTC",
@@ -248,6 +249,49 @@ function table(headers, rows) {
   scroll.append(t);
   return scroll;
 }
+
+function drawReplayTeammates(player, period, snapshot, size) {
+  const picker = $("teammate-replay"), stats = $("teammate-replay-stats"), note = $("teammate-replay-note");
+  const entries = inScope(player.replayTeammates, period, snapshot.generatedAt, size);
+  const previous = picker.value;
+  picker.replaceChildren(...entries.map(g => new Option(stamp(g.at) + " · " + formatName(g.format), g.game)));
+  if (entries.some(g => g.game === previous)) picker.value = previous;
+  picker.closest("label").hidden = !entries.length;
+  const hasOlder = period !== "all" && !entries.length &&
+    inScope(player.replayTeammates, "all", snapshot.generatedAt, size).length > 0;
+  $("replay-all-time").hidden = !hasOlder;
+  $("open-match-context").hidden = !(player.context?.[period]?.games > 0);
+  const draw = () => {
+    stats.replaceChildren();
+    const game = entries.find(g => g.game === picker.value);
+    if (!game) {
+      note.textContent = hasOlder ? "Older replays with teammate data are available for this team size." :
+        player.replayTeammates?.length ? "None of the recent replays with teammate data match this date range and team size." :
+        player.replayTeammates ?
+          "No teammate data is available from saved replays for this player yet. To include other cars, turn on Include other cars in match analysis under More options → Saved replays in the companion." :
+          "This snapshot has no per-replay teammate breakdown. An updated Norm host can provide it after a replay with teammate data has synced.";
+      return;
+    }
+    const slots = game.teammates + (game.teammates === 1 ? " teammate slot" : " teammate slots");
+    note.textContent = "Showing up to 12 recent replays with teammate data. " + slots + " alongside " +
+      player.name + ". Totals use the final replay scoreboard when available. Other stats use the reading with the most teammates reporting. Unlinked cars stay anonymous.";
+    const rows = [];
+    for (const [key,title] of [["goals","Goals"],["shots","Shots"],["assists","Assists"],["saves","Saves"],["score","Score"]]) {
+      const stat = game.counters?.[key];
+      const measured = Number.isSafeInteger(stat?.total) && stat.total >= 0 &&
+        Number.isSafeInteger(stat.reported) && stat.reported > 0 && stat.reported <= game.teammates;
+      rows.push([title, measured ? num(stat.total) : "—", measured ? stat.reported + " / " + game.teammates : "Unreported"]);
+    }
+    stats.append(table(["Scoreboard","Observed total","Teammates reporting"],rows));
+    const hasSpacing = game.teammateSpacingSeconds > 0 && Number.isFinite(game.averageTeammateDistanceM);
+    stats.append(n("p", hasSpacing ?
+      "Average teammate spacing was " + formatDistance(game.averageTeammateDistanceM * 100) + " across " +
+        formatDuration(game.teammateSpacingSeconds) + " with the full team located." :
+      "Spacing is unavailable. It needs simultaneous positions for the player and their teammates.", "caption"));
+  };
+  picker.onchange = draw;
+  draw();
+}
 const closeShotRange = 2500, midShotRange = 5000;
 export function shotSector(s) {
   const forward = (1 - s.y) * 10240,
@@ -411,7 +455,7 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
   if (unlocated) shot.append(n("p", num(unlocated) + " additional credited " +
     (unlocated === 1 ? "shot had" : "shots had") + " no usable location for this map.", "caption"));
   const chemistry = section(
-    "Observed teammate chemistry",
+    "Chemistry with linked teammates",
     "Spacing and goal coverage during overlapping seconds when paired teammates played on the same side."
   );
   const partners = (player.coachTeams?.partners ?? [])
@@ -450,7 +494,7 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
   else
     empty(
       chemistry,
-      "Needs synchronized same-team recordings from at least two paired players. Whole-team exposure needs everyone on that side."
+      "Named partner comparisons need overlapping recordings from both linked teammates. A single player’s replay can supply the teammate totals above."
     );
 }
 export function coachView() {
@@ -478,6 +522,7 @@ export function coachView() {
             (games.some((g) => g.truncated) ? " Longer recordings show their first 45 minutes." : "")
           : "Replay review data will appear after the updated Norm host processes this player's recordings.";
       reviewCards(games, $("coach-topic").value);
+      drawReplayTeammates(player, period, snapshot, size);
       renderFindings(player, games, period, snapshot, size, label, choose);
     };
     draw();

@@ -75,12 +75,16 @@ try {
   await testContextRollup(pool,migrate,require('../../src/runtime/analyticsPlayerContext.ts').readPlayerContext);
   await migrate('15-player-context-evidence.sql');
   await migrate('15-player-context-evidence.sql');
+  await migrate('16-replay-teammate-review.sql');
+  await migrate('16-replay-teammate-review.sql');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
   await pool.query('DELETE FROM norm_stats.members WHERE id=$1', [historical]);
   const spatialWriter = new pg.Pool({connectionString:database('norm_stats_app',writerPassword)});
   try {
+    const {testReplayTeammateReview} = await import("./analytics-replay-teammates.mjs");
+    await testReplayTeammateReview(spatialWriter, require("../../src/runtime/analyticsReplayTeammates.ts"));
     await testCoachSeries(spatialWriter,require('../../src/runtime/rocketSeriesReviews.ts'));
     await testSeriesIngest(spatialWriter,require('../../src/runtime/seriesGameplay.ts'),require('../../src/services/companionProtocol.ts'));
     await testFieldAnalytics({admin:pool,writer:spatialWriter,migrate,indexAnalyticsPage,buildRocketAnalytics,analyticsPages});
@@ -156,12 +160,30 @@ try {
   assert.equal(legacyStyle.coverage.observedPlaytime, '1 second');
   assert.deepEqual(legacyStyle.carSnapshots, {});
   await host.updateDiscordUsername(user, 'legacy_player');
+  const getProfile = async () => {
+    const result = await fetch(origin + '/v2/device/profile', {headers:{Authorization:'Bearer '+token}});
+    assert.equal(result.status,200);
+    return result.json();
+  };
+  assert.deepEqual(await getProfile(),{playerId:player,discordId:user,discordUsername:null,platformUsername:null});
   const finished = batch(3, false);
   assert.equal(await upload([records[0], finished[0]]), 200);
   assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user}) | 1 new record`]);
+  assert.deepEqual(await getProfile(),{playerId:player,discordId:user,discordUsername:'legacy_player',platformUsername:null});
   assert.equal(await upload(finished), 200);
   assert.deepEqual(await captureSyncOutput(() => host.syncOnce()), [`Legacy Server (${guild})\nlegacy_player (${user}) | 2 new records`]);
   assert.match(await host.stats(guild, user), /1 recordings · 1 with a recorded finish\n3 goals/);
+  // /rl stats uses the database clock. A bad device clock on a reconnect cannot
+  // replace the valid live scoreboard for the same game.
+  const futureCapture=randomUUID();
+  const owner=(await pool.query('SELECT id FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2',[guild,user])).rows[0].id;
+  await pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,seq,sample_at,scoreboard,finished)
+    VALUES ($1,$2,$3,8,now()+interval '1 day','{"Goals":99}',true)`,[owner,futureCapture,gameKey]);
+  try {
+    assert.match(await host.stats(guild,user), /1 recordings · 1 with a recorded finish\n3 goals/);
+  } finally {
+    await pool.query('DELETE FROM norm_stats.capture_summaries WHERE member_id=$1 AND capture=$2',[owner,futureCapture]);
+  }
   assert.equal((await pool.query('SELECT count(*) FROM norm_stats.records')).rows[0].count, '6');
   await testPlayerStatsStudio(PrismaStudioManager, database('norm_stats_app', writerPassword), user, 'legacy_player');
   const download = await fetch(origin + '/companion');

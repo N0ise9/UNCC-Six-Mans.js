@@ -138,10 +138,16 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     await call("/v8/series-batches/"+partialId,body,seriesBlue.token,202,"PUT");
     await call("/v9/context-batches/"+ordinaryId,body,null,401,"PUT");
     await call("/v9/context-batches/"+ordinaryId,body,outsider.token,202,"PUT");
+    const finalId = randomUUID();
+    await call("/v10/context-batches/"+finalId,body,outsider.token,202,"PUT");
     assert.deepEqual((await pull({seriesGameplay:true})).items,[]);
     const contextPage = await pull({playerContext:true});
     assert.deepEqual(contextPage.items,[{link:outsider.link,id:ordinaryId,body:body.toString("base64"),format:9}]);
     await ack(contextPage.items);
+    assert.deepEqual((await pull({playerContext:true})).items,[],"older hosts cannot consume richer replay scoreboards");
+    const scoreboardPage = await pull({replayContextScoreboards:true});
+    assert.deepEqual(scoreboardPage.items,[{link:outsider.link,id:finalId,body:body.toString("base64"),format:10}]);
+    await ack(scoreboardPage.items);
     const partialPage = await pull({anonymousSeries:true});
     assert.deepEqual(partialPage.items,[{link:seriesBlue.link,id:partialId,body:body.toString("base64"),format:8}]);
     await ack(partialPage.items);

@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { readAnalyticsMechanics } from "./analyticsMechanics";
 import { readPlayerContext } from "./analyticsPlayerContext";
+import { readReplayTeammates } from "./analyticsReplayTeammates";
 import { readAnalyticsCoaching } from "./analyticsCoaching";
 import { emptyTeamCoaching, readAnalyticsCoachTeams } from "./analyticsCoachTeams";
 import { analyticsIndexPending, emptyAnalyticsStyle, readAnalyticsTelemetry } from "./analyticsTelemetry";
@@ -42,7 +43,7 @@ const scoreboardSql = `
 WITH members AS (
   SELECT id,discord_id,discord_username,steam_name
   FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
-), ${scoreboardCtes}, games AS (
+), ${scoreboardCtes("$2::timestamptz")}, games AS (
   SELECT *, (sample_at AT TIME ZONE 'UTC')::date AS day FROM game_scores WHERE sample_at <= $2::timestamptz
 ), periods(period,days) AS (VALUES ('all',NULL::integer),('week',7),('month',30),('quarter',90)),
 period_totals AS (
@@ -90,6 +91,7 @@ export async function buildRocketAnalytics(
     const mechanics = await readAnalyticsMechanics(client, guild, generatedAt);
     const telemetry = await readAnalyticsTelemetry(client, guild, generatedAt);
     const context = await readPlayerContext(client, guild, generatedAt);
+    const replayTeammates = await readReplayTeammates(client, guild, generatedAt);
     const coaching = await readAnalyticsCoaching(client, guild, generatedAt);
     const coachTeams = await readAnalyticsCoachTeams(client, guild, generatedAt);
     const seriesGameplay = await readSeriesGameplay(client, guild, generatedAt);
@@ -104,6 +106,7 @@ export async function buildRocketAnalytics(
       months: row.months,
       name: row.discord_username || row.steam_name || row.discord_id,
       recent: row.recent,
+      replayTeammates: replayTeammates.get(row.discord_id) ?? [],
       steamName: row.steam_name,
       styles: telemetry.get(row.discord_id) ?? { all: empty, month: empty, quarter: empty, week: empty },
       windows: row.windows,

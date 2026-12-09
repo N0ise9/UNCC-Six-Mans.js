@@ -10,23 +10,30 @@ function measuredCounter(key: ScoreboardCounter) {
     (replays.scoreboard->>'${field}')::numeric) AS ${key}`;
 }
 
-// The caller scopes members to a guild or player. Either source may arrive first.
-export const scoreboardCtes = `
+// The caller scopes members and the timestamp of its snapshot. Apply the cutoff before
+// selecting each source's latest sample or pooling duplicate replay scoreboards.
+export function scoreboardCtes(cutoff: "$2::timestamptz" | "now()") {
+  return `
 segments AS (
   SELECT a.member_id,a.capture,lower(opening.payload->>'gameKey') AS game_key,
     latest.sample_at,latest.seq,latest.scoreboard,
     EXISTS (SELECT FROM norm_stats.records r WHERE r.member_id=a.member_id AND r.capture=a.capture
-      AND r.payload->>'kind'='end' AND r.payload->>'partial'='false') AS finished,0 AS source
+      AND r.payload->>'kind'='end' AND r.payload->>'partial'='false'
+      AND (r.payload->>'utc')::timestamptz<=${cutoff}) AS finished,0 AS source
   FROM norm_stats.analytics_legacy a JOIN members m ON a.member_id=m.id
   LEFT JOIN norm_stats.records opening ON opening.member_id=a.member_id AND opening.capture=a.capture
     AND opening.seq=0 AND opening.payload->>'kind'='start'
   LEFT JOIN LATERAL (
     SELECT (r.payload->>'utc')::timestamptz AS sample_at,r.seq,r.payload->'self' AS scoreboard
     FROM norm_stats.records r WHERE r.member_id=a.member_id AND r.capture=a.capture AND r.payload->>'kind'='sample'
+      AND (r.payload->>'utc')::timestamptz<=${cutoff}
     ORDER BY r.seq DESC LIMIT 1
   ) latest ON true
   UNION ALL
-  SELECT member_id,capture,game_key::text,sample_at,seq,scoreboard,finished,1 AS source
+  SELECT member_id,capture,game_key::text,
+    CASE WHEN sample_at<=${cutoff} THEN sample_at END,seq,
+    CASE WHEN sample_at<=${cutoff} THEN scoreboard END,
+    finished AND (sample_at IS NULL OR sample_at<=${cutoff}),1 AS source
   FROM norm_stats.capture_summaries JOIN members ON member_id=members.id
 ), keyed AS (
   SELECT *,coalesce(max(game_key) OVER (PARTITION BY member_id,capture),capture::text) AS game
@@ -44,7 +51,7 @@ segments AS (
     jsonb_object_agg(counter.key,counter.value ORDER BY r.started_at,r.capture) AS scoreboard
   FROM norm_stats.replay_summaries r JOIN members ON members.id=r.member_id
   CROSS JOIN LATERAL jsonb_each(r.scoreboard) counter
-  WHERE counter.key IN ('Score','Goals','Shots','Assists','Saves')
+  WHERE r.started_at<=${cutoff} AND counter.key IN ('Score','Goals','Shots','Assists','Saves')
   GROUP BY r.member_id,coalesce(r.game_key,r.capture)
 ), game_scores AS (
   SELECT member_id,game,coalesce(live.sample_at,replays.started_at) AS sample_at,
@@ -54,3 +61,4 @@ segments AS (
   FROM live FULL JOIN replays USING(member_id,game)
   WHERE live.scoreboard IS NOT NULL OR replays.game IS NOT NULL
 )`;
+}

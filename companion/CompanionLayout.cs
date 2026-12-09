@@ -12,6 +12,12 @@ namespace NormCompanion
         private readonly Font statusFont = new Font("Segoe UI Semibold", 16, FontStyle.Regular);
         private readonly Font sectionFont = new Font("Segoe UI Semibold", 12, FontStyle.Regular);
         private readonly TableLayoutPanel rosterActions = Column();
+        private readonly TableLayoutPanel identities = Column();
+        private readonly Label platformLabel = TextLabel("");
+        private readonly Label platformName = TextLabel("");
+        private readonly Label platformId = TextLabel("");
+        private readonly Label discordName = TextLabel("");
+        private readonly Label discordId = TextLabel("");
         private readonly ToolTip versionTip = new ToolTip();
         private readonly CheckBox keepRecordings = new CheckBox { Name = "keepRecordings", Text = "Keep recordings after sync", AutoSize = true };
         private Bitmap mascot;
@@ -44,6 +50,23 @@ namespace NormCompanion
                 row.Controls.Add(control);
             }
             return row;
+        }
+
+        private void AddIdentity(int row, Label service, Label name, Label id)
+        {
+            service.Margin = new Padding(0, 1, 14, 0);
+            service.Tag = ThemeRole.Muted;
+            identities.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            identities.Controls.Add(service, 0, row);
+            var details = Column();
+            details.Margin = new Padding(0, 0, 0, 3);
+            name.Margin = id.Margin = Padding.Empty;
+            name.Name = row == 0 ? "platformUsername" : "discordUsername";
+            id.Name = row == 0 ? "platformAccountId" : "discordAccountId";
+            id.Tag = ThemeRole.Muted;
+            AddRow(details, name);
+            AddRow(details, id);
+            identities.Controls.Add(details, 1, row);
         }
 
         private TableLayoutPanel Section(string name)
@@ -138,10 +161,9 @@ namespace NormCompanion
             var banner = new CaptureBanner {
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
                 MinimumSize = new Size(0, 105), Padding = new Padding(20, 15, 16, 16),
-                Margin = new Padding(0, 0, 0, 12), ColumnCount = 2, TabStop = false
+                Margin = new Padding(0, 0, 0, 12), ColumnCount = 1, TabStop = false
             };
-            banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 65));
-            banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+            banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var caption = TextLabel("Game capture");
             caption.BackColor = Color.Transparent;
             caption.Tag = ThemeRole.Caption;
@@ -158,7 +180,6 @@ namespace NormCompanion
             locateConfig.Anchor = AnchorStyles.Left;
             locateConfig.Visible = false;
             AddRow(banner, locateConfig);
-            banner.SetColumnSpan(locateConfig, 2);
             return banner;
         }
 
@@ -196,6 +217,14 @@ namespace NormCompanion
             owner.Tag = ThemeRole.Muted;
             owner.Margin = new Padding(0, 0, 0, 5);
             AddRow(player, owner);
+            identities.Name = "accountDetails";
+            identities.ColumnCount = 2;
+            identities.ColumnStyles.Clear();
+            identities.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            identities.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            AddIdentity(0, platformLabel, platformName, platformId);
+            AddIdentity(1, TextLabel("Discord"), discordName, discordId);
+            AddRow(player, identities);
             StyleList(players, "Live player roster");
             players.Dock = DockStyle.Top;
             players.SelectedIndexChanged += (s, e) => UpdateButtons();

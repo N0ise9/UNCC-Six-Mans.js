@@ -5,6 +5,7 @@ const ticketSeconds = 120;
 const sessionSeconds = 30 * 60;
 const queueSeconds = 15 * 60;
 const freshSeconds = 5 * 60;
+const minimumRefreshAge = 60;
 const retrySeconds = 15;
 const cookiePrefix = "__Host-norm-analytics-";
 const isSecret = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -15,13 +16,15 @@ export function analyticsRateBucket(part, request) {
   return uuid(request) && /^(?:[1-9][0-9]?|1[01][0-9]|12[0-7])$/.test(part) ? 1 + Number(part) % 8 : 0;
 }
 
-async function requestSnapshot(db, credential, guild, phase, time) {
+async function requestSnapshot(db, credential, guild, phase, time, refresh = false) {
   // Recheck the grant inside the write so a late request cannot recreate work after revocation.
   await db.prepare(`INSERT INTO analytics_snapshots(guild,request,state,eligible,expires)
     SELECT guild,?,'pending',?,? FROM analytics_access WHERE credential=? AND guild=? AND session=? AND expires>?
     ON CONFLICT(guild) DO UPDATE SET request=excluded.request,state='pending',parts=NULL,manifest=NULL,
-    eligible=excluded.eligible,expires=excluded.expires WHERE analytics_snapshots.expires<=?`)
-    .bind(crypto.randomUUID(), time, time + queueSeconds, credential, guild, phase, time, time).run();
+    eligible=excluded.eligible,expires=excluded.expires WHERE analytics_snapshots.expires<=?
+    OR (? AND analytics_snapshots.state='ready' AND analytics_snapshots.expires<=?)`)
+    .bind(crypto.randomUUID(), time, time + queueSeconds, credential, guild, phase, time, time,
+      refresh ? 1 : 0, time + freshSeconds - minimumRefreshAge).run();
 }
 
 // Device grants derive their scope from the paired link in the same statement which creates the ticket.
@@ -79,24 +82,41 @@ export async function analyticsData(req, db) {
   if (!/^(0|[1-9][0-9]{0,2})$/.test(partHeader)) fail(400);
   const part = Number(partHeader);
   if (part >= 128 || (requested !== null && !uuid(requested)) || (part > 0 && !requested)) fail(400);
-  const row = await db.prepare(`SELECT a.viewer,s.state,s.parts,s.request,p.snapshot
+  const refresh = req.headers.get("X-Analytics-Refresh");
+  if (refresh !== null && (refresh !== "1" || part || requested)) fail(400);
+  if (refresh && req.headers.has("Origin") && req.headers.get("Origin") !== new URL(req.url).origin) fail(403);
+  const row = await db.prepare(`SELECT a.viewer,s.state,s.parts,s.request,s.expires,p.snapshot
     FROM analytics_access a LEFT JOIN analytics_snapshots s ON s.guild=a.guild AND s.expires>?
     LEFT JOIN analytics_pages p ON p.guild=s.guild AND s.state='ready' AND p.part=? AND (? IS NULL OR s.request=?)
     WHERE a.credential=? AND a.guild=? AND a.session=1 AND a.expires>?`)
     .bind(time, part, requested, requested, hash, cookie.guild, time).first();
   if (!row) fail(401);
-  if (requested && (requested !== row.request || row.state !== "ready")) fail(409);
+  if (requested && (requested !== row.request || row.state !== "ready")) {
+    const previous = await db.prepare(`SELECT a.viewer,p.request,p.parts,p.snapshot FROM analytics_previous_pages p
+      JOIN analytics_access a ON a.guild=p.guild WHERE a.credential=? AND a.guild=? AND a.session=1 AND a.expires>?
+      AND p.request=? AND p.part=? AND p.expires>?`).bind(hash,cookie.guild,time,requested,part,time).first();
+    if (!previous) fail(409);
+    return pageResponse(previous,part);
+  }
   if (row.state === "ready") {
+    if (refresh && row.expires <= time + freshSeconds - minimumRefreshAge) {
+      await requestSnapshot(db,hash,cookie.guild,1,time,true);
+      return json({status:"pending"},202,retrySeconds);
+    }
     if (part >= row.parts) fail(400);
     if (!row.snapshot) fail(503, retrySeconds);
-    const metadata = JSON.stringify({ viewer: row.viewer, part, parts: row.parts, request: row.request });
-    return new Response(metadata.slice(0, -1) + ',"snapshot":' + row.snapshot + '}', {
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
-    });
+    return pageResponse(row,part);
   }
   if (row.state === "failed") fail(503, 60);
   if (!row.state) await requestSnapshot(db, hash, cookie.guild, 1, time);
   return json({ status: "pending" }, 202, retrySeconds);
+}
+
+function pageResponse(row,part) {
+  const metadata = JSON.stringify({ viewer: row.viewer, part, parts: row.parts, request: row.request });
+  return new Response(metadata.slice(0, -1) + ',"snapshot":' + row.snapshot + '}', {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
+  });
 }
 
 // A lease prevents a busy relay poller from delivering the same request repeatedly. A crashed host can retry.

@@ -46,7 +46,7 @@ function signIn() {
 async function request(path, options = {}) {
   return fetch("/v2/analytics/" + path,{...requestOptions, ...options, signal:AbortSignal.timeout(20000)});
 }
-async function load(ticket) {
+async function load(ticket, refresh = false) {
   clearTimeout(retryTimer);
   const sequence = ++loadSequence;
   gate("Opening your server","Checking your analytics session…");
@@ -64,7 +64,9 @@ async function load(ticket) {
     async function poll(attempt, restarts = 0) {
       try {
         if (sequence !== loadSequence) return;
-        const response = await request("data", {headers:guild ? {"X-Analytics-Guild":guild} : {}});
+        const headers = guild ? {"X-Analytics-Guild":guild} : {};
+        if (refresh && attempt === 0 && restarts === 0) headers["X-Analytics-Refresh"] = "1";
+        const response = await request("data", {headers});
         if (sequence !== loadSequence) return;
         if (response.status === 401 || response.status === 403) return signIn();
         if (response.status === 202) {
@@ -132,7 +134,7 @@ function show(data, user) {
   $("scope-note").textContent = notes.join(" ");
   $("scope-note").hidden = !notes.length;
   $("updated").textContent = (sameSnapshot ? "Checked again. " : "") + "Snapshot from " +
-    new Date(data.generatedAt).toLocaleString() + ". Server snapshots are shared for up to 5 minutes. Date filters use UTC.";
+    new Date(data.generatedAt).toLocaleString() + ". Refresh can request new data once a minute per server. Date filters use UTC.";
   $("gate").hidden = true;
   $("dashboard").hidden = false;
   render();
@@ -560,7 +562,18 @@ $("open-coaching").addEventListener("click",() => {
   showView("coaching");
   $("coach-topic").focus();
 });
-for (const id of ["retry","refresh"]) $(id).addEventListener("click",() => load());
+$("open-match-context").addEventListener("click",() => {
+  showView("playstyle");
+  $("match-context-heading").focus();
+  $("match-context-heading").scrollIntoView({block:"center"});
+});
+for (const id of ["context-all-time","replay-all-time"]) $(id).addEventListener("click",() => {
+  $("period").value="all";
+  render();
+  $(id === "context-all-time" ? "match-context-heading" : "teammate-replay").focus();
+});
+$("retry").addEventListener("click",() => load());
+$("refresh").addEventListener("click",() => load(undefined,true));
 new ResizeObserver(drawChart).observe($("chart-space"));
 // A one-time ticket is exchanged only in the request body. Remove it before any navigation or retry.
 function takeTicket() {

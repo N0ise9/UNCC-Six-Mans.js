@@ -1,4 +1,5 @@
 import { formatDuration } from "./analytics-units.mjs";
+import { pct } from "./analytics-math.mjs";
 
 const columns = 12, rows = 15;
 const fieldSize = columns * rows;
@@ -11,7 +12,7 @@ const layers = {
 };
 const $ = id => document.getElementById(id);
 const format = value => value.toLocaleString(undefined, {maximumFractionDigits: 1});
-const percent = (n,total) => total ? format(n * 100 / total) + "%" : "—";
+const percent = (n,total) => total ? pct(n * 100 / total) : "—";
 const plural = (n, noun) => format(n) + " " + noun + (n === 1 ? "" : "s");
 const cellValue = (layer, count) => layer === "occupancy" ? formatDuration(count) : plural(count, layers[layer].unit);
 const dateTime = iso => new Date(iso).toLocaleString(undefined,{timeZone:"UTC",month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit"}) + " UTC";
@@ -306,8 +307,10 @@ export function fieldView() {
           plural(pickup.replayMapped,"mapped pickup")+" from saved replays and "+plural(pickup.liveMapped,"mapped pickup")+" from live recordings.";
       }
     }
-    const overlap=key==="occupancy" && style?.field?.liveSeconds>0 && style?.field?.replaySeconds>0 ?
-      " If a replay overlaps a live recording, both recordings can contribute a sample for that second." : "";
+    const overlap=key==="occupancy" && style?.field?.knownGamesDeduplicated ?
+      " For a matched game, the map uses the live or replay track with the most mapped time in this period." :
+      key==="occupancy" && style?.field?.liveSeconds>0 && style?.field?.replaySeconds>0 ?
+        " If a replay overlaps a live recording, both recordings can contribute a sample for that second." : "";
     $("field-coverage").textContent=coverage+overlap+" The map needs a usable location, team side and a supported arena.";
     $("field-values").hidden=pathLayer(layer);
     thirdChart();

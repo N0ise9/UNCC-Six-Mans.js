@@ -50,12 +50,12 @@ type Cell = [number, number];
 type Route = { at: string; points: [number, number, number][]; source: Source; zoneTrail?: string };
 type TravelPattern = { zones: [number, number, number]; passes: number; recordings: number };
 type Period = "all" | "week" | "month" | "quarter";
-const periods: Period[] = ["all", "week", "month", "quarter"];
 
 export function emptyField() {
   return {
     boostPickups: { liveMapped: 0, observed: 0, replayGames: 0, replayMapped: 0 },
     columns,
+    knownGamesDeduplicated: true,
     liveSeconds: 0,
     occupancy: [] as Cell[],
     pickups: [] as Cell[],
@@ -229,6 +229,53 @@ export function fieldSummary(data: FieldObservations, until?: number) {
   return { bins: [...cells.values()], routes };
 }
 
+// Live samples and replay positions have different clocks. Only compare sources with an explicit
+// shared game key. Reconnects contribute to one live source; duplicate replay files compete separately.
+async function excludedPositionCaptures(
+  pool: Pick<Pool, "query">, guild: string, generatedAt: string, partial: string
+) {
+  const { rows } = await pool.query<{ discord_id: string; capture: string; period: Period }>(`
+    WITH members AS (SELECT id,discord_id FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL),
+    known AS (
+      SELECT s.member_id,s.capture,s.game_key::text AS game,false AS replay FROM members m
+      JOIN norm_stats.capture_summaries s ON s.member_id=m.id WHERE s.game_key IS NOT NULL
+      UNION ALL SELECT r.member_id,r.capture,r.game_key::text,true FROM members m
+      JOIN norm_stats.replay_summaries r ON r.member_id=m.id WHERE r.game_key IS NOT NULL
+      UNION ALL SELECT l.member_id,l.capture,lower(l.payload->>'gameKey'),false FROM members m
+      JOIN norm_stats.records l ON l.member_id=m.id AND l.seq=0 AND l.payload->>'kind'='start'
+      WHERE l.payload->>'gameKey' IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM norm_stats.capture_summaries s WHERE s.member_id=l.member_id
+          AND s.capture=l.capture AND s.game_key IS NOT NULL)
+    ), duplicate_games AS (
+      SELECT member_id,game FROM known GROUP BY member_id,game HAVING bool_or(replay) AND count(DISTINCT capture)>1
+    ), minutes AS (
+      SELECT k.*,a.minute,a.field_bins FROM duplicate_games d JOIN known k USING(member_id,game)
+      JOIN norm_stats.analytics_minutes a USING(member_id,capture)
+      WHERE a.field_bins IS NOT NULL AND a.minute<date_trunc('minute',$2::timestamptz)
+      UNION ALL SELECT k.*,date_trunc('minute',$2::timestamptz),p.field_bins FROM duplicate_games d
+      JOIN known k USING(member_id,game) JOIN members m ON m.id=k.member_id
+      JOIN jsonb_to_recordset($3::jsonb) p(discord_id text,capture uuid,field_bins jsonb)
+        ON p.discord_id=m.discord_id AND p.capture=k.capture WHERE p.field_bins IS NOT NULL
+    ), covered AS (
+      SELECT member_id,game,capture,replay,period,sum(seconds) AS seconds FROM minutes
+      CROSS JOIN LATERAL (SELECT sum((cell->>1)::int) AS seconds FROM jsonb_array_elements(field_bins) cell) b
+      CROSS JOIN (VALUES ('all',NULL::int),('week',6),('month',29),('quarter',89)) w(period,days)
+      WHERE seconds>0 AND (days IS NULL OR
+        (minute AT TIME ZONE 'UTC')::date>=($2::timestamptz AT TIME ZONE 'UTC')::date-days)
+      GROUP BY member_id,game,capture,replay,period
+    ), sources AS (
+      SELECT member_id,game,period,CASE WHEN replay THEN capture END AS replay_capture,sum(seconds) AS seconds
+      FROM covered GROUP BY member_id,game,period,CASE WHEN replay THEN capture END
+    ), preferred AS (
+      SELECT DISTINCT ON(member_id,game,period) member_id,game,period,replay_capture FROM sources
+      ORDER BY member_id,game,period,seconds DESC,replay_capture NULLS LAST
+    )
+    SELECT m.discord_id,c.capture,c.period FROM covered c JOIN preferred p USING(member_id,game,period)
+    JOIN members m ON m.id=c.member_id WHERE (CASE WHEN c.replay THEN c.capture END) IS DISTINCT FROM p.replay_capture
+    `, [guild, generatedAt, partial]);
+  return JSON.stringify(rows);
+}
+
 // Aggregate sparse minute histograms without shipping raw frames or loading the entire history into Node.
 export async function readAnalyticsFields(
   pool: Pick<Pool, "query">, guild: string, generatedAt: string, partial: string, boostIndex: number
@@ -242,6 +289,7 @@ export async function readAnalyticsFields(
     }
     return byPeriod[period];
   };
+  const excluded = await excludedPositionCaptures(pool, guild, generatedAt, partial);
   const { rows: grid } = await pool.query<{
     discord_id: string;
     cell: number;
@@ -253,20 +301,22 @@ export async function readAnalyticsFields(
     `
     WITH day AS (SELECT date_trunc('day',$2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today),
     bins AS (
-      SELECT m.discord_id,a.minute,a.field_bins FROM norm_stats.members m
+      SELECT m.discord_id,a.capture,a.minute,a.field_bins FROM norm_stats.members m
       JOIN norm_stats.analytics_minutes a ON a.member_id=m.id WHERE m.guild_id=$1 AND m.link IS NOT NULL
       AND a.field_bins IS NOT NULL AND a.minute<date_trunc('minute',$2::timestamptz)
-      UNION ALL SELECT p.discord_id,date_trunc('minute',$2::timestamptz),p.field_bins FROM
-      jsonb_to_recordset($3::jsonb) p(discord_id text,field_bins jsonb))
+      UNION ALL SELECT p.discord_id,p.capture,date_trunc('minute',$2::timestamptz),p.field_bins FROM
+      jsonb_to_recordset($3::jsonb) p(discord_id text,capture uuid,field_bins jsonb))
     SELECT a.discord_id,r.period,(b.value->>0)::int AS cell,
-      sum((b.value->>1)::int) AS occupancy,sum((b.value->>2)::int) AS touches,
-      sum((b.value->>4)::int) AS replay
+      sum((b.value->>1)::int) FILTER (WHERE x.capture IS NULL) AS occupancy,sum((b.value->>2)::int) AS touches,
+      sum((b.value->>4)::int) FILTER (WHERE x.capture IS NULL) AS replay
     FROM bins a CROSS JOIN day
     CROSS JOIN LATERAL jsonb_array_elements(a.field_bins) b(value)
     CROSS JOIN (VALUES ('all',NULL::int),('week',6),('month',29),('quarter',89)) r(period,days)
+    LEFT JOIN jsonb_to_recordset($4::jsonb) x(discord_id text,capture uuid,period text)
+      ON x.discord_id=a.discord_id AND x.capture=a.capture AND x.period=r.period
     WHERE r.days IS NULL OR a.minute>=day.today-r.days*interval '1 day'
     GROUP BY a.discord_id,r.period,cell ORDER BY cell`,
-    [guild, generatedAt, partial]
+    [guild, generatedAt, partial, excluded]
   );
   for (const r of grid) {
     const f = get(r.discord_id, r.period);
@@ -319,14 +369,17 @@ export async function readAnalyticsFields(
       SELECT discord_id,period,pattern,sum(passes) AS passes,count(DISTINCT capture) AS recordings,
         sign((right(pattern,1)::int/3)-(left(pattern,1)::int/3)) AS direction
       FROM passages CROSS JOIN (VALUES ('all',NULL::int),('week',7),('month',30),('quarter',90)) w(period,days)
-      WHERE days IS NULL OR age<days GROUP BY discord_id,period,pattern),
+      WHERE (days IS NULL OR age<days) AND NOT EXISTS (
+        SELECT 1 FROM jsonb_to_recordset($4::jsonb) x(discord_id text,capture uuid,period text)
+        WHERE x.discord_id=passages.discord_id AND x.capture=passages.capture AND x.period=w.period)
+      GROUP BY discord_id,period,pattern),
     ranked AS (
       SELECT *,sum(passes) OVER (PARTITION BY discord_id,period) AS sequences,
         row_number() OVER (PARTITION BY discord_id,period,direction
           ORDER BY passes DESC,recordings DESC,pattern) AS rank
       FROM totals)
     SELECT * FROM ranked WHERE rank<=5 ORDER BY passes DESC,recordings DESC,pattern`,
-    [guild, generatedAt, partial]
+    [guild, generatedAt, partial, excluded]
   );
   for (const r of patterns) {
     const travel = get(r.discord_id, r.period).travel;
@@ -336,28 +389,33 @@ export async function readAnalyticsFields(
       zones: [Number(r.pattern[0]), Number(r.pattern[1]), Number(r.pattern[2])],
     });
   }
-  // The newest three eligible minutes suffice for the newest three snippets across all four nested periods.
-  // Do not select one path per minute: a minute can contain several disconnected sequences.
-  const { rows: examples } = await pool.query<{ discord_id: string; routes: Route[]; age: number }>(
+  // Choose the newest minutes after source selection; the preferred track can differ by period.
+  // A minute can contain several disconnected sequences.
+  const { rows: examples } = await pool.query<{ discord_id: string; routes: Route[]; period: Period }>(
     `
-    WITH day AS (SELECT ($2::timestamptz AT TIME ZONE 'UTC')::date AS today)
-    SELECT m.discord_id,a.field_routes AS routes,day.today-(a.minute AT TIME ZONE 'UTC')::date AS age
-    FROM norm_stats.members m CROSS JOIN day CROSS JOIN LATERAL (
+    WITH day AS (SELECT date_trunc('day',$2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS today),
+    periods(period,days) AS (VALUES ('all',NULL::int),('week',6),('month',29),('quarter',89)),
+    excluded AS (SELECT * FROM jsonb_to_recordset($4::jsonb) x(discord_id text,capture uuid,period text))
+    SELECT m.discord_id,a.field_routes AS routes,w.period
+    FROM norm_stats.members m CROSS JOIN day CROSS JOIN periods w CROSS JOIN LATERAL (
       SELECT minute,field_routes FROM norm_stats.analytics_minutes WHERE member_id=m.id AND field_routes IS NOT NULL
-        AND minute<date_trunc('minute',$2::timestamptz) ORDER BY minute DESC FETCH FIRST 3 ROWS WITH TIES
+        AND minute<date_trunc('minute',$2::timestamptz)
+        AND (w.days IS NULL OR minute>=day.today-w.days*interval '1 day')
+        AND NOT EXISTS (SELECT 1 FROM excluded x WHERE x.discord_id=m.discord_id
+          AND x.period=w.period AND x.capture=analytics_minutes.capture)
+        ORDER BY minute DESC FETCH FIRST 3 ROWS WITH TIES
     ) a WHERE m.guild_id=$1 AND m.link IS NOT NULL
-    UNION ALL SELECT p.discord_id,p.field_routes,0 FROM jsonb_to_recordset($3::jsonb)
-      p(discord_id text,field_routes jsonb)
-    WHERE p.field_routes IS NOT NULL`,
-    [guild, generatedAt, partial]
+    UNION ALL SELECT p.discord_id,p.field_routes,w.period FROM jsonb_to_recordset($3::jsonb)
+      p(discord_id text,capture uuid,field_routes jsonb) CROSS JOIN periods w
+    WHERE p.field_routes IS NOT NULL AND NOT EXISTS (SELECT 1 FROM excluded x WHERE
+      x.discord_id=p.discord_id AND x.period=w.period AND x.capture=p.capture)`,
+    [guild, generatedAt, partial, excluded]
   );
-  for (const r of examples)
-    for (const period of periods) {
-      if (r.age >= { all: Infinity, month: 30, quarter: 90, week: 7 }[period]) continue;
-      const f = get(r.discord_id, period);
-      for (const { at, points, source } of r.routes) f.routes.push({ at, points, source });
-      f.routes.sort((a, b) => b.at.localeCompare(a.at));
-      f.routes.splice(3);
-    }
+  for (const r of examples) {
+    const f = get(r.discord_id, r.period);
+    for (const { at, points, source } of r.routes) f.routes.push({ at, points, source });
+    f.routes.sort((a, b) => b.at.localeCompare(a.at));
+    f.routes.splice(3);
+  }
   return result;
 }

@@ -48,6 +48,7 @@ namespace NormCompanion
                 CheckSetupChoices();
                 CheckBrowserLinkWindow(directory.FullName);
                 CheckExistingPlayerSetup(directory.FullName);
+                CheckPairedAccountLayout(directory.FullName);
                 ReplayImportTests.Check(directory.FullName);
                 ReplaySaveSchedulerTests.Check(directory.FullName);
                 CheckDualInstallWindow(directory.FullName);
@@ -560,6 +561,12 @@ namespace NormCompanion
 
         private static void CheckWindowLayout(CompanionWindow form)
         {
+            string waiting = "Waiting for the local feed." + Environment.NewLine + "Launch or restart Rocket League.";
+            Expect(CompanionWindow.CaptureLines("Waiting for the local feed. Launch or restart Rocket League.") == waiting &&
+                CompanionWindow.CaptureLines(waiting) == waiting &&
+                CompanionWindow.CaptureLines("Receiving 59.9 samples/s. Using TAStatsAPI.ini.") ==
+                    "Receiving 59.9 samples/s." + Environment.NewLine + "Using TAStatsAPI.ini.",
+                "Each capture sentence should start on its own line and preserve decimals and filenames");
             var disclosure = form.Controls.Find("captureDisclosure", true).OfType<Label>().Single();
             var more = Named<Button>(form, "moreOptions");
             var advanced = Named<TableLayoutPanel>(form, "advancedOptions");
@@ -582,6 +589,14 @@ namespace NormCompanion
             var original = form.Size;
             form.Size = form.MinimumSize;
             form.PerformLayout();
+            var bannerStatus = Field<Label>(form, "status");
+            string originalStatus = bannerStatus.Text;
+            bannerStatus.Text = waiting;
+            form.PerformLayout();
+            int requiredHeight = TextRenderer.MeasureText(waiting, bannerStatus.Font, new Size(bannerStatus.Width, Int32.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Height;
+            Expect(bannerStatus.Height >= requiredHeight && IsFullyInView(bannerStatus), "Multiline Game capture text must fit at minimum size");
+            bannerStatus.Text = originalStatus;
             int textHeight = TextRenderer.MeasureText(disclosure.Text, disclosure.Font,
                 new Size(disclosure.ClientSize.Width - disclosure.Padding.Horizontal, Int32.MaxValue),
                 TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Height;
@@ -934,7 +949,7 @@ namespace NormCompanion
                             else
                             {
                                 Expect(reset.Enabled && pair.Enabled &&
-                                    Field<Label>(form, "owner").Text.Contains(selectedId), "Saved player did not survive restart");
+                                    Field<Label>(form, "platformId").Text.Contains(selectedId.Split('|')[1]), "Saved player did not survive restart");
                                 await Until(() => Field<Label>(form, "status").Text.Contains("Recording your"), "Missing resumed socket capture");
                                 reset.PerformClick();
                                 await Until(() => !reset.Enabled && !File.Exists(ownerFile), "Reset did not clear the player");

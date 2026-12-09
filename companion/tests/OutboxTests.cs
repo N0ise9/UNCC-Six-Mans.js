@@ -21,6 +21,21 @@ namespace NormCompanion
                 TimeSpan.FromMilliseconds(125), 15);
         }
 
+        public static void SeedContextBacklog(string directory, PrivateSync sync)
+        {
+            string device = sync.ReplayPairingId;
+            if (device == null || !sync.ContextEnabled(device)) throw new Exception("Expected a consenting paired fixture");
+            for (int i = 0; i < 18; i++)
+            {
+                string stem = i == 16 ? "replay-summary-" : i == 17 ? "replay-" :
+                    "replay-spatial-" + i.ToString("D8",CultureInfo.InvariantCulture) + "-0000-0000-0000-000000000000" +
+                    (i < 8 ? "-header-" : "-");
+                string file = Path.Combine(directory,device + "-" + stem + Guid.NewGuid().ToString("D") + ".gz");
+                using (var stream = File.Create(file))
+                using (var zip = new GZipStream(stream, CompressionMode.Compress)) zip.WriteByte(10);
+            }
+        }
+
         public static void SeedReplayBacklog(string state, string origin)
         {
             string device;
@@ -71,6 +86,14 @@ namespace NormCompanion
                 if (confirmed.PlayerId != player || confirmed.SelfReported) throw new Exception("Wrong preview account or source");
                 sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult();
                 if (sync.PairedPlayerId != player) throw new Exception("Bound the old roster choice");
+                if (!System.Threading.SpinWait.SpinUntil(() => sync.ProfileFor(player,true).DiscordId != null, 6000))
+                    throw new Exception("Paired profile did not load");
+                var profile = sync.ProfileFor(player,false);
+                if (PrivateSync.DisplayName("🎮\u200d🚀") != "🎮\u200d🚀" || PrivateSync.DisplayName("A\u202eB") != "AB")
+                    throw new Exception("Account display should preserve joined emoji and strip directional overrides");
+                if (profile.PlatformUsername != "Sample 🎮" || profile.DiscordUsername != "test_account" ||
+                    profile.DiscordId != "123456789012345678" || sync.ProfileFor("another player",true) != null)
+                    throw new Exception("Wrong account details or unsafe display name");
                 string binding = sync.ReplayPairingId;
                 if (!sync.ContextEnabled(binding)) throw new Exception("Match context should default on for a new pairing");
                 sync.SetContextChoice(binding,false);
@@ -89,9 +112,12 @@ namespace NormCompanion
             using (var recovered = Connect(directory, null))
             {
                 if (recovered.PairedPlayerId != player) throw new Exception("Verified binding did not restore its owner");
+                if (recovered.ProfileFor(player,false).DiscordUsername != "test_account")
+                    throw new Exception("Linked username did not survive an offline restart");
                 if (recovered.ContextEnabled(recovered.ReplayPairingId)) throw new Exception("Forgot match context opt-out on restart");
                 ReplayUploadTests.CheckPaired(recovered);
                 if (recovered.PairedPlayerId != null) throw new Exception("Manual selection kept old private identity");
+                if (recovered.ProfileFor(player,false) != null) throw new Exception("Unpaired profile remained visible");
             }
             string claim = new string('c', 43), claimDirectory = directory + "-claim";
             const string epic = "Epic|00112233445566778899aabbccddeeff|0";

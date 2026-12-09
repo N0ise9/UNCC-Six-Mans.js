@@ -5,6 +5,7 @@ import type { Pool, PoolClient } from "pg";
 import { type CaptureEntry, object, validEntry } from "../services/companionProtocol";
 import { type CoachMinute, collectCoach, mergeCoachMinutes } from "./analyticsCoachIndex";
 import { projectCoachCapture } from "./analyticsCoaching";
+import { indexReplayTeammates } from "./analyticsReplayTeammates";
 import {
   emptyField, fieldSummary, type FieldObservations, mergeField, newFieldObservations, observeField, readAnalyticsFields,
 } from "./analyticsField";
@@ -258,8 +259,9 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
       );
     }
     const projected = await projectCoachCapture(client);
+    const teammates = await indexReplayTeammates(client);
     await client.query("COMMIT");
-    return !!(archive.rowCount || legacy.rowCount || projected);
+    return !!(archive.rowCount || legacy.rowCount || projected || teammates);
   } catch (e) {
     await client.query("ROLLBACK");
     throw e;
@@ -314,7 +316,9 @@ export async function analyticsIndexPending(pool: Pick<Pool, "query">, guild: st
     WHERE m.guild_id=$1 AND m.link IS NOT NULL
       AND (l.pending_from IS NOT NULL OR l.field_from IS NOT NULL OR l.coach_from IS NOT NULL))
     OR EXISTS(SELECT 1 FROM norm_stats.analytics_coach_captures c JOIN norm_stats.members m ON m.id=c.member_id
-      WHERE m.guild_id=$1 AND m.link IS NOT NULL AND c.dirty) AS pending`,
+      WHERE m.guild_id=$1 AND m.link IS NOT NULL AND c.dirty)
+    OR EXISTS(SELECT 1 FROM norm_stats.player_context_evidence e JOIN norm_stats.members m ON m.id=e.member_id
+      WHERE m.guild_id=$1 AND m.link IS NOT NULL AND e.source='replay' AND e.teammate_review IS NULL) AS pending`,
     [guild]
   );
   return rows[0].pending === true;

@@ -57,8 +57,13 @@ namespace NormCompanion
         private void RefreshCaptureStatus()
         {
             if (updateNotice != null && DateTime.UtcNow >= noticeExpiresUtc) updateNotice = null;
-            string message = updateNotice ?? captureStatusText;
+            string message = CaptureLines(updateNotice ?? captureStatusText);
             if (status.Text != message) status.Text = message;
+        }
+
+        internal static string CaptureLines(string message)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(message ?? "", @"(?<=[.!?])[ \t]+(?=\S)", Environment.NewLine);
         }
 
         private void ScheduleUpdateCheck(TimeSpan delay)

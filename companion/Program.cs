@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -113,9 +114,10 @@ namespace NormCompanion
         private readonly System.Windows.Forms.Timer displayTimer = new System.Windows.Forms.Timer();
         private readonly Label status = TextLabel("Starting listener…");
         private string captureStatusText;
-        private readonly Label restartNotice = TextLabel("Stats ports updated. Restart Rocket League to connect.");
+        private readonly Label restartNotice = TextLabel("");
         private readonly Label config = TextLabel("Looking for Rocket League settings…");
         private readonly Label owner = TextLabel("");
+        private string displayedPlayer, observedPlayerName;
         private readonly ComboBox players = new ComboBox();
         private readonly ComboBox captureRate = new ComboBox();
         private readonly Button chooseConfig = new CompanionButton();
@@ -492,9 +494,9 @@ namespace NormCompanion
                     game + " is configured.";
                 if (settings.PortsRepaired)
                 {
-                    restartNotice.Text = "Stats ports updated. Restart " + game + " to connect.";
+                    setupDetail = "Stats ports updated. Restart " + game + " to connect.";
+                    restartNotice.Text = CaptureLines(setupDetail);
                     restartNotice.Visible = true;
-                    setupDetail = restartNotice.Text;
                 }
                 configuredPath = path;
                 configuredRate = settings.SamplesPerSecond;
@@ -662,14 +664,15 @@ namespace NormCompanion
         private void UpdateOwner()
         {
             bool hasPlayer = !String.IsNullOrEmpty(playerId);
-            owner.Text = hasPlayer ? playerId : "Start a match to see your player here.";
-            owner.Visible = hasPlayer || players.Items.Count == 0;
+            owner.Text = "Start a match to see your player here.";
+            owner.Visible = !hasPlayer && players.Items.Count == 0;
             rosterActions.Visible = players.Items.Count > 0;
             UpdateButtons();
         }
 
         private void UpdateButtons()
         {
+            UpdateAccountDetails();
             RefreshReplayControls();
             var selected = players.SelectedItem as PlayerChoice;
             usePlayer.Enabled = !accountBusy && selected != null && !MatchCapture.SamePlayer(playerId, selected.Id);
@@ -687,6 +690,40 @@ namespace NormCompanion
                     description = paired ? "Paired with Norm." : "Run /rl verify in Discord to pair this PC.";
                 if (syncStatus.Text != description) syncStatus.Text = description;
             }
+        }
+
+        private void UpdateAccountDetails()
+        {
+            bool selected = !String.IsNullOrEmpty(playerId);
+            identities.Visible = selected;
+            if (displayedPlayer != playerId)
+            {
+                displayedPlayer = playerId;
+                observedPlayerName = null;
+            }
+            if (!selected)
+            {
+                platformName.Text = platformId.Text = discordName.Text = discordId.Text = "";
+                return;
+            }
+
+            var current = roster.FirstOrDefault(p => p != null && MatchCapture.SamePlayer(playerId, p.Id));
+            if (current != null) observedPlayerName = PrivateSync.DisplayName(current.Name) ?? observedPlayerName;
+            var profile = sync == null ? null : sync.ProfileFor(playerId, Visible, observedPlayerName);
+            var parts = playerId.Split('|');
+            string login = parts.Length == 3 ? parts[0] : "Game account";
+            platformLabel.Text = login == "Epic" ? "Epic Games" : login;
+            platformId.Text = "ID  " + (parts.Length == 3 ? parts[1] : playerId) +
+                (parts.Length == 3 && parts[2] != "0" ? "  ·  Seat " + parts[2] : "");
+            string name = profile == null ? null : profile.PlatformUsername;
+            string inGame = observedPlayerName ?? (profile == null ? null : profile.ObservedUsername);
+            platformName.Text = name ?? (inGame == null ? "" : inGame + "  ·  In-game");
+            platformName.Visible = platformName.Text.Length > 0;
+            discordName.Text = profile == null ? "Not linked" : profile.DiscordUsername != null ?
+                "@" + profile.DiscordUsername.TrimStart('@') : profile.DiscordId == null ? "Account details pending" : "";
+            discordName.Visible = discordName.Text.Length > 0;
+            discordId.Text = profile == null || profile.DiscordId == null ? "" : "ID  " + profile.DiscordId;
+            discordId.Visible = discordId.Text.Length > 0;
         }
 
         private async Task PairAsync()

@@ -43,7 +43,7 @@ export class VerificationError extends Error {}
 const providerAccount = (value: unknown): value is string =>
   typeof value === "string" && /^(?:Steam\|\d{17}|Epic\|[a-f0-9]{32})\|0$/.test(value);
 
-function profileName(value: string | undefined, maxLength: number): string | null {
+function profileName(value: string | null | undefined, maxLength: number): string | null {
   if (!value?.trim() || [...value].length > maxLength || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) return null;
   return value;
 }
@@ -581,7 +581,7 @@ export class RocketStats {
     const result = await this.pool.query(
       `
       WITH members AS (SELECT id,player_id,steam_name FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2),
-      ${scoreboardCtes}
+      ${scoreboardCtes("now()")}
       SELECT count(*) AS captures, count(*) FILTER (WHERE finished) AS finished,
         count(*) FILTER (WHERE source='replay') AS replay_games,
         sum(goals) AS goals,sum(shots) AS shots,sum(assists) AS assists,sum(saves) AS saves,
@@ -654,14 +654,31 @@ export class RocketStats {
     }
   }
 
+  private async publishDeviceProfiles(requests: unknown): Promise<void> {
+    if (!this.pool || !Array.isArray(requests) || !requests.length || requests.length > 16 ||
+        !requests.every(uuid)) return;
+    const { rows } = await this.pool.query<{
+      link: string; guild: string; user: string; playerId: string;
+      discordUsername: string | null; platformUsername: string | null;
+    }>(`SELECT link,guild_id AS guild,discord_id AS "user",player_id AS "playerId",
+       discord_username AS "discordUsername",
+       CASE WHEN NOT self_reported AND player_id LIKE 'Steam|%' THEN steam_name END AS "platformUsername"
+       FROM norm_stats.members WHERE link=ANY($1::uuid[])`, [requests]);
+    const profiles = rows.filter(row => this.enabled(row.guild)).map(row => ({ ...row,
+      discordUsername: profileName(row.discordUsername, 32), platformUsername: profileName(row.platformUsername, 128),
+    }));
+    if (profiles.length) await this.relay("device/profiles", { profiles }, 2);
+  }
+
   private async pullTelemetry(imports: SyncImport[]): Promise<number> {
     this.draining = false;
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
       page = await this.relay("pull", {
-        analytics: true, anonymousSeries: true, playerContext: true, replayBoost: true, replayCoaching: true,
-        replayMechanics: true, replayPositions: true, replaySummaries: true, seriesGameplay: true,
+        analytics: true, anonymousSeries: true, deviceProfiles: true, playerContext: true, replayBoost: true,
+        replayCoaching: true, replayContextScoreboards: true, replayMechanics: true, replayPositions: true,
+        replaySummaries: true, seriesGameplay: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
@@ -674,7 +691,7 @@ export class RocketStats {
     const receipts = [];
     for (const item of page.items) {
       if (!object(item) || !uuid(item.id) || !uuid(item.link)) throw new Error("Invalid batch identifier.");
-      const status = item.format === 7 || item.format === 8 || item.format === 9
+      const status = item.format === 7 || item.format === 8 || item.format === 9 || item.format === 10
         ? await this.importGameplayBatch(item.link, item.id, item.body, imports, item.format)
         : await this.importBatch(item.link, item.id, item.body, imports);
       if (status !== "pending") receipts.push({ id: item.id, link: item.link, status });
@@ -683,15 +700,17 @@ export class RocketStats {
     this.draining = page.more === true && receipts.length > 0;
     const legacy = page.legacy === true ? await this.pullLegacy(imports) : 0;
     if (page.analytics) await this.answerAnalytics(page.analytics).catch(() => this.warnAnalytics());
+    if (page.profileRequests) await this.publishDeviceProfiles(page.profileRequests).catch(() => this.warn());
     return receipts.length + legacy;
   }
 
   private async importGameplayBatch(
-    link: string, id: string, encoded: unknown, imports: SyncImport[], format: 7 | 8 | 9
+    link: string, id: string, encoded: unknown, imports: SyncImport[], format: 7 | 8 | 9 | 10
   ): Promise<"rejected" | "committed" | "pending"> {
     let batch;
     try {
-      batch = format === 9 ? await inspectPlayerContext(encoded) : await inspectSeriesBatch(encoded, format);
+      batch = format === 9 || format === 10
+        ? await inspectPlayerContext(encoded, format) : await inspectSeriesBatch(encoded, format);
     } catch { return "rejected"; }
     const result = await this.transaction(async (client) => {
       const { rows } = await client.query(

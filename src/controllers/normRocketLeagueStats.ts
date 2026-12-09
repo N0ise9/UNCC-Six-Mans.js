@@ -20,7 +20,8 @@ export const rocketLeagueStatsTool: FunctionTool = {
     "Six Mans series containing all named players. Series returns both teams, the first five recognized games, " +
     "observed scores, mechanics and movement. Game numbers are capture order. Players report the official winner. " +
     "Use playstyle for a linked player's support, defensive cover or opponent proximity across recorded games, " +
-    "and series for the same evidence in specific Six Mans games. Spacing and distance are on the pitch plane in " +
+    "including recent replay teammate scoreboards with coverage for each counter. Use series for the same " +
+    "evidence in specific Six Mans games. Spacing and distance are on the pitch plane in " +
     "meters. Use each measure's observed seconds. An opponent's proximity alone cannot establish a challenge. " +
     "Team totals can include anonymous contributions. Do not identify or attribute stats to an unlinked participant. " +
     "Replay mechanics are estimates per measured game. Missing moves lack coverage. Double touches include " +

@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { batchQueue } from './batches.mjs';
 import { uploadFormat } from './batch-formats.mjs';
 import { analyticsOriginFor, sendWebResponse, sqliteAnalytics } from './analytics.mjs';
+import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from '../cloudflare/device-profile.mjs';
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from '../cloudflare/series-scopes.mjs';
 import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from '../cloudflare/analytics.mjs';
 import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
@@ -138,6 +139,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         if (!bearer || !timingSafeEqual(hash(bearer), adminHash)) fail(401);
         const b = await jsonBody(req, route === 'POST /v2/admin/analytics/result' ? 1024 * 1024 : maxBody);
         if (route === 'POST /v2/admin/analytics/open') return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), b));
+        if (route === 'POST /v2/admin/device/profiles') return await sendWebResponse(res, await publishDeviceProfiles(analytics, b));
         if (route === 'POST /v2/admin/series/scope') return await sendWebResponse(res, await publishSeriesScope(analytics, b));
         if (route === 'POST /v2/admin/analytics/result') return await sendWebResponse(res, await finishAnalytics(analytics, b));
         if (route === 'POST /v2/admin/analytics/clear') return await sendWebResponse(res, await clearAnalytics(analytics, b));
@@ -145,7 +147,8 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         if (route === 'POST /v2/admin/pull') {
           const page = batches.pull(b);
           const job = b.analytics === true ? await nextAnalyticsJob(analytics) : null;
-          return json(res, job ? { ...page, analytics: job } : page);
+          const profileRequests = b.deviceProfiles === true ? await requestDeviceProfiles(analytics) : [];
+          return json(res, { ...page, ...(job ? { analytics: job } : {}), ...(profileRequests.length ? {profileRequests} : {}) });
         }
         if (route === 'POST /v2/admin/ack') {
           execTx(() => batches.ack(b.items));
@@ -198,12 +201,18 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       const format = uploadFormat(req.url);
       const batchUpload = req.method === 'PUT' && format !== 0;
       const scopeRequest = req.method === 'GET' && req.url.split('?')[0] === '/v2/series/scopes';
-      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || scopeRequest || batchUpload;
+      const profileRequest = req.method === 'GET' && req.url.split('?')[0] === '/v2/device/profile';
+      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || scopeRequest || profileRequest || batchUpload;
       if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!isSecret(bearer)) fail(401);
       const link = findToken.get(hash(bearer))?.link;
       if (!link && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!link) fail(401);
+      if (profileRequest) {
+        if (req.url.includes('?')) fail(400);
+        limit('profile/' + link, 30);
+        return await sendWebResponse(res, await readDeviceProfile(analytics, hash(bearer)));
+      }
       if (scopeRequest) {
         limit('series/' + link, 30);
         const {searchParams} = new URL(req.url,'http://localhost');

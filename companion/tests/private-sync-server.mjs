@@ -9,8 +9,16 @@ const [handleRequest] = server.listeners("request");
 server.removeListener("request", handleRequest);
 let analyticsRequests = 0;
 const pendingSummaries = new Set();
+const pendingScoreboards = new Set();
 server.on("request", (req, res) => {
   const mode = readFileSync(join(directory, "mode"), "utf8");
+  if (req.url === "/v2/device/profile" && req.headers.authorization === "Bearer " + "k".repeat(43)) {
+    if (req.method !== "GET") return res.writeHead(405).end();
+    return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+      playerId:"Steam|76561198012345678|0", discordId:"123456789012345678",
+      discordUsername:"test_account", platformUsername:"Sam\nple 🎮"
+    }));
+  }
   if (req.url === "/v2/analytics/open" && req.headers.authorization === "Bearer " + "k".repeat(43)) {
     if (req.method !== "POST") return res.writeHead(405).end();
     const target = analyticsRequests++ ? "https://unrelated.invalid" : "http://127.0.0.1:" + server.address().port;
@@ -46,9 +54,17 @@ server.on("request", (req, res) => {
     return;
   }
   if (mode.startsWith("backlog") && req.method === "PUT" &&
-      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/", "/v5/replay-batches/"].some(prefix => req.url.startsWith(prefix))) {
+      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/", "/v5/replay-batches/",
+        "/v9/context-batches/", "/v10/context-batches/"].some(prefix => req.url.startsWith(prefix))) {
     req.resume();
     const summary = req.url.startsWith("/v3/"), mechanics = req.url.startsWith("/v4/"), boosts = req.url.startsWith("/v5/");
+    if (req.url.startsWith("/v10/")) {
+      if (mode === "backlog-positions-only") {
+        appendFileSync(join(directory,"deferred-scoreboard-context"),req.url+"\n");
+        return res.writeHead(404).end();
+      }
+      pendingScoreboards.add(req.url.split("/").at(-1));
+    }
     if (mode === "backlog-old-relay" && (summary || mechanics || boosts)) {
       appendFileSync(join(directory, summary ? "deferred-summary" : mechanics ? "deferred-mechanics" : "deferred-pads"), req.url + "\n");
       return res.writeHead(404).end();
@@ -63,6 +79,7 @@ server.on("request", (req, res) => {
     req.on("end", () => {
       const { ids } = JSON.parse(body);
       const committed = ids.filter(id => mode === "backlog-drain" ||
+        mode === "backlog-old-context-host" && !pendingScoreboards.has(id) ||
         mode === "backlog-old-host" && !pendingSummaries.has(id));
       res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
         pending: ids.filter(id => !committed.includes(id)), committed, rejected: []

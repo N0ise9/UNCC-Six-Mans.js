@@ -100,6 +100,9 @@ export function renderPlayerContext(player, peers, peerLabel, period) {
     if (players[0] === player) playerCovered = host.childElementCount > 0;
   }
   const note = playerCovered ? method : player.name + " has no positioning samples in this period. " + method;
-  document.getElementById("match-context-note").textContent = host.childElementCount ? note :
+  const hasOlder = !playerCovered && period !== "all" && player.context?.all?.games > 0;
+  document.getElementById("context-all-time").hidden = !hasOlder;
+  document.getElementById("match-context-note").textContent = hasOlder ?
+    player.name + " has positioning data from older matches. " + method : host.childElementCount ? note :
     "No positioning samples for this selection yet. In the paired companion, open More options → Saved replays and enable Include other cars in match analysis.";
 }

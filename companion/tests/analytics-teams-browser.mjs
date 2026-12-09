@@ -35,7 +35,7 @@ players[2].styles = {all:{observedSeconds:1000,recordings:4,boostSamples:1000,lo
   boostAverage:24,contactHeightSamples:60,highContactPercent:80}};
 players[4].styles = {all:{observedSeconds:1,recordings:1,boostSamples:1,lowBoostPercent:100,
   boostAverage:5,contactHeightSamples:1,highContactPercent:100}};
-players[0].styles.all.field = {columns:12,rows:15,touches:[[0,2],[179,6]],occupancy:[[0,3],[179,9]],liveSeconds:3,replaySeconds:9};
+players[0].styles.all.field = {columns:12,rows:15,touches:[[0,2],[179,6]],occupancy:[[0,3],[179,9]],liveSeconds:3,replaySeconds:9,knownGamesDeduplicated:true};
 players[0].styles.all.events = {BallHit:8,BoostPickup:2};
 players[0].styles.all.field.pickups = [[179,4]];
 players[0].styles.all.field.boostPickups = {observed:6,replayGames:1,replayMapped:4,liveMapped:0};
@@ -48,6 +48,11 @@ players[0].context = {all:{games:2,teammateSpacingSeconds:60,averageTeammateDist
   opponentDistanceSeconds:23,averageNearestOpponentM:3,rotationSeconds:60,lastBackSeconds:9,furthestForwardSeconds:0,
   ballDistanceSeconds:50,averageBallDistanceM:.85}};
 const reviewedAt="2026-12-07T12:00:00Z";
+players[0].replayTeammates=[
+  {game:"trios",at:reviewedAt,format:3,teammates:2,counters:{goals:{total:0,reported:2},shots:{total:3,reported:1}},
+    teammateSpacingSeconds:0,averageTeammateDistanceM:null},
+  {game:"duos",at:"2026-11-02T10:00:00Z",format:2,teammates:1,counters:{},teammateSpacingSeconds:90,averageTeammateDistanceM:12.5},
+];
 players[0].coaching={version:1,games:[{at:reviewedAt,format:2,recovery:{opportunities:4,completed:4,seconds:[1,3,5,7]},
   boostRoutes:[],clearances:[],kickoffs:[],shots:[{x:.5,y:.9,goal:true},{x:.52,y:.89,goal:null}],
   review:[1,3,5,7].map(seconds=>({kind:"recovery",outcome:"goal-side",seconds,trackedMs:seconds*1000,
@@ -57,6 +62,7 @@ players[0].coachTeams={partners:[{id:"2",format:2,games:[{at:reviewedAt,seconds:
 players[1].mechanics = {all:{AirDribble:{count:2,games:1}}};
 players[2].mechanics = {all:{AirDribble:{count:2,games:3}}};
 players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,86400]],liveSeconds:0,replaySeconds:86400}}};
+players[4].styles.all.field = {columns:12,rows:15,occupancy:[[0,1],[179,9999]],liveSeconds:0,replaySeconds:10000};
 players[0].recent = [
   {at:"2026-12-07T12:00:00Z",finished:false,source:"replay",replay:{blue:2,orange:2,durationMs:325000},goals:null,saves:0},
   {at:"2026-11-28T12:00:00Z",finished:true,source:"both",goals:3,saves:2}
@@ -128,6 +134,32 @@ async function check(expectedTeams) {
     verify(!byId("coaching").hidden && byId("coach-plays").querySelectorAll("canvas").length===3,"review a real field path for three distinct plays");
     verify(byId("coach-plays").textContent.includes("took 7 seconds") && byId("coach-plays").textContent.includes("took 1 second"),"include a faster recovery alongside slower examples");
     verify(byId("coach-findings").textContent.includes("100% (1/1)"),"shots with unknown outcomes excluded from conversion");
+    const teammatePicker=byId("teammate-replay"), teammateStats=byId("teammate-replay-stats");
+    verify(teammatePicker.options.length===2 && teammatePicker.value==="trios","replay picker independent of timestamped play availability");
+    const teamCells=Array.from(teammateStats.querySelectorAll("tbody tr"),row=>Array.from(row.cells,c=>c.textContent));
+    verify(teamCells[0].join(",")==="Goals,0,2 / 2" && teamCells[1].join(",")==="Shots,3,1 / 2" &&
+      teamCells[2].join(",")==="Assists,—,Unreported" && teammateStats.textContent.includes("Spacing is unavailable"),
+      "scoreboard-only replays separate observed zero, partial counts and missing measurements");
+    change(teammatePicker,"duos");
+    verify(teammateStats.textContent.includes("12.5 m") && teammateStats.textContent.includes("1.5 minutes"),"teammate spacing comes from the selected replay");
+    change(byId("coach-topic"),"boost");
+    verify(teammatePicker.value==="duos","topic changes preserve the selected replay");
+    change(byId("period"),"week");
+    verify(teammatePicker.options.length===1 && teammatePicker.value==="trios","weekly replay filter uses the actual game date");
+    change(byId("coach-format"),"2");
+    verify(teammatePicker.closest("label").hidden && !teammateStats.childElementCount &&
+      !byId("replay-all-time").hidden && byId("teammate-replay-note").textContent.includes("Older replays"),
+      "no stale totals for empty date and format intersection");
+    byId("replay-all-time").click();
+    verify(byId("period").value==="all" && teammatePicker.value==="duos","older replay shortcut restores the global date range and current format");
+    byId("open-match-context").click();
+    verify(!byId("playstyle").hidden && document.activeElement===byId("match-context-heading"),"open the selected player's all-game spacing");
+    change(byId("period"),"week");
+    verify(!byId("context-all-time").hidden,"older positioning measurements are discoverable");
+    byId("context-all-time").click();
+    verify(byId("period").value==="all" && byId("match-context").textContent.includes("12.34 m"),"restore older play-style samples");
+    document.querySelector('[data-view="coaching"]').click();
+    change(byId("coach-topic"),"recovery");
     change(byId("coach-format"),"3");
     verify(!byId("coach-plays").querySelector("canvas") && !byId("coach-findings").textContent.includes("Passer"),"format filters both solo and teammate evidence");
     change(byId("coach-format"),"2");
@@ -138,6 +170,8 @@ async function check(expectedTeams) {
     verify(byId("coach-plays").textContent.includes("No timestamped examples"),"sparse data is explicit");
     change(byId("player"),"2");
     verify(byId("coach-coverage").textContent.includes("updated Norm host"),"older host snapshots load");
+    verify(byId("teammate-replay-note").textContent.includes("updated Norm host") && !teammateStats.childElementCount,
+      "switching to a player on a legacy snapshot clears previous evidence");
     change(byId("player"),"1");change(byId("coach-format"),"");change(byId("coach-topic"),"recovery");
     document.querySelector('[data-view="overview"]').click();change(byId("peer"),"2");
     change(byId("basis"),"total");
@@ -181,7 +215,8 @@ async function check(expectedTeams) {
     change(byId("period"),"all");
     document.querySelector('[data-view="field"]').click();
     verify(/3 seconds out of [\d.]+ minutes of observed active play/.test(byId("field-coverage").textContent) &&
-      byId("field-coverage").textContent.includes("Saved replays contribute 9 seconds") && byId("zone-bars").textContent.includes("75%"),
+      byId("field-coverage").textContent.includes("Saved replays contribute 9 seconds") &&
+      byId("field-coverage").textContent.includes("most mapped time") && byId("zone-bars").textContent.includes("75%"),
       "field time uses mapped replay and live seconds while identifying measured live coverage");
     change(byId("player"),"4");
     byId("field-values").open=true;
@@ -190,6 +225,9 @@ async function check(expectedTeams) {
       byId("field-inspect").textContent.includes("24 hours") && byId("field-max").textContent.includes("24 hours per cell") &&
       byId("field-table-body").textContent.includes("24 hours"), "replay-only heatmap scales all time readouts, including the accessible table");
     byId("field-values").open=false;
+    change(byId("player"),"5");
+    verify(byId("zone-bars").textContent.includes("<0.1%") && byId("zone-bars").textContent.includes(">99.9%"),
+      "rarely visited and almost-exclusive zones do not round to never or always");
     change(byId("player"),"1"); change(byId("field-layer"),"touches");
     verify(byId("field-layer").value === "touches" && byId("field-coverage").textContent.includes("8 contacts mapped"),"touch coverage on the field");
     verify(byId("zone-bars").textContent.includes("75%"),"six of eight touches in attacking third");
@@ -283,7 +321,7 @@ async function check(expectedTeams) {
       byId("match-context").textContent.includes("85 cm") && byId("match-context").textContent.includes("15%") &&
       byId("match-context").textContent.includes("Finisher"),"ordinary matches present linked-player spacing, ball distance and rotation");
     change(byId("period"),"week");
-    verify(!byId("match-context").childElementCount && byId("match-context-note").textContent.includes("No positioning samples"),
+    verify(!byId("match-context").childElementCount && byId("match-context-note").textContent.includes("older matches"),
       "historical or unmeasured periods clear match context");
     change(byId("period"),"all");
     const pickups = () => [...byId("events").querySelectorAll("li")].find(item=>item.textContent.startsWith("Boost Pickup"));
@@ -340,6 +378,7 @@ async function check(expectedTeams) {
 }
 test("team combinations, player habits and refreshed snapshots on desktop and mobile", {skip:browser ? false : "Set CHROME_BIN to Chromium or Chrome"}, async t => {
   const loads = new Map();
+  const refreshHeaders = new Map();
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,"http://localhost");
     if (url.pathname === "/") {
@@ -351,6 +390,8 @@ test("team combinations, player habits and refreshed snapshots on desktop and mo
       res.setHeader("Content-Type","application/json");
       const frame = new URL(req.headers.referer).searchParams.get("frame");
       const part = Number(req.headers["x-analytics-part"] || 0);
+      if (!refreshHeaders.has(frame)) refreshHeaders.set(frame, []);
+      refreshHeaders.get(frame).push(req.headers["x-analytics-refresh"] ?? null);
       if (part === 0) loads.set(frame, (loads.get(frame) || 0) + 1);
       const report = loads.get(frame) <= 2 ? snapshot : refreshed;
       const request = report.generatedAt;
@@ -388,4 +429,7 @@ test("team combinations, player habits and refreshed snapshots on desktop and mo
     {windowsHide:true,timeout:45000,maxBuffer:2<<20});
   assert.doesNotMatch(stdout,/fail [^;<]+;/);
   for (const width of [1100,360]) assert.ok(stdout.includes("pass " + width + ";"),stdout);
+  for (const requests of refreshHeaders.values()) {
+    assert.deepEqual(requests,[null,null,"1",null,"1",null],"only the first page of an explicit refresh asks for a new snapshot");
+  }
 });

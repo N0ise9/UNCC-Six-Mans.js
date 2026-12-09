@@ -6,6 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
 import { queuedFormat, supportedFormats, uploadFormat } from "../relay/batch-formats.mjs";
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from "./series-scopes.mjs";
+import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from "./device-profile.mjs";
 
 const MAX_COMPRESSED = 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
@@ -122,7 +123,7 @@ async function pull(db, capabilities) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
     WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending
-      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
+      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
     measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
       row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
     SELECT p.link,p.batch,p.format_version,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
@@ -133,7 +134,9 @@ async function pull(db, capabilities) {
     ...(row.format_version >= 7 ? {format:row.format_version} : {})
   }));
   const analytics = capabilities.analytics === true ? await nextAnalyticsJob(db) : null;
-  return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}) });
+  const profileRequests = capabilities.deviceProfiles === true ? await requestDeviceProfiles(db) : [];
+  return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}),
+    ...(profileRequests.length ? { profileRequests } : {}) });
 }
 
 async function acknowledge(db, b) {
@@ -178,6 +181,7 @@ async function handle(req, env) {
     }
     switch (route) {
       case "POST /v2/admin/analytics/open": return openAnalytics(db, url.origin, body);
+      case "POST /v2/admin/device/profiles": return publishDeviceProfiles(db, body);
       case "POST /v2/admin/series/scope": return publishSeriesScope(db, body);
       case "POST /v2/admin/analytics/result": return finishAnalytics(db, body);
       case "POST /v2/admin/analytics/clear": return clearAnalytics(db, body);
@@ -222,6 +226,7 @@ async function handle(req, env) {
   const tokenHash = await hashText(bearer);
   const device = await queryLink(db, tokenHash);
   if (!device) requireDevice();
+  if (route === "GET /v2/device/profile") return readDeviceProfile(db, tokenHash);
   if (route === "GET /v2/series/scopes") return json({scopes:await readSeriesScopes(db, device.link,
     url.searchParams.get("at"), req.headers.get("X-Norm-Series-Version") === "8")});
   if (route === "POST /v2/analytics/open") {

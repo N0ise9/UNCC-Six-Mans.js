@@ -171,21 +171,32 @@ pub(super) fn export(replay: &boxcars::Replay, owner: &str) -> Result<(), u8> {
     {
         return export_header(replay, owner);
     }
+    if let Some(final_row) = final_frame(replay, owner) {
+        if let Some(last) = rows
+            .last_mut()
+            .filter(|v| v["second"] == final_row["second"])
+        {
+            last["finalScoreboard"] = final_row["finalScoreboard"].clone();
+        } else {
+            rows.push(final_row);
+        }
+    }
     serde_json::to_writer(io::stdout().lock(), &rows).map_err(|_| UNSUPPORTED)
 }
 
 // Older files may only expose the checksummed scoreboard. All other players
 // remain anonymous; a single final observation needs no persistent seat.
-fn export_header(replay: &boxcars::Replay, owner: &str) -> Result<(), u8> {
-    let Some(HeaderProp::Array(scores)) = header(replay, "PlayerStats") else {
-        return Err(NO_OWNER);
-    };
-    let second = replay_duration(replay)
-        .filter(|ms| (1..=21600000).contains(ms))
-        .ok_or(NO_OWNER)?
-        / 1000;
-    let row = header_context(scores, owner, second).ok_or(NO_OWNER)?;
+pub(super) fn export_header(replay: &boxcars::Replay, owner: &str) -> Result<(), u8> {
+    let row = final_frame(replay, owner).ok_or(NO_OWNER)?;
     serde_json::to_writer(io::stdout().lock(), &[row]).map_err(|_| UNSUPPORTED)
+}
+
+fn final_frame(replay: &boxcars::Replay, owner: &str) -> Option<Value> {
+    let Some(HeaderProp::Array(scores)) = header(replay, "PlayerStats") else {
+        return None;
+    };
+    let second = replay_duration(replay).filter(|ms| (1..=21600000).contains(ms))? / 1000;
+    header_context(scores, owner, second)
 }
 
 fn header_context(scores: &[Vec<(String, HeaderProp)>], owner: &str, second: i64) -> Option<Value> {
@@ -218,14 +229,25 @@ fn header_context(scores: &[Vec<(String, HeaderProp)>], owner: &str, second: i64
             sides[index].push(observation);
         }
     }
-    if counts.iter().any(|n| !(1..=8).contains(n)) || sides.iter().all(Vec::is_empty) {
+    if !(1..=8).contains(&counts[0]) || counts[1] > 8 || sides.iter().all(Vec::is_empty) {
         return None;
     }
     let [mates, opponents] = sides;
-    Some(
-        json!({"second":second,"self":mine?,"selfTeam":team,"teamSize":counts[0],"opponentSize":counts[1],
-        "teammates":mates,"opponents":opponents}),
-    )
+    let mine = mine?;
+    let counters = |cars: &[Value]| cars.iter().map(|c| &c["car"]).cloned().collect::<Vec<_>>();
+    let final_board = json!({"self":mine["car"], "selfTeam":team, "teamSize":counts[0],"opponentSize":counts[1],
+        "teammates":counters(&mates),"opponents":counters(&opponents)});
+    let mut row = json!({"second":second,"self":mine,"selfTeam":team,"teamSize":counts[0],"opponentSize":counts[1],
+        "teammates":mates,"opponents":opponents,"finalScoreboard":final_board});
+    // Leavers can disappear from the saved scoreboard. The remaining rows still identify
+    // our side, but an absent opposing roster says nothing about the number of opponents.
+    if counts[1] == 0 {
+        row.as_object_mut()?.remove("opponentSize");
+        row["finalScoreboard"]
+            .as_object_mut()?
+            .remove("opponentSize");
+    }
+    Some(row)
 }
 
 #[cfg(test)]
@@ -258,9 +280,26 @@ mod tests {
             header_context(&[other.clone(), own.clone()], owner, 187).unwrap(),
             json!({
                 "self":{"car":{"Score":120}},"selfTeam":1,"second":187,"teamSize":1,"opponentSize":1,
-                "teammates":[],"opponents":[{"car":{"Goals":2}}]
+                "teammates":[],"opponents":[{"car":{"Goals":2}}],
+                "finalScoreboard":{"self":{"Score":120},"selfTeam":1,"teamSize":1,"opponentSize":1,
+                    "teammates":[],"opponents":[{"Goals":2}]}
             })
         );
+        let mate = vec![
+            ("Team".into(), HeaderProp::Int(1)),
+            ("Score".into(), HeaderProp::Int(0)),
+        ];
+        let partial = header_context(&[own.clone(), mate.clone()], owner, 187).unwrap();
+        assert!(
+            partial.get("opponentSize").is_none()
+                && partial["finalScoreboard"].get("opponentSize").is_none()
+        );
+        assert_eq!(
+            partial["finalScoreboard"]["teammates"],
+            json!([{"Score":0}])
+        );
+        assert!(header_context(&[mate, other.clone()], owner, 187).is_none());
+        assert!(header_context(&[own.clone()], owner, 187).is_none());
         own.push(("LocalID".into(), HeaderProp::Int(1)));
         assert!(header_context(&[other, own], owner, 187).is_none());
     }

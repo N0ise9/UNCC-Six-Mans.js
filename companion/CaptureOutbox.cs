@@ -104,14 +104,20 @@ namespace NormCompanion
             return Path.GetFileName(path).IndexOf("-replay-spatial-",StringComparison.Ordinal) >= 0;
         }
 
-        internal void QueueReplayContext(string capture, byte[] lines)
+        internal void QueueReplayContext(string capture, byte[] lines, string revision)
         {
-            StageReplay(Path.Combine(directory,prefix+"replay-spatial-"+capture),lines);
+            StageReplay(Path.Combine(directory,prefix+"replay-spatial-"+capture+revision),lines);
         }
 
-        internal bool HasReplayContext(string capture)
+        internal static bool IsScoreboardContext(string path)
         {
-            return File.Exists(Path.Combine(directory,prefix+"replay-spatial-"+capture+".replayqueued"));
+            string name = Path.GetFileName(path);
+            return IsReplayContext(path) && (name.Contains("-full2-") || name.Contains("-header-"));
+        }
+
+        internal bool HasReplayContext(string capture,string revision)
+        {
+            return File.Exists(Path.Combine(directory,prefix+"replay-spatial-"+capture+revision+".replayqueued"));
         }
 
         internal void QueueSeriesReplay(string capture, byte[] lines, bool guests = false)
@@ -311,7 +317,12 @@ namespace NormCompanion
                     Guid capture;
                     if (name.StartsWith(stem,StringComparison.Ordinal) && name.Length >= stem.Length+36 &&
                         Guid.TryParseExact(name.Substring(stem.Length,36),"D",out capture))
-                        File.Delete(Path.Combine(directory,stem + capture.ToString("D") + ".replayqueued"));
+                    {
+                        var suffix = name.Substring(stem.Length+36);
+                        var revision = suffix.StartsWith("-full2",StringComparison.Ordinal) ? "-full2" :
+                            suffix.StartsWith("-header",StringComparison.Ordinal) ? "-header" : "";
+                        File.Delete(Path.Combine(directory,stem + capture.ToString("D") + revision + ".replayqueued"));
+                    }
                     File.Delete(path);
                     files.Remove(path);
                 }

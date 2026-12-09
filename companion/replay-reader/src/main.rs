@@ -252,6 +252,9 @@ fn run() -> Result<(), u8> {
     }
     if owner.starts_with('{') {
         let input: Value = serde_json::from_str(&owner).map_err(|_| UNSUPPORTED)?;
+        if let Some(paired) = input["contextScoreboard"].as_str() {
+            return context::export_header(&replay, paired);
+        }
         if let Some(paired) = input["context"].as_str() {
             return context::export(&replay, paired);
         }
