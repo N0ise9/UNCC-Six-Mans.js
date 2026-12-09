@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -402,6 +403,47 @@ namespace NormCompanion
             }
         }
 
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendComboMessage(IntPtr control, uint message, IntPtr value, IntPtr parameter);
+
+        private static void CheckReplayKeyDropdown(CompanionWindow form, ReplaySavePreferences prefs)
+        {
+            const uint keyDown = 0x0100, getTopIndex = 0x015B;
+            var combo = Field<ComboBox>(form, "replayKey");
+            var more = (Button)form.Controls.Find("moreOptions", true).Single();
+            more.PerformClick();
+            CheckReachable(combo);
+            var refresh = typeof(CompanionWindow).GetMethod("RefreshView", Private);
+            prefs.Change(prefs.Current(), true, Keys.None);
+            refresh.Invoke(form, null);
+            try
+            {
+                combo.DroppedDown = true;
+                // Navigate the test window's actual list without sending keyboard input to the desktop.
+                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.End, IntPtr.Zero);
+                int top = SendComboMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                var last = combo.Items[combo.Items.Count - 1];
+                Expect(top > 0 && combo.DroppedDown && Object.Equals(combo.SelectedItem, last) &&
+                    prefs.Current().Override == Keys.None, "Navigation should scroll to an uncommitted replay key");
+                for (int i = 0; i < 3; i++) refresh.Invoke(form, null);
+                Expect(combo.DroppedDown && Object.Equals(combo.SelectedItem, last) &&
+                    top == SendComboMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32(),
+                    "Dashboard refresh moved the open replay-key list away from its browsed row");
+                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Return, IntPtr.Zero);
+                refresh.Invoke(form, null);
+                Expect(!combo.DroppedDown && Object.Equals(prefs.Current().Override, last) &&
+                    Object.Equals(combo.SelectedItem, last), "The browsed replay key did not persist when committed");
+
+                combo.DroppedDown = true;
+                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Home, IntPtr.Zero);
+                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Escape, IntPtr.Zero);
+                refresh.Invoke(form, null);
+                Expect(!combo.DroppedDown && Object.Equals(combo.SelectedItem, last) &&
+                    Object.Equals(prefs.Current().Override, last), "Cancelling key selection changed the saved binding");
+            }
+            finally { combo.DroppedDown = false; more.PerformClick(); }
+        }
+
         private static void CheckDualInstallSelection(LauncherConfigFixture installs, string state, int steamPort, int epicPort)
         {
             int requests = 0;
@@ -439,6 +481,7 @@ namespace NormCompanion
                         await Until(() => Volatile.Read(ref requests) == 1,
                             "The paired live collector did not request the configured save key while running in the tray");
                         form.OpenWindow();
+                        CheckReplayKeyDropdown(form, prefs);
                         string configuredSteam = File.ReadAllText(installs.SteamUser);
                         Expect(configuredSteam.Contains("PacketSendRate=120") && Field<int>(form, "port") == steamPort &&
                             File.ReadAllText(installs.SteamDefault) == LauncherConfigFixture.InitialIni &&

@@ -61,14 +61,22 @@ namespace NormCompanion
             if (exiting) return;
             if (replays != null) replays.Refresh();
             bool available = !accountBusy && replays != null && replays.Available;
-            shownSaveSettings = replaySavePreferences == null ? null : replaySavePreferences.Current();
+            var settings = replaySavePreferences == null ? null : replaySavePreferences.Current();
+            if (replayKey.DroppedDown && (accountBusy || settings == null || !settings.Enabled ||
+                shownSaveSettings == null || settings.Device != shownSaveSettings.Device || settings.Player != shownSaveSettings.Player))
+            {
+                shownSaveSettings = null;
+                replayKey.DroppedDown = false;
+            }
+            shownSaveSettings = settings;
             bool saveAvailable = !accountBusy && shownSaveSettings != null && shownSaveSettings.Device != null;
             bool saving = shownSaveSettings != null && shownSaveSettings.Enabled;
             saveReplays.Checked = saving;
             saveReplays.Enabled = saveAvailable;
             replayKey.Enabled = saveAvailable && saving;
             Keys chosen = shownSaveSettings == null ? Keys.None : shownSaveSettings.Override;
-            if (!Object.Equals(replayKey.SelectedItem,chosen)) replayKey.SelectedItem = chosen;
+            // An open WinForms list exposes its highlighted row as SelectedItem before the player commits it.
+            if (!replayKey.DroppedDown && !Object.Equals(replayKey.SelectedItem,chosen)) replayKey.SelectedItem = chosen;
             Keys effective = chosen != Keys.None ? chosen : shownSaveSettings == null ? Keys.None : shownSaveSettings.Detected;
             saveStatus.Visible = saveAvailable && saving;
             string saveText = effective == Keys.None ? "Choose the keyboard key bound to Save Replay in Rocket League." :
