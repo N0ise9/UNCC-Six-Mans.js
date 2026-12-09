@@ -1,6 +1,6 @@
 # Norm Companion App
 
-Norm Companion App runs on Windows with .NET Framework 4.8. It listens to Rocket League on the player's PC. Norm can receive private copies through an HTTPS relay. The bot host initiates the connection to the relay, so remote players never need a port on the bot machine. Official Six Mans results, tournament progress, and MMR use the existing manual buttons.
+Norm Companion App runs on Windows with .NET Framework 4.8. It listens to Rocket League on the player's PC. Players can keep their recordings locally or pair with a Discord server to share analytics. Norm retrieves synced data through an HTTPS relay. Official Six Mans results, tournament progress, and MMR use the existing manual buttons.
 
 ## For players
 
@@ -30,7 +30,11 @@ The **Play style** tab uses one active car sample per recorded second. Rocket Le
 
 Choose **Open replay review** on the overview to see up to three examples of a finding. The mini-pitches show the player and ball moving toward the right-hand attacking goal. Use the game clock when available, or the displayed replay offset to find a play in your saved replay. Choose a time range and team size to compare defensive returns, clearances, boost routes, kickoffs, or shots across up to 12 recent games. Each percentage shows how many observations had a known outcome. New companion versions can enrich previously imported replays that are still available locally.
 
-**Observed teammate chemistry** uses matching same-team recordings from players who sync to this Discord server. Whole-team coverage requires every teammate to be observed. For **Best-of-five adjustments**, run `/rl seriesgame game:1` to list your synced replays from your latest Norm series. Run it again with your chosen recording ID. Use the optional `series` field for an earlier match post. Repeat with each game's actual number, even when the series ended early. You can correct a label by assigning the recording again. The roster must have been recorded while the feature was enabled and you were paired. Official results still come from the manual match buttons.
+**Observed teammate chemistry** uses matching same-team recordings from players who sync to this Discord server. Whole-team coverage requires every teammate to be observed.
+
+**Series Gameplay** shows both teams across recognized games. Link your game account with `/rl verify`. When all rostered accounts are linked and the two teams in Rocket League match the active Discord series, a paired companion can capture the available data for everyone. Multiple reports of the same game contribute to one series game. A replay that syncs later can add coverage if the game was played during the series. Outside a recognized series, personal capture records the companion user and anonymous match context. Players report the official series winner with the existing Discord buttons.
+
+Full-roster telemetry samples the teams about once per second. Choose a game to compare the last observed scoreboards, shot pressure, boost and positioning. A supported replay can also supply pickup and mechanics counts. The tab identifies partial games and shows how much play contributed to each measure. The dashboard includes the latest 30 eligible series. The relay can recognize newly imported replays from a series that closed within the last 30 days.
 
 Norm builds reports from PostgreSQL when someone opens the dashboard. The relay reuses a report for five minutes. If a browser session expires, open a new link from the app or Discord. Local-only recordings stay on the player's PC.
 
@@ -80,6 +84,7 @@ Get-Content -Raw companion/database/08-field-analytics.sql | docker exec -i Norm
 Get-Content -Raw companion/database/09-replay-scoreboards.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/10-coaching.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/11-coach-series.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/12-series-gameplay.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.

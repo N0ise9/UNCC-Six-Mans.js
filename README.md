@@ -18,6 +18,8 @@ Norm Companion App is an optional Windows tray app that records the selected pla
 
 Run `/rl analytics` in a stats-enabled Discord server or choose **Open server analytics** in a paired companion. The dashboard compares players and server benchmarks, charts scoring trends, and uses recorded boost, movement and contact data to suggest what to practice. Players can model changes in shot volume, finishing and boost use over the same amount of play.
 
+In **Series Gameplay**, Norm groups games played by the two linked teams during their active Six Mans series. One paired companion can supply both teams’ scoreboards, movement and replay mechanics. Players can review individual games or series totals, including partial games. Outside recognized series, the companion records its selected player and anonymous match context.
+
 In **Teams**, compare hypothetical 2v2, 3v3 and 4v4 lineups for your server or selected players. Each lineup explains its scoring, setup and save coverage using the selected period’s per-player records. **Field map** plots credited touches and uses saved replays to show time in each third and rotation paths. After pairing, the companion uses Rocket League’s **Save Replay** shortcut during live play and imports new replay files. Players can turn either feature off under **More options → Saved replays**.
 
 In a server with Rocket League stats enabled, Epic players can enter their own Epic Account ID in the optional `epic_id` field of `/rl verify`. Norm treats that ID as self-reported. Running the command without the field opens the provider sign-in flow.

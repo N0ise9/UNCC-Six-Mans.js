@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101512">
-  <meta name="description" content="Keep a personal Rocket League match history on Windows and bring your goals, shots, assists and saves into Discord with Norm Companion App.">
+  <meta name="description" content="Record Rocket League matches on Windows. Explore replay heatmaps, compare players in your Discord server, and review both teams across a Norm series.">
   <title>Norm Companion App</title>
   <link rel="icon" href="/companion-assets/norm.png" type="image/png">
   <link rel="stylesheet" href="/companion-assets/player.css">
@@ -32,13 +32,23 @@
       <div class="wrap hero-inner">
         <p class="eyebrow"><span class="marker" aria-hidden="true"></span> Rocket League <span class="slash" aria-hidden="true">/</span> Windows app</p>
         <h1 id="hero-title">Norm<br><span>Companion App</span></h1>
-        <p class="lead">Keep a record of your Rocket League games, from the first kickoff to your last save. Link to Norm to see your personal totals in Discord.</p>
+        <p class="lead">Track your goals, saves, speed and boost while you play Rocket League on Windows. Keep your recordings on your PC, or sync with Discord to explore replay heatmaps, compare players and review a Six Mans series.</p>
         <div class="actions">
           <a class="button primary" href="/download/Norm%20Companion%20App.exe" download><span class="download-icon" aria-hidden="true">↓</span>Download for Windows</a>
           <a class="button secondary" href="normcompanion://open">Open installed app <span aria-hidden="true">↗</span></a>
         </div>
         <p class="requires">Windows PC <span aria-hidden="true">·</span> .NET Framework 4.8</p>
       </div>
+    </section>
+    <section class="wrap overview" aria-labelledby="record-title">
+      <h2 id="record-title">What you can see</h2>
+      <dl class="features">
+        <div><dt>Your match history</dt><dd>Track goals, assists, saves, shots, touches, speed and boost. If a game ends early, the companion keeps the last scoreboard it saw.</dd></div>
+        <div><dt>Replay breakdowns</dt><dd>See where you spent time, which routes you took and where you picked up boost. Review moves like air dribbles and double touches in supported replays.</dd></div>
+        <div><dt>Player and team comparisons</dt><dd>Compare play styles, try different 2v2, 3v3 or 4v4 lineups, or ask Norm in Discord what your recordings suggest you could practice.</dd></div>
+        <div><dt>Series Gameplay</dt><dd>When both in-game teams match a linked Norm series roster, one paired companion can capture stats for every player. Compare both teams game by game. Players still report the official winner in Discord.</dd></div>
+      </dl>
+      <p class="overview-note">Outside a recognized series, the companion records your own stats and anonymous match context. Pairing makes synced analytics available to members of that Discord server.</p>
     </section>
     <section id="first-time-setup" class="setup" aria-labelledby="setup-title">
       <div class="wrap">
@@ -96,14 +106,6 @@
       </div>
     </section>
     <div class="wrap guide-layout">
-      <section aria-labelledby="record-title">
-        <h2 id="record-title">What gets recorded</h2>
-        <dl class="features">
-          <div><dt>Scoreboard</dt><dd>Your goals, shots, assists and saves, including the last score seen if you leave early.</dd></div>
-          <div><dt>On-field activity</dt><dd>Your touches, speed, boost and other game events when Rocket League provides them.</dd></div>
-          <div><dt>Match context</dt><dd>Team scores, time remaining and overtime alongside your stats. Other players’ names stay out of your history.</dd></div>
-        </dl>
-      </section>
       <section id="questions" aria-labelledby="questions-title">
         <h2 id="questions-title">Common questions</h2>
         <div class="faq">
@@ -121,7 +123,7 @@
           <details><summary>Does it record outside Six Mans?</summary><p>Yes. The companion records whenever it sees your selected player in a supported match while the app is running. Linking to Discord is optional. Official Six Mans results and MMR still come from the manual reporting buttons.</p></details>
           <details><summary>How do I review specific plays?</summary>
             <p>Choose <strong>Open server analytics</strong> in the companion, choose a player, then open <strong>Replay review</strong>. Pick a finding to see examples on the pitch. The game clock or replay offset helps you find the same moment in your saved replay.</p>
-            <p>For a Norm best-of-five, run <code>/rl seriesgame</code> in Discord with the game number to see your eligible recordings. Run it again with the recording ID to add that game to your series review.</p>
+            <p>For a Norm best-of-five, open <strong>Series Gameplay</strong> and select the series. Link your Rocket League account with <code>/rl verify</code> so Norm can recognize you on the roster. When everyone’s game account is linked and both teams match an active series, a running paired companion can record both teams. Synced replays can fill in available details from games played before the official result was reported.</p>
           </details>
           <details><summary>How do updates work?</summary><p>The companion checks for updates while it’s open, including in the system tray. You can also select <strong>Check for updates</strong> beside <strong>Setup guide</strong> and see the result under <strong>Game capture</strong>. If an update is ready, the companion waits for you to close Rocket League, then restarts when idle. Your pairing, settings, and queued recordings carry over.</p><p>If you installed a version before automatic updates were added, close Rocket League, right-click Norm’s tray icon and choose <strong>Close</strong>. <a href="/download/Norm%20Companion%20App.exe" download>Download the current version</a>, replace your old copy in the same folder, and open it once.</p></details>
           <details><summary>How do I stop recording?</summary><p>Closing the window sends the app to the Windows system tray. To stop recording, right-click the Norm tray icon and choose <strong>Close</strong>. To keep future recordings on your PC, choose <strong>Disconnect</strong> in the app.</p></details>
