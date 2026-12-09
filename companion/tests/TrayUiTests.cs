@@ -406,9 +406,21 @@ namespace NormCompanion
         [DllImport("user32.dll", EntryPoint = "SendMessageW")]
         private static extern IntPtr SendComboMessage(IntPtr control, uint message, IntPtr value, IntPtr parameter);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ComboInfo
+        {
+            public int size;
+            public Rectangle item, button;
+            public int state;
+            public IntPtr combo, edit, list;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetComboBoxInfo(IntPtr combo, ref ComboInfo info);
+
         private static void CheckReplayKeyDropdown(CompanionWindow form, ReplaySavePreferences prefs)
         {
-            const uint keyDown = 0x0100, getTopIndex = 0x015B;
+            const uint keyDown = 0x0100, getTopIndex = 0x015B, mouseMove = 0x0200, mouseWheel = 0x020A;
             var combo = Field<ComboBox>(form, "replayKey");
             var more = (Button)form.Controls.Find("moreOptions", true).Single();
             more.PerformClick();
@@ -419,27 +431,32 @@ namespace NormCompanion
             try
             {
                 combo.DroppedDown = true;
-                // Navigate the test window's actual list without sending keyboard input to the desktop.
-                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.End, IntPtr.Zero);
+                // Address the popup owned by the fixture. Wheel scrolls it, then hover previews the row under the pointer.
+                var info = new ComboInfo { size = Marshal.SizeOf(typeof(ComboInfo)) };
+                Expect(GetComboBoxInfo(combo.Handle, ref info) && info.list != IntPtr.Zero, "Missing native keybind list");
+                for (int step = 0; step < 18; step++)
+                    SendComboMessage(info.list, mouseWheel, (IntPtr)(-120 << 16), IntPtr.Zero);
+                int secondRow = (combo.ItemHeight + 2) << 16 | 4;
+                SendComboMessage(info.list, mouseMove, IntPtr.Zero, (IntPtr)secondRow);
                 int top = SendComboMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32();
-                var last = combo.Items[combo.Items.Count - 1];
-                Expect(top > 0 && combo.DroppedDown && Object.Equals(combo.SelectedItem, last) &&
-                    prefs.Current().Override == Keys.None, "Navigation should scroll to an uncommitted replay key");
+                var browsed = (Keys)combo.SelectedItem;
+                Expect(top > 0 && combo.SelectedIndex >= top && combo.DroppedDown && prefs.Current().Override == Keys.None,
+                    "Wheel and hover should scroll to an uncommitted replay key");
                 for (int i = 0; i < 3; i++) refresh.Invoke(form, null);
-                Expect(combo.DroppedDown && Object.Equals(combo.SelectedItem, last) &&
+                Expect(combo.DroppedDown && Object.Equals(combo.SelectedItem, browsed) &&
                     top == SendComboMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32(),
                     "Dashboard refresh moved the open replay-key list away from its browsed row");
                 SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Return, IntPtr.Zero);
                 refresh.Invoke(form, null);
-                Expect(!combo.DroppedDown && Object.Equals(prefs.Current().Override, last) &&
-                    Object.Equals(combo.SelectedItem, last), "The browsed replay key did not persist when committed");
+                Expect(!combo.DroppedDown && prefs.Current().Override == browsed &&
+                    Object.Equals(combo.SelectedItem, browsed), "The browsed replay key did not persist when committed");
 
                 combo.DroppedDown = true;
                 SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Home, IntPtr.Zero);
                 SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Escape, IntPtr.Zero);
                 refresh.Invoke(form, null);
-                Expect(!combo.DroppedDown && Object.Equals(combo.SelectedItem, last) &&
-                    Object.Equals(prefs.Current().Override, last), "Cancelling key selection changed the saved binding");
+                Expect(!combo.DroppedDown && Object.Equals(combo.SelectedItem, browsed) &&
+                    prefs.Current().Override == browsed, "Cancelling key selection changed the saved binding");
             }
             finally { combo.DroppedDown = false; more.PerformClick(); }
         }
