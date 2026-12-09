@@ -14,7 +14,11 @@ namespace NormCompanion
             internal Action AfterDown;
             internal List<string> Messages = new List<string>();
             protected override bool SameWindow() { return Same; }
-            protected override bool AcceptsInput(Keys key) { return Focused && KeyFree && ModifiersFree; }
+            protected override bool AcceptsInput(Keys key, bool holding)
+            {
+                return Focused && ReplaySaveKey.KeyboardAvailable(key, holding,
+                    pressed => (pressed == key && !KeyFree) || (pressed == Keys.ShiftKey && !ModifiersFree));
+            }
             protected override bool SendToWindow(Keys key, bool down)
             {
                 Messages.Add((down ? "down " : "up ") + key);
@@ -40,6 +44,16 @@ namespace NormCompanion
                 Expect(!ReplaySaveKey.IsSupported(key), "Unsafe or unrecognized shortcut " + key);
             var target = new FakeWindow();
             Expect(Try(target) && String.Join(",", target.Messages) == "down F8,up F8", "Normal save hold");
+            target = new FakeWindow();
+            target.AfterDown = () => target.ModifiersFree = false; // Controller-mapped powerslide starts mid-hold.
+            Expect(Try(target) && String.Join(",", target.Messages) == "down F8,up F8",
+                "A controller-mapped modifier interrupted the save or generated an extra key press");
+            Expect(ReplaySaveKey.KeyboardAvailable(Keys.Back, false, k => k == Keys.W),
+                "A mapped driving control prevented the initial save shortcut");
+            target = new FakeWindow();
+            target.AfterDown = () => target.KeyFree = false;
+            Expect(!Try(target) && target.Messages.Count == 2,
+                "A conflicting physical press on the save key should end the synthetic hold");
             foreach (var unavailable in new[] { new FakeWindow { Same = false }, new FakeWindow { Focused = false },
                 new FakeWindow { KeyFree = false }, new FakeWindow { ModifiersFree = false } })
                 Expect(!Try(unavailable) && unavailable.Messages.Count == 0, "Not ready before key-down");

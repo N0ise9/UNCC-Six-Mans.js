@@ -4,6 +4,7 @@ import {
   type WalkthroughCoachPlayer,
   type WalkthroughCoachPoint,
 } from "../walkthroughCoaching";
+import { WalkthroughTimeline } from "../walkthroughTimeline";
 
 const roster: WalkthroughCoachPlayer[] = [
   { id: "blue", team: 0, linked: true },
@@ -37,6 +38,21 @@ const looseBall = () =>
   );
 
 describe("walkthrough decisions and projected play", () => {
+  it("keeps separately sampled replay demolitions even when the attacker has no location", () => {
+    const timeline = new WalkthroughTimeline(6000, 1000);
+    for (const [second, demos] of [0, 1, 2, 4, undefined, 5].entries()) {
+      timeline.context(second * 1000, {
+        kind: "playerContext", second, utc: new Date(second * 1000).toISOString(),
+        selfTeam: 0, self: { X: 0, Y: 0, Z: 17 }, teammates: [],
+        opponents: [{ slot: 0, car: demos === undefined ? { Score: 20 } : { Demos: demos } }],
+      }, "owner", "Owner", "c0", new Map());
+    }
+    const match = timeline.finish();
+    expect(match.events.map(e => [e.t, e.label])).toEqual([
+      [1000, "Demolition"], [2000, "Demolition"], [3000, "2 demolitions"],
+    ]);
+    expect(match.frames.every(f => f.cars.length === 1)).toBe(true);
+  });
   it("suggests a recovery for a linked car caught forward and preserves observations", () => {
     const source = recovery(),
       original = JSON.stringify(source);

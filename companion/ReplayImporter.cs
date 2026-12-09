@@ -25,7 +25,7 @@ namespace NormCompanion
         private string player, device, scope, status, lastIssue;
         private HashSet<string> pendingUpgrades;
         private bool upgradesWithContext;
-        internal const string ContextReceipts = "walkthrough-context-receipts";
+        internal const string ContextReceipts = "walkthrough-demo-receipts";
         private DateTime? since, initialWatchFrom;
         private bool preferenceLoaded;
 
@@ -224,16 +224,24 @@ namespace NormCompanion
                 if (previousName == coaching && !includeContext) continue;
                 var previous = Path.Combine(current,previousName);
                 if (!Directory.Exists(previous)) continue;
-                var target = Path.Combine(current,previousName == coaching ? ContextReceipts : coaching);
                 foreach (var receipt in Directory.EnumerateFiles(previous))
                 {
                     string revision = Path.GetFileName(receipt);
-                    if (revision.Length == 32 && !File.Exists(Path.Combine(target,revision)) &&
+                    if (revision.Length == 32 &&
+                        !(previousName == coaching ? ContextChecked(current,revision) : File.Exists(Path.Combine(current,coaching,revision))) &&
                         File.ReadAllText(receipt).EndsWith("queued for sync.",StringComparison.Ordinal)) remaining.Add(revision);
                 }
             }
             lock (gate) if (current == scope) { pendingUpgrades = remaining; upgradesWithContext = includeContext; }
             return remaining;
+        }
+
+        private static bool ContextChecked(string current,string revision)
+        {
+            if (File.Exists(Path.Combine(current,ContextReceipts,revision))) return true;
+            // A skipped optional pass remains a deliberate selection when moving to a new reader.
+            string old = Path.Combine(current,"walkthrough-context-receipts",revision);
+            return File.Exists(old) && File.ReadAllText(old)=="skipped";
         }
 
         private static string Revision(FileInfo file)
@@ -259,7 +267,7 @@ namespace NormCompanion
                 // restore a discarded upload. Completed and opted-out automatic passes stay receipted.
                 bool selected = manual && expectedRevision == null;
                 bool revisit = previousResult != null && checkContext && previousResult.EndsWith("queued for sync.",StringComparison.Ordinal) &&
-                    (selected || !File.Exists(contextReceipt));
+                    (selected || !ContextChecked(current,revision));
                 if (previousResult != null && !revisit)
                 {
                     if (selected) SetStatus(current,previousResult);
@@ -302,7 +310,10 @@ namespace NormCompanion
                             var json = read(id,path,cancellation.Token);
                             cancellation.Token.ThrowIfCancellationRequested();
                             if (!Active(current,!manual)) return false;
-                            result = previousResult ?? (json == null ? "Linked player not found in that replay." : queue(id,binding,json));
+                            // A prior scoreboard receipt does not prove the reader extracted positions,
+                            // mechanics, boost or coaching. Each available stream has its own durable
+                            // outbox receipt, so checking the new decode only stages missing streams.
+                            result = json == null ? previousResult ?? "Linked player not found in that replay." : queue(id,binding,json);
                             if (result == null) throw new IOException("Replay handoff unavailable.");
                             if (json != null && checkContext) metadata = ReplayUpload.SeriesMetadata(json);
                             if (metadata != null) ReplayPreferenceFile.Write(staged,result+"\n"+metadata);
@@ -321,7 +332,7 @@ namespace NormCompanion
                         }
                         if (seriesImport != null)
                             ReplayPreferenceFile.Write(contextReceipt, checkedContext ? "checked" : "skipped");
-                        if (previousResult == null) ReplayPreferenceFile.Write(receipt,result);
+                        if (previousResult != result) ReplayPreferenceFile.Write(receipt,result);
                         if (File.Exists(staged)) File.Delete(staged);
                         lock (gate) if (current == scope)
                         {

@@ -38,6 +38,41 @@ fn guest_slot(seats: &mut [Option<[u8; 32]>; 8], rank: [u8; 32]) -> Option<usize
     Some(index)
 }
 
+// Put a directly witnessed demolition between two observations of its attacker.
+// Existing companions and hosts understand Demos as a cumulative scoreboard counter.
+// Emitting just the two endpoints lets a rescan send only newly measured seconds.
+#[derive(Default)]
+struct ReplayDemos {
+    pending: [u32; 17],
+    totals: [u32; 17],
+}
+impl ReplayDemos {
+    const OWNER: usize = 16;
+
+    fn car(row: &mut Value, seat: usize) -> Option<&mut Value> {
+        if seat == Self::OWNER {
+            return row.get_mut("self");
+        }
+        let own = row["selfTeam"].as_u64()? as usize == seat / 8;
+        row[if own { "teammates" } else { "opponents" }]
+            .as_array_mut()?
+            .iter_mut()
+            .find(|p| p["slot"].as_u64() == Some((seat % 8) as u64))
+    }
+
+    fn bracket(&mut self, before: Option<&mut Value>, after: &mut Value) {
+        let pending = std::mem::take(&mut self.pending);
+        let Some(before) = before else { return };
+        for (seat, n) in pending.into_iter().enumerate().filter(|(_, n)| *n > 0) {
+            if let (Some(a), Some(b)) = (Self::car(before, seat), Self::car(after, seat)) {
+                a["car"]["Demos"] = json!(self.totals[seat]);
+                self.totals[seat] += n;
+                b["car"]["Demos"] = json!(self.totals[seat]);
+            }
+        }
+    }
+}
+
 // Return positions relative to the paired player's team. The native reader never
 // emits another account, name, actor handle, jersey number or persistent seat.
 pub(super) fn export(
@@ -96,8 +131,10 @@ pub(super) fn export(
     let Some(paired) = paired else {
         return write_header(replay, owner, &mut roster);
     };
-    let mut rows = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
     let mut last_second = None;
+    let mut last_sample = None;
+    let mut demos = ReplayDemos::default();
     let mut stride = 1;
     let mut bytes = 0usize;
     let mut sample = |v: &dyn ProcessorView, frame: &boxcars::Frame, _: usize, _: f32| {
@@ -106,11 +143,32 @@ pub(super) fn export(
             return next;
         }
         let second = frame.time.floor() as u32;
-        if last_second == Some(second)
-            || second % stride != 0
-            || v.get_game_state().is_some()
-            || matches!(v.get_ball_has_been_hit(), Ok(false))
-        {
+        if v.get_game_state().is_some() || matches!(v.get_ball_has_been_hit(), Ok(false)) {
+            demos.pending.fill(0);
+            last_sample = None;
+            return next;
+        }
+        for event in v.current_frame_demolish_events() {
+            let seat = if &event.attacker == paired {
+                Some(ReplayDemos::OWNER)
+            } else {
+                v.get_player_is_team_0(&event.attacker)
+                    .ok()
+                    .and_then(|blue| {
+                        let side = usize::from(!blue);
+                        let key = series::guest_key(&event.attacker)?;
+                        let rank = series::rank_key(roster.salt?, &key);
+                        roster.seats[side]
+                            .iter()
+                            .position(|s| *s == Some(rank))
+                            .map(|i| side * 8 + i)
+                    })
+            };
+            if let Some(seat) = seat {
+                demos.pending[seat] += 1;
+            }
+        }
+        if last_second == Some(second) || second % stride != 0 {
             return next;
         }
         if v.get_replicated_state_name()
@@ -188,7 +246,14 @@ pub(super) fn export(
         {
             row["ball"] = ball;
         }
+        let before = rows.last_mut().filter(|r| {
+            last_sample.is_some_and(|at: f32| (0.0..=2.2).contains(&(frame.time - at)))
+                && last_second.is_some_and(|prior| second.saturating_sub(prior) <= 2)
+                && r["second"].as_u64() == last_second.map(u64::from)
+        });
+        demos.bracket(before, &mut row);
         last_second = Some(second);
+        last_sample = Some(frame.time);
         bytes += row.to_string().len() + 1;
         rows.push(row);
         if bytes > 12 * 1024 * 1024 {
@@ -421,6 +486,43 @@ fn block_ambiguous_header(scores: &[Vec<(String, HeaderProp)>], blocked: &mut Ha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_demos_enrich_only_bracketing_samples_of_the_same_recording_seat() {
+        let row = || {
+            json!({"selfTeam":0,"self":{"X":0},"teammates":[{"slot":0}],
+            "opponents":[{"slot":0},{"slot":2}]})
+        };
+        let mut before = row();
+        let mut after = row();
+        after["opponents"].as_array_mut().unwrap().reverse();
+        let mut demos = ReplayDemos::default();
+        demos.pending[8] = 2;
+        demos.pending[ReplayDemos::OWNER] = 1;
+        demos.bracket(Some(&mut before), &mut after);
+        assert_eq!(before["opponents"][0]["car"]["Demos"], 0);
+        assert_eq!(after["opponents"][1]["car"]["Demos"], 2);
+        assert_eq!(after["self"]["car"]["Demos"], 1);
+        assert!(after["teammates"][0].get("car").is_none());
+        assert!(after["opponents"][0].get("car").is_none());
+        let mut next = row();
+        demos.bracket(Some(&mut after), &mut next);
+        assert_eq!(next, row());
+        demos.pending[8] = 1;
+        demos.bracket(None, &mut next);
+        assert_eq!(next, row());
+        assert_eq!(demos.pending[8], 0);
+        demos.pending[8] = 1;
+        let mut missing = row();
+        missing["opponents"] = json!([]);
+        demos.bracket(Some(&mut missing), &mut next);
+        assert_eq!(next, row());
+        demos.pending[8] = 1;
+        let mut later = row();
+        demos.bracket(Some(&mut next), &mut later);
+        assert_eq!(next["opponents"][0]["car"]["Demos"], 2);
+        assert_eq!(later["opponents"][0]["car"]["Demos"], 3);
+    }
     #[test]
     fn roster_tags_are_per_capture_exact_and_unavailable_to_guest_or_ambiguous_seats() {
         let capture = "abcd1234-abcd-1234-abcd-1234abcd1234";

@@ -127,6 +127,17 @@ namespace NormCompanion
             return File.Exists(Path.Combine(directory,prefix+"replay-spatial-"+capture+revision+".replayqueued"));
         }
 
+        internal const string WalkthroughDemoRevision = "-walk11-demos", ScoreboardDemoRevision = "-full2-demos";
+
+        internal ReplayUpload.ContextRows MissingReplayContext(string capture,bool tagged)
+        {
+            if (HasReplayContext(capture,"-walk11")) return ReplayUpload.ContextRows.Demos;
+            // Every newly identifiable player needs their tag throughout the match.
+            if (tagged) return ReplayUpload.ContextRows.All;
+            if (HasReplayContext(capture,"-full2") || HasReplayContext(capture,"-header")) return ReplayUpload.ContextRows.Demos;
+            return HasReplayContext(capture,"") ? ReplayUpload.ContextRows.DemosAndScoreboard : ReplayUpload.ContextRows.All;
+        }
+
         internal void QueueSeriesReplay(string capture, byte[] lines, bool guests = false)
         {
             StageReplay(Path.Combine(directory,prefix + (guests ? "replay-guests-" : "replay-series-") + capture),lines);
@@ -329,7 +340,9 @@ namespace NormCompanion
                         Guid.TryParseExact(name.Substring(stem.Length,36),"D",out capture))
                     {
                         var suffix = name.Substring(stem.Length+36);
-                        var revision = suffix.StartsWith("-walk11",StringComparison.Ordinal) ? "-walk11" :
+                        var revision = suffix.StartsWith(WalkthroughDemoRevision,StringComparison.Ordinal) ? WalkthroughDemoRevision :
+                            suffix.StartsWith(ScoreboardDemoRevision,StringComparison.Ordinal) ? ScoreboardDemoRevision :
+                            suffix.StartsWith("-walk11",StringComparison.Ordinal) ? "-walk11" :
                             suffix.StartsWith("-full2",StringComparison.Ordinal) ? "-full2" :
                             suffix.StartsWith("-header",StringComparison.Ordinal) ? "-header" : "";
                         File.Delete(Path.Combine(directory,stem + capture.ToString("D") + revision + ".replayqueued"));

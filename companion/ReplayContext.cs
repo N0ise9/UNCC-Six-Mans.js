@@ -29,7 +29,8 @@ namespace NormCompanion
         {
             lock (gate)
             {
-                if (ContextGeneration(binding) != generation || queue == null || queue.HasReplayContext(capture,"-walk11")) return;
+                if (ContextGeneration(binding) != generation || queue == null || queue.HasReplayContext(capture,CaptureOutbox.WalkthroughDemoRevision) ||
+                    queue.HasReplayContext(capture,CaptureOutbox.ScoreboardDemoRevision)) return;
             }
             var start = ReplayUpload.Start(personal,duration);
             string input = new JavaScriptSerializer().Serialize(new {context=player,capture});
@@ -38,18 +39,16 @@ namespace NormCompanion
             var key = matchId == Guid.Empty ? null : MatchIdentity.Derive(Path.Combine(Path.GetDirectoryName(directory),
                 "game-key.dpapi"),player,matchId.ToString("D"));
             bool tagged;
-            var bytes = ReplayUpload.ContextFrames(json,capture,key,start,duration,out tagged,false);
+            var bytes = ReplayUpload.ContextFrames(json,capture,key,start,duration,out tagged,ReplayUpload.ContextRows.All);
             string revision;
+            ReplayUpload.ContextRows rows;
             lock (gate)
             {
                 if (ContextGeneration(binding)!=generation || queue==null || bytes.Length==0) return;
-                if (tagged) revision="-walk11";
-                else if (queue.HasReplayContext(capture,"-full2")) return;
-                else revision=queue.HasReplayContext(capture,"") ? "-header" : "-full2";
-                if (queue.HasReplayContext(capture,revision)) return;
+                revision=tagged ? CaptureOutbox.WalkthroughDemoRevision : CaptureOutbox.ScoreboardDemoRevision;
+                rows=queue.MissingReplayContext(capture,tagged);
             }
-            // Older position-only archives need just their final scoreboard.
-            if (revision=="-header") bytes=ReplayUpload.ContextFrames(json,capture,key,start,duration,out tagged,true);
+            if (rows!=ReplayUpload.ContextRows.All) bytes=ReplayUpload.ContextFrames(json,capture,key,start,duration,out tagged,rows);
             lock (gate)
                 if (ContextGeneration(binding)==generation && queue!=null && bytes.Length>0)
                     queue.QueueReplayContext(capture,bytes,revision);
@@ -65,9 +64,10 @@ namespace NormCompanion
         internal static byte[] ContextFrames(string json,string capture,string key,DateTime start,int duration)
         {
             bool tagged;
-            return ContextFrames(json,capture,key,start,duration,out tagged,false);
+            return ContextFrames(json,capture,key,start,duration,out tagged,ContextRows.All);
         }
-        internal static byte[] ContextFrames(string json,string capture,string key,DateTime start,int duration,out bool tagged,bool finalOnly)
+        internal enum ContextRows { All, Demos, DemosAndScoreboard }
+        internal static byte[] ContextFrames(string json,string capture,string key,DateTime start,int duration,out bool tagged,ContextRows rows)
         {
             tagged=false;
             var serializer = new JavaScriptSerializer {MaxJsonLength=16*1024*1024,RecursionLimit=12};
@@ -84,7 +84,6 @@ namespace NormCompanion
                     long side = Integer(Field(frame,"selfTeam"),0,1);
                     long team = Integer(Field(frame,"teamSize"),1,8);
                     var final = Field(frame,"finalScoreboard") as Json;
-                    if (finalOnly && final==null) continue;
                     bool opponentSizeKnown = Field(frame,"opponentSize") != null;
                     long others = opponentSizeKnown ? Integer(frame["opponentSize"],1,8) : 0;
                     var self = ContextGeometry.ObservedCar(Field(frame,"self"),false);
@@ -110,6 +109,11 @@ namespace NormCompanion
                     if (ball!=null) record["ball"]=ball;
                     if (final != null) record["finalScoreboard"] = FinalScoreboard(final);
                     if (key!=null) record["gameKey"]=key;
+                    // The reader emits a measured baseline and increment for each demolition. Keep both
+                    // complete observations so an upgrade can enrich the existing second in place.
+                    if (rows!=ContextRows.All && !(rows==ContextRows.DemosAndScoreboard && final!=null) &&
+                        !HasDemoCount(self) && !((Json[])record["teammates"]).Any(HasDemoCount) &&
+                        !((Json[])record["opponents"]).Any(HasDemoCount)) continue;
                     tagged=tagged || PrivateSync.Tagged(record);
                     writer.WriteLine(serializer.Serialize(new {capture,record}));
                     if (buffer.Length>CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay context exceeds sync limit.");
@@ -118,6 +122,11 @@ namespace NormCompanion
                 if (buffer.Length>CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay context exceeds sync limit.");
                 return buffer.ToArray();
             }
+        }
+
+        private static bool HasDemoCount(Json observation)
+        {
+            return Field(Field(observation,"car") as Json,"Demos")!=null;
         }
 
         private static Json FinalScoreboard(Json source)

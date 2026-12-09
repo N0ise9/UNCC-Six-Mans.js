@@ -1,7 +1,7 @@
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
 import type { PoolClient } from "pg";
-import { object, type PlayerContext } from "../services/companionProtocol";
+import { object, type ContextCar, type PlayerContext } from "../services/companionProtocol";
 
 const compress = promisify(gzip), decompress = promisify(gunzip);
 type Frame = Omit<PlayerContext, "gameKey" | "source">;
@@ -40,10 +40,32 @@ function sampleDetail({finalScoreboard, ...sample}: Frame) {
   return measurementCount(sample);
 }
 
-function mergeSample(prior: Frame, incoming: Frame): Frame {
+// A replay rescan can add a directly witnessed demo counter to an otherwise richer saved
+// observation. Copy only the counter for the same instant, team, stable slot and position.
+function keepReplayDemos(sample: Frame, other: Frame): Frame {
+  if (sample.utc !== other.utc || sample.selfTeam !== other.selfTeam) return sample;
+  const fill = (car: ContextCar, observed?: ContextCar) => {
+    if (car.car?.Demos !== undefined || typeof observed?.car?.Demos !== "number" ||
+        car.X !== observed.X || car.Y !== observed.Y || car.Z !== observed.Z) return car;
+    return { ...car, car: { ...car.car, Demos: observed.car.Demos } };
+  };
+  const side = (cars: ContextCar[], observations: ContextCar[]) => {
+    const filled = cars.map(car => car.slot === undefined ? car :
+      fill(car, observations.find(c => c.slot === car.slot)));
+    return filled.some((car, i) => car !== cars[i]) ? filled : cars;
+  };
+  const self = fill(sample.self, other.self);
+  const teammates = side(sample.teammates, other.teammates);
+  const opponents = side(sample.opponents, other.opponents);
+  return self === sample.self && teammates === sample.teammates && opponents === sample.opponents ? sample :
+    { ...sample, opponents, self, teammates };
+}
+
+function mergeSample(prior: Frame, incoming: Frame, replay: boolean): Frame {
   const difference = sampleDetail(incoming) - sampleDetail(prior);
   const takeIncoming = difference > 0 || (difference === 0 && Date.parse(incoming.utc) > Date.parse(prior.utc));
-  const sample = takeIncoming ? incoming : prior;
+  let sample = takeIncoming ? incoming : prior;
+  if (replay) sample = keepReplayDemos(sample, takeIncoming ? prior : incoming);
   const oldBoard = prior.finalScoreboard, newBoard = incoming.finalScoreboard;
   const board = oldBoard && newBoard ? (measurementCount(newBoard) > measurementCount(oldBoard) ? newBoard : oldBoard)
     : oldBoard ?? newBoard;
@@ -76,7 +98,7 @@ export async function storeEvidence(db: PoolClient, owner: string, windows: Evid
       const prior = seconds.get(frame.second);
       // A newly decoded, richer sample may replace a sparse observation. Never infer identity across
       // two samples or splice observations from different instants into an invented car trajectory.
-      const merged = prior ? mergeSample(prior, frame) : frame;
+      const merged = prior ? mergeSample(prior, frame, w.source === "replay") : frame;
       if (merged !== prior) {
         seconds.set(frame.second, merged);
         updates++;

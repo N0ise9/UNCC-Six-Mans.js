@@ -247,11 +247,30 @@ namespace NormCompanion
                 "|"+file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
             var receipt=Path.Combine(profile,"coaching-receipts",revision);
             ReplayPreferenceFile.Write(receipt,"Scoreboard queued for sync.");
+            ReplayPreferenceFile.Write(Path.Combine(profile,"walkthrough-context-receipts",revision),"checked");
+            var skippedFile=new FileInfo(Replay(folder,"previously skipped optional data",true));
+            var skipped=ReplayPreferenceFile.Hash(skippedFile.FullName.ToUpperInvariant()+"|"+skippedFile.Length.ToString(CultureInfo.InvariantCulture)+
+                "|"+skippedFile.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
+            ReplayPreferenceFile.Write(Path.Combine(profile,"coaching-receipts",skipped),"Scoreboard queued for sync.");
+            ReplayPreferenceFile.Write(Path.Combine(profile,"walkthrough-context-receipts",skipped),"skipped");
             ReplayPreferenceFile.Write(Path.Combine(profile,"watch-since"),"off");
             Replay(folder,"historical replay that was never imported",true);
+            var personal=new CaptureOutbox(Path.Combine(root,"outbox"),device,TimeSpan.FromMinutes(5));
+            string capture=Guid.NewGuid().ToString("D");
+            personal.QueueReplay(capture,new byte[]{10},true);
+            var priorSummary=personal.Raw.Single();
+            var packed=CaptureOutbox.Compress(priorSummary);
+            CaptureOutbox.Stage(packed,CancellationToken.None);
+            personal.Publish(priorSummary,packed);
+            personal.Update(packed.Single().Path,"committed");
             int reads=0,checks=0,queues=0,enabled=0;
             Func<ReplayImporter> open=()=>new ReplayImporter(root,folder,()=>owner,()=>device,
-                (id,binding,json)=>{Interlocked.Increment(ref queues);return "Scoreboard queued for sync.";},
+                (id,binding,json)=>{
+                    personal.QueueReplay(capture,new byte[]{10},true);
+                    personal.QueueReplay(capture,new byte[]{10});
+                    Interlocked.Increment(ref queues);
+                    return "Scoreboard and positions queued for sync.";
+                },
                 (id,path,cancel)=>{
                     if (path!=file.FullName) throw new Exception("Context upgrade examined an unselected historical replay");
                     Interlocked.Increment(ref reads);
@@ -273,12 +292,15 @@ namespace NormCompanion
                 importer.SetEnabled(true);
                 Until(()=>File.Exists(contextReceipt) && File.ReadAllText(contextReceipt)=="skipped");
                 Thread.Sleep(150);
-                if (reads!=1 || checks!=1 || queues!=0) throw new Exception("A canceled context upgrade resent data or retried an opt-out.");
+                if (reads!=1 || checks!=1 || queues!=1 || personal.Raw.Count!=1 || personal.Raw.Contains(priorSummary))
+                    throw new Exception("A canceled context upgrade must preserve only the missing personal stream and respect the opt-out.");
                 importer.SelectFiles(new[]{file.FullName});
                 Until(()=>File.ReadAllText(contextReceipt)=="checked" && !File.Exists(receipt+".seriespending"));
             }
             using (var restored=open()) { restored.Refresh(); Thread.Sleep(180); }
-            if (reads!=2 || checks!=2 || queues!=0) throw new Exception("Context upgrade ignored a durable receipt or resent personal telemetry.");
+            if (reads!=2 || checks!=2 || queues!=2 || personal.Raw.Count!=1 || personal.Raw.Contains(priorSummary) ||
+                File.ReadAllText(receipt)!="Scoreboard and positions queued for sync.")
+                throw new Exception("Context upgrade ignored a durable receipt, duplicated personal telemetry or missed a recovered stream.");
         }
 
         private static void CheckReplayHeader(string fixture)
@@ -294,7 +316,7 @@ namespace NormCompanion
                 opponents=new[]{new { car=new { Goals=0 },walkthroughTag="private guest"}},finalScoreboard=board };
             var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
             bool tagged;
-            var bytes = ReplayUpload.ContextFrames(serializer.Serialize(new[]{sample}),capture,null,DateTime.UtcNow,7000,out tagged,false);
+            var bytes = ReplayUpload.ContextFrames(serializer.Serialize(new[]{sample}),capture,null,DateTime.UtcNow,7000,out tagged,ReplayUpload.ContextRows.All);
             var json = System.Text.Encoding.UTF8.GetString(bytes);
             if (!tagged || !json.Contains(tag) || json.Contains("private guest") || !json.Contains("\"Goals\":0") || !json.Contains("\"slot\":2") ||
                 !json.Contains("\"finalScoreboard\"") || !json.Contains("\"second\":7"))
@@ -315,9 +337,46 @@ namespace NormCompanion
             outbox.QueueReplayContext(capture,bytes,"-walk11");
             if (outbox.Raw.Count!=2 || outbox.Raw.Count(CaptureOutbox.IsWalkthroughContext)!=1)
                 throw new Exception("Walkthrough enrichment needs one versioned archive per replay.");
+            CheckDemoUpgrade(outbox,serializer,capture,sample);
             outbox.DiscardMatchContext();
-            if (outbox.HasReplayContext(capture,"-header") || outbox.HasReplayContext(capture,"-walk11") || outbox.Raw.Count!=0)
+            if (outbox.HasReplayContext(capture,"-header") || outbox.HasReplayContext(capture,"-walk11") ||
+                outbox.HasReplayContext(capture,CaptureOutbox.WalkthroughDemoRevision) || outbox.Raw.Count!=0)
                 throw new Exception("Opting out left an anonymous replay upgrade queued.");
+        }
+
+        private static void CheckDemoUpgrade(CaptureOutbox outbox,System.Web.Script.Serialization.JavaScriptSerializer serializer,string capture,object scoreboard)
+        {
+            var before=new { second=2,selfTeam=0,teamSize=1,opponentSize=1,self=new{X=0,Y=1,Z=2},
+                teammates=new object[0],opponents=new[]{new{X=3,Y=4,Z=5,slot=0,car=new{Demos=0}}} };
+            var after=new { second=3,selfTeam=0,teamSize=1,opponentSize=1,self=new{X=0,Y=1,Z=2},
+                teammates=new object[0],opponents=new[]{new{X=4,Y=4,Z=5,slot=0,car=new{Demos=1}}} };
+            string json=serializer.Serialize(new[]{before,after,scoreboard});
+            bool tagged;
+            var only=outbox.MissingReplayContext(capture,true);
+            var delta=ReplayUpload.ContextFrames(json,capture,null,DateTime.UtcNow,7000,out tagged,only);
+            string lines=System.Text.Encoding.UTF8.GetString(delta);
+            if (only!=ReplayUpload.ContextRows.Demos || lines.Count(c=>c=='\n')!=2 || !lines.Contains("\"Demos\":0") ||
+                !lines.Contains("\"Demos\":1") || lines.Contains("\"second\":7"))
+                throw new Exception("Replay upgrade must send just the measured demolition baseline and change.");
+            var empty=ReplayUpload.ContextFrames(serializer.Serialize(new[]{scoreboard}),capture,null,DateTime.UtcNow,7000,out tagged,only);
+            if (empty.Length!=0) throw new Exception("A replay without demos was redundantly queued.");
+            outbox.QueueReplayContext(capture,delta,CaptureOutbox.WalkthroughDemoRevision);
+            outbox.QueueReplayContext(capture,delta,CaptureOutbox.WalkthroughDemoRevision);
+            if (outbox.Raw.Count!=3) throw new Exception("Replay demolition enrichment must be idempotent.");
+            var older=Guid.NewGuid().ToString("D");
+            outbox.QueueReplayContext(older,delta,"");
+            var withBoard=outbox.MissingReplayContext(older,false);
+            if (withBoard!=ReplayUpload.ContextRows.DemosAndScoreboard ||
+                !System.Text.Encoding.UTF8.GetString(ReplayUpload.ContextFrames(json,older,null,DateTime.UtcNow,7000,out tagged,withBoard)).Contains("\"finalScoreboard\""))
+                throw new Exception("The oldest position archives still need their final scoreboard.");
+            outbox.QueueReplayContext(older,delta,"-full2");
+            if (outbox.MissingReplayContext(older,false)!=ReplayUpload.ContextRows.Demos ||
+                outbox.MissingReplayContext(older,true)!=ReplayUpload.ContextRows.All)
+                throw new Exception("Existing anonymous context should be enriched throughout when player tags become available.");
+            outbox.QueueReplayContext(older,delta,CaptureOutbox.ScoreboardDemoRevision);
+            var scored=outbox.Raw.Single(p=>p.Contains(CaptureOutbox.ScoreboardDemoRevision));
+            if (!CaptureOutbox.IsScoreboardContext(CaptureOutbox.Compress(scored)[0].Path))
+                throw new Exception("Anonymous demolition evidence must remain on the scoreboard-capable relay format.");
         }
 
         private static void Until(Func<bool> complete)

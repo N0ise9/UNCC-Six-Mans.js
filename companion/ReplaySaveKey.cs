@@ -43,7 +43,7 @@ namespace NormCompanion
                 try
                 {
                     var clock = Stopwatch.StartNew();
-                    while (!stop.IsCancellationRequested && allowed() && target.Ready(key))
+                    while (!stop.IsCancellationRequested && allowed() && target.Ready(key, true))
                     {
                         long left = holdMilliseconds - clock.ElapsedMilliseconds;
                         if (left <= 0) { completed = true; break; }
@@ -65,13 +65,13 @@ namespace NormCompanion
 
         internal abstract class Target
         {
-            internal bool Ready(Keys key) { return SameWindow() && AcceptsInput(key); }
+            internal bool Ready(Keys key, bool holding = false) { return SameWindow() && AcceptsInput(key, holding); }
             internal bool Post(Keys key, bool down)
             {
                 return (down ? Ready(key) : SameWindow()) && SendToWindow(key, down);
             }
             protected abstract bool SameWindow();
-            protected abstract bool AcceptsInput(Keys key);
+            protected abstract bool AcceptsInput(Keys key, bool holding);
             protected abstract bool SendToWindow(Keys key, bool down);
         }
 
@@ -105,7 +105,7 @@ namespace NormCompanion
                 return GetWindowThreadProcessId(window, out pid) == thread && pid == process;
             }
 
-            protected override bool AcceptsInput(Keys key)
+            protected override bool AcceptsInput(Keys key, bool holding)
             {
                 if (window != GetForegroundWindow()) return false;
                 var info = new GuiThreadInfo { size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
@@ -113,8 +113,7 @@ namespace NormCompanion
                     info.caret != IntPtr.Zero || (info.flags & 0x1e) != 0) return false;
                 // Windows exposes native text/menu focus. In-game overlays rendered by the game
                 // may share its HWND; only the gameplay scheduler can limit attempts to live matches.
-                return !Held(key) && !Held(Keys.ShiftKey) && !Held(Keys.ControlKey) && !Held(Keys.Menu) &&
-                    !Held(Keys.LWin) && !Held(Keys.RWin);
+                return KeyboardAvailable(key, holding, Held);
             }
             private static bool Held(Keys key) { return (GetAsyncKeyState((int)key) & 0x8000) != 0; }
 
@@ -149,6 +148,15 @@ namespace NormCompanion
             private static extern uint MapVirtualKeyEx(uint code, uint type, IntPtr layout);
             [DllImport("user32.dll", ExactSpelling = true)]
             private static extern bool PostMessageW(IntPtr window, uint message, UIntPtr wparam, IntPtr lparam);
+        }
+
+        internal static bool KeyboardAvailable(Keys key, bool holding, Func<Keys,bool> pressed)
+        {
+            // Steam Input can map a controller action to a modifier, e.g. Shift for powerslide.
+            // Guard the initial key-down against shortcuts. An unrelated modifier pressed
+            // afterward does not end the hold or generate another keyboard event.
+            return !pressed(key) && (holding || (!pressed(Keys.ShiftKey) && !pressed(Keys.ControlKey) &&
+                !pressed(Keys.Menu) && !pressed(Keys.LWin) && !pressed(Keys.RWin)));
         }
     }
 }

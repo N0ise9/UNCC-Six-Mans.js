@@ -125,14 +125,17 @@ export class WalkthroughTimeline {
   counters(t: number, key: string, car: Record<string, unknown>, team: Side | null, id?: string) {
     const prior = this.previousCounters.get(key);
     if (prior && t <= prior.at) return;
-    const goals = typeof car.Goals === "number" ? car.Goals : prior?.goals;
-    const demos = typeof car.Demos === "number" ? car.Demos : prior?.demos;
+    const goals = typeof car.Goals === "number" ? car.Goals : undefined;
+    const demos = typeof car.Demos === "number" ? car.Demos : undefined;
     // A scoreboard-only replay header has no event timing. Changes between adjoining measured
     // frames can locate an observed goal or demo to this sample interval.
     if (prior && t - prior.at <= 2200) {
       if (prior.goals !== undefined && goals === prior.goals + 1)
         this.event(t, team === null ? "Goal" : teamName(team) + " goal", id);
-      if (prior.demos !== undefined && demos === prior.demos + 1) this.event(t, "Demolition", id);
+      if (prior.demos !== undefined && demos !== undefined && demos > prior.demos) {
+        const count = demos - prior.demos;
+        this.event(t, count === 1 ? "Demolition" : count + " demolitions", id);
+      }
     }
     this.previousCounters.set(key, { at: t, demos, goals });
   }
@@ -161,12 +164,12 @@ export class WalkthroughTimeline {
           if (c.car) this.counters(t, scope + "/" + named.id, c.car, side, named.id);
           continue;
         }
-        if (!p || c.car?.bDemolished === true || c.car?.bHasCar === false) continue;
         // Older uploads have no stable slots. Their markers are instantaneous observations.
         const id = scope + "-" + side + (c.slot === undefined ? "u" + i : "s" + c.slot);
+        if (c.slot !== undefined && c.car) this.counters(t, id, c.car, side);
+        if (!p || c.car?.bDemolished === true || c.car?.bHasCar === false) continue;
         this.player(id, teamName(side) + " car " + ((c.slot ?? i) + 1), side, false, c.slot !== undefined);
         guests.push(carAt(id, p, c.car?.Boost));
-        if (c.slot !== undefined && c.car) this.counters(t, id, c.car, side);
       }
     }
     // Keep one simultaneous anonymous roster per tick. Other matched recorders contribute only
@@ -240,7 +243,9 @@ export class WalkthroughTimeline {
       const goal = e.label === "Blue goal" || e.label === "Orange goal";
       const key = goal ? e.label : e.label + "/" + (e.playerId ?? "");
       const last = previous.get(key);
-      if (last && e.t - last.t < 1100) {
+      // Consecutive, separately measured demolitions can be a second apart.
+      // Exact duplicates already share one marker key.
+      if (last && e.t - last.t < 1100 && !/demolition/i.test(e.label)) {
         if (goal && e.playerId && !last.playerId) last.playerId = e.playerId;
         continue;
       }

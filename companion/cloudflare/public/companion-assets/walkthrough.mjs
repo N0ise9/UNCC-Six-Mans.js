@@ -30,7 +30,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (!game || !active) return;
     const frame=observedFrame(game.frames,t,players,game.sampleMs);
     const covered=frame?.cars?.length || frame?.ball;
-    const gap=!firstPosition ? "This recording has no tracked positions." :
+    const gap=!firstPosition ? "This recording has no tracked positions. The field maps need car or ball positions from a saved replay or a live recording. If you have the replay file, import it under Saved replays in the companion." :
       !covered ? "No positions were recorded at this point." : "";
     if ($("gap").textContent!==gap) $("gap").textContent=gap;
     $("first").hidden=!(firstPosition && firstPosition.t>t && !covered);

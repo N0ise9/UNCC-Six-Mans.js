@@ -52,6 +52,16 @@ export async function testWalkthroughGrants(db, readPage, readMatch, indexContex
   }
   assert.deepEqual([...seen].sort(),[guest.link,score.link,late.link,stale.link].sort());
 
+  // New demolition observations can arrive after a richer full-roster capture. Keep
+  // the measured counter on the matching slot without erasing other cars or names.
+  const demoRows = [1,2,3].map(s => {
+    const f = frame(captures[0],s);
+    f.opponents = [{...f.opponents[0],car:{Demos:s-1}}];
+    if (s===3) f.opponents[0].Y += 100;
+    return f;
+  });
+  await upload(recorder,captures[0],demoRows,11,paired);
+
   // The exact same stable slot and measured position on a legacy frame carries no authority to identify it.
   const plain = frame(captures[0],9);
   plain.opponents = plain.opponents.map(({walkthroughTag,...observation})=>observation);
@@ -73,6 +83,7 @@ export async function testWalkthroughGrants(db, readPage, readMatch, indexContex
   const detail = await readMatch(db,guild,selected.id);
   assert.deepEqual(detail.players.filter(p=>p.linked).map(p=>p.name).sort(),["guest","recorder","scoreboard","second"]);
   const id = detail.players.find(p=>p.name==="guest").id;
+  assert.deepEqual(detail.events.filter(e=>e.label==="Demolition").map(e=>[e.t,e.playerId]),[[2000,id]]);
   assert.equal(detail.frames[0].cars.filter(c=>c.id===id).length,1,"Shared recorders yield one guest marker");
   assert.ok(detail.suggestions.some(s=>s.playerId===id),"A guest without an uploaded recording can receive coaching");
   assert.ok(!detail.frames.find(f=>f.t===9000).cars.some(c=>c.id===id));
