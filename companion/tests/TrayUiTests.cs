@@ -7,8 +7,11 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using Json = System.Collections.Generic.Dictionary<string, object>;
@@ -33,11 +36,13 @@ namespace NormCompanion
                     epic.Replace("4455", "4465"), "Spectator", null })
                     Expect(!MatchCapture.SamePlayer(epic, wrong), "Selected a different account or seat");
                 CheckVerifiedRoster(directory.FullName);
+                new LauncherConfigFixture(Path.Combine(directory.FullName, "launcher-discovery")).CheckDiscovery();
                 foreach (int rate in new[] { 30, 45, 60, 90, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 CheckSetupChoices();
                 CheckExistingPlayerSetup(directory.FullName);
+                CheckDualInstallWindow(directory.FullName);
                 CheckUpdatePolling(directory.FullName);
                 using (var feed = new FixtureFeed()) CheckWindow(directory.FullName, feed.Port);
                 Console.WriteLine("Companion setup wizard, loopback capture, privacy, tray, player selection, restart, shutdown and browser association checks passed.");
@@ -180,7 +185,7 @@ namespace NormCompanion
         {
             var offline = new OfflineUpdateFeed();
             using (var client = new HttpClient(offline))
-            using (var form = new CompanionWindow(Path.Combine(fixture, "updater-profile"), discoverConfig: () => null,
+            using (var form = new CompanionWindow(Path.Combine(fixture, "updater-profile"), discoverConfig: (launcher, saved, chosen) => null,
                 updater: new CompanionUpdater(new Uri("https://fixture.invalid"), 1, "", Path.Combine(fixture, "updates"), client),
                 startInTray: true))
             {
@@ -248,6 +253,13 @@ namespace NormCompanion
                 Expect(!back.Enabled && !finish.Enabled, "Navigation must wait for the active pairing operation");
                 wizard.SetBusy(false);
                 Expect(finish.Enabled && finish.Visible, "Confirmed pairing must allow completion");
+                var finishBrowse = Named<Button>(wizard, "wizardFinishChooseConfig");
+                Expect(finishBrowse.Visible && finishBrowse.Enabled, "A paired player can locate a missing install during setup");
+                finishBrowse.PerformClick();
+                Expect(fileRequests == 2, "The final setup page did not open the config picker");
+                wizard.SetGameState(false, true, "Rocket League on Steam is configured.");
+                Expect(!finishBrowse.Visible && Field<Label>(wizard, "finalDetail").Text.Contains("Rocket League on Steam"),
+                    "Completed pairing must identify which launcher was configured");
                 finish.PerformClick();
                 Expect(finishes == 1, "Setup must only finish after the player explicitly chooses Finish setup");
             }
@@ -367,6 +379,76 @@ namespace NormCompanion
             more.PerformClick();
         }
 
+        private static void CheckDualInstallWindow(string fixture)
+        {
+            var installs = new LauncherConfigFixture(Path.Combine(fixture, "dual-launcher-window"));
+            string state = Directory.CreateDirectory(Path.Combine(fixture, "existing-dual-profile")).FullName;
+            File.WriteAllText(Path.Combine(state, "player-id.txt"), LauncherConfigFixture.EpicPlayer);
+            File.WriteAllText(Path.Combine(state, "game-config.txt"), installs.EpicDefault);
+            using (var relay = new FixtureFeed())
+            using (var steamFeed = new FixtureFeed())
+            using (var epicFeed = new FixtureFeed())
+            {
+                // Restore a verified Steam device even when the older plain-text owner and config both point at Epic.
+                string pairDir = Directory.CreateDirectory(Path.Combine(state, "private-sync")).FullName;
+                var device = new { Origin = "http://127.0.0.1:" + relay.Port, Token = new string('Q', 43),
+                    Owner = LauncherConfigFixture.SteamPlayer, Id = Guid.NewGuid().ToString("N"), Verified = true, Protocol = 2 };
+                File.WriteAllBytes(Path.Combine(pairDir, "pair.dpapi"), ProtectedData.Protect(
+                    Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(device)), null, DataProtectionScope.CurrentUser));
+                CheckDualInstallSelection(installs, state, steamFeed.Port, epicFeed.Port);
+            }
+        }
+
+        private static void CheckDualInstallSelection(LauncherConfigFixture installs, string state, int steamPort, int epicPort)
+        {
+            using (var form = new CompanionWindow(state, discoverConfig: installs.Find,
+                configureGame: (file, hz) => RocketLeagueSettings.Configure(file, hz, null, true)))
+            {
+                string steamIni = LauncherConfigFixture.InitialIni.Replace("49124", steamPort.ToString());
+                string epicIni = LauncherConfigFixture.InitialIni.Replace("49124", epicPort.ToString());
+                File.WriteAllText(installs.SteamUser, steamIni);
+                File.WriteAllText(installs.EpicDefault, epicIni);
+                var tray = Field<NotifyIcon>(form, "tray");
+                tray.Visible = false;
+                form.Opacity = 0;
+                form.ShowInTaskbar = false;
+                Exception failure = null;
+                form.Shown += async delegate
+                {
+                    try
+                    {
+                        await Until(() => Field<string>(form, "configuredPath") == installs.SteamUser &&
+                            Field<object>(form, "workerStop") != null, "Steam player did not repair a saved Epic config on startup");
+                        string configuredSteam = File.ReadAllText(installs.SteamUser);
+                        Expect(configuredSteam.Contains("PacketSendRate=120") && Field<int>(form, "port") == steamPort &&
+                            File.ReadAllText(installs.SteamDefault) == LauncherConfigFixture.InitialIni &&
+                            File.ReadAllText(installs.EpicDefault) == epicIni && !File.Exists(installs.EpicDefault + ".norm-backup"),
+                            "Steam setup must write only the selected Steam INI and listen on its port");
+                        await (Task)typeof(CompanionWindow).GetMethod("ChangeOwnerAsync", Private)
+                            .Invoke(form, new object[] { LauncherConfigFixture.EpicPlayer });
+                        Expect(Field<string>(form, "configuredPath") == installs.EpicDefault && Field<int>(form, "port") == epicPort &&
+                            File.ReadAllText(installs.EpicDefault).Contains("PacketSendRate=120") &&
+                            File.ReadAllText(installs.SteamUser) == configuredSteam, "Changing launcher must update the config and feed together");
+                        File.Delete(installs.SteamUser);
+                        File.Delete(installs.SteamDefault);
+                        await (Task)typeof(CompanionWindow).GetMethod("ChangeOwnerAsync", Private)
+                            .Invoke(form, new object[] { LauncherConfigFixture.SteamPlayer });
+                        Expect(Field<string>(form, "configuredPath") == null && Field<object>(form, "workerStop") == null &&
+                            !Field<ComboBox>(form, "captureRate").Enabled, "A missing Steam install must stop the former Epic feed");
+                        File.WriteAllText(installs.EpicDefault, epicIni);
+                        await (Task)typeof(CompanionWindow).GetMethod("ConfigureAsync", Private)
+                            .Invoke(form, new object[] { installs.EpicDefault, null });
+                        Expect(Field<string>(form, "configuredPath") == null && Field<object>(form, "workerStop") == null &&
+                            File.ReadAllText(installs.EpicDefault) == epicIni, "A Steam user must not edit Epic through the manual picker");
+                    }
+                    catch (Exception ex) { failure = ex; }
+                    tray.ContextMenuStrip.Items[1].PerformClick();
+                };
+                Application.Run(form);
+                if (failure != null) throw new InvalidOperationException("Dual installation window fixture failed", failure);
+            }
+        }
+
         private static void CheckWindow(string fixture, int port)
         {
             var config = Directory.CreateDirectory(Path.Combine(fixture, "TAGame", "Config"));
@@ -384,7 +466,7 @@ namespace NormCompanion
                     File.WriteAllText(ini, File.ReadAllText(ini).Replace("\nPort=0", "\nPort=" + blockedTcp));
                 Exception failure = null;
                 using (var form = new CompanionWindow(state, launch == -1 ? ini : null,
-                    () => { throw new InvalidOperationException("Should reuse the manually chosen game config"); },
+                    (launcher, saved, chosen) => saved == ini ? ini : null,
                     (path, hz) => RocketLeagueSettings.Configure(path, hz, null, launch != 0, candidate => candidate != blockedTcp),
                     startInTray: launch == 1))
                 {

@@ -14,6 +14,8 @@ using Microsoft.Win32;
 
 namespace NormCompanion
 {
+    internal enum GameLauncher { Unknown, Steam, Epic }
+
     public sealed class ExporterSettings
     {
         public int WebPort { get; private set; }
@@ -46,16 +48,83 @@ namespace NormCompanion
 
         public static string FindConfig()
         {
+            return FindConfig(GameLauncher.Unknown);
+        }
+
+        internal static GameLauncher LauncherForPlayer(string playerId)
+        {
+            if (playerId != null && playerId.StartsWith("Steam|", StringComparison.OrdinalIgnoreCase)) return GameLauncher.Steam;
+            if (playerId != null && playerId.StartsWith("Epic|", StringComparison.OrdinalIgnoreCase)) return GameLauncher.Epic;
+            return GameLauncher.Unknown;
+        }
+
+        internal static string FindConfig(GameLauncher launcher, string preferredPath = null, bool explicitChoice = false)
+        {
             string programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             string programs86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
             string manifests = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 @"Epic\EpicGamesLauncher\Data\Manifests");
+            var steamRoots = new List<string> { Path.Combine(programs86, "Steam"), Path.Combine(programs, "Steam") };
+            try
+            {
+                var registered = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
+                if (!String.IsNullOrWhiteSpace(registered)) steamRoots.Insert(0, registered);
+            }
+            catch (SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            return FindConfig(launcher, preferredPath, explicitChoice, steamRoots, manifests,
+                new[] { Path.Combine(programs, @"Epic Games\rocketleague"), Path.Combine(programs86, @"Epic Games\rocketleague") });
+        }
+
+        internal static string FindConfig(GameLauncher launcher, string preferredPath, bool explicitChoice,
+            IEnumerable<string> steamRoots, string epicManifestDirectory, IEnumerable<string> epicInstallRoots)
+        {
+            var steam = InstalledConfigs(SteamInstalls(steamRoots));
+            var epic = InstalledConfigs(EpicInstalls(epicManifestDirectory, epicInstallRoots));
+            var preferred = ExistingConfig(preferredPath, explicitChoice);
+            if (launcher == GameLauncher.Unknown)
+            {
+                if (preferred != null || explicitChoice) return preferred;
+                var all = steam.Concat(epic).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                return all.Length == 1 ? all[0] : null;
+            }
+
+            var matching = launcher == GameLauncher.Steam ? steam : epic;
+            var other = launcher == GameLauncher.Steam ? epic : steam;
+            if (preferred != null)
+            {
+                if (matching.Contains(preferred, StringComparer.OrdinalIgnoreCase)) return preferred;
+                if (!other.Contains(preferred, StringComparer.OrdinalIgnoreCase))
+                {
+                    GameLauncher observed = LauncherFromDirectory(preferred);
+                    if (observed == launcher || (observed == GameLauncher.Unknown && explicitChoice)) return preferred;
+                }
+            }
+            return explicitChoice ? null : matching.FirstOrDefault();
+        }
+
+        // A manually located library can have launcher markers even when launcher metadata is unavailable.
+        static GameLauncher LauncherFromDirectory(string configPath)
+        {
+            var install = new FileInfo(configPath).Directory.Parent.Parent;
+            if (install == null) return GameLauncher.Unknown;
+            if (Directory.Exists(Path.Combine(install.FullName, ".egstore"))) return GameLauncher.Epic;
+            var parent = install.Parent;
+            if (parent == null) return GameLauncher.Unknown;
+            if (String.Equals(parent.Name, "Epic Games", StringComparison.OrdinalIgnoreCase)) return GameLauncher.Epic;
+            if (parent.Parent != null && String.Equals(parent.Name, "common", StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(parent.Parent.Name, "steamapps", StringComparison.OrdinalIgnoreCase)) return GameLauncher.Steam;
+            return GameLauncher.Unknown;
+        }
+
+        static IEnumerable<string> EpicInstalls(string manifestDirectory, IEnumerable<string> fallback)
+        {
             var installs = new List<string>();
-            if (Directory.Exists(manifests))
+            if (Directory.Exists(manifestDirectory))
             {
                 try
                 {
-                    foreach (string file in Directory.GetFiles(manifests, "*.item"))
+                    foreach (string file in Directory.GetFiles(manifestDirectory, "*.item"))
                     {
                         var item = ReadEpicManifest(file);
                         if (item != null) installs.Add(item);
@@ -64,41 +133,67 @@ namespace NormCompanion
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            installs.Add(Path.Combine(programs, @"Epic Games\rocketleague"));
-            installs.Add(Path.Combine(programs86, @"Epic Games\rocketleague"));
+            return installs.Concat(fallback);
+        }
 
-            var steam = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-                Path.Combine(programs86, "Steam"), Path.Combine(programs, "Steam")
-            };
-            try
+        static IEnumerable<string> SteamInstalls(IEnumerable<string> steamRoots)
+        {
+            var librariesToCheck = new List<string>();
+            foreach (string root in steamRoots.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                var registered = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
-                if (!String.IsNullOrWhiteSpace(registered)) steam.Add(registered);
-            }
-            catch (SecurityException) { }
-            catch (UnauthorizedAccessException) { }
-            foreach (string root in steam.ToArray())
-            {
+                librariesToCheck.Add(root);
                 string libraries = ReadLauncherFile(Path.Combine(root, @"steamapps\libraryfolders.vdf"));
                 foreach (Match entry in Regex.Matches(libraries, "(?im)^\\s*\"(?:path|[0-9]+)\"\\s+\"([^\"\\r\\n]+)\""))
                 {
                     string library = entry.Groups[1].Value.Replace(@"\\", @"\");
-                    if (Path.IsPathRooted(library)) steam.Add(library);
+                    if (Path.IsPathRooted(library)) librariesToCheck.Add(library);
                 }
             }
-            foreach (string library in steam)
+            var steamInstalls = new List<string>();
+            var fallback = new List<string>();
+            foreach (string library in librariesToCheck.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 string apps = Path.Combine(library, "steamapps");
                 string manifest = ReadLauncherFile(Path.Combine(apps, "appmanifest_252950.acf"));
                 Match dir = Regex.Match(manifest, "(?im)^\\s*\"installdir\"\\s+\"([^\"\\r\\n]+)\"");
-                installs.Add(Path.Combine(apps, "common", dir.Success ? dir.Groups[1].Value : "rocketleague"));
+                string name = dir.Groups[1].Value;
+                if (dir.Success && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && name != "." && name != "..")
+                    steamInstalls.Add(Path.Combine(apps, "common", name));
+                else fallback.Add(Path.Combine(apps, "common", "rocketleague"));
             }
-            foreach (string install in installs)
+            return steamInstalls.Concat(fallback);
+        }
+
+        static List<string> InstalledConfigs(IEnumerable<string> installs)
+        {
+            return installs.Select(install => ExistingConfig(Path.Combine(install, "TAGame", "Config", DefaultFile), false))
+                .Where(config => config != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        static string ExistingConfig(string path, bool requireExactFile)
+        {
+            try
             {
-                string candidate = ResolvePreferredConfig(Path.Combine(install, "TAGame", "Config", DefaultFile));
-                if (File.Exists(candidate)) return candidate;
+                if (String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path) || (requireExactFile && !File.Exists(path))) return null;
+                var file = new FileInfo(path);
+                if (!IsStatsConfig(file)) return null;
+                string preferred = ResolvePreferredConfig(file.FullName);
+                return File.Exists(preferred) ? preferred : null;
             }
-            return null;
+            catch (ArgumentException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (IOException) { return null; }
+            catch (SecurityException) { return null; }
+        }
+
+        static bool IsStatsConfig(FileInfo file)
+        {
+            var folder = file.Directory;
+            return folder != null && folder.Parent != null &&
+                String.Equals(folder.Name, "Config", StringComparison.OrdinalIgnoreCase) &&
+                String.Equals(folder.Parent.Name, "TAGame", StringComparison.OrdinalIgnoreCase) &&
+                (String.Equals(file.Name, UserFile, StringComparison.OrdinalIgnoreCase) ||
+                 String.Equals(file.Name, DefaultFile, StringComparison.OrdinalIgnoreCase));
         }
 
         internal static string ResolvePreferredConfig(string configPath)
@@ -163,11 +258,7 @@ namespace NormCompanion
                 throw new ArgumentOutOfRangeException("requestedRate", "Choose a supported capture rate.");
             var file = new FileInfo(ResolvePreferredConfig(configPath));
             var folder = file.Directory;
-            if (folder == null || folder.Parent == null ||
-                !String.Equals(folder.Name, "Config", StringComparison.OrdinalIgnoreCase) ||
-                !String.Equals(folder.Parent.Name, "TAGame", StringComparison.OrdinalIgnoreCase) ||
-                !(String.Equals(file.Name, UserFile, StringComparison.OrdinalIgnoreCase) ||
-                  String.Equals(file.Name, DefaultFile, StringComparison.OrdinalIgnoreCase)))
+            if (!IsStatsConfig(file))
                 throw new ArgumentException("Select TAStatsAPI.ini or DefaultStatsAPI.ini in Rocket League's TAGame\\Config folder.");
             byte[] bytes = File.ReadAllBytes(file.FullName);
             // For unmarked single-byte or UTF-8 files a byte-preserving encoding keeps all existing text identical.

@@ -20,6 +20,7 @@ namespace NormCompanion
         private readonly RadioButton local = Choice("wizardLocal", "Record on this PC");
         private readonly RadioButton discord = Choice("wizardDiscord", "Sync with Discord");
         private readonly CompanionButton browse = Button("wizardChooseConfig", "Choose Rocket League config…", true);
+        private readonly CompanionButton finishBrowse = Button("wizardFinishChooseConfig", "Choose Rocket League config…", false);
         private readonly CompanionButton enable = Button("wizardEnableLinks", "Allow browser links to open this app", true);
         private readonly CompanionButton later = Button("wizardDeferGame", "Set up the game later", false);
         private readonly CompanionButton back = Button("wizardBack", "Back", false);
@@ -73,7 +74,7 @@ namespace NormCompanion
             localDetail.Margin = new Padding(23, 0, 0, 12);
             discordDetail.Margin = new Padding(23, 0, 0, 2);
             choicePage = Stack(new TableLayoutPanel(), local, localDetail, discord, discordDetail);
-            finishPage = Stack(new TableLayoutPanel(), finalDetail, enable, linkDetail);
+            finishPage = Stack(new TableLayoutPanel(), finalDetail, finishBrowse, enable, linkDetail);
             foreach (var label in new[] { gameDetail, localDetail, discordDetail, finalDetail, linkDetail })
                 label.ForeColor = CompanionStyle.Muted;
 
@@ -104,6 +105,7 @@ namespace NormCompanion
             };
 
             browse.Click += (s, e) => chooseConfig();
+            finishBrowse.Click += (s, e) => chooseConfig();
             enable.Click += (s, e) => enableLinks();
             local.Click += (s, e) => SelectChoice(RecordingChoice.Local);
             discord.Click += (s, e) => SelectChoice(RecordingChoice.Discord);
@@ -179,9 +181,11 @@ namespace NormCompanion
             heading.Text = step == 1 ? "Prepare Rocket League" : step == 2 ? "Choose where to save your stats" :
                 IsDiscordPairingStep ? "Connect to Discord" : "Record your first match";
 
-            gameDetail.Text = checking ? "Looking for Rocket League’s stats configuration…" :
-                !String.IsNullOrWhiteSpace(gameMessage) ? gameMessage :
+            gameDetail.Text = !String.IsNullOrWhiteSpace(gameMessage) ? gameMessage :
+                checking ? "Looking for Rocket League’s stats configuration…" :
                 configured ? "Game settings are configured. Finish setup to connect to the game." : "Choose TAStatsAPI.ini or DefaultStatsAPI.ini from your Rocket League installation.";
+            if (!checking && !configured && !paired && discordAvailable)
+                gameDetail.Text += " To pair first, choose Set up the game later.";
             browse.Visible = !checking && !configured;
             browse.Enabled = !busy;
             local.Checked = choice == RecordingChoice.Local;
@@ -191,16 +195,28 @@ namespace NormCompanion
             discordDetail.Text = !paired && !discordAvailable ? "For manual pairing, finish local setup and use More options." :
                 "Anyone in your paired server can ask about your stats and play style. Match files are removed from this PC after sync.";
 
-            if (!IsDiscordPairingStep)
-                finalDetail.Text = "Launch or restart Rocket League. In a match, choose yourself from the roster and click Use selected player.";
-            else if (paired)
-                finalDetail.Text = "This PC is paired. Play a match with your linked account, then check /rl stats in Discord.";
+            bool showGame = choice == RecordingChoice.Local || paired;
+            if (showGame)
+            {
+                string status = paired ? "This PC is paired. " : "";
+                if (checking)
+                    finalDetail.Text = status + gameDetail.Text;
+                else if (!configured)
+                    finalDetail.Text = status + (gameMessage ?? "The game feed still needs setup.") +
+                        " You can also finish now and choose the config under More options before playing.";
+                else
+                    finalDetail.Text = status + gameDetail.Text + (paired ?
+                        " Play a match with your linked account, then check /rl stats in Discord." :
+                        " In your first match, choose yourself from the roster and click Use selected player.");
+            }
             else if (handoffWaiting)
                 finalDetail.Text = "Check the player ID in the pairing prompt for the Discord link you opened.";
             else if (linksEnabled)
                 finalDetail.Text = "On this PC, run /rl verify in your Discord server and open Norm’s private companion link.";
             else
                 finalDetail.Text = "Let your browser open the companion when you link your Discord account.";
+            finishBrowse.Visible = showGame && !checking && !configured;
+            finishBrowse.Enabled = !busy;
             enable.Visible = IsDiscordPairingStep && !paired && !linksEnabled;
             enable.Enabled = !busy;
             linkDetail.Visible = IsDiscordPairingStep && !paired && linksEnabled;
@@ -212,7 +228,7 @@ namespace NormCompanion
             next.Visible = step == 2 || (step == 1 && (checking || configured));
             next.Enabled = !busy && (step == 1 ? !checking && configured : choice != RecordingChoice.Undecided);
             done.Visible = step == 3;
-            done.Enabled = !busy && (choice == RecordingChoice.Local || paired);
+            done.Enabled = !busy && !checking && showGame;
         }
 
         private static void AddRow(TableLayoutPanel table, Control child)

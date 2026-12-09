@@ -72,8 +72,7 @@ namespace NormCompanion
         private readonly string settingsDirectory;
         private readonly string captureDirectory;
         private readonly string ownerPath;
-        private readonly string configChoicePath;
-        private readonly Func<string> discoverConfig;
+        private readonly Func<GameLauncher, string, bool, string> discoverConfig;
         private readonly Func<string, int?, ExporterSettings> configureGame;
         private readonly Icon appIcon;
         private readonly NotifyIcon tray;
@@ -108,13 +107,14 @@ namespace NormCompanion
         private Task worker = Task.FromResult(0);
         private volatile Collector activeCollector;
         private Task configWork = Task.FromResult(0);
+        private int configRequest;
         private bool exiting;
         private bool canClose;
         private bool changingOwner;
         private bool accountBusy;
         private bool resourcesDisposed;
 
-        internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<string> discoverConfig = null,
+        internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<GameLauncher, string, bool, string> discoverConfig = null,
             Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false)
         {
             Text = Application.ProductName;
@@ -133,7 +133,6 @@ namespace NormCompanion
             settingsDirectory = dataRoot;
             captureDirectory = Path.Combine(settingsDirectory, "captures");
             ownerPath = Path.Combine(settingsDirectory, "player-id.txt");
-            configChoicePath = Path.Combine(settingsDirectory, "game-config.txt");
             this.discoverConfig = discoverConfig ?? RocketLeagueSettings.FindConfig;
             this.configureGame = configureGame ?? RocketLeagueSettings.Configure;
             appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -280,7 +279,7 @@ namespace NormCompanion
         {
             using (var picker = new OpenFileDialog
             {
-                Title = "Select Rocket League stats config",
+                Title = "Select stats config for " + GameLabel(CurrentLauncher),
                 Filter = "Rocket League stats config|TAStatsAPI.ini;DefaultStatsAPI.ini",
                 CheckFileExists = true, RestoreDirectory = true
             })
@@ -302,73 +301,107 @@ namespace NormCompanion
             }
         }
 
-        private string FindStartupConfig()
+        private GameLauncher CurrentLauncher
         {
-            if (File.Exists(configChoicePath))
+            get { return RocketLeagueSettings.LauncherForPlayer((sync == null ? null : sync.PairedPlayerId) ?? playerId); }
+        }
+
+        private static string GameLabel(GameLauncher launcher)
+        {
+            return launcher == GameLauncher.Unknown ? "Rocket League" : "Rocket League on " + launcher;
+        }
+
+        private string ConfigChoicePath(GameLauncher launcher)
+        {
+            string suffix = launcher == GameLauncher.Unknown ? "" : "-" + launcher.ToString().ToLowerInvariant();
+            return Path.Combine(settingsDirectory, "game-config" + suffix + ".txt");
+        }
+
+        private string ReadConfigChoice(GameLauncher launcher)
+        {
+            try
             {
-                try
-                {
-                    string saved = File.ReadAllText(configChoicePath).Trim();
-                    if (Path.IsPathRooted(saved))
-                    {
-                        string preferred = RocketLeagueSettings.ResolvePreferredConfig(saved);
-                        if (File.Exists(preferred)) return preferred;
-                    }
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                catch (ArgumentException) { }
+                string saved = File.ReadAllText(ConfigChoicePath(launcher)).Trim();
+                if (Path.IsPathRooted(saved)) return saved;
             }
-            return discoverConfig();
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            return null;
+        }
+
+        private string FindStartupConfig(GameLauncher launcher)
+        {
+            if (launcher != GameLauncher.Unknown)
+            {
+                string saved = ReadConfigChoice(launcher);
+                if (saved != null)
+                {
+                    string confirmed = discoverConfig(launcher, RocketLeagueSettings.ResolvePreferredConfig(saved), true);
+                    if (confirmed != null) return confirmed;
+                }
+            }
+            return discoverConfig(launcher, ReadConfigChoice(GameLauncher.Unknown), false);
         }
 
         private async Task ConfigureAsync(string selectedPath, int? requestedRate = null)
         {
             if (exiting) return;
+            int request = ++configRequest;
+            GameLauncher launcher = CurrentLauncher;
+            string game = GameLabel(launcher);
+            // A new account must never inherit the previous config, rate control or port.
+            if (selectedPath == null)
+            {
+                configuredPath = locatedPath = null;
+                restartNotice.Visible = false;
+            }
             if (setupWizard != null) setupWizard.SetGameState(true, false, "Looking for Rocket League…");
-            string setupDetail = "If Rocket League is installed, open its TAGame\\Config folder and choose TAStatsAPI.ini or DefaultStatsAPI.ini.";
-            bool gameReady = false;
+            string setupDetail = launcher == GameLauncher.Unknown
+                ? "Choose the config from the launcher you play on."
+                : "Open the " + launcher + " installation and choose TAStatsAPI.ini or DefaultStatsAPI.ini from TAGame\\Config.";
+            bool gameReady = configuredPath != null;
             chooseConfig.Enabled = false;
             locateConfig.Enabled = false;
             captureRate.Enabled = false;
             try
             {
-                string path = selectedPath;
-                if (path == null)
-                {
-                    var discovery = Task.Run(() => FindStartupConfig());
-                    configWork = discovery;
-                    path = await discovery;
-                }
-                if (exiting) return;
+                // Serialize disk writes and ignore a discovery superseded by pairing or another selection.
+                try { await configWork; } catch (Exception) { /* The original request reports its error. */ }
+                if (exiting || request != configRequest) return;
+                var discovery = Task.Run(() => selectedPath == null ? FindStartupConfig(launcher) :
+                    discoverConfig(launcher, selectedPath, true));
+                configWork = discovery;
+                string path = await discovery;
+                if (exiting || request != configRequest || launcher != CurrentLauncher) return;
                 if (String.IsNullOrEmpty(path))
                 {
-                    config.Text = "Choose the stats config from Rocket League’s TAGame\\Config folder.";
+                    config.Text = setupDetail;
                     return;
                 }
-                path = RocketLeagueSettings.ResolvePreferredConfig(path);
                 locatedPath = path;
                 var enable = Task.Run(() => configureGame(path, requestedRate));
                 configWork = enable;
                 var settings = await enable;
-                if (exiting) return;
+                if (exiting || request != configRequest || launcher != CurrentLauncher) return;
                 int enabledPort = settings.WebPort;
                 if (enabledPort < 1 || enabledPort > 65535) throw new InvalidDataException("Invalid port number.");
                 gameReady = true;
-                setupDetail = settings.Changed ? "Game settings saved. Launch or restart Rocket League to apply them." :
-                    "Game settings are configured. Finish setup to connect to the game.";
+                setupDetail = settings.Changed ? "Launch or restart " + game + " to apply the settings." :
+                    game + " is configured.";
                 if (settings.PortsRepaired)
                 {
+                    restartNotice.Text = "Stats ports updated. Restart " + game + " to connect.";
                     restartNotice.Visible = true;
                     setupDetail = restartNotice.Text;
                 }
                 configuredPath = path;
                 configuredRate = settings.SamplesPerSecond;
-                config.Text = Path.GetFileName(path) + " requests " + settings.SamplesPerSecond + " Hz on port " + enabledPort + "." +
+                config.Text = game + " · " + Path.GetFileName(path) + " requests " + settings.SamplesPerSecond + " Hz on port " + enabledPort + "." +
                     (settings.Changed ? " Launch or restart Rocket League to apply the change." : "");
                 if (selectedPath != null && !requestedRate.HasValue)
                 {
-                    try { SaveLocalSetting(configChoicePath, Path.GetFullPath(path)); }
+                    try { SaveLocalSetting(ConfigChoicePath(launcher), Path.GetFullPath(path)); }
                     catch (Exception ex)
                     {
                         if (!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
@@ -377,20 +410,18 @@ namespace NormCompanion
                         config.Text += warning;
                     }
                 }
-                if (port != enabledPort)
-                {
-                    port = enabledPort;
-                    if (workerStop != null) await RestartCollectorAsync();
-                }
+                bool reconnect = workerStop != null ? port != enabledPort : selectedPath != null;
+                port = enabledPort;
+                if (reconnect) await RestartCollectorAsync();
             }
             catch (Exception ex)
             {
                 setupDetail = "Could not prepare the game feed. " + ex.Message;
-                if (!exiting) config.Text = "Could not configure Rocket League. " + ex.Message;
+                if (!exiting && request == configRequest) config.Text = "Could not configure " + game + ". " + ex.Message;
             }
             finally
             {
-                if (!exiting)
+                if (!exiting && request == configRequest)
                 {
                     chooseConfig.Enabled = true;
                     locateConfig.Enabled = true;
@@ -405,6 +436,7 @@ namespace NormCompanion
         private async Task ChangeOwnerAsync(string newId)
         {
             if (exiting || accountBusy || String.Equals(newId, playerId, StringComparison.Ordinal)) return;
+            GameLauncher previousLauncher = CurrentLauncher;
             changingOwner = true;
             accountBusy = true;
             UpdateButtons();
@@ -418,6 +450,7 @@ namespace NormCompanion
                 SaveSelection(newId);
                 if (sync != null) sync.SetOwner(newId);
                 playerId = newId;
+                if (previousLauncher != CurrentLauncher) await ConfigureAsync(null);
             }
             catch (Exception ex) { ShowProblem("Could not change your player selection", ex); }
             finally
@@ -500,6 +533,7 @@ namespace NormCompanion
                 if (exiting) return;
                 await sync.RedeemVerifiedAsync(relay, handoff, confirmed);
                 playerId = confirmed.PlayerId;
+                await ConfigureAsync(null);
                 SaveSelection(playerId);
             }
             catch (Exception)
@@ -560,7 +594,12 @@ namespace NormCompanion
             accountBusy = true;
             UpdateButtons();
             syncStatus.Text = "Pairing with Norm…";
-            try { await sync.PairAsync(pairingString, playerId); }
+            try
+            {
+                await sync.PairAsync(pairingString, playerId);
+                await ConfigureAsync(null);
+                if (configuredPath == null || workerStop == null) await RestartCollectorAsync();
+            }
             catch (Exception)
             {
                 if (!exiting) MessageBox.Show(this, "Pairing failed. Check the relay address and request a fresh code in Discord.", Text);
@@ -590,6 +629,18 @@ namespace NormCompanion
             await worker;
             if (exiting || session != generation) return;
             if (workerStop != null) workerStop.Dispose();
+            if (configuredPath == null && CurrentLauncher != GameLauncher.Unknown)
+            {
+                workerStop = null;
+                activeCollector = null;
+                lock (viewLock)
+                {
+                    pendingStatus = "Choose the " + CurrentLauncher + " game config to start recording.";
+                    pendingRoster = new RosterPlayer[0];
+                }
+                RefreshView();
+                return;
+            }
             workerStop = new CancellationTokenSource();
             var token = workerStop.Token;
             int activePort = port;
