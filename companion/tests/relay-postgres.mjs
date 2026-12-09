@@ -55,6 +55,8 @@ try {
   await migrate('06-profile-names.sql');
   await migrate('07-analytics.sql');
   await migrate('07-analytics.sql');
+  await migrate('09-replay-scoreboards.sql');
+  await migrate('09-replay-scoreboards.sql');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
@@ -102,6 +104,11 @@ try {
   };
   const records = batch(2, true);
   const upload = async (rows, credential = token) => (await call('/v1/records', {records: rows}, credential)).status;
+  const replayUtc = records[0].record.utc;
+  for (const [seq,record] of [
+    [0,{kind:'replayPosition',utc:replayUtc,Arena:'Stadium_P',TeamNum:0,segment:0,Location:{X:0,Y:0,Z:0}}],
+    [2147483647,{kind:'replaySummary',utc:replayUtc,self:{Goals:1}}]
+  ]) assert.equal(await upload([{capture:randomUUID(),seq,record}]),400,'Replays require a capable batch consumer');
   assert.equal(await upload(records, 'wrong'), 401);
   assert.equal((await call('/v1/admin/pull', {}, token)).status, 401);
   for (const injection of [{Name: 'another player'}, {self: {PrimaryId: 'Epic|456|0'}}, {game: {Arena: 'private server name'}}]) {

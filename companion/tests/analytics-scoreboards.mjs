@@ -72,6 +72,21 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     assert.ok(!JSON.stringify(snapshot).includes('other guild only'));
     assert.ok(!JSON.stringify(snapshot).includes('revoked player'));
     assert.ok(!JSON.stringify(snapshot).includes(mixed));
+    const replay = (capture,key,board) => pool.query(
+      'INSERT INTO norm_stats.replay_summaries(member_id,capture,game_key,scoreboard,started_at) VALUES ($1,$2,$3,$4,$5)',
+      [member,capture,key,board,at(1)]);
+    // Join across legacy, reconnect, and live summaries regardless of which held the original key.
+    await replay(randomUUID(),game,{Goals:9,Assists:2,Saves:14,Score:100});
+    await replay(randomUUID(),game,{Goals:9,Assists:2,Saves:14,Score:100});
+    await replay(randomUUID(),null,{Goals:0,Score:400});
+    await replay(randomUUID(),null,{TeamNum:0});
+    const enriched = (await buildRocketAnalytics(pool,guild)).players[0];
+    assert.deepEqual(enriched.windows.all.totals,
+      {games:6,finished:4,goals:7,shots:14,saves:2,assists:3,touches:6,demos:null,score:500});
+    assert.deepEqual(enriched.windows.all.reported,
+      {goals:5,shots:4,saves:2,assists:2,touches:1,demos:0,score:2});
+    assert.equal(enriched.recent.filter(g=>g.source==='both').length,1);
+    assert.equal(enriched.recent.find(g=>g.source==='replay').shots,null);
     const unknown = await buildRocketAnalytics(pool,'120000000000000000');
     assert.equal(unknown.playerCount,0);
     assert.deepEqual(unknown.players,[]);

@@ -8,6 +8,7 @@ const server = createRelay({ filename: ":memory:", adminKey: process.env.NORM_SY
 const [handleRequest] = server.listeners("request");
 server.removeListener("request", handleRequest);
 let analyticsRequests = 0;
+const pendingSummaries = new Set();
 server.on("request", (req, res) => {
   const mode = readFileSync(join(directory, "mode"), "utf8");
   if (req.url === "/v2/analytics/open" && req.headers.authorization === "Bearer " + "k".repeat(43)) {
@@ -44,6 +45,30 @@ server.on("request", (req, res) => {
     });
     return;
   }
+  if (mode.startsWith("backlog") && req.method === "PUT" &&
+      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/"].some(prefix => req.url.startsWith(prefix))) {
+    req.resume();
+    if (mode === "backlog-old-relay" && req.url.startsWith("/v3/")) {
+      appendFileSync(join(directory, "deferred-summary"), req.url + "\n");
+      return res.writeHead(404).end();
+    }
+    if (req.url.startsWith("/v3/")) pendingSummaries.add(req.url.split("/").at(-1));
+    appendFileSync(join(directory, "backlog-puts"), req.url + "\n");
+    return res.writeHead(202, {"Content-Type":"application/json"}).end('{"status":"pending"}');
+  }
+  if (mode.startsWith("backlog") && req.url === "/v2/receipts") {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      const { ids } = JSON.parse(body);
+      const committed = ids.filter(id => mode === "backlog-drain" ||
+        mode === "backlog-old-host" && !pendingSummaries.has(id));
+      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+        pending: ids.filter(id => !committed.includes(id)), committed, rejected: []
+      }));
+    });
+    return;
+  }
   if (req.url.startsWith("/v2/batches/")) appendFileSync(join(directory, "puts"), req.url + "\n");
   if (req.url === "/redirect-target") {
     writeFileSync(join(directory, "redirect-followed"), "");
@@ -52,7 +77,8 @@ server.on("request", (req, res) => {
     res.writeHead(307, { Location: "/redirect-target" }).end();
   } else if ((mode === "offline" || mode === "busy") && req.url.startsWith("/v2/batches/")) {
     writeFileSync(join(directory, "retry-attempted"), "");
-    res.writeHead(mode === "busy" ? 429 : 503).end();
+    if (mode === "busy") res.writeHead(429, {"Retry-After":"4"}).end();
+    else res.writeHead(503).end();
   } else if (mode === "badreceipt" && req.url === "/v2/receipts") {
     writeFileSync(join(directory, "bad-receipt-seen"), "");
     res.writeHead(200, { "Content-Type": "application/json" }).end('{"committed":["unknown"]}');

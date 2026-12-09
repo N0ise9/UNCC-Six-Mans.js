@@ -33,6 +33,13 @@ const vector: Rule = v => shape(v, axes, ["X", "Y", "Z"]);
 const fourAxes = { ...axes, W: number };
 const quaternion: Rule = v => shape(v, fourAxes, ["X", "Y", "Z", "W"]);
 const byte: Rule = v => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 255;
+const boundedInteger = (max: number, min = 0): Rule =>
+  v => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+const replayArena: Rule = v => typeof v === "string" && (v === "Unknown" || /^[a-z0-9_]{1,64}_p$/i.test(v));
+const teamCount = boundedInteger(8, 1);
+const replayCounters = fields("Score Goals Shots Assists Saves", boundedInteger(10000000));
+const replaySelf: Rule = v => object(v) && Object.keys(replayCounters).some(key => Object.hasOwn(v, key)) &&
+  shape(v, { ...replayCounters, TeamNum: team });
 const selfRules = {
   ...fields("Score Goals Shots Assists Saves Touches CarTouches Demos Boost Speed", number),
   ...fields("bHasCar bBoosting bOnGround bOnWall bPowersliding bDemolished bSupersonic", bool),
@@ -65,22 +72,26 @@ const rules: Record<string, Record<string, Rule>> = {
   end: { partial: bool, reason: oneOf(["match-ended", "stopped", "disconnected", "identity-changed", "match-changed",
     "left-match", "replay-playback", "player-left", "player-absent"]), winnerTeam: team },
   replayPosition: {
-    Arena: v => typeof v === "string" && (v === "Unknown" || /^[a-z0-9_]{1,64}_p$/i.test(v)),
+    Arena: replayArena,
     TeamNum: team,
     segment: v => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 2147483647,
     ...fields("Location Velocity AngularVelocity DodgeImpulse DodgeTorque", vector),
     ...fields("BallLocation BallVelocity BallAngularVelocity", vector),
     ...fields("Rotation BallRotation", quaternion),
     ...fields("Steer Throttle CameraPitch CameraYaw", byte),
-    ...fields("BlueCount OrangeCount", v => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 8),
+    ...fields("BlueCount OrangeCount", teamCount),
     ...fields("Jump DoubleJump Dodge", bool),
+  },
+  replaySummary: {
+    Arena: replayArena, BlueCount: teamCount, OrangeCount: teamCount, durationMs: boundedInteger(21600000),
+    gameKey: uuid, self: replaySelf,
   },
   sample: { game, self },
   start: { gameKey: uuid, session: uuid, version: v => v === 1 },
 };
 const required: Record<string, string[]> = {
   StatfeedEvent: ["stat"], end: ["partial", "reason"], replayPosition: ["TeamNum", "Arena", "Location", "segment"],
-  sample: ["self", "game"], start: ["session", "version"],
+  replaySummary: ["self"], sample: ["self", "game"], start: ["session", "version"],
 };
 for (const [kind, spec] of Object.entries(rules)) {
   spec.kind = value => value === kind;
@@ -98,5 +109,6 @@ export function validEntry(v: unknown): v is CaptureEntry {
   const r = v.record;
   if (typeof r.kind !== "string" || !Object.hasOwn(rules, r.kind)) return false;
   if (r.kind === "start" && (r.session !== v.capture || v.seq !== 0)) return false;
+  if (r.kind === "replaySummary" && v.seq !== 2147483647) return false;
   return shape(r, rules[r.kind], required[r.kind]);
 }

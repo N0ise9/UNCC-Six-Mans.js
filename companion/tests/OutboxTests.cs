@@ -15,6 +15,35 @@ namespace NormCompanion
                 TimeSpan.FromMilliseconds(250), 25);
         }
 
+        public static PrivateSync ConnectBacklog(string directory)
+        {
+            return new PrivateSync(directory, null, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(75),
+                TimeSpan.FromMilliseconds(125), 15);
+        }
+
+        public static void SeedReplayBacklog(string state, string origin)
+        {
+            string device;
+            var relay = new Uri(origin);
+            using (var sync = ConnectBacklog(state))
+            {
+                string code = new string('v', 43);
+                var preview = sync.PreviewVerifiedAsync(relay, code).GetAwaiter().GetResult();
+                sync.RedeemVerifiedAsync(relay, code, preview).GetAwaiter().GetResult();
+                device = sync.ReplayPairingId;
+            }
+            string directory = Path.Combine(state, "private-sync");
+            // Simulate upgrading with a large on-disk position-only backlog and recovered scoreboards.
+            for (int i = 0; i < 65; i++)
+            {
+                string kind = i >= 53 ? "replay-summary-" : "replay-";
+                string file = Path.Combine(directory, device + "-" + kind + Guid.NewGuid().ToString("D") + ".gz");
+                using (var stream = File.Create(file))
+                using (var zip = new GZipStream(stream, CompressionMode.Compress)) zip.WriteByte(10);
+            }
+            File.WriteAllText(Path.Combine(directory, device + ".pace"), DateTime.UtcNow.AddMinutes(4).Ticks.ToString());
+        }
+
         public static void Verified(string directory, string origin)
         {
             var relay = new Uri(origin);

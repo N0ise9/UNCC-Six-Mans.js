@@ -3,13 +3,67 @@ use serde_json::{Value, json};
 use std::{
     env,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
 };
 use subtr_actor::{ProcessorView, ReplayProcessor, TimeAdvance};
 
 const UNSUPPORTED: u8 = 4;
 const NO_OWNER: u8 = 3;
+const LIMIT: u8 = 5;
+const NO_METADATA: u8 = 6;
+const NO_PLAYER_DATA: u8 = 7;
 const MAX_POINTS: usize = 20_000;
+const COUNTERS: [&str; 5] = ["Score", "Goals", "Shots", "Assists", "Saves"];
+
+fn read_replay(
+    mut file: impl Read + Seek,
+    source_size: u64,
+) -> Result<(boxcars::Replay, bool), u8> {
+    const MAX_BODY_FILE: u64 = 32 * 1024 * 1024;
+    const MAX_HEADER: usize = 2 * 1024 * 1024;
+    let mut oversized = source_size > MAX_BODY_FILE;
+    if !oversized {
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_BODY_FILE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| UNSUPPORTED)?;
+        oversized = bytes.len() as u64 > MAX_BODY_FILE;
+        if !oversized {
+            if let Ok(replay) = boxcars::ParserBuilder::new(&bytes)
+                .always_check_crc()
+                .ignore_network_data_on_error()
+                .parse()
+            {
+                return Ok((replay, false));
+            }
+        }
+        file.rewind().map_err(|_| UNSUPPORTED)?;
+    }
+    // The header is an independently framed, checksummed section. The public parser also
+    // expects a body, so pass ten empty lists for its body fields and disable network parsing.
+    // Keep the original header length, CRC and bytes; a corrupt header still fails validation.
+    let mut prefix = [0u8; 8];
+    file.read_exact(&mut prefix).map_err(|_| UNSUPPORTED)?;
+    let size = u32::from_le_bytes(prefix[..4].try_into().unwrap()) as usize;
+    if size > MAX_HEADER {
+        return Err(LIMIT);
+    }
+    let mut section = prefix.to_vec();
+    section.resize(8 + size, 0);
+    file.read_exact(&mut section[8..])
+        .map_err(|_| UNSUPPORTED)?;
+    let empty_body = [0u8; 40];
+    section.extend_from_slice(&(empty_body.len() as u32).to_le_bytes());
+    section.extend_from_slice(&boxcars::crc::calc_crc(&empty_body).to_le_bytes());
+    section.extend_from_slice(&empty_body);
+    let replay = boxcars::ParserBuilder::new(&section)
+        .always_check_crc()
+        .never_parse_network_data()
+        .parse()
+        .map_err(|_| UNSUPPORTED)?;
+    Ok((replay, oversized))
+}
 
 fn linked(raw: &str, id: &RemoteId) -> bool {
     let mut fields = raw.trim().split('|');
@@ -49,6 +103,57 @@ fn guid(s: &str) -> Option<String> {
     let id: String = s.chars().filter(|&c| c != '-').collect();
     (id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) && !id.bytes().all(|b| b == b'0'))
         .then(|| id.to_ascii_lowercase())
+}
+
+fn prop<'a>(row: &'a [(String, HeaderProp)], key: &str) -> Option<&'a HeaderProp> {
+    row.iter().find(|(k, _)| k == key).map(|(_, value)| value)
+}
+
+// Some older files still have a complete scoreboard even when the network stream cannot
+// be decoded. Only an exact, unambiguous platform account is sufficient without that stream.
+fn own_header<'a>(
+    owner: &str,
+    rows: &'a [Vec<(String, HeaderProp)>],
+) -> Option<&'a [(String, HeaderProp)]> {
+    let mut found = rows.iter().filter(|row| {
+        let Some(HeaderProp::Byte {
+            value: Some(platform),
+            ..
+        }) = prop(row, "Platform")
+        else {
+            return false;
+        };
+        match (platform.as_str(), prop(row, "OnlineID")) {
+            ("OnlinePlatform_Steam", Some(HeaderProp::QWord(id))) => {
+                linked(owner, &RemoteId::Steam(*id))
+            }
+            ("OnlinePlatform_Epic", Some(HeaderProp::Str(id))) => {
+                linked(owner, &RemoteId::Epic(id.clone()))
+            }
+            _ => false,
+        }
+    });
+    let row = found.next()?;
+    if found.next().is_some()
+        || matches!(prop(row, "bBot"), Some(HeaderProp::Bool(true)))
+        || ["LocalId", "LocalID", "SplitscreenID"].iter().any(|key| {
+            prop(row, key).is_some_and(|v| !matches!(v, HeaderProp::Int(0) | HeaderProp::QWord(0)))
+        })
+    {
+        return None;
+    }
+    Some(row)
+}
+
+fn merge_header_score(summary: &mut Value, row: &[(String, HeaderProp)]) {
+    for key in COUNTERS {
+        if let Some(HeaderProp::Int(value @ 0..=10_000_000)) = prop(row, key) {
+            summary[key] = json!(value);
+        }
+    }
+    if let Some(HeaderProp::Int(team @ 0..=1)) = prop(row, "Team") {
+        summary["TeamNum"] = json!(team);
+    }
 }
 
 fn xyz(x: f32, y: f32, z: f32) -> Option<Value> {
@@ -98,25 +203,41 @@ fn run() -> Result<(), u8> {
         .take(128)
         .read_to_string(&mut owner)
         .map_err(|_| NO_OWNER)?;
-    let mut bytes = Vec::new();
-    let limit = 32 * 1024 * 1024;
-    File::open(&args[0])
-        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
-        .map_err(|_| UNSUPPORTED)?;
-    if bytes.len() as u64 > limit {
-        return Err(UNSUPPORTED);
-    }
-    let replay = boxcars::ParserBuilder::new(&bytes)
-        .always_check_crc()
-        .must_parse_network_data()
-        .parse()
-        .map_err(|_| UNSUPPORTED)?;
-    let frames = &replay.network_frames.as_ref().ok_or(UNSUPPORTED)?.frames;
+    let file = File::open(&args[0]).map_err(|_| UNSUPPORTED)?;
+    let size = file.metadata().map_err(|_| UNSUPPORTED)?.len();
+    let (replay, oversized) = read_replay(file, size)?;
+    let frames = replay
+        .network_frames
+        .as_ref()
+        .map(|n| n.frames.as_slice())
+        .unwrap_or_default();
+    let header_row = match header(&replay, "PlayerStats") {
+        Some(HeaderProp::Array(rows)) => own_header(&owner, rows),
+        _ => None,
+    };
+    let header_guid = string_header(&replay, "MatchGUID").and_then(guid);
+    let mut game_guid = header_guid.clone();
+    let mut ambiguous_guid = false;
     let mut paired = None;
     for update in frames.iter().flat_map(|f| &f.updated_actors) {
         let identity = match &update.attribute {
             Attribute::UniqueId(id) => id.as_ref(),
             Attribute::Reservation(r) => &r.unique_id,
+            Attribute::String(value) => {
+                if replay
+                    .objects
+                    .get(usize::from(update.object_id))
+                    .is_some_and(|key| key.eq_ignore_ascii_case("ProjectX.GRI_X:MatchGUID"))
+                {
+                    if let Some(id) = guid(value) {
+                        if game_guid.as_ref().is_some_and(|prev| prev != &id) {
+                            ambiguous_guid = true;
+                        }
+                        game_guid = Some(id);
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
         if linked(&owner, &identity.remote_id) {
@@ -126,11 +247,19 @@ fn run() -> Result<(), u8> {
             paired = Some(identity.remote_id.clone());
         }
     }
-    let player = paired.ok_or(NO_OWNER)?;
-    let match_id = ["MatchGUID", "Id"]
-        .iter()
-        .find_map(|k| string_header(&replay, k).and_then(guid))
-        .ok_or(UNSUPPORTED)?;
+    if paired.is_none() && header_row.is_none() {
+        return Err(if oversized {
+            LIMIT
+        } else if replay.network_frames.is_none() {
+            UNSUPPORTED
+        } else {
+            NO_OWNER
+        });
+    }
+    // The archive identity must continue to match receipts produced by older companions.
+    let match_id = header_guid
+        .or_else(|| string_header(&replay, "Id").and_then(guid))
+        .ok_or(NO_METADATA)?;
     let arena = string_header(&replay, "MapName")
         .filter(|s| {
             s.len() <= 66
@@ -152,20 +281,39 @@ fn run() -> Result<(), u8> {
     }
     .filter(|n| (1_420_070_400..4_102_444_800).contains(n));
     if date.is_empty() && epoch.is_none() {
-        return Err(UNSUPPORTED);
+        return Err(NO_METADATA);
     }
     let mut points = Vec::new();
+    let mut summary = json!({});
+    let mut team_sizes = [[0usize; 9]; 9];
     let mut last: Option<(i64, bool, Vector3f)> = None;
     let mut segment = 0;
     let mut too_long = false;
     let mut sample = |v: &dyn ProcessorView, frame: &boxcars::Frame, _: usize, _: f32| {
         let next = Ok(TimeAdvance::NextFrame);
-        if too_long {
+        let Some(player) = paired.as_ref() else {
             return next;
-        }
+        };
         let time = frame.time;
         if !time.is_finite() || time < 0. || time > 21600. {
             last = None;
+            return next;
+        }
+        for (key, value) in [
+            ("Score", v.get_player_match_score(player)),
+            ("Goals", v.get_player_match_goals(player)),
+            ("Shots", v.get_player_match_shots(player)),
+            ("Assists", v.get_player_match_assists(player)),
+            ("Saves", v.get_player_match_saves(player)),
+        ] {
+            if let Ok(n @ 0..=10_000_000) = value {
+                summary[key] = json!(n);
+            }
+        }
+        if let Ok(blue) = v.get_player_is_team_0(player) {
+            summary["TeamNum"] = json!(if blue { 0 } else { 1 });
+        }
+        if too_long {
             return next;
         }
         let after_match = v
@@ -184,7 +332,7 @@ fn run() -> Result<(), u8> {
             || matches!(v.get_ball_has_been_hit(), Ok(false))
             || v.current_frame_demolish_events()
                 .iter()
-                .any(|d| d.victim == player)
+                .any(|d| &d.victim == player)
         {
             last = None;
             return next;
@@ -229,6 +377,7 @@ fn run() -> Result<(), u8> {
         if (1..=8).contains(&blue_count) && (1..=8).contains(&orange_count) {
             point["BlueCount"] = json!(blue_count);
             point["OrangeCount"] = json!(orange_count);
+            team_sizes[blue_count][orange_count] += 1;
         }
         for (key, value) in [
             ("Throttle", v.get_throttle(&player)),
@@ -262,26 +411,79 @@ fn run() -> Result<(), u8> {
         too_long = points.len() > MAX_POINTS;
         next
     };
-    ReplayProcessor::new(&replay)
-        .and_then(|mut p| p.process(&mut sample))
-        .map_err(|_| UNSUPPORTED)?;
-    if points.is_empty() || too_long {
-        return Err(UNSUPPORTED);
+    if paired.is_some()
+        && ReplayProcessor::new(&replay)
+            .and_then(|mut p| p.process(&mut sample))
+            .is_err()
+    {
+        // A partial network traversal can leave stale counters and positions. Use only the
+        // independently attributable header when the processor did not finish.
+        points.clear();
+        summary = json!({});
+        team_sizes = [[0; 9]; 9];
+    }
+    if let Some(row) = header_row {
+        merge_header_score(&mut summary, row);
+    }
+    let has_score = COUNTERS.iter().any(|key| summary.get(key).is_some());
+    if too_long {
+        points.clear();
+    }
+    if points.is_empty() && !has_score {
+        return Err(if too_long || oversized {
+            LIMIT
+        } else {
+            NO_PLAYER_DATA
+        });
     }
     let duration = frames
         .last()
-        .map(|f| (f.time * 1000.).round() as i64)
-        .ok_or(UNSUPPORTED)?;
-    if !(0..=21_600_000).contains(&duration) {
-        return Err(UNSUPPORTED);
+        .map(|f| f.time)
+        .or_else(
+            || match (header(&replay, "NumFrames"), header(&replay, "RecordFPS")) {
+                (Some(HeaderProp::Int(n)), Some(HeaderProp::Float(fps)))
+                    if *n >= 0 && *fps > 0. =>
+                {
+                    Some(*n as f32 / fps)
+                }
+                _ => None,
+            },
+        )
+        .filter(|s| s.is_finite() && *s >= 0.)
+        .map(|s| (s * 1000.).round() as i64);
+    if duration.is_some_and(|ms| ms > 21_600_000) {
+        return Err(LIMIT);
     }
-    let output = serde_json::to_vec(&json!({"id":match_id,"date":date,"startEpoch":epoch,"durationMs":duration,"arena":arena,"points":points})).map_err(|_| UNSUPPORTED)?;
-    if output.len() > 16 * 1024 * 1024 {
-        return Err(UNSUPPORTED);
+    if epoch.is_none() && duration.is_none() {
+        return Err(NO_METADATA);
+    }
+    let mut output = json!({"id":match_id,"date":date,"startEpoch":epoch,"durationMs":duration,"arena":arena,"points":points,
+        "summary": summary, "matchGuid": if ambiguous_guid {None} else {game_guid}});
+    if let Some((_, blue, orange)) = team_sizes
+        .iter()
+        .enumerate()
+        .flat_map(|(blue, row)| {
+            row.iter()
+                .enumerate()
+                .map(move |(orange, n)| (*n, blue, orange))
+        })
+        .filter(|(n, _, _)| *n > 0)
+        .max()
+    {
+        output["BlueCount"] = json!(blue);
+        output["OrangeCount"] = json!(orange);
+    }
+    let mut bytes = serde_json::to_vec(&output).map_err(|_| UNSUPPORTED)?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        if !has_score {
+            return Err(LIMIT);
+        }
+        output["points"] = json!([]);
+        bytes = serde_json::to_vec(&output).map_err(|_| UNSUPPORTED)?;
     }
     io::stdout()
         .lock()
-        .write_all(&output)
+        .write_all(&bytes)
         .map_err(|_| UNSUPPORTED)
 }
 
@@ -293,6 +495,67 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovers_only_crc_valid_bounded_headers_when_body_is_missing_or_oversized() {
+        let mut header = Vec::new();
+        header.extend_from_slice(&864_i32.to_le_bytes());
+        header.extend_from_slice(&17_i32.to_le_bytes());
+        for name in [b"Replay_Soccar_TA\0".as_slice(), b"None\0"] {
+            header.extend_from_slice(&(name.len() as i32).to_le_bytes());
+            header.extend_from_slice(name);
+        }
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(header.len() as i32).to_le_bytes());
+        bytes.extend_from_slice(&boxcars::crc::calc_crc(&header).to_le_bytes());
+        bytes.extend_from_slice(&header);
+        for size in [bytes.len() as u64, 1_000_000_000] {
+            let (replay, oversized) = read_replay(io::Cursor::new(&bytes), size).unwrap();
+            assert_eq!(replay.game_type, "Replay_Soccar_TA");
+            assert!(replay.network_frames.is_none());
+            assert_eq!(oversized, size == 1_000_000_000);
+        }
+        bytes[4] ^= 1;
+        assert_eq!(
+            read_replay(io::Cursor::new(&bytes), 32).unwrap_err(),
+            UNSUPPORTED
+        );
+        bytes[..4].copy_from_slice(&3_000_000_i32.to_le_bytes());
+        assert_eq!(
+            read_replay(io::Cursor::new(&bytes), 1_000_000_000).unwrap_err(),
+            LIMIT
+        );
+    }
+
+    #[test]
+    fn headers_require_unique_platform_identity_and_copy_only_measured_fields() {
+        let steam = 76561198000000000;
+        let owner = "Steam|76561198000000000|0";
+        let row = vec![
+            (
+                "Platform".into(),
+                HeaderProp::Byte {
+                    kind: "OnlinePlatform".into(),
+                    value: Some("OnlinePlatform_Steam".into()),
+                },
+            ),
+            ("OnlineID".into(), HeaderProp::QWord(steam)),
+            ("Name".into(), HeaderProp::Str(owner.into())),
+            ("Score".into(), HeaderProp::Int(141)),
+            ("Shots".into(), HeaderProp::Int(0)),
+            ("Saves".into(), HeaderProp::Int(-1)),
+            ("Team".into(), HeaderProp::Int(1)),
+        ];
+        let rows = vec![row.clone()];
+        let mut score = json!({});
+        merge_header_score(&mut score, own_header(owner, &rows).unwrap());
+        assert_eq!(score, json!({"Score":141,"Shots":0,"TeamNum":1}));
+        assert!(own_header("Steam|76561198000000001|0", &rows).is_none());
+        assert!(own_header("Steam|76561198000000000|1", &rows).is_none());
+        assert!(own_header(owner, &[row.clone(), row.clone()]).is_none());
+        let mut guest = row;
+        guest.push(("LocalId".into(), HeaderProp::Int(1)));
+        assert!(own_header(owner, &[guest]).is_none());
+    }
     #[test]
     fn matches_only_the_paired_primary_platform_account() {
         let epic = RemoteId::Epic("AABB00112233445566778899CCDDEEFF".to_owned());

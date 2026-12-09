@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$sources = 'PrivateSync.cs','ReplayUpload.cs','CaptureOutbox.cs','CaptureCleanup.cs' | ForEach-Object { Join-Path $PSScriptRoot "..\$_" }
+$sources = 'PrivateSync.cs','ReplayUpload.cs','MatchIdentity.cs','CaptureOutbox.cs','CaptureCleanup.cs' | ForEach-Object { Join-Path $PSScriptRoot "..\$_" }
 $sources += 'OutboxTests.cs','CaptureCleanupTests.cs','ReplayUploadTests.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 Add-Type -Path $sources -ReferencedAssemblies System,System.Core,System.Web.Extensions,System.Security,System.Net.Http
 $root = Join-Path ([IO.Path]::GetTempPath()) ('norm-sync-' + [guid]::NewGuid())
@@ -136,7 +136,13 @@ try {
     $rejected = [guid]::NewGuid().ToString('D')
     Match $rejected
     WaitFor { Test-Path $retry } 'rate limit'
+    WaitFor { $sync.StatusMessage -like '*will retry*' } 'persisted 429 deadline'
+    $sync.Dispose()
+    $sync = $null
     Mode 'ok'
+    $sync = New-TestSync $owner
+    Start-Sleep -Milliseconds 1300
+    if (@((V2 'pull' @{}).items).Count -ne 0) { throw 'Restart bypassed the relay Retry-After deadline' }
     WaitFor { @((V2 'pull' @{}).items).Count -eq 1 } 'retry after 429'
     $batch = @((V2 'pull' @{}).items)[0]
     [void](V2 'ack' @{items=@(@{id=$batch.id;link=$link;status='rejected'})})
@@ -192,6 +198,39 @@ try {
     $sync.PairAsync("$origin $(Code)", $owner).GetAwaiter().GetResult()
     $sync.UnpairAsync().GetAwaiter().GetResult()
     if ($sync.PairedPlayerId -or (Test-Path $key)) { throw 'Manual unpair did not clear pairing' }
+    $sync.Dispose()
+    $sync = $null
+    $bulkState = Join-Path $root 'backlog'
+    $bulkDir = Join-Path $bulkState 'private-sync'
+    $bulkLog = Join-Path $root 'backlog-puts'
+    Mode 'backlog-old-relay'
+    [NormCompanion.OutboxTests]::SeedReplayBacklog($bulkState,$origin)
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -Filter '*.sent').Count -eq 8 } 'bounded replay catch-up'
+    Start-Sleep -Milliseconds 350
+    if (@(Get-Content $bulkLog).Count -ne 8 -or @(Get-Content (Join-Path $root 'deferred-summary')).Count -ne 1 -or
+        $sync.StatusMessage -notlike '*57 queued for upload*8 awaiting confirmation*') {
+        throw 'Replay backlog exceeded its window or reported the wrong pending counts'
+    }
+    $live = [guid]::NewGuid().ToString('D')
+    $sync.RecordWritten($live, 0, (@{kind='start';session=$live;version=1;utc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Compress))
+    WaitFor { @(Get-Content $bulkLog).Count -eq 9 } 'live recording used a reserved slot'
+    if (@(Get-Content $bulkLog)[8] -notlike '/v2/batches/*') { throw 'Replay backlog blocked the live recording' }
+    $sync.Dispose()
+    $sync = $null
+    Mode 'backlog-old-host'
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor {
+        $requests = @(Get-Content $bulkLog)
+        @($requests -like '/v2/replay-batches/*').Count -eq 53 -and @($requests -like '/v3/replay-batches/*').Count -eq 6
+    } 'position uploads drained while the old host left scoreboards pending'
+    Mode 'backlog-drain'
+    WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -File | Where-Object Extension -in '.gz','.sent','.committed').Count -eq 0 } 'all 65 replays confirmed'
+    $uploads = @(Get-Content $bulkLog)
+    if ($uploads.Count -ne 66 -or @($uploads | Sort-Object -Unique).Count -ne 66 -or
+        @($uploads -like '/v2/replay-batches/*').Count -ne 53 -or @($uploads -like '/v3/replay-batches/*').Count -ne 12) {
+        throw 'Replay upgrade lost, misrouted, or duplicated an upload'
+    }
     [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))
     [NormCompanion.CaptureCleanupTests]::Run((Join-Path $root 'cleanup'))
     'Windows private sync passed cross-game batching, confirmed recording cleanup, durable receipts, migrations and 120 Hz buffering.'

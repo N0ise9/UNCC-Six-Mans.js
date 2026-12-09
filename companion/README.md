@@ -18,7 +18,7 @@ With **Record on this PC**, match files stay in **Open capture folder** until yo
 
 Choose **Open server analytics** under **Discord sync** in the paired companion. Any member of a stats-enabled server can also run `/rl analytics` in Discord, including members who have never installed the app. The personal link opens that server's dashboard. To visit another server, run the command there.
 
-Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Partial recordings count through the last observed scoreboard. Each rate shows how much usable data went into it.
+Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Recent games identify scoreboards from saved replays and games with both sources. Each rate shows how much usable data went into it.
 
 The **Play style** tab uses one active car sample per recorded second so players at different capture rates can compare boost and movement. Contact measurements and credited events come from the game feed. The overview suggests practice drills when there is enough evidence. The **What if?** tab lets you change shot volume, conversion or time spent low on boost and see the projected change over a fixed amount of play.
 
@@ -30,7 +30,7 @@ The default capture rate is **120 Hz**. To change it, open **More options** → 
 
 If the companion doesn’t start recording while you’re in a match, check its status. If it reports a stats port error, close Rocket League and choose its config again. The companion checks for available ports and remembers the file you chose. Start Rocket League again and look for your player in the roster. A paired account starts recording when it appears. For local-only recording, choose **Use selected player**.
 
-Leaving before the game ends saves a partial recording. Totals use the latest observed scoreboard per game, so an early exit may miss later events. When the exporter provides a match ID, an installation-specific, player-specific key joins recordings across reconnects. When the game omits that ID, each recording counts separately. Client-provided stats are suitable for personal history. The feed and the selected identity are not signed by Epic.
+Leaving before the game ends saves a partial recording. Totals use the latest live scoreboard per game. A matched saved replay fills missing counters, including when the live recording has no scoreboard. A counter already measured live keeps its observed value, so an early exit can leave it below the final total. When the exporter provides a match ID, an installation-specific, player-specific key joins recordings across reconnects. When live and replay captures have no shared game ID, they can appear as separate games. Timestamps alone cannot reliably identify a match. Client-provided stats are suitable for personal history. The feed and the selected identity are not signed by Epic.
 
 New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-rate capture preserves each received state update and supported event for the selected player. Some measurements, including car speed and boost, depend on which fields the game exposes. Paired apps group new records across games into roughly five-minute uploads. Recent play can take about six minutes to appear in Discord on a healthy connection. Sync can take longer while recovering from an outage.
 
@@ -40,9 +40,11 @@ The replay-save shortcut and automatic import both start on when you pair a Stea
 
 The companion watches the Windows Documents replay folders used by Steam and Epic and catches up after a restart. Use **Choose replay files…** to import an older save or a file in a different folder. The original replay stays on the PC.
 
+After upgrading from a positions-only companion, previously imported saves still in those folders are checked once for a scoreboard. For a save you imported from elsewhere, select it again. A file over 32 MiB or one with unreadable movement data can still supply a scoreboard if its intact header identifies your account and contains stats. **Saved replays** shows which data was queued and identifies a file that could not be imported.
+
 In Rocket League, use **Save Replay** during the game or save an available replay later from **Profile → Match History**. Match History covers the latest 20 matches within the past 30 days. [Rocket League’s Match History guide](https://www.rocketleague.com/news/introducing-rocket-league-match-history-and-player-profiles)
 
-The companion reads the linked primary Steam or Epic player and uploads movement at up to four samples per second, with available car and ball physics, steering, throttle, jump and dodge data. Some replay versions omit individual fields. Legacy saves use their local save date to approximate the match time. Opening a replay again on the same pairing does not add another copy. Replay imports use the normal sync budget and wait for a replay-capable Norm host. They contribute field positions without adding scoreboard games, results, or MMR.
+The companion reads the linked primary Steam or Epic player and uploads movement at up to four samples per second, with available car and ball physics, steering, throttle, jump and dodge data. Some replay versions omit individual fields. Legacy saves use their local save date to approximate the match time. Opening a replay again on the same pairing does not add another copy. Replay imports use the normal sync budget and wait for a replay-capable Norm host. When the replay identifies the linked player, Norm can also recover their score, goals, shots, saves and assists. A shared game key combines matching live and replay scoreboards into one game. Missing counters stay unknown. A replay alone leaves the finish unconfirmed. Verified finishes and official match reporting still come from their usual sources.
 
 Open **Field map** in server analytics to switch between credited ball contacts, located boost pickups, time on the pitch and rotation paths. Time and paths require recorded car coordinates. Each player attacks toward the same end of the displayed pitch. The map labels the source and amount of data available.
 
@@ -56,11 +58,12 @@ For a new installation, generate separate random passwords for `NORM_STATS_ADMIN
 docker compose --env-file data/rocket-stats/database.env -f companion/database/compose.yaml up -d --wait
 ```
 
-The init scripts run on first boot with an empty stats volume. For an existing stats database already using profile names, apply both analytics migrations in order before starting the updated Norm. Both scripts support repeat runs.
+The init scripts run on first boot with an empty stats volume. For an existing stats database already using profile names, apply the analytics and replay migrations in order before starting the updated Norm. Each script supports repeat runs.
 
 ```powershell
 Get-Content -Raw companion/database/07-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/08-field-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/09-replay-scoreboards.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
@@ -76,7 +79,7 @@ NORM_COMPANION_DOWNLOAD_URL=https://stats.example.org/companion
 
 From a configured, enabled server, a **Bot Admin** can run `/rl inspect password:<value>` with the host's existing `PRISMA_STUDIO_PASSWORD`. Norm opens Prisma Studio on the machine running the bot. The database is shared across guilds. The Discord reply is private and contains no player data.
 
-In the `norm_stats` schema, find a player in `members` by `guild_id`, `discord_username`, or `discord_id`. For a linked Steam account, `steam_name` is the last available Steam profile name and `player_id` contains the Steam ID. Names can change. Use the member row's stable `id` to filter `capture_summaries` by `member_id` for the last observed scoreboard, sample time, and completion flag. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
+In the `norm_stats` schema, find a player in `members` by `guild_id`, `discord_username`, or `discord_id`. For a linked Steam account, `steam_name` is the last available Steam profile name and `player_id` contains the Steam ID. Names can change. Use the member row's stable `id` to filter `capture_summaries` by `member_id` for the last live scoreboard, sample time, and completion flag. The replay-derived scoreboard and replay start time are in `replay_summaries` under the same member ID. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
 
 Norm gets Discord usernames from Discord and looks up Steam names using the linked primary Steam ID. Existing pairings pick up names in the background. Players can keep using the same companion. If a name is unavailable, the ID still identifies the account. The host can optionally set `STEAM_WEB_API_KEY` to use Valve's player summaries API. Without a key, Norm checks the public Steam Community profile.
 
@@ -106,7 +109,7 @@ Get-Content -Raw companion/database/05-self-reported.sql | docker exec -i NormPl
 Get-Content -Raw companion/database/06-profile-names.sql | docker exec -i NormPlayerStats psql -X -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
-Thirty continuously active devices produce 8,640 five-minute uploads in a day when each interval fits in a single batch. The Worker budgets new batches per UTC day across the account's relay installation and limits queued bytes. The companion splits oversized batches and retains pending uploads on disk through outages, subject to available disk space. Norm checks the relay once a minute and drains additional pages when a backlog exists. Monitor **Workers & Pages** for request/CPU metrics and **D1** for actual rows read, rows written, and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
+Thirty continuously active devices produce 8,640 five-minute live uploads in a day when each interval fits in a single batch. Replays share the same limits of 480 new batches per device and 10,000 installation-wide per UTC day. A companion with a backlog can send a batch every eight seconds while space is available. It reserves room for live play and shows how many batches are waiting for Norm to confirm. Norm checks the relay once a minute and drains additional pages when a backlog exists. Monitor **Workers & Pages** for request/CPU metrics and **D1** for actual rows read, rows written, and storage. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)
 
 ### Optional Epic sign-in
 

@@ -49,7 +49,7 @@ export class RocketPlaystyleWindow {
 
   observe(entry: CaptureEntry): void {
     const { capture, record, seq } = entry;
-    if (record.kind === "replayPosition") return;
+    if (record.kind === "replayPosition" || record.kind === "replaySummary") return;
     this.recordings.add(capture);
     if (record.kind === "start") this.starts.add(capture);
     if (record.kind === "end") this.ends.set(capture, record.partial === true);
@@ -209,7 +209,7 @@ export async function readRocketPlaystyle(pool: Pool, guild: string, user: strin
     `
     SELECT r.capture, r.seq, r.payload AS record FROM norm_stats.records r
     JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2
-      AND r.payload->>'kind' IS DISTINCT FROM 'replayPosition'
+      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary')
     ORDER BY (r.payload->>'utc')::timestamptz DESC, r.capture, r.seq DESC LIMIT 2000`,
     [guild, user]
   );

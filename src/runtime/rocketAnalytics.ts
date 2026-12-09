@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { analyticsIndexPending, emptyAnalyticsStyle, readAnalyticsTelemetry } from "./analyticsTelemetry";
+import { scoreboardCounters as counters, scoreboardCtes } from "./rocketScoreboards";
 
-const counters = ["goals", "shots", "assists", "saves", "touches", "demos", "score"] as const;
 const monthlyCounters = ["goals", "shots", "assists", "saves"] as const;
 type Counter = typeof counters[number];
 type Counts = Record<Counter, number | null>;
@@ -11,7 +11,10 @@ type Window = {
   reported: Record<Counter, number>;
   shooting: { goals: number; shots: number; games: number };
 };
-type Game = Counts & { at: string; finished: boolean };
+type Game = Counts & {
+  at: string; finished: boolean; source: "live" | "replay" | "both";
+  replay: { arena?: string; blue?: number; orange?: number; durationMs?: number } | null;
+};
 type Month = Record<typeof monthlyCounters[number], number | null> & {
   month: string;
   games: number;
@@ -26,14 +29,6 @@ type PlayerScoreboard = {
   months: Month[];
 };
 
-// Keep filter windows on UTC calendar days. All scoreboard calculations use a player's last observed
-// scoreboard per game, including early exits. A missing counter has neither a zero nor a denominator.
-function counterColumn(key: Counter) {
-  const field = key[0].toUpperCase() + key.slice(1);
-  const value = `(scoreboard->>'${field}')::numeric`;
-  return `CASE WHEN jsonb_typeof(scoreboard->'${field}')='number' THEN
-    CASE WHEN ${value} >= 0 AND trunc(${value})=${value} THEN ${value} END END AS ${key}`;
-}
 function fields(keys: readonly Counter[], select: (key: Counter) => string) {
   return keys.map(key => `'${key}', ${select(key)}`).join(", ");
 }
@@ -42,34 +37,8 @@ const scoreboardSql = `
 WITH members AS (
   SELECT id,discord_id,discord_username,steam_name
   FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
-), segments AS (
-  SELECT a.member_id,a.capture,lower(opening.payload->>'gameKey') AS game_key,
-    latest.sample_at,latest.seq,latest.scoreboard,
-    EXISTS (SELECT FROM norm_stats.records r WHERE r.member_id=a.member_id AND r.capture=a.capture
-      AND r.payload->>'kind'='end' AND r.payload->>'partial'='false') AS finished,0 AS source
-  FROM norm_stats.analytics_legacy a JOIN members m ON a.member_id=m.id
-  LEFT JOIN norm_stats.records opening ON opening.member_id=a.member_id AND opening.capture=a.capture
-    AND opening.seq=0 AND opening.payload->>'kind'='start'
-  LEFT JOIN LATERAL (
-    SELECT (r.payload->>'utc')::timestamptz AS sample_at,r.seq,r.payload->'self' AS scoreboard
-    FROM norm_stats.records r WHERE r.member_id=a.member_id AND r.capture=a.capture AND r.payload->>'kind'='sample'
-    ORDER BY r.seq DESC LIMIT 1
-  ) latest ON true
-  UNION ALL
-  SELECT member_id,capture,game_key::text,sample_at,seq,scoreboard,finished,1 AS source
-  FROM norm_stats.capture_summaries JOIN members ON member_id=members.id
-), keyed AS (
-  SELECT *,coalesce(max(game_key) OVER (PARTITION BY member_id,capture),capture::text) AS game
-  FROM segments
-), latest AS (
-  SELECT DISTINCT ON (member_id,game) member_id,game,sample_at,scoreboard,
-    coalesce(bool_or(finished) OVER (PARTITION BY member_id,game),false) AS finished
-  FROM keyed
-  ORDER BY member_id,game,sample_at DESC NULLS LAST,seq DESC NULLS LAST,source DESC,capture
-), games AS (
-  SELECT member_id,game,sample_at,(sample_at AT TIME ZONE 'UTC')::date AS day,finished,
-    ${counters.map(counterColumn).join(", ")}
-  FROM latest WHERE scoreboard IS NOT NULL AND sample_at <= $2::timestamptz
+), ${scoreboardCtes}, games AS (
+  SELECT *, (sample_at AT TIME ZONE 'UTC')::date AS day FROM game_scores WHERE sample_at <= $2::timestamptz
 ), periods(period,days) AS (VALUES ('all',NULL::integer),('week',7),('month',30),('quarter',90)),
 period_totals AS (
   SELECT m.id,p.period,jsonb_build_object(
@@ -89,7 +58,7 @@ period_totals AS (
 ), recent AS (
   SELECT member_id,max(sample_at) AS latest_at,jsonb_agg(jsonb_build_object(
     'at',to_char(sample_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-    'finished',finished,${fields(counters, key => key)}) ORDER BY row_number) AS recent
+    'finished',finished,'source',source,'replay',context,${fields(counters, key => key)}) ORDER BY row_number) AS recent
   FROM numbered WHERE row_number <= 12 GROUP BY member_id
 ), months AS (
   SELECT member_id,to_char(day,'YYYY-MM') AS month,jsonb_build_object('month',to_char(day,'YYYY-MM'),

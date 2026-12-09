@@ -20,16 +20,18 @@ namespace NormCompanion
             }
         }
 
-        internal bool QueueReplay(string expectedPlayerId, string expectedPairingId, string replayJson)
+        internal string QueueReplay(string expectedPlayerId, string expectedPairingId, string replayJson)
         {
-            lock (gate) if (expectedPairingId == null || expectedPairingId != ReplayPairingId || expectedPlayerId != owner) return false;
-            string captureId;
-            byte[] lines = ReplayUpload.Encode(expectedPlayerId, replayJson, out captureId);
+            lock (gate) if (expectedPairingId == null || expectedPairingId != ReplayPairingId || expectedPlayerId != owner) return null;
+            var keyPath = Path.Combine(Path.GetDirectoryName(directory), "game-key.dpapi");
+            var archive = ReplayUpload.Encode(expectedPlayerId, replayJson, keyPath);
             lock (gate)
             {
-                if (expectedPairingId != ReplayPairingId || expectedPlayerId != owner || queue == null) return false;
-                queue.QueueReplay(captureId, lines);
-                return true;
+                if (expectedPairingId != ReplayPairingId || expectedPlayerId != owner || queue == null) return null;
+                if (archive.Summary != null) queue.QueueReplay(archive.Capture, archive.Summary, true);
+                if (archive.Positions.Length > 0) queue.QueueReplay(archive.Capture, archive.Positions);
+                if (archive.Summary == null) return "Positions queued for sync.";
+                return archive.Positions.Length > 0 ? "Scoreboard and positions queued for sync." : "Scoreboard queued for sync.";
             }
         }
     }
@@ -83,21 +85,55 @@ namespace NormCompanion
             return DateTime.SpecifyKind(saved,DateTimeKind.Local).ToUniversalTime().AddMilliseconds(-durationMs);
         }
 
-        internal static byte[] Encode(string player, string json, out string capture)
+        internal sealed class Archive
+        {
+            public string Capture;
+            public byte[] Positions, Summary;
+        }
+
+        internal static Archive Encode(string player, string json, string keyPath)
         {
             var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024, RecursionLimit = 12 };
             var replay = serializer.DeserializeObject(json) as IDictionary<string,object>;
             Guid replayId;
             var points = Field(replay,"points") as IList;
-            if (points == null || points.Count == 0 || points.Count > 20000 ||
+            if (points == null || points.Count > 20000 ||
                 !Guid.TryParse(Field(replay,"id") as string, out replayId) || replayId == Guid.Empty)
                 throw new InvalidDataException("Unrecognized replay data.");
             var arena = Field(replay,"arena") as string;
             if (arena == null || !(arena == "Unknown" || Regex.IsMatch(arena, @"\A[A-Za-z0-9_]{1,64}_[pP]\z")))
                 throw new InvalidDataException("Invalid replay arena.");
-            var duration = Integer(Field(replay,"durationMs") ?? Field(points[points.Count-1] as IDictionary<string,object>,"ms"),0,MaxMs);
+            var durationValue = Field(replay,"durationMs");
+            if (durationValue == null && points.Count > 0) durationValue = Field(points[points.Count-1] as IDictionary<string,object>,"ms");
+            var duration = durationValue == null ? 0 : Integer(durationValue,0,MaxMs);
+            if (durationValue == null && Field(replay,"startEpoch") == null)
+                throw new InvalidDataException("Replay has no usable start time.");
             var start = Start(replay,duration);
-            capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
+            var capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
+            var archive = new Archive { Capture = capture };
+            var rawSummary = Field(replay, "summary") as IDictionary<string,object>;
+            var scoreboard = new Dictionary<string,object>();
+            foreach (var key in new[] {"Score","Goals","Shots","Assists","Saves"})
+                if (Field(rawSummary,key) != null) scoreboard.Add(key,Integer(rawSummary[key],0,10000000));
+            if (scoreboard.Count > 0)
+            {
+                if (Field(rawSummary,"TeamNum") != null) scoreboard.Add("TeamNum",Integer(rawSummary["TeamNum"],0,1));
+                var record = new Dictionary<string,object> {
+                    {"kind","replaySummary"}, {"utc",start.ToString("O", CultureInfo.InvariantCulture)},
+                    {"self",scoreboard}, {"Arena",arena}
+                };
+                if (durationValue != null) record.Add("durationMs",duration);
+                foreach (var key in new[] {"BlueCount","OrangeCount"})
+                    if (Field(replay,key) != null) record.Add(key,Integer(replay[key],1,8));
+                Guid game;
+                if (Guid.TryParse(Field(replay,"matchGuid") as string, out game) && game != Guid.Empty)
+                {
+                    string gameKey = MatchIdentity.Derive(keyPath,player,game.ToString("D"));
+                    if (gameKey != null) record.Add("gameKey",gameKey);
+                }
+                archive.Summary = Encoding.UTF8.GetBytes(serializer.Serialize(new { capture, seq = Int32.MaxValue, record }) + "\n");
+            }
+            else if (points.Count == 0) throw new InvalidDataException("Replay has no player stats or positions.");
             long previous = -1;
             using (var buffer = new MemoryStream())
             using (var writer = new StreamWriter(buffer,new UTF8Encoding(false),65536,true))
@@ -127,7 +163,8 @@ namespace NormCompanion
                 }
                 writer.Flush();
                 if (buffer.Length > CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay is too large to sync.");
-                return buffer.ToArray();
+                archive.Positions = buffer.ToArray();
+                return archive;
             }
         }
     }

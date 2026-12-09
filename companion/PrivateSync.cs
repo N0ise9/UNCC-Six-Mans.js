@@ -30,6 +30,7 @@ namespace NormCompanion
         private readonly string directory, credentialPath;
         private CaptureOutbox queue;
         private readonly TimeSpan window, uploadInterval, receiptInterval;
+        private const int PendingSummaryLimit = 6, PendingReplayLimit = 8, PendingTotalLimit = 10;
         private readonly int tickMilliseconds;
         private bool localLoss;
         private static readonly char[] Newlines = { '\n', '\r' };
@@ -38,8 +39,8 @@ namespace NormCompanion
         private Device device;
         private string receiptCursor;
         private string owner, capture;
-        private DateTime nextUpload, nextReceipt, retryAfter;
-        private bool pairing, disposed;
+        private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck;
+        private bool pairing, disposed, preferSummary = true;
         private string message = "Private sync is off.";
 
         private sealed class Device
@@ -73,8 +74,10 @@ namespace NormCompanion
                 lock (gate)
                 {
                     string detail = "";
-                    if (queue != null && queue.Ready.Count + queue.Raw.Count > 1)
-                        detail += " Upload backlog: " + (queue.Ready.Count + queue.Raw.Count) + " batches.";
+                    if (queue != null && queue.Ready.Count + queue.Raw.Count > 0)
+                        detail += " " + (queue.Ready.Count + queue.Raw.Count) + " queued for upload.";
+                    if (queue != null && queue.Sent.Count > 0)
+                        detail += " " + queue.Sent.Count + " awaiting confirmation.";
                     if (queue != null && queue.Rejected > 0)
                         detail += " " + queue.Rejected + " rejected batches retained locally.";
                     if (localLoss || (queue != null && queue.Damaged))
@@ -85,7 +88,7 @@ namespace NormCompanion
         }
 
         public PrivateSync(string stateDirectory, string currentPlayerId)
-            : this(stateDirectory, currentPlayerId, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(4),
+            : this(stateDirectory, currentPlayerId, TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(8),
                    TimeSpan.FromMinutes(5), 1000) { }
 
         // Short intervals in native integration tests exercise the same durable on-disk states.
@@ -345,21 +348,51 @@ namespace NormCompanion
                 owner = saved.Owner;
                 device = saved;
                 queue = new CaptureOutbox(directory, saved.Id, window);
-                string pace = Path.Combine(directory, saved.Id + ".pace");
-                long ticks;
-                if (File.Exists(pace) && Int64.TryParse(File.ReadAllText(pace), out ticks) &&
-                    ticks > 0 && ticks < DateTime.MaxValue.Ticks)
-                {
-                    DateTime due = new DateTime(ticks, DateTimeKind.Utc);
-                    nextUpload = due < DateTime.UtcNow + uploadInterval ? due : DateTime.UtcNow + uploadInterval;
-                }
+                DateTime due = ReadDue(saved, ".pace");
+                DateTime maxPace = DateTime.UtcNow + uploadInterval;
+                nextUpload = due < maxPace ? due : maxPace; // Migrate the previous four-minute spacing.
+                retryAfter = ReadDue(saved, ".backoff");
                 localLoss = File.Exists(Path.Combine(directory, "trimmed"));
                 message = saved.SelfReported ? "Paired with your self-reported Epic ID." : "Private sync is paired.";
+                if (retryAfter > DateTime.UtcNow) message = RetryMessage();
             }
             catch (Exception)
             {
                 message = "Could not restore private sync. Queued data remains on disk. Check storage permissions.";
             }
+        }
+
+        private DateTime ReadDue(Device active, string extension)
+        {
+            string path = Path.Combine(directory, active.Id + extension);
+            long ticks;
+            return File.Exists(path) && Int64.TryParse(File.ReadAllText(path), out ticks) &&
+                ticks > 0 && ticks < DateTime.MaxValue.Ticks ? new DateTime(ticks, DateTimeKind.Utc) : DateTime.MinValue;
+        }
+
+        private void SaveDue(Device active, string extension, DateTime due)
+        {
+            string path = Path.Combine(directory, active.Id + extension);
+            string temp = path + ".tmp";
+            File.WriteAllText(temp, due.Ticks.ToString(CultureInfo.InvariantCulture));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+
+        private string NextBatch(Device active, DateTime now)
+        {
+            if (now < retryAfter || now < nextUpload || queue.Sent.Count >= PendingTotalLimit) return null;
+            // Live filenames start with a timestamp and sort ahead of replay files.
+            string candidate = queue.Ready.Min;
+            if (candidate == null || !CaptureOutbox.IsReplay(candidate)) return candidate;
+            if (queue.Sent.Count >= PendingReplayLimit) return null;
+            // While a host awaits its scoreboard upgrade, position and live uploads can still progress.
+            if (now < nextSummaryCheck || queue.Sent.Count(CaptureOutbox.IsReplaySummary) >= PendingSummaryLimit)
+                return CaptureOutbox.IsReplaySummary(candidate) ? null : candidate;
+            if (!preferSummary || CaptureOutbox.IsReplaySummary(candidate)) return candidate;
+            // Alternate new scoreboard work with position-only files left by older versions.
+            string prefix = Path.Combine(directory, active.Id + "-replay-summary-");
+            return queue.Ready.GetViewBetween(prefix, prefix + "\uffff").Min ?? candidate;
         }
 
         private async Task RunAsync()
@@ -373,7 +406,7 @@ namespace NormCompanion
                 CancellationToken token = lifetime.Token;
                 try
                 {
-                    string raw = null, upload = null;
+                    string raw = null;
                     List<string> sent = null;
                     lock (gate)
                     {
@@ -385,24 +418,17 @@ namespace NormCompanion
                             DateTime now = DateTime.UtcNow;
                             queue.Tick(now);
                             raw = queue.Raw.FirstOrDefault();
-                            if (now >= retryAfter)
+                            var interval = receiptInterval;
+                            if (queue.Raw.Count + queue.Ready.Count > 0 && interval > TimeSpan.FromMinutes(1))
+                                interval = TimeSpan.FromMinutes(1);
+                            if (now >= retryAfter && now - lastReceipt >= interval && queue.Sent.Count > 0)
                             {
-                                if (now >= nextReceipt && queue.Sent.Count > 0)
-                                {
-                                    // Rotate the cursor so an old still-pending upload cannot starve later receipts.
-                                    sent = queue.Sent.Where(p => String.CompareOrdinal(p, receiptCursor) > 0)
-                                        .Concat(queue.Sent.Where(p => String.CompareOrdinal(p, receiptCursor) <= 0))
-                                        .Take(48).ToList();
-                                    receiptCursor = sent.Last();
-                                    nextReceipt = now + receiptInterval;
-                                }
-                                if (now >= nextUpload && queue.Ready.Count > 0)
-                                {
-                                    upload = queue.Ready.Min;
-                                    nextUpload = now + uploadInterval;
-                                    File.WriteAllText(Path.Combine(directory, active.Id + ".pace"),
-                                        nextUpload.Ticks.ToString(CultureInfo.InvariantCulture));
-                                }
+                                // Rotate the cursor so an old still-pending upload cannot starve later receipts.
+                                sent = queue.Sent.Where(p => String.CompareOrdinal(p, receiptCursor) > 0)
+                                    .Concat(queue.Sent.Where(p => String.CompareOrdinal(p, receiptCursor) <= 0))
+                                    .Take(48).ToList();
+                                receiptCursor = sent.Last();
+                                lastReceipt = now;
                             }
                         }
                     }
@@ -421,14 +447,27 @@ namespace NormCompanion
                     if (sent != null)
                     {
                         await ReceiptsAsync(active, sent, token).ConfigureAwait(false);
-                        failures = 0;
+                    }
+                    string upload = null;
+                    lock (gate)
+                    {
+                        DateTime now = DateTime.UtcNow;
+                        if (activeQueue != null && active == device && !disposed)
+                        {
+                            upload = NextBatch(active, now);
+                            if (upload != null)
+                            {
+                                nextUpload = now + uploadInterval;
+                                SaveDue(active, ".pace", nextUpload);
+                            }
+                        }
                     }
                     if (upload != null)
                     {
                         token.ThrowIfCancellationRequested();
                         await UploadAsync(active, upload, token).ConfigureAwait(false);
-                        failures = 0;
                     }
+                    if (upload != null || sent != null) failures = 0;
                 }
                 catch (OperationCanceledException) { if (!token.IsCancellationRequested) Retry(active, ++failures); }
                 catch (Exception) { Retry(active, ++failures); }
@@ -464,9 +503,14 @@ namespace NormCompanion
                 if (active == null || active != device || disposed) return;
                 DateTime nextTry = DateTime.UtcNow.AddSeconds(Math.Min(300, 1 << Math.Min(failures, 9)));
                 if (nextTry > retryAfter) retryAfter = nextTry;
-                message = "Sync is waiting to retry. Unconfirmed batches are retained on this PC.";
+                try { SaveDue(active, ".backoff", retryAfter); }
+                catch (IOException) { /* Keep the in-memory deadline if disk storage is unavailable. */ }
+                catch (UnauthorizedAccessException) { }
+                message = RetryMessage();
             }
         }
+
+        private string RetryMessage() { return "Sync will retry at " + retryAfter.ToLocalTime().ToString("g") + "."; }
 
         private void KnownV2(Device active)
         {
@@ -482,7 +526,7 @@ namespace NormCompanion
             return json;
         }
 
-        private async Task<bool> HandleStatusAsync(Device active, HttpResponseMessage reply)
+        private async Task<bool> HandleStatusAsync(Device active, HttpResponseMessage reply, bool summary = false)
         {
             bool invalidDevice = false;
             if (reply.StatusCode == HttpStatusCode.Unauthorized)
@@ -512,6 +556,12 @@ namespace NormCompanion
                 }
                 if ((int)reply.StatusCode == 404 || (int)reply.StatusCode == 405 || (int)reply.StatusCode == 426)
                 {
+                    if (summary)
+                    {
+                        nextSummaryCheck = DateTime.UtcNow.AddMinutes(15);
+                        message = "Replay scoreboards are queued until the relay supports them.";
+                        return false;
+                    }
                     message = "The relay needs a compatible batch endpoint. Queued batches remain on this PC.";
                     retryAfter = DateTime.UtcNow.AddMinutes(15);
                     return false;
@@ -521,10 +571,11 @@ namespace NormCompanion
                     var header = reply.Headers.RetryAfter;
                     if (header != null)
                     {
-                        TimeSpan delay = header.Delta ?? (header.Date.GetValueOrDefault() - DateTimeOffset.UtcNow);
+                        var now = DateTimeOffset.UtcNow;
+                        TimeSpan delay = header.Delta ?? (header.Date.GetValueOrDefault() - now);
                         if (delay > TimeSpan.Zero)
                         {
-                            var due = DateTime.UtcNow.AddSeconds(Math.Min(delay.TotalSeconds, 86400));
+                            var due = now.UtcDateTime.AddTicks(Math.Min(delay.Ticks, DateTime.MaxValue.Ticks - now.Ticks - 1));
                             if (due > retryAfter) retryAfter = due;
                         }
                     }
@@ -537,11 +588,12 @@ namespace NormCompanion
         {
             var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-            string endpoint = CaptureOutbox.IsReplay(path) ? "/v2/replay-batches/" : "/v2/batches/";
+            string endpoint = CaptureOutbox.IsReplaySummary(path) ? "/v3/replay-batches/" :
+                CaptureOutbox.IsReplay(path) ? "/v2/replay-batches/" : "/v2/batches/";
             using (var reply = await SendContentAsync(new Uri(active.Origin), endpoint + CaptureOutbox.Id(path),
                 HttpMethod.Put, active.Token, body, token).ConfigureAwait(false))
             {
-                if (!await HandleStatusAsync(active, reply).ConfigureAwait(false)) return;
+                if (!await HandleStatusAsync(active, reply, CaptureOutbox.IsReplaySummary(path)).ConfigureAwait(false)) return;
                 int http = (int)reply.StatusCode;
                 string expected = http == 202 ? "pending" : http == 200 ? "committed" : http == 422 ? "rejected" : null;
                 if (expected == null) throw new HttpRequestException("Private upload unavailable.");
@@ -554,7 +606,8 @@ namespace NormCompanion
                     if (active != device || disposed) return;
                     KnownV2(active);
                     queue.Update(path, expected);
-                    if (nextReceipt == DateTime.MinValue) nextReceipt = DateTime.UtcNow + receiptInterval;
+                    if (CaptureOutbox.IsReplay(path)) preferSummary = !CaptureOutbox.IsReplaySummary(path);
+                    if (expected == "pending" && queue.Sent.Count == 1) lastReceipt = DateTime.UtcNow;
                     message = expected == "pending" ? "Batch received by relay. Waiting for Norm to save it." :
                               expected == "committed" ? "Norm confirmed storage of a private batch." :
                               "Norm rejected a batch. Its local copy has been retained.";
@@ -632,7 +685,7 @@ namespace NormCompanion
             if (!Directory.Exists(directory)) return;
             File.Delete(credentialPath);
             File.Delete(Path.Combine(directory, "trimmed"));
-            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "proof", "tmp", "pace", "replayqueued" })
+            foreach (string ext in new[] { "batch", "open", "raw", "gz", "sent", "rejected", "committed", "proof", "tmp", "pace", "backoff", "replayqueued" })
                 foreach (string file in Directory.GetFiles(directory, "*." + ext)) File.Delete(file);
         }
 
@@ -643,7 +696,8 @@ namespace NormCompanion
             device = null;
             capture = receiptCursor = null;
             pairing = localLoss = false;
-            nextUpload = nextReceipt = retryAfter = DateTime.MinValue;
+            nextUpload = lastReceipt = retryAfter = nextSummaryCheck = DateTime.MinValue;
+            preferSummary = true;
             message = status;
             try
             {

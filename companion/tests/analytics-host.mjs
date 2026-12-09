@@ -27,7 +27,8 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
   }
   async function upload(token, entries, replay = false) {
     const bytes = gzipSync(entries.map(entry => JSON.stringify(entry)).join('\n')+'\n');
-    const response = await fetch(origin+(replay ? '/v2/replay-batches/' : '/v2/batches/')+randomUUID(),{method:'PUT',
+    const route = replay === 'summary' ? '/v3/replay-batches/' : replay ? '/v2/replay-batches/' : '/v2/batches/';
+    const response = await fetch(origin+route+randomUUID(),{method:'PUT',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/gzip'},body:bytes});
     assert.equal(response.status,202);
   }
@@ -134,6 +135,35 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.equal(all.events.BallHit,2);
     assert.equal(all.contactSpeedAverage,1100);
     assert.equal(all.highContactPercent,50);
+    // A previously uploaded position track gains its scoreboard when the original replay is re-read.
+    // The host acknowledges retried uploads, but exposes the game and its measured values only once.
+    const matchKey = randomUUID(), anotherLive = randomUUID();
+    const replayBoard = {capture:replayCapture,seq:2147483647,record:{
+      kind:'replaySummary',utc:time(1),gameKey:matchKey,self:{Score:543,Goals:2,Shots:4,Assists:0,Saves:1},
+      Arena:'Stadium_P',durationMs:340000,BlueCount:2,OrangeCount:2
+    }};
+    await upload(peerToken,[replayBoard],'summary');
+    await upload(peerToken,[replayBoard],'summary');
+    const positionsOnlyHost = await json('/v2/admin/pull',{replayPositions:true},key);
+    assert.deepEqual((await positionsOnlyHost.json()).items,[],'An older replay host must leave scoreboards queued');
+    await captureSyncOutput(() => host.syncOnce());
+    const getKeeper = async () => (await buildRocketAnalytics(pool,guild)).players.find(player=>player.id===peer);
+    const recovered = await getKeeper();
+    assert.equal(recovered.windows.week.totals.games,2);
+    assert.equal(recovered.windows.week.totals.finished,0);
+    assert.deepEqual(recovered.windows.week.totals,{games:2,finished:0,score:543,goals:2,shots:5,assists:0,saves:4,touches:null,demos:null});
+    assert.equal(recovered.recent.find(game=>game.source==='replay').at,time(1));
+    assert.deepEqual(recovered.recent.find(game=>game.source==='replay').replay,
+      {arena:'Stadium_P',durationMs:340000,blue:2,orange:2});
+    assert.match(await host.stats(guild,peer),/Saved replays supplied the scoreboard for 1 of these games/);
+    // A late-arriving live capture wins even when its measured counter is zero. Replay fills missing fields.
+    await upload(peerToken,[{capture:anotherLive,seq:0,record:{kind:'start',utc:time(1),version:1,session:anotherLive,gameKey:matchKey}},
+      frame(anotherLive,1,1,300,{Goals:0,Touches:7}),{capture:anotherLive,seq:2,record:{kind:'end',utc:time(1,500),partial:false,reason:'match-ended'}}]);
+    await captureSyncOutput(() => host.syncOnce());
+    const merged = await getKeeper();
+    assert.deepEqual(merged.windows.week.totals,{games:2,finished:1,score:543,goals:0,shots:5,assists:0,saves:4,touches:7,demos:null});
+    assert.equal(merged.recent.find(game=>game.source==='both').finished,true);
+    assert.match(await host.stats(guild,peer),/0 goals · 5 shots · 0 assists · 4 saves/);
     const another = await session(await host.openAnalytics(away,me),away);
     await page(another,away,202);
     await captureSyncOutput(() => host.syncOnce());

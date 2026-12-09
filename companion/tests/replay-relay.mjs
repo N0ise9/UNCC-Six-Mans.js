@@ -20,8 +20,10 @@ test("Cloudflare migration retains pending live rows and byte accounting", () =>
     db.prepare("INSERT INTO links(link,guild,user,player) VALUES(?,?,?,?)").run(link,"g","u","p");
     db.prepare("INSERT INTO pending(link,batch,created,digest,body) VALUES(?,?,?,?,?)").run(link,id,123,"digest",body);
     db.exec(migration("0005_replay_batches.sql"));
+    db.exec(migration("0006_replay_summaries.sql"));
     const row = db.prepare("SELECT * FROM pending WHERE link=? AND batch=?").get(link,id);
     assert.equal(row.replay_only, 0);
+    assert.equal(row.replay_summary, 0);
     assert.deepEqual(Buffer.from(row.body), body);
     assert.equal(db.prepare("SELECT bytes_waiting FROM queue_budget").get().bytes_waiting, body.length);
   } finally { db.close(); }
@@ -33,6 +35,7 @@ test("standalone relay migrates existing live rows on startup and can reopen its
     db.exec("CREATE TABLE links(link TEXT PRIMARY KEY); CREATE TABLE pending(id INTEGER PRIMARY KEY)");
     batchQueue(db);
     db.exec("ALTER TABLE batches DROP COLUMN replay_only");
+    db.exec("ALTER TABLE batches DROP COLUMN replay_summary");
     const id = randomUUID(), link = randomUUID();
     db.prepare("INSERT INTO links VALUES(?)").run(link);
     db.prepare("INSERT INTO batches(link,id,digest,data,updated) VALUES(?,?,?,?,?)").run(link,id,"digest",body,123);
@@ -77,6 +80,12 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     const pull = opts => call("/v2/admin/pull",opts);
     const ack = items => call("/v2/admin/ack",{ items: items.map(({ id,link }) => ({ id,link,status:"committed" })) });
     const fieldIds = Array.from({ length: 9 }, () => randomUUID()), liveId = randomUUID();
+    const summaryDevice = await pair("444444444444444444");
+    const summaryId = randomUUID();
+    const putSummary = (id,token,status) => call("/v3/replay-batches/" + id, body, token, status, "PUT");
+    await putSummary(summaryId,null,401);
+    await putSummary(summaryId,summaryDevice.token,202);
+    await put("replay-batches",summaryId,summaryDevice.token,409);
     assert.equal((await put("replay-batches",fieldIds[0],null,401)).error,"invalid_device");
     for (const id of fieldIds) await put("replay-batches",id,replay.token);
     await put("batches",liveId,live.token);
@@ -104,5 +113,11 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     await ack(last.items);
     assert.deepEqual((await call("/v2/receipts",{ ids:fieldIds },replay.token)).committed,fieldIds);
     assert.equal((await put("replay-batches",fieldIds[0],replay.token,200)).status,"committed");
+    assert.deepEqual((await pull({replayPositions:true,replaySummaries:"true"})).items,[]);
+    assert.deepEqual((await call("/v2/receipts",{ids:[summaryId]},summaryDevice.token)).pending,[summaryId]);
+    const scorePage = await pull({replayPositions:true,replaySummaries:true});
+    assert.deepEqual(scorePage.items.map(row => row.id),[summaryId]);
+    await ack(scorePage.items);
+    assert.equal((await putSummary(summaryId,summaryDevice.token,200)).status,"committed");
   });
 }

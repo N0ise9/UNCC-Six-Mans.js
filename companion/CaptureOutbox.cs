@@ -67,6 +67,10 @@ namespace NormCompanion
         {
             return Path.GetFileName(path).IndexOf("-replay-", StringComparison.Ordinal) >= 0;
         }
+        internal static bool IsReplaySummary(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-summary-", StringComparison.Ordinal) >= 0;
+        }
         internal static string StableId(string name)
         {
             using (var sha = SHA256.Create())
@@ -80,9 +84,9 @@ namespace NormCompanion
             }
         }
 
-        internal void QueueReplay(string captureId, byte[] lines)
+        internal void QueueReplay(string captureId, byte[] lines, bool summary = false)
         {
-            string stem = Path.Combine(directory, prefix + "replay-" + captureId);
+            string stem = Path.Combine(directory, prefix + (summary ? "replay-summary-" : "replay-") + captureId);
             string receipt = stem + ".replayqueued";
             if (File.Exists(receipt)) return;
             string raw = stem + ".raw";

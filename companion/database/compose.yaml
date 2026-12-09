@@ -20,6 +20,7 @@ services:
       - ./06-profile-names.sql:/docker-entrypoint-initdb.d/06-profile-names.sql:ro
       - ./07-analytics.sql:/docker-entrypoint-initdb.d/07-analytics.sql:ro
       - ./08-field-analytics.sql:/docker-entrypoint-initdb.d/08-field-analytics.sql:ro
+      - ./09-replay-scoreboards.sql:/docker-entrypoint-initdb.d/09-replay-scoreboards.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

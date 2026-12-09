@@ -31,6 +31,10 @@ export async function inspectTelemetryBatch(encoded: unknown) {
   if (gzip.length > maxBatchBytes || gzip[0] !== 31 || gzip[1] !== 139) throw new Error("Invalid gzip batch.");
   const raw = await unzip(gzip, { maxOutputLength: maxInflated });
   const captures = new Map<string, CaptureSummary | null>();
+  const replays = new Map<string, {
+    capture: string; game_key?: string; started_at: string; scoreboard: Record<string, unknown>;
+    context: Record<string, unknown>;
+  }>();
   const validated: string[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let offset = 0,
@@ -48,7 +52,19 @@ export async function inspectTelemetryBatch(encoded: unknown) {
       if (captures.size >= 512) throw new Error("Too many captures in one batch.");
       captures.set(capture, null);
     }
-    if (record.kind !== "replayPosition") {
+    if (record.kind === "replaySummary" && object(record.self)) {
+      // Accept one scoreboard per saved replay. Position-only archives from older clients remain valid.
+      if (replays.has(capture)) throw new Error("Duplicate replay scoreboard.");
+      replays.set(capture, {
+        capture,
+        context: {
+          arena: record.Arena, blue: record.BlueCount, durationMs: record.durationMs, orange: record.OrangeCount,
+        },
+        game_key: typeof record.gameKey === "string" ? record.gameKey : undefined,
+        scoreboard: record.self,
+        started_at: record.utc as string,
+      });
+    } else if (record.kind !== "replayPosition") {
       const summary = captures.get(capture) ?? { capture, finished: false, seq: -1 };
       captures.set(capture, summary);
       if (record.kind === "start" && typeof record.gameKey === "string") summary.game_key = record.gameKey;
@@ -70,5 +86,6 @@ export async function inspectTelemetryBatch(encoded: unknown) {
     compressedBytes: gzip.length,
     count,
     hash: createHash("sha256").update(gzip).digest(),
+    replays: [...replays.values()],
   };
 }

@@ -3,6 +3,7 @@ import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
+import { scoreboardCtes } from "./rocketScoreboards";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
 import { indexAnalyticsPage } from "./analyticsTelemetry";
@@ -490,23 +491,14 @@ export class RocketStats {
     if (!this.enabled(guild) || !this.pool) throw new Error("Private stats are disabled.");
     const result = await this.pool.query(
       `
-      WITH member AS (SELECT id,player_id,steam_name FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2),
-      mine AS (SELECT capture, seq, payload FROM norm_stats.records r JOIN member m ON m.id=r.member_id),
-      sessions AS (SELECT capture, coalesce(max(payload->>'gameKey') FILTER (WHERE payload->>'kind'='start'),
-        capture::text) AS game FROM mine GROUP BY capture),
-      summaries AS (SELECT coalesce(c.game_key::text,c.capture::text) AS game, c.*
-        FROM norm_stats.capture_summaries c JOIN member m ON c.member_id=m.id),
-      samples AS (SELECT game, payload->'self' AS s, (payload->>'utc')::timestamptz AS at, seq
-        FROM mine JOIN sessions USING(capture) WHERE payload->>'kind'='sample'
-        UNION ALL SELECT game, scoreboard, sample_at, seq FROM summaries WHERE scoreboard IS NOT NULL),
-      last_sample AS (SELECT DISTINCT ON (game) game,s FROM samples ORDER BY game,at DESC,seq DESC),
-      finished AS (SELECT game FROM mine JOIN sessions USING(capture)
-        WHERE payload->>'kind'='end' AND payload->>'partial'='false'
-        UNION SELECT game FROM summaries WHERE finished)
-      SELECT count(*) AS captures, count(f.game) AS finished, sum((s->>'Goals')::numeric) AS goals,
-        sum((s->>'Shots')::numeric) AS shots, sum((s->>'Assists')::numeric) AS assists, sum((s->>'Saves')::numeric)
-        AS saves, (SELECT player_id FROM member) AS player_id, (SELECT steam_name FROM member) AS steam_name
-        FROM last_sample LEFT JOIN finished f USING(game)`,
+      WITH members AS (SELECT id,player_id,steam_name FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2),
+      ${scoreboardCtes}
+      SELECT count(*) AS captures, count(*) FILTER (WHERE finished) AS finished,
+        count(*) FILTER (WHERE source='replay') AS replay_games,
+        sum(goals) AS goals,sum(shots) AS shots,sum(assists) AS assists,sum(saves) AS saves,
+        sum(score) AS score,sum(touches) AS touches,sum(demos) AS demos,
+        (SELECT player_id FROM members) AS player_id,(SELECT steam_name FROM members) AS steam_name
+      FROM game_scores WHERE sample_at <= now()`,
       [guild, user]
     );
     const r = result.rows[0];
@@ -520,15 +512,18 @@ export class RocketStats {
       playerLabel ? `Recorded Rocket League stats for ${playerLabel}` : "Your recorded Rocket League stats",
       ...steamLine,
       r.captures + " recordings · " + r.finished + " with a recorded finish",
-      (r.goals ?? 0) +
+      (r.goals ?? "unreported") +
         " goals · " +
-        (r.shots ?? 0) +
+        (r.shots ?? "unreported") +
         " shots · " +
-        (r.assists ?? 0) +
+        (r.assists ?? "unreported") +
         " assists · " +
-        (r.saves ?? 0) +
+        (r.saves ?? "unreported") +
         " saves",
-    ].join("\n");
+      [r.score != null && r.score + " score points", r.touches != null && r.touches + " touches",
+        r.demos != null && r.demos + " demos"].filter(Boolean).join(" · "),
+      Number(r.replay_games) && `Saved replays supplied the scoreboard for ${r.replay_games} of these games.`,
+    ].filter(Boolean).join("\n");
   }
 
   // Each batch is acknowledged only after committing. The primary key makes replay safe after interruption.
@@ -558,7 +553,7 @@ export class RocketStats {
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
-      page = await this.relay("pull", { analytics: true, replayPositions: true }, 2);
+      page = await this.relay("pull", { analytics: true, replayPositions: true, replaySummaries: true }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
       // A running v1 Docker relay may be upgraded independently of the bot.
@@ -627,6 +622,16 @@ export class RocketStats {
           seq=greatest(old.seq,excluded.seq)`,
         [owner, JSON.stringify(batch.captures)]
       );
+      if (batch.replays.length) {
+        await client.query(`
+          INSERT INTO norm_stats.replay_summaries AS old(member_id,capture,game_key,started_at,scoreboard,context)
+          SELECT $1,capture,game_key,started_at,scoreboard,context FROM jsonb_to_recordset($2::jsonb)
+          AS v(capture uuid,game_key uuid,started_at timestamptz,scoreboard jsonb,context jsonb)
+          ON CONFLICT(member_id,capture) DO UPDATE SET
+            game_key=coalesce(old.game_key,excluded.game_key),
+            scoreboard=old.scoreboard || excluded.scoreboard,context=old.context || excluded.context`,
+          [owner, JSON.stringify(batch.replays)]);
+      }
       return {
         compressedBytes: batch.compressedBytes,
         discordId: rows[0].discord_id,

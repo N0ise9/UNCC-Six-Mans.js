@@ -283,7 +283,16 @@ function renderTrend({player,peers,peerLabel,period}) {
   $("chart-empty").textContent = "No " + field.toLowerCase() + " measurements in this chart window.";
   const rows = recent.map(game => {
     const tr = node("tr");
-    tr.append(node("td",date(game.at)),node("td",game.finished ? "Finished" : "Partial / unconfirmed"));
+    const source = game.source === "replay" ? "Saved replay" : game.source === "both" ? "Live + replay" : "";
+    const status = game.finished ? "Finished" : "Partial / unconfirmed";
+    const coverage = [source,status].filter(Boolean);
+    const replay = game.replay;
+    if (replay?.blue && replay.orange) coverage.push(replay.blue + "v" + replay.orange + " observed");
+    if (Number.isFinite(replay?.durationMs)) {
+      const seconds = Math.floor(replay.durationMs / 1000);
+      coverage.push(Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2,"0") + " saved");
+    }
+    tr.append(node("td",date(game.at)),node("td",coverage.join(" · ")));
     for (const key of Object.keys(counters)) tr.append(node("td",number(game[key])));
     return tr;
   });

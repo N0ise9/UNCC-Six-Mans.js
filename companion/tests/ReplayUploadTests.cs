@@ -46,9 +46,10 @@ namespace NormCompanion
 
         internal static void Run(string directory)
         {
-            string capture, duplicate, other;
             string fixture = Fixture(1500,true);
-            byte[] bytes = ReplayUpload.Encode(Owner,fixture,out capture);
+            var archive = ReplayUpload.Encode(Owner,fixture,null);
+            string capture = archive.Capture;
+            byte[] bytes = archive.Positions;
             var wire = Encoding.UTF8.GetString(bytes);
             var lines = Lines(bytes);
             var record = (Row)lines[0]["record"];
@@ -65,15 +66,16 @@ namespace NormCompanion
             Check(Utc(lines[0]) == "2025-01-01T00:00:00.0000000Z" && Utc(lines[1]) == "2025-01-01T00:00:01.5000000Z",
                 "Replay epoch or relative timestamp shifted.");
             var localEnd = new DateTime(2025,2,3,15,16,17,DateTimeKind.Local).ToUniversalTime();
-            var legacy = Lines(ReplayUpload.Encode(Owner,Fixture(1500,false),out duplicate));
+            var saved = ReplayUpload.Encode(Owner,Fixture(1500,false),null);
+            var legacy = Lines(saved.Positions);
             Check(Utc(legacy[0]) == localEnd.AddSeconds(-2).ToString("O",CultureInfo.InvariantCulture) &&
                 Utc(legacy[1]) == localEnd.AddMilliseconds(-500).ToString("O",CultureInfo.InvariantCulture),
                 "Replay header local save time or duration was ignored.");
-            ReplayUpload.Encode(Other,fixture,out other);
-            Check(capture == duplicate && capture != other, "Replay key was unstable or shared between players.");
+            Check(capture == saved.Capture && capture != ReplayUpload.Encode(Other,fixture,null).Capture,
+                "Replay key was unstable or shared between players.");
             foreach (long offset in new long[]{-1,0,2001})
             {
-                try { ReplayUpload.Encode(Owner,Fixture(offset,true),out other); }
+                try { ReplayUpload.Encode(Owner,Fixture(offset,true),null); }
                 catch (InvalidDataException) { continue; }
                 throw new Exception("Accepted a reversed, duplicate or out-of-duration replay sample.");
             }
@@ -109,19 +111,46 @@ namespace NormCompanion
             queue.QueueReplay(capture,bytes);
             Check(queue.Raw.SetEquals(new[]{live}) && queue.Ready.Count == 0 && queue.Sent.Count == 0 &&
                 Directory.GetFiles(directory,"*.replayqueued").Length == 1, "Committed replay was staged a second time.");
+
+            var serializer = new JavaScriptSerializer();
+            var header = serializer.Deserialize<Row>(fixture);
+            const string rawGuid = "584ec64f-29a3-4695-b031-4619be3c3604";
+            header["matchGuid"] = rawGuid;
+            header["summary"] = new Row { {"Score",122}, {"Saves",0}, {"Name","private-opponent"}, {"TeamNum",0} };
+            string keyPath = Path.Combine(directory,"game-key.dpapi");
+            var upgraded = ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath);
+            Check(upgraded.Capture == capture && bytes.SequenceEqual(upgraded.Positions),
+                "Upgrading a replay changed its legacy records.");
+            var summary = Lines(upgraded.Summary).Single();
+            var report = (Row)summary["record"];
+            Check((int)summary["seq"] == Int32.MaxValue && (string)summary["capture"] == capture &&
+                (string)report["kind"] == "replaySummary" && (string)report["gameKey"] == MatchIdentity.Derive(keyPath,Owner,rawGuid) &&
+                (int)((Row)report["self"])["Saves"] == 0 && ((Row)report["self"]).Count == 3 && !report.ContainsKey("winnerTeam") &&
+                !Encoding.UTF8.GetString(upgraded.Summary).Contains(rawGuid), "Summary identity, measured zero or allowlist failed.");
+            queue.QueueReplay(capture,upgraded.Positions);
+            queue.QueueReplay(capture,upgraded.Summary,true);
+            queue.QueueReplay(capture,upgraded.Summary,true);
+            var summaryFile = queue.Raw.Single(p=>p.Contains("-replay-summary-"));
+            Check(queue.Raw.SetEquals(new[]{live,summaryFile}) && CaptureOutbox.Compress(summaryFile).Single().Path.Contains("-replay-summary-"),
+                "An old position receipt suppressed the summary, duplicated a replay or used the wrong route.");
+            header.Remove("matchGuid");
+            header["points"] = new object[0];
+            var only = ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath);
+            Check(only.Positions.Length == 0 && only.Summary.Length > 0 && !Encoding.UTF8.GetString(only.Summary).Contains("gameKey"),
+                "Header-only scoreboard was dropped or matched on an unrelated file ID.");
         }
 
         internal static void CheckPaired(PrivateSync sync)
         {
             string pair = sync.ReplayPairingId;
-            Check(!String.IsNullOrEmpty(pair) && !sync.QueueReplay(Other,pair,"invalid fixture") &&
-                !sync.QueueReplay(Owner,null,"invalid fixture") && !sync.QueueReplay(Owner,"stale-pair","invalid fixture"),
+            Check(!String.IsNullOrEmpty(pair) && sync.QueueReplay(Other,pair,"invalid fixture") == null &&
+                sync.QueueReplay(Owner,null,"invalid fixture") == null && sync.QueueReplay(Owner,"stale-pair","invalid fixture") == null,
                 "Stale account or pairing was accepted.");
             string fixture = Fixture(1500,true);
-            Check(sync.QueueReplay(Owner,pair,fixture) && sync.QueueReplay(Owner,pair,fixture),
+            Check(sync.QueueReplay(Owner,pair,fixture) == "Positions queued for sync." && sync.QueueReplay(Owner,pair,fixture) != null,
                 "Expected idempotent replay handoff on the verified pairing.");
             sync.SetOwner(Other);
-            Check(sync.ReplayPairingId == null && !sync.QueueReplay(Owner,pair,fixture),
+            Check(sync.ReplayPairingId == null && sync.QueueReplay(Owner,pair,fixture) == null,
                 "Revoked pairing could still queue a replay.");
         }
     }

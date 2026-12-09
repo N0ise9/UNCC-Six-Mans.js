@@ -17,6 +17,22 @@ describe("normalizeEpicPlayerId", () => {
   );
 });
 
+describe("saved replay scoreboards", () => {
+  const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
+  const record = { kind: "replaySummary", utc: "2026-12-01T13:00:01Z", self: { Score: 153, Saves: 0 } };
+  const entry = { capture, record, seq: 2147483647 };
+  it("accepts even a single measured zero and restricts summary records to their reserved sequence", () => {
+    expect(validEntry(entry)).toBe(true);
+    expect(validEntry({ ...entry, record: { ...record, self: { Shots: 0 }, Arena: "Future_Field_P",
+      durationMs: 4000, BlueCount: 2, OrangeCount: 2, gameKey: capture } })).toBe(true);
+    expect(validEntry({ ...entry, seq: 1 })).toBe(false);
+    for (const changes of [{ self: {} }, { self: { TeamNum: 1 } }, { self: { Saves: -1 } }, { self: { Shots: 1.5 } },
+      { self: { Score: 12, Name: "private" } }, { matchGuid: capture }, { winnerTeam: 0 }, { durationMs: 21600001 }]) {
+      expect(validEntry({ ...entry, record: { ...record, ...changes } })).toBe(false);
+    }
+  });
+});
+
 describe("saved-replay positions", () => {
   const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
   const record = {
