@@ -1,5 +1,6 @@
 import { bytes, DeviceError, digest, fail, hashText, HttpError, json, jsonBody, limit, secret } from './relay-http.mjs';
 import { adminVerification, browserVerification, deviceVerification, issueEpicClaim } from './verification.mjs';
+import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from "./analytics.mjs";
 import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
@@ -113,7 +114,7 @@ async function pair(db, b) {
   return json({ token, protocol: 2 });
 }
 
-async function pull(db) {
+async function pull(db, wantsAnalytics) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
     WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending ORDER BY rowid LIMIT 9),
@@ -125,7 +126,8 @@ async function pull(db) {
   const items = results.map(row => ({
     link: row.link, id: row.batch, body: Buffer.from(row.part1 + row.part2, "hex").toString("base64")
   }));
-  return json({ items, more: (results[0]?.candidates ?? 0) > items.length });
+  const analytics = wantsAnalytics ? await nextAnalyticsJob(db) : null;
+  return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}) });
 }
 
 async function acknowledge(db, b) {
@@ -162,11 +164,14 @@ async function handle(req, env) {
   const db = env.DB;
   if (path.startsWith("/v1/admin/") || path.startsWith("/v2/admin/")) {
     if (!bearer || !timingSafeEqual(await digest(Buffer.from(bearer)), await digest(Buffer.from(env.NORM_RELAY_KEY)))) fail(401);
-    const body = await jsonBody(req);
+    const body = await jsonBody(req, route === "POST /v2/admin/analytics/result" ? 1024 * 1024 : undefined);
     if (req.method === "POST" && (path === "/v2/admin/verify" || path.startsWith("/v2/admin/verify/"))) {
       return adminVerification(path, body, db, url.origin);
     }
     switch (route) {
+      case "POST /v2/admin/analytics/open": return openAnalytics(db, url.origin, body);
+      case "POST /v2/admin/analytics/result": return finishAnalytics(db, body);
+      case "POST /v2/admin/analytics/clear": return clearAnalytics(db, body);
       case "POST /v2/admin/epic-link": return issueEpicClaim(body, db, url.origin);
       case "POST /v1/admin/enroll": return enroll(db, body);
       case "POST /v1/admin/revoke":
@@ -177,13 +182,18 @@ async function handle(req, env) {
           db.prepare("DELETE FROM links WHERE link=?").bind(body.link)
         ]);
         return json({});
-      case "POST /v2/admin/pull": return pull(db);
+      case "POST /v2/admin/pull": return pull(db, body.analytics === true);
       case "POST /v2/admin/ack": return acknowledge(db, body);
       case "POST /v2/admin/health":
         await db.prepare("SELECT 1 FROM links LIMIT 1").first();
         return json({ protocol: 2 });
       default: fail(404);
     }
+  }
+  if (route === "POST /v2/analytics/session" || route === "GET /v2/analytics/data") {
+    const bucket = req.method === "GET" ? analyticsRateBucket(req.headers.get("X-Analytics-Part"), req.headers.get("X-Analytics-Request")) : 0;
+    await limit(env, "analytics-browser:" + ip + ":" + bucket);
+    return req.method === "POST" ? redeemAnalytics(req, db, url.origin) : analyticsData(req, db);
   }
   if (route === "POST /v2/verify/preview" || route === "POST /v2/verify/redeem") {
     await limit(env, "verify-device:" + ip);
@@ -202,6 +212,12 @@ async function handle(req, env) {
   const tokenHash = await hashText(bearer);
   const device = await queryLink(db, tokenHash);
   if (!device) requireDevice();
+  if (route === "POST /v2/analytics/open") {
+    if (req.headers.has("Content-Type")) {
+      if (Object.keys(await jsonBody(req)).length) fail(400);
+    } else if (req.body) await bytes(req, 0);
+    return openAnalytics(db, url.origin, null, tokenHash);
+  }
   if (route === "POST /v1/records") return json({ error: "Download the updated Norm Companion App to sync." }, 426);
   if (route === "DELETE /v1/device") {
     await db.prepare("DELETE FROM links WHERE token=?").bind(tokenHash).run();
@@ -224,7 +240,9 @@ export async function expire(db, time = now()) {
     db.prepare("DELETE FROM epic_claim_handoffs WHERE expires<=?").bind(time),
     db.prepare("DELETE FROM links WHERE token IS NULL AND expires<? AND NOT EXISTS "
       + "(SELECT 1 FROM epic_claim_handoffs WHERE link=links.link)").bind(time),
-    db.prepare("DELETE FROM verification WHERE expires<?").bind(time)
+    db.prepare("DELETE FROM verification WHERE expires<?").bind(time),
+    db.prepare("DELETE FROM analytics_access WHERE expires<=?").bind(time),
+    db.prepare("DELETE FROM analytics_snapshots WHERE expires<=?").bind(time)
   ]);
 }
 export default {

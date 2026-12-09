@@ -5,6 +5,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { batchQueue } from './batches.mjs';
+import { analyticsOriginFor, sendWebResponse, sqliteAnalytics } from './analytics.mjs';
+import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from '../cloudflare/analytics.mjs';
 import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
 
 const hash = value => createHash('sha256').update(value).digest();
@@ -17,15 +19,15 @@ const appName = 'Norm Companion App';
 const downloadName = appName + '.exe';
 const downloadPath = '/download/' + encodeURIComponent(downloadName);
 const publicFiles = new URL('../cloudflare/public/', import.meta.url);
-const assetTypes = { css: 'text/css; charset=utf-8', png: 'image/png', webp: 'image/webp', woff2: 'font/woff2', txt: 'text/plain; charset=utf-8' };
-async function jsonBody(req) {
+const assetTypes = { css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', png: 'image/png', webp: 'image/webp', woff2: 'font/woff2', txt: 'text/plain; charset=utf-8' };
+async function jsonBody(req, cap = maxBody) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415);
-  if (Number(req.headers['content-length']) > maxBody) fail(413);
+  if (Number(req.headers['content-length']) > cap) fail(413);
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxBody) fail(413);
+    if (size > cap) fail(413);
     chunks.push(chunk);
   }
   try {
@@ -35,13 +37,14 @@ async function jsonBody(req) {
   fail(400);
 }
 
-export function createRelay({ filename, adminKey, downloadFile }) {
+export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) {
   if (!adminKey || Buffer.byteLength(adminKey) < 32) throw new Error('Set a random NORM_RELAY_KEY of at least 32 bytes.');
   const releasePath = downloadFile instanceof URL ? fileURLToPath(downloadFile) : downloadFile;
   const binaryPath = releasePath && statSync(releasePath, { throwIfNoEntry: false })?.isDirectory()
     ? path.join(releasePath, downloadName) : releasePath;
   const manifestPath = binaryPath && path.join(path.dirname(binaryPath), 'update.json');
   const adminHash = hash(adminKey);
+  const analyticsOrigin = analyticsOriginFor(publicOrigin);
   const db = new DatabaseSync(filename);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;');
   db.exec([
@@ -59,6 +62,7 @@ export function createRelay({ filename, adminKey, downloadFile }) {
     try { const result = fn(); db.exec('COMMIT'); return result; }
     catch (error) { db.exec('ROLLBACK'); throw error; }
   };
+  const analytics = sqliteAnalytics(db, execTx);
   const insert = prep('INSERT INTO pending(link,capture,seq,data,created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING');
   const findToken = prep('SELECT link FROM links WHERE token=?');
   const revoked = prep('SELECT 1 FROM revoked WHERE link=?');
@@ -72,6 +76,9 @@ export function createRelay({ filename, adminKey, downloadFile }) {
     prep('UPDATE links SET code=NULL WHERE expires < ? AND code IS NOT NULL').run(Date.now());
     prep('DELETE FROM links WHERE token IS NULL AND code IS NULL').run();
     prep('DELETE FROM revoked WHERE expires < ?').run(Date.now());
+    const time = Math.floor(Date.now() / 1000);
+    prep('DELETE FROM analytics_access WHERE expires<=?').run(time);
+    prep('DELETE FROM analytics_snapshots WHERE expires<=?').run(time);
   };
   cleanup();
   const timer = setInterval(cleanup, 60000).unref();
@@ -98,20 +105,23 @@ export function createRelay({ filename, adminKey, downloadFile }) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
       const route = req.method + ' ' + req.url;
-      if ((req.method === 'GET' || req.method === 'HEAD') && downloadFile) {
+      if (req.method === 'GET' || req.method === 'HEAD') {
         const pathname = req.url.split('?')[0];
-        if (pathname === '/' || pathname === '/companion/') {
+        if (downloadFile && (pathname === '/' || pathname === '/companion/')) {
           res.writeHead(302, { Location: '/companion' }); return res.end();
         }
-        const asset = /^\/companion-assets\/([a-z0-9-]+)\.(css|png|webp|woff2|txt)$/.exec(pathname);
+        const asset = /^\/companion-assets\/([a-z0-9-]+)\.(css|js|mjs|png|webp|woff2|txt)$/.exec(pathname);
         const executable = pathname === downloadPath || pathname === '/download/NormCompanion.exe';
         const manifest = pathname === '/download/update.json';
-        if (pathname === '/companion' || executable || manifest || asset) {
-          const file = executable ? binaryPath : manifest ? manifestPath : new URL(asset ? pathname.slice(1) : 'companion.html', publicFiles);
+        const dashboard = pathname === '/analytics';
+        if (dashboard || asset || (downloadFile && (pathname === '/companion' || executable || manifest))) {
+          const file = executable ? binaryPath : manifest ? manifestPath : new URL(asset ? pathname.slice(1) : dashboard ? 'analytics.html' : 'companion.html', publicFiles);
           const info = statSync(file, { throwIfNoEntry: false });
           if (!info?.isFile()) fail(404);
           const type = executable ? 'application/octet-stream' : manifest ? 'application/json' : asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8';
-          res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+          const contentPolicy = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+          res.setHeader('Content-Security-Policy', dashboard ? contentPolicy + "; script-src 'self'; connect-src 'self'; form-action 'none'" : contentPolicy);
+          if (dashboard) res.setHeader('X-Robots-Tag', 'noindex');
           if (manifest || executable) res.setHeader('Cache-Control', 'no-cache');
           if (executable) res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
           res.writeHead(200, { 'Content-Type': type, 'Content-Length': info.size });
@@ -122,9 +132,16 @@ export function createRelay({ filename, adminKey, downloadFile }) {
       const bearer = (req.headers.authorization || '').match(/^Bearer ([^\s]{1,512})$/)?.[1];
       if (req.url.startsWith('/v1/admin/') || req.url.startsWith('/v2/admin/')) {
         if (!bearer || !timingSafeEqual(hash(bearer), adminHash)) fail(401);
-        const b = await jsonBody(req);
+        const b = await jsonBody(req, route === 'POST /v2/admin/analytics/result' ? 1024 * 1024 : maxBody);
+        if (route === 'POST /v2/admin/analytics/open') return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), b));
+        if (route === 'POST /v2/admin/analytics/result') return await sendWebResponse(res, await finishAnalytics(analytics, b));
+        if (route === 'POST /v2/admin/analytics/clear') return await sendWebResponse(res, await clearAnalytics(analytics, b));
         if (route === 'POST /v2/admin/health') return json(res, {protocol: 2});
-        if (route === 'POST /v2/admin/pull') return json(res, batches.pull());
+        if (route === 'POST /v2/admin/pull') {
+          const page = batches.pull();
+          const job = b.analytics === true ? await nextAnalyticsJob(analytics) : null;
+          return json(res, job ? { ...page, analytics: job } : page);
+        }
         if (route === 'POST /v2/admin/ack') {
           execTx(() => batches.ack(b.items));
           return json(res, {});
@@ -164,12 +181,28 @@ export function createRelay({ filename, adminKey, downloadFile }) {
         if (!result.changes) fail(403);
         return json(res, { protocol: 2, token });
       }
-      const v2Device = route === 'POST /v2/receipts' || req.method === 'PUT' && req.url.startsWith('/v2/batches/');
+      if (route === 'POST /v2/analytics/session' || route === 'GET /v2/analytics/data') {
+        const bucket = req.method === 'GET' ? analyticsRateBucket(req.headers['x-analytics-part'], req.headers['x-analytics-request']) : 0;
+        limit('analytics/browser/' + req.socket.remoteAddress + '/' + bucket, 240);
+        const origin = analyticsOrigin(req);
+        const request = new Request(origin + req.url, { headers: req.headers, method: req.method,
+          ...(req.method === 'POST' ? { body: req, duplex: 'half' } : {}) });
+        const response = req.method === 'POST' ? await redeemAnalytics(request, analytics, origin) : await analyticsData(request, analytics);
+        return await sendWebResponse(res, response);
+      }
+      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || req.method === 'PUT' && req.url.startsWith('/v2/batches/');
       if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!isSecret(bearer)) fail(401);
       const link = findToken.get(hash(bearer))?.link;
       if (!link && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!link) fail(401);
+      if (route === 'POST /v2/analytics/open') {
+        limit('analytics/open/' + link, 20);
+        if (req.headers['content-type']) {
+          if (Object.keys(await jsonBody(req, 16 * 1024)).length) fail(400);
+        } else if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0) fail(415);
+        return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), null, hash(bearer)));
+      }
       if (route === 'POST /v2/receipts') {
         limit('receipts/' + link, 30);
         const body = await jsonBody(req);
@@ -198,7 +231,10 @@ export function createRelay({ filename, adminKey, downloadFile }) {
       });
       json(res, {});
     } catch (error) {
-      if (!res.headersSent && !res.destroyed) json(res, { error: 'Request could not be accepted.' }, error.status ?? 500);
+      if (!res.headersSent && !res.destroyed) {
+        if (error.retry) res.setHeader('Retry-After', String(error.retry));
+        json(res, { error: 'Request could not be accepted.' }, error.status ?? 500);
+      }
     }
   });
   server.maxConnections = 256;
@@ -209,7 +245,8 @@ export function createRelay({ filename, adminKey, downloadFile }) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const app = createRelay({ filename: process.env.NORM_RELAY_DB || 'norm-relay.sqlite',
-    adminKey: process.env.NORM_RELAY_KEY, downloadFile: process.env.NORM_COMPANION_FILE });
+    adminKey: process.env.NORM_RELAY_KEY, downloadFile: process.env.NORM_COMPANION_FILE,
+    publicOrigin: process.env.NORM_RELAY_DOMAIN ? 'https://' + process.env.NORM_RELAY_DOMAIN : undefined });
   app.listen(Number(process.env.PORT || 8095), process.env.NORM_RELAY_BIND || '127.0.0.1');
   for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => app.close());
 }

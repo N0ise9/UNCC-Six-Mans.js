@@ -6,8 +6,14 @@
 !companion/relay/
 !companion/relay/server.mjs
 !companion/relay/batches.mjs
+!companion/relay/analytics.mjs
 !companion/cloudflare/
+!companion/cloudflare/analytics.mjs
+!companion/cloudflare/relay-http.mjs
+!companion/cloudflare/migrations/
+!companion/cloudflare/migrations/0004_analytics.sql
 !companion/cloudflare/public/
 !companion/cloudflare/public/companion.html
+!companion/cloudflare/public/analytics.html
 !companion/cloudflare/public/companion-assets/
 !companion/cloudflare/public/companion-assets/**

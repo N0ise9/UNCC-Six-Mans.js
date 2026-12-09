@@ -42,6 +42,13 @@ namespace NormCompanion
                 if (confirmed.PlayerId != player || confirmed.SelfReported) throw new Exception("Wrong preview account or source");
                 sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult();
                 if (sync.PairedPlayerId != player) throw new Exception("Bound the old roster choice");
+                var analytics = sync.OpenAnalyticsAsync().GetAwaiter().GetResult();
+                if (analytics.AbsoluteUri != relay.GetLeftPart(UriPartial.Authority) + "/analytics#" + new string('t', 43))
+                    throw new Exception("Wrong server analytics link");
+                bool refusedAnalytics = false;
+                try { sync.OpenAnalyticsAsync().GetAwaiter().GetResult(); }
+                catch (InvalidOperationException) { refusedAnalytics = true; }
+                if (!refusedAnalytics) throw new Exception("Accepted an analytics link for another site");
                 bool failed = false;
                 try { sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult(); }
                 catch (InvalidOperationException) { failed = true; }

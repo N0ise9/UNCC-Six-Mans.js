@@ -89,6 +89,8 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
         )
     )
     .addSubcommand((sub) => sub.setName("pair").setDescription("Get a private pairing code for Norm Companion App."))
+    .addSubcommand((sub) => sub.setName("analytics")
+      .setDescription("Explore this server's player trends, comparisons and practice insights."))
     .addSubcommand((sub) => sub.setName("unlink").setDescription("Disconnect Norm Companion App from this server."))
     .addSubcommand((sub) =>
       sub

@@ -4,6 +4,8 @@ import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
+import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
+import { indexAnalyticsPage } from "./analyticsTelemetry";
 import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 
@@ -72,6 +74,9 @@ export class RocketStats {
   private stopped = false;
   private legacyUntil = 0;
   private draining = false;
+  private indexTimer?: NodeJS.Timeout;
+  private indexing?: Promise<void>;
+  private nextAnalyticsWarning = 0;
 
   constructor(
     private readonly configs: ConfigReader,
@@ -404,6 +409,10 @@ export class RocketStats {
       const ids = members.rows.map((r) => r.id);
       if (user) await client.query("DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])", [ids]);
       else await client.query("UPDATE norm_stats.members SET link=NULL WHERE id=ANY($1::uuid[])", [ids]);
+      await client.query(
+        `INSERT INTO norm_stats.analytics_invalidations AS old(guild_id,revision,close_sessions) VALUES($1,$2,$3)
+         ON CONFLICT(guild_id) DO UPDATE SET revision=excluded.revision,
+           close_sessions=old.close_sessions OR excluded.close_sessions`, [guild, randomUUID(), !user]);
     });
     this.wake();
   }
@@ -418,6 +427,63 @@ export class RocketStats {
   async playstyle(guild: string, user: string) {
     if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
     return readRocketPlaystyle(this.pool, guild, user);
+  }
+
+  async openAnalytics(guild: string, user: string): Promise<string> {
+    if (!snowflake(guild) || !snowflake(user) || !this.enabled(guild) || !this.pool)
+      throw new VerificationError("Rocket League analytics are disabled for this server.");
+    let result;
+    try { result = await this.relay("analytics/open", { guild, user }, 2); }
+    catch (error) {
+      if (error instanceof RelayError && error.status === 404)
+        throw new VerificationError("The configured relay does not have the analytics website installed.");
+      throw error;
+    }
+    const prefix = this.origin + "/analytics#";
+    if (typeof result.url !== "string" || !result.url.startsWith(prefix) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(result.url.slice(prefix.length))) {
+      throw new Error("Invalid analytics link");
+    }
+    this.wake();
+    return result.url;
+  }
+
+  private async invalidateAnalytics(): Promise<void> {
+    if (!this.pool) return;
+    const { rows } = await this.pool.query(
+      "SELECT guild_id,revision,close_sessions FROM norm_stats.analytics_invalidations LIMIT 32");
+    for (const row of rows) {
+      try { await this.relay("analytics/clear", { dataOnly: !row.close_sessions, guild: row.guild_id }, 2); }
+      catch (error) { if (!(error instanceof RelayError && error.status === 404)) throw error; }
+      await this.pool.query("DELETE FROM norm_stats.analytics_invalidations WHERE guild_id=$1 AND revision=$2",
+        [row.guild_id, row.revision]);
+    }
+  }
+
+  private async answerAnalytics(job: unknown) {
+    if (!this.pool || !object(job) || !snowflake(job.guild) || !uuid(job.request)) return;
+    const { guild, request } = job;
+    let pages: ReturnType<typeof analyticsPages> = [];
+    try {
+      if (this.enabled(guild)) {
+        const snapshot = await buildRocketAnalytics(this.pool, guild, this.guildName?.(guild));
+        pages = analyticsPages(snapshot);
+      }
+    } catch { this.warnAnalytics(); }
+    if (!pages.length || pages.length > 128 || !this.enabled(guild)) {
+      await this.relay("analytics/result", { guild, request, snapshot: null }, 2);
+      return;
+    }
+    for (const [part, snapshot] of pages.entries()) {
+      const receipt = await this.relay("analytics/result", { guild, part, parts: pages.length, request, snapshot }, 2);
+      if (receipt.accepted === false) break;
+    }
+  }
+
+  private warnAnalytics() {
+    if (Date.now() < this.nextAnalyticsWarning) return;
+    this.nextAnalyticsWarning = Date.now() + 300000;
+    console.warn("Rocket League analytics could not refresh. Check the analytics migration and relay connection.");
   }
 
   async stats(guild: string, user: string, playerLabel?: string): Promise<string> {
@@ -479,6 +545,7 @@ export class RocketStats {
     }
     const imports: SyncImport[] = [];
     try {
+      await this.invalidateAnalytics().catch(() => this.warnAnalytics());
       return await this.pullTelemetry(imports);
     } finally {
       // An acknowledgement or a later batch can fail after earlier transactions have committed.
@@ -491,7 +558,7 @@ export class RocketStats {
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
-      page = await this.relay("pull", {}, 2);
+      page = await this.relay("pull", { analytics: true }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
       // A running v1 Docker relay may be upgraded independently of the bot.
@@ -509,6 +576,7 @@ export class RocketStats {
     if (receipts.length) await this.relay("ack", { items: receipts }, 2);
     this.draining = page.more === true;
     const legacy = page.legacy === true ? await this.pullLegacy(imports) : 0;
+    if (page.analytics) await this.answerAnalytics(page.analytics).catch(() => this.warnAnalytics());
     return receipts.length + legacy;
   }
 
@@ -684,11 +752,22 @@ export class RocketStats {
 
   start(): void {
     if (this.configured && !this.stopped && !this.timer) this.schedule(0);
+    if (this.pool && !this.stopped && !this.indexTimer) this.scheduleIndex(0);
+  }
+  private scheduleIndex(delay: number) {
+    this.indexTimer = setTimeout(() => {
+      let next = 60000;
+      this.indexing = indexAnalyticsPage(this.pool!)
+        .then(more => { if (more) next = 250; })
+        .catch(() => this.warnAnalytics())
+        .finally(() => { if (!this.stopped) this.scheduleIndex(next); });
+    }, delay).unref();
   }
   async dispose(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
-    await this.running;
+    clearTimeout(this.indexTimer);
+    await Promise.all([this.running, this.indexing]);
     await this.pool?.end();
   }
 }

@@ -29,9 +29,9 @@ export async function bytes(req, max) {
   }
   return Buffer.concat(chunks, total);
 }
-export async function jsonBody(req) {
+export async function jsonBody(req, maxBytes = 16 * 1024) {
   if (req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") fail(415);
-  const body = await bytes(req, 16 * 1024);
+  const body = await bytes(req, maxBytes);
   let value;
   try { value = JSON.parse(body.toString("utf8")); } catch { fail(400); }
   if (!object(value)) fail(400);

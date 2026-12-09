@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+
+// The caller supplies its disposable PostgreSQL fixture. No configured bot database is used.
+export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages) {
+  const guild = '120000000000000001', discord = '120000000000000002', empty = '120000000000000003';
+  const member = randomUUID(), other = randomUUID(), revoked = randomUUID(), game = randomUUID();
+  const day = new Date();
+  day.setUTCHours(0, 0, 0, 0);
+  const at = (age, ms = 0) => new Date(+day - age * 86400000 + ms).toISOString();
+  const who = async (id, server, user, name, link) =>
+    pool.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,discord_username,link)
+      VALUES ($1,$2,$3,$4,$5,$6)`, [id,server,user,'Steam|' + user + '|0',name,link]);
+  const summary = async (id, capture, key, time, board, finished, seq=8) =>
+    pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,sample_at,scoreboard,finished,seq)
+      VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id,capture,key,time,board,finished,seq]);
+  const record = async (capture, seq, payload) =>
+    pool.query('INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES ($1,$2,$3,$4)',
+      [member,capture,seq,payload]);
+  const start = (capture, key, time) => record(capture, 0,
+    {kind:'start',utc:time,version:1,session:capture,gameKey:key});
+  const sample = (capture, self, time) => record(capture, 1, {kind:'sample',utc:time,game:{},self});
+  const emptyMember = randomUUID();
+  try {
+    await who(member,guild,discord,'player one',randomUUID());
+    await who(emptyMember,guild,empty,'new player',randomUUID());
+    await who(other,'120000000000000004',discord,'other guild only',randomUUID());
+    await who(revoked,guild,'120000000000000005','revoked player',null);
+    await summary(other,randomUUID(),null,at(1),{Goals:99},true);
+    await summary(revoked,randomUUID(),null,at(1),{Goals:100},true);
+
+    // The game key is stored only in the legacy start for this capture. Its latest scoreboard is
+    // archived in v2. A separate reconnect contributed the finish and an older scoreboard.
+    const mixed = randomUUID(), reconnect = randomUUID();
+    await start(mixed,game,at(1));
+    await sample(mixed,{Goals:1,Shots:2},at(1,1));
+    await summary(member,mixed,null,at(1,10),{Goals:4,Shots:8,Saves:0,Touches:6},false);
+    await start(reconnect,game,at(1,2));
+    await sample(reconnect,{Goals:2,Shots:3},at(1,3));
+    await record(reconnect,2,{kind:'end',utc:at(1,11),partial:false,reason:'match-ended'});
+    // Independent recordings with sparse scoreboards, including a genuine observed zero.
+    await summary(member,randomUUID(),null,at(6),{Shots:1,Saves:2},false);
+    await summary(member,randomUUID(),null,at(7),{Goals:0,Assists:1},true);
+    await summary(member,randomUUID(),null,at(40),{Goals:2,Shots:3},true);
+    await summary(member,randomUUID(),null,at(420),{Goals:1,Shots:2},true);
+    await summary(member,randomUUID(),null,at(-1),{Goals:999},true);
+
+    const snapshot = await buildRocketAnalytics(pool,guild,'Fixture League');
+    assert.deepEqual(snapshot.guild,{id:guild,name:'Fixture League'});
+    assert.equal(snapshot.playerCount,2);
+    assert.deepEqual(snapshot.players.map(player => player.id),[discord,empty]);
+    const [player,newPlayer] = snapshot.players;
+    assert.equal(player.name,'player one');
+    assert.equal(player.windows.week.totals.games,2);
+    assert.equal(player.windows.month.totals.games,3);
+    assert.equal(player.windows.quarter.totals.games,4);
+    assert.deepEqual(player.windows.all.totals,
+      {games:5,finished:4,goals:7,shots:14,saves:2,assists:1,touches:6,demos:null,score:null});
+    assert.deepEqual(player.windows.all.reported,{goals:4,shots:4,saves:2,assists:1,touches:1,demos:0,score:0});
+    assert.deepEqual(player.windows.all.shooting,{games:3,goals:7,shots:13});
+    assert.equal(player.recent[0].at,at(1,10));
+    assert.equal(player.recent[0].finished,true);
+    assert.equal(player.recent[0].saves,0);
+    assert.equal(player.recent[1].finished,false);
+    assert.equal(player.recent[1].goals,null);
+    assert.equal(player.months.reduce((n,month) => n + month.games,0),4);
+    assert.deepEqual(player.months.map(m => m.month),player.months.map(m => m.month).sort());
+    assert.equal(newPlayer.windows.all.totals.games,0);
+    assert.equal(newPlayer.windows.all.totals.goals,null);
+    assert.equal(newPlayer.styles.all.observedSeconds,0);
+    assert.equal(newPlayer.styles.all.boostAverage,null);
+    assert.ok(!JSON.stringify(snapshot).includes('other guild only'));
+    assert.ok(!JSON.stringify(snapshot).includes('revoked player'));
+    assert.ok(!JSON.stringify(snapshot).includes(mixed));
+    const unknown = await buildRocketAnalytics(pool,'120000000000000000');
+    assert.equal(unknown.playerCount,0);
+    assert.deepEqual(unknown.players,[]);
+    assert.deepEqual(analyticsPages(unknown),[unknown]);
+  } finally {
+    await pool.query('DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])',[[member,other,revoked,emptyMember]]);
+  }
+}

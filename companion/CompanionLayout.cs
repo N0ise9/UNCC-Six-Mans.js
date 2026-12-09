@@ -224,9 +224,11 @@ namespace NormCompanion
             browserLaunch.Margin = new Padding(0, 3, 0, 2);
             AddRow(discord, browserLaunch);
             SetButton(disconnect, "Disconnect", async (s, e) => await DisconnectAsync());
+            SetButton(analytics, "Open server analytics", async (s, e) => await OpenServerAnalyticsAsync(), true);
+            analytics.Visible = false;
             disconnect.Anchor = AnchorStyles.Left;
             disconnect.Visible = false;
-            AddRow(discord, disconnect);
+            AddRow(discord, Actions(analytics, disconnect));
             discord.Margin = Padding.Empty;
             discord.Padding = new Padding(0, 8, 0, 8);
             AddRow(accounts, discord);

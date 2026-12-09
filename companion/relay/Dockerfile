@@ -2,7 +2,9 @@ FROM node:24.23.0-alpine
 WORKDIR /app
 COPY src/services/companionProtocol.ts ./src/services/
 COPY companion/relay/server.mjs ./companion/relay/
-COPY companion/relay/batches.mjs ./companion/relay/
+COPY companion/relay/batches.mjs companion/relay/analytics.mjs ./companion/relay/
+COPY companion/cloudflare/analytics.mjs companion/cloudflare/relay-http.mjs ./companion/cloudflare/
+COPY companion/cloudflare/migrations/0004_analytics.sql ./companion/cloudflare/migrations/
 COPY companion/cloudflare/public ./companion/cloudflare/public
 RUN mkdir /queue && chown node:node /queue
 USER node

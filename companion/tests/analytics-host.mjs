@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
+import {startTestRelay} from '../cloudflare/test-fixture.mjs';
+import {captureSyncOutput} from './batch-host.mjs';
+
+// Exercise the same Worker, host poll, writer role and device/browser endpoints as a player.
+export async function testAnalyticsHost(RocketStats, database, pool, key, indexAnalyticsPage, buildRocketAnalytics, analyticsPages) {
+  const guild = '130000000000000001', away = '130000000000000002';
+  const large = '130000000000000008';
+  const me = '130000000000000003', peer = '130000000000000004', viewer = '130000000000000005';
+  const mf = await startTestRelay(key,{requestLimit:300});
+  const origin = (await mf.ready).origin;
+  const config = {getGuildConfigResult: () => ({config:{enabled:true,rocketLeagueStats:true}})};
+  const host = new RocketStats(config,{database,key,origin},id => id === guild ? 'Home Club' : 'Away Club');
+  const json = async (path, body, auth) => fetch(origin + path,{
+    method:'POST',headers:{'Content-Type':'application/json',...(auth ? {Authorization:'Bearer '+auth} : {})},
+    body:JSON.stringify(body)
+  });
+  async function pair(server,user,name) {
+    const player = 'Steam|' + user + '|0';
+    await host.authorize(server,user,player,name);
+    const code = (await host.pair(server,user)).split(' ')[1];
+    const response = await json('/v1/pair',{code,playerId:player});
+    assert.equal(response.status,200);
+    return (await response.json()).token;
+  }
+  async function upload(token, entries) {
+    const bytes = gzipSync(entries.map(entry => JSON.stringify(entry)).join('\n')+'\n');
+    const response = await fetch(origin+'/v2/batches/'+randomUUID(),{method:'PUT',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/gzip'},body:bytes});
+    assert.equal(response.status,202);
+  }
+  const day = new Date();
+  day.setUTCHours(0,0,0,0);
+  const time = (age, ms=0) => new Date(+day - age * 86400000 + ms).toISOString();
+  const frame = (capture,seq,age,ms,self,game={}) =>
+    ({capture,seq,record:{utc:time(age,ms),kind:'sample',self,game}});
+  const hit = (capture,seq,age,ms,speed,z) =>
+    ({capture,seq,record:{utc:time(age,ms),kind:'BallHit',Location:{X:0,Y:0,Z:z},PostHitSpeed:speed}});
+  async function session(url,server) {
+    const landing = new URL(url);
+    assert.equal(landing.origin,origin);
+    const response = await json('/v2/analytics/session',{ticket:landing.hash.slice(1)});
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{guild:server});
+    return response.headers.get('set-cookie').split(';')[0];
+  }
+  async function page(cookie,server,status,headers={}) {
+    const response = await fetch(origin+'/v2/analytics/data',{headers:{Cookie:cookie,'X-Analytics-Guild':server,...headers}});
+    assert.equal(response.status,status);
+    return response.json();
+  }
+  try {
+    const ownerToken = await pair(guild,me,'striker'), peerToken = await pair(guild,peer,'keeper');
+    const awayToken = await pair(away,me,'outside club');
+    const latest = randomUUID(), older = randomUUID(), legacy = randomUUID();
+    const first = frame(latest,1,1,10,{Boost:10,Speed:100,bOnGround:true,Goals:1,Shots:3});
+    const lastInSecond = frame(latest,2,1,900,{Boost:40,Speed:200,bOnGround:false,bSupersonic:true,Goals:2,Shots:3});
+    const next = frame(latest,3,1,1100,{Boost:0,Speed:400,bBoosting:false,Goals:2,Shots:3});
+    const contact = hit(latest,4,1,1200,1000,450);
+    await upload(ownerToken,[first,lastInSecond,next,contact]);
+    await upload(ownerToken,[lastInSecond,next,contact,
+      frame(latest,5,1,1900,{Boost:95,Speed:999,Goals:2,Shots:3},{bReplay:true}),
+      frame(latest,6,1,2200,{Boost:93,bDemolished:true,Goals:2,Shots:3}),
+      frame(latest,7,1,3300,{Boost:99,bHasCar:false,Goals:2,Shots:3}),
+      frame(latest,8,1,4400,{Boost:95,Speed:999,Goals:2,Shots:3},{bHasWinner:true})]);
+    await upload(ownerToken,[frame(older,1,7,10,{Boost:80,Speed:600,bBoosting:true,Goals:1,Shots:2}),
+      hit(older,2,7,500,1200,200)]);
+    await upload(peerToken,[frame(randomUUID(),1,1,10,{Boost:75,Speed:200,Goals:0,Saves:3,Shots:1})]);
+    await upload(awayToken,[frame(randomUUID(),1,1,10,{Goals:22,Shots:22})]);
+    await captureSyncOutput(() => host.syncOnce());
+    const member = (await pool.query('SELECT id FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2',
+      [guild,me])).rows[0].id;
+    // The older client could already have committed overlapping events and samples before upgrading.
+    for (const entry of [first,lastInSecond,contact,frame(legacy,1,90,20,{Boost:100,Speed:800,Goals:3,Shots:5})]) {
+      await pool.query('INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES ($1,$2,$3,$4)',
+        [member,entry.capture,entry.seq,entry.record]);
+    }
+    let indexedPages = 0;
+    while (await indexAnalyticsPage(pool)) assert.ok(++indexedPages < 100,'Fixture index backlog did not drain');
+    const opened = await json('/v2/analytics/open',{},ownerToken);
+    assert.equal(opened.status,200);
+    const device = await session((await opened.json()).url,guild);
+    // Discord viewers can compare other players in their server before pairing their own device.
+    const discord = await session(await host.openAnalytics(guild,viewer),guild);
+    await page(discord,away,401);
+    await page(device,guild,202);
+    await captureSyncOutput(() => host.syncOnce());
+    const {snapshot,viewer:deviceViewer} = await page(device,guild,200);
+    const otherView = await page(discord,guild,200);
+    assert.equal(deviceViewer,me);
+    assert.equal(otherView.viewer,viewer);
+    assert.deepEqual(otherView.snapshot,snapshot);
+    assert.equal(snapshot.indexing,false);
+    assert.equal(snapshot.guild.name,'Home Club');
+    assert.equal(snapshot.playerCount,2);
+    assert.deepEqual(snapshot.players.map(p => p.name).sort(),['keeper','striker']);
+    const striker = snapshot.players.find(p => p.id === me), keeper = snapshot.players.find(p => p.id === peer);
+    assert.equal(keeper.windows.week.totals.saves,3);
+    assert.deepEqual(striker.windows.all.shooting,{games:3,goals:6,shots:10});
+    const {week,month,quarter,all} = striker.styles;
+    assert.deepEqual([week.observedSeconds,month.observedSeconds,quarter.observedSeconds,all.observedSeconds],[2,3,3,4]);
+    assert.deepEqual([week.boostAverage,month.boostAverage,all.boostAverage],[20,40,55]);
+    assert.equal(week.lowBoostPercent,50);
+    assert.equal(all.speedAverage,500);
+    assert.equal(week.flagSamples.ground,1);
+    assert.equal(week.groundPercent,0);
+    assert.equal(week.supersonicPercent,100);
+    assert.equal(week.boostingPercent,0);
+    assert.equal(all.boostingPercent,50);
+    assert.equal(week.contacts,1);
+    assert.equal(all.events.BallHit,2);
+    assert.equal(all.contactSpeedAverage,1100);
+    assert.equal(all.highContactPercent,50);
+    const another = await session(await host.openAnalytics(away,me),away);
+    await page(another,away,202);
+    await captureSyncOutput(() => host.syncOnce());
+    assert.deepEqual((await page(another,away,200)).snapshot.players.map(p => p.name),['outside club']);
+
+    await host.unlink(guild,me);
+    await captureSyncOutput(() => host.syncOnce());
+    await page(device,guild,401);
+    assert.equal((await json('/v2/analytics/open',{},ownerToken)).status,401);
+    await page(discord,guild,202);
+    await captureSyncOutput(() => host.syncOnce());
+    assert.deepEqual((await page(discord,guild,200)).snapshot.players.map(p => p.name),['keeper']);
+    assert.equal((await page(another,away,200)).snapshot.players[0].windows.all.totals.goals,22);
+
+    // UTF-8 display names, every recent game and every player must survive the bounded Worker/D1 transport.
+    await pool.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,discord_username,link)
+      SELECT gen_random_uuid(),$1,(140000000000000000+n)::text,'Steam|'||(140000000000000000+n)::text||'|0',
+        repeat('🏎',8)||n::text,gen_random_uuid() FROM generate_series(1,310) n`,[large]);
+    await pool.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,sample_at,scoreboard,finished)
+      SELECT m.id,gen_random_uuid(),now()-(n+1)*interval '5 days',jsonb_build_object('Goals',1,'Shots',2,'Saves',2),true
+      FROM norm_stats.members m CROSS JOIN generate_series(0,11) n WHERE guild_id=$1`,[large]);
+    const expected = await buildRocketAnalytics(pool,large);
+    assert.equal(expected.players.length,310);
+    const pages = analyticsPages(expected);
+    assert.ok(pages.length>1 && pages.every(p => Buffer.byteLength(JSON.stringify(p))<950000 && p.players.length>0));
+    assert.deepEqual(pages.flatMap(p => p.players),expected.players);
+    for (const p of pages) {
+      assert.equal(p.playerCount,310);
+      assert.equal(p.generatedAt,expected.generatedAt);
+      assert.deepEqual(p.guild,expected.guild);
+    }
+    const largeSession = await session(await host.openAnalytics(large,viewer),large);
+    await page(largeSession,large,202);
+    await captureSyncOutput(() => host.syncOnce());
+    const firstPart = await page(largeSession,large,200);
+    assert.equal(firstPart.parts,pages.length);
+    assert.equal(firstPart.part,0);
+    const ids = firstPart.snapshot.players.map(p => p.id);
+    for(let n=1;n<firstPart.parts;n++) {
+      const nextPart = await page(largeSession,large,200,{'X-Analytics-Part':String(n),'X-Analytics-Request':firstPart.request});
+      assert.equal(nextPart.request,firstPart.request);
+      assert.equal(nextPart.part,n);
+      assert.equal(nextPart.snapshot.playerCount,310);
+      ids.push(...nextPart.snapshot.players.map(p => p.id));
+    }
+    assert.deepEqual(ids,expected.players.map(p => p.id));
+    assert.equal(new Set(ids).size,310);
+    console.info('Analytics dashboard passed PostgreSQL/Worker end to end, indexed archive and legacy overlap, peer comparisons, UTC windows, unlink isolation, and a complete 310-player multipart roster.');
+  } finally {
+    await host.dispose();
+    await mf.dispose();
+    await pool.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away,large]]);
+  }
+}

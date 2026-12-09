@@ -7,8 +7,14 @@ const directory = process.argv[2];
 const server = createRelay({ filename: ":memory:", adminKey: process.env.NORM_SYNC_FIXTURE_KEY });
 const [handleRequest] = server.listeners("request");
 server.removeListener("request", handleRequest);
+let analyticsRequests = 0;
 server.on("request", (req, res) => {
   const mode = readFileSync(join(directory, "mode"), "utf8");
+  if (req.url === "/v2/analytics/open" && req.headers.authorization === "Bearer " + "k".repeat(43)) {
+    if (req.method !== "POST") return res.writeHead(405).end();
+    const target = analyticsRequests++ ? "https://unrelated.invalid" : "http://127.0.0.1:" + server.address().port;
+    return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({url:target + "/analytics#" + "t".repeat(43)}));
+  }
   if (req.url.startsWith("/v2/verify/")) {
     let body = "";
     req.on("data", chunk => { body += chunk; });

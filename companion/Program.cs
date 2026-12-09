@@ -90,6 +90,8 @@ namespace NormCompanion
         private readonly Button forgetPlayer = new CompanionButton();
         private readonly Button pair = new CompanionButton();
         private readonly Button disconnect = new CompanionButton();
+        private readonly Button analytics = new CompanionButton { Name = "serverAnalytics" };
+        private bool openingAnalytics;
         private readonly Label syncStatus = TextLabel("");
         private readonly PrivateSync sync;
 
@@ -577,6 +579,8 @@ namespace NormCompanion
             pair.Enabled = !accountBusy && sync != null && !String.IsNullOrEmpty(playerId) && !paired;
             disconnect.Enabled = !accountBusy && paired;
             disconnect.Visible = paired;
+            analytics.Visible = paired;
+            analytics.Enabled = paired && !accountBusy && !openingAnalytics;
             if (sync != null && !accountBusy)
             {
                 string description = sync.StatusMessage;
@@ -605,6 +609,23 @@ namespace NormCompanion
                 if (!exiting) MessageBox.Show(this, "Pairing failed. Check the relay address and request a fresh code in Discord.", Text);
             }
             finally { accountBusy = false; if (!exiting) UpdateButtons(); }
+        }
+
+        private async Task OpenServerAnalyticsAsync()
+        {
+            if (sync == null || openingAnalytics || exiting) return;
+            openingAnalytics = true;
+            UpdateButtons();
+            try
+            {
+                var link = await sync.OpenAnalyticsAsync();
+                if (!exiting) Process.Start(new ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch (Exception)
+            {
+                if (!exiting) MessageBox.Show(this, "Could not open server analytics. Try /rl analytics in Discord.", Text);
+            }
+            finally { openingAnalytics = false; if (!exiting) UpdateButtons(); }
         }
 
         private async Task DisconnectAsync()

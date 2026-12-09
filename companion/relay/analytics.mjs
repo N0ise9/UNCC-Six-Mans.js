@@ -1,0 +1,37 @@
+import { readFileSync } from "node:fs";
+
+// The Docker relay and Worker run the same analytics queries and enforce the same grant lifetimes.
+export function sqliteAnalytics(db, transaction) {
+  transaction(() => {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='analytics_access'").get()) {
+      db.exec(readFileSync(new URL("../cloudflare/migrations/0004_analytics.sql", import.meta.url), "utf8"));
+    }
+  });
+  const prepare = sql => ({
+    bind(...values) {
+      const query = db.prepare(sql);
+      return { first: () => query.get(...values) ?? null, run: () => query.run(...values) };
+    }
+  });
+  return { prepare, batch: queries => transaction(() => queries.forEach(query => query.run())) };
+}
+
+export function analyticsOriginFor(configured) {
+  if (configured) {
+    const url = new URL(configured);
+    if (url.origin !== configured || url.protocol !== "https:") throw new Error("Set the relay's canonical public HTTPS origin.");
+    return () => url.origin;
+  }
+  const loopback = address => /^(?:127\.0\.0\.1|::ffff:127\.0\.0\.1|::1)$/.test(address);
+  return req => {
+    const socket = req.socket;
+    if (!loopback(socket.localAddress) || !loopback(socket.remoteAddress))
+      throw Object.assign(new Error("Configure NORM_RELAY_DOMAIN for this relay."), { status: 503 });
+    return "http://" + (socket.localAddress === "::1" ? "[::1]" : "127.0.0.1") + ":" + socket.localPort;
+  };
+}
+
+export async function sendWebResponse(res, response) {
+  res.writeHead(response.status, Object.fromEntries(response.headers));
+  res.end(Buffer.from(await response.arrayBuffer()));
+}

@@ -14,6 +14,16 @@ Norm Companion App runs on Windows with .NET Framework 4.8. It listens to Rocket
 
 With **Record on this PC**, match files stay in **Open capture folder** until you delete them. With **Sync with Discord**, the app deletes a match file after Norm confirms every part of the recording has been stored in its database. This also applies if you leave a game early. If a recording is still uploading, or the app cannot confirm an older upload, its file stays on the PC.
 
+### Explore server analytics
+
+Choose **Open server analytics** under **Discord sync** in the paired companion. Any member of a stats-enabled server can also run `/rl analytics` in Discord, including members who have never installed the app. The personal link opens that server's dashboard. To visit another server, run the command there.
+
+Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Partial recordings count through the last observed scoreboard. Each rate shows how much usable data went into it.
+
+The **Play style** tab uses one active car sample per recorded second so players at different capture rates can compare boost and movement. Contact measurements and credited events come from the game feed. The overview suggests practice drills when there is enough evidence. The **What if?** tab lets you change shot volume, conversion or time spent low on boost and see the projected change over a fixed amount of play.
+
+Norm builds reports from PostgreSQL when someone opens the dashboard. The relay reuses a report for five minutes. If a browser session expires, open a new link from the app or Discord. Local-only recordings stay on the player's PC.
+
 **Disconnect** stops future uploads and clears pending uploads on the device. Use `/rl unlink` to revoke the server grant and delete the stored stats for that member in that guild. Switching players clears the previous device pairing. One companion can be paired with one guild at a time.
 
 The default capture rate is **120 Hz**. To change it, open **More options** → **Game settings** → **Capture rate** and choose **120, 90, 60, 45, or 30 Hz**. Launch or restart Rocket League to apply the change. The companion remembers your selection in the game's config. It uses `TAStatsAPI.ini` when available and otherwise uses `DefaultStatsAPI.ini` in the installation's `TAGame\Config` directory. It keeps a backup before modifying a file.
@@ -34,7 +44,13 @@ For a new installation, generate separate random passwords for `NORM_STATS_ADMIN
 docker compose --env-file data/rocket-stats/database.env -f companion/database/compose.yaml up -d --wait
 ```
 
-The init scripts run on first boot with an empty stats volume. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
+The init scripts run on first boot with an empty stats volume. For an existing stats database already using profile names, apply the analytics migration once before starting the updated Norm:
+
+```powershell
+Get-Content -Raw companion/database/07-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+```
+
+Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
 
 ```dotenv
 NORM_STATS_DATABASE_URL=postgresql://norm_stats_app:<writer-password>@127.0.0.1:55432/NormPlayerStats

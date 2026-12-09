@@ -577,6 +577,7 @@ describe("GuildRuntimeManager", () => {
         player: "Steam|76561198000000001|0", status: "confirmed", url: "https://relay.example.org/verify/companion#test",
       })),
       pair: jest.fn(async () => "private-test-code"),
+      openAnalytics: jest.fn(async () => "https://relay.example.org/analytics#ticket"),
       updateDiscordUsername: jest.fn(async () => undefined),
       stats: jest.fn(async (_guild: string, _user: string, label?: string) =>
         label ? `Recorded Rocket League stats for ${label}` : "Your recorded Rocket League stats"),
@@ -613,11 +614,15 @@ describe("GuildRuntimeManager", () => {
     try {
       expect(await command("stats")).toContain("disabled");
       expect(stats.stats).not.toHaveBeenCalled();
+      expect(await command("analytics")).toContain("disabled");
+      expect(stats.openAnalytics).not.toHaveBeenCalled();
       expect(await command("verify")).toContain("disabled");
       expect(await command("verify", false, epicId)).toContain("disabled");
       expect(stats.claimEpicAccount).not.toHaveBeenCalled();
       expect(stats.startVerification).not.toHaveBeenCalled();
       config.rocketLeagueStats = true;
+      expect(await command("analytics")).toContain("personal link");
+      expect(stats.openAnalytics).toHaveBeenCalledWith("guild-1", "caller");
       expect(await command("verify")).toContain("same browser");
       expect(stats.startVerification).toHaveBeenCalledWith("guild-1", "caller");
       expect(await command("verify", false, epicId)).toContain("self-reported Epic account");

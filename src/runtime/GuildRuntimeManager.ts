@@ -741,6 +741,12 @@ export class GuildRuntimeManager {
       } else if (action === "pair") {
         const code = await this.rocketStats.pair(guildId, interaction.user.id, interaction.user.username);
         reply = `Paste this private pairing code into Norm Companion App.\n\`\`\`\n${code}\n\`\`\``;
+      } else if (action === "analytics") {
+        const url = await this.rocketStats.openAnalytics(guildId, interaction.user.id);
+        reply = "Open your server’s Rocket League dashboard. This personal link can be used once.";
+        components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder().setLabel("Open server analytics").setStyle(ButtonStyle.Link).setURL(url)
+        )];
       } else if (action === "stats") {
         const player = interaction.options.getUser("player");
         if ((!player && interaction.options.data?.some((option) => option.name === "player")) ||

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101512">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Player analytics · Norm Companion</title>
+  <link rel="icon" href="/companion-assets/norm.png" type="image/png">
+  <link rel="preload" href="/companion-assets/barlow-condensed.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/companion-assets/analytics.css">
+  <script type="module" src="/companion-assets/analytics.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip">Skip to analytics</a>
+  <header class="masthead"><div class="wrap navrow">
+    <a class="brand" href="/companion"><img src="/companion-assets/norm.png" alt="" width="38" height="38">Norm <span>Companion</span></a>
+    <nav aria-label="Site navigation"><a href="/analytics" aria-current="page">Player analytics</a><a href="/companion">Companion app</a></nav>
+  </div></header>
+  <main id="main">
+    <section class="hero"><div class="wrap hero-inner">
+      <p class="kicker">Rocket League <span aria-hidden="true">/</span> <span id="guild-name">Server stats</span></p>
+      <h1>Player <em>analytics</em></h1>
+      <p id="server-meta">Explore player form, compare play styles and plan your next practice session.</p>
+    </div></section>
+    <div class="wrap workspace">
+      <section id="gate" class="panel gate" aria-live="polite">
+        <h2 id="gate-title">Opening your server</h2><p id="gate-message">Checking your analytics session…</p>
+        <button type="button" id="retry" hidden>Try again</button>
+        <a id="guide" href="/companion#first-time-setup" hidden>Companion setup guide ↗</a>
+      </section>
+      <noscript><p>Turn on JavaScript to explore your server’s match data.</p></noscript>
+      <div id="dashboard" hidden>
+        <div class="filters">
+          <label for="player">Player<select id="player"></select></label>
+          <label for="peer">Compare with<select id="peer"></select></label>
+          <label for="period">Time range<select id="period"><option value="all">All recorded time</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="quarter">Last 90 days</option></select></label>
+        </div>
+        <p id="profile-identity" class="scope-note" hidden></p>
+        <p id="scope-note" class="scope-note" hidden></p>
+        <div class="views" aria-label="Explore analytics" role="group">
+          <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
+          <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
+          <button type="button" data-view="scenarios" aria-controls="scenarios" aria-pressed="false">What if?</button>
+        </div>
+        <p id="selection-summary" class="sr-only" aria-live="polite"></p>
+        <section id="overview" aria-label="Player overview">
+          <div id="scorecards" class="scorecards"></div>
+          <div class="panel trend-panel">
+            <div class="panel-heading"><div><h2>Match form</h2><p id="trend-description"></p></div>
+              <div class="chart-controls"><label class="compact" for="trend-group">Group by<select id="trend-group"><option value="months">Calendar month</option><option value="games">Recent games</option></select></label><label class="compact" for="trend-metric">Match metric<select id="trend-metric"></select></label></div>
+            </div>
+            <div class="chart-legend" id="trend-legend"></div>
+            <div class="chart-space" id="chart-space"><canvas id="trend-chart" tabindex="0" role="img" aria-describedby="chart-inspect" aria-label="Match form"></canvas></div>
+            <p id="chart-inspect" class="caption" hidden></p>
+            <p id="chart-empty" class="empty" hidden></p>
+            <details id="match-details"><summary>Match details</summary><div class="table-scroll"><table><caption class="sr-only">Recent games with last reported scores</caption><thead><tr><th scope="col">Recorded</th><th scope="col">Coverage</th><th scope="col">Goals</th><th scope="col">Shots</th><th scope="col">Assists</th><th scope="col">Saves</th><th scope="col">Touches</th><th scope="col">Demos</th><th scope="col">Score</th></tr></thead><tbody id="games"></tbody></table></div></details>
+          </div>
+          <div class="split">
+            <section class="panel"><div class="panel-heading"><h2>Player comparison</h2><label class="compact" for="basis">Show<select id="basis"><option value="rate">Per game</option><option value="total">Totals</option></select></label></div><p id="comparison-caption" class="caption"></p><div id="comparison"></div></section>
+            <section class="panel"><h2>Strengths &amp; practice</h2><p class="caption">Practice ideas drawn from the selected period.</p><div id="insights"></div></section>
+          </div>
+          <section class="panel"><div class="panel-heading"><div><h2>Explore the server</h2><p>Choose a player to open their profile. Rates use at least three reporting games or 12 shots.</p></div>
+            <div class="chart-controls"><label for="roster-search">Find a player<input type="search" id="roster-search" placeholder="Discord or Steam name"></label>
+            <label class="compact" for="rank-metric">Sort by<select id="rank-metric"><option value="goals">Goals / game</option><option value="assists">Assists / game</option><option value="saves">Saves / game</option><option value="conversion">Shot conversion</option></select></label></div></div>
+            <div id="roster-ranks"></div><button type="button" class="subtle" id="more-players" hidden>Show more players</button>
+          </section>
+        </section>
+        <section id="playstyle" aria-label="Play style" hidden>
+          <section class="panel"><div class="panel-heading"><div><h2>Play style</h2><p id="style-coverage"></p></div></div><div id="style-metrics" class="style-grid"></div></section>
+          <section class="panel"><h2>On-field habits</h2><p class="caption">Use the time and contact samples to decide what to review in your next replay.</p><div id="habits"></div></section>
+          <section class="panel"><h2>Recorded events</h2><p class="caption">Events credited to this player in the selected period.</p><div id="events"></div></section>
+        </section>
+        <section id="scenarios" aria-label="What-if scenarios" hidden>
+          <section class="panel scenario-panel"><div class="panel-heading"><div><h2>What if?</h2><p>Change an input to see what it would mean over the same amount of play.</p></div>
+            <label class="compact" for="scenario">Scenario<select id="scenario"><option value="finishing">Shooting &amp; finishing</option><option value="boost">Boost management</option></select></label>
+          </div>
+          <div id="scenario-missing" class="empty" hidden></div>
+          <div id="scenario-work"><div id="scenario-inputs"></div><div id="scenario-result" class="projection" aria-live="polite"></div></div>
+          </section>
+        </section>
+        <footer><span id="updated"></span><button class="subtle" type="button" id="refresh">Refresh data</button></footer>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

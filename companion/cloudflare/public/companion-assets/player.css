@@ -119,3 +119,7 @@ footer { border-top: 1px solid var(--line); color: var(--muted); }
   .actions { width: 100%; }
   .brand-secondary { display: none; }
 }
+@media(max-width:560px){
+  .head-inner{flex-wrap:wrap;gap:.35rem;padding-block:.55rem}
+  .masthead nav{flex-wrap:wrap;gap:.35rem .8rem}
+}

@@ -7,6 +7,7 @@ services:
     restart: unless-stopped
     environment:
       NORM_RELAY_KEY: ${NORM_RELAY_KEY:?Set a random relay admin key}
+      NORM_RELAY_DOMAIN: ${NORM_RELAY_DOMAIN:?Set the public hostname}
       NORM_COMPANION_FILE: "/download/release"
     read_only: true
     cap_drop: [ALL]

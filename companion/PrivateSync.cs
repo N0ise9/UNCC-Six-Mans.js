@@ -126,6 +126,34 @@ namespace NormCompanion
             return ExchangePairAsync(origin, parts[1], currentPlayerId, null);
         }
 
+        internal async Task<Uri> OpenAnalyticsAsync()
+        {
+            Device active;
+            CancellationToken cancel;
+            lock (gate)
+            {
+                if (disposed || device == null) throw new InvalidOperationException("Pair with your Discord server first.");
+                active = device;
+                cancel = consent.Token;
+            }
+            var origin = new Uri(active.Origin);
+            using (var reply = await SendAsync(origin, "/v2/analytics/open", HttpMethod.Post, active.Token, "{}", cancel).ConfigureAwait(false))
+            {
+                if (!reply.IsSuccessStatusCode) throw new InvalidOperationException("Analytics is unavailable on this relay.");
+                var data = await ResponseJson(reply).ConfigureAwait(false);
+                object link;
+                string prefix = origin.GetLeftPart(UriPartial.Authority) + "/analytics#";
+                if (!data.TryGetValue("url", out link) || !(link is string) ||
+                    !((string)link).StartsWith(prefix, StringComparison.Ordinal) || !Secret.IsMatch(((string)link).Substring(prefix.Length)))
+                    throw new InvalidOperationException("Unexpected analytics link.");
+                lock (gate)
+                {
+                    if (disposed || active != device) throw new OperationCanceledException();
+                    return new Uri((string)link);
+                }
+            }
+        }
+
         internal async Task<LinkPreview> PreviewVerifiedAsync(Uri origin, string handoff)
         {
             CheckVerificationInput(origin, handoff);

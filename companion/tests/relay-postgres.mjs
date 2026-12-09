@@ -12,10 +12,14 @@ import { createRelay } from '../relay/server.mjs';
 import { captureSyncOutput, testBatchHost } from './batch-host.mjs';
 import { testClaimedHost, testUsernameBackfill, testVerifiedHost } from './verified-host.mjs';
 import { testPlayerStatsStudio } from './player-stats-studio.mjs';
+import { testAnalyticsScoreboards } from './analytics-scoreboards.mjs';
+import { testAnalyticsHost } from './analytics-host.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
 const { RocketStats } = require('../../src/runtime/RocketStats.ts');
+const { analyticsPages, buildRocketAnalytics } = require('../../src/runtime/rocketAnalytics.ts');
+const { indexAnalyticsPage } = require('../../src/runtime/analyticsTelemetry.ts');
 const { PrismaStudioManager } = require('../../src/runtime/PrismaStudioManager.ts');
 // This test only accepts the container ID it created and never consumes a configured database URL.
 const adminPassword = randomBytes(24).toString('hex');
@@ -48,6 +52,8 @@ try {
   await pool.query("INSERT INTO norm_stats.records(member_id,capture,seq,payload) VALUES($1,$2,0,'{}')", [historical,capture]);
   await migrate('06-profile-names.sql');
   await migrate('06-profile-names.sql');
+  await migrate('07-analytics.sql');
+  await migrate('07-analytics.sql');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
@@ -170,6 +176,9 @@ try {
   await testVerifiedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testClaimedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testUsernameBackfill(RocketStats, database('norm_stats_app', writerPassword), pool);
+  await testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages);
+  await testAnalyticsHost(RocketStats, database('norm_stats_app', writerPassword), pool, key,
+    indexAnalyticsPage, buildRocketAnalytics, analyticsPages);
   console.info('Private relay and isolated Postgres integration passed.');
 } finally {
   await host?.dispose();

@@ -61,7 +61,7 @@ function readRelease(root, state, destination) {
 function stage(root, dir, state) {
   const source = path.join(root, "companion/cloudflare");
   const assets = path.join(dir, "public");
-  for (const file of ["companion.html", "_headers", "_redirects"]) {
+  for (const file of ["companion.html", "analytics.html", "_headers", "_redirects"]) {
     fs.copyFileSync(path.join(source, "public", file), path.join(assets, file));
   }
   fs.cpSync(path.join(source, "public/companion-assets"), path.join(assets, "companion-assets"), { recursive: true });

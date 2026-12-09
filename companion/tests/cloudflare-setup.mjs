@@ -29,7 +29,7 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
     const cfg = JSON.parse(fs.readFileSync(path.join(dir, "wrangler.json")));
     const result = (v = {}, ok = true) => ({ ok, stdout: JSON.stringify(v), stderr: "" });
     if (args.includes("--dry-run")) {
-      assert.deepEqual(fs.readdirSync(cfg.assets.directory).sort(), ["_headers", "_redirects", "companion.html", "companion-assets", "download"].sort());
+      assert.deepEqual(fs.readdirSync(cfg.assets.directory).sort(), ["_headers", "_redirects", "companion.html", "analytics.html", "companion-assets", "download"].sort());
       assert.deepEqual(fs.readdirSync(path.join(cfg.assets.directory, "download")).sort(), [exeName, manifestName].sort());
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cfg.assets.directory, "download", manifestName))), manifest);
       assert.equal(fs.readFileSync(path.join(cfg.assets.directory, "download/Norm Companion App.exe")).compare(exe), 0);
@@ -160,6 +160,7 @@ test("Cloudflare serves update checks as revalidated JSON and the executable as 
   fs.mkdirSync(download);
   fs.writeFileSync(path.join(download, exeName), "fixture executable");
   fs.writeFileSync(path.join(download, manifestName), "{}");
+  fs.writeFileSync(path.join(dir, "analytics.html"), "<title>Analytics</title>");
   fs.copyFileSync(new URL("../cloudflare/public/_headers", import.meta.url), path.join(dir, "_headers"));
   const mf = new Miniflare(convertV4MiniflareOptions({ host: "127.0.0.1", port: 0, workers: [{
     name: "test-download", modules: true, compatibilityDate: "2026-01-01", assets: { directory: dir },
@@ -176,6 +177,13 @@ test("Cloudflare serves update checks as revalidated JSON and the executable as 
     assert.equal(binary.status, 200);
     assert.equal(binary.headers.get("content-type"), "application/octet-stream");
     assert.equal(binary.headers.get("content-disposition"), 'attachment; filename="Norm Companion App.exe"');
+    const page = await mf.dispatchFetch("https://fixture.test/analytics");
+    assert.equal(page.status, 200);
+    const csp = page.headers.get("content-security-policy");
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /connect-src 'self'/);
+    assert.equal(csp.split("default-src").length, 2);
+    assert.equal(page.headers.get("referrer-policy"), "no-referrer");
   } finally {
     await mf.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
