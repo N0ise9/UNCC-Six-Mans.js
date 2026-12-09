@@ -24,6 +24,9 @@ services:
       - ./10-coaching.sql:/docker-entrypoint-initdb.d/10-coaching.sql:ro
       - ./11-coach-series.sql:/docker-entrypoint-initdb.d/11-coach-series.sql:ro
       - ./12-series-gameplay.sql:/docker-entrypoint-initdb.d/12-series-gameplay.sql:ro
+      - ./13-anonymous-series.sql:/docker-entrypoint-initdb.d/13-anonymous-series.sql:ro
+      - ./14-player-context-days.sql:/docker-entrypoint-initdb.d/14-player-context-days.sql:ro
+      - ./15-player-context-evidence.sql:/docker-entrypoint-initdb.d/15-player-context-evidence.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

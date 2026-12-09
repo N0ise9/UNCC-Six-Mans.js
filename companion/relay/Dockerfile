@@ -4,7 +4,7 @@ COPY src/services/companionProtocol.ts ./src/services/
 COPY companion/relay/server.mjs ./companion/relay/
 COPY companion/relay/batches.mjs companion/relay/batch-formats.mjs companion/relay/analytics.mjs ./companion/relay/
 COPY companion/cloudflare/analytics.mjs companion/cloudflare/series-scopes.mjs companion/cloudflare/relay-http.mjs ./companion/cloudflare/
-COPY companion/cloudflare/migrations/0004_analytics.sql companion/cloudflare/migrations/0009_series_scopes.sql ./companion/cloudflare/migrations/
+COPY companion/cloudflare/migrations/0004_analytics.sql companion/cloudflare/migrations/0009_series_scopes.sql companion/cloudflare/migrations/0010_anonymous_series.sql ./companion/cloudflare/migrations/
 COPY companion/cloudflare/public ./companion/cloudflare/public
 RUN mkdir /queue && chown node:node /queue
 USER node

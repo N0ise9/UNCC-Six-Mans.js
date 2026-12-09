@@ -9,6 +9,9 @@ export function sqliteAnalytics(db, transaction) {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='series_scopes'").get()) {
       db.exec(readFileSync(new URL("../cloudflare/migrations/0009_series_scopes.sql", import.meta.url), "utf8"));
     }
+    if (!db.prepare("PRAGMA table_info(series_scopes)").all().some(row => row.name === "linked_since")) {
+      db.exec(readFileSync(new URL("../cloudflare/migrations/0010_anonymous_series.sql", import.meta.url), "utf8"));
+    }
   });
   const prepare = sql => ({
     bind(...values) {

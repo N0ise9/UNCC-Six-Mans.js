@@ -18,6 +18,7 @@ namespace NormCompanion
         internal readonly DateTime RetryAt;
         internal PendingSeriesException(DateTime due) { RetryAt = due; }
     }
+    internal sealed class ContextSettingChangedException : OperationCanceledException { }
 
     public sealed partial class PrivateSync
     {
@@ -31,7 +32,7 @@ namespace NormCompanion
             lock (gate)
             {
                 var now = DateTime.UtcNow;
-                if (device == null || disposed || device.Owner != owner) return new SeriesScope[0];
+                if (!contextAllowed || device == null || disposed || device.Owner != owner) return new SeriesScope[0];
                 seriesActivity = now.AddMinutes(2);
                 if (scopeSession != session && !legacySeriesRelay && now >= scopesFetched.AddSeconds(60))
                     scopeRefresh = DateTime.MinValue;
@@ -52,7 +53,7 @@ namespace NormCompanion
         {
             lock (gate)
             {
-                if (device != active || disposed || owner != active.Owner || seriesActivity < DateTime.UtcNow ||
+                if (!contextAllowed || device != active || disposed || owner != active.Owner || seriesActivity < DateTime.UtcNow ||
                     scopeRefresh > DateTime.UtcNow) return;
                 scopeRefresh = DateTime.UtcNow.AddSeconds(60);
             }
@@ -73,7 +74,7 @@ namespace NormCompanion
                     bool cleanup = false;
                     lock (gate)
                     {
-                        if (device != active || disposed) return;
+                        if (!contextAllowed || device != active || disposed) return;
                         seriesScopes = current;
                         scopesFetched = DateTime.UtcNow;
                         legacySeriesRelay = unsupported;
@@ -103,7 +104,7 @@ namespace NormCompanion
         {
             lock (gate)
             {
-                if (device == null || queue == null || disposed || device.Owner != expectedOwner || expectedOwner != owner ||
+                if (!contextAllowed || device == null || queue == null || disposed || device.Owner != expectedOwner || expectedOwner != owner ||
                     scopesValidThrough < DateTime.UtcNow || !seriesScopes.Any(s => !s.Closed.HasValue && s.Post == (string)record["series"])) return;
                 var line = new JavaScriptSerializer().Serialize(new {capture=session, seq, record});
                 if (line.Length < 16384) queue.AppendSeries(session,line,DateTime.UtcNow);
@@ -112,14 +113,40 @@ namespace NormCompanion
 
         internal void ImportSeriesReplay(string player, string binding, string path, string personalJson, bool originalFolder, CancellationToken stop)
         {
+            long generation;
+            CancellationTokenSource work;
+            lock (gate)
+            {
+                if (binding == null || binding != ReplayPairingId || player != owner) throw new OperationCanceledException();
+                generation=ContextGeneration(binding);
+                if (generation==0) throw new ContextSettingChangedException();
+                work=CancellationTokenSource.CreateLinkedTokenSource(stop,contextTransfers.Token);
+            }
+            using (work)
+            {
+                try { ImportReplayContext(player,binding,path,personalJson,originalFolder,generation,work.Token); }
+                catch (OperationCanceledException)
+                {
+                    if (!stop.IsCancellationRequested && generation!=ContextGeneration(binding)) throw new ContextSettingChangedException();
+                    throw;
+                }
+                if (generation!=ContextGeneration(binding)) throw new ContextSettingChangedException();
+            }
+        }
+        private void ImportReplayContext(string player,string binding,string path,string personalJson,bool originalFolder,long generation,CancellationToken stop)
+        {
             var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024, RecursionLimit = 12 };
             var personal = serializer.Deserialize<Json>(personalJson);
             object value;
             Guid matchId, replayId;
-            if (!personal.TryGetValue("matchGuid",out value) || !Guid.TryParse(value as string,out matchId) || matchId == Guid.Empty ||
-                !personal.TryGetValue("id",out value) || !Guid.TryParse(value as string,out replayId) ||
+            if (!personal.TryGetValue("id",out value) || !Guid.TryParse(value as string,out replayId) || replayId == Guid.Empty ||
                 !personal.TryGetValue("durationMs",out value) || !(value is int) || (int)value < 0) return;
             int duration = (int)value;
+            personal.TryGetValue("matchGuid",out value);
+            Guid.TryParse(value as string,out matchId);
+            var capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
+            ImportPlayerContext(player,binding,path,personal,duration,matchId,capture,generation,stop);
+            if (matchId == Guid.Empty || ContextGeneration(binding) != generation) return;
             DateTime start;
             bool estimated = false;
             Device active;
@@ -164,25 +191,30 @@ namespace NormCompanion
                 catch (HttpRequestException ex) { throw new IOException("Historical series lookup unavailable.",ex); }
             }
             if (candidates.Length == 0 && delayedGrant) throw new PendingSeriesException(start.AddMilliseconds(duration).AddMinutes(3));
-            var capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
             byte[] candidate = null;
-            foreach (var scope in candidates)
+            bool guests = false;
+            foreach (var grant in candidates)
             {
+                if (ContextGeneration(binding) != generation) return;
+                var scope = grant.AtReplayStart(start,player);
+                if (scope == null) continue;
                 int maxMs = Math.Min(duration,(int)Math.Min(Int32.MaxValue,((scope.Closed ?? DateTime.UtcNow)-start).TotalMilliseconds));
                 if (maxMs < 0) continue;
-                var input = serializer.Serialize(new {teams=scope.Teams, maxMs, duration});
+                var input = serializer.Serialize(new {teams=scope.Teams, match=matchId.ToString("N"), maxMs, duration});
                 string json = ReplayReader.Read(input,path,stop);
                 if (json == null) continue;
                 var bytes = ReplayUpload.SeriesFrames(json,scope,matchId,capture,start,maxMs);
                 if (bytes == null) continue;
                 if (candidate != null) return; // Two indistinguishable open series cannot be attributed.
                 candidate = bytes;
+                guests = scope.HasGuests;
             }
             if (candidate == null) return;
             lock (gate)
             {
                 if (binding != ReplayPairingId || active != device || queue == null) throw new OperationCanceledException();
-                queue.QueueSeriesReplay(capture,candidate);
+                if (ContextGeneration(binding) != generation) return;
+                queue.QueueSeriesReplay(capture,candidate,guests);
             }
         }
 
@@ -207,7 +239,8 @@ namespace NormCompanion
             var serializer = new JavaScriptSerializer { MaxJsonLength=16*1024*1024, RecursionLimit=12 };
             var decoded = serializer.Deserialize<Json>(json);
             Guid game;
-            if (!Guid.TryParse(Field(decoded,"matchGuid") as string,out game) || game==Guid.Empty) return null;
+            if ((!Guid.TryParse(Field(decoded,"matchGuid") as string,out game) || game==Guid.Empty) &&
+                (!Guid.TryParse(Field(decoded,"id") as string,out game) || game==Guid.Empty)) return null;
             var metadata = new Json();
             foreach (string key in new[]{"matchGuid","id","durationMs","startEpoch","date"})
                 if (Field(decoded,key)!=null) metadata[key]=decoded[key];
@@ -246,7 +279,8 @@ namespace NormCompanion
                     var frame = frames[n] as Json;
                     long ms = Integer(Field(frame,"ms"),0,maxMs);
                     var cars = Field(frame,"players") as IList;
-                    if (ms <= previous || cars == null || cars.Count != scope.Players.Length)
+                    if (ms <= previous || cars == null || cars.Count != scope.Players.Length ||
+                        (scope.HasGuests && !Object.Equals(Field(frame,"privateMatch"),true)))
                         throw new InvalidDataException("Invalid roster recording.");
                     previous = ms;
                     var players = new List<Json>();
@@ -289,6 +323,7 @@ namespace NormCompanion
                     var record = new Json {{"kind","seriesFrame"},{"source","replay"},{"series",scope.Post},{"match",key},
                         {"utc",start.AddMilliseconds(ms).ToString("o",CultureInfo.InvariantCulture)},{"startedAt",start.ToString("o",CultureInfo.InvariantCulture)},
                         {"players",players},{"game",game}};
+                    if (scope.HasGuests) record["privateMatch"] = true;
                     if (Object.Equals(Field(frame,"complete"),true)) record["complete"]=true;
                     writer.Write(serializer.Serialize(new {capture,seq=n,record})); writer.Write('\n');
                     if (buffer.Length > CaptureOutbox.MaxRaw) throw new InvalidDataException("Series recording exceeds sync limit.");

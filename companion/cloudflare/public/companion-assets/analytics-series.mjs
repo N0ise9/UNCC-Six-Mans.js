@@ -1,5 +1,6 @@
 import { number, pct, plural, recentGames } from "./analytics-math.mjs";
 import { formatDuration, formatSpeedKmh } from "./analytics-units.mjs";
+import { renderSeriesContext } from "./analytics-series-context.mjs";
 
 const $ = id => document.getElementById(id);
 const node = (tag, text) => {
@@ -60,21 +61,44 @@ export function seriesForPeriod(snapshot, period) {
 }
 
 // A missing stat stays unknown. A partial total states the number of reporting player-games.
+function formatTotal(total, count, expected) {
+  if (!count) return "—";
+  const printed = number(total,0);
+  return count === expected ? printed : printed + " (" + count + "/" + expected + ")";
+}
 function totalCell(boards, key) {
   const readings = boards.map(b => b?.[key]).filter(Number.isFinite);
-  if (!readings.length) return "—";
-  const total = number(readings.reduce((a,b) => a + b,0),0);
-  return readings.length === boards.length ? total : total + " (" + readings.length + "/" + boards.length + ")";
+  return formatTotal(readings.reduce((a,b) => a + b,0),readings.length,boards.length);
 }
 const boardsFor = (games, slot) => games.map(game => game.players.find(p => p.slot === slot)?.scoreboard);
+function teamCounter(games, teamSize, side, key) {
+  let total=0, count=0;
+  for (const g of games) {
+    const team = g.teams?.[side===0 ? "blue" : "orange"];
+    if (team) {
+      total += team.totals[key] ?? 0;
+      count += team.reported[key] ?? 0;
+    } else {
+      // Earlier snapshots carry individual linked scoreboards only.
+      for (const p of g.players) if (Math.floor(p.slot/teamSize)===side && Number.isFinite(p.scoreboard?.[key])) {
+        total += p.scoreboard[key]; count++;
+      }
+    }
+  }
+  return {total,count};
+}
+function teamCell(games, teamSize, side, key) {
+  const {total,count}=teamCounter(games,teamSize,side,key);
+  return formatTotal(total,count,games.length*teamSize);
+}
 
 function renderShotPressure(series) {
   const host = $("series-pressure");
   host.replaceChildren();
   for (const [i,g] of series.games.entries()) {
-    const shots = Array.from({length:2*series.teamSize},(_,slot) => g.players.find(p=>p.slot===slot)?.scoreboard?.Shots);
-    if (!shots.every(Number.isFinite)) continue;
-    const blue = shots.slice(0,series.teamSize).reduce((a,b)=>a+b,0), orange = shots.slice(series.teamSize).reduce((a,b)=>a+b,0);
+    const shots = [0,1].map(side=>teamCounter([g],series.teamSize,side,"Shots"));
+    if (shots.some(s=>s.count!==series.teamSize)) continue;
+    const [blue,orange] = shots.map(s=>s.total);
     const row = document.createElement("div"), bar = document.createElement("div");
     row.className = "series-pressure-row";
     bar.className = "series-pressure-bar";
@@ -103,8 +127,7 @@ function renderScores(series, games, name) {
       const boards = boardsFor(games,r.slot);
       return [name(r.id), ...stats.map(k => totalCell(boards,k))];
     });
-    const allBoards = Array.from({length:series.teamSize}, (_,i) => boardsFor(games,side*series.teamSize+i)).flat();
-    boardRows.push(["Team total", ...stats.map(k => totalCell(allBoards,k))]);
+    boardRows.push(["Team total", ...stats.map(k => teamCell(games,series.teamSize,side,k))]);
     host.append(node("h3", color + " team"), table(["Player", ...stats], boardRows));
   }
 }
@@ -132,13 +155,16 @@ function renderPositions(series, games, name) {
 }
 
 function renderMechanics(series, games, name) {
-  const measured = mechanics.filter(([key]) => games.some(g => g.players.some(p => Number.isFinite(p.scoreboard?.[key]))));
+  const measured = mechanics.filter(([key]) => [0,1].some(side=>teamCounter(games,series.teamSize,side,key).count>0));
   $("series-mechanics-panel").hidden = !measured.length;
   if (!measured.length) return;
   const rows = series.roster.map(r => {
     const boards = boardsFor(games,r.slot);
     return [name(r.id),r.slot < series.teamSize ? "Blue" : "Orange",...measured.map(([key]) => totalCell(boards,key))];
   });
+  for (const [side,color] of ["Blue","Orange"].entries()) {
+    rows.push(["Team total",color,...measured.map(([key])=>teamCell(games,series.teamSize,side,key))]);
+  }
   $("series-mechanics").replaceChildren(table(["Player","Team",...measured.map(([,heading])=>heading)],rows));
 }
 
@@ -211,7 +237,7 @@ export function seriesView() {
             g.complete ? "End observed" : "Partial"])));
         else if (!series.closed && series.roster.length < series.teamSize * 2)
           timeline.append(node("p",series.roster.length + " of " + series.teamSize * 2 +
-            " rostered players have linked accounts. Full-lobby recording starts when both teams can be identified."));
+            " rostered players have linked accounts. Eligible series replays can include the other cars in team totals and positioning."));
         else timeline.append(node("p",series.closed ? "No matching game has synced for this series." :
           "Waiting for a companion to sync a game with this series roster."));
       }
@@ -222,12 +248,15 @@ export function seriesView() {
       gamePicker.disabled = !games.length;
       chooseGame = () => {
         const selected = gamePicker.value ? games.filter(g => g.key === gamePicker.value) : games;
+        const hasGuests=selected.some(g => g.teams?.blue.anonymousPlayers || g.teams?.orange.anonymousPlayers);
         $("series-coverage").textContent = selected.length ?
           "Totals cover " + plural(selected.length,"recognized game") + ". Partial totals show reporting player-games in parentheses. A dash means the stat was unavailable." :
           "Player stats appear when a matching recording arrives.";
+        if (hasGuests) $("series-coverage").textContent += " Team totals and linked players’ positioning include anonymous replay contributions.";
         renderScores(series,selected,name);
         renderPositions(series,selected,name);
         renderMechanics(series,selected,name);
+        renderSeriesContext(series,selected,name);
       };
       chooseGame();
       renderShotPressure(series);

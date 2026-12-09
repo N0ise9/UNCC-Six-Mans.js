@@ -48,7 +48,7 @@ async function upload(req, db, device, tokenHash, id, format) {
   const hash = (await digest(body)).toString("hex");
   const previous = terminal(device.receipts, id);
   if (previous) return terminalResponse(previous, hash);
-  if (format === 7 && !(await readSeriesScopes(db, device.link)).length) fail(403);
+  if ((format === 7 || format === 8) && !(await readSeriesScopes(db, device.link)).length) fail(403);
   const time = now(), day = Math.floor(time / DAY);
   // D1.bind expands a Buffer into a JS number array. Native hex encoding avoids that CPU
   // cost, and two halves fit D1's 2,000,000-byte bound-string limit.
@@ -122,7 +122,7 @@ async function pull(db, capabilities) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
     WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending
-      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
+      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
     measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
       row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
     SELECT p.link,p.batch,p.format_version,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
@@ -130,7 +130,7 @@ async function pull(db, capabilities) {
     .bind(...supportedFormats(capabilities), MAX_PULL).all();
   const items = results.map(row => ({
     link: row.link, id: row.batch, body: Buffer.from(row.part1 + row.part2, "hex").toString("base64"),
-    ...(row.format_version === 7 ? {format:7} : {})
+    ...(row.format_version >= 7 ? {format:row.format_version} : {})
   }));
   const analytics = capabilities.analytics === true ? await nextAnalyticsJob(db) : null;
   return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}) });
@@ -222,7 +222,8 @@ async function handle(req, env) {
   const tokenHash = await hashText(bearer);
   const device = await queryLink(db, tokenHash);
   if (!device) requireDevice();
-  if (route === "GET /v2/series/scopes") return json({scopes:await readSeriesScopes(db, device.link, url.searchParams.get("at"))});
+  if (route === "GET /v2/series/scopes") return json({scopes:await readSeriesScopes(db, device.link,
+    url.searchParams.get("at"), req.headers.get("X-Norm-Series-Version") === "8")});
   if (route === "POST /v2/analytics/open") {
     if (req.headers.has("Content-Type")) {
       if (Object.keys(await jsonBody(req)).length) fail(400);

@@ -4,6 +4,7 @@ import { gunzip } from "node:zlib";
 import type { Pool } from "pg";
 import { type CaptureEntry, object, validEntry } from "../services/companionProtocol";
 import { readAnalyticsMechanics } from "./analyticsMechanics";
+import { readPlayerContext } from "./analyticsPlayerContext";
 
 const unzip = promisify(gunzip);
 const maxPacked = 2 * 1024 * 1024;
@@ -184,7 +185,8 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
     `
     SELECT CASE WHEN octet_length(b.gzip) <= $3 THEN b.gzip END AS data
     FROM norm_stats.telemetry_batches b JOIN norm_stats.members m ON m.id=b.member_id
-    WHERE m.guild_id=$1 AND m.discord_id=$2 AND NOT b.replay_only ORDER BY b.received_at DESC, b.id DESC LIMIT 3`,
+    WHERE m.guild_id=$1 AND m.discord_id=$2 AND m.link IS NOT NULL AND NOT b.replay_only
+    ORDER BY b.received_at DESC,b.id DESC LIMIT 3`,
     [guild, user, maxPacked]
   );
   if (archives.rows.length) {
@@ -220,7 +222,7 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
   const legacy = await pool.query<CaptureEntry>(
     `
     SELECT r.capture, r.seq, r.payload AS record FROM norm_stats.records r
-    JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2
+    JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2 AND m.link IS NOT NULL
       AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary','replayMechanics','replayBoost','replayCoach')
     ORDER BY (r.payload->>'utc')::timestamptz DESC, r.capture, r.seq DESC LIMIT 2000`,
     [guild, user]
@@ -231,9 +233,10 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
 
 export async function readRocketPlaystyle(pool: Pool, guild: string, user: string) {
   const at = new Date().toISOString();
-  const [live, mechanics, pickups] = await Promise.all([
+  const [live, mechanics, context, pickups] = await Promise.all([
     readRecentPlaystyle(pool, guild, user),
     readAnalyticsMechanics(pool, guild, at, user),
+    readPlayerContext(pool, guild, at, user),
     pool.query<{ games: number; total: number | null }>(`
       SELECT count(*)::int AS games,sum(observed)::float8 AS total FROM (
         SELECT max((r.context->'boostPads'->>'pickups')::int) AS observed FROM norm_stats.replay_summaries r
@@ -247,8 +250,10 @@ export async function readRocketPlaystyle(pool: Pool, guild: string, user: strin
   const lifetimeReplayMechanics = Object.fromEntries(Object.entries(measured).map(([key, { count, games }]) =>
     [key, { count, measuredGames: games, perGame: Number((count / games).toPrecision(3)) }]));
   const { games, total } = pickups.rows[0];
+  const positioning = context.get(user);
   return {
     ...live, lifetimeReplayBoostPickups: { measuredGames: games, observedPickups: total }, lifetimeReplayMechanics,
+    positioning: { last30Days: positioning?.month ?? null, lifetime: positioning?.all ?? null },
   };
 }
 

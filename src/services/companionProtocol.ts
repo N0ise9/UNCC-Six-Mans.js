@@ -147,20 +147,71 @@ const seriesGame = {
   BallRotation: quaternion, ...fields("blueScore orangeScore", boundedInteger(100000)), winnerTeam: team };
 export interface SeriesFrame {
   kind: "seriesFrame"; series: string; match: string; source: "live" | "replay";
-  startedAt: string; utc: string; players: (Fields & { slot: number; id: string; TeamNum: 0 | 1 })[];
-  game: Fields; complete?: boolean;
+  startedAt: string; utc: string; players: (Fields & { slot: number; id: string | null; TeamNum: 0 | 1 })[];
+  game: Fields; complete?: boolean; privateMatch?: true;
 }
-export function validSeriesEntry(v: unknown): v is CaptureEntry & {record: SeriesFrame} {
+export function validSeriesEntry(v: unknown, format: 7 | 8 = 7): v is CaptureEntry & {record: SeriesFrame} {
   if (!object(v) || Object.keys(v).length !== 3 || !uuid(v.capture) || !boundedInteger(2147483647)(v.seq) ||
       !object(v.record)) return false;
   const replay = v.record.source === "replay";
+  const partial = format === 8;
+  if (partial && (!replay || v.record.privateMatch !== true)) return false;
+  const playerRules = partial
+    ? { ...seriesPlayer, id: (id: unknown) => id === null || seriesDigest(id) } : seriesPlayer;
   const players: Rule = p => Array.isArray(p) && p.length >= 2 && p.length <= 16 && p.length % 2 === 0 &&
-    p.every(row => shape(row, seriesPlayer, ["slot", "id", "TeamNum"]) &&
-      (replay || (!Object.hasOwn(row, "mechanics") && !Object.hasOwn(row, "boostPickups"))));
+    p.every(row => shape(row, playerRules, ["slot", "id", "TeamNum"]) &&
+      (replay || (!Object.hasOwn(row, "mechanics") && !Object.hasOwn(row, "boostPickups")))) &&
+    (!partial || (p.some(row => row.id === null) && p.some(row => row.id !== null)));
   return shape(v.record, {
+    ...(partial ? {privateMatch: (value: unknown) => value === true} : {}),
     complete: bool, game: g => shape(g, seriesGame), kind: k => k === "seriesFrame", match: seriesDigest,
     players, series: snowflake, source: oneOf(["live", "replay"]), startedAt: utc, utc,
   }, ["kind", "series", "match", "startedAt", "source", "utc", "players", "game"]);
+}
+export interface ContextPosition { X: number; Y: number; Z: number }
+export interface ContextCar extends Partial<ContextPosition> { car?: Fields; slot?: number }
+export interface PlayerContext {
+  kind: "playerContext"; source: "live" | "replay"; utc: string; second: number; gameKey?: string;
+  selfTeam: 0 | 1; teamSize?: number; opponentSize?: number;
+  self: ContextCar; ball?: ContextPosition; teammates: ContextCar[]; opponents: ContextCar[];
+}
+const positionBounds = fields("X Y Z", v => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= 30000);
+const contextPosition: Rule = v => shape(v, positionBounds, ["X", "Y", "Z"]);
+const contextTelemetry: Rule = v => object(v) && Object.keys(v).length > 0 && shape(v, {
+  ...replayCounters, ...fields("Touches CarTouches Demos", boundedInteger(10000000)),
+  ...fields("bHasCar bBoosting bOnGround bOnWall bPowersliding bDemolished bSupersonic Jump DoubleJump Dodge", bool),
+  ...fields("Velocity AngularVelocity DodgeImpulse DodgeTorque", vector), Rotation: quaternion,
+  ...fields("Steer Throttle CameraPitch CameraYaw", byte), Boost: seriesPlayer.Boost, Speed: seriesPlayer.Speed,
+});
+const contextSelf = { ...positionBounds, car: contextTelemetry };
+const contextGuest = { ...contextSelf, slot: boundedInteger(7) };
+function contextCar(v: unknown, guest: boolean): boolean {
+  if (!object(v) || !shape(v, guest ? contextGuest : contextSelf)) return false;
+  // The live feed can provide scoreboard or boost with no location. Partial coordinates have no spatial meaning.
+  const axes = ["X","Y","Z"].filter(axis => Object.hasOwn(v, axis)).length;
+  return axes === 3 || (axes === 0 && Object.hasOwn(v, "car"));
+}
+const contextCars = (max: number): Rule => v => {
+  if (!Array.isArray(v) || v.length > max || !v.every(car => contextCar(car, true))) return false;
+  const slots = v.map(car => car.slot).filter(slot => slot !== undefined);
+  return slots.length === new Set(slots).size;
+};
+const playerContextRules = {
+  ball: contextPosition, gameKey: uuid, kind: oneOf(["playerContext"]),
+  opponentSize: teamCount, opponents: contextCars(8),
+  second: boundedInteger(86400), self: (v: unknown) => contextCar(v, false), selfTeam: team,
+  source: oneOf(["live", "replay"]),
+  teamSize: teamCount, teammates: contextCars(7), utc,
+};
+export function validPlayerContext(v: unknown): v is { capture: string; record: PlayerContext } {
+  if (!object(v) || Object.keys(v).length !== 2 || !uuid(v.capture) ||
+      !shape(v.record, playerContextRules,
+        ["kind","utc","second","source","self","selfTeam","teammates","opponents"])) {
+    return false;
+  }
+  const frame = v.record as PlayerContext;
+  return frame.teammates.length + frame.opponents.length > 0 &&
+    frame.teammates.length < (frame.teamSize ?? 8) && frame.opponents.length <= (frame.opponentSize ?? 8);
 }
 export function validEntry(v: unknown): v is CaptureEntry {
   if (!object(v) || !uuid(v.capture) || typeof v.seq !== "number" || !Number.isSafeInteger(v.seq)

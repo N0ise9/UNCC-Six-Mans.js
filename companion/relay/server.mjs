@@ -208,7 +208,8 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         limit('series/' + link, 30);
         const {searchParams} = new URL(req.url,'http://localhost');
         if (searchParams.size && (searchParams.size !== 1 || !searchParams.has('at'))) fail(400);
-        return json(res, {scopes:await readSeriesScopes(analytics, link, searchParams.get('at'))});
+        return json(res, {scopes:await readSeriesScopes(analytics, link, searchParams.get('at'),
+          req.headers['x-norm-series-version'] === '8')});
       }
       if (route === 'POST /v2/analytics/open') {
         limit('analytics/open/' + link, 20);

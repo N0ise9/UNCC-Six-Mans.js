@@ -56,9 +56,62 @@ export async function testGameplayProjection(pool, readSeriesGameplay) {
     assert.equal((await readSeriesGameplay(client,guild,at,{members:[],post}))[0].id,post);
     assert.deepEqual(await readSeriesGameplay(client,guild,at,{members:[ids[0]],post:otherPost}),[]);
     assert.deepEqual(await readSeriesGameplay(client,"other-guild",at,{members:ids,post}),[]);
+    await testAnonymousContext(client,readSeriesGameplay,guild,ids,members);
     console.info("Series Gameplay reports both rosters, observed score and a single source per measurement.");
   } finally {
     await client.query("ROLLBACK");
     client.release();
   }
+}
+
+async function testAnonymousContext(client,readSeriesGameplay,guild,ids,members) {
+  const seriesId="612000000000000003", first= randomUUID(), second=randomUUID();
+  const unlinked=["613999999999999991","613999999999999992"], start=Date.parse("2026-12-02T10:00:00Z");
+  const at=(ms)=>new Date(start+ms).toISOString();
+  await client.query(`INSERT INTO norm_stats.gameplay_series(guild_id,series_id,match_id,opened_at,team_size,expected)
+    VALUES($1,$2,'mixed', $3,2,$4)`,[guild,seriesId,at(0),[ids[0],unlinked[0],ids[1],unlinked[1]]]);
+  for (const [i,member] of members.entries()) {
+    await client.query(`INSERT INTO norm_stats.gameplay_roster(guild_id,series_id,slot,discord_id,member_id,player_id,link)
+      SELECT guild_id,$1,$2,discord_id,id,player_id,link FROM norm_stats.members WHERE id=$3`,[seriesId,2*i,member]);
+  }
+  for (const [i,game] of [first,second].entries()) {
+    await client.query(`INSERT INTO norm_stats.gameplay_games
+      (guild_id,series_id,game_key,started_at,last_at,live,replay,complete,team_scores,named_slots)
+      VALUES($1,$2,$3,$4,$4,false,true,false,'{}',5)`,[guild,seriesId,game,at(i*10000)]);
+    for (const [slot,scoreboard] of [[0,{Shots:1}],[2,{Shots:2}],[16,{Shots:5,Goals:0}],[24,{Goals:i+1}]]) {
+      const table=slot>=16?"gameplay_anonymous_summaries":"gameplay_player_summaries";
+      await client.query(`INSERT INTO norm_stats.${table}(guild_id,series_id,game_key,slot,scoreboard)
+        VALUES($1,$2,$3,$4,$5)`,[guild,seriesId,game,slot,scoreboard]);
+    }
+  }
+  async function frame(reporter,time,guest,enemy,delayed=false) {
+    const cars=[[0,1,{X:0,Y:0}],[2,0,{X:0,Y:1000}],[16,1,guest],[24,0,enemy]];
+    for(const [slot,TeamNum,Location] of cars) {
+      const table=slot>=16?"gameplay_anonymous_frames":"gameplay_player_frames";
+      await client.query(`INSERT INTO norm_stats.${table}(guild_id,series_id,game_key,slot,reporter,source,at,recorded_at,data,game)
+        VALUES($1,$2,$3,$4,$5,'replay',$6,$7,$8,'{}')`,
+      [guild,seriesId,first,slot,reporter,at(time),at(time+(delayed && slot>=16 ? 20 : 0)),{TeamNum,Location}]);
+    }
+  }
+  await frame(members[0],0,{X:300,Y:400},{X:0,Y:600});
+  await frame(members[0],1000,{X:-300,Y:-400},{X:600,Y:0});
+  await frame(members[0],2000,{X:500,Y:0},{Y:300}); // Tied depth. One missing opponent coordinate.
+  await frame(members[0],3000,{X:500,Y:0},{X:0,Y:600},true); // Different update within the same second.
+  await frame(members[1],0,{X:0,Y:1000},{X:1000,Y:0}); // A duplicate reporter has fewer usable samples.
+  const [report]=await readSeriesGameplay(client,guild,at(12000),{post:seriesId,members:[ids[0]]});
+  const g=report.games[0], named=g.players.find(p=>p.slot===0);
+  assert.deepEqual(named.context,{teammateSpacingSeconds:3,averageTeammateDistanceM:5,opponentDistanceSeconds:2,
+    averageNearestOpponentM:6,rotationSeconds:3,lastBackSeconds:1,furthestForwardSeconds:1});
+  assert.deepEqual(g.teams.blue,{anonymousPlayers:1,totals:{Shots:6,Goals:0},reported:{Shots:2,Goals:1}});
+  assert.deepEqual(g.teams.orange,{anonymousPlayers:1,totals:{Shots:2,Goals:1},reported:{Shots:1,Goals:1}});
+  assert.equal(report.games[1].teams.orange.totals.Goals,2);
+  assert.equal(report.games[1].players.find(p=>p.slot===0).context,undefined);
+  assert.deepEqual(report.roster.map(r=>r.id),ids);
+  for (const game of report.games) {
+    assert.equal(game.anonymous,undefined);
+    assert.deepEqual(game.players.map(p=>p.slot),[0,2]);
+  }
+  assert.ok(!unlinked.some(id=>JSON.stringify(report).includes(id)));
+  assert.deepEqual(await readSeriesGameplay(client,guild,at(12000),{post:seriesId,members:[unlinked[0]]}),[]);
+  assert.deepEqual(await readSeriesGameplay(client,"other-guild",at(12000),{post:seriesId,members:[]}),[]);
 }

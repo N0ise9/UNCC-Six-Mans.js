@@ -26,6 +26,9 @@ namespace NormCompanion
         private StreamWriter seriesWriter;
         private string seriesOpen, seriesCapture;
         private DateTime seriesOpened;
+        private StreamWriter contextWriter;
+        private string contextOpen, contextCapture;
+        private DateTime contextOpened;
         internal readonly SortedSet<string> Raw = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> Ready = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> Sent = new SortedSet<string>(StringComparer.Ordinal);
@@ -90,36 +93,71 @@ namespace NormCompanion
         }
         internal static bool IsSeries(string path)
         {
-            return Path.GetFileName(path).IndexOf("-replay-series-",StringComparison.Ordinal) >= 0;
+            return Path.GetFileName(path).IndexOf("-replay-series-",StringComparison.Ordinal) >= 0 || IsGuestSeries(path);
+        }
+        internal static bool IsGuestSeries(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-guests-",StringComparison.Ordinal) >= 0;
+        }
+        internal static bool IsReplayContext(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-spatial-",StringComparison.Ordinal) >= 0;
         }
 
-        internal void QueueSeriesReplay(string capture, byte[] lines)
+        internal void QueueReplayContext(string capture, byte[] lines)
         {
-            StageReplay(Path.Combine(directory,prefix + "replay-series-" + capture),lines);
+            StageReplay(Path.Combine(directory,prefix+"replay-spatial-"+capture),lines);
+        }
+
+        internal bool HasReplayContext(string capture)
+        {
+            return File.Exists(Path.Combine(directory,prefix+"replay-spatial-"+capture+".replayqueued"));
+        }
+
+        internal void QueueSeriesReplay(string capture, byte[] lines, bool guests = false)
+        {
+            StageReplay(Path.Combine(directory,prefix + (guests ? "replay-guests-" : "replay-series-") + capture),lines);
         }
 
         internal void AppendSeries(string capture, string line, DateTime now)
         {
-            if (seriesWriter != null && (seriesCapture != capture || now-seriesOpened >= window ||
-                seriesWriter.BaseStream.Length + 32768 > MaxRaw)) SealSeries();
-            if (seriesWriter == null)
+            AppendFrames("series",capture,line,now,ref seriesWriter,ref seriesOpen,ref seriesCapture,ref seriesOpened);
+        }
+        internal void AppendContext(string capture, string line, DateTime now)
+        {
+            AppendFrames("spatial",capture,line,now,ref contextWriter,ref contextOpen,ref contextCapture,ref contextOpened);
+        }
+        private void AppendFrames(string kind,string capture,string line,DateTime now,ref StreamWriter stream,
+            ref string path,ref string currentCapture,ref DateTime since)
+        {
+            if (stream != null && (currentCapture != capture || now-since >= window ||
+                stream.BaseStream.Length + 32768 > MaxRaw)) SealFrames(ref stream,path);
+            if (stream == null)
             {
-                seriesOpen = Path.Combine(directory,prefix+"replay-series-"+Guid.NewGuid().ToString("D")+".open");
-                seriesWriter = new StreamWriter(new FileStream(seriesOpen, FileMode.CreateNew, FileAccess.Write, FileShare.Read),Utf8);
-                seriesCapture = capture; seriesOpened = now;
+                path = Path.Combine(directory,prefix+"replay-"+kind+"-"+Guid.NewGuid().ToString("D")+".open");
+                stream = new StreamWriter(new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read),Utf8);
+                currentCapture = capture; since = now;
             }
-            seriesWriter.Write(line);
-            seriesWriter.Write('\n');
-            seriesWriter.Flush();
+            stream.Write(line);
+            stream.Write('\n');
+            stream.Flush();
         }
 
         private void SealSeries()
         {
-            if (seriesWriter == null) return;
-            seriesWriter.Dispose();
-            seriesWriter = null;
-            var raw = Path.ChangeExtension(seriesOpen,".raw");
-            File.Move(seriesOpen,raw);
+            SealFrames(ref seriesWriter,seriesOpen);
+        }
+        private void SealContext()
+        {
+            SealFrames(ref contextWriter,contextOpen);
+        }
+        private void SealFrames(ref StreamWriter stream,string path)
+        {
+            if (stream == null) return;
+            stream.Dispose();
+            stream = null;
+            var raw = Path.ChangeExtension(path,".raw");
+            File.Move(path,raw);
             Raw.Add(raw);
         }
         internal static string StableId(string name)
@@ -233,6 +271,7 @@ namespace NormCompanion
         internal void Tick(DateTime now)
         {
             if (seriesWriter != null && now-seriesOpened >= window) SealSeries();
+            if (contextWriter != null && now-contextOpened >= window) SealContext();
             if (writer == null) return;
             if (now - opened >= window) Seal();
             else if ((now - lastFlush).TotalSeconds >= 1) { writer.Flush(); lastFlush = now; }
@@ -251,9 +290,31 @@ namespace NormCompanion
         internal void Stop()
         {
             SealSeries();
+            SealContext();
             if (writer == null) return;
             try { Seal(); }
             finally { if (writer != null) { writer.Dispose(); writer = null; } }
+        }
+
+        internal static bool IsMatchContext(string path) { return IsSeries(path) || IsReplayContext(path); }
+
+        internal void DiscardMatchContext()
+        {
+            SealSeries();
+            SealContext();
+            foreach (var files in new[] { Raw, Ready, Sent })
+                foreach (string path in files.Where(IsMatchContext).ToArray())
+                {
+                    string tag = IsReplayContext(path) ? "spatial" : IsGuestSeries(path) ? "guests" : "series";
+                    string stem = prefix + "replay-" + tag + "-";
+                    string name = Path.GetFileNameWithoutExtension(path);
+                    Guid capture;
+                    if (name.StartsWith(stem,StringComparison.Ordinal) && name.Length >= stem.Length+36 &&
+                        Guid.TryParseExact(name.Substring(stem.Length,36),"D",out capture))
+                        File.Delete(Path.Combine(directory,stem + capture.ToString("D") + ".replayqueued"));
+                    File.Delete(path);
+                    files.Remove(path);
+                }
         }
 
         internal sealed class Packed

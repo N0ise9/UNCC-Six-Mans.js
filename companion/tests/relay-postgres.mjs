@@ -20,6 +20,7 @@ import { testSeriesHost, testSeriesIngest } from './series-gameplay.mjs';
 import { testCoachingGames } from './analytics-coach-games.mjs';
 import { testCoachTeammates } from './analytics-coach-teams.mjs';
 import { testGameplayProjection } from './analytics-series-gameplay.mjs';
+import { testContextRollup } from './analytics-player-context.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
@@ -69,6 +70,11 @@ try {
   await migrate('11-coach-series.sql');
   await migrate('12-series-gameplay.sql');
   await migrate('12-series-gameplay.sql');
+  await migrate('13-anonymous-series.sql');
+  await migrate('13-anonymous-series.sql');
+  await testContextRollup(pool,migrate,require('../../src/runtime/analyticsPlayerContext.ts').readPlayerContext);
+  await migrate('15-player-context-evidence.sql');
+  await migrate('15-player-context-evidence.sql');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);

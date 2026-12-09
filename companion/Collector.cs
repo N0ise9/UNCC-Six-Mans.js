@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -45,6 +46,8 @@ namespace NormCompanion
         internal event Action<string, string> ReplaySaveWindow;
         internal Func<string,Guid,DateTime?,SeriesScope[]> SeriesScopes { get; set; }
         internal Action<string,int,Json,string> SeriesFrame { get; set; }
+        internal Func<string,long> ContextGeneration { get; set; }
+        internal Action<string,Json,string,long> ContextFrame { get; set; }
 
         public Collector(string dataDirectory, Action<string> statusChanged)
         {
@@ -69,7 +72,8 @@ namespace NormCompanion
                     if (handler == null) return;
                     try { handler(id, sequence, json); }
                     catch (Exception) { SetStatus("Recording locally. Private sync could not queue this entry."); }
-                }, gameKeyPath, ReplaySaveWindow) { SeriesScopes = SeriesScopes, SeriesFrame = SeriesFrame };
+                }, gameKeyPath, ReplaySaveWindow) { SeriesScopes = SeriesScopes, SeriesFrame = SeriesFrame,
+                    ContextGeneration = ContextGeneration, ContextFrame = ContextFrame };
                 try
                 {
                     using (var transport = new TcpClient(AddressFamily.InterNetwork))
@@ -286,6 +290,10 @@ namespace NormCompanion
         private bool ended, historyReplay;
         internal Func<string,Guid,DateTime?,SeriesScope[]> SeriesScopes;
         internal Action<string,int,Json,string> SeriesFrame;
+        internal Func<string,long> ContextGeneration;
+        internal Action<string,Json,string,long> ContextFrame;
+        private int lastContextSecond = -1;
+        private readonly string[][] contextSeats = {new string[8],new string[8]};
         private DateTime gameStarted, nextSeriesFrame;
         private bool witnessedSeriesStart;
         private bool sentFinalSeriesScore;
@@ -438,6 +446,7 @@ namespace NormCompanion
             {
                 Directory.CreateDirectory(directory);
                 sessionId = Guid.NewGuid().ToString("D");
+                foreach (var seats in contextSeats) Array.Clear(seats,0,seats.Length);
                 sequence = 0;
                 file = new FileStream(Path.Combine(directory, sessionId + ".jsonl.gz"), FileMode.CreateNew, FileAccess.Write,
                     FileShare.Read, 32768, FileOptions.SequentialScan);
@@ -482,6 +491,16 @@ namespace NormCompanion
             }
             // The exporter sets the rate. Preserve every received state, including frames delivered together.
             Write("sample", new Json { { "self", self }, { "game", context } }, received);
+            int contextSecond = (int)Math.Floor((received-gameStarted).TotalSeconds);
+            if (ContextFrame!=null && ContextGeneration!=null && contextSecond>=0 && contextSecond<=86400 && contextSecond>lastContextSecond)
+            {
+                lastContextSecond=contextSecond;
+                long generation=ContextGeneration(owner);
+                var completeRoster=Value(data,"Players") as object[];
+                if (generation>0 && completeRoster!=null && completeRoster.Length==players.Length &&
+                    Flag(game,"bReplay")!=true && !historyReplay && !replayPaused && !replayCountdown && Flag(game,"bHasWinner")!=true)
+                    RecordPlayerContext(players,player,ball,received,contextSecond,generation);
+            }
             bool finalScore = Flag(game,"bHasWinner") == true;
             if (SeriesScopes != null && SeriesFrame != null && (received >= nextSeriesFrame || (finalScore && !sentFinalSeriesScore)))
             {
@@ -528,7 +547,8 @@ namespace NormCompanion
             foreach (var scope in scopes)
             {
                 int[] indices;
-                if (scope.Closed.HasValue || !scope.Contains(gameStarted,received) || !scope.Order(ids,teams,out indices)) continue;
+                if (scope.Closed.HasValue || !scope.Contains(gameStarted,received) || !scope.FullAt(gameStarted) ||
+                    !scope.Order(ids,teams,out indices)) continue;
                 if (match != null) return;
                 match = scope; order = indices;
             }
@@ -549,6 +569,72 @@ namespace NormCompanion
                 {"startedAt",gameStarted.ToString("o")},{"utc",received.ToString("o")},{"players",roster},{"game",game}};
             if (complete) row["complete"] = true;
             SeriesFrame(sessionId,sequence-1,row,owner);
+        }
+
+        private static Json CarObservation(Json car)
+        {
+            Json position=null;
+            if (Flag(car,"bHasCar")!=false && Flag(car,"bDemolished")!=true)
+                position=ContextGeometry.Position(Value(car,"Location")) ?? ContextGeometry.Position(Value(car,"Position"));
+            var result=position ?? new Json();
+            var evidence=ContextGeometry.Car(car);
+            if (evidence.Count>0) result["car"]=evidence;
+            return result.Count>0 ? result : null;
+        }
+        private int? ContextSeat(int team,string account)
+        {
+            string id=SeriesScope.Canonical(account);
+            if (id==null) return null;
+            var seats=contextSeats[team];
+            int existing=Array.IndexOf(seats,id);
+            if (existing>=0) return existing;
+            var rank=SeriesScope.Digest("norm-context-seat-v1",sessionId,id);
+            int first=Convert.ToInt32(rank.Substring(0,2),16)%8;
+            for (int i=0;i<seats.Length;i++)
+            {
+                int slot=(first+i)%seats.Length;
+                if (seats[slot]!=null) continue;
+                seats[slot]=id;
+                return slot;
+            }
+            return null;
+        }
+        private void RecordPlayerContext(Json[] players,Json player,Json ball,DateTime received,int second,long generation)
+        {
+            var self = CarObservation(player);
+            if (self==null || !ownerTeam.HasValue || players.Length>16) return;
+            var mates = new List<Json>();
+            var opponents = new List<Json>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int teamSize=0,opponentSize=0;
+            foreach (var car in players)
+            {
+                var team=Integer(car,"TeamNum",0,1);
+                if (!team.HasValue) return;
+                string account=Text(car,"PrimaryId");
+                if (account!=null && !seen.Add(account)) return;
+                bool same=team==ownerTeam;
+                if (same) teamSize++; else opponentSize++;
+                if (ReferenceEquals(car,player)) continue;
+                var location=CarObservation(car);
+                if (location!=null)
+                {
+                    var slot=ContextSeat(team.Value,account);
+                    if (slot.HasValue) location["slot"]=slot.Value;
+                    (same ? mates : opponents).Add(location);
+                }
+            }
+            if (teamSize>8 || opponentSize<1 || opponentSize>8 || mates.Count+opponents.Count==0) return;
+            Func<List<Json>,Json[]> ordered = list => list.OrderBy(p=>Integer(p,"slot",0,7) ?? 8)
+                .ThenBy(p=>Convert.ToDouble(Value(p,"X"))).ThenBy(p=>Convert.ToDouble(Value(p,"Y")))
+                .ThenBy(p=>Convert.ToDouble(Value(p,"Z"))).ToArray();
+            var record=new Json {{"kind","playerContext"},{"source","live"},{"second",second},
+                {"utc",received.ToString("o",CultureInfo.InvariantCulture)},{"selfTeam",ownerTeam.Value},{"self",self},
+                {"teamSize",teamSize},{"opponentSize",opponentSize},{"teammates",ordered(mates)},{"opponents",ordered(opponents)}};
+            var ballAt=ContextGeometry.Position(Value(ball,"Location"));
+            if (ballAt!=null) record["ball"]=ballAt;
+            if (witnessedSeriesStart && replayMatchKey!=sessionId) record["gameKey"]=replayMatchKey;
+            ContextFrame(sessionId,record,owner,generation);
         }
 
         private void SuspendReplaySave()
@@ -618,6 +704,7 @@ namespace NormCompanion
             gameStarted = default(DateTime);
             witnessedSeriesStart = false;
             nextSeriesFrame = default(DateTime);
+            lastContextSecond = -1;
             sentFinalSeriesScore = false;
             ended = false;
             historyReplay = false;

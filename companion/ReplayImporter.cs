@@ -28,9 +28,11 @@ namespace NormCompanion
         private bool preferenceLoaded;
 
         private readonly Action<string,string,string,string,bool,CancellationToken> seriesImport;
+        private readonly Func<string,bool> contextEnabled;
         internal ReplayImporter(string root, string demos, Func<string> owner, Func<string> pairing,
             Func<string,string,string,string> queue, Func<string,string,CancellationToken,string> read = null,
-            TimeSpan? interval = null, Action<string,string,string,string,bool,CancellationToken> seriesImport = null)
+            TimeSpan? interval = null, Action<string,string,string,string,bool,CancellationToken> seriesImport = null,
+            Func<string,bool> contextEnabled = null)
         {
             this.root = Path.Combine(root, "replay-import");
             replayFolders = String.Equals(Path.GetFileName(demos), "Demos", StringComparison.OrdinalIgnoreCase)
@@ -41,6 +43,7 @@ namespace NormCompanion
             this.queue = queue;
             this.read = read ?? ReplayReader.Read;
             this.seriesImport = seriesImport;
+            this.contextEnabled = contextEnabled ?? (binding => true);
             this.interval = interval ?? TimeSpan.FromSeconds(20);
             worker = Task.Run((Func<Task>)RunAsync);
         }
@@ -79,14 +82,9 @@ namespace NormCompanion
                 try
                 {
                     string state = Path.Combine(scope,"watch-since");
-                    string saved;
-                    try { saved = File.ReadAllText(state); }
-                    catch (FileNotFoundException) { saved = null; }
-                    catch (DirectoryNotFoundException) { saved = null; }
-                    DateTime value;
+                    string saved = ReplayPreferenceFile.ReadOptional(state);
                     if (saved == null) SavePreference(initialWatchFrom);
-                    else if (DateTime.TryParseExact(saved, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value))
-                        since = value.ToUniversalTime();
+                    else since = ReplayPreferenceFile.WatchSince(saved);
                     preferenceLoaded = true;
                     status = null;
                 }
@@ -248,10 +246,15 @@ namespace NormCompanion
                 string revision = Revision(info);
                 if (expectedRevision != null && revision != expectedRevision) return false;
                 receipt = Path.Combine(current,"coaching-receipts",revision);
-                if (File.Exists(receipt))
+                string previousResult = File.Exists(receipt) ? File.ReadAllText(receipt) : null;
+                bool checkContext = seriesImport != null && expectedRevision == null && contextEnabled(pairing());
+                // A deliberate re-selection can restore context removed from the upload queue by an
+                // opt-out. The per-lane queue receipts deduplicate everything already handed off.
+                bool revisit = previousResult != null && manual && checkContext &&
+                    previousResult.EndsWith("queued for sync.",StringComparison.Ordinal);
+                if (previousResult != null && !revisit)
                 {
-                    if (File.Exists(receipt+".seriespending")) File.Delete(receipt+".seriespending");
-                    if (manual) SetStatus(current,File.ReadAllText(receipt));
+                    if (manual) SetStatus(current,previousResult);
                     return true;
                 }
                 lock (gate)
@@ -290,18 +293,22 @@ namespace NormCompanion
                             var json = read(id,path,cancellation.Token);
                             cancellation.Token.ThrowIfCancellationRequested();
                             if (!Active(current,!manual)) return false;
-                            result = json == null ? "Linked player not found in that replay." : queue(id,binding,json);
+                            result = previousResult ?? (json == null ? "Linked player not found in that replay." : queue(id,binding,json));
                             if (result == null) throw new IOException("Replay handoff unavailable.");
-                            if (json != null && seriesImport != null) metadata = ReplayUpload.SeriesMetadata(json);
+                            if (json != null && checkContext) metadata = ReplayUpload.SeriesMetadata(json);
                             if (metadata != null) ReplayPreferenceFile.Write(staged,result+"\n"+metadata);
                         }
-                        if (metadata != null && seriesImport != null)
+                        if (metadata != null && checkContext && contextEnabled(binding))
                         {
                             bool originalFolder = Array.Exists(replayFolders,folder => String.Equals(Path.GetFullPath(folder),
                                 info.DirectoryName,StringComparison.OrdinalIgnoreCase));
-                            seriesImport(id,binding,path,metadata,originalFolder,cancellation.Token);
+                            try
+                            {
+                                seriesImport(id,binding,path,metadata,originalFolder,cancellation.Token);
+                            }
+                            catch (ContextSettingChangedException) { } // Personal data was queued independently.
                         }
-                        ReplayPreferenceFile.Write(receipt,result);
+                        if (previousResult == null) ReplayPreferenceFile.Write(receipt,result);
                         if (File.Exists(staged)) File.Delete(staged);
                         lock (gate) if (current == scope)
                         {

@@ -84,6 +84,7 @@ namespace NormCompanion
             }
             CheckPreferenceUpgrade(fixture);
             CheckSeriesRetry(fixture);
+            CheckContextReselection(fixture);
             CheckScoreboardUpgrade(fixture);
             CheckImportIssue(fixture);
             ReplaySavePreferencesTests.Check(fixture);
@@ -232,6 +233,41 @@ namespace NormCompanion
             File.WriteAllText(path,"fixture");
             if (old) File.SetLastWriteTimeUtc(path,DateTime.UtcNow.AddDays(-1));
             return path;
+        }
+
+        private static void CheckContextReselection(string fixture)
+        {
+            const string owner="Steam|76561198012345678|0",device="optional-context";
+            string root=Path.Combine(fixture,"context-upgrade"), folder=Directory.CreateDirectory(Path.Combine(root,"Demos")).FullName;
+            var file = new FileInfo(Replay(folder,"old personal recording",true));
+            string profile=Path.Combine(root,"replay-import",ReplayPreferenceFile.Hash(owner+"|"+device));
+            var revision=ReplayPreferenceFile.Hash(file.FullName.ToUpperInvariant()+"|"+file.Length.ToString(CultureInfo.InvariantCulture)+
+                "|"+file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
+            var receipt=Path.Combine(profile,"coaching-receipts",revision);
+            ReplayPreferenceFile.Write(receipt,"Scoreboard queued for sync.");
+            ReplayPreferenceFile.Write(Path.Combine(profile,"watch-since"),"off");
+            int reads=0,checks=0,queues=0,enabled=0;
+            using (var importer = new ReplayImporter(root,folder,()=>owner,()=>device,
+                (id,binding,json)=>{Interlocked.Increment(ref queues);return "Scoreboard queued for sync.";},
+                (id,path,cancel)=>{Interlocked.Increment(ref reads);return "{\"id\":\"28d4044c-6e5b-4c8e-85e6-b45c756599ca\",\"durationMs\":100}";},
+                TimeSpan.FromMilliseconds(50),(id,binding,path,metadata,original,stop)=>{
+                    if (Interlocked.Increment(ref checks)==1) throw new ContextSettingChangedException();
+                },binding=>Volatile.Read(ref enabled)!=0))
+            {
+                importer.Refresh();
+                importer.SelectFiles(new[]{file.FullName}); Thread.Sleep(180);
+                if (reads!=0) throw new Exception("Manual re-selection bypassed context being off.");
+                Interlocked.Exchange(ref enabled,1);
+                Thread.Sleep(150);
+                if (reads!=0) throw new Exception("Enabling context automatically re-read old personal imports.");
+                importer.SelectFiles(new[]{file.FullName});
+                Until(()=>Volatile.Read(ref checks)==1);
+                Until(()=>!File.Exists(receipt+".seriespending"));
+                importer.SelectFiles(new[]{file.FullName});
+                Until(()=>Volatile.Read(ref checks)==2);
+                Until(()=>!File.Exists(receipt+".seriespending"));
+                if (reads!=2 || checks!=2 || queues!=0) throw new Exception("Previously queued personal telemetry was resent.");
+            }
         }
 
         private static void Until(Func<bool> complete)

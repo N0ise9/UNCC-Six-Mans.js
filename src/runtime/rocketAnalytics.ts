@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { readAnalyticsMechanics } from "./analyticsMechanics";
+import { readPlayerContext } from "./analyticsPlayerContext";
 import { readAnalyticsCoaching } from "./analyticsCoaching";
 import { emptyTeamCoaching, readAnalyticsCoachTeams } from "./analyticsCoachTeams";
 import { analyticsIndexPending, emptyAnalyticsStyle, readAnalyticsTelemetry } from "./analyticsTelemetry";
@@ -88,6 +89,7 @@ export async function buildRocketAnalytics(
     const scores = await client.query<PlayerScoreboard>(scoreboardSql, [guild, generatedAt]);
     const mechanics = await readAnalyticsMechanics(client, guild, generatedAt);
     const telemetry = await readAnalyticsTelemetry(client, guild, generatedAt);
+    const context = await readPlayerContext(client, guild, generatedAt);
     const coaching = await readAnalyticsCoaching(client, guild, generatedAt);
     const coachTeams = await readAnalyticsCoachTeams(client, guild, generatedAt);
     const seriesGameplay = await readSeriesGameplay(client, guild, generatedAt);
@@ -96,6 +98,7 @@ export async function buildRocketAnalytics(
     const players = scores.rows.map(row => ({
       coachTeams: coachTeams.get(row.discord_id) ?? emptyTeamCoaching(),
       coaching: coaching.get(row.discord_id) ?? { games: [], version: 1 as const },
+      context: context.get(row.discord_id),
       id: row.discord_id,
       mechanics: mechanics.get(row.discord_id),
       months: row.months,

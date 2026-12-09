@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -17,6 +18,20 @@ namespace NormCompanion
         {
             using (var hash = SHA256.Create())
                 return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text)),0,16).Replace("-", "");
+        }
+
+        internal static DateTime? WatchSince(string saved)
+        {
+            DateTime value;
+            return DateTime.TryParseExact(saved, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out value)
+                ? (DateTime?)value.ToUniversalTime() : null;
+        }
+
+        internal static string ReadOptional(string path)
+        {
+            try { return File.ReadAllText(path); }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
         }
 
         internal static void Write(string target, string value)

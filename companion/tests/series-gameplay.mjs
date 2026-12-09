@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { captureSyncOutput } from "./batch-host.mjs";
+import { validPlayerContext, validSeriesEntry as validFrame } from "../../src/services/companionProtocol.ts";
 
 export async function testSeriesHost(RocketStats, database, pool, origin, key) {
   const guild = "159100000000000000", series = "159200000000000000", match = "series-test";
@@ -27,7 +28,7 @@ export async function testSeriesHost(RocketStats, database, pool, origin, key) {
     await host.recordSeriesRoster(guild, series, discord.map(id => [id]), new Date(openedAt), match);
     await host.syncOnce();
     const scopes = async () => (await (await fetch(origin + "/v2/series/scopes",
-      { headers: { Authorization: "Bearer " + token } })).json()).scopes;
+      { headers: { Authorization: "Bearer " + token, "X-Norm-Series-Version":"8" } })).json()).scopes;
     assert.deepEqual(await scopes(), [{ series, openedAt, closedAt: null, teams }]);
     const digest = (domain, value) => createHash("sha256").update(domain+"\n"+series+"\n"+value).digest("hex");
     const record = { kind: "seriesFrame", match: digest("norm-series-game-v1", "1".repeat(32)), source: "live",
@@ -92,6 +93,137 @@ export async function testSeriesHost(RocketStats, database, pool, origin, key) {
     await host.closeSeriesRoster(guild, stalePost, staleMatch, null);
     await host.syncOnce();
     assert.equal((await scopes()).find(s => s.series === stalePost).closedAt, openedAt);
+    // Only one linked player in a private 2v2. The other three cars remain game-local context.
+    const partialSeries = "159200000000000002", partialMatch = "private-two";
+    const unlinked = ["159300000000000003","159300000000000004","159300000000000005"];
+    bindings[partialMatch] = partialSeries;
+    await host.recordSeriesRoster(guild,partialSeries,[[discord[0],unlinked[0]],[unlinked[1],unlinked[2]]],
+      new Date(openedAt),partialMatch);
+    await host.syncOnce();
+    const manifest = () => scopes().then(rows => rows.find(s => s.series === partialSeries));
+    assert.deepEqual((await manifest()).teams,[[teams[0][0],null],[null,null]]);
+    const replay = { ...record, series:partialSeries, source:"replay", privateMatch:true,
+      players:[0,1,2,3].map(slot => ({slot, TeamNum:slot < 2 ? 0 : 1, Goals:slot,
+        id:slot===0 ? createHash("sha256").update("norm-series-player-v1\n"+partialSeries+"\n"+teams[0][0]).digest("hex") : null,
+        Location:{X:100*slot,Y:1000,Z:17}})) };
+    async function deliver(row, version=8, quiet=false) {
+      const batch = randomUUID();
+      const compressed = gzipSync(JSON.stringify({capture:randomUUID(),seq:0,record:row})+"\n");
+      const response = await fetch(origin+"/v"+version+"/series-batches/"+batch,{method:"PUT",
+        headers:{Authorization:"Bearer "+token,"Content-Type":"application/gzip"},body:compressed});
+      assert.equal(response.status,202);
+      const log = await captureSyncOutput(()=>host.syncOnce());
+      if (quiet) assert.deepEqual(log,[]);
+      const receipt = await (await post("/v2/receipts",{ids:[batch]},token)).json();
+      return receipt.committed.includes(batch);
+    }
+    assert.equal(await deliver(replay),true);
+    assert.equal(await deliver(replay,8,true),true);
+    const valid = (row, version) => validFrame({capture:randomUUID(),seq:0,record:row},version);
+    assert.equal(valid({...replay,privateMatch:false},8),false);
+    assert.equal(valid({...replay,source:"live"},8),false);
+    assert.equal(valid(replay,7),false);
+    const named = structuredClone(replay);
+    named.players[1].Name = "must not store";
+    assert.equal(valid(named,8),false);
+    const proof = structuredClone(replay);
+    proof.players[1].id = "f".repeat(64);
+    assert.equal(await deliver(proof),false);
+    const anonymous = await pool.query(`SELECT slot,scoreboard FROM norm_stats.gameplay_anonymous_summaries
+      WHERE guild_id=$1 AND series_id=$2 ORDER BY slot`, [guild,partialSeries]);
+    assert.deepEqual(anonymous.rows,[{slot:16,scoreboard:{Goals:1}},{slot:24,scoreboard:{Goals:2}},{slot:25,scoreboard:{Goals:3}}]);
+    const stored = await pool.query(`SELECT data FROM norm_stats.gameplay_anonymous_frames
+      WHERE guild_id=$1 AND series_id=$2`,[guild,partialSeries]);
+    assert.equal(stored.rowCount,3);
+    assert.ok(stored.rows.every(r=>!Object.hasOwn(r.data,"id") && !Object.hasOwn(r.data,"slot")));
+    assert.equal((await pool.query("SELECT FROM norm_stats.members WHERE guild_id=$1 AND discord_id=ANY($2::text[])",
+      [guild,unlinked])).rowCount,0);
+    await host.authorize(guild,unlinked[0],"Steam|76561198000000042|0");
+    // Adding an eligible member while a series is open updates the grant with a per-slot effective time.
+    host.nextSeriesPublish=0;
+    await host.syncOnce();
+    const expanded = await manifest();
+    assert.equal(expanded.teams[0][1],"Steam|76561198000000042|0");
+    assert.ok(Date.parse(expanded.linkedSince[0][1])>Date.parse(replay.utc));
+    assert.equal(await deliver(replay),true,"an older game can still arrive after someone links");
+    const newGame = structuredClone(replay);
+    newGame.players[1].id = createHash("sha256").update("norm-series-player-v1\n"+partialSeries+"\n"+expanded.teams[0][1]).digest("hex");
+    assert.equal(await deliver(newGame),false,"old play never acquires a new identity");
+    newGame.startedAt = newGame.utc = new Date().toISOString();
+    assert.equal(await deliver(newGame),false,"a changed start cannot attach new identities to a known game");
+    newGame.match = "2".repeat(64);
+    assert.equal(await deliver(newGame),true,"future games can use newly linked identities");
+    // An ordinary paired player can contribute context with no series roster, including older saved replays.
+    const outsider = "159300000000000090", playerId = "Steam|76561198000000090|0";
+    await host.authorize(guild,outsider,playerId);
+    const outsiderCode = (await host.pair(guild,outsider)).split(" ")[1];
+    const outside = (await (await post("/v1/pair",{code:outsiderCode,playerId})).json()).token;
+    const capture = randomUUID(), gameKey = randomUUID(), utc = new Date(Date.now()-604800000).toISOString();
+    const sample = {kind:"playerContext",utc,gameKey,source:"live",second:5,selfTeam:0,teamSize:3,opponentSize:2,
+      self:{X:0,Y:0,Z:1700},teammates:[{X:30,Y:40,Z:0},{X:0,Y:100,Z:200}],opponents:[{X:300,Y:400,Z:1000}],
+      ball:{X:0,Y:10,Z:80}};
+    const uploadContext = async (samples, rejection = false, wire = s => s) => {
+      const batch = randomUUID(), body = gzipSync(wire(samples.map(s=>JSON.stringify({capture,record:s})).join("\n")+"\n"));
+      assert.equal((await fetch(origin+"/v9/context-batches/"+batch,{method:"PUT",headers:{
+        Authorization:"Bearer "+outside,"Content-Type":"application/gzip"},body})).status,202);
+      const logs = await captureSyncOutput(()=>host.syncOnce());
+      const receipt = await (await post("/v2/receipts",{ids:[batch]},outside)).json();
+      assert.deepEqual(receipt[rejection ? "rejected":"committed"],[batch]);
+      return logs;
+    };
+    const readContext = async () => (await pool.query(`SELECT source,second,teammate_distance,opponent_distance,
+      ball_distance,last_back,furthest_forward FROM norm_stats.player_context_frames f
+      JOIN norm_stats.members m ON f.member_id=m.id WHERE m.discord_id=$1 ORDER BY second`, [outsider])).rows;
+    assert.equal((await uploadContext([sample])).length,1);
+    assert.deepEqual(await readContext(),[{source:"live",second:5,teammate_distance:75,opponent_distance:null,
+      ball_distance:10,last_back:true,furthest_forward:false}]);
+    const complete = {...sample,source:"replay",opponents:[...sample.opponents,{X:0,Y:20,Z:30}]};
+    const tied = {...complete,second:6,selfTeam:1,teammates:[{X:3,Y:0,Z:0},{X:1,Y:2,Z:0}]};
+    await uploadContext([complete,tied]);
+    assert.deepEqual(await uploadContext([sample]),[]);
+    const records = await readContext();
+    assert.equal(records.length,2);
+    assert.deepEqual(records[0],{source:"replay",second:5,teammate_distance:75,opponent_distance:20,
+      ball_distance:10,last_back:true,furthest_forward:false});
+    assert.equal(records[1].last_back,false);
+    assert.equal(records[1].furthest_forward,false);
+    const unsafe = {...sample,opponents:[{...sample.opponents[0],Name:"someone else"}]};
+    assert.equal(validPlayerContext({capture,record:unsafe}),false);
+    assert.equal(validPlayerContext({capture,record:{...sample,teamSize:2}}),false);
+    await uploadContext([unsafe],true);
+    assert.equal((await readContext()).length,2);
+    const richer = structuredClone(complete);
+    richer.opponents[0].slot = 0;
+    richer.opponents[0].car = {Boost:31,Shots:2,Speed:50,bOnGround:true,Velocity:{X:10,Y:20,Z:0}};
+    richer.opponents[1].slot = 1;
+    assert.equal(validPlayerContext({capture,record:richer}),true);
+    assert.equal(validPlayerContext({capture,record:{...richer,opponents:[richer.opponents[0],richer.opponents[0]]}}),false);
+    assert.equal(validPlayerContext({capture,record:{...richer,self:{...richer.self,slot:0}}}),false);
+    assert.equal(validPlayerContext({capture,record:{...richer,opponents:[{...richer.opponents[1],car:{id:playerId}}]}}),false);
+    const boardOnly = {...complete,second:7,self:{car:{Saves:2}},teammates:[],opponents:[{slot:0,car:{Goals:1}}]};
+    assert.equal(validPlayerContext({capture,record:boardOnly}),true);
+    assert.equal(validPlayerContext({capture,record:{...boardOnly,opponents:[{slot:0}]}}),false);
+    assert.equal(validPlayerContext({capture,record:{...boardOnly,opponents:[{slot:0,car:{}}]}}),false);
+    assert.equal(validPlayerContext({capture,record:{...boardOnly,self:{Y:0,car:{Score:1}}}}),false);
+    assert.equal((await uploadContext([richer,boardOnly],false,
+      s=>s.replace('"car":{"Boost"', '"car":{"Name":"hidden-player"},"car":{"Boost"'))).length,1);
+    assert.deepEqual(await uploadContext([complete,tied]),[]);
+    const evidence = () => pool.query(`SELECT source,observations,gzip FROM norm_stats.player_context_evidence
+      WHERE game_key=$1 ORDER BY source`,[gameKey]);
+    const archived = (await evidence()).rows;
+    assert.deepEqual(archived.map(r=>[r.source,r.observations]),[["live",1],["replay",3]]);
+    const retained = gunzipSync(archived[1].gzip).toString("utf8");
+    assert.ok(!retained.includes("hidden-player"));
+    const decoded = JSON.parse(retained);
+    assert.deepEqual(decoded.map(row=>row.second),[5,6,7]);
+    assert.deepEqual(decoded[2].opponents,boardOnly.opponents);
+    assert.equal((await readContext()).length,2,"scoreboard-only samples never imply a position");
+    assert.deepEqual(decoded[0].opponents[0].car,richer.opponents[0].car);
+    assert.equal(decoded[0].opponents[1].slot,1);
+    await pool.query("DELETE FROM norm_stats.members WHERE guild_id=$1 AND discord_id=$2",[guild,outsider]);
+    assert.equal((await evidence()).rowCount,0,"forgetting the linked player removes their anonymous match evidence");
+    console.info("Ordinary context validated sparse coverage, team direction, live/replay deduplication and anonymous inputs.");
+    console.info("Partial private replays persisted anonymous context with no account, public or live import, or retroactive identity.");
     console.info("Series Gameplay passed device upload, host import, commit-before-receipt, silent redelivery and closure.");
   } finally {
     await host.dispose();

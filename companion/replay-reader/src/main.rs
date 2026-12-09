@@ -1,5 +1,6 @@
 mod boost;
 mod coaching;
+mod context;
 mod mechanics;
 mod series;
 
@@ -213,6 +214,26 @@ fn normalize_clock(frames: &mut [boxcars::Frame]) {
     }
 }
 
+fn replay_duration(replay: &boxcars::Replay) -> Option<i64> {
+    replay
+        .network_frames
+        .as_ref()
+        .and_then(|n| n.frames.last())
+        .map(|f| f.time)
+        .or_else(
+            || match (header(replay, "NumFrames"), header(replay, "RecordFPS")) {
+                (Some(HeaderProp::Int(n)), Some(HeaderProp::Float(fps)))
+                    if *n >= 0 && *fps > 0. =>
+                {
+                    Some(*n as f32 / fps)
+                }
+                _ => None,
+            },
+        )
+        .filter(|s| s.is_finite() && *s >= 0.)
+        .map(|s| (s * 1000.).round() as i64)
+}
+
 fn run() -> Result<(), u8> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() != 1 {
@@ -230,6 +251,10 @@ fn run() -> Result<(), u8> {
         normalize_clock(&mut network.frames);
     }
     if owner.starts_with('{') {
+        let input: Value = serde_json::from_str(&owner).map_err(|_| UNSUPPORTED)?;
+        if let Some(paired) = input["context"].as_str() {
+            return context::export(&replay, paired);
+        }
         return series::export(&replay, &owner);
     }
     let frames = replay
@@ -543,21 +568,7 @@ fn run() -> Result<(), u8> {
             NO_PLAYER_DATA
         });
     }
-    let duration = frames
-        .last()
-        .map(|f| f.time)
-        .or_else(
-            || match (header(&replay, "NumFrames"), header(&replay, "RecordFPS")) {
-                (Some(HeaderProp::Int(n)), Some(HeaderProp::Float(fps)))
-                    if *n >= 0 && *fps > 0. =>
-                {
-                    Some(*n as f32 / fps)
-                }
-                _ => None,
-            },
-        )
-        .filter(|s| s.is_finite() && *s >= 0.)
-        .map(|s| (s * 1000.).round() as i64);
+    let duration = replay_duration(&replay);
     if duration.is_some_and(|ms| ms > 21_600_000) {
         return Err(LIMIT);
     }

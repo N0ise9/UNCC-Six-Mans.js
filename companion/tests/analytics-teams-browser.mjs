@@ -44,6 +44,9 @@ players[1].styles.all.field = {columns:12,rows:15,pickups:[],
 players[0].styles.all.field.travel={sequences:12,patterns:[
   {zones:[1,4,7],passes:6,recordings:3},{zones:[6,3,0],passes:4,recordings:2},{zones:[1,4,1],passes:2,recordings:1}]};
 players[0].mechanics = {all:{AirDribble:{count:3,games:2},OwnGoal:{count:0,games:1}}};
+players[0].context = {all:{games:2,teammateSpacingSeconds:60,averageTeammateDistanceM:12.34,
+  opponentDistanceSeconds:23,averageNearestOpponentM:3,rotationSeconds:60,lastBackSeconds:9,furthestForwardSeconds:0,
+  ballDistanceSeconds:50,averageBallDistanceM:.85}};
 const reviewedAt="2026-12-07T12:00:00Z";
 players[0].coaching={version:1,games:[{at:reviewedAt,format:2,recovery:{opportunities:4,completed:4,seconds:[1,3,5,7]},
   boostRoutes:[],clearances:[],kickoffs:[],shots:[{x:.5,y:.9,goal:true},{x:.52,y:.89,goal:null}],
@@ -64,11 +67,16 @@ players[0].styles.quarter={boostSamples:40000,observedSeconds:40000,lowBoostSeco
 players[0].coachTeams.series = [{id:"prior",games:[{game:1,at:"2026-11-02T10:00:00Z",seconds:60,
   aheadSeconds:30,medianRecoverySeconds:2,recoveryCount:2,kickoffs:1,nextKickoffShotsFor:1}]}];
 const seriesGameplay = [{id:"active",opened:reviewedAt,closed:null,teamSize:2,
-  roster:["1","2","3","4"].map((id,slot) => ({id,slot})), games:[0,1].map(i => ({
+  roster:[{id:"1",slot:0},{id:"3",slot:2}], games:[0,1].map(i => ({
     key:"g"+i,started:new Date(Date.parse(reviewedAt)+i*360000).toISOString(),live:true,replay:i===0,complete:i===0,
-    scores:{blue:1,orange:0},players:[{slot:0,scoreboard:{Goals:1,Saves:0,Shots:3,...(i===0?{Whiff:0,boostPickups:4}:{})},
+    scores:{blue:1,orange:0},teams:{blue:{anonymousPlayers:1,totals:i===0?{Shots:4,Goals:4,Whiff:0,boostPickups:7}:{Shots:3,Goals:1},
+      reported:i===0?{Shots:2,Goals:2,Whiff:1,boostPickups:2}:{Shots:1,Goals:1}},
+      orange:{anonymousPlayers:1,totals:i===0?{Shots:2}:{},reported:i===0?{Shots:2}:{}}},
+    players:[{slot:0,scoreboard:{Goals:1,Saves:0,Shots:3,...(i===0?{Whiff:0,boostPickups:4}:{})},
+      ...(i===0?{context:{teammateSpacingSeconds:60,averageTeammateDistanceM:12.5,opponentDistanceSeconds:3,
+        averageNearestOpponentM:0.55,rotationSeconds:60,lastBackSeconds:10,furthestForwardSeconds:30}}:{}),
       movement:{averageSpeedKmh:50,speedSeconds:60,averageBoost:75,boostSeconds:60,positionSeconds:60,aheadSeconds:i?12:30}},
-      ...(i===0 ? [1,2,3].map(slot=>({slot,scoreboard:{Shots:1}})) : [])]
+      ...(i===0 ? [{slot:2,scoreboard:{Shots:1}}] : [])]
   }))}];
 const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,seriesGameplay,seriesCount:1,
   generatedAt:"2026-12-08T12:00:00Z",players };
@@ -95,14 +103,22 @@ async function check(expectedTeams) {
     verify(byId("series-scoreboards").textContent.includes("Orange team") && byId("series-scoreboards").textContent.includes("Keeper"),"show both rosters from one recording");
     verify(byId("series-timeline").textContent.includes("Partial") && byId("series-trend").textContent.includes("-30 pp"),"early end coverage and later positional change");
     verify(byId("series-pressure").childElementCount===1 && byId("series-pressure").textContent.includes("Blue 4 · Orange 2"),"shot shares require complete roster coverage");
+    verify(byId("series-scoreboards").querySelector("tbody tr:last-child").cells[2].textContent==="5 (3/4)" &&
+      byId("series-coverage").textContent.includes("anonymous replay contributions"),"team totals include all measured cars with the correct denominator");
+    const labels=[...byId("series-scoreboards").querySelectorAll("tbody th")].map(th=>th.textContent);
+    verify(labels.join(",")==="Finisher,Team total,Keeper,Team total" && byId("series-context").querySelectorAll("article").length===1,
+      "individual measurements belong only to linked players");
     verify(document.documentElement.scrollWidth<=innerWidth,"series tables and picker stay within the viewport");
     change(byId("series-game"),"g0");
     verify(byId("series-positions").textContent.includes("50 km/h") && byId("series-positions").textContent.includes("1 minute") &&
       byId("series-scoreboards").querySelector("tbody tr").cells[2].textContent==="1","game-specific stats, pace and coverage");
+    verify(byId("series-context").textContent.includes("12.5 m") && byId("series-context").textContent.includes("55 cm") &&
+      byId("series-context").textContent.includes("50%"),"display linked car spacing, opposition and rotations in a mixed game");
     verify(byId("series-mechanics").textContent.includes("Likely whiffs") &&
       byId("series-mechanics").querySelector("tbody tr").cells[3].textContent==="0","observed zero in replay mechanics");
     change(byId("series-game"),"g1");
     verify(byId("series-mechanics-panel").hidden,"missing replay counts remain unavailable");
+    verify(byId("series-context-panel").hidden,"a game without aligned positions does not inherit another game's spacing");
     change(byId("series-select"),"prior");
     verify(!byId("series-history-panel").hidden && byId("series-history").textContent.includes("2 seconds (2)"),"historical linked replay remains readable");
     change(byId("series-select"),"active");
@@ -263,6 +279,13 @@ async function check(expectedTeams) {
     change(byId("player"),"1");
     change(byId("peer"),"2");
     const habits = byId("habits");
+    verify(byId("match-context").childElementCount===1 && byId("match-context").textContent.includes("12.34 m") &&
+      byId("match-context").textContent.includes("85 cm") && byId("match-context").textContent.includes("15%") &&
+      byId("match-context").textContent.includes("Finisher"),"ordinary matches present linked-player spacing, ball distance and rotation");
+    change(byId("period"),"week");
+    verify(!byId("match-context").childElementCount && byId("match-context-note").textContent.includes("No positioning samples"),
+      "historical or unmeasured periods clear match context");
+    change(byId("period"),"all");
     const pickups = () => [...byId("events").querySelectorAll("li")].find(item=>item.textContent.startsWith("Boost Pickup"));
     verify(pickups()?.querySelector("strong").textContent==="6","recorded events show combined pickup coverage without counting live events twice");
     change(byId("player"),"2");

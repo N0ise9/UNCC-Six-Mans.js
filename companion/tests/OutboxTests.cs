@@ -71,6 +71,9 @@ namespace NormCompanion
                 if (confirmed.PlayerId != player || confirmed.SelfReported) throw new Exception("Wrong preview account or source");
                 sync.RedeemVerifiedAsync(relay, code, confirmed).GetAwaiter().GetResult();
                 if (sync.PairedPlayerId != player) throw new Exception("Bound the old roster choice");
+                string binding = sync.ReplayPairingId;
+                if (!sync.ContextEnabled(binding)) throw new Exception("Match context should default on for a new pairing");
+                sync.SetContextChoice(binding,false);
                 var analytics = sync.OpenAnalyticsAsync().GetAwaiter().GetResult();
                 if (analytics.AbsoluteUri != relay.GetLeftPart(UriPartial.Authority) + "/analytics#" + new string('t', 43))
                     throw new Exception("Wrong server analytics link");
@@ -86,6 +89,7 @@ namespace NormCompanion
             using (var recovered = Connect(directory, null))
             {
                 if (recovered.PairedPlayerId != player) throw new Exception("Verified binding did not restore its owner");
+                if (recovered.ContextEnabled(recovered.ReplayPairingId)) throw new Exception("Forgot match context opt-out on restart");
                 ReplayUploadTests.CheckPaired(recovered);
                 if (recovered.PairedPlayerId != null) throw new Exception("Manual selection kept old private identity");
             }
@@ -103,12 +107,14 @@ namespace NormCompanion
             {
                 if (recovered.PairedPlayerId != epic || !recovered.StatusMessage.Contains("self-reported"))
                     throw new Exception("Self-reported pairing did not restore correctly");
+                if (!recovered.ContextEnabled(recovered.ReplayPairingId)) throw new Exception("Separate pairing inherited match context opt-out");
             }
         }
 
         public static void Run(string directory)
         {
             ReplayUploadTests.Run(Path.Combine(directory, "replays"));
+            CheckContextOptOut(Path.Combine(directory, "context-opt-out"));
             string device = Guid.NewGuid().ToString("N"), capture = Guid.NewGuid().ToString("D");
             var now = DateTime.UtcNow;
             var queue = new CaptureOutbox(directory, device, TimeSpan.FromMinutes(5));
@@ -163,6 +169,25 @@ namespace NormCompanion
             if (!recovery.Damaged || File.ReadAllText(recovery.Raw.Single()) != "{\"seq\":12}\n")
                 throw new Exception("Interrupted append lost preceding complete rows.");
             foreach (int hz in new[] { 30, 45, 60, 90, 120 }) MeasureRichCapture(Path.Combine(directory, "rate-" + hz), hz);
+        }
+
+        private static void CheckContextOptOut(string directory)
+        {
+            string device = Guid.NewGuid().ToString("N"), capture = Guid.NewGuid().ToString("D");
+            Directory.CreateDirectory(directory);
+            string own = Path.Combine(directory,device + "-replay-summary-" + capture + ".gz");
+            var pending = new[] {"-replay-series-" + capture + ".gz", "-replay-guests-" + capture + ".sent",
+                "-replay-spatial-" + capture + ".raw"}.Select(stem => Path.Combine(directory,device+stem)).ToArray();
+            foreach (string file in pending.Concat(new[]{own})) File.WriteAllText(file,"fixture");
+            var queue = new CaptureOutbox(directory,device,TimeSpan.FromMinutes(5));
+            queue.AppendContext(capture,"{}",DateTime.UtcNow);
+            queue.AppendSeries(capture,"{}",DateTime.UtcNow);
+            queue.QueueSeriesReplay(Guid.NewGuid().ToString("D"),Encoding.UTF8.GetBytes("{}\n"),true);
+            queue.DiscardMatchContext();
+            queue.Stop();
+            if (!File.Exists(own) || queue.Ready.Single() != own || queue.Raw.Count != 0 || queue.Sent.Count != 0 ||
+                Directory.GetFiles(directory).Any(f=>f!=own))
+                throw new Exception("Opt-out must discard open, sealed and pending contextual transfers and preserve personal uploads.");
         }
 
         // Size the actual NDJSON envelope with a synthetic scoreboard, independently varying spectator car

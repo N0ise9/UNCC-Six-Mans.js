@@ -8,6 +8,7 @@ namespace NormCompanion
     {
         private readonly CheckBox watchReplays = new CheckBox { Name = "watchReplays", Text = "Import new saved replays", AutoSize = true };
         private readonly CheckBox saveReplays = new CheckBox { Name = "saveReplays", Text = "Automatically mark matches to save", AutoSize = true };
+        private readonly CheckBox matchContext = new CheckBox { Name = "matchContext", Text = "Include other cars in match analysis", AutoSize = true };
         private readonly ComboBox replayKey = new ComboBox { Name = "replayKey", Width = 170 };
         private readonly Label saveStatus = TextLabel("");
         private ReplaySavePreferences.Settings shownSaveSettings;
@@ -35,12 +36,23 @@ namespace NormCompanion
             AddRow(section,saveStatus);
             watchReplays.Click += (s,e) => {
                 if (replays == null) return;
+                string binding = sync.ReplayPairingId;
+                if (!watchReplays.Checked) sync.PauseContext(binding);
                 try { replays.SetEnabled(watchReplays.Checked); }
                 catch (Exception ex) { ShowProblem("Could not save your replay preference",ex); }
+                finally { sync.RefreshContextPreferences(binding); }
                 RefreshReplayControls();
             };
             AddRow(section,watchReplays);
             OptionHelp(section, watchReplays, "On by default when paired. Import newly saved Rocket League replays to add positioning and other details to your server stats.");
+            matchContext.Click += (s,e) => {
+                if (sync == null || !matchContext.Enabled) return;
+                try { sync.SetContextChoice(sync.ReplayPairingId, matchContext.Checked); }
+                catch (Exception ex) { ShowProblem("Could not save your match analysis setting", ex); }
+                RefreshReplayControls();
+            };
+            AddRow(section,matchContext);
+            OptionHelp(section, matchContext, "On by default. Include other cars’ positions and available stats, such as boost and shots, to analyze your play. Requires automatic replay saving and importing. Unlinked players stay anonymous.");
             SetButton(importReplays,"Choose replay files…",ChooseReplays);
             importReplays.Anchor = AnchorStyles.Left;
             AddRow(section,importReplays);
@@ -53,8 +65,11 @@ namespace NormCompanion
         private void ChangeSaveSettings()
         {
             if (replaySavePreferences == null || shownSaveSettings == null || !(replayKey.SelectedItem is Keys)) return;
+            string binding = shownSaveSettings.Device;
+            if (!saveReplays.Checked) sync.PauseContext(binding);
             try { replaySavePreferences.Change(shownSaveSettings,saveReplays.Checked,(Keys)replayKey.SelectedItem); }
             catch (Exception ex) { ShowProblem("Could not save the replay key setting",ex); }
+            finally { sync.RefreshContextPreferences(binding); }
             RefreshReplayControls();
         }
 
@@ -91,6 +106,8 @@ namespace NormCompanion
             if (saveStatus.Text != saveText) saveStatus.Text = saveText;
             watchReplays.Enabled = importReplays.Enabled = available;
             watchReplays.Checked = replays != null && replays.Enabled;
+            matchContext.Enabled = available && saveAvailable && saving && watchReplays.Checked;
+            matchContext.Checked = matchContext.Enabled && sync.ContextEnabled(shownSaveSettings.Device);
             string text = replays == null ? "Pair with Discord to import a replay." : replays.Status;
             if (replayStatus.Text != text) replayStatus.Text = text;
         }

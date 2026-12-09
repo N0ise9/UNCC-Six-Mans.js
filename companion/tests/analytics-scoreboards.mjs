@@ -45,12 +45,35 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     await summary(member,randomUUID(),null,at(420),{Goals:1,Shots:2},true);
     await summary(member,randomUUID(),null,at(-1),{Goals:999},true);
 
+    const position = (id,key,age,second,spacing,opponent,back,forward,ball) => pool.query(`
+      INSERT INTO norm_stats.player_context_frames(member_id,game_key,second,source,recorded_at,teammate_count,
+        opponent_count,teammate_distance,opponent_distance,last_back,furthest_forward,ball_distance)
+      VALUES ($1,$2,$3,'replay',$4,1,2,$5,$6,$7,$8,$9)`,
+      [id,key,second,at(age,1000*second),spacing,opponent,back,forward,ball]);
+    await position(member,game,1,0,1500,0,true,false,100);
+    await position(member,game,1,1,500,null,false,false,null);
+    await position(member,randomUUID(),8,0,null,1200,null,null,null);
+    await position(member,randomUUID(),100,0,100,900,false,true,null);
+    await position(member,randomUUID(),-1,0,999999,999999,false,true,999999);
+    await position(other,game,1,0,999999,999999,true,false,999999);
+    await position(revoked,game,1,0,999999,999999,true,false,999999);
+
     const snapshot = await buildRocketAnalytics(pool,guild,'Fixture League');
     assert.deepEqual(snapshot.guild,{id:guild,name:'Fixture League'});
     assert.equal(snapshot.playerCount,2);
     assert.deepEqual(snapshot.players.map(player => player.id),[discord,empty]);
     const [player,newPlayer] = snapshot.players;
     assert.equal(player.name,'player one');
+    assert.deepEqual(player.context.week,{
+      games:1,teammateSpacingSeconds:2,averageTeammateDistanceM:10,opponentDistanceSeconds:1,averageNearestOpponentM:0,
+      rotationSeconds:2,lastBackSeconds:1,furthestForwardSeconds:0,ballDistanceSeconds:1,averageBallDistanceM:1,
+      teammateBallDistanceSeconds:0,averageNearestTeammateBallM:null,opponentBallDistanceSeconds:0,averageNearestOpponentBallM:null,
+    });
+    assert.equal(player.context.month.games,2);
+    assert.equal(player.context.month.averageNearestOpponentM,6);
+    assert.equal(player.context.all.games,3);
+    assert.equal(player.context.all.averageTeammateDistanceM,7);
+    assert.equal(newPlayer.context,undefined);
     assert.equal(player.windows.week.totals.games,2);
     assert.equal(player.windows.month.totals.games,3);
     assert.equal(player.windows.quarter.totals.games,4);
@@ -114,6 +137,9 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     assert.equal(unmeasured.mechanics,undefined);
     assert.deepEqual(withMechanics.windows.all,partial);
     const conversation = await readRocketPlaystyle(pool,guild,discord);
+    assert.deepEqual(conversation.positioning,{last30Days:player.context.month,lifetime:player.context.all});
+    assert.deepEqual((await readRocketPlaystyle(pool,guild,'120000000000000005')).positioning,
+      {last30Days:null,lifetime:null});
     assert.deepEqual(conversation.lifetimeReplayMechanics,{
       AirDribble:{count:3,measuredGames:1,perGame:3},DoubleTouch:{count:1,measuredGames:1,perGame:1},
       Whiff:{count:1,measuredGames:2,perGame:0.5},OwnGoal:{count:0,measuredGames:1,perGame:0}});

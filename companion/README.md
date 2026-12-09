@@ -32,7 +32,11 @@ Choose **Open replay review** on the overview to see up to three examples of a f
 
 **Observed teammate chemistry** uses matching same-team recordings from players who sync to this Discord server. Whole-team coverage requires every teammate to be observed.
 
-**Series Gameplay** shows both teams across recognized games. Link your game account with `/rl verify`. When all rostered accounts are linked and the two teams in Rocket League match the active Discord series, a paired companion can capture the available data for everyone. Multiple reports of the same game contribute to one series game. A replay that syncs later can add coverage if the game was played during the series. Outside a recognized series, personal capture records the companion user and anonymous match context. Players report the official series winner with the existing Discord buttons.
+**Play style → Spacing and rotation** uses available car and ball positions in regular matches as well as series. Compare a linked player's average teammate distance, nearest opponent, distance to the ball and time as the deepest or furthest-forward teammate. Each metric shows its own observation time. Opponents and teammates outside a recognized series contribute positions anonymously. Their names and player IDs stay on the PC.
+
+**Series Gameplay** shows both teams across recognized games. One rostered player can pair with `/rl verify` and sync a saved private-match replay. Norm checks the series window, team sizes and team assignments of the linked accounts. Unlinked cars contribute to team totals and to spacing and rotation measurements for the linked players. Their names and account identifiers stay out of the upload. The dashboard and Norm show individual breakdowns only for linked accounts.
+
+When everyone is linked, a paired companion running before kickoff can also capture both teams live. Multiple uploads of the same game contribute to one series game. A replay that syncs later can add coverage if the game was played during the series. Players report the official series winner with the existing Discord buttons.
 
 Full-roster telemetry samples the teams about once per second. Choose a game to compare the last observed scoreboards, shot pressure, boost and positioning. A supported replay can also supply pickup and mechanics counts. The tab identifies partial games and shows how much play contributed to each measure. The dashboard includes the latest 30 eligible series. The relay can recognize newly imported replays from a series that closed within the last 30 days.
 
@@ -53,6 +57,8 @@ New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-ra
 The replay-save shortcut and automatic import both start on when you pair a Steam or Epic player. Use **More options → Saved replays** to change either setting independently. The shortcut holds the configured **Save Replay** key once during live play while Rocket League is in focus. If you remapped Save Replay in the game, check the selected keyboard key in the companion. Rocket League shows a message when it queues the save. Finish any save prompt the game displays. [Rocket League replay controls](https://www.rocketleague.com/news/patch-notes-v1-17)
 
 The companion watches the Windows Documents replay folders used by Steam and Epic and catches up after a restart. Use **Choose replay files…** to import an older save or a file in a different folder. The original replay stays on the PC.
+
+**Include other cars in match analysis** is on by default and requires both **Automatically mark matches to save** and **Import new saved replays**. Disabling either prerequisite pauses collection and discards pending uploads of other cars. Re-enabling both restores your choice. Switching off the match analysis checkbox itself keeps it off until you select it again. You can still record and import your own stats.
 
 After a companion update, previously imported saves still in the watched folders are checked for newly supported data, including mechanics. For a save you imported from elsewhere, select it again. A file over 32 MiB or one with unreadable movement data can still supply a scoreboard if its intact header identifies your account and contains stats. **Saved replays** shows which data was queued and identifies a file that could not be imported.
 
@@ -85,6 +91,9 @@ Get-Content -Raw companion/database/09-replay-scoreboards.sql | docker exec -i N
 Get-Content -Raw companion/database/10-coaching.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/11-coach-series.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/12-series-gameplay.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/13-anonymous-series.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/14-player-context-days.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/15-player-context-evidence.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
@@ -103,6 +112,8 @@ From a configured, enabled server, a **Bot Admin** can run `/rl inspect password
 In the `norm_stats` schema, find a player in `members` by `guild_id`, `discord_username`, or `discord_id`. For a linked Steam account, `steam_name` is the last available Steam profile name and `player_id` contains the Steam ID. Names can change. Use the member row's stable `id` to filter `capture_summaries` by `member_id` for the last live scoreboard, sample time, and completion flag. The replay-derived scoreboard and replay start time are in `replay_summaries` under the same member ID. `telemetry_batches` holds record counts and compressed telemetry archives. `records` contains individual entries from older uploads.
 
 For a series, filter `gameplay_series` by guild and the original Active Match post ID (`series_id`). The same keys identify its roster in `gameplay_roster` and its observed games in `gameplay_games`. Use a game’s `game_key` and a player’s roster `slot` to find their counters in `gameplay_player_summaries` or their sampled telemetry in `gameplay_player_frames`.
+
+`player_context_frames` stores measured distances and rotation roles for the linked member by game and observed second. `player_context_evidence` keeps compressed match observations, including available car positions, boost and scoreboard counters, using slots scoped to that recording. In recognized series, `gameplay_anonymous_frames` and `gameplay_anonymous_summaries` use game-local slots for unlinked cars. These slots contribute to team totals and linked-player positioning.
 
 Norm gets Discord usernames from Discord and looks up Steam names using the linked primary Steam ID. Existing pairings pick up names in the background. Players can keep using the same companion. If a name is unavailable, the ID still identifies the account. The host can optionally set `STEAM_WEB_API_KEY` to use Valve's player summaries API. Without a key, Norm checks the public Steam Community profile.
 

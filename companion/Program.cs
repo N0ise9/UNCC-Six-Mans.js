@@ -217,7 +217,8 @@ namespace NormCompanion
             if (sync != null)
             {
                 replays = new ReplayImporter(settingsDirectory, ReplayImporter.DefaultFolder(),
-                    () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay, seriesImport: sync.ImportSeriesReplay);
+                    () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay, seriesImport: sync.ImportSeriesReplay,
+                    contextEnabled: sync.ContextEnabled);
                 replaySavePreferences = new ReplaySavePreferences(settingsDirectory, () => sync.PairedPlayerId, () => sync.ReplayPairingId);
                 if (replayKeySender != null)
                     replaySaveScheduler = new ReplaySaveScheduler(settingsDirectory, () => sync.ReplayPairingId,
@@ -794,6 +795,11 @@ namespace NormCompanion
                     if (sync != null && !String.IsNullOrEmpty(activePlayer))
                     {
                         collector.SeriesScopes = sync.ActiveSeriesScopes;
+                        collector.ContextGeneration = player => player == sync.PairedPlayerId ? sync.ContextGeneration(sync.ReplayPairingId) : 0;
+                        collector.ContextFrame = (id,row,player,stamp) => {
+                            try { sync.QueueContextFrame(id,row,player,stamp); }
+                            catch (Exception) { SetStatus(session,"Match context could not be queued."); }
+                        };
                         collector.SeriesFrame = (id, seq, record, owner) => {
                             try { sync.QueueSeriesFrame(id,seq,record,owner); }
                             catch (Exception) { SetStatus(session,"The series recording could not be queued."); }

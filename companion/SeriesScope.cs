@@ -19,12 +19,15 @@ namespace NormCompanion
         internal readonly DateTime? Closed;
         internal readonly string[][] Teams;
         internal readonly string[] Players, Digests;
+        private readonly DateTime?[][] linkedSince;
+        internal readonly bool HasGuests;
 
-        private SeriesScope(string post, DateTime opened, DateTime? closed, string[][] teams)
+        private SeriesScope(string post, DateTime opened, DateTime? closed, string[][] teams, DateTime?[][] since)
         {
-            Post = post; Opened = opened; Closed = closed; Teams = teams;
+            Post = post; Opened = opened; Closed = closed; Teams = teams; linkedSince = since;
             Players = teams.SelectMany(t => t).ToArray();
-            Digests = Players.Select(id => Digest("norm-series-player-v1", post, id)).ToArray();
+            HasGuests = Players.Contains(null);
+            Digests = Players.Select(id => id == null ? null : Digest("norm-series-player-v1", post, id)).ToArray();
         }
 
         internal static string Canonical(string id)
@@ -51,6 +54,18 @@ namespace NormCompanion
         {
             return Opened <= start && when >= start && (!Closed.HasValue || when <= Closed.Value);
         }
+        internal bool FullAt(DateTime start)
+        {
+            return !HasGuests && linkedSince.All(team => team.All(since => since <= start));
+        }
+        internal SeriesScope AtReplayStart(DateTime start, string owner)
+        {
+            var teams = Teams.Select((side, t) => side.Select((id, i) =>
+                linkedSince[t][i] <= start ? id : null).ToArray()).ToArray();
+            string paired = Canonical(owner);
+            return paired != null && teams.Any(team => team.Contains(paired))
+                ? new SeriesScope(Post, Opened, Closed, teams, linkedSince) : null;
+        }
         internal static SeriesScope[] Parse(object scopes, string owner)
         {
             var list = scopes as IList;
@@ -75,11 +90,36 @@ namespace NormCompanion
                 }
                 var sides = teams as IList;
                 if (sides == null || sides.Count != 2 || !(sides[0] is IList) || !(sides[1] is IList)) continue;
-                var roster = sides.Cast<IList>().Select(side => side.Cast<object>().Select(x => Canonical(x as string)).ToArray()).ToArray();
-                var ids = roster.SelectMany(t => t).ToArray();
+                var raw = sides.Cast<IList>().Select(side => side.Cast<object>().ToArray()).ToArray();
+                if (raw.Any(team => team.Any(id => id != null && Canonical(id as string) == null))) continue;
+                var roster = raw.Select(side => side.Select(x => Canonical(x as string)).ToArray()).ToArray();
+                var ids = roster.SelectMany(t => t).Where(id => id != null).ToArray();
                 if (roster[0].Length < 1 || roster[0].Length > 8 || roster[0].Length != roster[1].Length ||
-                    ids.Contains(null) || !ids.Contains(Canonical(owner)) || ids.Distinct().Count() != ids.Length) continue;
-                result.Add(new SeriesScope((string)post,start,stop,roster));
+                    !ids.Contains(Canonical(owner)) || ids.Distinct().Count() != ids.Length) continue;
+                var since = roster.Select(team => team.Select(id => id == null ? (DateTime?)null : start).ToArray()).ToArray();
+                object dated;
+                if (row.TryGetValue("linkedSince",out dated))
+                {
+                    var stamps = dated as IList;
+                    if (stamps == null || stamps.Count != 2) continue;
+                    bool valid = true;
+                    for (int t = 0; t < 2 && valid; t++)
+                    {
+                        var side = stamps[t] as IList;
+                        if (side == null || side.Count != roster[t].Length) { valid = false; break; }
+                        for (int i = 0; i < side.Count; i++)
+                        {
+                            if (side[i] == null && roster[t][i] == null) continue;
+                            DateTime stamp;
+                            if (roster[t][i] == null || !DateTime.TryParse(side[i] as string,CultureInfo.InvariantCulture,
+                                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,out stamp) || stamp < start)
+                            { valid = false; break; }
+                            since[t][i] = stamp;
+                        }
+                    }
+                    if (!valid) continue;
+                }
+                result.Add(new SeriesScope((string)post,start,stop,roster,since));
             }
             return result.ToArray();
         }
@@ -88,7 +128,7 @@ namespace NormCompanion
         internal bool Order(string[] ids, int[] sides, out int[] order)
         {
             order = null;
-            if (ids.Length != Players.Length || sides.Length != ids.Length) return false;
+            if (HasGuests || ids.Length != Players.Length || sides.Length != ids.Length) return false;
             var indices = Players.Select(player => Array.IndexOf(ids,player)).ToArray();
             if (indices.Any(i => i < 0)) return false;
             int blue = sides[indices[0]];

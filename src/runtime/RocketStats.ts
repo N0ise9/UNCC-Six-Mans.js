@@ -11,6 +11,7 @@ import { indexAnalyticsPage } from "./analyticsTelemetry";
 import { closeReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
+import { inspectPlayerContext, storePlayerContext } from "./playerContext";
 import {
   closeGameplay, inspectSeriesBatch, openGameplay, publishGameplayScopes, storeSeriesBatch,
 } from "./seriesGameplay";
@@ -507,7 +508,7 @@ export class RocketStats {
         closedAt: series.closed,
         games: series.games.map((game, index) => ({
           finishObserved: game.complete, liveFeed: game.live, observedScore: game.scores, players: game.players,
-          recordedGame: index + 1, savedReplay: game.replay, startedAt: game.started,
+          recordedGame: index + 1, savedReplay: game.replay, startedAt: game.started, teamStats: game.teams,
         })),
         openedAt: series.opened, playersPerTeam: series.teamSize, recordedGames: series.recordedGameCount,
         roster: series.roster.map(p => ({
@@ -659,8 +660,8 @@ export class RocketStats {
     let page;
     try {
       page = await this.relay("pull", {
-        analytics: true, replayBoost: true, replayCoaching: true, replayMechanics: true,
-        replayPositions: true, replaySummaries: true, seriesGameplay: true,
+        analytics: true, anonymousSeries: true, playerContext: true, replayBoost: true, replayCoaching: true,
+        replayMechanics: true, replayPositions: true, replaySummaries: true, seriesGameplay: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
@@ -673,7 +674,8 @@ export class RocketStats {
     const receipts = [];
     for (const item of page.items) {
       if (!object(item) || !uuid(item.id) || !uuid(item.link)) throw new Error("Invalid batch identifier.");
-      const status = item.format === 7 ? await this.importSeriesBatch(item.link, item.id, item.body, imports)
+      const status = item.format === 7 || item.format === 8 || item.format === 9
+        ? await this.importGameplayBatch(item.link, item.id, item.body, imports, item.format)
         : await this.importBatch(item.link, item.id, item.body, imports);
       if (status !== "pending") receipts.push({ id: item.id, link: item.link, status });
     }
@@ -684,19 +686,22 @@ export class RocketStats {
     return receipts.length + legacy;
   }
 
-  private async importSeriesBatch(
-    link: string, id: string, encoded: unknown, imports: SyncImport[]
+  private async importGameplayBatch(
+    link: string, id: string, encoded: unknown, imports: SyncImport[], format: 7 | 8 | 9
   ): Promise<"rejected" | "committed" | "pending"> {
     let batch;
-    try { batch = await inspectSeriesBatch(encoded); } catch { return "rejected"; }
+    try {
+      batch = format === 9 ? await inspectPlayerContext(encoded) : await inspectSeriesBatch(encoded, format);
+    } catch { return "rejected"; }
     const result = await this.transaction(async (client) => {
       const { rows } = await client.query(
         "SELECT id,guild_id,discord_id,discord_username FROM norm_stats.members WHERE link=$1 FOR SHARE", [link]
       );
       if (!rows.length || !this.enabled(rows[0].guild_id)) return "rejected" as const;
       const member = rows[0];
-      const count = await storeSeriesBatch(client, member.guild_id, member.id, id, batch,
-        match => this.confirmedMatches.has(member.guild_id + ":" + match));
+      const count = "rows" in batch ? await storePlayerContext(client, member.id, id, batch)
+        : await storeSeriesBatch(client, member.guild_id, member.id, id, batch,
+          match => this.confirmedMatches.has(member.guild_id + ":" + match));
       if (count === null) return "pending" as const;
       if (count < 0) return "rejected" as const;
       if (!count) return "committed" as const;

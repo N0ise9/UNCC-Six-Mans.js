@@ -30,6 +30,8 @@ test("setup resumes a first deploy, verifies the binary, and preserves independe
     const result = (v = {}, ok = true) => ({ ok, stdout: JSON.stringify(v), stderr: "" });
     if (args.includes("--dry-run")) {
       assert.ok(cfg.assets.run_worker_first.includes("/v7/*"));
+      assert.ok(cfg.assets.run_worker_first.includes("/v8/*"));
+      assert.ok(cfg.assets.run_worker_first.includes("/v9/*"));
       assert.deepEqual(fs.readdirSync(cfg.assets.directory).sort(), ["_headers", "_redirects", "companion.html", "analytics.html", "companion-assets", "download"].sort());
       assert.deepEqual(fs.readdirSync(path.join(cfg.assets.directory, "download")).sort(), [exeName, manifestName].sort());
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cfg.assets.directory, "download", manifestName))), manifest);

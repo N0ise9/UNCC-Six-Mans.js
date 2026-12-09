@@ -87,10 +87,10 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
       t.after(() => new Promise(resolve => server.close(resolve)));
       dispatch = (path, opts) => fetch("http://127.0.0.1:" + server.address().port + path, opts);
     }
-    async function call(path, data, token=admin, status=200, method="POST") {
+    async function call(path, data, token=admin, status=200, method="POST", headers={}) {
       const binary = Buffer.isBuffer(data);
       const res = await dispatch(path, { method, headers: { "Content-Type": binary ? "application/gzip" : "application/json",
-        ...(token ? { Authorization: "Bearer " + token } : {}) }, body: binary ? data : JSON.stringify(data) });
+        ...(token ? { Authorization: "Bearer " + token } : {}), ...headers }, body: binary ? data : JSON.stringify(data) });
       const result = await res.json();
       assert.equal(res.status, status, path + " " + JSON.stringify(result));
       return result;
@@ -105,7 +105,8 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     const pull = opts => call("/v2/admin/pull",opts);
     const ack = items => call("/v2/admin/ack",{ items: items.map(({ id,link }) => ({ id,link,status:"committed" })) });
     const seriesBlue = await pair("211111111111111111"), seriesOrange = await pair("311111111111111111");
-    const getScopes = token => call("/v2/series/scopes", undefined, token, 200, "GET");
+    const getScopes = (token, legacy=false) => call("/v2/series/scopes", undefined, token, 200, "GET",
+      legacy ? {} : {"X-Norm-Series-Version":"8"});
     const series = "777777777777777777", openedAt = new Date(Date.now()-120000).toISOString();
     const teams = [["Steam|211111111111111111|0"], ["Steam|311111111111111111|0"]];
     const publish = {series, guild:"111111111111111111", openedAt, closedAt:null, teams, links:[seriesBlue.link,seriesOrange.link]};
@@ -127,10 +128,33 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     const seriesPage = await pull({seriesGameplay:true});
     assert.deepEqual(seriesPage.items, [{link:seriesBlue.link,id:seriesId,body:body.toString("base64"),format:7}]);
     await ack(seriesPage.items);
+    const ordinaryId = randomUUID(), partialId = randomUUID();
+    const partialSeries = "777777777777777778";
+    const partial = { ...publish, series:partialSeries, teams:[[teams[0][0]],[null]], links:[seriesBlue.link] };
+    await call("/v2/admin/series/scope",partial);
+    assert.deepEqual((await getScopes(seriesBlue.token)).scopes.find(s => s.series === partialSeries).teams,partial.teams);
+    assert.deepEqual((await getScopes(seriesBlue.token,true)).scopes.map(s=>s.series),[series]);
+    await call("/v8/series-batches/"+partialId,body,outsider.token,403,"PUT");
+    await call("/v8/series-batches/"+partialId,body,seriesBlue.token,202,"PUT");
+    await call("/v9/context-batches/"+ordinaryId,body,null,401,"PUT");
+    await call("/v9/context-batches/"+ordinaryId,body,outsider.token,202,"PUT");
+    assert.deepEqual((await pull({seriesGameplay:true})).items,[]);
+    const contextPage = await pull({playerContext:true});
+    assert.deepEqual(contextPage.items,[{link:outsider.link,id:ordinaryId,body:body.toString("base64"),format:9}]);
+    await ack(contextPage.items);
+    const partialPage = await pull({anonymousSeries:true});
+    assert.deepEqual(partialPage.items,[{link:seriesBlue.link,id:partialId,body:body.toString("base64"),format:8}]);
+    await ack(partialPage.items);
+    const since = new Date().toISOString();
+    const expanded = {...partial,teams,links:[seriesBlue.link,seriesOrange.link], linkedSince:[[openedAt],[since]]};
+    await call("/v2/admin/series/scope",expanded);
+    await call("/v2/admin/series/scope",partial,admin,409);
+    assert.deepEqual((await getScopes(seriesOrange.token)).scopes.find(s => s.series === partialSeries).linkedSince,expanded.linkedSince);
+    assert.deepEqual((await getScopes(seriesOrange.token,true)).scopes.map(s=>s.series),[series]);
     const closedAt = new Date().toISOString();
     await call("/v2/admin/series/scope",{...publish,closedAt});
     await call("/v2/admin/series/scope",publish);
-    assert.equal((await getScopes(seriesOrange.token)).scopes[0].closedAt, closedAt);
+    assert.equal((await getScopes(seriesOrange.token)).scopes.find(s => s.series === series).closedAt, closedAt);
     await call("/v2/admin/series/scope",{...publish,teams:[teams[1],teams[0]]},admin,409);
     const fieldIds = Array.from({ length: 9 }, () => randomUUID()), liveId = randomUUID();
     const summaryDevice = await pair("444444444444444444");

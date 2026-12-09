@@ -5,6 +5,7 @@ import { formatDuration } from "./analytics-units.mjs";
 import { boostBandChart, fieldView } from "./analytics-field.mjs";
 import { teamView } from "./analytics-teams.mjs";
 import { seriesView } from "./analytics-series.mjs";
+import { renderPlayerContext } from "./analytics-series-context.mjs";
 import { coachView, coachPreview } from "./analytics-coach.mjs";
 
 const $ = id => document.getElementById(id);
@@ -431,6 +432,7 @@ function mechanicsComparison({player,peers,peerLabel,period}) {
 }
 
 function playstyle({player,peers,peerLabel,period}) {
+  renderPlayerContext(player, peers, peerLabel, period);
   mechanicsComparison({player,peers,peerLabel,period});
   boostBandChart({player,peers,peerLabel,period});
   const style = player.styles?.[period];

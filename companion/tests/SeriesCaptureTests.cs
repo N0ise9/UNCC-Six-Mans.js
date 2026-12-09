@@ -29,11 +29,26 @@ namespace NormCompanion
                 SeriesScope.Canonical("SplitScreen|123|0")==null,"Require a full supported primary account");
             int[] order;
             Expect(!grants[0].Order(new[]{a,b,c,c},new[]{0,0,1,1},out order),"A duplicate cannot fill a missing position");
+            var partial = new Json(grant);
+            partial["teams"]=new[] {new string[]{null,a},new string[]{b,null}};
+            var guestGrant=SeriesScope.Parse(new[]{partial},a).Single();
+            Expect(guestGrant.HasGuests && guestGrant.Digests[0]==null && guestGrant.Digests[3]==null &&
+                !guestGrant.Order(new[]{d,a,b,c},new[]{0,0,1,1},out order),"Unknown members have no identity and cannot enable live series capture");
+            partial["teams"]=new[]{new[]{"invalid",a},new[]{b,c}};
+            Expect(SeriesScope.Parse(new[]{partial},a).Length==0,"Malformed links cannot be interpreted as anonymous consent");
+            partial["teams"]=grant["teams"];
+            partial["linkedSince"]=new[]{new[]{start.ToString("o"),start.AddMinutes(1).ToString("o")},new[]{start.ToString("o"),start.ToString("o")}};
+            var late=SeriesScope.Parse(new[]{partial},a).Single();
+            Expect(!late.FullAt(start) && late.AtReplayStart(start,a).Players[1]==null && late.AtReplayStart(start,b)==null &&
+                late.FullAt(start.AddMinutes(1)),"An account linked midseries may only be identified in subsequent games");
             var records = new List<Json>();
+            var ordinary = new List<Json>();
             var personal = new List<string>();
             var capture = new MatchCapture(Path.Combine(directory,"series-roster"), r=>{}, s=>{},
                 (id,seq,row)=>personal.Add(row),Path.Combine(directory,"series-key.dpapi"));
             capture.SeriesScopes = (id,guid,witnessed) => grants;
+            capture.ContextGeneration = id => 9;
+            capture.ContextFrame = (id,row,who,stamp) => { if (stamp==9 && who==a) ordinary.Add(row); };
             capture.SeriesFrame = (id,seq,row,who) => {
                 Expect(who==a && Guid.Parse(id)!=Guid.Empty && seq>0,"Preserve the paired capture identity");
                 records.Add(row);
@@ -43,6 +58,9 @@ namespace NormCompanion
                 {"PrimaryId",id},{"TeamNum",side},{"Name","private display name"},{"Goals",goals},{"Boost",0}
             };
             var cars = new[]{car(c,0,3),car(b,1,2),car(d,0,4),car(a,1,1)};
+            cars[0]["Location"]=new Json {{"X",300},{"Y",10},{"Z",17},{"Name","hidden"}};
+            cars[1]["Position"]=new Json {{"X",400},{"Y",100},{"Z",25}};
+            cars[3]["Location"]=new Json {{"X",15},{"Y",10},{"Z",25}};
             Action<Json[],int,bool> state = (items,second,finished) => capture.Process(new Json {
                 {"Event","UpdateState"},{"Data",new Json {{"MatchGuid",game},{"Players",items},
                 {"Game",new Json {{"bHasWinner",finished},{"bReplay",false},{"TimeSeconds",60}}}}}
@@ -57,6 +75,12 @@ namespace NormCompanion
             Expect(records.Count==0,"Partial, substituted or incorrectly sided lobbies must stay personal");
             state(cars,3,false);
             state(cars,3,false);
+            string regular=serializer.Serialize(ordinary.Last());
+            var opponents=(Json[])ordinary.Last()["opponents"];
+            Expect((int)ordinary.Last()["opponentSize"]==2 && opponents.Length==2 && opponents.Count(p=>p.ContainsKey("X"))==1 &&
+                (int)ordinary.Last()["teamSize"]==2 && !regular.Contains("Steam|") && !regular.Contains("Epic|") &&
+                regular.Contains("\"Goals\":3") && regular.Contains("\"Boost\":0") && regular.Contains("\"slot\":") &&
+                !regular.Contains("hidden") && !regular.Contains("name"),"Ordinary frames preserve actual coverage and anonymous car measurements");
             var live=serializer.Serialize(records.Single());
             var key=SeriesScope.Digest("norm-series-game-v1",post,Guid.Parse(game).ToString("N"));
             Expect((string)records[0]["match"]==key && !live.Contains("Steam|") && !live.Contains("Epic|") &&
@@ -83,6 +107,17 @@ namespace NormCompanion
             replayCars[1]["boostPickups"]=3;
             replayCars[1]["mechanics"]=new Json {{"AirDribble",1},{"PrivateField",24}};
             var replay = new[]{new Json {{"ms",950},{"players",replayCars},{"game",new Json {{"blueScore",0},{"Secret","xxxx"}}}}};
+            try
+            {
+                ReplayUpload.SeriesFrames(serializer.Serialize(replay),guestGrant,Guid.Parse(game),Guid.NewGuid().ToString(),start,1000);
+                throw new Exception("Anonymous series cannot be uploaded without private-game replay evidence.");
+            }
+            catch (InvalidDataException) { }
+            replay[0]["privateMatch"]=true;
+            var guestWire=Encoding.UTF8.GetString(ReplayUpload.SeriesFrames(serializer.Serialize(replay),guestGrant,Guid.Parse(game),
+                Guid.NewGuid().ToString(),start,1000));
+            Expect(guestWire.Contains("\"id\":null") && guestWire.Contains("\"privateMatch\":true") && !guestWire.Contains("private display name"),
+                "Guest gameplay is admitted as a game-local slot without an account or display name");
             var output=Encoding.UTF8.GetString(ReplayUpload.SeriesFrames(serializer.Serialize(replay),grants[0],Guid.Parse(game),
                 Guid.NewGuid().ToString(),start,1000));
             Expect(output.Contains(key) && output.Contains(grants[0].Digests[1]) && output.Contains("\"boostPickups\":3") &&

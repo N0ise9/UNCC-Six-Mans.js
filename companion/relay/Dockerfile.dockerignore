@@ -15,6 +15,7 @@
 !companion/cloudflare/migrations/
 !companion/cloudflare/migrations/0004_analytics.sql
 !companion/cloudflare/migrations/0009_series_scopes.sql
+!companion/cloudflare/migrations/0010_anonymous_series.sql
 !companion/cloudflare/public/
 !companion/cloudflare/public/companion.html
 !companion/cloudflare/public/analytics.html

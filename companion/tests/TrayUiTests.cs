@@ -724,6 +724,28 @@ namespace NormCompanion
                         Expect(Field<CheckBox>(form, "saveReplays").Checked && Field<ComboBox>(form, "replayKey").Enabled &&
                             Object.Equals(Field<ComboBox>(form,"replayKey").SelectedItem,Keys.None),
                             "Newly paired player did not use the detected in-game replay save key");
+                        var context = Field<CheckBox>(form,"matchContext");
+                        var privateSync = Field<PrivateSync>(form,"sync");
+                        string binding = privateSync.ReplayPairingId;
+                        long firstGeneration = privateSync.ContextGeneration(binding);
+                        var save = Field<CheckBox>(form,"saveReplays");
+                        var watch = Field<CheckBox>(form,"watchReplays");
+                        Action<CheckBox> click = control => typeof(CheckBox).GetMethod("OnClick", Private)
+                            .Invoke(control, new object[] { EventArgs.Empty });
+                        Expect(context.Checked && context.Enabled && firstGeneration>0, "A new verified pairing should start with match context enabled");
+                        click(save);
+                        Expect(!context.Checked && !context.Enabled && watch.Checked && !privateSync.ContextEnabled(binding),
+                            "Automatic saving must stop collection as well as disabling the checkbox");
+                        click(save);
+                        Expect(context.Checked && context.Enabled && privateSync.ContextGeneration(binding)>firstGeneration,
+                            "Restoring both prerequisites should start a new collection generation");
+                        click(context);
+                        click(watch);
+                        Expect(!context.Checked && !context.Enabled && save.Checked && !privateSync.ContextEnabled(binding),
+                            "Automatic importing must gate match context");
+                        click(watch);
+                        Expect(context.Enabled && !context.Checked,"Changing a prerequisite should preserve an explicit opt-out");
+                        click(context);
                         prefs.Change(prefs.Current(), true, Keys.F7);
                         form.Hide();
                         await Until(() => Volatile.Read(ref requests) == 1,
@@ -738,7 +760,8 @@ namespace NormCompanion
                         await (Task)typeof(CompanionWindow).GetMethod("ChangeOwnerAsync", Private)
                             .Invoke(form, new object[] { LauncherConfigFixture.EpicPlayer });
                         Expect(!Field<Control>(form, "importReplays").Enabled && !Field<CheckBox>(form, "watchReplays").Enabled &&
-                            !Field<CheckBox>(form, "saveReplays").Enabled && !Field<ComboBox>(form, "replayKey").Enabled,
+                            !Field<CheckBox>(form, "saveReplays").Enabled && !Field<ComboBox>(form, "replayKey").Enabled &&
+                            !context.Checked && !context.Enabled,
                             "Unpaired player could import from a previous pairing");
                         Expect(Field<string>(form, "configuredPath") == installs.EpicDefault && Field<int>(form, "port") == epicPort &&
                             File.ReadAllText(installs.EpicDefault).Contains("PacketSendRate=120") &&

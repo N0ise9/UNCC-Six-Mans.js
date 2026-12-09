@@ -97,18 +97,8 @@ namespace NormCompanion
             {
                 try
                 {
-                    string[] lines = File.ReadAllLines(settingsFile);
-                    int key;
-                    if (lines.Length == 2 && (lines[0] == "on" || lines[0] == "off") &&
-                        Int32.TryParse(lines[1],NumberStyles.None,CultureInfo.InvariantCulture,out key) &&
-                        (key == 0 || ReplaySaveKey.IsSupported((Keys)key)))
-                    {
-                        enabled = lines[0] == "on";
-                        keyOverride = (Keys)key;
-                    }
+                    enabled = ReadEnabled(settingsFile, out keyOverride);
                 }
-                catch (FileNotFoundException) { enabled = true; }
-                catch (DirectoryNotFoundException) { enabled = true; }
                 catch (IOException) { return; }
                 catch (UnauthorizedAccessException) { return; }
                 loaded = true;
@@ -117,6 +107,23 @@ namespace NormCompanion
             {
                 nextInputCheck = DateTime.UtcNow + inputInterval;
                 detected = DetectKey(player.StartsWith("Epic|",StringComparison.Ordinal));
+            }
+        }
+
+        internal static bool ReadEnabled(string path, out Keys key)
+        {
+            key = Keys.None;
+            string saved = ReplayPreferenceFile.ReadOptional(path);
+            if (saved == null) return true;
+            using (var reader = new StringReader(saved))
+            {
+                string state = reader.ReadLine();
+                int value;
+                if ((state != "on" && state != "off") ||
+                    !Int32.TryParse(reader.ReadLine(), NumberStyles.None, CultureInfo.InvariantCulture, out value) ||
+                    (value != 0 && !ReplaySaveKey.IsSupported((Keys)value)) || reader.ReadLine() != null) return false;
+                key = (Keys)value;
+                return state == "on";
             }
         }
 
