@@ -11,12 +11,12 @@ import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from 
 const MAX_COMPRESSED = 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
 const MAX_PULL = Math.floor(1.8 * 1024 * 1024);
-const MAX_DAILY = 10000;
-const DEVICE_DAILY = 480;
+const MAX_DAILY = 20_000;
+const DEVICE_DAILY = 800;
 const DAY = 86400;
-// The emulated D1 costs are 4 rows for insertion and 4 for receipt + removal. Reserve
-// one extra deletion write, even for last night's backlog, and leave 10k/day for other work.
-const WRITE_BUDGET = 90000;
+// The queue triggers charge four writes per admission and reserve five for its receipt and
+// removal. Outstanding batches carry that removal reserve across UTC midnight.
+const WRITE_BUDGET = MAX_DAILY * (4 + 5);
 // Use the D1 statement's clock for admission and its insert trigger, including requests in flight at midnight.
 const utcDay = `unixepoch()/${DAY}`;
 const withinDailyBudget = `(l.utc_day<>${utcDay} OR l.accepted<?) AND (q.utc_day<>${utcDay} OR q.accepted<?)
