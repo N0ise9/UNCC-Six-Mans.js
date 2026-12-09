@@ -53,6 +53,25 @@ test("standalone relay migrates existing live rows on startup and can reopen its
   } finally { db.close(); }
 });
 
+test("one paired companion can cover players whose unused pairing codes expire", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(migration("0001_relay.sql"));
+    db.exec(migration("0009_series_scopes.sql"));
+    const paired = randomUUID(), unused = randomUUID();
+    const add = db.prepare("INSERT INTO links(link,guild,user,player,token) VALUES(?,'g',?,?,?)");
+    add.run(paired,"one","one","token");
+    add.run(unused,"two","two",null);
+    db.exec("INSERT INTO series_scopes VALUES('s','g','start',NULL,'[]','[]',1,0)");
+    db.prepare("INSERT INTO series_scope_grants VALUES(?,'s'),(?,'s')").run(paired,unused);
+    const withdrawn = () => db.prepare("SELECT withdrawn FROM series_scopes WHERE series='s'").get().withdrawn;
+    db.prepare("DELETE FROM links WHERE link=?").run(unused);
+    assert.equal(withdrawn(),0);
+    db.prepare("DELETE FROM links WHERE link=?").run(paired);
+    assert.equal(withdrawn(),1);
+  } finally { db.close(); }
+});
+
 for (const kind of ["Cloudflare Worker", "Docker relay"]) {
   test(kind + " keeps replay-only uploads pending for a compatible Norm host", async t => {
     const admin = randomBytes(32).toString("base64url");
@@ -85,6 +104,34 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     const put = (lane,id,token,status=202) => call("/v2/" + lane + "/" + id, body, token, status, "PUT");
     const pull = opts => call("/v2/admin/pull",opts);
     const ack = items => call("/v2/admin/ack",{ items: items.map(({ id,link }) => ({ id,link,status:"committed" })) });
+    const seriesBlue = await pair("211111111111111111"), seriesOrange = await pair("311111111111111111");
+    const getScopes = token => call("/v2/series/scopes", undefined, token, 200, "GET");
+    const series = "777777777777777777", openedAt = new Date(Date.now()-120000).toISOString();
+    const teams = [["Steam|211111111111111111|0"], ["Steam|311111111111111111|0"]];
+    const publish = {series, guild:"111111111111111111", openedAt, closedAt:null, teams, links:[seriesBlue.link,seriesOrange.link]};
+    const seriesId = randomUUID();
+    const sendSeries = (token, status) => call("/v7/series-batches/"+seriesId, body, token, status, "PUT");
+    await sendSeries(seriesBlue.token,403);
+    await call("/v2/admin/series/scope",publish,seriesBlue.token,401);
+    await call("/v2/admin/series/scope",publish);
+    assert.deepEqual((await getScopes(seriesBlue.token)).scopes, [{series,openedAt,closedAt:null,teams}]);
+    const atScope = (when, status=200) => call("/v2/series/scopes?at="+encodeURIComponent(when),undefined,seriesBlue.token,status,"GET");
+    assert.equal((await atScope(openedAt)).scopes.length,1);
+    assert.deepEqual((await atScope(new Date(Date.parse(openedAt)-1).toISOString())).scopes,[]);
+    await atScope("invalid",400);
+    const outsider = await pair("888888888888888888");
+    assert.deepEqual((await getScopes(outsider.token)).scopes, []);
+    await sendSeries(outsider.token,403);
+    await sendSeries(seriesBlue.token,202);
+    assert.deepEqual((await pull({replayCoaching:true})).items, []);
+    const seriesPage = await pull({seriesGameplay:true});
+    assert.deepEqual(seriesPage.items, [{link:seriesBlue.link,id:seriesId,body:body.toString("base64"),format:7}]);
+    await ack(seriesPage.items);
+    const closedAt = new Date().toISOString();
+    await call("/v2/admin/series/scope",{...publish,closedAt});
+    await call("/v2/admin/series/scope",publish);
+    assert.equal((await getScopes(seriesOrange.token)).scopes[0].closedAt, closedAt);
+    await call("/v2/admin/series/scope",{...publish,teams:[teams[1],teams[0]]},admin,409);
     const fieldIds = Array.from({ length: 9 }, () => randomUUID()), liveId = randomUUID();
     const summaryDevice = await pair("444444444444444444");
     const summaryId = randomUUID();
@@ -153,5 +200,9 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     assert.deepEqual(coachPage.items.map(row => row.id),[coachId]);
     await ack(coachPage.items);
     assert.equal((await putCoach(200)).status,"committed");
+    await call("/v1/admin/revoke",{link:seriesOrange.link});
+    assert.deepEqual((await getScopes(seriesBlue.token)).scopes, []);
+    assert.equal((await sendSeries(seriesBlue.token,200)).status,"committed");
+    await call("/v7/series-batches/"+randomUUID(),body,seriesBlue.token,403,"PUT");
   });
 }

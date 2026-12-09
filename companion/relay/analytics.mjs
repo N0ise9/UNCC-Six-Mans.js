@@ -6,11 +6,14 @@ export function sqliteAnalytics(db, transaction) {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='analytics_access'").get()) {
       db.exec(readFileSync(new URL("../cloudflare/migrations/0004_analytics.sql", import.meta.url), "utf8"));
     }
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='series_scopes'").get()) {
+      db.exec(readFileSync(new URL("../cloudflare/migrations/0009_series_scopes.sql", import.meta.url), "utf8"));
+    }
   });
   const prepare = sql => ({
     bind(...values) {
       const query = db.prepare(sql);
-      return { first: () => query.get(...values) ?? null, run: () => query.run(...values) };
+      return { first: () => query.get(...values) ?? null, all: () => ({results:query.all(...values)}), run: () => query.run(...values) };
     }
   });
   return { prepare, batch: queries => transaction(() => queries.forEach(query => query.run())) };

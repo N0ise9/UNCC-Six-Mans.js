@@ -5,6 +5,7 @@ import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
 import { queuedFormat, supportedFormats, uploadFormat } from "../relay/batch-formats.mjs";
+import { publishSeriesScope, readSeriesScopes, scopeExpiry } from "./series-scopes.mjs";
 
 const MAX_COMPRESSED = 1024 * 1024;
 const MAX_EXPANDED = 32 * 1024 * 1024;
@@ -47,6 +48,7 @@ async function upload(req, db, device, tokenHash, id, format) {
   const hash = (await digest(body)).toString("hex");
   const previous = terminal(device.receipts, id);
   if (previous) return terminalResponse(previous, hash);
+  if (format === 7 && !(await readSeriesScopes(db, device.link)).length) fail(403);
   const time = now(), day = Math.floor(time / DAY);
   // D1.bind expands a Buffer into a JS number array. Native hex encoding avoids that CPU
   // cost, and two halves fit D1's 2,000,000-byte bound-string limit.
@@ -120,14 +122,15 @@ async function pull(db, capabilities) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
     WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending
-      WHERE ${queuedFormat} IN (1,?,?,?,?,?) ORDER BY rowid LIMIT 9),
+      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
     measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
       row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
-    SELECT p.link,p.batch,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
+    SELECT p.link,p.batch,p.format_version,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
     FROM measured m JOIN pending p ON p.rowid=m.id WHERE m.bytes<=? AND m.position<=8 ORDER BY m.id`)
     .bind(...supportedFormats(capabilities), MAX_PULL).all();
   const items = results.map(row => ({
-    link: row.link, id: row.batch, body: Buffer.from(row.part1 + row.part2, "hex").toString("base64")
+    link: row.link, id: row.batch, body: Buffer.from(row.part1 + row.part2, "hex").toString("base64"),
+    ...(row.format_version === 7 ? {format:7} : {})
   }));
   const analytics = capabilities.analytics === true ? await nextAnalyticsJob(db) : null;
   return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}) });
@@ -159,7 +162,8 @@ async function handle(req, env) {
     await limit(env, "verify:" + ip);
     return browserVerification(req, env, url);
   }
-  if (url.search) fail(400);
+  if (url.search && !(req.method === "GET" && path === "/v2/series/scopes" &&
+      url.searchParams.size === 1 && url.searchParams.has("at"))) fail(400);
   const format = uploadFormat(path);
   if (!path.startsWith("/v1/") && !path.startsWith("/v2/") && !format) fail(404);
   if (typeof env.NORM_RELAY_KEY !== "string" || env.NORM_RELAY_KEY.length < 32) fail(503, 300);
@@ -174,6 +178,7 @@ async function handle(req, env) {
     }
     switch (route) {
       case "POST /v2/admin/analytics/open": return openAnalytics(db, url.origin, body);
+      case "POST /v2/admin/series/scope": return publishSeriesScope(db, body);
       case "POST /v2/admin/analytics/result": return finishAnalytics(db, body);
       case "POST /v2/admin/analytics/clear": return clearAnalytics(db, body);
       case "POST /v2/admin/epic-link": return issueEpicClaim(body, db, url.origin);
@@ -182,6 +187,7 @@ async function handle(req, env) {
         if (!uuid(body.link)) fail(400);
         await db.batch([
           db.prepare("INSERT OR REPLACE INTO revoked(link,created) VALUES(?,?)").bind(body.link, now()),
+          db.prepare("UPDATE series_scopes SET withdrawn=1 WHERE series IN (SELECT series FROM series_scope_grants WHERE link=?)").bind(body.link),
           db.prepare("DELETE FROM verification WHERE id=? OR link=?").bind(body.link, body.link),
           db.prepare("DELETE FROM links WHERE link=?").bind(body.link)
         ]);
@@ -208,7 +214,7 @@ async function handle(req, env) {
     return pair(db, await jsonBody(req));
   }
   const requireDevice = () => {
-    if (path.startsWith("/v2/") || path.startsWith("/v3/")) throw new DeviceError();
+    if (path.startsWith("/v2/") || format) throw new DeviceError();
     fail(401);
   };
   if (!bearer || !SECRET.test(bearer)) requireDevice();
@@ -216,6 +222,7 @@ async function handle(req, env) {
   const tokenHash = await hashText(bearer);
   const device = await queryLink(db, tokenHash);
   if (!device) requireDevice();
+  if (route === "GET /v2/series/scopes") return json({scopes:await readSeriesScopes(db, device.link, url.searchParams.get("at"))});
   if (route === "POST /v2/analytics/open") {
     if (req.headers.has("Content-Type")) {
       if (Object.keys(await jsonBody(req)).length) fail(400);
@@ -229,7 +236,8 @@ async function handle(req, env) {
   }
   if (route === "POST /v2/receipts") return receipts(req, db, device);
   if (req.method === "PUT" && format) {
-    const id = path.slice((format > 1 ? "/v2/replay-batches/" : "/v2/batches/").length);
+    const id = path.slice(path.lastIndexOf("/") + 1);
+    if (path.split("/").length !== 4) fail(400);
     if (!ID.test(id)) fail(400);
     return upload(req, db, device, tokenHash, id, format);
   }
@@ -246,6 +254,7 @@ export async function expire(db, time = now()) {
       + "(SELECT 1 FROM epic_claim_handoffs WHERE link=links.link)").bind(time),
     db.prepare("DELETE FROM verification WHERE expires<?").bind(time),
     db.prepare("DELETE FROM analytics_access WHERE expires<=?").bind(time),
+    db.prepare("DELETE FROM series_scopes WHERE refreshed<?").bind(scopeExpiry(time)),
     db.prepare("DELETE FROM analytics_snapshots WHERE expires<=?").bind(time)
   ]);
 }

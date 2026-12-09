@@ -35,13 +35,13 @@ export function batchQueue(db) {
     SELECT ?,?,?,?,?,?,?,?,? FROM queue_size WHERE singleton=1 AND bytes+?<=?
     ON CONFLICT(link,id) DO NOTHING`);
   const status = db.prepare(`SELECT state,digest,${queuedFormat} AS format FROM batches WHERE link=? AND id=?`);
-  const pick = db.prepare(`SELECT link,id,length(data) AS size FROM batches WHERE state='pending'
-    AND ${queuedFormat} IN (1,?,?,?,?,?) ORDER BY updated,rowid LIMIT 9`);
+  const pick = db.prepare(`SELECT link,id,format_version,length(data) AS size FROM batches WHERE state='pending'
+    AND ${queuedFormat} IN (1,?,?,?,?,?,?) ORDER BY updated,rowid LIMIT 9`);
   const read = db.prepare('SELECT data FROM batches WHERE link=? AND id=?');
   const update = db.prepare("UPDATE batches SET state=?,data=NULL,updated=? WHERE link=? AND id=? AND state='pending'");
   return {
     cleanup() { db.prepare('DELETE FROM batches WHERE updated<?').run(Date.now() - 7 * day); },
-    async put(req, link, id, stillAuthorized, format) {
+    async put(req, link, id, stillAuthorized, format, hasSeriesGrant) {
       if (!uuid(id)) reject(400);
       if (req.headers['content-type']?.split(';')[0] !== 'application/gzip' || req.headers['content-encoding']) reject(415);
       if (Number(req.headers['content-length']) > limit) reject(413);
@@ -57,6 +57,14 @@ export function batchQueue(db) {
       if (size < 18 || body[0] !== 31 || body[1] !== 139 || body[2] !== 8 ||
           body.readUInt32LE(size - 4) > 32 * limit) reject(422);
       const digest = createHash('sha256').update(body).digest('hex');
+      if (format === 7) {
+        const previous = status.get(link, id);
+        if (previous && previous.state !== 'pending') {
+          if (previous.digest !== digest || previous.format !== format) reject(409);
+          return previous.state;
+        }
+        if (!await hasSeriesGrant()) reject(403);
+      }
       if (insert.run(link, id, digest, body, Date.now(), Number(format > 1), Number(format === 3),
           Number(format === 4), format, size, 320 * limit).changes) return 'pending';
       const known = status.get(link, id);
@@ -79,7 +87,8 @@ export function batchQueue(db) {
       for (const row of candidates) {
         if (items.length === 8 || size + row.size > 1572864) break;
         size += row.size;
-        items.push({id: row.id, link: row.link, body: Buffer.from(read.get(row.link,row.id).data).toString('base64')});
+        items.push({id: row.id, link: row.link, body: Buffer.from(read.get(row.link,row.id).data).toString('base64'),
+          ...(row.format_version === 7 ? {format:7} : {})});
       }
       return {items, more: candidates.length > items.length, legacy: !!db.prepare('SELECT 1 FROM pending LIMIT 1').get()};
     },

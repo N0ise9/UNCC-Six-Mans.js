@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { batchQueue } from './batches.mjs';
 import { uploadFormat } from './batch-formats.mjs';
 import { analyticsOriginFor, sendWebResponse, sqliteAnalytics } from './analytics.mjs';
+import { publishSeriesScope, readSeriesScopes, scopeExpiry } from '../cloudflare/series-scopes.mjs';
 import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from '../cloudflare/analytics.mjs';
 import { object, playerId, snowflake, uuid, validEntry } from '../../src/services/companionProtocol.ts';
 
@@ -69,6 +70,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
   const revoked = prep('SELECT 1 FROM revoked WHERE link=?');
   const revoke = link => {
     prep('INSERT OR REPLACE INTO revoked VALUES(?,?)').run(link, Date.now() + day);
+    prep('UPDATE series_scopes SET withdrawn=1 WHERE series IN (SELECT series FROM series_scope_grants WHERE link=?)').run(link);
     prep('DELETE FROM links WHERE link=?').run(link);
   };
   const cleanup = () => {
@@ -79,6 +81,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
     prep('DELETE FROM revoked WHERE expires < ?').run(Date.now());
     const time = Math.floor(Date.now() / 1000);
     prep('DELETE FROM analytics_access WHERE expires<=?').run(time);
+    prep('DELETE FROM series_scopes WHERE refreshed<?').run(scopeExpiry(time));
     prep('DELETE FROM analytics_snapshots WHERE expires<=?').run(time);
   };
   cleanup();
@@ -135,6 +138,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         if (!bearer || !timingSafeEqual(hash(bearer), adminHash)) fail(401);
         const b = await jsonBody(req, route === 'POST /v2/admin/analytics/result' ? 1024 * 1024 : maxBody);
         if (route === 'POST /v2/admin/analytics/open') return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), b));
+        if (route === 'POST /v2/admin/series/scope') return await sendWebResponse(res, await publishSeriesScope(analytics, b));
         if (route === 'POST /v2/admin/analytics/result') return await sendWebResponse(res, await finishAnalytics(analytics, b));
         if (route === 'POST /v2/admin/analytics/clear') return await sendWebResponse(res, await clearAnalytics(analytics, b));
         if (route === 'POST /v2/admin/health') return json(res, {protocol: 2});
@@ -193,12 +197,19 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       }
       const format = uploadFormat(req.url);
       const batchUpload = req.method === 'PUT' && format !== 0;
-      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || batchUpload;
+      const scopeRequest = req.method === 'GET' && req.url.split('?')[0] === '/v2/series/scopes';
+      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || scopeRequest || batchUpload;
       if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!isSecret(bearer)) fail(401);
       const link = findToken.get(hash(bearer))?.link;
       if (!link && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!link) fail(401);
+      if (scopeRequest) {
+        limit('series/' + link, 30);
+        const {searchParams} = new URL(req.url,'http://localhost');
+        if (searchParams.size && (searchParams.size !== 1 || !searchParams.has('at'))) fail(400);
+        return json(res, {scopes:await readSeriesScopes(analytics, link, searchParams.get('at'))});
+      }
       if (route === 'POST /v2/analytics/open') {
         limit('analytics/open/' + link, 20);
         if (req.headers['content-type']) {
@@ -213,8 +224,10 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       }
       if (batchUpload) {
         limit('batches/' + link, 10);
-        const id = req.url.slice(format > 1 ? '/v2/replay-batches/'.length : '/v2/batches/'.length);
-        const state = await batches.put(req, link, id, () => !!findToken.get(hash(bearer)), format);
+        const id = req.url.slice(req.url.lastIndexOf('/') + 1);
+        if (req.url.split('/').length !== 4) fail(400);
+        const state = await batches.put(req, link, id, () => !!findToken.get(hash(bearer)), format,
+          async () => (await readSeriesScopes(analytics, link)).length > 0);
         return json(res, { status: state }, state === 'committed' ? 200 : state === 'pending' ? 202 : 422);
       }
       if (route === 'DELETE /v1/device') {
@@ -227,7 +240,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       const b = await jsonBody(req);
       if (!Array.isArray(b.records) || !b.records.length || b.records.length > 24 ||
           !b.records.every(e => validEntry(e) && Object.keys(e).length === 3 &&
-            !e.record.kind.startsWith('replay'))) fail(400);
+            !e.record.kind.startsWith('replay') && !e.record.kind.startsWith('series'))) fail(400);
       if (!findToken.get(hash(bearer))) fail(401); // Grant may have changed while reading the body.
       execTx(() => {
         for (const e of b.records) insert.run(link, e.capture, e.seq, JSON.stringify(e.record), Date.now());
