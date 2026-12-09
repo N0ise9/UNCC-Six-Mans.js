@@ -470,6 +470,7 @@ namespace NormCompanion
                 SaveSelection(newId);
                 if (sync != null) sync.SetOwner(newId);
                 playerId = newId;
+                if (newId == null) players.SelectedIndex = -1;
                 if (previousLauncher != CurrentLauncher) await ConfigureAsync(null);
             }
             catch (Exception ex) { ShowProblem("Could not change your player selection", ex); }
