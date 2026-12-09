@@ -33,7 +33,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     let gap="";
     if (!firstPosition) {
       gap=game.source==="live"
-        ? "Norm has only the live recording for this match. It contains no car or ball positions for the maps. On the recorder’s PC, open Profile → Match History in Rocket League and save the replay if it is still available. The companion can import the file automatically with Import new saved replays enabled, or you can select it under More options → Saved replays → Choose replay files."
+        ? "Norm has only the live recording for this match. Its samples didn’t track car or ball movement. On the recorder’s PC, open Profile → Match History in Rocket League and save the replay if it is still available. With Import new saved replays enabled, the companion can pick it up automatically. You can also use More options → Saved replays → Choose replay files."
         : "This recording has no tracked car or ball positions for the maps.";
     } else if (!covered) gap="No positions were recorded at this point.";
     if ($("gap").textContent!==gap) $("gap").textContent=gap;
