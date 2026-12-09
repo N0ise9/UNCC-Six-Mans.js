@@ -19,7 +19,7 @@ using Json = System.Collections.Generic.Dictionary<string, object>;
 
 namespace NormCompanion
 {
-    internal static class TrayUiTests
+    internal static partial class TrayUiTests
     {
         private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
 
@@ -43,6 +43,7 @@ namespace NormCompanion
                 foreach (int rate in new[] { 30, 45, 60, 90, 120 }) CheckFrameRate(directory.FullName, rate);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                CheckThemePreferences();
                 CheckSetupChoices();
                 CheckBrowserLinkWindow(directory.FullName);
                 CheckExistingPlayerSetup(directory.FullName);
@@ -633,7 +634,7 @@ namespace NormCompanion
         }
 
         [DllImport("user32.dll", EntryPoint = "SendMessageW")]
-        private static extern IntPtr SendComboMessage(IntPtr control, uint message, IntPtr value, IntPtr parameter);
+        private static extern IntPtr SendWindowMessage(IntPtr control, uint message, IntPtr value, IntPtr parameter);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct ComboInfo
@@ -664,25 +665,25 @@ namespace NormCompanion
                 var info = new ComboInfo { size = Marshal.SizeOf(typeof(ComboInfo)) };
                 Expect(GetComboBoxInfo(combo.Handle, ref info) && info.list != IntPtr.Zero, "Missing native keybind list");
                 for (int step = 0; step < 18; step++)
-                    SendComboMessage(info.list, mouseWheel, (IntPtr)(-120 << 16), IntPtr.Zero);
+                    SendWindowMessage(info.list, mouseWheel, (IntPtr)(-120 << 16), IntPtr.Zero);
                 int secondRow = (combo.ItemHeight + 2) << 16 | 4;
-                SendComboMessage(info.list, mouseMove, IntPtr.Zero, (IntPtr)secondRow);
-                int top = SendComboMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32();
+                SendWindowMessage(info.list, mouseMove, IntPtr.Zero, (IntPtr)secondRow);
+                int top = SendWindowMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32();
                 var browsed = (Keys)combo.SelectedItem;
                 Expect(top > 0 && combo.SelectedIndex >= top && combo.DroppedDown && prefs.Current().Override == Keys.None,
                     "Wheel and hover should scroll to an uncommitted replay key");
                 for (int i = 0; i < 3; i++) refresh.Invoke(form, null);
                 Expect(combo.DroppedDown && Object.Equals(combo.SelectedItem, browsed) &&
-                    top == SendComboMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32(),
+                    top == SendWindowMessage(combo.Handle, getTopIndex, IntPtr.Zero, IntPtr.Zero).ToInt32(),
                     "Dashboard refresh moved the open replay-key list away from its browsed row");
-                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Return, IntPtr.Zero);
+                SendWindowMessage(combo.Handle, keyDown, (IntPtr)Keys.Return, IntPtr.Zero);
                 refresh.Invoke(form, null);
                 Expect(!combo.DroppedDown && prefs.Current().Override == browsed &&
                     Object.Equals(combo.SelectedItem, browsed), "The browsed replay key did not persist when committed");
 
                 combo.DroppedDown = true;
-                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Home, IntPtr.Zero);
-                SendComboMessage(combo.Handle, keyDown, (IntPtr)Keys.Escape, IntPtr.Zero);
+                SendWindowMessage(combo.Handle, keyDown, (IntPtr)Keys.Home, IntPtr.Zero);
+                SendWindowMessage(combo.Handle, keyDown, (IntPtr)Keys.Escape, IntPtr.Zero);
                 refresh.Invoke(form, null);
                 Expect(!combo.DroppedDown && Object.Equals(combo.SelectedItem, browsed) &&
                     prefs.Current().Override == browsed, "Cancelling key selection changed the saved binding");
@@ -777,11 +778,17 @@ namespace NormCompanion
                 if (launch == 0)
                     File.WriteAllText(ini, File.ReadAllText(ini).Replace("\nPort=0", "\nPort=" + blockedTcp));
                 Exception failure = null;
+                var mode = CompanionThemeMode.Light;
+                Color? accent = null;
                 using (var form = new CompanionWindow(state, launch == -1 ? ini : null,
                     (launcher, saved, chosen) => saved == ini ? ini : null,
                     (path, hz) => RocketLeagueSettings.Configure(path, hz, null, launch != 0, candidate => candidate != blockedTcp),
-                    startInTray: launch == 1))
+                    startInTray: launch == 1, detectTheme: () => mode, detectAccent: () => accent))
                 {
+                    Action<CompanionThemeMode> changeTheme = selected => {
+                        mode = selected;
+                        SendWindowMessage(form.Handle, 0x001A, IntPtr.Zero, IntPtr.Zero);
+                    };
                     if (launch != 1) form.Opacity = 0;
                     form.ShowInTaskbar = false;
                     var tray = Field<NotifyIcon>(form, "tray");
@@ -795,6 +802,7 @@ namespace NormCompanion
                         {
                             if (launch == 1)
                             {
+                                changeTheme(CompanionThemeMode.Dark);
                                 Expect(!wasVisible && !form.Visible && !form.ShowInTaskbar && !IsWindowVisible(form.Handle),
                                     "A tray update must start without ever showing the window");
                                 form.OpenWindow();
@@ -829,6 +837,11 @@ namespace NormCompanion
                                     "Local selection alone should not open the dashboard");
                                 if (launch == -1)
                                 {
+                                    changeTheme(CompanionThemeMode.Dark);
+                                    Expect(wizard.BackColor == CompanionStyle.Canvas && wizard.BackColor.GetBrightness() < 0.3 &&
+                                        Field<Label>(wizard, "finalDetail").ForeColor == CompanionStyle.Muted &&
+                                        Named<RadioButton>(wizard, "wizardLocal").Checked && finish.Visible && finish.Enabled,
+                                        "A live theme switch must update the wizard without losing setup progress");
                                     form.Close();
                                     Expect(!form.Visible && !form.IsDisposed, "Closing setup must hide it in the tray");
                                     tray.ContextMenuStrip.Items[0].PerformClick();
@@ -843,6 +856,17 @@ namespace NormCompanion
                             Expect(!form.Controls.Find("setupWizard", true).Any(w => w.Visible) &&
                                 Named<Panel>(form, "dashboard").Visible && Field<string>(form, "pendingHandoff") == null,
                                 "Completed setup must open the dashboard on this and future launches");
+                            if (launch == 0)
+                            {
+                                CheckLiveDashboardThemes(form, changeTheme);
+                                accent = Color.Purple;
+                                SendWindowMessage(form.Handle, 0x0320, IntPtr.Zero, IntPtr.Zero);
+                                Color firstAccent = Named<Button>(form, "serverAnalytics").BackColor;
+                                accent = Color.Green;
+                                SendWindowMessage(form.Handle, 0x0320, IntPtr.Zero, IntPtr.Zero);
+                                Expect(firstAccent != Named<Button>(form, "serverAnalytics").BackColor,
+                                    "A Windows accent change must refresh existing buttons even when the mode stays the same");
+                            }
                             CheckWindowLayout(form);
                             Expect(Field<Label>(form, "config").Text.Contains("on port " + port), "Configured listener port");
                             var rate = Field<ComboBox>(form, "captureRate");

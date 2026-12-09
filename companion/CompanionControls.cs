@@ -1,10 +1,101 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace NormCompanion
 {
+    internal enum ThemeRole { Muted, Caption, Section, Divider }
+
+    internal static class CompanionControls
+    {
+        internal static void ApplyTheme(Control control)
+        {
+            var button = control as CompanionButton;
+            var link = control as LinkLabel;
+            if (control is Form || control is SetupWizard || control is CaptureBanner)
+            {
+                control.BackColor = CompanionStyle.Canvas;
+                control.ForeColor = CompanionStyle.Ink;
+            }
+            else if (control is ThemeCard || Object.Equals(control.Tag, ThemeRole.Section))
+                control.BackColor = CompanionStyle.Surface;
+            else if (Object.Equals(control.Tag, ThemeRole.Divider))
+                control.BackColor = CompanionStyle.Divider;
+            else if (Object.Equals(control.Tag, ThemeRole.Muted))
+                control.ForeColor = CompanionStyle.Muted;
+            else if (Object.Equals(control.Tag, ThemeRole.Caption))
+                control.ForeColor = CompanionStyle.IsHighContrast ? CompanionStyle.Ink : CompanionStyle.Accent;
+            else if (link != null)
+            {
+                link.LinkColor = CompanionStyle.IsHighContrast ? SystemColors.HotTrack : CompanionStyle.Accent;
+                link.ActiveLinkColor = link.VisitedLinkColor = link.LinkColor;
+                link.DisabledLinkColor = CompanionStyle.DisabledInk;
+            }
+            else if (button != null)
+                CompanionStyle.ApplyButtonColors(button, button.Primary);
+            else if (control is ComboBox || control is TextBox)
+            {
+                control.BackColor = control is ComboBox ? CompanionStyle.Canvas : CompanionStyle.Surface;
+                control.ForeColor = CompanionStyle.Ink;
+            }
+            var scrollable = control as ScrollableControl;
+            if ((scrollable != null && scrollable.AutoScroll) || control is CheckBox || control is RadioButton ||
+                control is ComboBox || control is TextBox)
+            {
+                // Apply native scrollbars and input glyphs even when a hidden page creates its handle later.
+                control.HandleCreated -= ApplyNativeTheme;
+                control.HandleCreated += ApplyNativeTheme;
+                if (control.IsHandleCreated) ApplyNativeTheme(control, EventArgs.Empty);
+            }
+            foreach (Control child in control.Controls) ApplyTheme(child);
+            control.Invalidate();
+        }
+
+        [DllImport("uxtheme.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr window, string application, string classes);
+
+        private static void ApplyNativeTheme(object sender, EventArgs e)
+        {
+            var control = (Control)sender;
+            string style = null;
+            if (CompanionStyle.Mode == CompanionThemeMode.Dark)
+                style = control is ComboBox ? "DarkMode_CFD" : "DarkMode_Explorer";
+            // Passing null restores the user's native theme, including their chosen contrast scheme.
+            if (SetWindowTheme(control.Handle, style, null) < 0 && style != null)
+                SetWindowTheme(control.Handle, null, null);
+        }
+
+        internal static void ApplyMenuTheme(ContextMenuStrip menu)
+        {
+            if (CompanionStyle.IsHighContrast)
+            {
+                menu.RenderMode = ToolStripRenderMode.System;
+                menu.ResetBackColor();
+                menu.ResetForeColor();
+            }
+            else
+            {
+                menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors());
+                menu.BackColor = CompanionStyle.Surface;
+                menu.ForeColor = CompanionStyle.Ink;
+            }
+            menu.Invalidate(true);
+        }
+
+        private sealed class MenuColors : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return CompanionStyle.Surface; } }
+            public override Color ImageMarginGradientBegin { get { return CompanionStyle.Surface; } }
+            public override Color ImageMarginGradientMiddle { get { return CompanionStyle.Surface; } }
+            public override Color ImageMarginGradientEnd { get { return CompanionStyle.Surface; } }
+            public override Color MenuBorder { get { return CompanionStyle.Border; } }
+            public override Color MenuItemBorder { get { return CompanionStyle.Border; } }
+            public override Color MenuItemSelected { get { return CompanionStyle.Divider; } }
+        }
+    }
+
     internal static class CompanionDrawing
     {
         internal static GraphicsPath RoundedRect(RectangleF bounds, float radius)
@@ -70,7 +161,7 @@ namespace NormCompanion
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (SystemInformation.HighContrast)
+            if (CompanionStyle.IsHighContrast)
             {
                 base.OnPaint(e);
                 return;
@@ -80,7 +171,7 @@ namespace NormCompanion
             Color fill = !Enabled ? CompanionStyle.Surface : pressed ? FlatAppearance.MouseDownBackColor :
                 hovered ? FlatAppearance.MouseOverBackColor : BackColor;
             Color border = Enabled ? FlatAppearance.BorderColor : CompanionStyle.Divider;
-            Color text = Enabled ? ForeColor : Color.FromArgb(152, 166, 155);
+            Color text = Enabled ? ForeColor : CompanionStyle.DisabledInk;
             CompanionDrawing.Surface(this, e.Graphics, Font.Height * .40f, fill, border);
             var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
             if (!UseMnemonic) flags |= TextFormatFlags.NoPrefix;
@@ -106,12 +197,6 @@ namespace NormCompanion
         {
             spaceHeld = false;
             base.OnLostFocus(e);
-        }
-
-        protected override void OnSystemColorsChanged(EventArgs e)
-        {
-            base.OnSystemColorsChanged(e);
-            CompanionStyle.StyleButton(this, Primary);
         }
     }
 }

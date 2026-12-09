@@ -4,6 +4,8 @@ Norm Companion App runs on Windows with .NET Framework 4.8. It listens to Rocket
 
 ## For players
 
+The companion follows your Windows app color mode and accent color. Changing the Windows theme updates the open dashboard and setup wizard immediately. Windows contrast themes use your system colors.
+
 1. Choose **Open or download Norm Companion App** on an active match in an enabled Discord server. Download `Norm Companion App.exe`, keep it in a stable folder, and run it once. **Allow browser links to open this app** is on by default. You can turn it off under **More options**. Your browser may ask for confirmation when you open a link.
 2. On first launch, choose **Continue** if the wizard finds your game. If you have both Steam and Epic installed, choose **Set up the game later** and then **Sync with Discord** to pair first. The companion looks for the installation that matches your linked account. If you record locally and the wizard asks for a config, select the file from the launcher you use. Choose **Finish setup** to open the dashboard. You can also finish setup and choose the file later under **More options**. Once the game is configured, launch or restart it from that launcher. Players with an existing pairing open directly to the dashboard.
 3. To link to Discord, use one of these commands in a participating server. If you previously turned browser links off, you can turn them back on during setup or under **More options**:
@@ -18,7 +20,7 @@ Under **More options**, choose **Open capture folder** to find your local match 
 
 ### Explore server analytics
 
-Choose **Open server analytics** under **Discord sync** in the paired companion. Any member of a stats-enabled server can also run `/rl analytics` in Discord, including members who have never installed the app. The personal link opens that server's dashboard. To visit another server, run the command there.
+Choose **Open server analytics** under **Discord Sync with Norm** in the paired companion. Any member of a stats-enabled server can also run `/rl analytics` in Discord, including members who have never installed the app. The personal link opens that server's dashboard. To visit another server, run the command there.
 
 Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Recent games identify scoreboards from saved replays and games with both sources. Each rate shows how much usable data went into it.
 

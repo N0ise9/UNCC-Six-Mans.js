@@ -99,7 +99,7 @@ namespace NormCompanion
         }
     }
 
-    internal sealed partial class CompanionWindow : Form
+    internal sealed partial class CompanionWindow : WindowsThemeForm
     {
         private const int DefaultPort = 49124;
         private readonly string settingsDirectory;
@@ -162,7 +162,8 @@ namespace NormCompanion
             Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false,
             Func<Keys,Func<bool>,CancellationToken,bool> replayKeySender = null,
             WindowsStartup startup = null, bool fromSignIn = false, RegistryKey browserRegistry = null,
-            RegistryKey mergedBrowserClasses = null)
+            RegistryKey mergedBrowserClasses = null, Func<CompanionThemeMode> detectTheme = null,
+            Func<Color?> detectAccent = null) : base(detectTheme, detectAccent)
         {
             Text = Application.ProductName;
             AutoScaleMode = AutoScaleMode.Font;
@@ -223,6 +224,7 @@ namespace NormCompanion
                         replaySavePreferences.ActiveSaveKey, replayKeySender);
             }
             ShowFirstRunIfNeeded();
+            FollowWindowsTheme(RefreshThemeControls);
             UpdateOwner();
             displayTimer.Interval = 400;
             displayTimer.Tick += (s, e) => RefreshView();

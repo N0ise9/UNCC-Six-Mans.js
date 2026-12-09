@@ -42,8 +42,6 @@ namespace NormCompanion
             Name = "setupWizard";
             AccessibleName = "First-time setup";
             Dock = DockStyle.Fill;
-            BackColor = CompanionStyle.Canvas;
-            ForeColor = CompanionStyle.Ink;
             viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, TabStop = false };
             Controls.Add(viewport);
             var title = Caption("Set up Norm Companion");
@@ -51,7 +49,7 @@ namespace NormCompanion
             title.BackColor = Color.Transparent;
             title.Margin = Padding.Empty;
             progress.BackColor = Color.Transparent;
-            progress.ForeColor = SystemInformation.HighContrast ? CompanionStyle.Ink : CompanionStyle.Accent;
+            progress.Tag = ThemeRole.Caption;
             progress.Margin = new Padding(0, 0, 0, 3);
             var banner = Stack(new CaptureBanner(), progress, title);
             banner.ColumnCount = 2;
@@ -76,7 +74,7 @@ namespace NormCompanion
             choicePage = Stack(new TableLayoutPanel(), local, localDetail, discord, discordDetail);
             finishPage = Stack(new TableLayoutPanel(), finalDetail, finishBrowse, enable, linkDetail);
             foreach (var label in new[] { gameDetail, localDetail, discordDetail, finalDetail, linkDetail })
-                label.ForeColor = CompanionStyle.Muted;
+                label.Tag = ThemeRole.Muted;
 
             var actions = new FlowLayoutPanel {
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
@@ -90,9 +88,7 @@ namespace NormCompanion
             {
                 var guide = new LinkLabel {
                     Name = "wizardGuide", Text = "First-time setup guide", AutoSize = true,
-                    Anchor = AnchorStyles.Left, Margin = new Padding(0, 10, 0, 2),
-                    LinkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : CompanionStyle.Muted,
-                    ActiveLinkColor = CompanionStyle.Accent
+                    Anchor = AnchorStyles.Left, Margin = new Padding(0, 10, 0, 2)
                 };
                 guide.LinkClicked += (s, e) => openGuide();
                 AddRow(page, guide);
@@ -113,6 +109,7 @@ namespace NormCompanion
             later.Click += (s, e) => GoTo(2);
             next.Click += (s, e) => GoTo(step + 1);
             done.Click += (s, e) => finish();
+            CompanionControls.ApplyTheme(this);
             Render();
         }
 

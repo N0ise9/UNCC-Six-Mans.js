@@ -14,15 +14,14 @@ namespace NormCompanion
                 " You can change this in More options.";
         }
 
-        internal static string Prompt(Form owner, bool keepRecordings)
+        internal static string Prompt(WindowsThemeForm owner, bool keepRecordings)
         {
             using (var titleFont = new Font(owner.Font.FontFamily, 18F, FontStyle.Bold))
-            using (var dialog = new Form
+            using (var dialog = new WindowsThemeForm(owner.DetectWindowsTheme, owner.DetectWindowsAccent)
             {
                 Text = owner.Text, Icon = owner.Icon, Font = owner.Font,
                 AutoScaleMode = AutoScaleMode.Font, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
-                BackColor = CompanionStyle.Canvas, ForeColor = CompanionStyle.Ink,
                 ShowInTaskbar = false, MinimizeBox = false, MaximizeBox = false
             })
             {
@@ -44,7 +43,7 @@ namespace NormCompanion
                 {
                     Text = "Paste the code from Norm’s private Discord reply. Anyone in that server can ask about your stats and play style. " +
                         RecordingNotice(keepRecordings),
-                    ForeColor = CompanionStyle.Muted, AutoSize = true, Dock = DockStyle.Fill,
+                    Tag = ThemeRole.Muted, AutoSize = true, Dock = DockStyle.Fill,
                     Margin = new Padding(0, 0, 0, 18), UseMnemonic = false
                 };
                 var label = new Label
@@ -54,8 +53,6 @@ namespace NormCompanion
                 var input = new TextBox
                 {
                     AccessibleName = label.Text, TabIndex = 0, UseSystemPasswordChar = true, MaxLength = 4096,
-                    BackColor = SystemInformation.HighContrast ? SystemColors.Window : CompanionStyle.Surface,
-                    ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : CompanionStyle.Ink,
                     BorderStyle = BorderStyle.FixedSingle, Dock = DockStyle.Fill, Margin = Padding.Empty
                 };
                 var buttons = new FlowLayoutPanel
@@ -76,6 +73,7 @@ namespace NormCompanion
                 layout.Controls.Add(input, 0, 3);
                 layout.Controls.Add(buttons, 0, 4);
                 dialog.Controls.Add(layout);
+                dialog.FollowWindowsTheme(() => CompanionControls.ApplyTheme(dialog));
                 dialog.AcceptButton = pair;
                 dialog.CancelButton = cancel;
                 dialog.ActiveControl = input;

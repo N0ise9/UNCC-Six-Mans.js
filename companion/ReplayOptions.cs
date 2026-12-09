@@ -17,7 +17,6 @@ namespace NormCompanion
         private Control ReplayOptions()
         {
             var section = Section("Saved replays");
-            saveReplays.ForeColor = CompanionStyle.Ink;
             saveReplays.Click += (s,e) => ChangeSaveSettings();
             StyleList(replayKey,"In-game Save Replay keyboard binding");
             replayKey.FormattingEnabled = true;
@@ -31,10 +30,9 @@ namespace NormCompanion
             OptionHelp(section, saveReplays, "On by default when paired. The companion sends your Save Replay shortcut once per match while Rocket League is in focus.");
             AddRow(section,Actions(new Label { Text="Save replay key", AutoSize=true, Anchor=AnchorStyles.Left },replayKey));
             OptionHelp(section, replayKey, "By default, use Rocket League’s Save Replay binding. Choose a key here if the companion cannot detect it.");
-            saveStatus.ForeColor = CompanionStyle.Muted;
+            saveStatus.Tag = ThemeRole.Muted;
             saveStatus.MaximumSize = new System.Drawing.Size(350,0);
             AddRow(section,saveStatus);
-            watchReplays.ForeColor = CompanionStyle.Ink;
             watchReplays.Click += (s,e) => {
                 if (replays == null) return;
                 try { replays.SetEnabled(watchReplays.Checked); }
@@ -47,7 +45,7 @@ namespace NormCompanion
             importReplays.Anchor = AnchorStyles.Left;
             AddRow(section,importReplays);
             OptionHelp(section, importReplays, "Choose individual replay files to import, including older matches.");
-            replayStatus.ForeColor = CompanionStyle.Muted;
+            replayStatus.Tag = ThemeRole.Muted;
             AddRow(section,replayStatus);
             return section;
         }

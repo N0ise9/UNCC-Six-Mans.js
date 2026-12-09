@@ -5,39 +5,6 @@ using System.Windows.Forms;
 
 namespace NormCompanion
 {
-    internal static class CompanionStyle
-    {
-        public static Color Canvas { get { return SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(18, 22, 21); } }
-        public static Color Surface { get { return SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(29, 35, 32); } }
-        public static Color Ink { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(241, 245, 239); } }
-        public static Color Muted { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(180, 192, 184); } }
-        public static Color Accent { get { return SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(194, 233, 135); } }
-        public static Color Border { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(76, 89, 80); } }
-        public static Color Divider { get { return SystemInformation.HighContrast ? SystemColors.WindowText : Color.FromArgb(56, 66, 60); } }
-
-        public static void StyleButton(Button button, bool primary)
-        {
-            button.AutoSize = true;
-            button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            button.Padding = new Padding(11, 4, 11, 4);
-            var themed = button as CompanionButton;
-            if (themed != null) themed.Primary = primary;
-            if (SystemInformation.HighContrast)
-            {
-                button.FlatStyle = FlatStyle.System;
-                button.ForeColor = SystemColors.ControlText;
-                button.BackColor = SystemColors.Control;
-                return;
-            }
-            button.FlatStyle = FlatStyle.Flat;
-            button.BackColor = primary ? Accent : Surface;
-            button.ForeColor = primary ? Canvas : Ink;
-            button.FlatAppearance.BorderColor = primary ? Accent : Border;
-            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(213, 243, 165) : Color.FromArgb(44, 54, 47);
-            button.FlatAppearance.MouseDownBackColor = primary ? Color.FromArgb(169, 208, 111) : Color.FromArgb(58, 70, 62);
-        }
-    }
-
     internal sealed partial class CompanionWindow
     {
         private readonly Font dashboardFont = new Font("Segoe UI", 10);
@@ -48,6 +15,12 @@ namespace NormCompanion
         private readonly ToolTip versionTip = new ToolTip();
         private readonly CheckBox keepRecordings = new CheckBox { Name = "keepRecordings", Text = "Keep recordings after sync", AutoSize = true };
         private Bitmap mascot;
+
+        internal void RefreshThemeControls()
+        {
+            CompanionControls.ApplyTheme(this);
+            CompanionControls.ApplyMenuTheme(menu);
+        }
 
         private static TableLayoutPanel Column()
         {
@@ -76,7 +49,7 @@ namespace NormCompanion
         private TableLayoutPanel Section(string name)
         {
             var panel = Column();
-            panel.BackColor = CompanionStyle.Surface;
+            panel.Tag = ThemeRole.Section;
             panel.Padding = new Padding(16, 10, 16, 12);
             panel.Margin = new Padding(0, 0, 0, 8);
             var heading = TextLabel(name);
@@ -90,7 +63,7 @@ namespace NormCompanion
         {
             control.AccessibleDescription = text;
             var detail = TextLabel(text);
-            detail.ForeColor = CompanionStyle.Muted;
+            detail.Tag = ThemeRole.Muted;
             detail.Margin = new Padding(control is CheckBox ? 20 : 0, 1, 0, 9);
             AddRow(section, detail);
         }
@@ -115,7 +88,7 @@ namespace NormCompanion
             brand.Controls.Add(title);
             var version = TextLabel(CompanionVersion.Display);
             version.Name = "companionVersion";
-            version.ForeColor = CompanionStyle.Muted;
+            version.Tag = ThemeRole.Muted;
             version.Anchor = AnchorStyles.Left;
             version.Margin = new Padding(6, 0, 0, 0);
             version.AccessibleName = "Version " + CompanionVersion.Display;
@@ -133,8 +106,7 @@ namespace NormCompanion
             {
                 var guide = new LinkLabel {
                     Name = "setupGuide", Text = "Setup guide", AutoSize = true, Anchor = AnchorStyles.Left,
-                    LinkColor = SystemInformation.HighContrast ? SystemColors.HotTrack : CompanionStyle.Muted,
-                    ActiveLinkColor = CompanionStyle.Accent, LinkBehavior = LinkBehavior.HoverUnderline,
+                    LinkBehavior = LinkBehavior.HoverUnderline,
                     Margin = new Padding(8, 0, 0, 0), TabStop = true
                 };
                 guide.LinkClicked += (s, e) => OpenSetupGuide();
@@ -172,19 +144,16 @@ namespace NormCompanion
             banner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
             var caption = TextLabel("Game capture");
             caption.BackColor = Color.Transparent;
-            caption.ForeColor = SystemInformation.HighContrast ? CompanionStyle.Ink : CompanionStyle.Accent;
+            caption.Tag = ThemeRole.Caption;
             caption.Margin = new Padding(0, 0, 0, 3);
             status.BackColor = Color.Transparent;
             status.Font = statusFont;
-            status.ForeColor = CompanionStyle.Ink;
             status.Margin = Padding.Empty;
             AddRow(banner, caption);
             AddRow(banner, status);
             restartNotice.BackColor = Color.Transparent;
-            restartNotice.ForeColor = CompanionStyle.Ink;
             restartNotice.Visible = false;
             AddRow(banner, restartNotice);
-            banner.SetColumnSpan(restartNotice, 2);
             SetButton(locateConfig, "Choose Rocket League config…", ChooseConfig);
             locateConfig.Anchor = AnchorStyles.Left;
             locateConfig.Visible = false;
@@ -195,8 +164,6 @@ namespace NormCompanion
 
         private void BuildDashboard(CheckBox browserLaunch)
         {
-            BackColor = CompanionStyle.Canvas;
-            ForeColor = CompanionStyle.Ink;
             var viewport = dashboard;
             Controls.Add(viewport);
             var page = Column();
@@ -221,12 +188,12 @@ namespace NormCompanion
 
             var disclosure = TextLabel("Records your stats and anonymous match context. To exit, choose Close from the tray.");
             disclosure.Name = "captureDisclosure";
-            disclosure.ForeColor = CompanionStyle.Muted;
+            disclosure.Tag = ThemeRole.Muted;
             disclosure.Margin = new Padding(2, 7, 2, 11);
 
 
             var player = Section("Rocket League player");
-            owner.ForeColor = CompanionStyle.Muted;
+            owner.Tag = ThemeRole.Muted;
             owner.Margin = new Padding(0, 0, 0, 5);
             AddRow(player, owner);
             StyleList(players, "Live player roster");
@@ -255,11 +222,11 @@ namespace NormCompanion
             player.Padding = new Padding(0, 8, 0, 8);
             AddRow(accounts, player);
             AddRow(accounts, new Panel {
-                Height = 1, Dock = DockStyle.Top, BackColor = CompanionStyle.Divider, Margin = Padding.Empty
+                Height = 1, Dock = DockStyle.Top, Tag = ThemeRole.Divider, Margin = Padding.Empty
             });
 
-            var discord = Section("Discord sync");
-            syncStatus.ForeColor = CompanionStyle.Muted;
+            var discord = Section("Discord Sync with Norm");
+            syncStatus.Tag = ThemeRole.Muted;
             syncStatus.Margin = new Padding(0, 0, 0, 4);
             AddRow(discord, syncStatus);
             SetButton(disconnect, "Disconnect", async (s, e) => await DisconnectAsync());
@@ -331,7 +298,7 @@ namespace NormCompanion
             AddRow(options, recordings);
 
             var game = Section("Game settings");
-            config.ForeColor = CompanionStyle.Muted;
+            config.Tag = ThemeRole.Muted;
             config.Margin = new Padding(0, 0, 0, 5);
             AddRow(game, config);
             SetButton(chooseConfig, "Choose Rocket League config…", ChooseConfig);
@@ -373,16 +340,13 @@ namespace NormCompanion
         {
             list.AccessibleName = name;
             list.DropDownStyle = ComboBoxStyle.DropDownList;
-            if (SystemInformation.HighContrast) return;
-            list.FlatStyle = FlatStyle.Flat;
-            list.BackColor = CompanionStyle.Canvas;
-            list.ForeColor = CompanionStyle.Ink;
             list.DrawMode = DrawMode.OwnerDrawFixed;
             list.ItemHeight = list.Font.Height + 4;
             list.DrawItem += (s, e) => {
-                bool highlighted = (e.State & DrawItemState.Selected) != 0;
+                bool highlighted = list.Enabled && (e.State & DrawItemState.Selected) != 0;
                 Color background = highlighted ? SystemColors.Highlight : list.BackColor;
-                Color foreground = highlighted ? SystemColors.HighlightText : list.ForeColor;
+                Color foreground = !list.Enabled ? CompanionStyle.DisabledInk :
+                    highlighted ? SystemColors.HighlightText : list.ForeColor;
                 using (var fill = new SolidBrush(background)) e.Graphics.FillRectangle(fill, e.Bounds);
                 string item = e.Index >= 0 ? list.GetItemText(list.Items[e.Index]) : "Choose your player";
                 TextRenderer.DrawText(e.Graphics, item, list.Font, e.Bounds, foreground,

@@ -21,7 +21,7 @@ namespace NormCompanion
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            if (SystemInformation.HighContrast || Width < 3 || Height < 3)
+            if (CompanionStyle.IsHighContrast || Width < 3 || Height < 3)
             {
                 base.OnPaintBackground(e);
                 return;
@@ -33,7 +33,7 @@ namespace NormCompanion
             {
                 var state = g.Save();
                 g.SetClip(shape, CombineMode.Intersect);
-                var backdrop = Color.FromArgb(22, 38, 32);
+                var backdrop = CompanionStyle.Banner;
                 using (var fill = new SolidBrush(backdrop)) g.FillRectangle(fill, ClientRectangle);
                 float scale = Math.Max(Width * .65f / arena.Width, (float)Height / arena.Height);
                 float w = arena.Width * scale, h = arena.Height * scale;
@@ -42,7 +42,7 @@ namespace NormCompanion
                 using (var shade = new LinearGradientBrush(ClientRectangle, backdrop, Color.Transparent, 0f))
                 {
                     shade.InterpolationColors = new ColorBlend {
-                        Positions = new float[] { 0f, .40f, .62f, .82f, 1f },
+                        Positions = new float[] { 0f, .50f, .74f, .90f, 1f },
                         Colors = new Color[] { backdrop, backdrop, Color.FromArgb(224, backdrop),
                             Color.FromArgb(48, backdrop), Color.FromArgb(18, backdrop) }
                     };
