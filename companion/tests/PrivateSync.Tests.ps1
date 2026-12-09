@@ -278,6 +278,24 @@ try {
         @($afterQuota | Sort-Object -Unique).Count -ne 18 -or $sync.StatusMessage -like '*daily upload limit*') {
         throw 'Daily quota recovery uploaded early, lost or duplicated batches, or kept an expired status'
     }
+    $beforeWalk = @(Get-Content $bulkLog).Count
+    [NormCompanion.OutboxTests]::SeedWalkthroughBacklog($bulkDir,$sync)
+    $sync.Dispose()
+    Mode 'backlog-legacy-walkthrough'
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor { (Test-Path (Join-Path $root 'deferred-walkthrough')) -and
+        @(Get-ChildItem -LiteralPath $bulkDir -Filter '*.gz').Count -eq 3 -and
+        @(Get-Content $bulkLog | Select-Object -Skip $beforeWalk).Count -eq 2 } 'old relay drained v9/v10 while retaining tagged captures'
+    if (@(Get-Content (Join-Path $root 'deferred-walkthrough')).Count -ne 1) { throw 'Old relay was retried without backoff' }
+    $sync.Dispose()
+    Mode 'backlog-drain'
+    $sync = [NormCompanion.OutboxTests]::ConnectBacklog($bulkState)
+    WaitFor { @(Get-ChildItem -LiteralPath $bulkDir -File | Where-Object Extension -in '.gz','.sent','.committed').Count -eq 0 } 'v11 context uploads recovered'
+    $walkPuts=@(Get-Content $bulkLog | Select-Object -Skip $beforeWalk)
+    if (@($walkPuts -like '/v11/context-batches/*').Count -ne 3 -or @($walkPuts -like '/v10/context-batches/*').Count -ne 1 -or
+        @($walkPuts -like '/v9/context-batches/*').Count -ne 1 -or @($walkPuts | Sort-Object -Unique).Count -ne 5) {
+        throw 'Mixed-version context archives were duplicated or routed incorrectly'
+    }
     [NormCompanion.OutboxTests]::Run((Join-Path $root 'outbox'))
     [NormCompanion.CaptureCleanupTests]::Run((Join-Path $root 'cleanup'))
     'Windows private sync passed cross-game batching, confirmed recording cleanup, durable receipts, migrations and 120 Hz buffering.'

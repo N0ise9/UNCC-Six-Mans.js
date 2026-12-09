@@ -1,9 +1,10 @@
 import type { PoolClient } from "pg";
 import {
-  type ContextCar, type ContextPosition, type PlayerContext, validPlayerContext,
+  type ContextCar, type ContextPosition, type PlayerContext, type PlayerContextFormat, validPlayerContext,
 } from "../services/companionProtocol";
 import { readGameplayBatch } from "./gameplayBatch";
 import { collectEvidence, type EvidenceWindows, storeEvidence } from "./playerContextEvidence";
+import { type PairedWalkthroughGrants, resolveWalkthroughGuests } from "./walkthroughIdentity";
 
 const planar = (a: ContextPosition, b: ContextPosition) => Math.hypot(a.X - b.X, a.Y - b.Y);
 const positioned = (car: ContextCar): car is ContextPosition => car.X !== undefined;
@@ -32,7 +33,7 @@ function summarize(capture: string, r: PlayerContext) {
   };
 }
 
-export async function inspectPlayerContext(encoded: unknown, format: 9 | 10 = 9) {
+export async function inspectPlayerContext(encoded: unknown, format: PlayerContextFormat = 9) {
   const rows: ReturnType<typeof summarize>[] = [];
   const evidence: EvidenceWindows = new Map();
   const seconds = new Map<string, Set<number>>();
@@ -61,7 +62,8 @@ export async function storePlayerContext(
   db: PoolClient,
   owner: string,
   id: string,
-  batch: Awaited<ReturnType<typeof inspectPlayerContext>>
+  batch: Awaited<ReturnType<typeof inspectPlayerContext>>,
+  paired?: PairedWalkthroughGrants
 ) {
   const claimed = await db.query("INSERT INTO norm_stats.gameplay_receipts VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [
     owner,
@@ -110,5 +112,6 @@ export async function storePlayerContext(
     WHERE (old.source='live' AND excluded.source='replay') OR ${newMeasures.join(" OR ")}`,
     [owner, JSON.stringify(batch.rows)]
   );
-  return Math.max(result.rowCount ?? 0, await storeEvidence(db, owner, batch.evidence));
+  const evidence = await resolveWalkthroughGuests(db, owner, batch.evidence, paired);
+  return Math.max(result.rowCount ?? 0, await storeEvidence(db, owner, evidence));
 }

@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { batchQueue } from './batches.mjs';
 import { uploadFormat } from './batch-formats.mjs';
 import { analyticsOriginFor, sendWebResponse, sqliteAnalytics } from './analytics.mjs';
-import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from '../cloudflare/device-profile.mjs';
+import { pairedDevices, publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from '../cloudflare/device-profile.mjs';
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from '../cloudflare/series-scopes.mjs';
 import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from '../cloudflare/analytics.mjs';
 import { finishWalkthrough, nextWalkthroughJob, walkthroughData } from '../cloudflare/walkthrough.mjs';
@@ -142,6 +142,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         const b = await jsonBody(req, ['POST /v2/admin/analytics/result','POST /v2/admin/walkthrough/result'].includes(route) ? 1024 * 1024 : maxBody);
         if (route === 'POST /v2/admin/analytics/open') return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), b));
         if (route === 'POST /v2/admin/device/profiles') return await sendWebResponse(res, await publishDeviceProfiles(analytics, b));
+        if (route === 'POST /v2/admin/device/paired') return await sendWebResponse(res, await pairedDevices(analytics, b));
         if (route === 'POST /v2/admin/series/scope') return await sendWebResponse(res, await publishSeriesScope(analytics, b));
         if (route === 'POST /v2/admin/analytics/result') return await sendWebResponse(res, await finishAnalytics(analytics, b));
         if (route === 'POST /v2/admin/walkthrough/result') return await sendWebResponse(res, await finishWalkthrough(analytics, b));
@@ -188,8 +189,9 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         const b = await jsonBody(req);
         if (!isSecret(b.code) || !playerId(b.playerId)) fail(400);
         const token = secret();
-        const result = prep('UPDATE links SET token=?,code=NULL WHERE code=? AND player=? AND expires>=?')
-          .run(hash(token), hash(b.code), b.playerId, Date.now());
+        const pairedAt = Date.now();
+        const result = prep('UPDATE links SET token=?,code=NULL,paired_since=coalesce(paired_since,?) WHERE code=? AND player=? AND expires>=?')
+          .run(hash(token), pairedAt, hash(b.code), b.playerId, pairedAt);
         if (!result.changes) fail(403);
         return json(res, { protocol: 2, token });
       }

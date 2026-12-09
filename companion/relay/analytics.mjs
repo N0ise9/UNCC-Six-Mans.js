@@ -21,6 +21,9 @@ export function sqliteAnalytics(db, transaction) {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='walkthrough_jobs'").get()) {
       db.exec(readFileSync(new URL("../cloudflare/migrations/0013_walkthrough.sql", import.meta.url), "utf8"));
     }
+    if (!db.prepare("PRAGMA table_info(links)").all().some(row => row.name === "paired_since")) {
+      db.exec(readFileSync(new URL("./device-pairing.sql", import.meta.url), "utf8"));
+    }
   });
   const prepare = sql => ({
     bind(...values) {

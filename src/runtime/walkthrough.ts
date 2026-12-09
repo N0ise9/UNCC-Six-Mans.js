@@ -155,8 +155,23 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
   const interval = Math.max(hasContext || entry.source === "live" ? 1000 : 250, Math.ceil(duration / 4800 / 250) * 250);
   const timeline = new WalkthroughTimeline(duration, interval);
   const members = [...new Set(recordings.map((r) => r.member_id))];
+  const named = await pool.query<{ id: string; subject: string; name: string }>(`
+    SELECT p.id,p.subject,coalesce(m.discord_username,'Linked player') AS name
+    FROM unnest($2::uuid[],$3::uuid[]) AS capture(recorder,id)
+    JOIN norm_stats.walkthrough_players p ON p.capture=capture.id AND p.recorder=capture.recorder
+    JOIN norm_stats.members r ON r.id=p.recorder AND r.guild_id=$1 AND r.link IS NOT NULL
+    JOIN norm_stats.members m ON m.id=p.subject AND m.guild_id=r.guild_id AND m.link=p.grant_link`,
+  [guild, recordings.map(r => r.member_id), recordings.map(r => r.capture)]);
+  // Public player handles exist only within this walkthrough. A guest and a recorder
+  // with the same verified membership share one handle across all perspectives.
+  const handles = new Map(members.map((member, i) => [member, "p" + i]));
+  const guests = new Map<string, { id: string; name: string }>();
+  for (const row of named.rows) {
+    if (!handles.has(row.subject)) handles.set(row.subject, "p" + handles.size);
+    guests.set(row.id, { id: handles.get(row.subject)!, name: row.name });
+  }
   for (const [index, r] of recordings.entries()) {
-    const player = "p" + members.indexOf(r.member_id),
+    const player = handles.get(r.member_id)!,
       scope = "c" + index;
     // Use each recorder's replay kickoff, with the same lead-in for both clocks.
     const anchor = +r.local_start;
@@ -177,7 +192,7 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
     }
     if (!r.context) continue;
     for await (const s of readContext(pool, guild, r)) {
-      timeline.context(Date.parse(s.utc) - anchor, s, player, r.name, scope);
+      timeline.context(Date.parse(s.utc) - anchor, s, player, r.name, scope, guests);
     }
   }
   return { ...publicEntry(entry), durationMs: duration, ...timeline.finish() };

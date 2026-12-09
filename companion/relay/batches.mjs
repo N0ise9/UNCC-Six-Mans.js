@@ -36,7 +36,7 @@ export function batchQueue(db) {
     ON CONFLICT(link,id) DO NOTHING`);
   const status = db.prepare(`SELECT state,digest,${queuedFormat} AS format FROM batches WHERE link=? AND id=?`);
   const pick = db.prepare(`SELECT link,id,format_version,length(data) AS size FROM batches WHERE state='pending'
-    AND ${queuedFormat} IN (1,?,?,?,?,?,?,?,?,?) ORDER BY updated,rowid LIMIT 9`);
+    AND ${queuedFormat} IN (1,?,?,?,?,?,?,?,?,?,?) ORDER BY updated,rowid LIMIT 9`);
   const read = db.prepare('SELECT data FROM batches WHERE link=? AND id=?');
   const update = db.prepare("UPDATE batches SET state=?,data=NULL,updated=? WHERE link=? AND id=? AND state='pending'");
   return {

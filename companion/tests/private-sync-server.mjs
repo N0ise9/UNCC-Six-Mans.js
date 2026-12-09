@@ -56,7 +56,7 @@ server.on("request", (req, res) => {
   }
   if (mode.startsWith("backlog") && req.method === "PUT" &&
       ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/", "/v5/replay-batches/",
-        "/v9/context-batches/", "/v10/context-batches/"].some(prefix => req.url.startsWith(prefix))) {
+        "/v9/context-batches/", "/v10/context-batches/","/v11/context-batches/"].some(prefix => req.url.startsWith(prefix))) {
     req.resume();
     if (Date.now() < dailyResetTime) appendFileSync(join(directory, "early-quota-put"), req.url + "\n");
     if (mode === "backlog-daily" && ++dailyUploadAttempts === 2) {
@@ -66,6 +66,10 @@ server.on("request", (req, res) => {
         .end(JSON.stringify({error:"daily_upload_limit"}));
     }
     const summary = req.url.startsWith("/v3/"), mechanics = req.url.startsWith("/v4/"), boosts = req.url.startsWith("/v5/");
+    if (req.url.startsWith("/v11/") && mode === "backlog-legacy-walkthrough") {
+      appendFileSync(join(directory,"deferred-walkthrough"),req.url+"\n");
+      return res.writeHead(404).end();
+    }
     if (req.url.startsWith("/v10/")) {
       if (mode === "backlog-positions-only") {
         appendFileSync(join(directory,"deferred-scoreboard-context"),req.url+"\n");
@@ -86,7 +90,7 @@ server.on("request", (req, res) => {
     req.on("data", chunk => { body += chunk; });
     req.on("end", () => {
       const { ids } = JSON.parse(body);
-      const committed = ids.filter(id => mode === "backlog-drain" ||
+      const committed = ids.filter(id => mode === "backlog-drain" || mode === "backlog-legacy-walkthrough" ||
         mode === "backlog-old-context-host" && !pendingScoreboards.has(id) ||
         mode === "backlog-old-host" && !pendingSummaries.has(id));
       res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({

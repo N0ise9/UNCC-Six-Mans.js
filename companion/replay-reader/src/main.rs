@@ -252,11 +252,22 @@ fn run() -> Result<(), u8> {
     }
     if owner.starts_with('{') {
         let input: Value = serde_json::from_str(&owner).map_err(|_| UNSUPPORTED)?;
+        let capture = input["capture"].as_str().filter(|s| {
+            s.len() == 36
+                && s.bytes().enumerate().all(|(i, b)| {
+                    if [8, 13, 18, 23].contains(&i) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+                    }
+                })
+                && guid(s).is_some()
+        });
         if let Some(paired) = input["contextScoreboard"].as_str() {
-            return context::export_header(&replay, paired);
+            return context::export_header(&replay, paired, capture);
         }
         if let Some(paired) = input["context"].as_str() {
-            return context::export(&replay, paired);
+            return context::export(&replay, paired, capture);
         }
         return series::export(&replay, &owner);
     }

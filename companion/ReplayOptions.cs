@@ -52,7 +52,7 @@ namespace NormCompanion
                 RefreshReplayControls();
             };
             AddRow(section,matchContext);
-            OptionHelp(section, matchContext, "On by default. Include other cars’ positions and available stats, such as boost and shots, to analyze your play. Requires automatic replay saving and importing. Unlinked players stay anonymous.");
+            OptionHelp(section, matchContext, "Include other cars’ positions and stats. Players synced to this server can be named and coached. Other cars stay anonymous. Requires automatic replay saving and importing.");
             SetButton(importReplays,"Choose replay files…",ChooseReplays);
             importReplays.Anchor = AnchorStyles.Left;
             AddRow(section,importReplays);

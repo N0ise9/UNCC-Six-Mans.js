@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 
 namespace NormCompanion
@@ -259,7 +260,8 @@ namespace NormCompanion
                 TimeSpan.FromMilliseconds(50),(id,binding,path,metadata,original,stop)=>{
                     if (Interlocked.Increment(ref checks)==1) throw new ContextSettingChangedException();
                 },binding=>Volatile.Read(ref enabled)!=0);
-            string contextReceipt=Path.Combine(profile,"context-receipts",revision);
+            ReplayPreferenceFile.Write(Path.Combine(profile,"context-receipts",revision),"checked");
+            string contextReceipt=Path.Combine(profile,ReplayImporter.ContextReceipts,revision);
             using (var importer = open())
             {
                 importer.Refresh();
@@ -286,13 +288,15 @@ namespace NormCompanion
             var mate = new { Score=0, Goals=0, Name="private guest" };
             var board = new { selfTeam=1, teamSize=2, opponentSize=1, self,
                 teammates=new[]{mate},opponents=new[]{new { Saves=1 }} };
+            string tag=ContextGeometry.WalkthroughTag(capture,"Xbox|123|0");
             var sample = new { second=7, selfTeam=1,teamSize=2,opponentSize=1,
-                self=new { X=12,Y=40,Z=0 },teammates=new[]{new { X=50,Y=0,Z=15,slot=2 }},
-                opponents=new[]{new { car=new { Goals=0 }}},finalScoreboard=board };
+                self=new { X=12,Y=40,Z=0 },teammates=new[]{new { X=50,Y=0,Z=15,slot=2,walkthroughTag=tag }},
+                opponents=new[]{new { car=new { Goals=0 },walkthroughTag="private guest"}},finalScoreboard=board };
             var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
-            var bytes = ReplayUpload.ContextFrames(serializer.Serialize(new[]{sample}),capture,null,DateTime.UtcNow,7000);
+            bool tagged;
+            var bytes = ReplayUpload.ContextFrames(serializer.Serialize(new[]{sample}),capture,null,DateTime.UtcNow,7000,out tagged,false);
             var json = System.Text.Encoding.UTF8.GetString(bytes);
-            if (json.Contains("private guest") || !json.Contains("\"Goals\":0") || !json.Contains("\"slot\":2") ||
+            if (!tagged || !json.Contains(tag) || json.Contains("private guest") || !json.Contains("\"Goals\":0") || !json.Contains("\"slot\":2") ||
                 !json.Contains("\"finalScoreboard\"") || !json.Contains("\"second\":7"))
                 throw new Exception("Final counters lost a zero, exposed a name or replaced the sampled geometry.");
             var partialBoard=new { selfTeam=1,teamSize=2,self,teammates=new[]{mate},opponents=new object[0] };
@@ -307,8 +311,12 @@ namespace NormCompanion
             if (!outbox.HasReplayContext(capture,"-header") || outbox.HasReplayContext(capture,"") ||
                 !CaptureOutbox.IsScoreboardContext(parts[0].Path) || CaptureOutbox.IsScoreboardContext("x-replay-spatial-"+capture+"--"+capture+".gz"))
                 throw new Exception("A scoreboard upgrade used the old replay receipt or delivery format.");
+            outbox.QueueReplayContext(capture,bytes,"-walk11");
+            outbox.QueueReplayContext(capture,bytes,"-walk11");
+            if (outbox.Raw.Count!=2 || outbox.Raw.Count(CaptureOutbox.IsWalkthroughContext)!=1)
+                throw new Exception("Walkthrough enrichment needs one versioned archive per replay.");
             outbox.DiscardMatchContext();
-            if (outbox.HasReplayContext(capture,"-header") || outbox.Raw.Count!=0)
+            if (outbox.HasReplayContext(capture,"-header") || outbox.HasReplayContext(capture,"-walk11") || outbox.Raw.Count!=0)
                 throw new Exception("Opting out left an anonymous replay upgrade queued.");
         }
 

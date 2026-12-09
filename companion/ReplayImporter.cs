@@ -25,6 +25,7 @@ namespace NormCompanion
         private string player, device, scope, status, lastIssue;
         private HashSet<string> pendingUpgrades;
         private bool upgradesWithContext;
+        internal const string ContextReceipts = "walkthrough-context-receipts";
         private DateTime? since, initialWatchFrom;
         private bool preferenceLoaded;
 
@@ -223,7 +224,7 @@ namespace NormCompanion
                 if (previousName == coaching && !includeContext) continue;
                 var previous = Path.Combine(current,previousName);
                 if (!Directory.Exists(previous)) continue;
-                var target = Path.Combine(current,previousName == coaching ? "context-receipts" : coaching);
+                var target = Path.Combine(current,previousName == coaching ? ContextReceipts : coaching);
                 foreach (var receipt in Directory.EnumerateFiles(previous))
                 {
                     string revision = Path.GetFileName(receipt);
@@ -251,7 +252,7 @@ namespace NormCompanion
                 string revision = Revision(info);
                 if (expectedRevision != null && revision != expectedRevision) return false;
                 receipt = Path.Combine(current,"coaching-receipts",revision);
-                string contextReceipt = Path.Combine(current,"context-receipts",revision);
+                string contextReceipt = Path.Combine(current,ContextReceipts,revision);
                 string previousResult = File.Exists(receipt) ? File.ReadAllText(receipt) : null;
                 bool checkContext = seriesImport != null && Enabled && contextEnabled(pairing());
                 // Recheck only already-imported revisions on upgrade. A deliberate selection can also

@@ -8,11 +8,12 @@ export function uploadFormat(path) {
   if (path.startsWith("/v8/series-batches/")) return 8;
   if (path.startsWith("/v9/context-batches/")) return 9;
   if (path.startsWith("/v10/context-batches/")) return 10;
+  if (path.startsWith("/v11/context-batches/")) return 11;
   const match = /^\/v([2-6])\/replay-batches\//.exec(path);
   return match ? Number(match[1]) : 0;
 }
 
 export function supportedFormats(capabilities) {
-  return ["replayPositions", "replaySummaries", "replayMechanics", "replayBoost", "replayCoaching", "seriesGameplay", "anonymousSeries", "playerContext", "replayContextScoreboards"]
+  return ["replayPositions", "replaySummaries", "replayMechanics", "replayBoost", "replayCoaching", "seriesGameplay", "anonymousSeries", "playerContext", "replayContextScoreboards", "walkthroughPlayers"]
     .map((capability, index) => capabilities[capability] === true ? index + 2 : 0);
 }

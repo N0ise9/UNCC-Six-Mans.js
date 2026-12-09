@@ -3,6 +3,7 @@ WORKDIR /app
 COPY src/services/companionProtocol.ts ./src/services/
 COPY companion/relay/server.mjs ./companion/relay/
 COPY companion/relay/batches.mjs companion/relay/batch-formats.mjs companion/relay/analytics.mjs ./companion/relay/
+COPY companion/relay/device-pairing.sql ./companion/relay/
 COPY companion/cloudflare/analytics.mjs companion/cloudflare/series-scopes.mjs companion/cloudflare/relay-http.mjs ./companion/cloudflare/
 COPY companion/cloudflare/device-profile.mjs ./companion/cloudflare/
 COPY companion/cloudflare/walkthrough.mjs ./companion/cloudflare/

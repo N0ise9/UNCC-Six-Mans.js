@@ -582,7 +582,7 @@ namespace NormCompanion
                 IsFullyInView(version) && title.Parent == version.Parent && title.Right <= version.Left &&
                 title.Top < version.Bottom && version.Top < title.Bottom,
                 "Show the version next to the app name and expose the build identifier");
-            Expect(IsFullyInView(disclosure) && disclosure.Text.Contains("anonymous match context") && disclosure.Text.Contains("both teams") &&
+            Expect(IsFullyInView(disclosure) && disclosure.Text.Contains("sync to your server") && disclosure.Text.Contains("anonymous") &&
                 disclosure.Text.Contains("Close") && disclosure.Text.Contains("tray"),
                 "The initial view must explain capture and how to exit the tray app");
 

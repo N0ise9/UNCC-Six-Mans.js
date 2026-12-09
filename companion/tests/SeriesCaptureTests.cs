@@ -15,6 +15,14 @@ namespace NormCompanion
             const string a = "Steam|76561198000000000|0", b = "Steam|76561198000000001|0";
             const string c = "Epic|00112233445566778899aabbccddeeff|0", d = "Steam|76561198000000003|0";
             const string post = "123456789012345678", game = "abcd1234-abcd-1234-abcd-1234abcd1234";
+            Expect(ContextGeometry.WalkthroughTag(game,ContextGeometry.WalkthroughAccount("XboxOne|000123|0"))==
+                "2f6e71d7dd42e855609588595ffc38f38a179691453123143c8df443dc4be6b3" &&
+                ContextGeometry.WalkthroughTag(game,ContextGeometry.WalkthroughAccount("PS5|456|0"))==
+                "ca9ead313d5c932c56226867eb831a38fca8f7da2550ec03db078f23532e0b65" &&
+                ContextGeometry.WalkthroughTag(game,ContextGeometry.WalkthroughAccount(c.ToUpperInvariant().Replace("EPIC","Epic")))==
+                "8acee61f35d54c0dfd402bcaf27c2a2853f7c06fa6be9e4f9460c18d205e4521" &&
+                new[]{"Local|123|0","PS4|displayName|0","Xbox|123|1","Xbox|0|0","Unknown|123|0"}.All(id=>ContextGeometry.WalkthroughAccount(id)==null),
+                "Walkthrough tags use canonical platform account numbers and only the primary seat");
             var start = new DateTime(2026,12,9,17,0,0,DateTimeKind.Utc);
             var grant = new Json {{"series",post},{"openedAt",start.AddMinutes(-1).ToString("o")},{"closedAt",null},
                 {"teams",new[] {new[]{a,b},new[]{c,d}}}};
@@ -48,7 +56,8 @@ namespace NormCompanion
                 (id,seq,row)=>personal.Add(row),Path.Combine(directory,"series-key.dpapi"));
             capture.SeriesScopes = (id,guid,witnessed) => grants;
             capture.ContextGeneration = id => 9;
-            capture.ContextFrame = (id,row,who,stamp) => { if (stamp==9 && who==a) ordinary.Add(row); };
+            string captureId=null;
+            capture.ContextFrame = (id,row,who,stamp) => { if (stamp==9 && who==a) {captureId=id;ordinary.Add(row);} };
             capture.SeriesFrame = (id,seq,row,who) => {
                 Expect(who==a && Guid.Parse(id)!=Guid.Empty && seq>0,"Preserve the paired capture identity");
                 records.Add(row);
@@ -65,7 +74,11 @@ namespace NormCompanion
                 {"Event","UpdateState"},{"Data",new Json {{"MatchGuid",game},{"Players",items},
                 {"Game",new Json {{"bHasWinner",finished},{"bReplay",false},{"TimeSeconds",60}}}}}
             },a,start.AddSeconds(second));
-            state(cars,0,false);
+            var bot=car("Xbox|123|0",1,9);
+            bot["bBot"]=true;
+            state(new[]{cars[3],bot,car("PS4|456|1",0,3),car("Epic|displayname|0",0,3)},0,false);
+            Expect(ordinary.Count==1 && !serializer.Serialize(ordinary[0]).Contains("walkthroughTag"),
+                "Bots, split seats and display names remain anonymous in live walkthroughs");
             Expect(records.Count==0,"Connecting during a game cannot qualify a series by observation time alone");
             capture.Process(new Json {{"Event","MatchCreated"},{"Data",new Json {{"MatchGuid",game}}}},a,start);
             state(cars.Take(3).ToArray(),0,false);
@@ -77,6 +90,10 @@ namespace NormCompanion
             state(cars,3,false);
             string regular=serializer.Serialize(ordinary.Last());
             var opponents=(Json[])ordinary.Last()["opponents"];
+            Expect(opponents.Any(p=>Object.Equals(p["walkthroughTag"],ContextGeometry.WalkthroughTag(captureId,c))) &&
+                opponents.Any(p=>Object.Equals(p["walkthroughTag"],ContextGeometry.WalkthroughTag(captureId,d))) &&
+                ((Json[])ordinary.Last()["teammates"]).Single()["walkthroughTag"].Equals(ContextGeometry.WalkthroughTag(captureId,b)) &&
+                !((Json)ordinary.Last()["self"]).ContainsKey("walkthroughTag"),"Only guests receive recording-specific exact account tags");
             Expect((int)ordinary.Last()["opponentSize"]==2 && opponents.Length==2 && opponents.Count(p=>p.ContainsKey("X"))==1 &&
                 (int)ordinary.Last()["teamSize"]==2 && !regular.Contains("Steam|") && !regular.Contains("Epic|") &&
                 regular.Contains("\"Goals\":3") && regular.Contains("\"Boost\":0") && regular.Contains("\"slot\":") &&

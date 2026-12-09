@@ -1,7 +1,8 @@
-import { object, type ContextCar, type PlayerContext } from "../services/companionProtocol";
+import { object, type PlayerContext } from "../services/companionProtocol";
 import { type CoachEvent, type CoachFrame, isSide, type Side } from "./analyticsCoachIndex";
 import { standardArenas } from "./analyticsField";
 import { analyzeWalkthrough } from "./walkthroughCoaching";
+import type { StoredContextCar } from "./walkthroughIdentity";
 
 type Point = [number, number, number | null];
 type Car = { id: string; p: Point; boost?: number };
@@ -130,12 +131,12 @@ export class WalkthroughTimeline {
     // frames can locate an observed goal or demo to this sample interval.
     if (prior && t - prior.at <= 2200) {
       if (prior.goals !== undefined && goals === prior.goals + 1)
-        this.event(t, team === null ? "Goal" : teamName(team) + " goal");
+        this.event(t, team === null ? "Goal" : teamName(team) + " goal", id);
       if (prior.demos !== undefined && demos === prior.demos + 1) this.event(t, "Demolition", id);
     }
     this.previousCounters.set(key, { at: t, demos, goals });
   }
-  context(t: number, f: Context, id: string, name: string, scope: string) {
+  context(t: number, f: Context, id: string, name: string, scope: string, names: Map<string, {id:string;name:string}>) {
     if (t < -1000 || t > this.durationMs + 1000) return;
     const frame = this.bucket(t),
       guests: Car[] = [];
@@ -148,10 +149,18 @@ export class WalkthroughTimeline {
     for (const [side, cars] of [
       [f.selfTeam, f.teammates],
       [1 - f.selfTeam, f.opponents],
-    ] as [Side, ContextCar[]][]) {
+    ] as [Side, StoredContextCar[]][]) {
       for (let i = 0; i < cars.length; i++) {
         const c = cars[i],
           p = position(c);
+        const named = c.walkthroughPlayer && names.get(c.walkthroughPlayer);
+        if (named) {
+          this.player(named.id, named.name, side, true);
+          if (p && c.car?.bDemolished !== true && c.car?.bHasCar !== false && !frame.cars.has(named.id))
+            frame.cars.set(named.id, carAt(named.id, p, c.car?.Boost));
+          if (c.car) this.counters(t, scope + "/" + named.id, c.car, side, named.id);
+          continue;
+        }
         if (!p || c.car?.bDemolished === true || c.car?.bHasCar === false) continue;
         // Older uploads have no stable slots. Their markers are instantaneous observations.
         const id = scope + "-" + side + (c.slot === undefined ? "u" + i : "s" + c.slot);

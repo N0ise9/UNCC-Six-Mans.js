@@ -20,6 +20,8 @@ Run `/rl analytics` in a stats-enabled Discord server or choose **Open server an
 
 Open **Match walkthrough** to review an indexed match from anyone in the server. Pick the recording by Eastern date and time, then play or scrub through the synchronized overhead and 3D fields. Select an event above the timeline to jump to it. Select a coaching marker below it to see what a linked player could try and preview the projected movement on both fields. The walkthrough shows the cars, ball and height measurements available in that recording.
 
+Syncing a companion with Discord lets that server see your name and coaching in games other members record from then on. A player who has never synced to that server appears anonymously. Older recordings can gain names when the original replay is still available for the companion to read again.
+
 Open **Play style → Spacing and rotation** to see a linked player's teammate spacing, distance to the nearest opponent, and time as the deepest defender across their matches. **Include other cars in match analysis** is on by default and requires both automatic replay saving and automatic import. Unlinked players contribute match context and stay anonymous.
 
 In **Series Gameplay**, one paired player can sync a private Six Mans replay for both teams. Norm checks the series window, team sizes and linked accounts. The tab shows team totals and individual breakdowns for linked players. Fully linked rosters also support live team capture.
@@ -302,6 +304,7 @@ That produces `release/windows-portable` with:
 - `Norm.exe`
 - `.env.sample`
 - `README.md`
+- The companion guide and the walkthrough upgrade for existing stats databases in `companion/database/18-walkthrough.sql`
 
 The packaged build does not require the source repo beside it.
 

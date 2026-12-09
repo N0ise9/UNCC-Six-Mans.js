@@ -37,6 +37,7 @@ async function read(response, status) {
   return r.json();
 }
 const admin = (path, data, status=200) => read(post("/v2/admin/" + path, data, {Authorization:"Bearer "+key}),status);
+const paired = async link => (await admin("device/paired",{guild:member.guild,links:[link]})).paired;
 const browser = (path,data,cookie="",status=200) => read(post("/verify/"+path,data,{Origin:origin, Cookie:cookie}),status);
 const device = (path,handoff,status=200) => read(post("/v2/verify/"+path,{handoff}),status);
 const grant = (s,playerId,link,status=200) => admin("verify/confirm",{...member,id:s.id,link,playerId},status);
@@ -106,12 +107,17 @@ async function testSelfReportedEpic() {
   await device("redeem", handoff, 426);
   await read(post("/v2/verify/redeem", { handoff, acceptSelfReported: "true" }), 426);
   assert.deepEqual(await claimed("preview", handoff), { playerId, source: "self-reported" });
+  assert.deepEqual(await paired(link),[]);
+  const beforeClaim = Date.now();
   const attempts = await Promise.all([0,1].map(() => post("/v2/verify/redeem", { handoff, acceptSelfReported: true })));
   assert.deepEqual(attempts.map(r => r.status).sort(), [200,403]);
   const issued = await attempts.find(r => r.ok).json();
   assert.equal(issued.protocol,2);
   assert.equal(issued.playerId,playerId);
   assert.equal(issued.source,"self-reported");
+  const [claimedGrant] = await paired(link);
+  assert.equal(claimedGrant.link,link);
+  assert.ok(claimedGrant.since >= beforeClaim && claimedGrant.since <= Date.now());
   await claimed("preview", handoff, 403);
   await browser("epic-claim", { ticket: handoff }, "", 403);
   const receipts = () => post("/v2/receipts", { ids: [] }, { Authorization: "Bearer " + issued.token });
@@ -154,10 +160,15 @@ try {
   await device("redeem",bridge,403);
   const {handoff}=await browser("launch",{ticket:bridge},steam.cookie);
   assert.deepEqual(await device("preview",handoff),{playerId:claim});
+  assert.deepEqual(await paired(link),[]);
+  const beforePair = Date.now();
   const results=await Promise.all([post("/v2/verify/redeem",{handoff}),post("/v2/verify/redeem",{handoff})]);
   assert.deepEqual(results.map(r=>r.status).sort(),[200,403]);
   const issued=await results.find(r=>r.ok).json();
   assert.equal(issued.playerId,claim);assert.equal(issued.protocol,2);assert.match(issued.token,/^[A-Za-z0-9_-]{43}$/);
+  const [verifiedGrant] = await paired(link);
+  assert.equal(verifiedGrant.link,link);
+  assert.ok(verifiedGrant.since >= beforePair && verifiedGrant.since <= Date.now());
   const receipts=()=>post("/v2/receipts",{ids:[]},{Authorization:"Bearer "+issued.token});
   assert.equal((await receipts()).status,200);
   await device("preview",handoff,403);

@@ -581,10 +581,9 @@ namespace NormCompanion
             if (evidence.Count>0) result["car"]=evidence;
             return result.Count>0 ? result : null;
         }
-        private int? ContextSeat(int team,string account)
+        private int? ContextSeat(int team,string id)
         {
-            string id=SeriesScope.Canonical(account);
-            if (id==null) return null;
+            if (id==null || Array.IndexOf(contextSeats[1-team],id)>=0) return null;
             var seats=contextSeats[team];
             int existing=Array.IndexOf(seats,id);
             if (existing>=0) return existing;
@@ -611,7 +610,10 @@ namespace NormCompanion
             {
                 var team=Integer(car,"TeamNum",0,1);
                 if (!team.HasValue) return;
-                string account=Text(car,"PrimaryId");
+                string primary=Text(car,"PrimaryId");
+                bool guest=Flag(car,"bBot")==true || Flag(car,"bIsBot")==true || Flag(car,"bIsGuest")==true ||
+                    new[]{"LocalId","LocalID","SplitscreenID"}.Any(field=>Value(car,field)!=null && Integer(car,field,0,0)!=0);
+                string account=guest ? null : ContextGeometry.WalkthroughAccount(primary) ?? SeriesScope.Canonical(primary);
                 if (account!=null && !seen.Add(account)) return;
                 bool same=team==ownerTeam;
                 if (same) teamSize++; else opponentSize++;
@@ -620,7 +622,12 @@ namespace NormCompanion
                 if (location!=null)
                 {
                     var slot=ContextSeat(team.Value,account);
-                    if (slot.HasValue) location["slot"]=slot.Value;
+                    if (slot.HasValue)
+                    {
+                        location["slot"]=slot.Value;
+                        string tag=ContextGeometry.WalkthroughTag(sessionId,ContextGeometry.WalkthroughAccount(account));
+                        if (tag!=null) location["walkthroughTag"]=tag;
+                    }
                     (same ? mates : opponents).Add(location);
                 }
             }

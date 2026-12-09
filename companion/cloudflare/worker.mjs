@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
 import { queuedFormat, supportedFormats, uploadFormat } from "../relay/batch-formats.mjs";
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from "./series-scopes.mjs";
-import { publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from "./device-profile.mjs";
+import { pairedDevices, publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from "./device-profile.mjs";
 import { finishWalkthrough, nextWalkthroughJob, walkthroughData } from "./walkthrough.mjs";
 
 const MAX_COMPRESSED = 1024 * 1024;
@@ -130,7 +130,7 @@ async function pull(db, capabilities) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
     WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending
-      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
+      WHERE ${queuedFormat} IN (1,?,?,?,?,?,?,?,?,?,?) ORDER BY rowid LIMIT 9),
     measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
       row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
     SELECT p.link,p.batch,p.format_version,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates
@@ -190,6 +190,7 @@ async function handle(req, env) {
     switch (route) {
       case "POST /v2/admin/analytics/open": return openAnalytics(db, url.origin, body);
       case "POST /v2/admin/device/profiles": return publishDeviceProfiles(db, body);
+      case "POST /v2/admin/device/paired": return pairedDevices(db, body);
       case "POST /v2/admin/series/scope": return publishSeriesScope(db, body);
       case "POST /v2/admin/analytics/result": return finishAnalytics(db, body);
       case "POST /v2/admin/walkthrough/result": return finishWalkthrough(db, body);

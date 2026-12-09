@@ -29,6 +29,9 @@ namespace NormCompanion
         private StreamWriter contextWriter;
         private string contextOpen, contextCapture;
         private DateTime contextOpened;
+        private StreamWriter taggedWriter;
+        private string taggedOpen, taggedCapture;
+        private DateTime taggedOpened;
         internal readonly SortedSet<string> Raw = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> Ready = new SortedSet<string>(StringComparer.Ordinal);
         internal readonly SortedSet<string> Sent = new SortedSet<string>(StringComparer.Ordinal);
@@ -114,6 +117,10 @@ namespace NormCompanion
             string name = Path.GetFileName(path);
             return IsReplayContext(path) && (name.Contains("-full2-") || name.Contains("-header-"));
         }
+        internal static bool IsWalkthroughContext(string path)
+        {
+            return IsReplayContext(path) && Path.GetFileNameWithoutExtension(path).Contains("-walk11");
+        }
 
         internal bool HasReplayContext(string capture,string revision)
         {
@@ -129,18 +136,19 @@ namespace NormCompanion
         {
             AppendFrames("series",capture,line,now,ref seriesWriter,ref seriesOpen,ref seriesCapture,ref seriesOpened);
         }
-        internal void AppendContext(string capture, string line, DateTime now)
+        internal void AppendContext(string capture, string line, DateTime now,bool tagged=false)
         {
-            AppendFrames("spatial",capture,line,now,ref contextWriter,ref contextOpen,ref contextCapture,ref contextOpened);
+            if (tagged) AppendFrames("spatial",capture,line,now,ref taggedWriter,ref taggedOpen,ref taggedCapture,ref taggedOpened,"-walk11");
+            else AppendFrames("spatial",capture,line,now,ref contextWriter,ref contextOpen,ref contextCapture,ref contextOpened);
         }
         private void AppendFrames(string kind,string capture,string line,DateTime now,ref StreamWriter stream,
-            ref string path,ref string currentCapture,ref DateTime since)
+            ref string path,ref string currentCapture,ref DateTime since,string revision="")
         {
             if (stream != null && (currentCapture != capture || now-since >= window ||
                 stream.BaseStream.Length + 32768 > MaxRaw)) SealFrames(ref stream,path);
             if (stream == null)
             {
-                path = Path.Combine(directory,prefix+"replay-"+kind+"-"+Guid.NewGuid().ToString("D")+".open");
+                path = Path.Combine(directory,prefix+"replay-"+kind+"-"+Guid.NewGuid().ToString("D")+revision+".open");
                 stream = new StreamWriter(new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read),Utf8);
                 currentCapture = capture; since = now;
             }
@@ -156,6 +164,7 @@ namespace NormCompanion
         private void SealContext()
         {
             SealFrames(ref contextWriter,contextOpen);
+            SealFrames(ref taggedWriter,taggedOpen);
         }
         private void SealFrames(ref StreamWriter stream,string path)
         {
@@ -277,7 +286,8 @@ namespace NormCompanion
         internal void Tick(DateTime now)
         {
             if (seriesWriter != null && now-seriesOpened >= window) SealSeries();
-            if (contextWriter != null && now-contextOpened >= window) SealContext();
+            if (contextWriter != null && now-contextOpened >= window) SealFrames(ref contextWriter,contextOpen);
+            if (taggedWriter != null && now-taggedOpened >= window) SealFrames(ref taggedWriter,taggedOpen);
             if (writer == null) return;
             if (now - opened >= window) Seal();
             else if ((now - lastFlush).TotalSeconds >= 1) { writer.Flush(); lastFlush = now; }
@@ -319,7 +329,8 @@ namespace NormCompanion
                         Guid.TryParseExact(name.Substring(stem.Length,36),"D",out capture))
                     {
                         var suffix = name.Substring(stem.Length+36);
-                        var revision = suffix.StartsWith("-full2",StringComparison.Ordinal) ? "-full2" :
+                        var revision = suffix.StartsWith("-walk11",StringComparison.Ordinal) ? "-walk11" :
+                            suffix.StartsWith("-full2",StringComparison.Ordinal) ? "-full2" :
                             suffix.StartsWith("-header",StringComparison.Ordinal) ? "-header" : "";
                         File.Delete(Path.Combine(directory,stem + capture.ToString("D") + revision + ".replayqueued"));
                     }

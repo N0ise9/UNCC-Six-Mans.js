@@ -190,7 +190,7 @@ namespace NormCompanion
             local.Enabled = !busy && !paired;
             discord.Enabled = !busy && (paired || discordAvailable);
             discordDetail.Text = !paired && !discordAvailable ? "For manual pairing, finish local setup and use More options." :
-                "Anyone in your paired server can ask about your stats and play style. By default, the companion removes its recordings after sync. You can keep them in More options.";
+                PairingDialog.SharingNotice + " Local copies are removed after sync by default. You can keep them in More options.";
 
             bool showGame = choice == RecordingChoice.Local || paired;
             if (showGame)

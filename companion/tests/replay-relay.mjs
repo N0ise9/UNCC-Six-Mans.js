@@ -12,6 +12,41 @@ import { createRelay } from "../relay/server.mjs";
 const body = gzipSync(JSON.stringify({ capture: randomUUID(), seq: 1 }) + "\n");
 const migration = name => readFileSync(new URL("../cloudflare/migrations/" + name, import.meta.url), "utf8");
 
+test("pairing migration bounds legacy grants with evidence of actual device use", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(migration("0001_relay.sql"));
+    db.exec(migration("0012_device_profiles.sql"));
+    const add = db.prepare("INSERT INTO links(link,guild,user,player,expires,token) VALUES(?,'g','u',?,?,?)");
+    add.run("redeemed", "Steam|123|0", 100, "t");
+    add.run("unused", "Steam|456|0", 200, null);
+    add.run("epic", "Epic|abc|0", 50, "e");
+    add.run("unknown", "Steam|789|0", null, "s");
+    db.exec("INSERT INTO device_profiles(link,refreshed) VALUES('epic',250)");
+    const start = Date.now();
+    db.exec(migration("0014_device_pairing_time.sql"));
+    const since = id => db.prepare("SELECT paired_since FROM links WHERE link=?").get(id).paired_since;
+    assert.equal(since("redeemed"),100999);
+    assert.equal(since("unused"),null);
+    assert.equal(since("epic"),250999);
+    assert.ok(since("unknown") >= start && since("unknown") <= Date.now());
+  } finally { db.close(); }
+});
+
+test("standalone pairing upgrade retains redeemed millisecond expiries", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE links(link TEXT PRIMARY KEY, expires INTEGER, token BLOB)");
+    db.exec("INSERT INTO links VALUES('past',1640995200123,x'01'),('unused',1,NULL),('future',4102444800000,x'02')");
+    const start = Date.now();
+    db.exec(readFileSync(new URL("../relay/device-pairing.sql", import.meta.url),"utf8"));
+    const since = id => db.prepare("SELECT paired_since FROM links WHERE link=?").get(id).paired_since;
+    assert.equal(since("past"),1640995200123);
+    assert.equal(since("unused"),null);
+    assert.ok(since("future") >= start && since("future") <= Date.now());
+  } finally { db.close(); }
+});
+
 test("Cloudflare migration retains pending live rows and byte accounting", () => {
   const db = new DatabaseSync(":memory:");
   try {
@@ -100,7 +135,23 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
       const { code } = await call("/v1/admin/enroll", { guild: "111111111111111111", user, link, playerId });
       return { link, ...(await call("/v1/pair", { code, playerId }, null)) };
     }
+    const beforePair = Date.now();
     const replay = await pair("222222222222222222"), live = await pair("333333333333333333");
+    const guild = "111111111111111111";
+    const paired = (links, guildId=guild) => call("/v2/admin/device/paired",{guild:guildId,links});
+    const ownGrant = (await paired([replay.link])).paired;
+    assert.equal(ownGrant.length,1);
+    assert.equal(ownGrant[0].link,replay.link);
+    assert.ok(ownGrant[0].since >= beforePair && ownGrant[0].since <= Date.now());
+    assert.deepEqual(await paired([replay.link],"999999999999999999"),{paired:[]});
+    await call("/v2/admin/device/paired",{guild,links:[replay.link]},replay.token,401);
+    await call("/v2/admin/device/paired",{guild,links:Array(129).fill(replay.link)},admin,400);
+    const unpaired = {link:randomUUID(),guild,user:"444444444444444445",playerId:"Steam|444444444444444445|0"};
+    await call("/v1/admin/enroll",unpaired);
+    assert.deepEqual(await paired([unpaired.link]),{paired:[]});
+    const rotation = await call("/v1/admin/enroll",{guild,link:replay.link,user:"222222222222222222",playerId:"Steam|222222222222222222|0"});
+    replay.token = (await call("/v1/pair",{code:rotation.code,playerId:"Steam|222222222222222222|0"},null)).token;
+    assert.deepEqual((await paired([replay.link])).paired,ownGrant);
     const put = (lane,id,token,status=202) => call("/v2/" + lane + "/" + id, body, token, status, "PUT");
     const pull = opts => call("/v2/admin/pull",opts);
     const ack = items => call("/v2/admin/ack",{ items: items.map(({ id,link }) => ({ id,link,status:"committed" })) });
@@ -140,6 +191,10 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     await call("/v9/context-batches/"+ordinaryId,body,outsider.token,202,"PUT");
     const finalId = randomUUID();
     await call("/v10/context-batches/"+finalId,body,outsider.token,202,"PUT");
+    const taggedId = randomUUID();
+    assert.equal((await call("/v11/context-batches/"+taggedId,body,null,401,"PUT")).error,"invalid_device");
+    assert.equal((await call("/v11/context-batches/"+taggedId,body,admin,401,"PUT")).error,"invalid_device");
+    await call("/v11/context-batches/"+taggedId,body,outsider.token,202,"PUT");
     assert.deepEqual((await pull({seriesGameplay:true})).items,[]);
     const contextPage = await pull({playerContext:true});
     assert.deepEqual(contextPage.items,[{link:outsider.link,id:ordinaryId,body:body.toString("base64"),format:9}]);
@@ -148,6 +203,12 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     const scoreboardPage = await pull({replayContextScoreboards:true});
     assert.deepEqual(scoreboardPage.items,[{link:outsider.link,id:finalId,body:body.toString("base64"),format:10}]);
     await ack(scoreboardPage.items);
+    const oldHost = {playerContext:true,replayContextScoreboards:true,walkthrough:true,walkthroughPlayers:"true"};
+    assert.deepEqual((await pull(oldHost)).items,[]);
+    const tagged = await pull({walkthroughPlayers:true});
+    assert.deepEqual(tagged.items,[{link:outsider.link,id:taggedId,body:body.toString("base64"),format:11}]);
+    await ack(tagged.items);
+    assert.deepEqual((await call("/v2/receipts",{ids:[taggedId]},outsider.token)).committed,[taggedId]);
     const partialPage = await pull({anonymousSeries:true});
     assert.deepEqual(partialPage.items,[{link:seriesBlue.link,id:partialId,body:body.toString("base64"),format:8}]);
     await ack(partialPage.items);
@@ -231,6 +292,7 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     await ack(coachPage.items);
     assert.equal((await putCoach(200)).status,"committed");
     await call("/v1/admin/revoke",{link:seriesOrange.link});
+    assert.deepEqual(await paired([seriesOrange.link]),{paired:[]});
     assert.deepEqual((await getScopes(seriesBlue.token)).scopes, []);
     assert.equal((await sendSeries(seriesBlue.token,200)).status,"committed");
     await call("/v7/series-batches/"+randomUUID(),body,seriesBlue.token,403,"PUT");

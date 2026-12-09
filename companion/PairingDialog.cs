@@ -6,6 +6,9 @@ namespace NormCompanion
 {
     internal static class PairingDialog
     {
+        internal const string SharingNotice = "Anyone in your paired server can ask about your stats. " +
+            "Your Discord name and coaching can appear in other players’ match recordings.";
+
         internal static string RecordingNotice(bool keepRecordings)
         {
             return (keepRecordings
@@ -41,8 +44,7 @@ namespace NormCompanion
                 };
                 var hint = new Label
                 {
-                    Text = "Paste the code from Norm’s private Discord reply. Anyone in that server can ask about your stats and play style. " +
-                        RecordingNotice(keepRecordings),
+                    Text = "Paste the code from Norm’s private Discord reply. " + SharingNotice + " " + RecordingNotice(keepRecordings),
                     Tag = ThemeRole.Muted, AutoSize = true, Dock = DockStyle.Fill,
                     Margin = new Padding(0, 0, 0, 18), UseMnemonic = false
                 };

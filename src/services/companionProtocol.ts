@@ -169,7 +169,7 @@ export function validSeriesEntry(v: unknown, format: 7 | 8 = 7): v is CaptureEnt
   }, ["kind", "series", "match", "startedAt", "source", "utc", "players", "game"]);
 }
 export interface ContextPosition { X: number; Y: number; Z: number }
-export interface ContextCar extends Partial<ContextPosition> { car?: Fields; slot?: number }
+export interface ContextCar extends Partial<ContextPosition> { car?: Fields; slot?: number; walkthroughTag?: string }
 type HeaderCounters = Partial<Record<"Score" | "Goals" | "Shots" | "Saves" | "Assists", number>>;
 export interface ReplayContextScoreboard {
   selfTeam: 0 | 1; teamSize: number; opponentSize?: number;
@@ -191,21 +191,23 @@ const contextTelemetry: Rule = v => object(v) && Object.keys(v).length > 0 && sh
 });
 const contextSelf = { ...positionBounds, car: contextTelemetry };
 const contextGuest = { ...contextSelf, slot: boundedInteger(7) };
-function contextCar(v: unknown, guest: boolean): boolean {
-  if (!object(v) || !shape(v, guest ? contextGuest : contextSelf)) return false;
+const taggedGuest = { ...contextGuest, walkthroughTag: seriesDigest };
+function contextCar(v: unknown, rules: Record<string, Rule>): boolean {
+  if (!object(v) || !shape(v, rules)) return false;
+  if (Object.hasOwn(v, "walkthroughTag") && !Object.hasOwn(v, "slot")) return false;
   // The live feed can provide scoreboard or boost with no location. Partial coordinates have no spatial meaning.
   const axes = ["X","Y","Z"].filter(axis => Object.hasOwn(v, axis)).length;
   return axes === 3 || (axes === 0 && Object.hasOwn(v, "car"));
 }
-const contextCars = (max: number): Rule => v => {
-  if (!Array.isArray(v) || v.length > max || !v.every(car => contextCar(car, true))) return false;
+const contextCars = (max: number, rules: Record<string, Rule> = contextGuest): Rule => v => {
+  if (!Array.isArray(v) || v.length > max || !v.every(car => contextCar(car, rules))) return false;
   const slots = v.map(car => car.slot).filter(slot => slot !== undefined);
   return slots.length === new Set(slots).size;
 };
 const playerContextRules = {
   ball: contextPosition, gameKey: uuid, kind: oneOf(["playerContext"]),
   opponentSize: teamCount, opponents: contextCars(8),
-  second: boundedInteger(86400), self: (v: unknown) => contextCar(v, false), selfTeam: team,
+  second: boundedInteger(86400), self: (v: unknown) => contextCar(v, contextSelf), selfTeam: team,
   source: oneOf(["live", "replay"]),
   teamSize: teamCount, teammates: contextCars(7), utc,
 };
@@ -222,14 +224,26 @@ const finalScoreboard: Rule = v => {
     board.teammates.length + board.opponents.length > 0;
 };
 const replayContextRules = { ...playerContextRules, finalScoreboard };
-export function validPlayerContext(v: unknown, format: 9 | 10 = 9): v is { capture: string; record: PlayerContext } {
+export type PlayerContextFormat = 9 | 10 | 11;
+const contextFormats: Record<PlayerContextFormat, Record<string, Rule>> = {
+  10: replayContextRules,
+  11: { ...replayContextRules, opponents: contextCars(8, taggedGuest), teammates: contextCars(7, taggedGuest) },
+  9: playerContextRules,
+};
+export function validPlayerContext(v: unknown, format: PlayerContextFormat = 9):
+  v is { capture: string; record: PlayerContext } {
   if (!object(v) || Object.keys(v).length !== 2 || !uuid(v.capture) ||
-      !shape(v.record, format === 10 ? replayContextRules : playerContextRules,
+      !shape(v.record, contextFormats[format],
         ["kind","utc","second","source","self","selfTeam","teammates","opponents"])) {
     return false;
   }
   const frame = v.record as PlayerContext;
-  return (format !== 10 || frame.source === "replay") && frame.teammates.length + frame.opponents.length > 0 &&
+  if (format === 11) {
+    const tags = [...frame.teammates, ...frame.opponents].map(car => car.walkthroughTag).filter(Boolean);
+    if (new Set(tags).size !== tags.length) return false;
+  }
+  return (frame.source === "replay" || (format !== 10 && !frame.finalScoreboard)) &&
+    frame.teammates.length + frame.opponents.length > 0 &&
     frame.teammates.length < (frame.teamSize ?? 8) && frame.opponents.length <= (frame.opponentSize ?? 8);
 }
 export function validEntry(v: unknown): v is CaptureEntry {

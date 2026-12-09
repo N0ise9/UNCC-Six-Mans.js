@@ -1,11 +1,34 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using Json = System.Collections.Generic.Dictionary<string,object>;
 
 namespace NormCompanion
 {
     internal static class ContextGeometry
     {
+        internal static string WalkthroughAccount(string primary)
+        {
+            string[] parts=(primary ?? "").Split('|');
+            if (parts.Length!=3 || parts[2]!="0" || parts[1].Length==0 || parts[1].All(c=>c=='0')) return null;
+            string platform=parts[0],id=parts[1];
+            if (platform=="Epic")
+                return id.Length==32 && id.All(Uri.IsHexDigit) ? "Epic|"+id.ToLowerInvariant()+"|0" : null;
+            if (platform=="Steam")
+                return id.Length==17 && id.All(c=>c>='0' && c<='9') ? primary : null;
+            if (platform=="XboxOne") platform="Xbox";
+            if (platform=="PS4" || platform=="PS5") platform="PSN";
+            if (platform!="Xbox" && platform!="PSN" && platform!="Switch" && platform!="PsyNet" && platform!="QQ") return null;
+            ulong number;
+            return id.Length<=20 && id.All(c=>c>='0' && c<='9') && UInt64.TryParse(id,NumberStyles.None,CultureInfo.InvariantCulture,out number) && number>0
+                ? platform+"|"+number.ToString(CultureInfo.InvariantCulture)+"|0" : null;
+        }
+        internal static string WalkthroughTag(string capture,string account)
+        {
+            Guid id;
+            return account!=null && Guid.TryParseExact(capture,"D",out id) && id!=Guid.Empty
+                ? SeriesScope.Digest("norm-walkthrough-player-v1",id.ToString("D"),account) : null;
+        }
         internal static Json Position(object raw) { return Vector(raw,30000,false); }
         private static Json Vector(object raw,double limit,bool rotation)
         {
@@ -66,7 +89,16 @@ namespace NormCompanion
                 if (car.Count>0) position["car"]=car;
             }
             if (position.Count==0) return null;
-            if (other && raw.TryGetValue("slot",out v) && v is int && (int)v>=0 && (int)v<8) position["slot"]=v;
+            if (other && raw.TryGetValue("slot",out v) && v is int && (int)v>=0 && (int)v<8)
+            {
+                position["slot"]=v;
+                if (raw.TryGetValue("walkthroughTag",out v))
+                {
+                    var tag=v as string;
+                    if (tag!=null && tag.Length==64 && tag.All(c=>c>='0' && c<='9' || c>='a' && c<='f'))
+                        position["walkthroughTag"]=tag;
+                }
+            }
             return position;
         }
     }

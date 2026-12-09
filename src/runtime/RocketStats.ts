@@ -721,7 +721,7 @@ export class RocketStats {
       page = await this.relay("pull", {
         analytics: true, anonymousSeries: true, deviceProfiles: true, playerContext: true, replayBoost: true,
         replayCoaching: true, replayContextScoreboards: true, replayMechanics: true, replayPositions: true,
-        replaySummaries: true, seriesGameplay: true, walkthrough: true,
+        replaySummaries: true, seriesGameplay: true, walkthrough: true, walkthroughPlayers: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
@@ -734,8 +734,9 @@ export class RocketStats {
     const receipts = [];
     for (const item of page.items) {
       if (!object(item) || !uuid(item.id) || !uuid(item.link)) throw new Error("Invalid batch identifier.");
-      const status = item.format === 7 || item.format === 8 || item.format === 9 || item.format === 10
-        ? await this.importGameplayBatch(item.link, item.id, item.body, imports, item.format)
+      const format = item.format;
+      const status = format === 7 || format === 8 || format === 9 || format === 10 || format === 11
+        ? await this.importGameplayBatch(item.link, item.id, item.body, imports, format)
         : await this.importBatch(item.link, item.id, item.body, imports);
       if (status !== "pending") receipts.push({ id: item.id, link: item.link, status });
     }
@@ -749,13 +750,33 @@ export class RocketStats {
     return receipts.length + legacy;
   }
 
+  private async pairedWalkthroughPlayers(guild: string, candidates: string[]) {
+    const links = [...new Set(candidates)];
+    const paired: { link: string; since: number }[] = [];
+    for (let offset = 0; offset < links.length; offset += 128) {
+      const page = links.slice(offset, offset + 128);
+      const result = await this.relay("device/paired", { guild, links: page }, 2);
+      if (!Array.isArray(result.paired) || result.paired.length > page.length) {
+        throw new Error("Invalid pairing response.");
+      }
+      for (const entry of result.paired) {
+        if (!object(entry) || !uuid(entry.link) || !page.includes(entry.link) ||
+          typeof entry.since !== "number" || !Number.isSafeInteger(entry.since) || entry.since <= 0) {
+          throw new Error("Invalid paired player.");
+        }
+        paired.push({ link: entry.link, since: entry.since });
+      }
+    }
+    return paired;
+  }
+
   private async importGameplayBatch(
-    link: string, id: string, encoded: unknown, imports: SyncImport[], format: 7 | 8 | 9 | 10
+    link: string, id: string, encoded: unknown, imports: SyncImport[], format: 7 | 8 | 9 | 10 | 11
   ): Promise<"rejected" | "committed" | "pending"> {
     let batch;
     try {
-      batch = format === 9 || format === 10
-        ? await inspectPlayerContext(encoded, format) : await inspectSeriesBatch(encoded, format);
+      batch = format === 7 || format === 8
+        ? await inspectSeriesBatch(encoded, format) : await inspectPlayerContext(encoded, format);
     } catch { return "rejected"; }
     const result = await this.transaction(async (client) => {
       const { rows } = await client.query(
@@ -763,7 +784,8 @@ export class RocketStats {
       );
       if (!rows.length || !this.enabled(rows[0].guild_id)) return "rejected" as const;
       const member = rows[0];
-      const count = "rows" in batch ? await storePlayerContext(client, member.id, id, batch)
+      const count = "rows" in batch ? await storePlayerContext(client, member.id, id, batch,
+        links => this.pairedWalkthroughPlayers(member.guild_id, links))
         : await storeSeriesBatch(client, member.guild_id, member.id, id, batch,
           match => this.confirmedMatches.has(member.guild_id + ":" + match));
       if (count === null) return "pending" as const;

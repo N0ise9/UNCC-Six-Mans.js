@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {gunzipSync,gzipSync} from 'node:zlib';
 import {startTestRelay} from '../cloudflare/test-fixture.mjs';
 import {captureSyncOutput} from './batch-host.mjs';
@@ -8,6 +8,7 @@ import {captureSyncOutput} from './batch-host.mjs';
 export async function testAnalyticsHost(RocketStats, database, pool, key, indexAnalyticsPage, buildRocketAnalytics, analyticsPages) {
   const guild = '130000000000000001', away = '130000000000000002';
   const large = '130000000000000008';
+  const reviewGuild = '130000000000000009';
   const me = '130000000000000003', peer = '130000000000000004', viewer = '130000000000000005';
   const mf = await startTestRelay(key,{requestLimit:300});
   const origin = (await mf.ready).origin;
@@ -17,8 +18,7 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     method:'POST',headers:{'Content-Type':'application/json',...(auth ? {Authorization:'Bearer '+auth} : {})},
     body:JSON.stringify(body)
   });
-  async function pair(server,user,name) {
-    const player = 'Steam|' + user + '|0';
+  async function pair(server,user,name,player = 'Steam|' + user + '|0') {
     await host.authorize(server,user,player,name);
     const code = (await host.pair(server,user)).split(' ')[1];
     const response = await json('/v1/pair',{code,playerId:player});
@@ -28,6 +28,7 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
   async function upload(token, entries, replay = false) {
     const bytes = gzipSync(entries.map(entry => JSON.stringify(entry)).join('\n')+'\n');
     const route = { summary:'/v3/replay-batches/', mechanics:'/v4/replay-batches/', boost:'/v5/replay-batches/',
+      walkthrough:'/v11/context-batches/',
       true:'/v2/replay-batches/' }[replay] ?? '/v2/batches/';
     const response = await fetch(origin+route+randomUUID(),{method:'PUT',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/gzip'},body:bytes});
@@ -242,6 +243,45 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
     assert.deepEqual((await page(discord,guild,200)).snapshot.players.map(p => p.name),['keeper']);
     assert.equal((await page(another,away,200)).snapshot.players[0].windows.all.totals.goals,22);
 
+    // One recorder sees both teams. The opposing player has synced to this guild, but uploads no file.
+    const reviewer = 'Steam|76561198000000101|0', challenger = 'Epic|' + 'a'.repeat(32) + '|0';
+    const unsynced = 'Steam|76561198000000103|0';
+    const reviewToken = await pair(reviewGuild,me,'reviewer',reviewer);
+    await pair(reviewGuild,peer,'challenger',challenger);
+    await host.authorize(reviewGuild,viewer,unsynced,'unsynced observer');
+    const cap = randomUUID(), start = Date.now();
+    const tag = identity => createHash('sha256')
+      .update('norm-walkthrough-player-v1\n'+cap+'\n'+identity).digest('hex');
+    const location = (X,Y,Z) => ({X,Y,Z});
+    const samples = Array.from({length:8},(_,second)=>({capture:cap,record:{
+      kind:'playerContext',source:'replay',second,utc:new Date(start+1000*second).toISOString(),
+      self:location(0,-1600,20),selfTeam:0,teamSize:2,opponentSize:1,
+      teammates:[{...location(1400,-2300,20),slot:1,walkthroughTag:tag(unsynced)}],
+      opponents:[{...location(220,1300,22),slot:0,walkthroughTag:tag(challenger)}],
+      ball:location(0,900+200*second,90)
+    }}));
+    await upload(reviewToken,samples,'walkthrough');
+    await captureSyncOutput(()=>host.syncOnce());
+    while (await indexAnalyticsPage(pool)) { /* Drain the isolated test index. */ }
+    const loggedIn = await session(await host.openAnalytics(reviewGuild,viewer),reviewGuild);
+    const list = await readWalkthrough(loggedIn,reviewGuild,'catalog/');
+    assert.equal(list.matches.length,1);
+    const watched = await readWalkthrough(loggedIn,reviewGuild,'game/'+list.matches[0].id);
+    assert.deepEqual(watched.players.filter(p=>p.linked).map(p=>p.name).sort(),['challenger','reviewer']);
+    const opponent = watched.players.find(p=>p.name==='challenger');
+    assert.equal(opponent.team,1);
+    assert.ok(watched.frames.every(f=>f.cars.some(c=>c.id===opponent.id && c.p[0]===220)));
+    const rows = await pool.query('SELECT gzip FROM norm_stats.player_context_evidence WHERE capture=$1',[cap]);
+    assert.ok(rows.rowCount>0);
+    for (const row of rows.rows) {
+      const stored = gunzipSync(row.gzip).toString('utf8');
+      assert.ok(!stored.includes(tag(challenger)) && !stored.includes(tag(unsynced)) && !stored.includes(unsynced));
+    }
+    await host.unlink(reviewGuild,peer);
+    await captureSyncOutput(()=>host.syncOnce());
+    const withdrawn = await readWalkthrough(loggedIn,reviewGuild,'game/'+list.matches[0].id);
+    assert.ok(!withdrawn.players.some(p=>p.name==='challenger'));
+
     // UTF-8 display names, every recent game and every player must survive the bounded Worker/D1 transport.
     await pool.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,discord_username,link)
       SELECT gen_random_uuid(),$1,(140000000000000000+n)::text,'Steam|'||(140000000000000000+n)::text||'|0',
@@ -280,6 +320,6 @@ export async function testAnalyticsHost(RocketStats, database, pool, key, indexA
   } finally {
     await host.dispose();
     await mf.dispose();
-    await pool.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away,large]]);
+    await pool.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away,large,reviewGuild]]);
   }
 }

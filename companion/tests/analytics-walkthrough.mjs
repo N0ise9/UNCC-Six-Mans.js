@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { testWalkthroughGrants } from "./walkthrough-grants.mjs";
 
 export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthroughMatch}, indexContext) {
   const db = await pool.connect(), guild = "walkthrough-test";
@@ -93,6 +94,7 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
     await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[members[0]]);
     assert.deepEqual((await buildWalkthroughPage(db,guild)).matches,[]);
     assert.equal(await buildWalkthroughMatch(db,guild,header.id),null);
+    await testWalkthroughGrants(db,buildWalkthroughPage,buildWalkthroughMatch,indexContext);
     console.info("Walkthrough keeps synchronized linked opponents, context and legacy games, pagination and withdrawal scoped.");
   } finally { await db.query("ROLLBACK"); db.release(); }
 }

@@ -1,6 +1,35 @@
 import { gzipSync, gunzipSync } from "node:zlib";
 import { inspectTelemetryBatch } from "../../runtime/telemetryBatch";
-import { normalizeEpicPlayerId, validEntry } from "../companionProtocol";
+import { normalizeEpicPlayerId, validEntry, validPlayerContext } from "../companionProtocol";
+
+describe("walkthrough context uploads", () => {
+  const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
+  const self = { X: 10, Y: 20, Z: 30 };
+  const walkthroughTag = "ab".repeat(32);
+  const guest = { ...self, slot: 0, walkthroughTag };
+  const frame = { kind: "playerContext", source: "live", utc: "2026-12-01T13:00:01Z", second: 1,
+    self, selfTeam: 0, teamSize: 2, opponentSize: 1, teammates: [guest], opponents: [self] };
+
+  it("accepts stable guest seats only from compatible uploaders", () => {
+    expect(validPlayerContext({ capture, record: frame }, 11)).toBe(true);
+    expect(validPlayerContext({ capture, record: frame }, 9)).toBe(false);
+    expect(validPlayerContext({ capture, record: { ...frame, source: "replay" } }, 10)).toBe(false);
+    for (const changes of [{ self: guest }, { opponents: [guest] }, { teammates: [{ ...self, walkthroughTag }] },
+      { teammates: [{ ...guest, walkthroughTag: walkthroughTag.toUpperCase() }] },
+      { teammates: [{ ...guest, walkthroughTag: walkthroughTag.slice(1) }] },
+      { teammates: [{ ...guest, playerId: "Steam|123|0" }] }]) {
+      expect(validPlayerContext({ capture, record: { ...frame, ...changes } }, 11)).toBe(false);
+    }
+  });
+
+  it("restricts headers to replay uploads and keeps untagged cars valid", () => {
+    const finalScoreboard = { selfTeam: 0, teamSize: 2, opponentSize: 1,
+      self: { Goals: 0 }, teammates: [{ Goals: 1 }], opponents: [{ Goals: 0 }] };
+    expect(validPlayerContext({ capture, record: { ...frame, finalScoreboard } }, 11)).toBe(false);
+    expect(validPlayerContext({ capture, record: { ...frame, source: "replay", finalScoreboard } }, 11)).toBe(true);
+    expect(validPlayerContext({ capture, record: { ...frame, teammates: [self] } }, 11)).toBe(true);
+  });
+});
 
 describe("normalizeEpicPlayerId", () => {
   const id = "0123456789abcdef0123456789abcdef";

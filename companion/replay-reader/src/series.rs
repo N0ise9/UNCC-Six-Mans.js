@@ -30,7 +30,13 @@ fn series_linked(raw: &str, id: &RemoteId) -> bool {
 // Rank each team's unknown players locally with a fresh salt for each actual game.
 // Only their positions in the result leave the decoder, never the keys or their hashes.
 pub(super) fn guest_rank(game: &str, id: &RemoteId) -> Option<[u8; 32]> {
-    let key = match id {
+    Some(rank_key(game, &guest_key(id)?))
+}
+pub(super) fn rank_key(game: &str, key: &str) -> [u8; 32] {
+    Sha256::digest(format!("norm-replay-seat-v1\n{game}\n{key}").as_bytes()).into()
+}
+pub(super) fn guest_key(id: &RemoteId) -> Option<String> {
+    Some(match id {
         RemoteId::Steam(n) if *n != 0 => format!("Steam|{n}"),
         RemoteId::Epic(s) if s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
             format!("Epic|{}", s.to_ascii_lowercase())
@@ -41,8 +47,7 @@ pub(super) fn guest_rank(game: &str, id: &RemoteId) -> Option<[u8; 32]> {
         RemoteId::PsyNet(p) if p.online_id != 0 => format!("PsyNet|{}", p.online_id),
         RemoteId::QQ(n) if *n != 0 => format!("QQ|{n}"),
         _ => return None,
-    };
-    Some(Sha256::digest(format!("norm-replay-seat-v1\n{game}\n{key}").as_bytes()).into())
+    })
 }
 
 fn player_order(

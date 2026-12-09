@@ -2,6 +2,14 @@ import { object, playerId, snowflake, uuid } from "../../src/services/companionP
 import { fail, json } from "./relay-http.mjs";
 
 const now = () => Math.floor(Date.now() / 1000);
+
+export async function pairedDevices(db, { guild, links }) {
+  if (!snowflake(guild) || !Array.isArray(links) || links.length > 128 || !links.every(uuid)) fail(400);
+  const { results } = await db.prepare(`SELECT link,paired_since AS since FROM links
+    WHERE guild=? AND link IN (SELECT value FROM json_each(?))
+      AND token IS NOT NULL AND paired_since IS NOT NULL ORDER BY link`).bind(guild, JSON.stringify(links)).all();
+  return json({ paired: results });
+}
 const validName = (name, max) => name === null || (typeof name === "string" && name.trim().length > 0 &&
   [...name].length <= max && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name));
 

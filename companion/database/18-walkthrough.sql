@@ -38,4 +38,25 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER walkthrough_context_changed BEFORE UPDATE OF gzip ON norm_stats.player_context_evidence
 FOR EACH ROW EXECUTE FUNCTION norm_stats.invalidate_context_bounds();
+
+-- Only a guest resolved against a current same-server pairing receives a reference.
+-- Compressed observations retain a recording-local reference, never the wire digest.
+CREATE TABLE IF NOT EXISTS norm_stats.walkthrough_players (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  recorder uuid NOT NULL REFERENCES norm_stats.members ON DELETE CASCADE,
+  capture uuid NOT NULL,
+  subject uuid NOT NULL REFERENCES norm_stats.members ON DELETE CASCADE,
+  grant_link uuid NOT NULL,
+  UNIQUE(recorder,capture,grant_link)
+);
+CREATE INDEX IF NOT EXISTS walkthrough_subject ON norm_stats.walkthrough_players(subject);
+GRANT SELECT,INSERT,DELETE ON norm_stats.walkthrough_players TO norm_stats_writer;
+CREATE OR REPLACE FUNCTION norm_stats.forget_walkthrough_players() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM norm_stats.walkthrough_players WHERE recorder=OLD.id OR subject=OLD.id;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER walkthrough_grant_changed AFTER UPDATE OF link ON norm_stats.members
+FOR EACH ROW WHEN (OLD.link IS DISTINCT FROM NEW.link)
+EXECUTE FUNCTION norm_stats.forget_walkthrough_players();
 COMMIT;

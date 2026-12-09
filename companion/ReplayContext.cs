@@ -20,30 +20,43 @@ namespace NormCompanion
                 if (queue == null || device == null || player != owner || generation <= 0 ||
                     ContextGeneration(device.Id) != generation) return;
                 string line = new JavaScriptSerializer().Serialize(new {capture,record});
-                if (line.Length < 16384) queue.AppendContext(capture,line,DateTime.UtcNow);
+                if (line.Length < 16384) queue.AppendContext(capture,line,DateTime.UtcNow,Tagged(record));
             }
         }
 
         private void ImportPlayerContext(string player,string binding,string path,Json personal,
             int duration,Guid matchId,string capture,long generation,CancellationToken stop)
         {
-            bool headerOnly;
             lock (gate)
             {
-                if (ContextGeneration(binding) != generation || queue == null || queue.HasReplayContext(capture,"-full2")) return;
-                headerOnly = queue.HasReplayContext(capture,"");
-                if (headerOnly && queue.HasReplayContext(capture,"-header")) return;
+                if (ContextGeneration(binding) != generation || queue == null || queue.HasReplayContext(capture,"-walk11")) return;
             }
             var start = ReplayUpload.Start(personal,duration);
-            string input = new JavaScriptSerializer().Serialize(new Json {{headerOnly ? "contextScoreboard" : "context", player}});
+            string input = new JavaScriptSerializer().Serialize(new {context=player,capture});
             var json = ReplayReader.Read(input,path,stop);
             if (json == null) return;
             var key = matchId == Guid.Empty ? null : MatchIdentity.Derive(Path.Combine(Path.GetDirectoryName(directory),
                 "game-key.dpapi"),player,matchId.ToString("D"));
-            var bytes = ReplayUpload.ContextFrames(json,capture,key,start,duration);
+            bool tagged;
+            var bytes = ReplayUpload.ContextFrames(json,capture,key,start,duration,out tagged,false);
+            string revision;
             lock (gate)
-                if (ContextGeneration(binding) == generation && queue != null && bytes.Length > 0)
-                    queue.QueueReplayContext(capture,bytes,headerOnly ? "-header" : "-full2");
+            {
+                if (ContextGeneration(binding)!=generation || queue==null || bytes.Length==0) return;
+                if (tagged) revision="-walk11";
+                else if (queue.HasReplayContext(capture,"-full2")) return;
+                else revision=queue.HasReplayContext(capture,"") ? "-header" : "-full2";
+                if (queue.HasReplayContext(capture,revision)) return;
+            }
+            // Older position-only archives need just their final scoreboard.
+            if (revision=="-header") bytes=ReplayUpload.ContextFrames(json,capture,key,start,duration,out tagged,true);
+            lock (gate)
+                if (ContextGeneration(binding)==generation && queue!=null && bytes.Length>0)
+                    queue.QueueReplayContext(capture,bytes,revision);
+        }
+        internal static bool Tagged(Json record)
+        {
+            return new[]{"teammates","opponents"}.Any(field=>((IEnumerable)record[field]).Cast<Json>().Any(car=>car.ContainsKey("walkthroughTag")));
         }
     }
 
@@ -51,6 +64,12 @@ namespace NormCompanion
     {
         internal static byte[] ContextFrames(string json,string capture,string key,DateTime start,int duration)
         {
+            bool tagged;
+            return ContextFrames(json,capture,key,start,duration,out tagged,false);
+        }
+        internal static byte[] ContextFrames(string json,string capture,string key,DateTime start,int duration,out bool tagged,bool finalOnly)
+        {
+            tagged=false;
             var serializer = new JavaScriptSerializer {MaxJsonLength=16*1024*1024,RecursionLimit=12};
             var frames = serializer.DeserializeObject(json) as IList;
             if (frames == null || frames.Count>21601) throw new InvalidDataException("Invalid replay context.");
@@ -65,6 +84,7 @@ namespace NormCompanion
                     long side = Integer(Field(frame,"selfTeam"),0,1);
                     long team = Integer(Field(frame,"teamSize"),1,8);
                     var final = Field(frame,"finalScoreboard") as Json;
+                    if (finalOnly && final==null) continue;
                     bool opponentSizeKnown = Field(frame,"opponentSize") != null;
                     long others = opponentSizeKnown ? Integer(frame["opponentSize"],1,8) : 0;
                     var self = ContextGeometry.ObservedCar(Field(frame,"self"),false);
@@ -90,6 +110,7 @@ namespace NormCompanion
                     if (ball!=null) record["ball"]=ball;
                     if (final != null) record["finalScoreboard"] = FinalScoreboard(final);
                     if (key!=null) record["gameKey"]=key;
+                    tagged=tagged || PrivateSync.Tagged(record);
                     writer.WriteLine(serializer.Serialize(new {capture,record}));
                     if (buffer.Length>CaptureOutbox.MaxRaw) throw new InvalidDataException("Replay context exceeds sync limit.");
                 }

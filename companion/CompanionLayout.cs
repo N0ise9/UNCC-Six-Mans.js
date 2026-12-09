@@ -207,7 +207,7 @@ namespace NormCompanion
             AddRow(page, Header());
             AddRow(page, GameCapture());
 
-            var disclosure = TextLabel("Your stats can include anonymous match context from both teams. Exit with Close in the tray.");
+            var disclosure = TextLabel("Walkthroughs name players who sync to your server. Other cars stay anonymous. Exit with Close in the tray.");
             disclosure.Name = "captureDisclosure";
             disclosure.Tag = ThemeRole.Muted;
             disclosure.Margin = new Padding(2, 7, 2, 11);

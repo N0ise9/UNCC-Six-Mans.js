@@ -36,6 +36,13 @@ namespace NormCompanion
             }
         }
 
+        public static void SeedWalkthroughBacklog(string directory, PrivateSync sync)
+        {
+            var outbox=new CaptureOutbox(directory,sync.ReplayPairingId,TimeSpan.FromSeconds(1));
+            foreach (var revision in new[]{"-walk11","-walk11","-walk11","-full2",""})
+                outbox.QueueReplayContext(Guid.NewGuid().ToString("D"),Encoding.UTF8.GetBytes("{}\n"),revision);
+        }
+
         public static void SeedReplayBacklog(string state, string origin)
         {
             string device;
@@ -207,6 +214,7 @@ namespace NormCompanion
             foreach (string file in pending.Concat(new[]{own})) File.WriteAllText(file,"fixture");
             var queue = new CaptureOutbox(directory,device,TimeSpan.FromMinutes(5));
             queue.AppendContext(capture,"{}",DateTime.UtcNow);
+            queue.AppendContext(capture,"{}",DateTime.UtcNow,true);
             queue.AppendSeries(capture,"{}",DateTime.UtcNow);
             queue.QueueSeriesReplay(Guid.NewGuid().ToString("D"),Encoding.UTF8.GetBytes("{}\n"),true);
             queue.DiscardMatchContext();
