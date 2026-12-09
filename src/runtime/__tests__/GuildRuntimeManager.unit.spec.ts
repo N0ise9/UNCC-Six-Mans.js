@@ -278,7 +278,7 @@ describe("GuildRuntimeManager", () => {
       } as unknown as OpenAI;
       const stats = jest.fn(async (_guild: string, _player: string, _label?: string) => "14 goals across 5 recordings");
       const playstyle = jest.fn(async (_guild: string, _player: string): Promise<object> => ({
-        carSnapshots: {}, coverage: { observedSeconds: 0, recordingsSeen: 0, source: "recent uploads" },
+        carSnapshots: {}, coverage: { observedPlaytime: "0 seconds", recordingsSeen: 0, source: "recent uploads" },
       }));
       const service = { configured, start: jest.fn(), dispose: jest.fn(), playstyle, stats };
       const manager = new GuildRuntimeManager({} as Client, context.openai, context.configStore, context.scheduler,
@@ -318,6 +318,7 @@ describe("GuildRuntimeManager", () => {
         expect(playstyle).not.toHaveBeenCalled();
         expect(create).toHaveBeenCalledTimes(2);
         const [[first, firstOptions], [answer, answerOptions]] = create.mock.calls;
+        expect(first.instructions).toContain("give distances in meters");
         expect(first.tools).toContainEqual(expect.objectContaining({
           type: "function", name: lookup.name, strict: true,
           parameters: expect.objectContaining({
@@ -357,7 +358,7 @@ describe("GuildRuntimeManager", () => {
       function boostEvidence(lowBoost: number) {
         return {
           carSnapshots: { percentOfSnapshotsWithBoostBelow25: { average: lowBoost, samples: 180 } },
-          coverage: { observedSeconds: 180, recordingsSeen: 2, source: "recent uploads" },
+          coverage: { observedPlaytime: "3 minutes", recordingsSeen: 2, source: "recent uploads" },
         };
       }
       playstyle.mockImplementation(async (_guild, player) => boostEvidence(player === riley ? 12 : 64));

@@ -35,9 +35,9 @@ function game(seconds, rate, userIndex) {
   for (let i=0; i<seconds*rate; i++) {
     const utc = stamp(1000*i/rate);
     add({kind:'sample',utc,self:{TeamNum:0,Goals:userIndex+1,Shots:7,Boost:Math.floor(random()*101),
-      Speed:Math.round(random()*220000)/100,bOnGround:i%3!==0},
-      game:{TimeSeconds:seconds-Math.floor(i/rate),ballSpeed:Math.round(random()*600000)/100,ballTeam:i%2}});
-    if (i%(rate*10)===0) add({kind:'BallHit',utc,PostHitSpeed:1234});
+      Speed:Math.round(random()*8280)/100,bOnGround:i%3!==0},
+      game:{TimeSeconds:seconds-Math.floor(i/rate),ballSpeed:Math.round(random()*21600)/100,ballTeam:i%2}});
+    if (i%(rate*10)===0) add({kind:'BallHit',utc,PostHitSpeed:123.4});
   }
   add({kind:'end',utc:stamp(seconds*1000),partial:false,reason:'match-ended'});
   const raw = records.join('\n')+'\n';
@@ -114,13 +114,13 @@ async function exercise(hostType, database, pool, origin, rates, seconds, key, l
     assert.match(await host.stats('777777777777777777', first.user), /No Rocket League stats have synced/);
     const style = await host.playstyle(guild, first.user);
     assert.equal(style.coverage.source, 'recent uploads');
-    assert.equal(style.coverage.observedSeconds, seconds);
+    assert.equal(style.coverage.observedPlaytime, seconds === 300 ? '5 minutes' : '3 seconds');
     assert.equal(style.coverage.startAndFinishedEndSeen, 1);
     assert.equal(style.coverage.firstSampleUtc, '2026-02-01T00:00:00.000Z');
     assert.equal(style.carSnapshots.boostAmountOutOf100.samples, seconds);
-    assert.equal(style.contactObservations.reportedPostHitBallSpeed.average, 1234);
+    assert.equal(style.contactObservations.postHitBallSpeedKmh.average, 123.4);
     assert.equal(style.recordedPlayerEvents.BallHit, Math.ceil(seconds / 10));
-    assert.equal((await host.playstyle('777777777777777777', first.user)).coverage.observedSeconds, 0);
+    assert.equal((await host.playstyle('777777777777777777', first.user)).coverage.observedPlaytime, '0 seconds');
     assert.deepEqual((await receipts(first.token,[invalidId])).rejected,[invalidId]);
     assert.equal((await submit(first.token,first.id,firstBody)).status,200);
     assert.equal((await submit(first.token,first.id,invalid)).status,409);

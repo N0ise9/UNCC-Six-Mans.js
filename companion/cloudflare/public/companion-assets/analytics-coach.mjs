@@ -1,4 +1,5 @@
 import { recentGames } from "./analytics-math.mjs";
+import { formatDistance, formatDuration } from "./analytics-units.mjs";
 
 const $ = (id) => document.getElementById(id);
 const n = (tag, text, css) => {
@@ -26,7 +27,14 @@ const stamp = (when) =>
     minute: "2-digit",
     timeZone: "UTC",
   }) + " UTC";
-const timer = (seconds) => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+// Players seek to these timestamps on the in-game clock or replay timeline.
+function timer(seconds) {
+  const whole = Math.floor(seconds);
+  const minutes = Math.floor(whole / 60);
+  const tail = String(whole % 60).padStart(2, "0");
+  return minutes < 60 ? minutes + ":" + tail :
+    Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0") + ":" + tail;
+}
 const formatName = (size) => (size ? size + "v" + size : "Unknown team size");
 const inScope = (games, period, at, size) =>
   recentGames({ recent: games }, period, at).filter((g) => !size || g.format === size);
@@ -212,7 +220,7 @@ function reviewCards(games, topic) {
         "p",
         play.description +
           (topic === "recovery" && Number.isFinite(play.seconds)
-            ? " Measured return took " + num(play.seconds) + " s."
+            ? " Measured return took " + formatDuration(play.seconds) + "."
             : "")
       )
     );
@@ -240,12 +248,13 @@ function table(headers, rows) {
   scroll.append(t);
   return scroll;
 }
+const closeShotRange = 2500, midShotRange = 5000;
 export function shotSector(s) {
   const forward = (1 - s.y) * 10240,
     lateral = Math.abs(s.x - 0.5) * 8192;
   const range = Math.hypot(forward, lateral);
   return (
-    (range <= 2500 ? "Close" : range <= 5000 ? "Mid-range" : "Long") +
+    (range <= closeShotRange ? "Close" : range <= midShotRange ? "Mid-range" : "Long") +
     " · " +
     (Math.atan2(lateral, forward) > Math.PI / 4 ? "wide angle" : "central angle")
   );
@@ -278,7 +287,7 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
   );
   if (times.length)
     rec.append(
-      n("strong", num(median(times)) + " s", "coach-value"),
+      n("strong", formatDuration(median(times)), "coach-value"),
       n(
         "p",
         "Median time back goal-side. " +
@@ -340,7 +349,7 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
             v[0].start === "wide" ? "Wide" : "Central",
             v[0].route === "corner" ? "Corner pad" : "Small pads",
             sum(v, "count"),
-            seconds.length ? num(median(seconds)) + " s (median)" : "—",
+            seconds.length ? formatDuration(median(seconds)) + " (median)" : "—",
             avg === null ? "—" : (avg > 0 ? "+" : "") + num(avg),
           ];
         })
@@ -379,7 +388,8 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
   const s = games.flatMap((g) => g.shots ?? []).filter((x) => withinPitch([x.x, x.y]));
   const shot = section(
     "Shot selection and finishing",
-    "Attempts by distance and angle. Filled dots are goals, crossed circles are misses and open circles have unknown outcomes.",
+    "Close shots are within " + formatDistance(closeShotRange) + " of the goal center. Mid-range extends to " +
+      formatDistance(midShotRange) + ". Filled dots are goals, crossed circles are misses and open circles have unknown outcomes.",
     "shot"
   );
   if (s.length) {
@@ -428,8 +438,8 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
             other ? label(other) : "Paired teammate",
             formatName(p.format),
             v.length,
-            num(sum(v, "seconds")) + " s",
-            num(sumAt(v, "averageSpacing", "seconds")) + " uu",
+            formatDuration(sum(v, "seconds")),
+            formatDistance(sumAt(v, "averageSpacing", "seconds")),
             ratio(Math.round(sum(v, "bothAheadSeconds")), Math.round(sum(v, "seconds"))),
             ratio(sum(v, "coveredPartnerTouches"), sum(v, "partnerTouches")),
             ratio(Math.round(sum(v, "exposedSeconds")), Math.round(sum(v, "fullTeamSeconds"))),
@@ -456,10 +466,10 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
         ["Game", "Observed play", "Ahead of ball", "Median recovery", "First kickoff shot by your team"],
         all.map((g) => [
           g.game,
-          num(g.seconds) + " s",
+          formatDuration(g.seconds),
           ratio(Math.round(g.aheadSeconds), Math.round(g.seconds)),
           Number.isFinite(g.medianRecoverySeconds)
-            ? num(g.medianRecoverySeconds) + " s (" + g.recoveryCount + ")"
+            ? formatDuration(g.medianRecoverySeconds) + " (" + g.recoveryCount + ")"
             : "—",
           ratio(g.nextKickoffShotsFor, g.kickoffs),
         ])
@@ -482,7 +492,7 @@ function renderFindings(player, games, period, snapshot, size, label, choose) {
       );
     shown++;
   }
-  if (!shown) empty(series, "Linked games will appear here, including observed minutes from games called early.");
+  if (!shown) empty(series, "Linked games will appear here, including observed play from games called early.");
 }
 export function coachView() {
   let draw;

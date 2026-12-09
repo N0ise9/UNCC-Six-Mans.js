@@ -33,6 +33,17 @@ function average(metrics: Map<string, Measurement>) {
   );
 }
 
+function observedDuration(seconds: number): string {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = seconds % 60;
+  const parts: string[] = [];
+  if (hours) parts.push(`${hours} hour${hours === 1 ? "" : "s"}`);
+  if (minutes) parts.push(`${minutes} minute${minutes === 1 ? "" : "s"}`);
+  if (remainder || !parts.length) parts.push(`${remainder} second${remainder === 1 ? "" : "s"}`);
+  return parts.join(" ");
+}
+
 // Keep one representative car state per observed second per recording so higher capture rates do not dominate.
 // The first and last scoreboard in a second also let us measure changes without counting a late join's opening score.
 export class RocketPlaystyleWindow {
@@ -96,9 +107,11 @@ export class RocketPlaystyleWindow {
     this.events.set(kind, (this.events.get(kind) ?? 0) + 1);
     if (kind === "BallHit") {
       const speed = record.PostHitSpeed;
-      if (typeof speed === "number" && speed >= 0) add(this.touches, "reportedPostHitBallSpeed", speed);
+      // Live scalar speeds already arrive in km/h, as confirmed by contact displacement over time
+      // and the car's 82.8 km/h speed cap. Replay physics vectors use a different representation.
+      if (typeof speed === "number" && speed >= 0) add(this.touches, "postHitBallSpeedKmh", speed);
       if (object(record.Location) && typeof record.Location.Z === "number") {
-        add(this.touches, "percentOfContactsAtOrAbove300UU", record.Location.Z >= 300 ? 100 : 0);
+        add(this.touches, "percentOfContactsAtOrAbove3Meters", record.Location.Z >= 300 ? 100 : 0);
       }
     }
   }
@@ -111,7 +124,7 @@ export class RocketPlaystyleWindow {
       let previous: WindowSecond | undefined;
       for (const sample of [...seconds.values()].sort((a, b) => a.second - b.second)) {
         const self = sample.last.self;
-        if (typeof self.Speed === "number" && self.Speed >= 0) add(car, "reportedCarSpeed", self.Speed);
+        if (typeof self.Speed === "number" && self.Speed >= 0) add(car, "carSpeedKmh", self.Speed);
         if (typeof self.Boost === "number" && self.Boost >= 0 && self.Boost <= 100) {
           add(car, "boostAmountOutOf100", self.Boost);
           add(car, "percentOfSnapshotsWithBoostBelow25", self.Boost < 25 ? 100 : 0);
@@ -150,7 +163,7 @@ export class RocketPlaystyleWindow {
       coverage: {
         firstSampleUtc: this.secondCount ? new Date(this.earliest).toISOString() : null,
         lastSampleUtc: this.secondCount ? new Date(this.latest).toISOString() : null,
-        observedSeconds: this.secondCount,
+        observedPlaytime: observedDuration(this.secondCount),
         partialEndsSeen: [...this.ends.values()].filter(Boolean).length,
         partiallyReadArchives,
         recordingsSeen: this.recordings.size,

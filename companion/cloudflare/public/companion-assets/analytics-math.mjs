@@ -1,16 +1,19 @@
+import { formatDistance, formatDuration, formatSpeedKmh } from "./analytics-units.mjs";
+
+const highContactHeight = formatDistance(300);
 export const periods = { all: 0, week: 7, month: 30, quarter: 90 };
 export const counters = { goals: "Goals", shots: "Shots", assists: "Assists", saves: "Saves", touches: "Touches", demos: "Demos", score: "Score" };
 export const styleMetrics = [
-  { key: "boostAverage", title: "Average boost", source: "boostSamples", unit: "/100" },
-  { key: "lowBoostPercent", title: "Time below 25 boost", source: "boostSamples", count: "lowBoostSeconds", unit: "%" },
-  { key: "speedAverage", title: "Reported car speed", source: "speedSamples", unit: "" },
-  { key: "supersonicPercent", title: "Supersonic", flag: "supersonic", unit: "%" },
-  { key: "groundPercent", title: "Wheels in contact", flag: "ground", unit: "%" },
-  { key: "wallPercent", title: "On the wall", flag: "wall", unit: "%" },
-  { key: "boostingPercent", title: "Using boost", flag: "boosting", unit: "%" },
-  { key: "powerslidePercent", title: "Powersliding", flag: "powerslide", unit: "%" },
-  { key: "contactSpeedAverage", title: "Reported post-hit ball speed", source: "contactSpeedSamples", unit: "" },
-  { key: "highContactPercent", title: "Touches at 300+ units high", source: "contactHeightSamples", count: "highContactCount", unit: "%" },
+  { key: "boostAverage", title: "Average boost", source: "boostSamples", format: value => Number.isFinite(value) ? number(value) + "/100" : "—" },
+  { key: "lowBoostPercent", title: "Time below 25 boost", source: "boostSamples", count: "lowBoostSeconds", format: pct },
+  { key: "speedAverage", title: "Average car speed", source: "speedSamples", format: formatSpeedKmh },
+  { key: "supersonicPercent", title: "Supersonic", flag: "supersonic" },
+  { key: "groundPercent", title: "Wheels in contact", flag: "ground" },
+  { key: "wallPercent", title: "On the wall", flag: "wall" },
+  { key: "boostingPercent", title: "Using boost", flag: "boosting" },
+  { key: "powerslidePercent", title: "Powersliding", flag: "powerslide" },
+  { key: "contactSpeedAverage", title: "Average ball speed after contact", source: "contactSpeedSamples", format: formatSpeedKmh },
+  { key: "highContactPercent", title: "Touches at or above " + highContactHeight, source: "contactHeightSamples", count: "highContactCount", format: pct },
 ];
 
 export const number = (value, digits = 1) => Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:digits}) : "—";
@@ -89,8 +92,8 @@ export function onFieldHabits({player, peers, peerLabel, period}) {
     const seconds = style.boostSamples;
     const own = countFromShare(style.lowBoostSeconds,style.lowBoostPercent,seconds);
     const low = own.exact ? own.count * 100 / seconds : style.lowBoostPercent;
-    const sample = plural(seconds,"measured second");
-    let body = own.exact && own.count === 0 ? player.name + " had at least 25 boost in all " + sample + "." :
+    const sample = formatDuration(seconds) + " of observed play";
+    let body = own.exact && own.count === 0 ? player.name + " had at least 25 boost throughout " + sample + "." :
       player.name + " spent " + (own.exact ? pct(100*own.count/seconds) : "about " + pct(low)) + " of " + sample + " below 25 boost.";
     const peersLow = styleReading(peers,period,styleMetrics.find(spec => spec.key === "lowBoostPercent"));
     const peerTime = peers.reduce((sum,p) => sum + (p.styles?.[period]?.observedSeconds ?? p.styles?.[period]?.boostSamples ?? 0),0);
@@ -104,7 +107,7 @@ export function onFieldHabits({player, peers, peerLabel, period}) {
       const bands = style.boostBands;
       if (Array.isArray(bands) && bands.length === 4 && bands.reduce((a,b) => a+b,0) === seconds && bands[3] >= seconds * .6) {
         title = "Usually at 75 boost or more";
-        body += " " + plural(bands[3],"second") + " were in the 75–100 range.";
+        body += " Time in the 75–100 range totaled " + formatDuration(bands[3]) + ".";
       }
     } else if (practice) {
       title = "Review low-boost rotations";
@@ -118,8 +121,8 @@ export function onFieldHabits({player, peers, peerLabel, period}) {
     const high = hits.exact ? hits.count * 100 / samples : style.highContactPercent;
     const measured = plural(samples,"measured contact");
     let body = player.name + " made " + (hits.exact ? number(hits.count,0) + " of " + measured : "about " + pct(high) + " of " + measured) +
-      " at least 300 game units above the field.";
-    if (hits.exact && hits.count === 0) body = player.name + "’s " + measured + (samples === 1 ? " was" : " were all") + " below 300 game units.";
+      " at least " + highContactHeight + " above the field.";
+    if (hits.exact && hits.count === 0) body = player.name + "’s " + measured + (samples === 1 ? " was" : " were all") + " below " + highContactHeight + ".";
     let title = "Contact height in this sample";
     if (samples >= 12) {
       if (high <= 20) title = "Mostly lower touches";

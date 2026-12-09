@@ -141,7 +141,7 @@ try {
   const legacyStyle = await host.playstyle(guild, user);
   assert.equal(legacyStyle.coverage.source, 'recent legacy records');
   assert.equal(legacyStyle.coverage.partialEndsSeen, 1);
-  assert.equal(legacyStyle.coverage.observedSeconds, 1);
+  assert.equal(legacyStyle.coverage.observedPlaytime, '1 second');
   assert.deepEqual(legacyStyle.carSnapshots, {});
   await host.updateDiscordUsername(user, 'legacy_player');
   const finished = batch(3, false);

@@ -1,9 +1,11 @@
+import { formatDuration } from "./analytics-units.mjs";
+
 const columns = 12, rows = 15;
 const fieldSize = columns * rows;
 const zones = ["Defensive third", "Middle third", "Attacking third"];
 const lanes = ["left lane", "central lane", "right lane"];
 const layers = {
-  occupancy: { title: "Time spent", unit: "observed second", metric: "active car second", description: "Where the player spent time, sampled once per active second." },
+  occupancy: { title: "Time spent", description: "Where the player spent time, sampled once per active second." },
   touches: { title: "Ball contacts", unit: "contact", metric: "recorded ball contact", description: "Where the player made contact with the ball." },
   pickups: { title: "Boost pickups", unit: "pickup", metric: "recorded boost pickup", description: "Where the player collected boost." },
 };
@@ -11,10 +13,7 @@ const $ = id => document.getElementById(id);
 const format = value => value.toLocaleString(undefined, {maximumFractionDigits: 1});
 const percent = (n,total) => total ? format(n * 100 / total) + "%" : "—";
 const plural = (n, noun) => format(n) + " " + noun + (n === 1 ? "" : "s");
-const elapsed = ms => {
-  const s = Math.round(ms / 1000);
-  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2,"0");
-};
+const cellValue = (layer, count) => layer === "occupancy" ? formatDuration(count) : plural(count, layers[layer].unit);
 const dateTime = iso => new Date(iso).toLocaleString(undefined,{timeZone:"UTC",month:"short",day:"numeric",year:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit"}) + " UTC";
 
 export function fieldGrid(styles, layer) {
@@ -137,8 +136,8 @@ export function boostBandChart({player,peers,peerLabel,period}) {
     caption.textContent="Boost-level bands are unavailable for this comparison in the selected period.";
     legend.replaceChildren();chart.replaceChildren();return;
   }
-  caption.textContent="Share of seconds with a recorded boost-level band. "+player.name+" has "+plural(own.total,"second")+", compared with "+
-    plural(peer.total,"second")+" for "+peerLabel+".";
+  caption.textContent="Share of observed time in each boost band. "+player.name+" has "+formatDuration(own.total)+", compared with "+
+    formatDuration(peer.total)+" for "+peerLabel+".";
   legend.replaceChildren(element("span",player.name),element("span",peerLabel));
   chart.replaceChildren(...["0–24 boost","25–49 boost","50–74 boost","75–100 boost"].map((name,i)=>
     shareBars(name,[[own.counts[i],own.total,player.name,"zone-line"],[peer.counts[i],peer.total,peerLabel,"zone-line peer"]])));
@@ -218,12 +217,13 @@ export function fieldView() {
         plural(pattern.passes,"passage")+" across "+plural(pattern.recordings,"recording")+".";
     } else if (model.layer === "routes") {
       const route=model.routes[selectedRoute], [ms,x,y]=route.points[pointIndex];
-      $("field-elapsed").textContent=elapsed(ms)+" / "+elapsed(route.points.at(-1)[0]);
-      $("field-step").setAttribute("aria-valuetext",elapsed(ms)+" elapsed, "+cellName(cellAt(x,y)));
-      $("field-inspect").textContent=elapsed(ms)+" · "+cellName(cellAt(x,y));
+      const elapsed=formatDuration(ms/1000);
+      $("field-elapsed").textContent=elapsed+" / "+formatDuration(route.points.at(-1)[0]/1000);
+      $("field-step").setAttribute("aria-valuetext",elapsed+" elapsed, "+cellName(cellAt(x,y)));
+      $("field-inspect").textContent=elapsed+" · "+cellName(cellAt(x,y));
     } else {
-      const own=model.own.cells[activeCell], peer=model.peer.cells[activeCell], unit=layers[model.layer].unit;
-      $("field-inspect").textContent=cellReference(activeCell)+" · "+cellName(activeCell)+" · "+plural(own,unit)+" ("+percent(own,model.own.total)+")"+
+      const own=model.own.cells[activeCell], peer=model.peer.cells[activeCell];
+      $("field-inspect").textContent=cellReference(activeCell)+" · "+cellName(activeCell)+" · "+cellValue(model.layer,own)+" ("+percent(own,model.own.total)+")"+
         (model.peer.total ? " · "+model.peerLabel+" "+percent(peer,model.peer.total) : "");
     }
     draw();
@@ -249,7 +249,10 @@ export function fieldView() {
     const body=[];
     for (let row=rows-1; row>=0; row--) {
       const tr=element("tr"),th=element("th",String(row+1));th.scope="row";tr.append(th);
-      for (let x=0; x<columns; x++) tr.append(element("td",format(model.own.cells[row*columns+x])));
+      for (let x=0; x<columns; x++) {
+        const count=model.own.cells[row*columns+x];
+        tr.append(element("td",model.layer==="occupancy" ? formatDuration(count) : format(count)));
+      }
       body.push(tr);
     }
     $("field-table-body").replaceChildren(...body);
@@ -257,8 +260,8 @@ export function fieldView() {
 
   function thirdChart() {
     const {own,peer,player,peerLabel,layer}=model;
-    $("zone-caption").textContent="Share of mapped " + layers[pathLayer(layer) ? "occupancy" : layer].unit +
-      "s in each third, pooled over the selected period.";
+    const quantity=layer==="occupancy" || pathLayer(layer) ? "time" : layers[layer].unit+"s";
+    $("zone-caption").textContent="Share of mapped "+quantity+" in each third, pooled over the selected period.";
     const legend=$("zone-legend");
     legend.replaceChildren(element("span",player.name),element("span",peerLabel));
     $("zone-bars").replaceChildren(...zones.map((name,i)=>
@@ -289,10 +292,10 @@ export function fieldView() {
     $("field-scale").hidden=pathLayer(layer);
     $("field-help").hidden=pathLayer(layer);
     const pickup=style?.field?.boostPickups;
-    let coverage=key==="occupancy" ? plural(own.total,"mapped second")+"."+
-      (own.known ? " Live positions cover "+plural(style?.field?.liveSeconds ?? 0,"second")+" out of "+
-        plural(own.known,"active car second")+" observed live." : "")+
-      (style?.field?.replaySeconds ? " Saved replays contribute "+plural(style.field.replaySeconds,"mapped second")+"." : "") :
+    let coverage=key==="occupancy" ? formatDuration(own.total)+" mapped."+
+      (own.known ? " Live positions cover "+formatDuration(style?.field?.liveSeconds ?? 0)+" out of "+
+        formatDuration(own.known)+" of observed active play." : "")+
+      (style?.field?.replaySeconds ? " Saved replays contribute "+formatDuration(style.field.replaySeconds)+"." : "") :
       plural(own.total,layers[key].unit)+" mapped"+(own.known>=own.total ? " out of "+plural(own.known,layers[key].metric) : "")+".";
     if (layer==="pickups") {
       if (!own.known && !own.total) {
@@ -348,7 +351,7 @@ export function fieldView() {
     } else {
       cellTable();
       canvas.tabIndex=0;canvas.setAttribute("aria-label",layers[layer].title+" heatmap. Own goal at bottom. Tap or use arrow keys to inspect cells.");
-      $("field-max").textContent=plural(own.cells[own.peak],layers[layer].unit)+" per cell";
+      $("field-max").textContent=cellValue(layer,own.cells[own.peak])+" per cell";
       updateInspection();
     }
   }

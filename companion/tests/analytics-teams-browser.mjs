@@ -25,9 +25,11 @@ const players = ["Finisher","Passer","Keeper","Flex","Rookie"].map((name,i) => (
     week:windowStats(0,0,0,0) }
 }));
 players[0].styles = {all:{observedSeconds:123,recordings:1,boostSamples:123,lowBoostPercent:0,
+  speedAverage:29.2,speedSamples:123,contactSpeedAverage:78.9,contactSpeedSamples:8,
   boostAverage:82,contactHeightSamples:8,highContactPercent:0,flagSamples:{wall:23,boosting:123},
   wallPercent:100,boostingPercent:33.33}};
 players[1].styles = {all:{observedSeconds:1000,recordings:4,boostSamples:1000,lowBoostPercent:15.6,
+  speedAverage:82.8,speedSamples:350,
   boostAverage:60,contactHeightSamples:60,highContactPercent:20}};
 players[2].styles = {all:{observedSeconds:1000,recordings:4,boostSamples:1000,lowBoostPercent:65,
   boostAverage:24,contactHeightSamples:60,highContactPercent:80}};
@@ -47,11 +49,11 @@ players[0].coaching={version:1,games:[{at:reviewedAt,format:2,recovery:{opportun
   boostRoutes:[],clearances:[],kickoffs:[],shots:[{x:.5,y:.9,goal:true},{x:.52,y:.89,goal:null}],
   review:[1,3,5,7].map(seconds=>({kind:"recovery",outcome:"goal-side",seconds,trackedMs:seconds*1000,
     at:new Date(Date.parse(reviewedAt)+seconds*20000).toISOString(),elapsedMs:seconds*20000,
-    clock:null,description:"Regained goal-side position in "+seconds+" s.",path:[[.5,.7],[.5,.35]],ballPath:[[.6,.6],[.4,.4]]}))}]};
-players[0].coachTeams={partners:[{id:"2",format:2,games:[{at:reviewedAt,seconds:20,bothAheadSeconds:4,fullTeamSeconds:20,exposedSeconds:4,averageSpacing:1250}]}],series:[]};
+    clock:null,description:"Back between the ball and own goal.",path:[[.5,.7],[.5,.35]],ballPath:[[.6,.6],[.4,.4]]}))}]};
+players[0].coachTeams={partners:[{id:"2",format:2,games:[{at:reviewedAt,seconds:120,bothAheadSeconds:4,fullTeamSeconds:120,exposedSeconds:4,averageSpacing:1250}]}],series:[]};
 players[1].mechanics = {all:{AirDribble:{count:2,games:1}}};
 players[2].mechanics = {all:{AirDribble:{count:2,games:3}}};
-players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,12]],liveSeconds:0,replaySeconds:12}}};
+players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,86400]],liveSeconds:0,replaySeconds:86400}}};
 players[0].recent = [
   {at:"2026-12-07T12:00:00Z",finished:false,source:"replay",replay:{blue:2,orange:2,durationMs:325000},goals:null,saves:0},
   {at:"2026-11-28T12:00:00Z",finished:true,source:"both",goals:3,saves:2}
@@ -82,12 +84,14 @@ async function check(expectedTeams) {
     change(byId("player"),"1"); change(byId("peer"),"2");
     byId("open-coaching").click();
     verify(!byId("coaching").hidden && byId("coach-plays").querySelectorAll("canvas").length===3,"review a real field path for three distinct plays");
-    verify(byId("coach-plays").textContent.includes("in 7 s") && byId("coach-plays").textContent.includes("in 1 s"),"include a faster recovery alongside slower examples");
+    verify(byId("coach-plays").textContent.includes("took 7 seconds") && byId("coach-plays").textContent.includes("took 1 second"),"include a faster recovery alongside slower examples");
     verify(byId("coach-findings").textContent.includes("100% (1/1)"),"shots with unknown outcomes excluded from conversion");
     change(byId("coach-format"),"3");
     verify(!byId("coach-plays").querySelector("canvas") && !byId("coach-findings").textContent.includes("Passer"),"format filters both solo and teammate evidence");
     change(byId("coach-format"),"2");
-    verify(byId("coach-findings").textContent.includes("Passer"),"named teammate in the selected format");
+    const chemistryRow=[...byId("coach-findings").querySelectorAll("tbody tr")].find(row=>row.cells[0].textContent==="Passer");
+    verify(chemistryRow?.cells[3].textContent==="2 minutes" && chemistryRow.cells[4].textContent==="12.5 m",
+      "named teammate with scaled overlap and spacing in the selected format");
     change(byId("coach-topic"),"shot");
     verify(byId("coach-plays").textContent.includes("No timestamped examples"),"sparse data is explicit");
     change(byId("player"),"2");
@@ -105,7 +109,7 @@ async function check(expectedTeams) {
     verify(byId("chart-inspect").textContent.includes("3 goals"),"inspect oldest chart point");
     chartKey("ArrowRight");
     verify(byId("chart-inspect").textContent.includes("No reported value"),"chart inspection preserves an unreported game");
-    verify(byId("games").rows[0].cells[1].textContent.includes("2v2 observed") && byId("games").rows[0].cells[1].textContent.includes("5:25 saved") &&
+    verify(byId("games").rows[0].cells[1].textContent.includes("2v2 observed") && byId("games").rows[0].cells[1].textContent.includes("5.42 minutes saved") &&
       byId("games").rows[0].cells[2].textContent==="—" && byId("games").rows[0].cells[5].textContent==="0","recent-game source and measured zero");
     change(byId("rank-metric"),"saves");
     verify(byId("roster-ranks").firstChild.querySelector("button").textContent==="Keeper","per-game roster sort");
@@ -130,16 +134,20 @@ async function check(expectedTeams) {
     verify(byId("insights").textContent.includes("Build a comparison baseline"),"games without shared stat coverage cannot yield a comparison");
     document.querySelector('[data-view="scenarios"]').click();
     change(byId("scenario"),"boost");
-    verify(Number(byId("target-boost").value)===.0025 && byId("scenario-result").querySelector("strong").textContent==="1 sec",
+    verify(Number(byId("target-boost").value)===.0025 && byId("scenario-result").querySelector("strong").textContent==="1 second",
       "boost scenario preserves one measured second even when its rounded percentage is zero");
     change(byId("period"),"all");
     document.querySelector('[data-view="field"]').click();
-    verify(byId("field-coverage").textContent.includes("3 seconds out of 123 active car seconds") &&
-      byId("field-coverage").textContent.includes("9 mapped seconds") && byId("zone-bars").textContent.includes("75%"),
+    verify(/3 seconds out of [\d.]+ minutes of observed active play/.test(byId("field-coverage").textContent) &&
+      byId("field-coverage").textContent.includes("Saved replays contribute 9 seconds") && byId("zone-bars").textContent.includes("75%"),
       "field time uses mapped replay and live seconds while identifying measured live coverage");
     change(byId("player"),"4");
-    verify(byId("zone-bars").textContent.includes("100%") && byId("field-coverage").textContent.includes("12 mapped seconds"),
-      "replay-only field time does not require live observations");
+    byId("field-values").open=true;
+    byId("field-values").dispatchEvent(new Event("toggle"));
+    verify(byId("zone-bars").textContent.includes("100%") && byId("field-coverage").textContent.includes("24 hours mapped") &&
+      byId("field-inspect").textContent.includes("24 hours") && byId("field-max").textContent.includes("24 hours per cell") &&
+      byId("field-table-body").textContent.includes("24 hours"), "replay-only heatmap scales all time readouts, including the accessible table");
+    byId("field-values").open=false;
     change(byId("player"),"1"); change(byId("field-layer"),"touches");
     verify(byId("field-layer").value === "touches" && byId("field-coverage").textContent.includes("8 contacts mapped"),"touch coverage on the field");
     verify(byId("zone-bars").textContent.includes("75%"),"six of eight touches in attacking third");
@@ -168,7 +176,7 @@ async function check(expectedTeams) {
     const target = byId("target-boost");
     verify(Number(target.value) === 15.6,"what-if starts at observed boost share");
     target.value = "20"; target.dispatchEvent(new Event("input",{bubbles:true}));
-    verify(byId("scenario-result").textContent.includes("3.3 min"),"boost scenario projects the selected share of 1000 seconds");
+    verify(byId("scenario-result").textContent.includes("3.33 minutes"),"boost scenario projects the selected share of 1000 seconds");
     document.querySelector('[data-view="teams"]').click();
     const size = byId("team-size"), list = byId("best-list");
     function checkRoles() {
@@ -244,8 +252,14 @@ async function check(expectedTeams) {
       "server peer mechanics pool observations across player-games");
     change(byId("peer"),"2");
     const metric = title => [...byId("style-metrics").children].find(card => card.querySelector("h3").textContent === title);
-    verify(metric("On the wall").querySelector("strong").textContent === "23 s confirmed" &&
-      metric("On the wall").textContent.includes("100 s unreported"),"sparse car-state reports distinguish confirmed and unknown seconds");
+    verify(metric("On the wall").querySelector("strong").textContent === "23 seconds confirmed" &&
+      metric("On the wall").textContent.includes("1.67 minutes unreported"),"sparse car-state reports distinguish confirmed and unknown time");
+    verify(metric("Average car speed").querySelector("strong").textContent === "29.2 km/h" &&
+      metric("Average car speed").querySelector("small").textContent.includes("82.8 km/h"),"player and peer car speeds reflect the feed's metric scale");
+    verify(metric("Average ball speed after contact").querySelector("strong").textContent === "78.9 km/h" &&
+      metric("Average ball speed after contact").querySelector("small").textContent.endsWith("—"),"ball speed keeps missing peer measurements distinct from zero");
+    verify(metric("Touches at or above 3 m").querySelector("strong").textContent === "0%" && habits.textContent.includes("below 3 m"),
+      "touch-height card and coaching share the metric threshold");
     verify(metric("Using boost").querySelector("strong").textContent === "33.3%","fully observed car state reports its time share");
     verify(metric("Supersonic").querySelector("strong").textContent === "—","unreported state is unavailable");
     const boostPractice = () => [...habits.querySelectorAll(".practice")].some(card => /boost|pad/i.test(card.textContent));

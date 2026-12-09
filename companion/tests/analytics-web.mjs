@@ -95,13 +95,21 @@ test("boost coaching uses the selected window and a sufficiently sampled weighte
   assert.equal(card([peer(150,0),peer(1000,40)]).practice,false);
   assert.equal(card([baseline],"month"),undefined);
 });
-test("eight measured contacts below 300 units do not generate a high-touch drill",() => {
+test("eight measured contacts below three meters do not generate a high-touch drill",() => {
   const style = {contactHeightSamples:8,highContactPercent:0};
   const notes = onFieldHabits({player:{name:"Player",styles:{all:style}},peers:[],period:"all",peerLabel:"Server peers"});
   const contact = notes.find(note => note.tag === "Ball contact");
   assert.equal(contact.practice,false);
   assert.match(contact.body,/\b8\b/);
+  assert.match(contact.body,/below 3 m\./);
   assert.doesNotMatch(contact.body,/pick a high touch|review a high touch|find a high touch/i);
+});
+
+test("boost coaching scales observation time while preserving the boost scale", () => {
+  const style = {boostSamples:86400, observedSeconds:86400, lowBoostSeconds:0, lowBoostPercent:0, boostBands:[0,0,0,86400]};
+  const note = onFieldHabits({player:{name:"Player",styles:{all:style}},peers:[],period:"all",peerLabel:"Server peers"})[0];
+  assert.match(note.body,/throughout 24 hours of observed play/);
+  assert.match(note.body,/75–100 range totaled 24 hours/);
 });
 
 test("a single low-boost reading in a large history remains visible even when the stored rate rounds to zero",() => {

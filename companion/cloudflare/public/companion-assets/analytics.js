@@ -1,13 +1,13 @@
 import { counters, styleMetrics, measurement, styleReading, carStateReading, onFieldHabits, number, pct, plural,
   recentGames, monthlySeries, monthlyComparison, focusAreas, finishingProjection, boostProjection } from "./analytics-math.mjs";
 import { readSnapshot } from "./analytics-pages.mjs";
+import { formatDuration } from "./analytics-units.mjs";
 import { boostBandChart, fieldView } from "./analytics-field.mjs";
 import { teamView } from "./analytics-teams.mjs";
 import { coachView, coachPreview } from "./analytics-coach.mjs";
 
 const $ = id => document.getElementById(id);
 const date = (value, options = {month:"short",day:"numeric",year:"numeric"}) => new Date(value).toLocaleDateString(undefined,{...options,timeZone:"UTC"});
-const time = seconds => seconds >= 3600 ? number(seconds / 3600) + " hr" : seconds >= 60 ? number(seconds / 60) + " min" : number(seconds) + " sec";
 const node = (tag, text, css) => {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -299,10 +299,8 @@ function renderTrend({player,peers,peerLabel,period}) {
     const coverage = [source,status].filter(Boolean);
     const replay = game.replay;
     if (replay?.blue && replay.orange) coverage.push(replay.blue + "v" + replay.orange + " observed");
-    if (Number.isFinite(replay?.durationMs)) {
-      const seconds = Math.floor(replay.durationMs / 1000);
-      coverage.push(Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2,"0") + " saved");
-    }
+    if (Number.isFinite(replay?.durationMs) && replay.durationMs >= 0)
+      coverage.push(formatDuration(replay.durationMs / 1000) + " saved");
     tr.append(node("td",date(game.at)),node("td",coverage.join(" · ")));
     for (const key of Object.keys(counters)) tr.append(node("td",number(game[key])));
     return tr;
@@ -376,7 +374,7 @@ function carStateText({active, known, observed, exact}) {
   if (!known) return "—";
   const prefix = exact ? "" : "≈";
   if (known === observed) return prefix + pct(active * 100 / known);
-  return prefix + number(active,0) + " s confirmed";
+  return prefix + formatDuration(active) + " confirmed";
 }
 
 const mechanicLabels = {
@@ -428,8 +426,8 @@ function playstyle({player,peers,peerLabel,period}) {
   const style = player.styles?.[period];
   const covered = style?.observedSeconds ?? 0;
   const stamp = style?.from && style?.to ? " · " + date(style.from) + " – " + date(style.to) : "";
-  $("style-coverage").textContent = covered ? time(covered) + " of live-feed play across " + plural(style.recordings,"recording segment") + stamp +
-    ". When a car state has gaps, its card shows how many seconds the game confirmed it was active. Saved replay paths appear in Field map." :
+  $("style-coverage").textContent = covered ? formatDuration(covered) + " of live-feed play across " + plural(style.recordings,"recording segment") + stamp +
+    ". When a car state has gaps, its card shows how long the game confirmed it was active. Saved replay paths appear in Field map." :
     "No live car samples for this player in the selected period. Saved replays can still contribute mechanics, scoreboards and field maps.";
   $("style-metrics").replaceChildren(...styleMetrics.map(spec => {
     const item = node("section",undefined,"style-card");
@@ -437,17 +435,16 @@ function playstyle({player,peers,peerLabel,period}) {
     if (spec.flag) {
       const own = carStateReading([player],period,spec), other = carStateReading(peers,period,spec);
       const peerShare = other.known && other.known < other.observed ?
-        "seen in " + pct(other.active*100/other.observed) + " of " + number(other.observed,0) + " s" : carStateText(other);
+        "seen in " + pct(other.active*100/other.observed) + " of " + formatDuration(other.observed) : carStateText(other);
       const coverage = (own.known && own.observed > own.known ? "Seen in " + pct(own.active*100/own.observed) + " of " : "") +
-        plural(own.observed,"observed second") + (own.observed > own.known ? " · " + number(own.observed-own.known,0) + " s unreported" : "");
+        formatDuration(own.observed) + " observed" + (own.observed > own.known ? " · " + formatDuration(own.observed-own.known) + " unreported" : "");
       item.append(node("strong",carStateText(own),"metric-number"),node("small",peerLabel + " · " + peerShare),
         node("small",coverage));
     } else {
       const own = styleReading([player],period,spec), other = styleReading(peers,period,spec);
-      const display = value => value === null ? "—" : spec.unit === "%" ? pct(value) : number(value) + spec.unit;
       const count = spec.source.startsWith("contact") ? plural(own.samples,"measured contact") :
-        number(own.samples,0) + " of " + plural(covered,"observed second");
-      item.append(node("strong",display(own.value),"metric-number"),node("small",peerLabel + " · " + display(other.value)),
+        formatDuration(own.samples) + " measured" + (covered > own.samples ? " · " + formatDuration(covered-own.samples) + " unreported" : "");
+      item.append(node("strong",spec.format(own.value),"metric-number"),node("small",peerLabel + " · " + spec.format(other.value)),
         node("small",count + " for " + player.name));
     }
     return item;
@@ -521,9 +518,9 @@ function scenarios({player,period}) {
     inputs.replaceChildren(slider("target-boost","Target time below 25 boost",0,100,"any",observed,pct));
     update=() => {
       const target=Number($("target-boost").value), result=boostProjection(style,target);
-      projection("Projected low-boost time",time(result.projected),
-        "Over the same "+time(style.boostSamples)+" with reported boost, the observed "+pct(observed)+
-        " corresponds to about "+time(result.baseline)+". Your target is "+pct(target)+".",
+      projection("Projected low-boost time",formatDuration(result.projected),
+        "Over the same "+formatDuration(style.boostSamples)+" with reported boost, the observed "+pct(observed)+
+        " corresponds to about "+formatDuration(result.baseline)+". Your target is "+pct(target)+".",
         "Move the slider to explore how a different share would change the time spent below 25 boost.");
     };
   }
