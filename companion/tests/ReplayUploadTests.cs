@@ -133,6 +133,23 @@ namespace NormCompanion
             var summaryFile = queue.Raw.Single(p=>p.Contains("-replay-summary-"));
             Check(queue.Raw.SetEquals(new[]{live,summaryFile}) && CaptureOutbox.Compress(summaryFile).Single().Path.Contains("-replay-summary-"),
                 "An old position receipt suppressed the summary, duplicated a replay or used the wrong route.");
+            header["mechanics"] = new Row { {"AirDribble",1}, {"Whiff",0}, {"Name","private-opponent"} };
+            var analyzed = ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath);
+            Check(analyzed.Positions.SequenceEqual(upgraded.Positions) && analyzed.Summary.SequenceEqual(upgraded.Summary),
+                "Mechanics changed existing scoreboard or position batches.");
+            var mechanics = Lines(analyzed.Mechanics).Single();
+            var m = (Row)mechanics["record"];
+            var counts = (Row)m["counts"];
+            Check((int)mechanics["seq"] == Int32.MaxValue - 1 && (string)mechanics["capture"] == capture &&
+                (string)m["gameKey"] == (string)report["gameKey"] && m.Count == 4 && (string)m["kind"] == "replayMechanics" &&
+                (int)counts["AirDribble"] == 1 && (int)counts["Whiff"] == 0 && counts.Count == 2,
+                "Mechanics identity, measured zero or owner-only field allowlist failed.");
+            queue.QueueReplayMechanics(capture,analyzed.Mechanics);
+            queue.QueueReplayMechanics(capture,analyzed.Mechanics);
+            var mechanicsFile = queue.Raw.Single(CaptureOutbox.IsReplayMechanics);
+            Check(queue.Raw.Count == 3 && CaptureOutbox.IsReplayMechanics(CaptureOutbox.Compress(mechanicsFile).Single().Path),
+                "Mechanics import lost its distinct receipt/route or duplicated records.");
+            header.Remove("mechanics");
             header.Remove("matchGuid");
             header["points"] = new object[0];
             var only = ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath);

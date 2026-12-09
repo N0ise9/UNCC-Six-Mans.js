@@ -138,7 +138,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         if (route === 'POST /v2/admin/analytics/clear') return await sendWebResponse(res, await clearAnalytics(analytics, b));
         if (route === 'POST /v2/admin/health') return json(res, {protocol: 2});
         if (route === 'POST /v2/admin/pull') {
-          const page = batches.pull(b.replayPositions === true, b.replaySummaries === true);
+          const page = batches.pull(b.replayPositions === true, b.replaySummaries === true, b.replayMechanics === true);
           const job = b.analytics === true ? await nextAnalyticsJob(analytics) : null;
           return json(res, job ? { ...page, analytics: job } : page);
         }
@@ -191,7 +191,8 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         return await sendWebResponse(res, response);
       }
       const replaySummary = req.url.startsWith('/v3/replay-batches/');
-      const replayUpload = replaySummary || req.url.startsWith('/v2/replay-batches/');
+      const replayMechanics = req.url.startsWith('/v4/replay-batches/');
+      const replayUpload = replaySummary || replayMechanics || req.url.startsWith('/v2/replay-batches/');
       const batchUpload = req.method === 'PUT' && (req.url.startsWith('/v2/batches/') || replayUpload);
       const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || batchUpload;
       if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
@@ -214,7 +215,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       if (batchUpload) {
         limit('batches/' + link, 10);
         const id = req.url.slice(replayUpload ? '/v2/replay-batches/'.length : '/v2/batches/'.length);
-        const state = await batches.put(req, link, id, () => !!findToken.get(hash(bearer)), replayUpload, replaySummary);
+        const state = await batches.put(req, link, id, () => !!findToken.get(hash(bearer)), replayUpload, replaySummary, replayMechanics);
         return json(res, { status: state }, state === 'committed' ? 200 : state === 'pending' ? 202 : 422);
       }
       if (route === 'DELETE /v1/device') {
@@ -227,7 +228,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       const b = await jsonBody(req);
       if (!Array.isArray(b.records) || !b.records.length || b.records.length > 24 ||
           !b.records.every(e => validEntry(e) && Object.keys(e).length === 3 &&
-            e.record.kind !== 'replayPosition' && e.record.kind !== 'replaySummary')) fail(400);
+            e.record.kind !== 'replayPosition' && e.record.kind !== 'replaySummary' && e.record.kind !== 'replayMechanics')) fail(400);
       if (!findToken.get(hash(bearer))) fail(401); // Grant may have changed while reading the body.
       execTx(() => {
         for (const e of b.records) insert.run(link, e.capture, e.seq, JSON.stringify(e.record), Date.now());

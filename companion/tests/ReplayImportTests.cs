@@ -94,6 +94,7 @@ namespace NormCompanion
             string profile = Path.Combine(fixture,"replay-upgrade");
             string folder = Directory.CreateDirectory(Path.Combine(fixture,"upgrade-demos")).FullName;
             string selected = Replay(folder,"previously queued",true);
+            string scored = Replay(folder,"previously scored",true);
             string unrelated = Replay(folder,"never selected",true);
             string scope = Path.Combine(profile,"replay-import",ReplayPreferenceFile.Hash(player + "|" + device));
             ReplayPreferenceFile.Write(Path.Combine(scope,"watch-since"),"off");
@@ -101,16 +102,21 @@ namespace NormCompanion
             string revision = ReplayPreferenceFile.Hash(file.FullName.ToUpperInvariant() + "|" +
                 file.Length.ToString(CultureInfo.InvariantCulture) + "|" + file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
             ReplayPreferenceFile.Write(Path.Combine(scope,"receipts",revision),"Replay queued for sync.");
+            var scoredFile = new FileInfo(scored);
+            string scoredRevision = ReplayPreferenceFile.Hash(scoredFile.FullName.ToUpperInvariant() + "|" +
+                scoredFile.Length.ToString(CultureInfo.InvariantCulture) + "|" + scoredFile.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
+            ReplayPreferenceFile.Write(Path.Combine(scope,"scoreboard-receipts",scoredRevision),"Scoreboard and positions queued for sync.");
             int calls = 0;
             Func<ReplayImporter> open = () => new ReplayImporter(profile,folder,()=>player,()=>device,
                 (id,pair,json)=>"Scoreboard queued for sync.",(id,path,token)=>{
-                    if (path != selected) throw new Exception("Upgrade read an unselected replay.");
+                    if (path != selected && path != scored) throw new Exception("Upgrade read an unselected replay.");
                     Interlocked.Increment(ref calls); return "{}";
                 },TimeSpan.FromMilliseconds(40));
             using (var importer = open())
-                Until(()=>File.Exists(Path.Combine(scope,"scoreboard-receipts",revision)));
+                Until(()=>File.Exists(Path.Combine(scope,"mechanics-receipts",revision)) &&
+                    File.Exists(Path.Combine(scope,"mechanics-receipts",scoredRevision)));
             using (var importer = open()) { importer.Refresh(); Thread.Sleep(140); }
-            if (calls != 1 || !File.Exists(unrelated)) throw new Exception("Previously selected replay was not upgraded exactly once.");
+            if (calls != 2 || !File.Exists(unrelated)) throw new Exception("Previously imported replays were not upgraded exactly once.");
         }
 
         private static void CheckImportIssue(string fixture)

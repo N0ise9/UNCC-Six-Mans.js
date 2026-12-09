@@ -38,7 +38,7 @@ segments AS (
   ORDER BY member_id,game,sample_at DESC NULLS LAST,seq DESC NULLS LAST,source DESC,capture
 ), replays AS (
   SELECT r.member_id,coalesce(r.game_key,r.capture)::text AS game,min(r.started_at) AS started_at,
-    (array_agg(r.context ORDER BY r.started_at DESC,r.capture))[1] AS context,
+    (array_agg(r.context - 'mechanics' ORDER BY r.started_at DESC,r.capture))[1] AS context,
     jsonb_object_agg(counter.key,counter.value ORDER BY r.started_at,r.capture) AS scoreboard
   FROM norm_stats.replay_summaries r JOIN members ON members.id=r.member_id
   CROSS JOIN LATERAL jsonb_each(r.scoreboard) counter

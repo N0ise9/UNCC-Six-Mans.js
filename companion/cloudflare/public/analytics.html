@@ -71,6 +71,18 @@
         </section>
         <section id="playstyle" aria-label="Play style" hidden>
           <section class="panel"><div class="panel-heading"><div><h2>Play style</h2><p id="style-coverage"></p></div></div><div id="style-metrics" class="style-grid"></div></section>
+          <section class="panel" aria-labelledby="mechanics-heading">
+            <h2 id="mechanics-heading">Replay mechanics</h2><p id="mechanics-coverage" class="caption"></p>
+            <div id="mechanics-table" class="table-scroll" hidden><table>
+              <caption class="sr-only">Estimated mechanics per analyzed game, with total detections and games analyzed for each player</caption>
+              <thead><tr><th scope="col">Mechanic</th><th id="mechanics-player" scope="col">Player</th><th id="mechanics-peer" scope="col">Comparison</th></tr></thead>
+              <tbody id="mechanics-results"></tbody>
+            </table></div>
+            <details><summary>How to read these detections</summary>
+              <p class="caption">An air dribble needs a sequence of at least three touches, including two in the air. A double touch follows the player’s own backboard rebound with a goal-bound shot. The shot can be saved. A flip reset counts when the player uses the recovered dodge to touch the ball before landing.</p>
+              <p class="caption">A likely whiff is a committed approach that misses the ball. A possible own goal requires the defender’s last touch to redirect the ball toward their net shortly before the opponent scores. Intentional fakes and difficult saves can be ambiguous.</p>
+            </details>
+          </section>
           <section class="panel"><h2>Boost distribution</h2><p id="boost-bands-caption" class="caption"></p>
             <div id="boost-bands-legend" class="field-peers"></div><div id="boost-bands" class="boost-bands"></div>
           </section>
@@ -82,7 +94,8 @@
             <div class="panel-heading"><div><h2>Field map</h2><p id="field-description"></p></div>
               <label class="compact" for="field-layer">Map layer<select id="field-layer">
                 <option value="occupancy">Time spent</option><option value="touches">Ball contacts</option>
-                <option value="pickups">Boost pickups</option><option value="routes">Rotation paths</option>
+                <option value="pickups">Boost pickups</option><option value="travel">Typical travel paths</option>
+                <option value="routes">Recorded rotation paths</option>
               </select></label>
             </div>
             <div class="field-layout">
@@ -101,6 +114,13 @@
                 <div id="field-empty" class="pitch-empty"><h3>No mapped positions yet</h3><p id="field-empty-detail"></p></div>
               </div>
               <div class="field-side">
+                <section id="travel-controls" hidden><h3>Recurring paths</h3>
+                  <label for="travel-direction">Direction<select id="travel-direction">
+                    <option value="all">All movement</option><option value="up">Advancing upfield</option>
+                    <option value="back">Rotating back</option><option value="level">Finishing in the same third</option>
+                  </select></label>
+                  <p class="caption" id="travel-detail"></p><ol id="travel-patterns"></ol>
+                </section>
                 <section id="route-controls" hidden><h3>Recorded route</h3>
                   <label for="field-route">Sequence<select id="field-route"></select></label>
                   <label for="field-step">Trace the route <output id="field-elapsed" for="field-step"></output></label>

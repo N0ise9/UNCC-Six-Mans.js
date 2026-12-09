@@ -30,6 +30,11 @@ namespace NormCompanion
                 if (expectedPairingId != ReplayPairingId || expectedPlayerId != owner || queue == null) return null;
                 if (archive.Summary != null) queue.QueueReplay(archive.Capture, archive.Summary, true);
                 if (archive.Positions.Length > 0) queue.QueueReplay(archive.Capture, archive.Positions);
+                if (archive.Mechanics != null)
+                {
+                    queue.QueueReplayMechanics(archive.Capture, archive.Mechanics);
+                    return "Replay stats and mechanics queued for sync.";
+                }
                 if (archive.Summary == null) return "Positions queued for sync.";
                 return archive.Positions.Length > 0 ? "Scoreboard and positions queued for sync." : "Scoreboard queued for sync.";
             }
@@ -88,7 +93,7 @@ namespace NormCompanion
         internal sealed class Archive
         {
             public string Capture;
-            public byte[] Positions, Summary;
+            public byte[] Positions, Summary, Mechanics;
         }
 
         internal static Archive Encode(string player, string json, string keyPath)
@@ -112,9 +117,25 @@ namespace NormCompanion
             var capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
             var archive = new Archive { Capture = capture };
             var rawSummary = Field(replay, "summary") as IDictionary<string,object>;
+            var rawMechanics = Field(replay,"mechanics") as IDictionary<string,object>;
+            var counts = new Dictionary<string,object>();
+            foreach (var key in new[] {"AirDribble","DoubleTouch","Whiff","OwnGoal","Flick","Wavedash","HalfFlip","SpeedFlip","FlipReset"})
+                if (Field(rawMechanics,key) != null) counts.Add(key,Integer(rawMechanics[key],0,100000));
             var scoreboard = new Dictionary<string,object>();
             foreach (var key in new[] {"Score","Goals","Shots","Assists","Saves"})
                 if (Field(rawSummary,key) != null) scoreboard.Add(key,Integer(rawSummary[key],0,10000000));
+            Guid game;
+            string gameKey = null;
+            if ((scoreboard.Count > 0 || counts.Count > 0) && Guid.TryParse(Field(replay,"matchGuid") as string, out game) && game != Guid.Empty)
+                gameKey = MatchIdentity.Derive(keyPath,player,game.ToString("D"));
+            if (counts.Count > 0)
+            {
+                var record = new Dictionary<string,object> {
+                    {"kind","replayMechanics"},{"utc", start.ToString("O",CultureInfo.InvariantCulture)},{"counts",counts}
+                };
+                if (gameKey != null) record.Add("gameKey",gameKey);
+                archive.Mechanics = Encoding.UTF8.GetBytes(serializer.Serialize(new {capture, seq = Int32.MaxValue - 1, record}) + "\n");
+            }
             if (scoreboard.Count > 0)
             {
                 if (Field(rawSummary,"TeamNum") != null) scoreboard.Add("TeamNum",Integer(rawSummary["TeamNum"],0,1));
@@ -125,15 +146,10 @@ namespace NormCompanion
                 if (durationValue != null) record.Add("durationMs",duration);
                 foreach (var key in new[] {"BlueCount","OrangeCount"})
                     if (Field(replay,key) != null) record.Add(key,Integer(replay[key],1,8));
-                Guid game;
-                if (Guid.TryParse(Field(replay,"matchGuid") as string, out game) && game != Guid.Empty)
-                {
-                    string gameKey = MatchIdentity.Derive(keyPath,player,game.ToString("D"));
-                    if (gameKey != null) record.Add("gameKey",gameKey);
-                }
+                if (gameKey != null) record.Add("gameKey",gameKey);
                 archive.Summary = Encoding.UTF8.GetBytes(serializer.Serialize(new { capture, seq = Int32.MaxValue, record }) + "\n");
             }
-            else if (points.Count == 0) throw new InvalidDataException("Replay has no player stats or positions.");
+            else if (points.Count == 0 && counts.Count == 0) throw new InvalidDataException("Replay has no player stats or positions.");
             long previous = -1;
             using (var buffer = new MemoryStream())
             using (var writer = new StreamWriter(buffer,new UTF8Encoding(false),65536,true))

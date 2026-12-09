@@ -71,6 +71,10 @@ namespace NormCompanion
         {
             return Path.GetFileName(path).IndexOf("-replay-summary-", StringComparison.Ordinal) >= 0;
         }
+        internal static bool IsReplayMechanics(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-mechanics-", StringComparison.Ordinal) >= 0;
+        }
         internal static string StableId(string name)
         {
             using (var sha = SHA256.Create())
@@ -87,6 +91,16 @@ namespace NormCompanion
         internal void QueueReplay(string captureId, byte[] lines, bool summary = false)
         {
             string stem = Path.Combine(directory, prefix + (summary ? "replay-summary-" : "replay-") + captureId);
+            StageReplay(stem, lines);
+        }
+
+        internal void QueueReplayMechanics(string captureId, byte[] lines)
+        {
+            StageReplay(Path.Combine(directory, prefix + "replay-mechanics-" + captureId), lines);
+        }
+
+        private void StageReplay(string stem, byte[] lines)
+        {
             string receipt = stem + ".replayqueued";
             if (File.Exists(receipt)) return;
             string raw = stem + ".raw";

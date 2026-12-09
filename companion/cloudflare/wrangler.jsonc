@@ -17,7 +17,7 @@
     "namespace_id": "729301",
     "simple": { "limit": 60, "period": 60 }
   }],
-  "assets": { "directory": "./public", "run_worker_first": ["/verify/*", "/v1/*", "/v2/*", "/v3/*"] },
+  "assets": { "directory": "./public", "run_worker_first": ["/verify/*", "/v1/*", "/v2/*", "/v3/*", "/v4/*"] },
   "triggers": { "crons": ["*/15 * * * *"] },
   "observability": { "enabled": false }
 }

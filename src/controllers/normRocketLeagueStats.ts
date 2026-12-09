@@ -14,7 +14,10 @@ export type ReadRocketStats = (
 export const rocketLeagueStatsTool: FunctionTool = {
   description:
     "Look up current synced Rocket League data for one to four members of this Discord server. " +
-    "Request totals for scoreboard questions, or playstyle for measured gameplay evidence.",
+    "Request totals for scoreboards or playstyle for recent live evidence and lifetime saved-replay mechanics. " +
+    "Replay mechanics are estimates per measured game. Missing moves lack coverage. Double touches include " +
+    "goal-bound backboard follow-ups, whiffs are likely missed commitments, and possible own goals are defending " +
+    "redirects toward the player's net shortly before an opposing goal. These patterns cannot determine intent.",
   name: "get_rocket_league_stats",
   parameters: {
     additionalProperties: false,

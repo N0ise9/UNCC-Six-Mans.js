@@ -553,7 +553,9 @@ export class RocketStats {
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
-      page = await this.relay("pull", { analytics: true, replayPositions: true, replaySummaries: true }, 2);
+      page = await this.relay("pull", {
+        analytics: true, replayMechanics: true, replayPositions: true, replaySummaries: true,
+      }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
       // A running v1 Docker relay may be upgraded independently of the bot.
@@ -629,7 +631,11 @@ export class RocketStats {
           AS v(capture uuid,game_key uuid,started_at timestamptz,scoreboard jsonb,context jsonb)
           ON CONFLICT(member_id,capture) DO UPDATE SET
             game_key=coalesce(old.game_key,excluded.game_key),
-            scoreboard=old.scoreboard || excluded.scoreboard,context=old.context || excluded.context`,
+            scoreboard=old.scoreboard || excluded.scoreboard,
+            context=CASE WHEN excluded.context ? 'mechanics' THEN
+              jsonb_set(old.context || excluded.context,'{mechanics}',
+                coalesce(old.context->'mechanics','{}'::jsonb) || (excluded.context->'mechanics'))
+              ELSE old.context || excluded.context END`,
           [owner, JSON.stringify(batch.replays)]);
       }
       return {

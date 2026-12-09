@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { readAnalyticsMechanics } from "./analyticsMechanics";
 import { analyticsIndexPending, emptyAnalyticsStyle, readAnalyticsTelemetry } from "./analyticsTelemetry";
 import { scoreboardCounters as counters, scoreboardCtes } from "./rocketScoreboards";
 
@@ -82,11 +83,13 @@ export async function buildRocketAnalytics(
     // An upload or indexing pass may commit while a large roster's scoreboards and maps are being read.
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const scores = await client.query<PlayerScoreboard>(scoreboardSql, [guild, generatedAt]);
+    const mechanics = await readAnalyticsMechanics(client, guild, generatedAt);
     const telemetry = await readAnalyticsTelemetry(client, guild, generatedAt);
     const indexing = await analyticsIndexPending(client, guild);
     const empty = emptyAnalyticsStyle();
     const players = scores.rows.map(row => ({
       id: row.discord_id,
+      mechanics: mechanics.get(row.discord_id),
       months: row.months,
       name: row.discord_username || row.steam_name || row.discord_id,
       recent: row.recent,

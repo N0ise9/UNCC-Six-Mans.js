@@ -39,8 +39,9 @@ namespace NormCompanion
         private Device device;
         private string receiptCursor;
         private string owner, capture;
-        private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck;
-        private bool pairing, disposed, preferSummary = true;
+        private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck, nextMechanicsCheck;
+        private bool pairing, disposed;
+        private int nextReplayLane;
         private string message = "Private sync is off.";
 
         private sealed class Device
@@ -386,13 +387,21 @@ namespace NormCompanion
             string candidate = queue.Ready.Min;
             if (candidate == null || !CaptureOutbox.IsReplay(candidate)) return candidate;
             if (queue.Sent.Count >= PendingReplayLimit) return null;
-            // While a host awaits its scoreboard upgrade, position and live uploads can still progress.
-            if (now < nextSummaryCheck || queue.Sent.Count(CaptureOutbox.IsReplaySummary) >= PendingSummaryLimit)
-                return CaptureOutbox.IsReplaySummary(candidate) ? null : candidate;
-            if (!preferSummary || CaptureOutbox.IsReplaySummary(candidate)) return candidate;
-            // Alternate new scoreboard work with position-only files left by older versions.
-            string prefix = Path.Combine(directory, active.Id + "-replay-summary-");
-            return queue.Ready.GetViewBetween(prefix, prefix + "\uffff").Min ?? candidate;
+            // Reserve room for live and position traffic while older hosts catch up on optional formats.
+            int mechanicsPending = queue.Sent.Count(CaptureOutbox.IsReplayMechanics);
+            int extraPending = queue.Sent.Count(CaptureOutbox.IsReplaySummary) + mechanicsPending;
+            string prefix = Path.Combine(directory, active.Id + "-replay-");
+            for (int offset = 0; offset < 3; offset++)
+            {
+                int lane = (nextReplayLane + offset) % 3;
+                if (lane == 0 && (now < nextSummaryCheck || extraPending >= PendingSummaryLimit)) continue;
+                if (lane == 2 && (now < nextMechanicsCheck || mechanicsPending >= 2 || extraPending >= PendingSummaryLimit)) continue;
+                string tag = lane == 0 ? "summary-" : lane == 2 ? "mechanics-" : "";
+                // The capture UUID starts with a lowercase hexadecimal digit on every lane.
+                string ready = queue.Ready.GetViewBetween(prefix + tag + "0", prefix + tag + "g").Min;
+                if (ready != null) return ready;
+            }
+            return null;
         }
 
         private async Task RunAsync()
@@ -526,7 +535,7 @@ namespace NormCompanion
             return json;
         }
 
-        private async Task<bool> HandleStatusAsync(Device active, HttpResponseMessage reply, bool summary = false)
+        private async Task<bool> HandleStatusAsync(Device active, HttpResponseMessage reply, string uploadPath = null)
         {
             bool invalidDevice = false;
             if (reply.StatusCode == HttpStatusCode.Unauthorized)
@@ -556,7 +565,13 @@ namespace NormCompanion
                 }
                 if ((int)reply.StatusCode == 404 || (int)reply.StatusCode == 405 || (int)reply.StatusCode == 426)
                 {
-                    if (summary)
+                    if (uploadPath != null && CaptureOutbox.IsReplayMechanics(uploadPath))
+                    {
+                        nextMechanicsCheck = DateTime.UtcNow.AddMinutes(15);
+                        message = "Replay mechanics are queued until the relay supports them.";
+                        return false;
+                    }
+                    if (uploadPath != null && CaptureOutbox.IsReplaySummary(uploadPath))
                     {
                         nextSummaryCheck = DateTime.UtcNow.AddMinutes(15);
                         message = "Replay scoreboards are queued until the relay supports them.";
@@ -588,12 +603,13 @@ namespace NormCompanion
         {
             var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-            string endpoint = CaptureOutbox.IsReplaySummary(path) ? "/v3/replay-batches/" :
+            string endpoint = CaptureOutbox.IsReplayMechanics(path) ? "/v4/replay-batches/" :
+                CaptureOutbox.IsReplaySummary(path) ? "/v3/replay-batches/" :
                 CaptureOutbox.IsReplay(path) ? "/v2/replay-batches/" : "/v2/batches/";
             using (var reply = await SendContentAsync(new Uri(active.Origin), endpoint + CaptureOutbox.Id(path),
                 HttpMethod.Put, active.Token, body, token).ConfigureAwait(false))
             {
-                if (!await HandleStatusAsync(active, reply, CaptureOutbox.IsReplaySummary(path)).ConfigureAwait(false)) return;
+                if (!await HandleStatusAsync(active, reply, path).ConfigureAwait(false)) return;
                 int http = (int)reply.StatusCode;
                 string expected = http == 202 ? "pending" : http == 200 ? "committed" : http == 422 ? "rejected" : null;
                 if (expected == null) throw new HttpRequestException("Private upload unavailable.");
@@ -606,7 +622,8 @@ namespace NormCompanion
                     if (active != device || disposed) return;
                     KnownV2(active);
                     queue.Update(path, expected);
-                    if (CaptureOutbox.IsReplay(path)) preferSummary = !CaptureOutbox.IsReplaySummary(path);
+                    if (CaptureOutbox.IsReplay(path))
+                        nextReplayLane = CaptureOutbox.IsReplaySummary(path) ? 1 : CaptureOutbox.IsReplayMechanics(path) ? 0 : 2;
                     if (expected == "pending" && queue.Sent.Count == 1) lastReceipt = DateTime.UtcNow;
                     message = expected == "pending" ? "Batch received by relay. Waiting for Norm to save it." :
                               expected == "committed" ? "Norm confirmed storage of a private batch." :
@@ -696,8 +713,8 @@ namespace NormCompanion
             device = null;
             capture = receiptCursor = null;
             pairing = localLoss = false;
-            nextUpload = lastReceipt = retryAfter = nextSummaryCheck = DateTime.MinValue;
-            preferSummary = true;
+            nextUpload = lastReceipt = retryAfter = nextSummaryCheck = nextMechanicsCheck = DateTime.MinValue;
+            nextReplayLane = 0;
             message = status;
             try
             {

@@ -34,9 +34,9 @@ namespace NormCompanion
             }
             string directory = Path.Combine(state, "private-sync");
             // Simulate upgrading with a large on-disk position-only backlog and recovered scoreboards.
-            for (int i = 0; i < 65; i++)
+            for (int i = 0; i < 69; i++)
             {
-                string kind = i >= 53 ? "replay-summary-" : "replay-";
+                string kind = i >= 65 ? "replay-mechanics-" : i >= 53 ? "replay-summary-" : "replay-";
                 string file = Path.Combine(directory, device + "-" + kind + Guid.NewGuid().ToString("D") + ".gz");
                 using (var stream = File.Create(file))
                 using (var zip = new GZipStream(stream, CompressionMode.Compress)) zip.WriteByte(10);

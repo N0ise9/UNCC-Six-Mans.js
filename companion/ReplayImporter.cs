@@ -23,7 +23,6 @@ namespace NormCompanion
         private readonly TimeSpan interval;
         private CancellationTokenSource reading;
         private string player, device, scope, status, lastIssue;
-        private const string Queued = "Replay queued for sync.";
         private HashSet<string> pendingUpgrades;
         private DateTime? since, initialWatchFrom;
         private bool preferenceLoaded;
@@ -216,14 +215,17 @@ namespace NormCompanion
         {
             lock (gate) if (current == scope && pendingUpgrades != null) return pendingUpgrades;
             var remaining = new HashSet<string>(StringComparer.Ordinal);
-            var previous = Path.Combine(current,"receipts");
-            if (Directory.Exists(previous))
+            foreach (var previousName in new[] {"receipts", "scoreboard-receipts"})
+            {
+                var previous = Path.Combine(current,previousName);
+                if (!Directory.Exists(previous)) continue;
                 foreach (var receipt in Directory.EnumerateFiles(previous))
                 {
                     string revision = Path.GetFileName(receipt);
-                    if (revision.Length == 32 && !File.Exists(Path.Combine(current,"scoreboard-receipts",revision)) &&
-                        File.ReadAllText(receipt) == Queued) remaining.Add(revision);
+                    if (revision.Length == 32 && !File.Exists(Path.Combine(current,"mechanics-receipts",revision)) &&
+                        File.ReadAllText(receipt).EndsWith("queued for sync.",StringComparison.Ordinal)) remaining.Add(revision);
                 }
+            }
             lock (gate) if (current == scope) pendingUpgrades = remaining;
             return remaining;
         }
@@ -243,7 +245,7 @@ namespace NormCompanion
                 if (!info.Exists) return false;
                 string revision = Revision(info);
                 if (expectedRevision != null && revision != expectedRevision) return false;
-                receipt = Path.Combine(current,"scoreboard-receipts",revision);
+                receipt = Path.Combine(current,"mechanics-receipts",revision);
                 if (File.Exists(receipt))
                 {
                     if (manual) SetStatus(current,File.ReadAllText(receipt));

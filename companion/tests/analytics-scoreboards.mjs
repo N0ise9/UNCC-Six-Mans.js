@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 
 // The caller supplies its disposable PostgreSQL fixture. No configured bot database is used.
-export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages) {
+export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages, readRocketPlaystyle) {
   const guild = '120000000000000001', discord = '120000000000000002', empty = '120000000000000003';
   const member = randomUUID(), other = randomUUID(), revoked = randomUUID(), game = randomUUID();
   const day = new Date();
@@ -94,6 +94,30 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     assert.equal(partial.totals.goals,enriched.windows.all.totals.goals+3);
     assert.equal(partial.totals.shots,enriched.windows.all.totals.shots+1);
     assert.deepEqual(partial.shooting,enriched.windows.all.shooting);
+    // A scoreboard, a live match, and multiple imports of its replay describe one player's game.
+    // Some decoders had enough evidence for only a subset of the moves, including measured zeroes.
+    const mechanics = (id, key, time, counts) => pool.query(
+      "INSERT INTO norm_stats.replay_summaries(member_id,capture,game_key,started_at,scoreboard,context) VALUES ($1,$2,$3,$4,'{}',$5)",
+      [id,randomUUID(),key,time,{mechanics:counts}]);
+    await mechanics(member,game,at(1,10),{AirDribble:2,OwnGoal:0});
+    await mechanics(member,game,at(1,20),{AirDribble:3,Whiff:1});
+    await mechanics(member,null,at(8),{Whiff:0,DoubleTouch:1});
+    await mechanics(member,null,at(-1),{AirDribble:100});
+    await mechanics(other,null,at(1),{OwnGoal:99});
+    await mechanics(revoked,null,at(1),{OwnGoal:99});
+    const [withMechanics,unmeasured] = (await buildRocketAnalytics(pool,guild)).players;
+    assert.deepEqual(withMechanics.mechanics.week,{
+      AirDribble:{count:3,games:1},OwnGoal:{count:0,games:1},Whiff:{count:1,games:1}});
+    assert.deepEqual(withMechanics.mechanics.all,{...withMechanics.mechanics.week,
+      Whiff:{count:1,games:2},DoubleTouch:{count:1,games:1}});
+    assert.deepEqual(withMechanics.mechanics.month,withMechanics.mechanics.all);
+    assert.equal(unmeasured.mechanics,undefined);
+    assert.deepEqual(withMechanics.windows.all,partial);
+    const conversation = await readRocketPlaystyle(pool,guild,discord);
+    assert.deepEqual(conversation.lifetimeReplayMechanics,{
+      AirDribble:{count:3,measuredGames:1,perGame:3},DoubleTouch:{count:1,measuredGames:1,perGame:1},
+      Whiff:{count:1,measuredGames:2,perGame:0.5},OwnGoal:{count:0,measuredGames:1,perGame:0}});
+    assert.deepEqual((await readRocketPlaystyle(pool,guild,empty)).lifetimeReplayMechanics,{});
     const unknown = await buildRocketAnalytics(pool,'120000000000000000');
     assert.equal(unknown.playerCount,0);
     assert.deepEqual(unknown.players,[]);

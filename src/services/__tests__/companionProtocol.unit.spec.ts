@@ -33,6 +33,30 @@ describe("saved replay scoreboards", () => {
   });
 });
 
+describe("saved replay mechanics", () => {
+  const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
+  const record = { kind: "replayMechanics", utc: "2026-12-01T13:00:01Z", counts: { Whiff: 0, AirDribble: 2 } };
+  const entry = { capture, record, seq: 2147483646 };
+  const encode = (rows: unknown[]) => gzipSync(rows.map(v => JSON.stringify(v)).join("\n") + "\n").toString("base64");
+  it("preserves measured zeros and only accepts anonymous, bounded counters", () => {
+    expect(validEntry(entry)).toBe(true);
+    expect(validEntry({ ...entry, seq: 10 })).toBe(false);
+    for (const counts of [{}, { Whiff: -1 }, { AirDribble: 0.5 }, { Whiff: 100001 }, { Name: 1 }, { OwnGoal: true }])
+      expect(validEntry({ ...entry, record: { ...record, counts } })).toBe(false);
+  });
+  it("combines a replay's observations in either order without creating a live capture", async () => {
+    const board = { capture, seq: 2147483647, record: { kind: "replaySummary", utc: record.utc, gameKey: capture,
+      self: { Goals: 1 }, Arena: "Stadium_P" } };
+    for (const rows of [[entry, board], [board, entry]]) {
+      const batch = await inspectTelemetryBatch(encode(rows));
+      expect(batch.captures).toEqual([]);
+      expect(batch.replays).toMatchObject([{ capture, scoreboard: { Goals: 1 }, game_key: capture,
+        context: { mechanics: record.counts, arena: "Stadium_P" } }]);
+    }
+    await expect(inspectTelemetryBatch(encode([entry, entry]))).rejects.toThrow(/Duplicate/);
+  });
+});
+
 describe("saved-replay positions", () => {
   const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
   const record = {

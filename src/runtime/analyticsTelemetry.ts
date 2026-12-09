@@ -55,7 +55,7 @@ const nonnegative = (v: unknown): number | null =>
 
 function collect(minutes: Map<string, Minute>, { capture, seq, record }: CaptureEntry) {
   // Replay scoreboards are projected at ingest and have no per-minute observations.
-  if (record.kind === "replaySummary") return;
+  if (record.kind === "replaySummary" || record.kind === "replayMechanics") return;
   const at = Date.parse(String(record.utc));
   const minute = new Date(Math.floor(at / 60000) * 60000).toISOString();
   const key = capture + minute;

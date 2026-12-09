@@ -35,6 +35,11 @@ players[4].styles = {all:{observedSeconds:1,recordings:1,boostSamples:1,lowBoost
   boostAverage:5,contactHeightSamples:1,highContactPercent:100}};
 players[0].styles.all.field = {columns:12,rows:15,touches:[[0,2],[179,6]],occupancy:[[0,3],[179,9]],liveSeconds:3,replaySeconds:9};
 players[0].styles.all.events = {BallHit:8};
+players[0].styles.all.field.travel={sequences:12,patterns:[
+  {zones:[1,4,7],passes:6,recordings:3},{zones:[6,3,0],passes:4,recordings:2},{zones:[1,4,1],passes:2,recordings:1}]};
+players[0].mechanics = {all:{AirDribble:{count:3,games:2},OwnGoal:{count:0,games:1}}};
+players[1].mechanics = {all:{AirDribble:{count:2,games:1}}};
+players[2].mechanics = {all:{AirDribble:{count:2,games:3}}};
 players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,12]],liveSeconds:0,replaySeconds:12}}};
 players[1].months = [{month:"2026-12",goals:8,reported:{goals:4}}];
 const snapshot = { version:1,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,
@@ -73,8 +78,15 @@ async function check(expectedTeams) {
     verify(byId("field-layer").value === "touches" && byId("field-coverage").textContent.includes("8 contacts mapped"),"touch coverage on the field");
     verify(byId("zone-bars").textContent.includes("75%"),"six of eight touches in attacking third");
     byId("field-values").open = true;
+    change(byId("field-layer"),"travel");
+    verify(byId("travel-patterns").children.length===3 && byId("field-inspect").textContent.includes("6 passages across 3 recordings"),"ranked passes and recordings");
+    byId("travel-patterns").children[2].querySelector("button").click();
+    verify(byId("field-inspect").textContent.includes("Defensive center → Middle center → Defensive center"),"return path is navigable");
+    change(byId("travel-direction"),"back");
+    verify(byId("travel-patterns").children.length===1 && byId("field-inspect").textContent.includes("Attacking left → Middle left → Defensive left"),"rotation direction filter");
     change(byId("player"),"2");
     verify(byId("pitch-figure").hidden && !byId("field-empty").hidden,"map and cell values hidden for player without locations");
+    verify(byId("field-empty").textContent.includes("No repeated path"),"historic snapshot without patterns");
     document.querySelector('[data-view="scenarios"]').click();
     change(byId("scenario"),"boost");
     const target = byId("target-boost");
@@ -141,6 +153,15 @@ async function check(expectedTeams) {
     change(byId("player"),"1");
     change(byId("peer"),"2");
     const habits = byId("habits");
+    const move = name => [...byId("mechanics-results").rows].find(row => row.cells[0].textContent === name);
+    verify(move("Air dribbles").cells[1].textContent.includes("1.5 / game") && move("Air dribbles").cells[1].textContent.includes("3 in 2 games"),
+      "replay mechanics uses only the games that measured the selected move");
+    verify(move("Possible own goals").cells[1].textContent.includes("0 / game") && move("Possible own goals").cells[2].textContent === "—",
+      "measured zero distinguished from a missing comparison");
+    change(byId("peer"),"");
+    verify(move("Air dribbles").cells[2].textContent.includes("1 / game") && move("Air dribbles").cells[2].textContent.includes("4 player-games"),
+      "server peer mechanics pool observations across player-games");
+    change(byId("peer"),"2");
     const metric = title => [...byId("style-metrics").children].find(card => card.querySelector("h3").textContent === title);
     verify(metric("On the wall").querySelector("strong").textContent === "23 s confirmed" &&
       metric("On the wall").textContent.includes("100 s unreported"),"sparse car-state reports distinguish confirmed and unknown seconds");
@@ -156,6 +177,7 @@ async function check(expectedTeams) {
     change(byId("player"),"5");
     verify(!habits.querySelector(".practice"),"a lone boost second or contact cannot establish a habit");
     change(byId("period"),"week");
+    verify(byId("mechanics-table").hidden && byId("mechanics-coverage").textContent.includes("No replay mechanics"),"no data in selected week");
     verify(!boostPractice() && habits.textContent !== firstHabits,"habits should honor the selected telemetry window");
     change(byId("period"),"all");
     change(byId("player"),"1"); change(byId("peer"),"2");

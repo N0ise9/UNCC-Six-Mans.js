@@ -46,13 +46,14 @@ server.on("request", (req, res) => {
     return;
   }
   if (mode.startsWith("backlog") && req.method === "PUT" &&
-      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/"].some(prefix => req.url.startsWith(prefix))) {
+      ["/v2/batches/", "/v2/replay-batches/", "/v3/replay-batches/", "/v4/replay-batches/"].some(prefix => req.url.startsWith(prefix))) {
     req.resume();
-    if (mode === "backlog-old-relay" && req.url.startsWith("/v3/")) {
-      appendFileSync(join(directory, "deferred-summary"), req.url + "\n");
+    const summary = req.url.startsWith("/v3/"), mechanics = req.url.startsWith("/v4/");
+    if (mode === "backlog-old-relay" && (summary || mechanics)) {
+      appendFileSync(join(directory, summary ? "deferred-summary" : "deferred-mechanics"), req.url + "\n");
       return res.writeHead(404).end();
     }
-    if (req.url.startsWith("/v3/")) pendingSummaries.add(req.url.split("/").at(-1));
+    if (summary || mechanics) pendingSummaries.add(req.url.split("/").at(-1));
     appendFileSync(join(directory, "backlog-puts"), req.url + "\n");
     return res.writeHead(202, {"Content-Type":"application/json"}).end('{"status":"pending"}');
   }

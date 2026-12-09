@@ -52,18 +52,22 @@ export async function inspectTelemetryBatch(encoded: unknown) {
       if (captures.size >= 512) throw new Error("Too many captures in one batch.");
       captures.set(capture, null);
     }
-    if (record.kind === "replaySummary" && object(record.self)) {
-      // Accept one scoreboard per saved replay. Position-only archives from older clients remain valid.
-      if (replays.has(capture)) throw new Error("Duplicate replay scoreboard.");
-      replays.set(capture, {
-        capture,
-        context: {
+    if (record.kind === "replaySummary" || record.kind === "replayMechanics") {
+      const replay = replays.get(capture) ?? { capture, context: {}, scoreboard: {}, started_at: record.utc as string };
+      if (replay.started_at !== record.utc || (replay.game_key && record.gameKey && replay.game_key !== record.gameKey))
+        throw new Error("Conflicting replay identity.");
+      if (typeof record.gameKey === "string") replay.game_key = record.gameKey;
+      if (record.kind === "replayMechanics") {
+        if (replay.context.mechanics) throw new Error("Duplicate replay mechanics.");
+        replay.context.mechanics = record.counts;
+      } else {
+        if (Object.keys(replay.scoreboard).length) throw new Error("Duplicate replay scoreboard.");
+        replay.scoreboard = record.self as Record<string, unknown>;
+        Object.assign(replay.context, {
           arena: record.Arena, blue: record.BlueCount, durationMs: record.durationMs, orange: record.OrangeCount,
-        },
-        game_key: typeof record.gameKey === "string" ? record.gameKey : undefined,
-        scoreboard: record.self,
-        started_at: record.utc as string,
-      });
+        });
+      }
+      replays.set(capture, replay);
     } else if (record.kind !== "replayPosition") {
       const summary = captures.get(capture) ?? { capture, finished: false, seq: -1 };
       captures.set(capture, summary);

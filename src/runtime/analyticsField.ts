@@ -47,7 +47,8 @@ type LocatedEvent = { at: number; xy: XY; layer: "touches" | "pickups" };
 export type FieldObservations = { slots: Record<string, Slot>; events: Record<string, LocatedEvent> };
 type Cell = [number, number];
 type Layer = "occupancy" | "touches" | "pickups";
-type Route = { at: string; points: [number, number, number][]; source: Source };
+type Route = { at: string; points: [number, number, number][]; source: Source; zoneTrail?: string };
+type TravelPattern = { zones: [number, number, number]; passes: number; recordings: number };
 type Period = "all" | "week" | "month" | "quarter";
 const periods: Period[] = ["all", "week", "month", "quarter"];
 
@@ -61,6 +62,7 @@ export function emptyField() {
     routes: [] as Route[],
     rows,
     touches: [] as Cell[],
+    travel: { patterns: [] as TravelPattern[], sequences: 0 },
   };
 }
 export const newFieldObservations = (): FieldObservations => ({ events: {}, slots: {} });
@@ -210,10 +212,12 @@ export function fieldSummary(data: FieldObservations, until?: number) {
       Math.hypot(p.xy[0] - last.xy[0], p.xy[1] - last.xy[1]) > 3 * dt + 180
     ) {
       start = p.at;
-      active = { at: new Date(start).toISOString(), points: [], source: p.source };
+      active = { at: new Date(start).toISOString(), points: [], source: p.source, zoneTrail: "" };
     }
     const [x, y] = normalize(p.xy, slot.side);
-    active.points.push([p.at - start, Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000]);
+    const px = Math.round(x * 10000) / 10000, py = Math.round(y * 10000) / 10000;
+    active.points.push([p.at - start, px, py]);
+    active.zoneTrail += String(Math.min(2, Math.floor(py * 3)) * 3 + Math.min(2, Math.floor(px * 3)));
     if (active.points.length === 2) routes.push(active);
     prev = slot;
   }
@@ -273,6 +277,56 @@ export async function readAnalyticsFields(
       if (n) f[layer].push([r.cell, n]);
     }
   }
+  // Count movements within continuous minute routes only. Two consecutive observations establish a
+  // zone visit. A one-frame wobble across a boundary does not split a visit or manufacture a return.
+  // Older indexed routes already have normalized positions. Derive their trail from those positions
+  // so existing imports participate immediately. New minutes store the trail when indexed.
+  const { rows: patterns } = await pool.query<{
+    discord_id: string; period: Period; pattern: string; passes: string; recordings: string; sequences: string;
+  }>(
+    `WITH day AS (SELECT ($2::timestamptz AT TIME ZONE 'UTC')::date AS today),
+    routes AS (
+      SELECT m.discord_id,a.capture,a.minute,a.field_routes FROM norm_stats.members m
+      JOIN norm_stats.analytics_minutes a ON a.member_id=m.id
+      WHERE m.guild_id=$1 AND m.link IS NOT NULL AND a.field_routes IS NOT NULL
+        AND a.minute<date_trunc('minute',$2::timestamptz)
+      UNION ALL SELECT p.discord_id,p.capture,date_trunc('minute',$2::timestamptz),p.field_routes
+        FROM jsonb_to_recordset($3::jsonb) p(discord_id text,capture uuid,field_routes jsonb)
+        WHERE p.field_routes IS NOT NULL),
+    visits AS MATERIALIZED (
+      SELECT a.discord_id,a.capture,day.today-(a.minute AT TIME ZONE 'UTC')::date AS age,
+        (SELECT regexp_replace(string_agg(z.hit[1],'' ORDER BY z.n),'([0-8])\\1+','\\1','g')
+         FROM regexp_matches(coalesce(r.value->>'zoneTrail',(
+           SELECT string_agg((least(2, floor((pt.value->>2)::numeric * 3)::int)*3 +
+             least(2, floor((pt.value->>1)::numeric * 3)::int))::text,'' ORDER BY pt.n)
+           FROM jsonb_array_elements(r.value->'points') WITH ORDINALITY pt(value,n)
+         )),'([0-8])\\1+','g') WITH ORDINALITY z(hit,n)) AS zones
+      FROM routes a CROSS JOIN day CROSS JOIN LATERAL jsonb_array_elements(a.field_routes) r(value)),
+    passages AS (
+      SELECT discord_id,capture,age,substring(zones FROM i FOR 3) AS pattern,count(*) AS passes
+      FROM visits CROSS JOIN LATERAL generate_series(1,length(zones)-2) i
+      GROUP BY discord_id,capture,age,pattern),
+    totals AS (
+      SELECT discord_id,period,pattern,sum(passes) AS passes,count(DISTINCT capture) AS recordings,
+        sign((right(pattern,1)::int/3)-(left(pattern,1)::int/3)) AS direction
+      FROM passages CROSS JOIN (VALUES ('all',NULL::int),('week',7),('month',30),('quarter',90)) w(period,days)
+      WHERE days IS NULL OR age<days GROUP BY discord_id,period,pattern),
+    ranked AS (
+      SELECT *,sum(passes) OVER (PARTITION BY discord_id,period) AS sequences,
+        row_number() OVER (PARTITION BY discord_id,period,direction
+          ORDER BY passes DESC,recordings DESC,pattern) AS rank
+      FROM totals)
+    SELECT * FROM ranked WHERE rank<=5 ORDER BY passes DESC,recordings DESC,pattern`,
+    [guild, generatedAt, partial]
+  );
+  for (const r of patterns) {
+    const travel = get(r.discord_id, r.period).travel;
+    travel.sequences = Number(r.sequences);
+    if (Number(r.passes) >= 2) travel.patterns.push({
+      passes: Number(r.passes), recordings: Number(r.recordings),
+      zones: [Number(r.pattern[0]), Number(r.pattern[1]), Number(r.pattern[2])],
+    });
+  }
   // The newest three eligible minutes suffice for the newest three snippets across all four nested periods.
   // Do not select one path per minute: a minute can contain several disconnected sequences.
   const { rows: examples } = await pool.query<{ discord_id: string; routes: Route[]; age: number }>(
@@ -292,7 +346,7 @@ export async function readAnalyticsFields(
     for (const period of periods) {
       if (r.age >= { all: Infinity, month: 30, quarter: 90, week: 7 }[period]) continue;
       const f = get(r.discord_id, period);
-      f.routes.push(...r.routes);
+      for (const { at, points, source } of r.routes) f.routes.push({ at, points, source });
       f.routes.sort((a, b) => b.at.localeCompare(a.at));
       f.routes.splice(3);
     }

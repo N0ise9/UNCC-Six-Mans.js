@@ -21,6 +21,7 @@ require('tsx/cjs');
 const { RocketStats } = require('../../src/runtime/RocketStats.ts');
 const { analyticsPages, buildRocketAnalytics } = require('../../src/runtime/rocketAnalytics.ts');
 const { indexAnalyticsPage } = require('../../src/runtime/analyticsTelemetry.ts');
+const { readRocketPlaystyle } = require('../../src/runtime/rocketPlaystyle.ts');
 const { PrismaStudioManager } = require('../../src/runtime/PrismaStudioManager.ts');
 // This test only accepts the container ID it created and never consumes a configured database URL.
 const adminPassword = randomBytes(24).toString('hex');
@@ -107,7 +108,8 @@ try {
   const replayUtc = records[0].record.utc;
   for (const [seq,record] of [
     [0,{kind:'replayPosition',utc:replayUtc,Arena:'Stadium_P',TeamNum:0,segment:0,Location:{X:0,Y:0,Z:0}}],
-    [2147483647,{kind:'replaySummary',utc:replayUtc,self:{Goals:1}}]
+    [2147483647,{kind:'replaySummary',utc:replayUtc,self:{Goals:1}}],
+    [2147483646,{kind:'replayMechanics',utc:replayUtc,counts:{Whiff:0}}]
   ]) assert.equal(await upload([{capture:randomUUID(),seq,record}]),400,'Replays require a capable batch consumer');
   assert.equal(await upload(records, 'wrong'), 401);
   assert.equal((await call('/v1/admin/pull', {}, token)).status, 401);
@@ -188,7 +190,7 @@ try {
   await testVerifiedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testClaimedHost(RocketStats, database('norm_stats_app', writerPassword), pool);
   await testUsernameBackfill(RocketStats, database('norm_stats_app', writerPassword), pool);
-  await testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages);
+  await testAnalyticsScoreboards(pool, buildRocketAnalytics, analyticsPages, readRocketPlaystyle);
   await testAnalyticsHost(RocketStats, database('norm_stats_app', writerPassword), pool, key,
     indexAnalyticsPage, buildRocketAnalytics, analyticsPages);
   console.info('Private relay and isolated Postgres integration passed.');

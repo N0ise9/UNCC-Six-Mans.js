@@ -38,6 +38,9 @@ const boundedInteger = (max: number, min = 0): Rule =>
 const replayArena: Rule = v => typeof v === "string" && (v === "Unknown" || /^[a-z0-9_]{1,64}_p$/i.test(v));
 const teamCount = boundedInteger(8, 1);
 const replayCounters = fields("Score Goals Shots Assists Saves", boundedInteger(10000000));
+export const replayMechanicNames = ["AirDribble", "DoubleTouch", "Whiff", "OwnGoal", "Flick", "Wavedash",
+  "HalfFlip", "SpeedFlip", "FlipReset"] as const;
+const mechanicCounts = fields(replayMechanicNames.join(" "), boundedInteger(100000));
 const replaySelf: Rule = v => object(v) && Object.keys(replayCounters).some(key => Object.hasOwn(v, key)) &&
   shape(v, { ...replayCounters, TeamNum: team });
 const selfRules = {
@@ -71,6 +74,9 @@ const rules: Record<string, Record<string, Rule>> = {
     .split(" ")) },
   end: { partial: bool, reason: oneOf(["match-ended", "stopped", "disconnected", "identity-changed", "match-changed",
     "left-match", "replay-playback", "player-left", "player-absent"]), winnerTeam: team },
+  replayMechanics: {
+    counts: v => object(v) && Object.keys(v).length > 0 && shape(v, mechanicCounts), gameKey: uuid,
+  },
   replayPosition: {
     Arena: replayArena,
     TeamNum: team,
@@ -90,8 +96,9 @@ const rules: Record<string, Record<string, Rule>> = {
   start: { gameKey: uuid, session: uuid, version: v => v === 1 },
 };
 const required: Record<string, string[]> = {
-  StatfeedEvent: ["stat"], end: ["partial", "reason"], replayPosition: ["TeamNum", "Arena", "Location", "segment"],
-  replaySummary: ["self"], sample: ["self", "game"], start: ["session", "version"],
+  StatfeedEvent: ["stat"], end: ["partial", "reason"], replayMechanics: ["counts"],
+  replayPosition: ["TeamNum", "Arena", "Location", "segment"], replaySummary: ["self"],
+  sample: ["self", "game"], start: ["session", "version"],
 };
 for (const [kind, spec] of Object.entries(rules)) {
   spec.kind = value => value === kind;
@@ -110,5 +117,6 @@ export function validEntry(v: unknown): v is CaptureEntry {
   if (typeof r.kind !== "string" || !Object.hasOwn(rules, r.kind)) return false;
   if (r.kind === "start" && (r.session !== v.capture || v.seq !== 0)) return false;
   if (r.kind === "replaySummary" && v.seq !== 2147483647) return false;
+  if (r.kind === "replayMechanics" && v.seq !== 2147483646) return false;
   return shape(r, rules[r.kind], required[r.kind]);
 }

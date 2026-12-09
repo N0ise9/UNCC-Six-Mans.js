@@ -369,14 +369,58 @@ function carStateText({active, known, observed, exact}) {
   return prefix + number(active,0) + " s confirmed";
 }
 
+const mechanicLabels = {
+  AirDribble:"Air dribbles", DoubleTouch:"Double touches", FlipReset:"Flip resets", Flick:"Flicks",
+  Wavedash:"Wavedashes", HalfFlip:"Half flips", SpeedFlip:"Speed flips", Whiff:"Likely whiffs", OwnGoal:"Possible own goals"
+};
+
+function mechanicsComparison({player,peers,peerLabel,period}) {
+  const reading = (players,key) => {
+    let count = 0, games = 0;
+    for (const profile of players) {
+      const metric = profile.mechanics?.[period]?.[key];
+      if (metric && Number.isSafeInteger(metric.count) && metric.count >= 0 && Number.isSafeInteger(metric.games) && metric.games > 0) {
+        count += metric.count;
+        games += metric.games;
+      }
+    }
+    return {count,games};
+  };
+  const cell = ({count,games}, pooled = false) => {
+    const el = node("td");
+    if (games) {
+      const rate = count > 0 && count/games < .01 ? "<0.01" : number(count/games,2);
+      el.append(node("strong",rate + " / game"),node("small",number(count,0) + " in " + plural(games,pooled ? "player-game" : "game")));
+    } else { el.textContent = "—"; el.setAttribute("aria-label","No measured games"); }
+    return el;
+  };
+  $("mechanics-player").textContent = label(player);
+  $("mechanics-peer").textContent = peerLabel;
+  let measured = false;
+  const rows = Object.entries(mechanicLabels).map(([key,title]) => {
+    const own = reading([player],key), peer = reading(peers,key);
+    if (own.games || peer.games) measured = true;
+    const row = node("tr"), name = node("th",title);
+    name.scope = "row";
+    row.append(name,cell(own),cell(peer,peers.length > 1));
+    return row;
+  });
+  $("mechanics-results").replaceChildren(...rows);
+  $("mechanics-table").hidden = !measured;
+  $("mechanics-coverage").textContent = measured ?
+    "Estimated from saved replay frames. Each rate uses only games with enough data for that mechanic. A dash means no measured games." :
+    "No replay mechanics were measured for these players in this period. Sync a saved replay with the updated companion to see counts for moves and missed attempts.";
+}
+
 function playstyle({player,peers,peerLabel,period}) {
+  mechanicsComparison({player,peers,peerLabel,period});
   boostBandChart({player,peers,peerLabel,period});
   const style = player.styles?.[period];
   const covered = style?.observedSeconds ?? 0;
   const stamp = style?.from && style?.to ? " · " + date(style.from) + " – " + date(style.to) : "";
   $("style-coverage").textContent = covered ? time(covered) + " of live-feed play across " + plural(style.recordings,"recording segment") + stamp +
     ". When a car state has gaps, its card shows how many seconds the game confirmed it was active. Saved replay paths appear in Field map." :
-    "No live car samples for this player in the selected period. Saved replays can still contribute scoreboards and field maps.";
+    "No live car samples for this player in the selected period. Saved replays can still contribute mechanics, scoreboards and field maps.";
   $("style-metrics").replaceChildren(...styleMetrics.map(spec => {
     const item = node("section",undefined,"style-card");
     item.append(node("h3",spec.title,"metric-label"));

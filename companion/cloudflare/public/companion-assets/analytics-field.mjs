@@ -58,6 +58,44 @@ export function fieldRoutes(style) {
       point.slice(1).every(v => Number.isFinite(v) && v >= 0 && v <= 1)));
 }
 
+const pathLayer = layer => layer === "routes" || layer === "travel";
+const zoneLabel = zone => ["Defensive", "Middle", "Attacking"][Math.floor(zone/3)] + " " + ["left","center","right"][zone%3];
+export function travelPatterns(style,direction) {
+  const travel=style?.field?.travel;
+  if (!Number.isSafeInteger(travel?.sequences) || travel.sequences<=0 || !Array.isArray(travel.patterns)) return [];
+  return travel.patterns.filter(({zones:steps,passes,recordings})=>{
+    if (!Array.isArray(steps) || steps.length!==3 || !steps.every(n=>Number.isInteger(n) && n>=0 && n<9) ||
+      steps[0]===steps[1] || steps[1]===steps[2] || !Number.isSafeInteger(passes) || passes<2 || passes>travel.sequences ||
+      !Number.isSafeInteger(recordings) || recordings<1 || recordings>passes) return false;
+    const delta=Math.floor(steps[2]/3)-Math.floor(steps[0]/3);
+    return direction==="all" || direction===(delta===0 ? "level" : delta>0 ? "up" : "back");
+  }).slice(0,5);
+}
+
+// Connect centers of visited zones. Offset opposing arrows so an out-and-back passage stays legible.
+function drawPattern(ctx,steps,sx,sy,width) {
+  const centers=steps.map(n=>[sx((n%3+.5)/3),sy((Math.floor(n/3)+.5)/3)]);
+  const radius=Math.max(9,width*.034);
+  for (let i=1;i<centers.length;i++) {
+    const [x,y]=centers[i-1], [ex,ey]=centers[i], distance=Math.hypot(ex-x,ey-y);
+    const dx=(ex-x)/distance,dy=(ey-y)/distance;
+    const offset=steps[0]===steps[2] ? radius*.56 : 0;
+    const ax=ex-dx*(radius+3)-dy*offset,ay=ey-dy*(radius+3)+dx*offset;
+    ctx.strokeStyle=i===1 ? "#8bcad2" : "#ccf76e";ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=3;
+    ctx.beginPath();ctx.moveTo(x+dx*(radius+3)-dy*offset,y+dy*(radius+3)+dx*offset);
+    ctx.lineTo(ax,ay);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(ax,ay);ctx.lineTo(ax-dx*10-dy*5,ay-dy*10+dx*5);
+    ctx.lineTo(ax-dx*10+dy*5,ay-dy*10-dx*5);ctx.closePath();ctx.fill();
+  }
+  for (const [index,[x,y]] of centers.entries()) {
+    if (index===2 && steps[0]===steps[2]) continue;
+    const label=index===0 && steps[0]===steps[2] ? "1,3" : String(index+1);
+    ctx.beginPath();ctx.arc(x,y,radius,0,Math.PI*2);ctx.fillStyle="#13221a";ctx.fill();
+    ctx.strokeStyle="#d6e8ce";ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle="#edf5df";
+    ctx.font="bold "+Math.round(radius*.95)+"px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(label,x,y);
+  }
+}
+
 export function defaultLayer(styles) {
   for (const key of Object.keys(layers)) if (fieldGrid(styles,key).total) return key;
   return "occupancy";
@@ -109,6 +147,7 @@ export function boostBandChart({player,peers,peerLabel,period}) {
 export function fieldView() {
   const canvas = $("field-pitch");
   let model, activeCell=0, chosenLayer=null, selectedRoute=0, pointIndex=0, oldSelection="", geometry;
+  let direction="all", selectedPattern=0;
 
   function draw() {
     if (!model || $("field").hidden || $("pitch-figure").hidden) return;
@@ -129,7 +168,7 @@ export function fieldView() {
     for (let row=0;row<rows;row+=2) {
       ctx.fillStyle="#1e2d26";ctx.fillRect(x,sy((row+1)/rows),w,h/rows);
     }
-    if (model.layer !== "routes") {
+    if (!pathLayer(model.layer)) {
       const peak = model.own.cells[model.own.peak];
       model.own.cells.forEach((count,id) => {
         if (!count) return;
@@ -146,7 +185,11 @@ export function fieldView() {
     ctx.fillStyle="rgba(223,238,208,.7)";ctx.beginPath();ctx.arc(sx(.5),sy(.5),2,0,Math.PI*2);ctx.fill();
     ctx.setLineDash([3,5]);ctx.strokeStyle="rgba(223,238,208,.27)";
     line(x,sy(1/3),x+w,sy(1/3));line(x,sy(2/3),x+w,sy(2/3));ctx.setLineDash([]);
-    if (model.layer === "routes") {
+    if (model.layer === "travel") {
+      ctx.setLineDash([3,5]);
+      for (const lane of [1/3,2/3]) line(sx(lane),y,sx(lane),y+h);
+      ctx.setLineDash([]);drawPattern(ctx,model.patterns[selectedPattern].zones,sx,sy,w);
+    } else if (model.layer === "routes") {
       const pts=model.routes[selectedRoute].points;
       const path=(last,color,size)=>{
         ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=size;ctx.lineJoin="round";ctx.lineCap="round";
@@ -169,7 +212,11 @@ export function fieldView() {
   }
 
   function updateInspection() {
-    if (model.layer === "routes") {
+    if (model.layer === "travel") {
+      const pattern=model.patterns[selectedPattern];
+      $("field-inspect").textContent=pattern.zones.map(zoneLabel).join(" → ")+" · "+
+        plural(pattern.passes,"passage")+" across "+plural(pattern.recordings,"recording")+".";
+    } else if (model.layer === "routes") {
       const route=model.routes[selectedRoute], [ms,x,y]=route.points[pointIndex];
       $("field-elapsed").textContent=elapsed(ms)+" / "+elapsed(route.points.at(-1)[0]);
       $("field-step").setAttribute("aria-valuetext",elapsed(ms)+" elapsed, "+cellName(cellAt(x,y)));
@@ -192,7 +239,7 @@ export function fieldView() {
   }
 
   function cellTable() {
-    if (!model || model.layer==="routes" || !$("field-values").open) return;
+    if (!model || pathLayer(model.layer) || !$("field-values").open) return;
     $("field-table-caption").textContent=layers[model.layer].title+" by field cell. Row 1 is nearest the own goal.";
     const header=element("tr");
     for (const title of ["Row",...Array.from({length:columns},(_,i)=>columnName(i))]) {
@@ -210,7 +257,7 @@ export function fieldView() {
 
   function thirdChart() {
     const {own,peer,player,peerLabel,layer}=model;
-    $("zone-caption").textContent="Share of mapped " + layers[layer === "routes" ? "occupancy" : layer].unit +
+    $("zone-caption").textContent="Share of mapped " + layers[pathLayer(layer) ? "occupancy" : layer].unit +
       "s in each third, pooled over the selected period.";
     const legend=$("zone-legend");
     legend.replaceChildren(element("span",player.name),element("span",peerLabel));
@@ -221,22 +268,26 @@ export function fieldView() {
   function render(state) {
     const {player,peers,peerLabel,period}=state, style=player.styles?.[period];
     const layer=chosenLayer ?? defaultLayer([style]);
-    const key=layer==="routes" ? "occupancy" : layer;
+    const key=pathLayer(layer) ? "occupancy" : layer;
     const own=fieldGrid([style],key), peer=fieldGrid(peers.map(p=>p.styles?.[period]),key),routes=fieldRoutes(style);
     const signature=JSON.stringify([player.id,period,layer]);
     const changed=signature!==oldSelection;
     oldSelection=signature;
-    model={...state,own,peer,routes,layer};
+    const patterns=travelPatterns(style,direction);
+    model={...state,own,peer,routes,layer,patterns};
     if (changed || activeCell>=fieldSize) activeCell=own.peak;
     if (changed || selectedRoute>=routes.length) selectedRoute=0;
+    if (changed || selectedPattern>=patterns.length) selectedPattern=0;
     $("field-layer").value=layer;
-    $("field-description").textContent=layer==="routes" ? "Follow one continuous stretch of recorded car positions. Both teams attack toward the top." :
+    $("field-description").textContent=layer==="travel" ? "See the three-zone paths this player repeats. Arrows connect zones in order of travel. Both teams attack toward the top." :
+      layer==="routes" ? "Follow one of the latest continuous stretches of recorded car positions. Both teams attack toward the top." :
       layers[layer].description+" Both teams attack toward the top.";
-    const hasData=layer==="routes" ? routes.length>0 : own.total>0;
+    const hasData=layer==="travel" ? patterns.length>0 : layer==="routes" ? routes.length>0 : own.total>0;
     $("pitch-figure").hidden=!hasData;$("field-empty").hidden=hasData;
     $("route-controls").hidden=layer!=="routes" || !routes.length;
-    $("field-scale").hidden=layer==="routes";
-    $("field-help").hidden=layer==="routes";
+    $("travel-controls").hidden=layer!=="travel";
+    $("field-scale").hidden=pathLayer(layer);
+    $("field-help").hidden=pathLayer(layer);
     const coverage=key==="occupancy" ? plural(own.total,"mapped second")+"."+
       (own.known ? " Live positions cover "+plural(style?.field?.liveSeconds ?? 0,"second")+" out of "+
         plural(own.known,"active car second")+" observed live." : "")+
@@ -245,8 +296,26 @@ export function fieldView() {
     const overlap=key==="occupancy" && style?.field?.liveSeconds>0 && style?.field?.replaySeconds>0 ?
       " If a replay overlaps a live recording, both recordings can contribute a sample for that second." : "";
     $("field-coverage").textContent=coverage+overlap+" The map needs a usable location, team side and a supported arena.";
-    $("field-values").hidden=layer==="routes";
+    $("field-values").hidden=pathLayer(layer);
     thirdChart();
+    if (layer==="travel") {
+      const total=style?.field?.travel?.sequences ?? 0;
+      $("travel-detail").textContent=plural(total,"three-zone passage")+" observed in this period. Each zone requires two consecutive position samples. Paths are ranked by repeat count.";
+      $("travel-patterns").replaceChildren(...patterns.map((pattern,i)=>{
+        const li=element("li"),button=element("button");button.type="button";
+        button.setAttribute("aria-pressed",String(i===selectedPattern));button.dataset.pattern=String(i);
+        button.append(element("strong",pattern.zones.map(zoneLabel).join(" → ")),
+          element("small",plural(pattern.passes,"passage")+" · "+percent(pattern.passes,total)+" of all passages"));
+        li.append(button);return li;
+      }));
+      if (!hasData) {
+        $("field-empty").querySelector("h3").textContent="No repeated path in this view";
+        $("field-empty-detail").textContent="A path appears after the same three-zone sequence is recorded twice. Choose another direction, time range or player, or open Recorded rotation paths to see individual stretches.";
+        return;
+      }
+      canvas.tabIndex=-1;canvas.setAttribute("aria-label","Typical travel path through three zones, own goal at the bottom");
+      updateInspection();return;
+    }
     const noun=layer==="occupancy" ? "car positions" : layer==="routes" ? "continuous rotation paths" : layers[layer].unit+" locations";
     if (!hasData) {
       const empty=$("field-empty");empty.querySelector("h3").textContent="No mapped "+noun;
@@ -269,14 +338,14 @@ export function fieldView() {
   }
 
   canvas.addEventListener("pointerdown",event=>{
-    if (!model || model.layer==="routes" || !geometry) return;
+    if (!model || pathLayer(model.layer) || !geometry) return;
     const rect=canvas.getBoundingClientRect(), {x,y,w,h}=geometry;
     const px=(event.clientX-rect.left-x)/w, py=1-(event.clientY-rect.top-y)/h;
     if (px<0 || px>1 || py<0 || py>1) return;
     activeCell=cellAt(px,py);updateInspection();
   });
   canvas.addEventListener("keydown",event=>{
-    if (!model || model.layer==="routes") return;
+    if (!model || pathLayer(model.layer)) return;
     const row=Math.floor(activeCell/columns),col=activeCell%columns;
     switch(event.key) {
       case "ArrowUp": activeCell=Math.min(rows-1,row+1)*columns+col;break;
@@ -290,6 +359,14 @@ export function fieldView() {
     event.preventDefault();updateInspection();
   });
   $("field-route").addEventListener("change",()=>{selectedRoute=Number($("field-route").value);updateRoute();});
+  $("travel-direction").addEventListener("change",()=>{direction=$("travel-direction").value;selectedPattern=0;render(model);});
+  $("travel-patterns").addEventListener("click",event=>{
+    const button=event.target.closest("button[data-pattern]");
+    if (!button) return;
+    selectedPattern=Number(button.dataset.pattern);
+    for (const choice of $("travel-patterns").querySelectorAll("button")) choice.setAttribute("aria-pressed",String(choice===button));
+    updateInspection();
+  });
   $("field-step").addEventListener("input",()=>{pointIndex=Number($("field-step").value);updateInspection();});
   $("field-layer").addEventListener("change",()=>{chosenLayer=$("field-layer").value;render(model);});
   $("field-values").addEventListener("toggle",cellTable);

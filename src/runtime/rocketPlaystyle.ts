@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { Pool } from "pg";
 import { type CaptureEntry, object, validEntry } from "../services/companionProtocol";
+import { readAnalyticsMechanics } from "./analyticsMechanics";
 
 const unzip = promisify(gunzip);
 const maxPacked = 2 * 1024 * 1024;
@@ -49,7 +50,8 @@ export class RocketPlaystyleWindow {
 
   observe(entry: CaptureEntry): void {
     const { capture, record, seq } = entry;
-    if (record.kind === "replayPosition" || record.kind === "replaySummary") return;
+    if (record.kind === "replayPosition" || record.kind === "replaySummary" || record.kind === "replayMechanics")
+      return;
     this.recordings.add(capture);
     if (record.kind === "start") this.starts.add(capture);
     if (record.kind === "end") this.ends.set(capture, record.partial === true);
@@ -164,9 +166,7 @@ export class RocketPlaystyleWindow {
   }
 }
 
-export type PlaystyleEvidence = ReturnType<RocketPlaystyleWindow["summary"]>;
-
-export async function readRocketPlaystyle(pool: Pool, guild: string, user: string): Promise<PlaystyleEvidence> {
+async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
   const window = new RocketPlaystyleWindow();
   const archives = await pool.query<{ data: Buffer | null }>(
     `
@@ -209,10 +209,23 @@ export async function readRocketPlaystyle(pool: Pool, guild: string, user: strin
     `
     SELECT r.capture, r.seq, r.payload AS record FROM norm_stats.records r
     JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2
-      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary')
+      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary','replayMechanics')
     ORDER BY (r.payload->>'utc')::timestamptz DESC, r.capture, r.seq DESC LIMIT 2000`,
     [guild, user]
   );
   for (const entry of legacy.rows) if (validEntry(entry)) window.observe(entry);
   return window.summary("recent legacy records");
 }
+
+export async function readRocketPlaystyle(pool: Pool, guild: string, user: string) {
+  const [live, mechanics] = await Promise.all([
+    readRecentPlaystyle(pool, guild, user),
+    readAnalyticsMechanics(pool, guild, new Date().toISOString(), user),
+  ]);
+  const measured = mechanics.get(user)?.all ?? {};
+  const lifetimeReplayMechanics = Object.fromEntries(Object.entries(measured).map(([key, { count, games }]) =>
+    [key, { count, measuredGames: games, perGame: Number((count / games).toPrecision(3)) }]));
+  return { ...live, lifetimeReplayMechanics };
+}
+
+export type PlaystyleEvidence = Awaited<ReturnType<typeof readRocketPlaystyle>>;

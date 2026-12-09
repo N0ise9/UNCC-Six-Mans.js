@@ -191,6 +191,32 @@ export async function testFieldAnalytics({admin, writer, migrate, indexAnalytics
     assert.equal(count(stats.week.field.occupancy),2);
     assert.equal(count(stats.week.field.touches),1);
     assert.deepEqual(stats.week.field.routes.map(r => r.points.length),[2]);
+    const tripsMember=randomUUID(), tripsUser='150000000000000009', tripsCapture=randomUUID();
+    await player(tripsMember,away,tripsUser);
+    const trip=(capture,age,offset,ys,team=0)=>ys.map((y,i)=>sample(capture,offset+i,age,(offset+i)*1000,
+      {TeamNum:team,Position:position(0,team===1 ? -y : y)}));
+    const up=[-2200,-2200,0,0,2200,2200], back=[...up].reverse();
+    // Day nine exercises the old stored route shape. The newer trip includes one-frame boundary jitter.
+    const historicTrip=randomUUID();
+    await archive(tripsMember,trip(historicTrip,9,1,up));
+    const today=[...trip(tripsCapture,1,1,[-2200,-2200,0,-2200,-2200,0,0,2200,2200],1),
+      ...trip(tripsCapture,1,15,back,1),...trip(tripsCapture,1,25,back,1)];
+    await archive(tripsMember,today);
+    await archive(tripsMember,today);
+    await archive(tripsMember,trip(randomUUID(),2,1,up));
+    await archive(tripsMember,trip(randomUUID(),2,10,[-2200,-2200,0,0]));
+    await archive(tripsMember,trip(randomUUID(),2,14,[2200,2200]));
+    await drain();
+    await writer.query(`UPDATE norm_stats.analytics_minutes SET field_routes=(
+      SELECT jsonb_agg(value-'zoneTrail') FROM jsonb_array_elements(field_routes))
+      WHERE member_id=$1 AND capture=$2`,[tripsMember,historicTrip]);
+    const tripStats=(await buildRocketAnalytics(writer,away)).players.find(p=>p.id===tripsUser).styles;
+    assert.deepEqual(tripStats.week.field.travel,{sequences:4,patterns:[
+      {zones:[1,4,7],passes:2,recordings:2},{zones:[7,4,1],passes:2,recordings:1}]});
+    assert.deepEqual(tripStats.month.field.travel,{sequences:5,patterns:[
+      {zones:[1,4,7],passes:3,recordings:3},{zones:[7,4,1],passes:2,recordings:1}]});
+    assert.deepEqual(stats.week.field.travel,{sequences:0,patterns:[]});
+    assert.ok(tripStats.all.field.routes.every(r=>!Object.hasOwn(r,'zoneTrail')));
     console.info('Rocket League field analytics passed populated-schema upgrade, both feed formats, rotation continuity and server isolation.');
   } finally {
     await admin.query('DELETE FROM norm_stats.members WHERE guild_id=ANY($1::text[])',[[guild,away]]);

@@ -1,3 +1,5 @@
+mod mechanics;
+
 use boxcars::{Attribute, HeaderProp, RemoteId, RigidBody, Vector3f};
 use serde_json::{Value, json};
 use std::{
@@ -289,15 +291,41 @@ fn run() -> Result<(), u8> {
     let mut last: Option<(i64, bool, Vector3f)> = None;
     let mut segment = 0;
     let mut too_long = false;
-    let mut sample = |v: &dyn ProcessorView, frame: &boxcars::Frame, _: usize, _: f32| {
+    let expected_goals = match header(&replay, "Goals") {
+        Some(HeaderProp::Array(rows)) => Some(rows.len()),
+        _ => None,
+    };
+    // Skip expensive inference on exceptionally long or non-soccar recordings.
+    // Their positions and scoreboards still follow the ordinary import path.
+    let mut mechanics = (paired.is_some()
+        && replay.game_type.ends_with("Replay_Soccar_TA")
+        && !frames.is_empty()
+        && frames.len() <= 100_000)
+        .then(|| {
+            mechanics::Mechanics::new(
+                replay
+                    .objects
+                    .iter()
+                    .any(|key| key == "TAGame.Car_TA:DodgesRefreshedCounter"),
+                expected_goals,
+            )
+        })
+        .flatten();
+    let mut sample = |v: &dyn ProcessorView, frame: &boxcars::Frame, index: usize, _: f32| {
         let next = Ok(TimeAdvance::NextFrame);
         let Some(player) = paired.as_ref() else {
             return next;
         };
         let time = frame.time;
         if !time.is_finite() || time < 0. || time > 21600. {
+            mechanics = None;
             last = None;
             return next;
+        }
+        if let Some(detector) = &mut mechanics
+            && detector.frame(v, frame, index, player).is_none()
+        {
+            mechanics = None;
         }
         for (key, value) in [
             ("Score", v.get_player_match_score(player)),
@@ -420,6 +448,7 @@ fn run() -> Result<(), u8> {
         // independently attributable header when the processor did not finish.
         points.clear();
         summary = json!({});
+        mechanics = None;
         team_sizes = [[0; 9]; 9];
     }
     if let Some(row) = header_row {
@@ -459,6 +488,9 @@ fn run() -> Result<(), u8> {
     }
     let mut output = json!({"id":match_id,"date":date,"startEpoch":epoch,"durationMs":duration,"arena":arena,"points":points,
         "summary": summary, "matchGuid": if ambiguous_guid {None} else {game_guid}});
+    if let Some(counts) = mechanics.and_then(|detector| detector.finish(paired.as_ref()?)) {
+        output["mechanics"] = counts;
+    }
     if let Some((_, blue, orange)) = team_sizes
         .iter()
         .enumerate()
