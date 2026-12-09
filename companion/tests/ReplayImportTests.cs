@@ -110,7 +110,7 @@ namespace NormCompanion
             var examinedFile = new FileInfo(examined);
             string examinedRevision = ReplayPreferenceFile.Hash(examinedFile.FullName.ToUpperInvariant() + "|" +
                 examinedFile.Length.ToString(CultureInfo.InvariantCulture) + "|" + examinedFile.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
-            ReplayPreferenceFile.Write(Path.Combine(scope,"mechanics-receipts",examinedRevision),"Replay stats and mechanics queued for sync.");
+            ReplayPreferenceFile.Write(Path.Combine(scope,"pickup-receipts",examinedRevision),"Replay stats and boost pickups queued for sync.");
             int calls = 0;
             Func<ReplayImporter> open = () => new ReplayImporter(profile,folder,()=>player,()=>device,
                 (id,pair,json)=>"Scoreboard queued for sync.",(id,path,token)=>{
@@ -118,9 +118,9 @@ namespace NormCompanion
                     Interlocked.Increment(ref calls); return "{}";
                 },TimeSpan.FromMilliseconds(40));
             using (var importer = open())
-                Until(()=>File.Exists(Path.Combine(scope,"pickup-receipts",revision)) &&
-                    File.Exists(Path.Combine(scope,"pickup-receipts",scoredRevision)) &&
-                    File.Exists(Path.Combine(scope,"pickup-receipts",examinedRevision)));
+                Until(()=>File.Exists(Path.Combine(scope,"coaching-receipts",revision)) &&
+                    File.Exists(Path.Combine(scope,"coaching-receipts",scoredRevision)) &&
+                    File.Exists(Path.Combine(scope,"coaching-receipts",examinedRevision)));
             using (var importer = open()) { importer.Refresh(); Thread.Sleep(140); }
             if (calls != 3 || !File.Exists(unrelated)) throw new Exception("Previously imported replays were not upgraded exactly once.");
         }

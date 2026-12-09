@@ -742,6 +742,10 @@ export class GuildRuntimeManager {
       } else if (action === "pair") {
         const code = await this.rocketStats.pair(guildId, interaction.user.id, interaction.user.username);
         reply = `Paste this private pairing code into Norm Companion App.\n\`\`\`\n${code}\n\`\`\``;
+      } else if (action === "seriesgame") {
+        reply = await this.rocketStats.linkSeriesGame(
+          guildId, interaction.user.id, interaction.options.getInteger("game", true),
+          interaction.options.getString("recording"), interaction.options.getString("series"));
       } else if (action === "analytics") {
         const url = await this.rocketStats.openAnalytics(guildId, interaction.user.id);
         reply = "Open your server’s Rocket League dashboard. This personal link can be used once.";
@@ -1678,6 +1682,12 @@ export class GuildRuntimeManager {
       .then((activeMatchMessage) => {
         if (activeMatchMessage) {
           this.bindMatchMessage(context, activeMatch.blue.players[0]!.matchId, activeMatchMessage.id);
+          if (context.config.rocketLeagueStats && this.rocketStats.configured) {
+            const players = [...activeMatch.blue.players, ...activeMatch.orange.players].map(p => p.id);
+            void this.rocketStats.recordSeriesRoster(
+              context.guildId, activeMatchMessage.id, players, activeMatchMessage.createdAt
+            ).catch(() => console.warn("Could not save the roster for Rocket League series review."));
+          }
         }
       })
       .catch((error) => {
@@ -1700,6 +1710,9 @@ export class GuildRuntimeManager {
 
   private closeMatchMessage(context: GuildContext, matchId: string, messageId: string): void {
     context.surfaceRegistry.close(messageId, "match");
+    if (context.config.rocketLeagueStats && this.rocketStats.configured)
+      void this.rocketStats.closeSeriesRoster(context.guildId, messageId)
+        .catch(() => console.warn("Could not close the Rocket League series review window."));
     try {
       context.config = context.configStore.updateMatchMessage(
         context.guildId, matchId, messageId, true, context.config

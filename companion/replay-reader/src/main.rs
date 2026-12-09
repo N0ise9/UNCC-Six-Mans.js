@@ -1,4 +1,5 @@
 mod boost;
+mod coaching;
 mod mechanics;
 
 use boxcars::{Attribute, HeaderProp, RemoteId, RigidBody, Vector3f};
@@ -298,6 +299,12 @@ fn run() -> Result<(), u8> {
     };
     let geometry = ArenaGeometry::for_replay_headers(&replay.properties);
     let mut boosts = boost::ReplayBoost::new(geometry.as_ref());
+    let mut coaching = coaching::Coaching::default();
+    let overtime_key = replay
+        .objects
+        .iter()
+        .position(|s| s == "TAGame.GameEvent_Soccar_TA:bOverTime");
+    let mut overtime = None;
     let mut traversed = false;
     // Skip expensive inference on exceptionally long or non-soccar recordings.
     // Their positions and scoreboards still follow the ordinary import path.
@@ -356,6 +363,30 @@ fn run() -> Result<(), u8> {
                     "MatchEnded" | "PostMatch" | "GameOver" | "Ended"
                 )
             });
+        let active = !after_match
+            && v.get_game_state().is_none()
+            && !matches!(v.get_ball_has_been_hit(), Ok(false));
+        let touches = mechanics.as_ref().map(|m| m.touches()).unwrap_or_default();
+        if let Some((actor, _)) = overtime
+            && frame.deleted_actors.contains(&actor)
+        {
+            overtime = None;
+        }
+        for change in &frame.updated_actors {
+            if Some(usize::from(change.object_id)) == overtime_key
+                && let Attribute::Boolean(value) = change.attribute
+            {
+                overtime = Some((change.actor_id, value));
+            }
+        }
+        coaching.frame(
+            v,
+            player,
+            time,
+            active,
+            touches,
+            overtime.map(|(_, value)| value),
+        );
         if !after_match
             && v.get_game_state().is_none()
             && !v.current_frame_boost_pad_events().is_empty()
@@ -364,6 +395,13 @@ fn run() -> Result<(), u8> {
             let has_car = v.get_normalized_player_rigid_body(player).is_ok();
             for event in v.current_frame_boost_pad_events() {
                 boosts.observe(event, player, team, has_car);
+                if active
+                    && has_car
+                    && let Some(blue) = team
+                    && let Some((x, y, big)) = boosts.located_pickup(event, player)
+                {
+                    coaching.pickup(event.time, blue, x, y, big);
+                }
             }
         }
         if too_long
@@ -469,7 +507,10 @@ fn run() -> Result<(), u8> {
     }
     let has_score = COUNTERS.iter().any(|key| summary.get(key).is_some());
     let boost = traversed.then(|| boosts.finish()).flatten();
-    let counts = mechanics.and_then(|detector| detector.finish(paired.as_ref()?));
+    let counts = mechanics.and_then(|detector| detector.finish(paired.as_ref()?, &mut coaching));
+    let coaching = (traversed && !too_long && replay.game_type.ends_with("Replay_Soccar_TA"))
+        .then(|| coaching.finish(expected_goals))
+        .flatten();
     if too_long {
         points.clear();
     }
@@ -509,6 +550,9 @@ fn run() -> Result<(), u8> {
     if let Some(boost) = boost {
         output["boost"] = boost;
     }
+    if let Some(rows) = coaching {
+        output["coaching"] = json!(rows);
+    }
     if let Some((_, blue, orange)) = team_sizes
         .iter()
         .enumerate()
@@ -524,6 +568,10 @@ fn run() -> Result<(), u8> {
         output["OrangeCount"] = json!(orange);
     }
     let mut bytes = serde_json::to_vec(&output).map_err(|_| UNSUPPORTED)?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        output.as_object_mut().unwrap().remove("coaching");
+        bytes = serde_json::to_vec(&output).map_err(|_| UNSUPPORTED)?;
+    }
     if bytes.len() > 16 * 1024 * 1024 {
         if !has_score && output.get("boost").is_none() && output.get("mechanics").is_none() {
             return Err(LIMIT);

@@ -42,6 +42,19 @@ const padCoordinate = boundedInteger(10000, -10000);
 const padSites: Rule = v => Array.isArray(v) && v.length <= 128 && v.every(p => Array.isArray(p) && p.length === 4
   && team(p[0]) && padCoordinate(p[1]) && padCoordinate(p[2]) && pickupCount(p[3]) && p[3] > 0);
 const replayCounters = fields("Score Goals Shots Assists Saves", boundedInteger(10000000));
+const coachFields: Record<string, Record<string, Rule>> = {
+  clock: { boost: boundedInteger(100), overtime: bool, seconds: boundedInteger(21600) },
+  goal: { TeamNum: team },
+  kickoff: { TeamNum: team, nextShotTeam: team, nextTeam: team, role: oneOf(["taker", "cheat", "boost", "other"]) },
+  pickup: { Location: vector, TeamNum: team, pad: oneOf(["big", "small"]) },
+  shot: { Location: vector, TeamNum: team, scored: bool },
+  start: { exactStart: bool, sharedGame: v => typeof v === "string" && /^[0-9a-f]{64}$/.test(v) },
+  touch: { Location: vector, TeamNum: team, nextTeam: team },
+};
+const coachRequired: Record<string,string[]> = {
+  clock: ["seconds"], goal: ["TeamNum"], kickoff: ["TeamNum", "role"], pickup: ["TeamNum", "Location", "pad"],
+  shot: ["TeamNum"], start: ["exactStart"], touch: ["TeamNum", "Location"],
+};
 export const replayMechanicNames = ["AirDribble", "DoubleTouch", "Whiff", "OwnGoal", "Flick", "Wavedash",
   "HalfFlip", "SpeedFlip", "FlipReset"] as const;
 const mechanicCounts = fields(replayMechanicNames.join(" "), boundedInteger(100000));
@@ -120,6 +133,15 @@ export function validEntry(v: unknown): v is CaptureEntry {
   if (!object(v) || !uuid(v.capture) || typeof v.seq !== "number" || !Number.isSafeInteger(v.seq)
     || v.seq < 0 || v.seq > 2147483647 || !object(v.record)) return false;
   const r = v.record;
+  if (r.kind === "replayCoach") {
+    const event = r.event;
+    if (typeof event !== "string" || !Object.hasOwn(coachFields, event) ||
+        v.seq < 1000000000 || v.seq > 1000016000) return false;
+    if ((event === "start") !== (v.seq === 1000000000) || (event === "start" && r.ms !== 0)) return false;
+    const spec = { event: (e: unknown) => e === event, kind: (k: unknown) => k === "replayCoach",
+      ms: boundedInteger(21600000), utc, ...coachFields[event] };
+    return shape(r, spec, ["kind", "event", "utc", "ms", ...coachRequired[event]]);
+  }
   if (typeof r.kind !== "string" || !Object.hasOwn(rules, r.kind)) return false;
   if (r.kind === "start" && (r.session !== v.capture || v.seq !== 0)) return false;
   if (r.kind === "replaySummary" && v.seq !== 2147483647) return false;

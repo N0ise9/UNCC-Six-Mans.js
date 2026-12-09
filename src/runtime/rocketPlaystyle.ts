@@ -208,7 +208,7 @@ async function readRecentPlaystyle(pool: Pool, guild: string, user: string) {
     `
     SELECT r.capture, r.seq, r.payload AS record FROM norm_stats.records r
     JOIN norm_stats.members m ON m.id=r.member_id WHERE m.guild_id=$1 AND m.discord_id=$2
-      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary','replayMechanics','replayBoost')
+      AND r.payload->>'kind' NOT IN ('replayPosition','replaySummary','replayMechanics','replayBoost','replayCoach')
     ORDER BY (r.payload->>'utc')::timestamptz DESC, r.capture, r.seq DESC LIMIT 2000`,
     [guild, user]
   );

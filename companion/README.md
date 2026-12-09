@@ -22,6 +22,10 @@ Choose a player and compare them with a teammate or the rest of the server. Swit
 
 The **Play style** tab uses one active car sample per recorded second. Rocket League can omit car states such as boosting or supersonic. The dashboard shows confirmed active seconds and missing coverage for those recordings. Boost and contact cards describe the selected player’s measurements. A pad-routing drill requires at least two minutes of boost readings on each side covering at least 80% of observed time, with the player below 25 boost for at least a quarter of their readings and ten percentage points more often than the comparison. The **What if?** tab lets you vary shot volume, conversion or low-boost time over a fixed amount of play.
 
+Choose **Open replay review** on the overview to see up to three examples of a finding. The mini-pitches show the player and ball moving toward the right-hand attacking goal. Use the game clock when available, or the displayed replay offset to find a play in your saved replay. Choose a time range and team size to compare defensive returns, clearances, boost routes, kickoffs, or shots across up to 12 recent games. Each percentage shows how many observations had a known outcome. New companion versions can enrich previously imported replays that are still available locally.
+
+**Observed teammate chemistry** uses matching same-team recordings from players who sync to this Discord server. Whole-team coverage requires every teammate to be observed. For **Best-of-five adjustments**, run `/rl seriesgame game:1` to list your synced replays from your latest Norm series. Run it again with your chosen recording ID. Use the optional `series` field for an earlier match post. Repeat with each game's actual number, even when the series ended early. You can correct a label by assigning the recording again. The roster must have been recorded while the feature was enabled and you were paired. Official results still come from the manual match buttons.
+
 Norm builds reports from PostgreSQL when someone opens the dashboard. The relay reuses a report for five minutes. If a browser session expires, open a new link from the app or Discord. Local-only recordings stay on the player's PC.
 
 **Disconnect** stops future uploads and clears pending uploads on the device. Use `/rl unlink` to revoke the server grant and delete the stored stats for that member in that guild. Switching players clears the previous device pairing. One companion can be paired with one guild at a time.
@@ -68,6 +72,8 @@ The init scripts run on first boot with an empty stats volume. For an existing s
 Get-Content -Raw companion/database/07-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/08-field-analytics.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/09-replay-scoreboards.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/10-coaching.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/11-coach-series.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.

@@ -39,7 +39,7 @@ namespace NormCompanion
         private Device device;
         private string receiptCursor;
         private string owner, capture;
-        private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck, nextMechanicsCheck, nextBoostCheck;
+        private DateTime nextUpload, lastReceipt, retryAfter, nextSummaryCheck, nextMechanicsCheck, nextBoostCheck, nextCoachingCheck;
         private bool pairing, disposed;
         private int nextReplayLane;
         private string message = "Private sync is off.";
@@ -390,9 +390,10 @@ namespace NormCompanion
             // Reserve room for live and position traffic while older hosts catch up on optional formats.
             int mechanicsPending = queue.Sent.Count(CaptureOutbox.IsReplayMechanics);
             int boostPending = queue.Sent.Count(CaptureOutbox.IsReplayBoost);
-            int extraPending = queue.Sent.Count(CaptureOutbox.IsReplaySummary) + mechanicsPending + boostPending;
+            int coachingPending = queue.Sent.Count(CaptureOutbox.IsReplayCoaching);
+            int extraPending = queue.Sent.Count(CaptureOutbox.IsReplaySummary) + mechanicsPending + boostPending + coachingPending;
             string prefix = Path.Combine(directory, active.Id + "-replay-");
-            string[] tags = {"summary-", "", "mechanics-", "pads-"};
+            string[] tags = {"summary-", "", "mechanics-", "pads-", "review-"};
             for (int offset = 0; offset < tags.Length; offset++)
             {
                 int lane = (nextReplayLane + offset) % tags.Length;
@@ -400,6 +401,7 @@ namespace NormCompanion
                 if (lane == 0 && now < nextSummaryCheck) continue;
                 if (lane == 2 && (now < nextMechanicsCheck || mechanicsPending >= 2)) continue;
                 if (lane == 3 && (now < nextBoostCheck || boostPending >= 2)) continue;
+                if (lane == 4 && (now < nextCoachingCheck || coachingPending >= 2)) continue;
                 string tag = tags[lane];
                 // The capture UUID starts with a lowercase hexadecimal digit on every lane.
                 string ready = queue.Ready.GetViewBetween(prefix + tag + "0", prefix + tag + "g").Min;
@@ -569,6 +571,12 @@ namespace NormCompanion
                 }
                 if ((int)reply.StatusCode == 404 || (int)reply.StatusCode == 405 || (int)reply.StatusCode == 426)
                 {
+                    if (uploadPath != null && CaptureOutbox.IsReplayCoaching(uploadPath))
+                    {
+                        nextCoachingCheck = DateTime.UtcNow.AddMinutes(15);
+                        message = "Replay coaching events are queued until the relay supports them.";
+                        return false;
+                    }
                     if (uploadPath != null && CaptureOutbox.IsReplayBoost(uploadPath))
                     {
                         nextBoostCheck = DateTime.UtcNow.AddMinutes(15);
@@ -613,7 +621,8 @@ namespace NormCompanion
         {
             var body = new ByteArrayContent(CaptureOutbox.ReadBounded(path, CaptureOutbox.MaxPacked));
             body.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-            string endpoint = CaptureOutbox.IsReplayBoost(path) ? "/v5/replay-batches/" :
+            string endpoint = CaptureOutbox.IsReplayCoaching(path) ? "/v6/replay-batches/" :
+                CaptureOutbox.IsReplayBoost(path) ? "/v5/replay-batches/" :
                 CaptureOutbox.IsReplayMechanics(path) ? "/v4/replay-batches/" :
                 CaptureOutbox.IsReplaySummary(path) ? "/v3/replay-batches/" :
                 CaptureOutbox.IsReplay(path) ? "/v2/replay-batches/" : "/v2/batches/";
@@ -635,7 +644,8 @@ namespace NormCompanion
                     queue.Update(path, expected);
                     if (CaptureOutbox.IsReplay(path))
                         nextReplayLane = CaptureOutbox.IsReplaySummary(path) ? 1 :
-                            CaptureOutbox.IsReplayMechanics(path) ? 3 : CaptureOutbox.IsReplayBoost(path) ? 0 : 2;
+                            CaptureOutbox.IsReplayMechanics(path) ? 3 : CaptureOutbox.IsReplayBoost(path) ? 4 :
+                            CaptureOutbox.IsReplayCoaching(path) ? 0 : 2;
                     if (expected == "pending" && queue.Sent.Count == 1) lastReceipt = DateTime.UtcNow;
                     message = expected == "pending" ? "Batch received by relay. Waiting for Norm to save it." :
                               expected == "committed" ? "Norm confirmed storage of a private batch." :
@@ -725,7 +735,7 @@ namespace NormCompanion
             device = null;
             capture = receiptCursor = null;
             pairing = localLoss = false;
-            nextUpload = lastReceipt = retryAfter = nextSummaryCheck = nextMechanicsCheck = nextBoostCheck = DateTime.MinValue;
+            nextUpload = lastReceipt = retryAfter = nextSummaryCheck = nextMechanicsCheck = nextBoostCheck = nextCoachingCheck = DateTime.MinValue;
             nextReplayLane = 0;
             message = status;
             try

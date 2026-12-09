@@ -44,6 +44,7 @@ impl Mechanics {
             "half_flip",
             "speed_flip",
             "dodge_reset",
+            "kickoff",
         ])
         .ok()?;
         Some(Self {
@@ -168,12 +169,27 @@ impl Mechanics {
         Some(())
     }
 
-    pub fn finish(mut self, owner: &RemoteId) -> Option<Value> {
+    pub fn touches(&self) -> &[subtr_actor::TouchEvent] {
+        self.analysis
+            .graph()
+            .state::<TouchState>()
+            .map(|s| s.touch_events.as_slice())
+            .unwrap_or_default()
+    }
+
+    pub fn finish(
+        mut self,
+        owner: &RemoteId,
+        coaching: &mut super::coaching::Coaching,
+    ) -> Option<Value> {
         if self.observed < 15. {
             return None;
         }
         self.analysis.graph_mut().finish().ok()?;
         let graph = self.analysis.graph();
+        if let Some(kickoff) = graph.state::<subtr_actor::stats::KickoffCalculator>() {
+            coaching.kickoffs(kickoff, owner);
+        }
         let mut counts = Map::new();
         if self.saw_touch {
             let air = graph
@@ -302,19 +318,20 @@ mod tests {
     fn sparse_replays_do_not_emit_measured_zeroes() {
         let owner = RemoteId::Steam(76561198012345678);
         let build = || Mechanics::new(false, Some(0)).unwrap();
-        assert!(build().finish(&owner).is_none());
+        let mut coaching = crate::coaching::Coaching::default();
+        assert!(build().finish(&owner, &mut coaching).is_none());
         let mut sparse = build();
         sparse.observed = 14.9;
         sparse.saw_touch = true;
-        assert!(sparse.finish(&owner).is_none());
+        assert!(sparse.finish(&owner, &mut coaching).is_none());
         let mut physics_only = build();
         physics_only.observed = 90.;
-        assert!(physics_only.finish(&owner).is_none());
+        assert!(physics_only.finish(&owner, &mut coaching).is_none());
         let mut contacts = build();
         contacts.observed = 90.;
         contacts.saw_touch = true;
         contacts.goals = 1; // Header and decoded goal stream disagree.
-        let counts = contacts.finish(&owner).unwrap();
+        let counts = contacts.finish(&owner, &mut coaching).unwrap();
         assert_eq!(counts["AirDribble"], 0);
         assert_eq!(counts["Whiff"], 0);
         assert!(counts.get("Flick").is_none());

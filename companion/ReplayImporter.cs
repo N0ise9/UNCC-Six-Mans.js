@@ -215,14 +215,14 @@ namespace NormCompanion
         {
             lock (gate) if (current == scope && pendingUpgrades != null) return pendingUpgrades;
             var remaining = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var previousName in new[] {"receipts", "scoreboard-receipts", "mechanics-receipts"})
+            foreach (var previousName in new[] {"receipts", "scoreboard-receipts", "mechanics-receipts", "pickup-receipts"})
             {
                 var previous = Path.Combine(current,previousName);
                 if (!Directory.Exists(previous)) continue;
                 foreach (var receipt in Directory.EnumerateFiles(previous))
                 {
                     string revision = Path.GetFileName(receipt);
-                    if (revision.Length == 32 && !File.Exists(Path.Combine(current,"pickup-receipts",revision)) &&
+                    if (revision.Length == 32 && !File.Exists(Path.Combine(current,"coaching-receipts",revision)) &&
                         File.ReadAllText(receipt).EndsWith("queued for sync.",StringComparison.Ordinal)) remaining.Add(revision);
                 }
             }
@@ -245,7 +245,7 @@ namespace NormCompanion
                 if (!info.Exists) return false;
                 string revision = Revision(info);
                 if (expectedRevision != null && revision != expectedRevision) return false;
-                receipt = Path.Combine(current,"pickup-receipts",revision);
+                receipt = Path.Combine(current,"coaching-receipts",revision);
                 if (File.Exists(receipt))
                 {
                     if (manual) SetStatus(current,File.ReadAllText(receipt));

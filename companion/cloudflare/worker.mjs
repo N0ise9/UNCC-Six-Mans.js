@@ -120,7 +120,7 @@ async function pull(db, capabilities) {
   // Choose byte-bounded rows BEFORE loading their blobs. FIFO rowids keep the query indexed.
   const { results } = await db.prepare(`
     WITH oldest AS (SELECT rowid AS id,length(body) AS size FROM pending
-      WHERE ${queuedFormat} IN (1,?,?,?,?) ORDER BY rowid LIMIT 9),
+      WHERE ${queuedFormat} IN (1,?,?,?,?,?) ORDER BY rowid LIMIT 9),
     measured AS (SELECT id,sum(size) OVER (ORDER BY id) AS bytes,
       row_number() OVER (ORDER BY id) AS position,count(*) OVER () AS candidates FROM oldest)
     SELECT p.link,p.batch,hex(substr(p.body,1,524288)) AS part1,hex(substr(p.body,524289)) AS part2,m.candidates

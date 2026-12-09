@@ -4,11 +4,11 @@ export const queuedFormat = `coalesce(format_version, CASE
 
 export function uploadFormat(path) {
   if (path.startsWith("/v2/batches/")) return 1;
-  const match = /^\/v([2-5])\/replay-batches\//.exec(path);
+  const match = /^\/v([2-6])\/replay-batches\//.exec(path);
   return match ? Number(match[1]) : 0;
 }
 
 export function supportedFormats(capabilities) {
-  return ["replayPositions", "replaySummaries", "replayMechanics", "replayBoost"]
+  return ["replayPositions", "replaySummaries", "replayMechanics", "replayBoost", "replayCoaching"]
     .map((capability, index) => capabilities[capability] === true ? index + 2 : 0);
 }

@@ -162,6 +162,22 @@ namespace NormCompanion
             queue.QueueReplayBoost(capture,recovered.Boost);
             queue.QueueReplayBoost(capture,recovered.Boost);
             Check(queue.Raw.Count == 4 && queue.Raw.Count(CaptureOutbox.IsReplayBoost)==1, "Boost upgrade must use one new batch.");
+            header["coaching"] = new object[] {
+                new Row {{"event","clock"},{"ms",10},{"seconds",23},{"boost",52}},
+                new Row {{"event","kickoff"},{"ms",20},{"TeamNum",0},{"role","cheat"},{"nextTeam",1},{"nextShotTeam",0},{"name","private-opponent"}}
+            };
+            var coached = ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath);
+            var coachingText = Encoding.UTF8.GetString(coached.Coaching);
+            var events = Lines(coached.Coaching).ToArray();
+            var anchor = (Row)events[0]["record"];
+            Check(coached.Positions.SequenceEqual(recovered.Positions) && coached.Boost.SequenceEqual(recovered.Boost) &&
+                events.Length == 3 && (int)events[0]["seq"] == 1000000000 && (int)events[2]["seq"] == 1000000002 &&
+                ((string)anchor["sharedGame"]).Length == 64 && (string)anchor["event"] == "start" &&
+                (int)((Row)events[2]["record"])["nextShotTeam"]==0 && !coachingText.Contains(rawGuid) &&
+                !coachingText.Contains("private-opponent") && !coachingText.Contains(Owner), "Review events exposed private data or changed old archives.");
+            queue.QueueReplayCoaching(capture,coached.Coaching);
+            queue.QueueReplayCoaching(capture,coached.Coaching);
+            Check(queue.Raw.Count == 5 && queue.Raw.Count(CaptureOutbox.IsReplayCoaching)==1,"Replay review duplicated existing batches.");
             header["boost"] = new Row {{"pickups",6}, {"pads",new[]{pad,pad}}};
             bool rejected = false;
             try { ReplayUpload.Encode(Owner,serializer.Serialize(header),keyPath); } catch(InvalidDataException) { rejected=true; }

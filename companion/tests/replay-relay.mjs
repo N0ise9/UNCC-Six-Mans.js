@@ -92,6 +92,10 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     const boostId = randomUUID();
     const boostDevice = await pair("555555555555555555");
     const putBoost = status => call("/v5/replay-batches/" + boostId, body, boostDevice.token, status, "PUT");
+    const coachId = randomUUID();
+    const coachDevice = await pair("666666666666666666");
+    const putCoach = status => call("/v6/replay-batches/" + coachId, body, coachDevice.token, status, "PUT");
+    await putCoach(202);
     await putBoost(202);
     await call("/v4/replay-batches/" + boostId, body, boostDevice.token,409,"PUT");
     const putMechanics = (status) => call("/v4/replay-batches/" + mechanicsId, body, summaryDevice.token, status, "PUT");
@@ -144,5 +148,10 @@ for (const kind of ["Cloudflare Worker", "Docker relay"]) {
     assert.deepEqual(boostPage.items.map(row => row.id),[boostId]);
     await ack(boostPage.items);
     assert.equal((await putBoost(200)).status,"committed");
+    assert.deepEqual((await pull({replayBoost:true,replayCoaching:"true"})).items,[]);
+    const coachPage = await pull({replayCoaching:true});
+    assert.deepEqual(coachPage.items.map(row => row.id),[coachId]);
+    await ack(coachPage.items);
+    assert.equal((await putCoach(200)).status,"committed");
   });
 }

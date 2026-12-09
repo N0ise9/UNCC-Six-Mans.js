@@ -11,7 +11,7 @@ const columns = 12,
 // Verified standard-field packages from RLBot's GAME_MAP_TO_UPK and STANDARD_MAPS.
 // Wasteland_P (Badlands), ARC_P and NeoTokyo_P have different geometry than their standard editions.
 // https://github.com/RLBot/python-interface/blob/master/rlbot/utils/maps.py
-const standardArenas = new Set([
+export const standardArenas = new Set([
   "arc_darc_p", "arc_standard_p", "beach_p", "beach_night_grs_p", "beach_night_p", "chn_stadium_day_p",
   "chn_stadium_p", "cs_day_p", "cs_hw_p", "cs_p", "eurostadium_dusk_p", "eurostadium_night_p", "eurostadium_p",
   "eurostadium_rainy_p", "eurostadium_snownight_p", "farm_grs_p", "farm_night_p", "farm_p", "ff_dusk_p",

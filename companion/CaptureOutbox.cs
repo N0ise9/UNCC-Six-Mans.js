@@ -79,6 +79,10 @@ namespace NormCompanion
         {
             return Path.GetFileName(path).IndexOf("-replay-pads-", StringComparison.Ordinal) >= 0;
         }
+        internal static bool IsReplayCoaching(string path)
+        {
+            return Path.GetFileName(path).IndexOf("-replay-review-", StringComparison.Ordinal) >= 0;
+        }
         internal static string StableId(string name)
         {
             using (var sha = SHA256.Create())
@@ -106,6 +110,10 @@ namespace NormCompanion
         internal void QueueReplayBoost(string captureId, byte[] lines)
         {
             StageReplay(Path.Combine(directory, prefix + "replay-pads-" + captureId), lines);
+        }
+        internal void QueueReplayCoaching(string captureId, byte[] lines)
+        {
+            StageReplay(Path.Combine(directory, prefix + "replay-review-" + captureId), lines);
         }
 
         private void StageReplay(string stem, byte[] lines)

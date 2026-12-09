@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { Pool, PoolClient } from "pg";
 import { type CaptureEntry, object, validEntry } from "../services/companionProtocol";
+import { type CoachMinute, collectCoach, mergeCoachMinutes } from "./analyticsCoachIndex";
+import { projectCoachCapture } from "./analyticsCoaching";
 import {
   emptyField, fieldSummary, type FieldObservations, mergeField, newFieldObservations, observeField, readAnalyticsFields,
 } from "./analyticsField";
@@ -55,7 +57,8 @@ const nonnegative = (v: unknown): number | null =>
 
 function collect(minutes: Map<string, Minute>, { capture, seq, record }: CaptureEntry) {
   // Replay scoreboards are projected at ingest and have no per-minute observations.
-  if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost") return;
+  if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost" ||
+    record.kind === "replayCoach") return;
   const at = Date.parse(String(record.utc));
   const minute = new Date(Math.floor(at / 60000) * 60000).toISOString();
   const key = capture + minute;
@@ -190,15 +193,17 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
       await client.query("COMMIT");
       return false;
     }
-    const archive = await client.query<{ member_id: string; id: string; gzip: Buffer }>(`
-      SELECT a.member_id,a.id,b.gzip FROM norm_stats.analytics_archives a
+    const archive = await client.query<{ member_id: string; id: string; gzip: Buffer; core: boolean; coach: boolean }>(`
+      SELECT a.member_id,a.id,b.gzip,(NOT a.indexed OR NOT a.field_indexed) AS core,NOT a.coach_indexed AS coach
+      FROM norm_stats.analytics_archives a
       JOIN norm_stats.members m ON m.id=a.member_id
       JOIN norm_stats.telemetry_batches b ON b.member_id=a.member_id AND b.id=a.id
-      WHERE (NOT a.indexed OR NOT a.field_indexed) AND m.link IS NOT NULL
+      WHERE (NOT a.indexed OR NOT a.field_indexed OR NOT a.coach_indexed) AND m.link IS NOT NULL
         AND (a.retry_after IS NULL OR a.retry_after < now())
       LIMIT 1 FOR UPDATE OF a SKIP LOCKED`);
     for (const row of archive.rows) {
       const minutes = new Map<string, Minute>();
+      const coaching = new Map<string, CoachMinute>();
       try {
         const raw = await unzip(row.gzip, { maxOutputLength: 32 * 1024 * 1024 });
         let count = 0;
@@ -207,7 +212,8 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
           if (end <= start || end - start > 16384 || ++count > 50000) throw new Error("Invalid telemetry archive");
           const entry: unknown = JSON.parse(raw.toString("utf8", start, end));
           if (!validEntry(entry)) throw new Error("Invalid archived record");
-          collect(minutes, entry);
+          if (row.core) collect(minutes, entry);
+          if (row.coach) collectCoach(coaching, entry);
           start = end + 1;
           if (count % 256 === 0) await yieldToBot();
         }
@@ -218,16 +224,18 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
         continue;
       }
       await mergeMinutes(client, row.member_id, minutes);
-      await client.query(`UPDATE norm_stats.analytics_archives SET indexed=true,field_indexed=true
+      await mergeCoachMinutes(client, row.member_id, coaching);
+      await client.query(`UPDATE norm_stats.analytics_archives SET indexed=true,field_indexed=true,coach_indexed=true
         WHERE member_id=$1 AND id=$2`, [
         row.member_id,
         row.id,
       ]);
     }
     const legacy = await client.query<{ member_id: string; capture: string; pending_from: number }>(`
-      SELECT a.member_id,a.capture,least(a.pending_from,a.field_from) AS pending_from FROM norm_stats.analytics_legacy a
+      SELECT a.member_id,a.capture,least(a.pending_from,a.field_from,a.coach_from) AS pending_from
+      FROM norm_stats.analytics_legacy a
       JOIN norm_stats.members m ON m.id=a.member_id
-      WHERE (a.pending_from IS NOT NULL OR a.field_from IS NOT NULL) AND m.link IS NOT NULL
+      WHERE (a.pending_from IS NOT NULL OR a.field_from IS NOT NULL OR a.coach_from IS NOT NULL) AND m.link IS NOT NULL
       LIMIT 1 FOR UPDATE OF a SKIP LOCKED`);
     for (const row of legacy.rows) {
       const page = await client.query<CaptureEntry>(
@@ -236,15 +244,22 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
         [row.member_id, row.capture, row.pending_from]
       );
       const minutes = new Map<string, Minute>();
-      for (const entry of page.rows.slice(0, 2000)) if (validEntry(entry)) collect(minutes, entry);
+      const coaching = new Map<string, CoachMinute>();
+      for (const entry of page.rows.slice(0, 2000)) if (validEntry(entry)) {
+        collect(minutes, entry);
+        collectCoach(coaching, entry);
+      }
       await mergeMinutes(client, row.member_id, minutes);
+      await mergeCoachMinutes(client, row.member_id, coaching);
       await client.query(
-        "UPDATE norm_stats.analytics_legacy SET pending_from=$3,field_from=$3 WHERE member_id=$1 AND capture=$2",
+        `UPDATE norm_stats.analytics_legacy SET pending_from=$3,field_from=$3,coach_from=$3
+          WHERE member_id=$1 AND capture=$2`,
         [row.member_id, row.capture, page.rows[2000]?.seq ?? null]
       );
     }
+    const projected = await projectCoachCapture(client);
     await client.query("COMMIT");
-    return !!(archive.rowCount || legacy.rowCount);
+    return !!(archive.rowCount || legacy.rowCount || projected);
   } catch (e) {
     await client.query("ROLLBACK");
     throw e;
@@ -292,11 +307,14 @@ export type AnalyticsStyle = ReturnType<typeof emptyAnalyticsStyle>;
 export async function analyticsIndexPending(pool: Pick<Pool, "query">, guild: string) {
   const { rows } = await pool.query(
     `SELECT EXISTS(SELECT 1 FROM norm_stats.analytics_archives a JOIN norm_stats.members m
-    ON m.id=a.member_id WHERE m.guild_id=$1 AND m.link IS NOT NULL AND (NOT a.indexed OR NOT a.field_indexed))
+    ON m.id=a.member_id WHERE m.guild_id=$1 AND m.link IS NOT NULL
+      AND (NOT a.indexed OR NOT a.field_indexed OR NOT a.coach_indexed))
     OR EXISTS(SELECT 1
     FROM norm_stats.analytics_legacy l JOIN norm_stats.members m ON m.id=l.member_id
     WHERE m.guild_id=$1 AND m.link IS NOT NULL
-      AND (l.pending_from IS NOT NULL OR l.field_from IS NOT NULL)) AS pending`,
+      AND (l.pending_from IS NOT NULL OR l.field_from IS NOT NULL OR l.coach_from IS NOT NULL))
+    OR EXISTS(SELECT 1 FROM norm_stats.analytics_coach_captures c JOIN norm_stats.members m ON m.id=c.member_id
+      WHERE m.guild_id=$1 AND m.link IS NOT NULL AND c.dirty) AS pending`,
     [guild]
   );
   return rows[0].pending === true;

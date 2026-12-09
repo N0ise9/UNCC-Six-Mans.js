@@ -42,6 +42,13 @@ players[1].styles.all.field = {columns:12,rows:15,pickups:[],
 players[0].styles.all.field.travel={sequences:12,patterns:[
   {zones:[1,4,7],passes:6,recordings:3},{zones:[6,3,0],passes:4,recordings:2},{zones:[1,4,1],passes:2,recordings:1}]};
 players[0].mechanics = {all:{AirDribble:{count:3,games:2},OwnGoal:{count:0,games:1}}};
+const reviewedAt="2026-12-07T12:00:00Z";
+players[0].coaching={version:1,games:[{at:reviewedAt,format:2,recovery:{opportunities:4,completed:4,seconds:[1,3,5,7]},
+  boostRoutes:[],clearances:[],kickoffs:[],shots:[{x:.5,y:.9,goal:true},{x:.52,y:.89,goal:null}],
+  review:[1,3,5,7].map(seconds=>({kind:"recovery",outcome:"goal-side",seconds,trackedMs:seconds*1000,
+    at:new Date(Date.parse(reviewedAt)+seconds*20000).toISOString(),elapsedMs:seconds*20000,
+    clock:null,description:"Regained goal-side position in "+seconds+" s.",path:[[.5,.7],[.5,.35]],ballPath:[[.6,.6],[.4,.4]]}))}]};
+players[0].coachTeams={partners:[{id:"2",format:2,games:[{at:reviewedAt,seconds:20,bothAheadSeconds:4,fullTeamSeconds:20,exposedSeconds:4,averageSpacing:1250}]}],series:[]};
 players[1].mechanics = {all:{AirDribble:{count:2,games:1}}};
 players[2].mechanics = {all:{AirDribble:{count:2,games:3}}};
 players[3].styles = {all:{observedSeconds:0,field:{columns:12,rows:15,occupancy:[[0,12]],liveSeconds:0,replaySeconds:12}}};
@@ -73,6 +80,20 @@ async function check(expectedTeams) {
     await waitForDashboard();
     const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
     change(byId("player"),"1"); change(byId("peer"),"2");
+    byId("open-coaching").click();
+    verify(!byId("coaching").hidden && byId("coach-plays").querySelectorAll("canvas").length===3,"review a real field path for three distinct plays");
+    verify(byId("coach-plays").textContent.includes("in 7 s") && byId("coach-plays").textContent.includes("in 1 s"),"include a faster recovery alongside slower examples");
+    verify(byId("coach-findings").textContent.includes("100% (1/1)"),"shots with unknown outcomes excluded from conversion");
+    change(byId("coach-format"),"3");
+    verify(!byId("coach-plays").querySelector("canvas") && !byId("coach-findings").textContent.includes("Passer"),"format filters both solo and teammate evidence");
+    change(byId("coach-format"),"2");
+    verify(byId("coach-findings").textContent.includes("Passer"),"named teammate in the selected format");
+    change(byId("coach-topic"),"shot");
+    verify(byId("coach-plays").textContent.includes("No timestamped examples"),"sparse data is explicit");
+    change(byId("player"),"2");
+    verify(byId("coach-coverage").textContent.includes("updated Norm host"),"older host snapshots load");
+    change(byId("player"),"1");change(byId("coach-format"),"");change(byId("coach-topic"),"recovery");
+    document.querySelector('[data-view="overview"]').click();change(byId("peer"),"2");
     change(byId("basis"),"total");
     const row = key => [...byId("comparison").children].find(r=>r.children[0].textContent===key);
     verify(row("Goals").children[1].textContent==="21" && row("Goals").children[2].textContent==="3","total comparison on a named peer");

@@ -52,6 +52,22 @@ impl ReplayBoost {
         let &(x, y, _) = candidates.next()?;
         candidates.next().is_none().then_some((x, y))
     }
+    pub fn located_pickup(
+        &self,
+        event: &BoostPadEvent,
+        owner: &RemoteId,
+    ) -> Option<(i32, i32, bool)> {
+        if event.player.as_ref() != Some(owner)
+            || !matches!(event.kind, BoostPadEventKind::PickedUp { .. })
+        {
+            return None;
+        }
+        let center = self.center(event.player_position.as_ref()?)?;
+        self.layout
+            .iter()
+            .find(|&&(x, y, _)| (x, y) == center)
+            .map(|&(x, y, radius)| (x, y, radius == 250.))
+    }
 
     pub fn observe(
         &mut self,

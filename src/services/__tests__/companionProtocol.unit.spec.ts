@@ -33,6 +33,23 @@ describe("saved replay scoreboards", () => {
   });
 });
 
+describe("replay coaching records", () => {
+  it("keeps shared game anchors on replays and validates each owner-only event independently", async () => {
+    const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
+    const base = {kind:"replayCoach",utc:"2026-12-01T13:00:01Z",ms:0};
+    const anchor = {capture,seq:1000000000,record:{...base,event:"start",exactStart:true,sharedGame:"a".repeat(64)}};
+    const touch = {capture,seq:1000000001,record:{...base,event:"touch",TeamNum:1,nextTeam:0,Location:{X:2,Y:0,Z:14}}};
+    expect(validEntry(anchor)).toBe(true);
+    expect(validEntry(touch)).toBe(true);
+    for(const entry of [{...anchor,seq:20},{...anchor,record:{...anchor.record,ms:1}},
+      {...touch,record:{...touch.record,name:"opponent"}},{...touch,record:{...touch.record,event:"clock"}},
+      {...touch,record:{...touch.record,nextTeam:4}}]) expect(validEntry(entry)).toBe(false);
+    const batch = await inspectTelemetryBatch(gzipSync([anchor,touch].map(x=>JSON.stringify(x)).join("\n")+"\n").toString("base64"));
+    expect(batch.captures).toEqual([]);
+    expect(batch.replays).toMatchObject([{capture,context:{exactStart:true,sharedGame:anchor.record.sharedGame},scoreboard:{}}]);
+  });
+});
+
 describe("replay boost pads", () => {
   const capture = "4befae77-aad3-4964-a9ee-df1373a26b31";
   const record = { Arena: "Stadium_P", kind: "replayBoost", utc: "2026-12-01T13:00:01Z", pickups: 8,

@@ -41,6 +41,7 @@
         <p id="scope-note" class="scope-note" hidden></p>
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
+          <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
           <button type="button" data-view="field" aria-controls="field" aria-pressed="false">Field map</button>
           <button type="button" data-view="scenarios" aria-controls="scenarios" aria-pressed="false">What if?</button>
@@ -48,6 +49,7 @@
         </div>
         <p id="selection-summary" class="sr-only" aria-live="polite"></p>
         <section id="overview" aria-label="Player overview">
+          <div class="panel coach-entry"><div><h2>Show me three plays</h2><p id="coach-preview" class="caption"></p></div><button id="open-coaching" type="button">Open replay review</button></div>
           <div id="scorecards" class="scorecards"></div>
           <div class="panel trend-panel">
             <div class="panel-heading"><div><h2>Match form</h2><p id="trend-description"></p></div>
@@ -134,6 +136,17 @@
               </div>
             </div>
           </section>
+        </section>
+        <section id="coaching" aria-label="Replay review" hidden>
+          <section class="panel">
+            <div class="panel-heading"><div><h2>Show me three plays</h2><p id="coach-coverage" class="caption"></p></div>
+              <label class="compact" for="coach-format">Team size<select id="coach-format"><option value="">All sizes</option><option value="2">2v2</option><option value="3">3v3</option><option value="4">4v4</option></select></label></div>
+            <label class="compact coach-focus" for="coach-topic">Review a finding<select id="coach-topic">
+              <option value="recovery">Defensive recoveries</option><option value="clearance">First touches and clearances</option>
+              <option value="boost">Boost routes</option><option value="kickoff">Kickoffs</option><option value="shot">Shot selection</option></select></label>
+            <div id="coach-plays" class="coach-plays" aria-live="polite"></div>
+          </section>
+          <div id="coach-findings" class="coach-findings"></div>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>
           <section class="panel scenario-panel"><div class="panel-heading"><div><h2>What if?</h2><p>Change an input to see what it would mean over the same amount of play.</p></div>

@@ -7,6 +7,7 @@ import { scoreboardCtes } from "./rocketScoreboards";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
 import { indexAnalyticsPage } from "./analyticsTelemetry";
+import { closeReviewSeries, openReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 
@@ -362,6 +363,20 @@ export class RocketStats {
     });
   }
 
+  async recordSeriesRoster(guild: string, post: string, players: string[], openedAt: Date) {
+    if (this.pool && this.enabled(guild)) await openReviewSeries(this.pool, guild, post, players, openedAt);
+  }
+
+  async closeSeriesRoster(guild: string, post: string) {
+    if (this.pool && this.enabled(guild)) await closeReviewSeries(this.pool, guild, post);
+  }
+
+  async linkSeriesGame(guild: string, user: string, game: number, recording: string | null, post: string | null) {
+    if (!this.pool || !this.enabled(guild))
+      throw new VerificationError("Rocket League stats are disabled for this server.");
+    return tagReviewGame(this.pool, guild, user, game, recording, post);
+  }
+
   async pair(guild: string, user: string, username?: string): Promise<string> {
     if (!this.enabled(guild) || !this.pool) throw new Error("Private stats are disabled.");
     // Serializes one-time code issuance against unlink/disable on the same member.
@@ -554,7 +569,8 @@ export class RocketStats {
     let page;
     try {
       page = await this.relay("pull", {
-        analytics: true, replayBoost: true, replayMechanics: true, replayPositions: true, replaySummaries: true,
+        analytics: true, replayBoost: true, replayCoaching: true, replayMechanics: true,
+        replayPositions: true, replaySummaries: true,
       }, 2);
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;

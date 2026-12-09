@@ -3,6 +3,7 @@ import { counters, styleMetrics, measurement, styleReading, carStateReading, onF
 import { readSnapshot } from "./analytics-pages.mjs";
 import { boostBandChart, fieldView } from "./analytics-field.mjs";
 import { teamView } from "./analytics-teams.mjs";
+import { coachView, coachPreview } from "./analytics-coach.mjs";
 
 const $ = id => document.getElementById(id);
 const date = (value, options = {month:"short",day:"numeric",year:"numeric"}) => new Date(value).toLocaleDateString(undefined,{...options,timeZone:"UTC"});
@@ -16,6 +17,7 @@ const node = (tag, text, css) => {
 const option = (value, name) => new Option(name,value);
 const renderField = fieldView();
 const renderTeams = teamView();
+const renderCoach = coachView();
 let snapshot, viewer, selectedView = "overview", chart, loadSequence = 0, retryTimer;
 let duplicateNames = new Set(), rosterLimit = 10;
 const requestOptions = {credentials:"same-origin",cache:"no-store",redirect:"error"};
@@ -152,7 +154,8 @@ function render() {
   const state = selection();
   const {player,period} = state;
   const teams = selectedView === "teams";
-  for (const id of ["player","peer"]) $(id).closest("label").hidden = teams;
+  $("player").closest("label").hidden = teams;
+  $("peer").closest("label").hidden = teams || selectedView === "coaching";
   $("dashboard").classList.toggle("team-view", teams);
   if (teams) {
     $("profile-identity").hidden = true;
@@ -171,6 +174,10 @@ function render() {
   if (selectedView === "playstyle") playstyle(state);
   if (selectedView === "field") renderField(state);
   if (selectedView === "scenarios") scenarios(state);
+  if (selectedView === "coaching") {
+    $("selection-summary").textContent = "Replay review for " + label(player) + ", " + $("period").selectedOptions[0].text + ".";
+    renderCoach(player, period, snapshot, label);
+  }
   document.title = player.name + " · " + snapshot.guild.name + " · Norm analytics";
 }
 function showView(name) {
@@ -189,6 +196,7 @@ function card(title,value,detail) {
 }
 function overview(state) {
   const {player,peers,peerLabel,period} = state;
+  $("coach-preview").textContent = coachPreview(player,period,snapshot.generatedAt);
   const {totals,shooting} = player.windows[period];
   const goals = measurement([player],period,"goals");
   const saves = measurement([player],period,"saves");
@@ -539,6 +547,10 @@ $("trend-chart").addEventListener("pointerdown",event => {
   inspectPoint(Math.floor((event.clientX-rect.left-left)/(rect.width-8-left)*chart.series.length));
 });
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click",() => showView(button.dataset.view));
+$("open-coaching").addEventListener("click",() => {
+  showView("coaching");
+  $("coach-topic").focus();
+});
 for (const id of ["retry","refresh"]) $(id).addEventListener("click",() => load());
 new ResizeObserver(drawChart).observe($("chart-space"));
 // A one-time ticket is exchanged only in the request body. Remove it before any navigation or retry.

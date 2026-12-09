@@ -15,6 +15,9 @@ import { testPlayerStatsStudio } from './player-stats-studio.mjs';
 import { testAnalyticsScoreboards } from './analytics-scoreboards.mjs';
 import { testAnalyticsHost } from './analytics-host.mjs';
 import { testFieldAnalytics } from './analytics-field.mjs';
+import { testCoachSeries } from './analytics-series.mjs';
+import { testCoachingGames } from './analytics-coach-games.mjs';
+import { testCoachTeammates } from './analytics-coach-teams.mjs';
 
 const require = createRequire(import.meta.url);
 require('tsx/cjs');
@@ -58,13 +61,20 @@ try {
   await migrate('07-analytics.sql');
   await migrate('09-replay-scoreboards.sql');
   await migrate('09-replay-scoreboards.sql');
+  await migrate('10-coaching.sql');
+  await migrate('10-coaching.sql');
+  await migrate('11-coach-series.sql');
+  await migrate('11-coach-series.sql');
   assert.deepEqual((await pool.query(`SELECT discord_username,steam_name,link,capture FROM norm_stats.members m
     JOIN norm_stats.records r ON r.member_id=m.id WHERE m.id=$1`, [historical])).rows,
     [{discord_username:null,steam_name:null,link,capture}]);
   await pool.query('DELETE FROM norm_stats.members WHERE id=$1', [historical]);
   const spatialWriter = new pg.Pool({connectionString:database('norm_stats_app',writerPassword)});
   try {
+    await testCoachSeries(spatialWriter,require('../../src/runtime/rocketSeriesReviews.ts'));
     await testFieldAnalytics({admin:pool,writer:spatialWriter,migrate,indexAnalyticsPage,buildRocketAnalytics,analyticsPages});
+    await testCoachingGames(spatialWriter,indexAnalyticsPage,buildRocketAnalytics);
+    await testCoachTeammates(spatialWriter);
   } finally { await spatialWriter.end(); }
   releaseDir = await mkdtemp(path.join(os.tmpdir(), 'norm-relay-download-'));
   const expectedDownload = Buffer.from('companion release fixture');

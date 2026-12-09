@@ -52,12 +52,17 @@ export async function inspectTelemetryBatch(encoded: unknown) {
       if (captures.size >= 512) throw new Error("Too many captures in one batch.");
       captures.set(capture, null);
     }
-    if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost") {
+    if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost" ||
+        (record.kind === "replayCoach" && record.event === "start")) {
       const replay = replays.get(capture) ?? { capture, context: {}, scoreboard: {}, started_at: record.utc as string };
       if (replay.started_at !== record.utc || (replay.game_key && record.gameKey && replay.game_key !== record.gameKey))
         throw new Error("Conflicting replay identity.");
       if (typeof record.gameKey === "string") replay.game_key = record.gameKey;
-      if (record.kind === "replayBoost") {
+      if (record.kind === "replayCoach") {
+        if (Object.hasOwn(replay.context,"exactStart")) throw new Error("Duplicate replay coaching anchor.");
+        replay.context.exactStart = record.exactStart;
+        if (record.sharedGame) replay.context.sharedGame = record.sharedGame;
+      } else if (record.kind === "replayBoost") {
         if (replay.context.boostPads) throw new Error("Duplicate replay boost pickups.");
         replay.context.boostPads = { arena: record.Arena, pads: record.pads, pickups: record.pickups };
       } else if (record.kind === "replayMechanics") {
@@ -71,7 +76,7 @@ export async function inspectTelemetryBatch(encoded: unknown) {
         });
       }
       replays.set(capture, replay);
-    } else if (record.kind !== "replayPosition") {
+    } else if (record.kind !== "replayPosition" && record.kind !== "replayCoach") {
       const summary = captures.get(capture) ?? { capture, finished: false, seq: -1 };
       captures.set(capture, summary);
       if (record.kind === "start" && typeof record.gameKey === "string") summary.game_key = record.gameKey;

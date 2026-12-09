@@ -31,6 +31,7 @@ namespace NormCompanion
                 if (archive.Summary != null) queue.QueueReplay(archive.Capture, archive.Summary, true);
                 if (archive.Positions.Length > 0) queue.QueueReplay(archive.Capture, archive.Positions);
                 if (archive.Boost != null) queue.QueueReplayBoost(archive.Capture, archive.Boost);
+                if (archive.Coaching != null) queue.QueueReplayCoaching(archive.Capture, archive.Coaching);
                 if (archive.Mechanics != null)
                 {
                     queue.QueueReplayMechanics(archive.Capture, archive.Mechanics);
@@ -45,7 +46,7 @@ namespace NormCompanion
 
     // Construct the wire records from an explicit field list. Replay headers, account IDs,
     // actor tables and unrecognized parser properties never enter the upload.
-    internal static class ReplayUpload
+    internal static partial class ReplayUpload
     {
         private const int MaxMs = 21600000;
         private static readonly string[] Vectors = { "Velocity", "AngularVelocity", "BallLocation", "BallVelocity",
@@ -95,7 +96,7 @@ namespace NormCompanion
         internal sealed class Archive
         {
             public string Capture;
-            public byte[] Positions, Summary, Mechanics, Boost;
+            public byte[] Positions, Summary, Mechanics, Boost, Coaching;
         }
 
         private static Dictionary<string,object> BoostSummary(IDictionary<string,object> boost)
@@ -140,6 +141,8 @@ namespace NormCompanion
             var start = Start(replay,duration);
             var capture = CaptureOutbox.StableId("saved-replay/" + player + "/" + replayId.ToString("N"));
             var archive = new Archive { Capture = capture };
+            archive.Coaching = Coaching(Field(replay,"coaching") as IList,capture,Field(replay,"matchGuid"),
+                start,Field(replay,"startEpoch") != null,duration,serializer);
             var rawSummary = Field(replay, "summary") as IDictionary<string,object>;
             var rawMechanics = Field(replay,"mechanics") as IDictionary<string,object>;
             var counts = new Dictionary<string,object>();
