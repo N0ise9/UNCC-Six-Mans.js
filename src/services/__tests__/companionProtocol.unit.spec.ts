@@ -139,4 +139,12 @@ describe("saved-replay positions", () => {
     expect(batch.count).toBe(4);
     expect(batch.captures).toEqual([{ capture, finished: false, sample_at: record.utc, scoreboard: { Saves: 2 }, seq: 3 }]);
   });
+
+  it("preserves the first confirmed end timestamp across unordered records and partial closes", async () => {
+    const ends = ["2025-01-01T00:00:00.0004580Z", "2025-01-01T00:00:00Z", "2025-01-01T00:00:00.0004560Z"];
+    const rows = ends.map((utc, i) => ({ capture, record: { kind: "end", partial: i === 1,
+      reason: i === 1 ? "disconnected" : "match-ended", utc }, seq: i + 1 }));
+    const batch = await inspectTelemetryBatch(gzipSync(rows.map(r => JSON.stringify(r)).join("\n") + "\n").toString("base64"));
+    expect(batch.captures).toEqual([{ capture, finished: true, finished_at: ends[2], seq: -1 }]);
+  });
 });
