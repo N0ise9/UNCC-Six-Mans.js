@@ -84,18 +84,19 @@ dd, details p { font-size: .93rem; color: var(--muted); margin-top: .35rem; }
 .platform-guides section { padding: clamp(1.2rem, 2.3vw, 2rem); scroll-margin-top: 4.5rem; }
 .platform-guides section:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px; }
 .platform-guides h3 { font: 700 1.75rem/1.1 var(--display); }
-/* The selected guide is a shareable fragment. Older browsers can follow both guides as ordinary links. */
+/* Fragment links also select a guide when the page script is unavailable. */
 @supports selector(:has(:target)) {
-  .platform-guides:not(:has(#epic-verification:target)) #epic-verification,
-  .platform-guides:has(#epic-verification:target) #steam-verification { display: none; }
-  .platform-guides:not(:has(#epic-verification:target)) a[href="#steam-verification"],
-  .platform-guides:has(#epic-verification:target) a[href="#epic-verification"] {
-    background: #24331f; color: var(--lime); box-shadow: inset 0 -3px var(--lime);
-  }
-  .platform-guides:not(:has(#epic-verification:target)) a[href="#steam-verification"] .current-guide,
-  .platform-guides:has(#epic-verification:target) a[href="#epic-verification"] .current-guide {
+  .fragment-guides:not(:has(#epic-verification:target)) #epic-verification,
+  .fragment-guides:has(#epic-verification:target) #steam-verification { display: none; }
+  .fragment-guides:not(:has(#epic-verification:target)) a[href="#steam-verification"] .current-guide,
+  .fragment-guides:has(#epic-verification:target) a[href="#epic-verification"] .current-guide {
     display: inline; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
+}
+:is(.guide-links a[aria-current],
+    .fragment-guides:not(:has(#epic-verification:target)) a[href="#steam-verification"],
+    .fragment-guides:has(#epic-verification:target) a[href="#epic-verification"]) {
+  background: #24331f; color: var(--lime); box-shadow: inset 0 -3px var(--lime);
 }
 .steps { padding-left: 1.8rem; margin-top: 1rem; }
 .steps li { color: var(--muted); font-size: .95rem; padding-left: .35rem; margin-top: .75rem; }

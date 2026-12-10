@@ -166,6 +166,7 @@ test("Cloudflare serves update checks as revalidated JSON and the executable as 
   fs.writeFileSync(path.join(download, exeName), "fixture executable");
   fs.writeFileSync(path.join(download, manifestName), "{}");
   fs.writeFileSync(path.join(dir, "analytics.html"), "<title>Analytics</title>");
+  fs.writeFileSync(path.join(dir, "companion.html"), "<title>Companion</title>");
   fs.copyFileSync(new URL("../cloudflare/public/_headers", import.meta.url), path.join(dir, "_headers"));
   const mf = new Miniflare(convertV4MiniflareOptions({ host: "127.0.0.1", port: 0, workers: [{
     name: "test-download", modules: true, compatibilityDate: "2026-01-01", assets: { directory: dir },
@@ -189,6 +190,11 @@ test("Cloudflare serves update checks as revalidated JSON and the executable as 
     assert.match(csp, /connect-src 'self'/);
     assert.equal(csp.split("default-src").length, 2);
     assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+    const guide = await mf.dispatchFetch("https://fixture.test/companion");
+    assert.equal(guide.status, 200);
+    const guidePolicy = guide.headers.get("content-security-policy");
+    assert.match(guidePolicy, /script-src 'self'/);
+    assert.equal(guidePolicy.split("default-src").length, 2);
   } finally {
     await mf.dispose();
     fs.rmSync(dir, { recursive: true, force: true });

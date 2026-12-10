@@ -127,7 +127,8 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
           if (!info?.isFile()) fail(404);
           const type = executable ? 'application/octet-stream' : manifest ? 'application/json' : asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8';
           const contentPolicy = "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'";
-          res.setHeader('Content-Security-Policy', dashboard ? contentPolicy + "; script-src 'self'; connect-src 'self'; form-action 'none'" : contentPolicy);
+          const pagePolicy = dashboard || pathname === '/companion' ? contentPolicy + "; script-src 'self'; form-action 'none'" : contentPolicy;
+          res.setHeader('Content-Security-Policy', dashboard ? pagePolicy + "; connect-src 'self'" : pagePolicy);
           if (dashboard) res.setHeader('X-Robots-Tag', 'noindex');
           if (manifest || executable) res.setHeader('Cache-Control', 'no-cache');
           if (executable) res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
