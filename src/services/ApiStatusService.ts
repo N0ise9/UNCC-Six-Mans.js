@@ -1,5 +1,6 @@
 /* eslint-disable sort-keys */
 import { XMLParser } from "fast-xml-parser";
+import { checkNormDatabase } from "./NormDatabaseStatus";
 import { parseGameNetworkStatus } from "./GameNetworkStatus";
 import { parseStatusIoStatus } from "./StatusIoStatus";
 
@@ -16,7 +17,7 @@ export interface ServiceConfig {
   id: string;
   name: string;
   pageUrl: string;
-  type: "statuspage" | "generic" | "googleworkspace" | "statusio" | "xbox" | "playstation" | "riot";
+  type: "statuspage" | "generic" | "googleworkspace" | "statusio" | "xbox" | "playstation" | "riot" | "norm-database";
   apiUrl?: string;
   componentGroupId?: string; // Restrict a shared Statuspage to one product's component group.
   feedOnly?: boolean; // Report unknown when the configured status feed is unavailable.
@@ -1862,6 +1863,7 @@ function parseGoogleWorkspaceStatus(
 }
 
 async function checkService(service: ServiceConfig): Promise<ServiceStatus> {
+  if (service.type === "norm-database") return buildStatus(service, await checkNormDatabase());
   if (service.type !== "statuspage" && service.type !== "generic") {
     if (!service.apiUrl) return errorStatus(service, "Missing status feed URL");
     try {
@@ -2833,7 +2835,18 @@ export const Categories: CategoryConfig[] = [
   },
 ];
 
-export function getApiStatusCatalog(categories: CategoryConfig[] = Categories): ApiStatusCatalog {
+function defaultCategories(): CategoryConfig[] {
+  if (!process.env.NORM_STATS_DATABASE_URL?.trim()) return Categories;
+  return [
+    {
+      name: "NormJS",
+      services: [{ id: "norm-database", name: "Norm Database", pageUrl: "", type: "norm-database" }],
+    },
+    ...Categories,
+  ];
+}
+
+export function getApiStatusCatalog(categories: CategoryConfig[] = defaultCategories()): ApiStatusCatalog {
   const displayCategories = categories.map((category) => ({
     name: category.name,
     services: category.services.filter((service) => !service.groupId),
@@ -2873,7 +2886,7 @@ export function getApiStatusCatalog(categories: CategoryConfig[] = Categories): 
 }
 
 export async function fetchAllStatuses(): Promise<{ categories: { name: string; services: ServiceStatus[] }[] }> {
-  const tasks: Array<Promise<{ name: string; services: ServiceStatus[] }>> = Categories.map(async (cat) => {
+  const tasks: Array<Promise<{ name: string; services: ServiceStatus[] }>> = defaultCategories().map(async (cat) => {
     // Run all services in the category concurrently for speed
     const services = await Promise.all(
       cat.services.map(async (svc) => {
