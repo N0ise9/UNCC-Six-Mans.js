@@ -1,4 +1,6 @@
 import {
+  type ActionRowBuilder,
+  type ButtonBuilder,
   ButtonStyle,
   ChannelType,
   Client,
@@ -610,15 +612,17 @@ describe("GuildRuntimeManager", () => {
     };
     const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, store, new DiscordWorkScheduler(1, 0),
       undefined, undefined, undefined, stats as unknown as RocketStats);
+    const editReply = jest.fn(async (_payload: { content: string; components?: ActionRowBuilder<ButtonBuilder>[] }) => undefined);
     async function command(
       action: string, admin = false, submitted: string | null = null, player?: { id: string; inGuild: boolean }
     ) {
+      editReply.mockClear();
       const base = createSetupInteraction({ memberRoleNames: admin ? ["Bot Admin"] : [] });
       const interaction = {
         ...base,
         commandName: "rl",
         deferReply: jest.fn(async () => undefined),
-        editReply: jest.fn(async (_payload: { content: string }) => undefined),
+        editReply,
         user: { id: "caller", username: "caller.name" },
         options: {
           getSubcommand: () => action,
@@ -634,7 +638,7 @@ describe("GuildRuntimeManager", () => {
       await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
       if (action === "stats") expect(interaction.deferReply).toHaveBeenCalledWith();
       else expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
-      return interaction.editReply.mock.calls[0][0].content;
+      return editReply.mock.lastCall![0].content;
     }
     try {
       expect(await command("stats")).toContain("disabled");
@@ -648,7 +652,15 @@ describe("GuildRuntimeManager", () => {
       config.rocketLeagueStats = true;
       expect(await command("analytics")).toContain("personal link");
       expect(stats.openAnalytics).toHaveBeenCalledWith("guild-1", "caller");
-      expect(await command("verify")).toContain("same browser");
+      const signIn = await command("verify");
+      expect(signIn.match(/^\d\. /gm)).toEqual(["1. ", "2. ", "3. "]);
+      expect(signIn).toMatch(/Game Accounts\.\n[^\S\n]+If everything looks correct/);
+      expect(signIn).toContain("**Sign in with Steam**");
+      expect(editReply.mock.lastCall![0].components?.[0].toJSON().components).toMatchObject([
+        { label: "1. Sign in", url: "https://relay.example.org/verify/test-request#private-start" },
+        { label: "2. Confirm account", url: "https://relay.example.org/verify/finish#private-finish" },
+        { label: "3. Get companion link", custom_id: "rl-verify:test-request" },
+      ]);
       expect(stats.startVerification).toHaveBeenCalledWith("guild-1", "caller");
       expect(await command("verify", false, epicId)).toContain("self-reported Epic account");
       expect(stats.claimEpicAccount).toHaveBeenCalledWith("guild-1", "caller", epicId, "caller.name");

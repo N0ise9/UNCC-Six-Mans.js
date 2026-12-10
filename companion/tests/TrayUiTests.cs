@@ -459,6 +459,10 @@ namespace NormCompanion
                 enable.PerformClick();
                 wizard.SetPairState(true, false);
                 Expect(linkRequests == 1 && !enable.Visible && !finish.Enabled, "Browser association alone must not complete pairing");
+                var instructions = Field<Label>(wizard, "finalDetail").Text;
+                Expect(instructions.Contains("Steam — Run /rl verify by itself. Leave epic_id empty.") &&
+                    instructions.Contains("Epic Games — Run /rl verify with your 32-character Epic Account ID in epic_id."),
+                    "Discord setup must explain which verify command to use for each launcher");
                 wizard.SetPairState(true, true);
                 wizard.SetBusy(true);
                 Expect(!back.Enabled && !finish.Enabled, "Navigation must wait for the active pairing operation");

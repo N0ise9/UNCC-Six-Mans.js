@@ -75,7 +75,7 @@ function buildSlashCommands(): Array<RESTPostAPIApplicationCommandsJSONBody> {
         .addStringOption((option) =>
           option
             .setName("epic_id")
-            .setDescription("Your 32-character Epic Games Account ID, if you play through Epic.")
+            .setDescription("Leave empty for Steam sign-in. For Epic Games, enter your 32-character Epic Account ID.")
             .setMaxLength(64)
             .setRequired(false)
         )

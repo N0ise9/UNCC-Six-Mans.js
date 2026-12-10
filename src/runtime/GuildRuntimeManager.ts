@@ -710,25 +710,35 @@ export class GuildRuntimeManager {
         const claim = await this.rocketStats.claimEpicAccount(
           guildId, interaction.user.id, epicId, interaction.user.username
         );
-        reply = `The self-reported Epic account for ${discordStatsLabel(interaction.user)} is \`${claim.player}\`. `;
+        reply = `**Pair your Epic account**\nSaved \`${claim.player}\` as the self-reported Epic account for ${discordStatsLabel(interaction.user)}.\n\n`;
         if (claim.url) {
-          reply += "Open the companion on your Rocket League PC to sync this player's stats.";
+          reply += "1. On your Rocket League PC, choose **Open Norm Companion App** below.\n" +
+            "2. Check your Epic Account ID on the web page. Choose **Open Norm Companion App** again and allow your browser to open it.\n" +
+            "3. In the companion, check the player ID and choose **Yes** to pair this PC.";
           components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
             new ButtonBuilder().setLabel("Open Norm Companion App").setStyle(ButtonStyle.Link).setURL(claim.url)
           )];
         } else {
-          reply += "Select your player in the companion and paste this private pairing code." +
+          reply += "1. During a match, select yourself in the companion and choose **Use selected player**.\n" +
+            "2. Under **More options**, choose **Pair with Norm…**.\n" +
+            "3. Paste this private code and choose **Pair**." +
             `\n\`\`\`\n${claim.code}\n\`\`\``;
         }
       } else if (action === "verify") {
         const { id, url, finishUrl } = await this.rocketStats.startVerification(guildId, interaction.user.id);
-        reply = "On your Rocket League PC, open **Sign in** and then **Confirm account** in the same browser. " +
-          "Check the accounts shown there and approve the link. Then return here and choose **Get companion link**. " +
-          "Keep both links private. They expire in 15 minutes.";
+        reply = "**Link Your Rocket League Account**\nUse the PC where you play Rocket League.\n\n" +
+          "1. Click the **Sign in** button below. For Steam, choose **Sign in with Steam** on the website. " +
+          "When you see **Signed in**, return to this message.\n\n" +
+          "2. Click the **Confirm account** button below. Review and verify the displayed Discord and Game Accounts.\n" +
+          "   \u2003If everything looks correct, click **Link these accounts** on the website, then return to this message.\n\n" +
+          "3. Click the **Get companion link** button below.\n\n" +
+          "Be sure to keep these sign-in and confirmation links private. They’re unique and only meant for you during this linking process. " +
+          "They expire 15 minutes after you receive this message. If these links expire before you are able to complete the account linking process, " +
+          "you can run `/rl verify` again to receive fresh links and complete the account linking process.";
         components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder().setLabel("Sign in").setStyle(ButtonStyle.Link).setURL(url),
-          new ButtonBuilder().setLabel("Confirm account").setStyle(ButtonStyle.Link).setURL(finishUrl),
-          new ButtonBuilder().setLabel("Get companion link").setStyle(ButtonStyle.Primary)
+          new ButtonBuilder().setLabel("1. Sign in").setStyle(ButtonStyle.Link).setURL(url),
+          new ButtonBuilder().setLabel("2. Confirm account").setStyle(ButtonStyle.Link).setURL(finishUrl),
+          new ButtonBuilder().setLabel("3. Get companion link").setStyle(ButtonStyle.Primary)
             .setCustomId("rl-verify:" + id)
         )];
       } else if (action === "authorize") {
@@ -795,12 +805,17 @@ export class GuildRuntimeManager {
         interaction.guildId, interaction.user.id, id, interaction.user.username
       );
       if (result.status === "pending") {
-        content = "Finish signing in and confirm your account using the two private links in the original message, " +
-          "then choose Get companion link again.";
+        content = "**Finish linking your account**\nReturn to the original private reply.\n\n" +
+          "1. If you still need to sign in, choose **Sign in**.\n" +
+          "2. Open **Confirm account** in the same browser, check both accounts, and choose **Link these accounts**.\n" +
+          "3. Return to the original reply and choose **Get companion link** again.";
       } else {
         this.refreshRocketStatsSteamName(result.player);
-        content = `Linked \`${result.player}\` to ${discordStatsLabel(interaction.user)} in this server. ` +
-          "Open the companion on your Rocket League PC within five minutes to finish pairing.";
+        content = `**Pair your Rocket League PC**\nLinked \`${result.player}\` to ${discordStatsLabel(interaction.user)} in this server.\n\n` +
+          "1. On your Rocket League PC, choose **Open Norm Companion App** below. Use the browser you signed in with.\n" +
+          "2. On the web page, choose **Open Norm Companion App** again and allow the browser to open it.\n" +
+          "3. In the companion, check your player ID and choose **Yes** to pair this PC.\n\n" +
+          "This private link expires in 5 minutes.";
         components = [new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder().setLabel("Open Norm Companion App").setStyle(ButtonStyle.Link).setURL(result.url)
         )];

@@ -209,7 +209,10 @@ namespace NormCompanion
             else if (handoffWaiting)
                 finalDetail.Text = "Check the player ID in the pairing prompt for the Discord link you opened.";
             else if (linksEnabled)
-                finalDetail.Text = "On this PC, run /rl verify in your Discord server and open Norm’s private companion link.";
+                finalDetail.Text = "On this PC, open the Discord server where you want to sync your stats.\r\n\r\n" +
+                    "Steam — Run /rl verify by itself. Leave epic_id empty.\r\n\r\n" +
+                    "Epic Games — Run /rl verify with your 32-character Epic Account ID in epic_id.\r\n\r\n" +
+                    "Follow the steps in Norm’s private reply.";
             else
                 finalDetail.Text = "Browser links are turned off for this copy. Turn them on to open your Discord pairing link.";
             finishBrowse.Visible = showGame && !checking && !configured;
