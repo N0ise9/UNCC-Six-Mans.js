@@ -25,3 +25,9 @@ Run only one bot against the live relay. Test an upload, a fresh analytics snaps
 [DigitalOcean connection and certificate instructions](https://docs.digitalocean.com/products/databases/postgresql/how-to/connect/)
 
 For a disposable local TLS smoke test (Docker and OpenSSL required), run `node companion/tests/digitalocean-postgres.mjs`.
+
+## Guild databases and integration tests
+
+You can put each Six Mans guild in a separate database on the same cluster. Give each guild its own non-admin login, grant access only to its database, and remove default PUBLIC connection privileges on these application databases. Keep the bot's existing encrypted per-guild settings. Guild URLs on DigitalOcean also use verified TLS and support local Prisma Studio; they can use NORM_STATS_CA_FILE for the same cluster or their own sslrootcert.
+
+Keep TEST_DATABASE_URL pointed at a dedicated database such as SixMansTesting, with a test-only role that cannot connect to any live database. The integration runner deletes fixture tables' rows. To verify a restored test database without changing it, run the suite on a disposable copy. The runner allows up to 30 seconds per test on DigitalOcean to account for network latency.

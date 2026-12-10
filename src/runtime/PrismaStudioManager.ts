@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import { ensurePrismaStudioAssetsExtracted } from "./PrismaStudioAssets";
 import { playerStatsStudioConnection } from "./playerStatsStudioUrl";
+import { digitalOceanGuildDatabase } from "./playerStatsDatabase";
 import {
   getPrismaStudioCliPath,
   getPrismaStudioConfigPath,
@@ -80,7 +81,13 @@ export class PrismaStudioManager {
   }
 
   async launchForGuild(config: GuildInstanceConfig): Promise<void> {
-    await this.launch(`guild:${config.guildId}`, config.databaseUrl);
+    const hosted = digitalOceanGuildDatabase(config.databaseUrl);
+    if (hosted?.tls) {
+      hosted.url.searchParams.set("sslmode", "verify-full");
+      await this.launch(`guild:${config.guildId}`, hosted.url.href, hosted.tls.caFile);
+    } else {
+      await this.launch(`guild:${config.guildId}`, config.databaseUrl);
+    }
   }
 
   async launchForPlayerStats(): Promise<void> {

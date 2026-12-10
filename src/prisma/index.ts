@@ -1,6 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { getEnvVariable } from "../utils";
 import { PrismaClient } from "../generated/prisma/client";
+import { digitalOceanGuildDatabase } from "../runtime/playerStatsDatabase";
 
 export * from "../generated/prisma/client";
 
@@ -9,9 +10,13 @@ export function resolveDatabaseUrl(envVariableName = "DATABASE_URL"): string {
 }
 
 export function createPrismaClient(databaseUrl: string): PrismaClient {
-  const adapter = new PrismaPg({
-    connectionString: databaseUrl,
-  });
+  const hosted = digitalOceanGuildDatabase(databaseUrl);
+  const adapter = new PrismaPg(hosted?.tls ? {
+    connectionString: hosted.url.href,
+    connectionTimeoutMillis: 7000,
+    max: 4,
+    ssl: { ca: hosted.tls.ca, rejectUnauthorized: true },
+  } : { connectionString: databaseUrl });
 
   return new PrismaClient({ adapter });
 }

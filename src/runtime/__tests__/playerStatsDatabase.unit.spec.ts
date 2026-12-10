@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rootCertificates } from "node:tls";
-import { playerStatsDatabase } from "../playerStatsDatabase";
+import { digitalOceanGuildDatabase, playerStatsDatabase } from "../playerStatsDatabase";
 import { playerStatsStudioConnection } from "../playerStatsStudioUrl";
 
 const cloudUrl = "postgresql://norm_stats_app:fixture%40password@fixture.db.ondigitalocean.com:25060/NormPlayerStats";
@@ -45,6 +45,16 @@ describe("player stats database connection", () => {
       url: cloudUrl + "?sslmode=verify-full&default_transaction_read_only=on",
       caFile,
     });
+  });
+
+  it("uses verified TLS for named DigitalOcean guild databases without changing local guilds", () => {
+    process.env.NORM_STATS_CA_FILE = caFile;
+    const url = cloudUrl.replace("/NormPlayerStats", "/uncc_sixmans");
+    expect(digitalOceanGuildDatabase(url + "?sslmode=require")).toEqual({
+      tls: { ca: rootCertificates[0], caFile, rejectUnauthorized: true },
+      url: new URL(url),
+    });
+    expect(digitalOceanGuildDatabase(localUrl.replace("/NormPlayerStats", "/SixMans"))).toBeUndefined();
   });
 
   it("requires a readable PEM CA before connecting to DigitalOcean", () => {

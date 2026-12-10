@@ -11,6 +11,9 @@ try {
     "bin",
     "jest.js"
   );
+  // Cloud round trips compound across the queue and leaderboard scenarios.
+  const testHost = new URL(testDatabaseUrl).hostname.toLowerCase();
+  const timeoutArgs = testHost.endsWith(".db.ondigitalocean.com") ? ["--testTimeout=30000"] : [];
   const child = spawn(
     process.execPath,
     [
@@ -18,6 +21,7 @@ try {
       "--runInBand",
       "--testMatch=**/__tests__/*.int.spec.ts",
       "--testNamePattern=",
+      ...timeoutArgs,
     ],
     {
       env: {

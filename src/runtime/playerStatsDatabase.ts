@@ -28,10 +28,30 @@ export function playerStatsDatabase(
     throw new Error(invalidUrl);
   }
 
-  const digitalOcean = url.hostname.toLowerCase().replace(/\.$/, "").endsWith(".db.ondigitalocean.com");
   const caFromUrl = url.searchParams.get("sslrootcert");
-  if (!digitalOcean && !caSetting?.trim() && !caFromUrl) return { url };
+  if (!isDigitalOceanHost(url) && !caSetting?.trim() && !caFromUrl) return { url };
+  return configureVerifiedTls(url, caSetting);
+}
 
+function isDigitalOceanHost(url: URL): boolean {
+  return url.hostname.toLowerCase().replace(/\.$/, "").endsWith(".db.ondigitalocean.com");
+}
+
+export function digitalOceanGuildDatabase(value: string): PlayerStatsDatabase | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return;
+  }
+  if (!["postgres:", "postgresql:"].includes(url.protocol) || !isDigitalOceanHost(url)) return;
+  if (!url.pathname || url.pathname === "/") throw new Error("Select a database in the DigitalOcean guild URL.");
+  // A guild can use a different DigitalOcean cluster and its own CA.
+  return configureVerifiedTls(url, url.searchParams.has("sslrootcert") ? undefined : process.env.NORM_STATS_CA_FILE);
+}
+
+function configureVerifiedTls(url: URL, caSetting?: string): PlayerStatsDatabase {
+  const caFromUrl = url.searchParams.get("sslrootcert");
   // Do not let driver-specific URL options override the host, role, or TLS settings.
   for (const key of url.searchParams.keys()) {
     if (key !== "sslmode" && key !== "sslrootcert") {
