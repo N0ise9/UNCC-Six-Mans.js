@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -19,7 +20,7 @@ namespace NormCompanion
                 return Focused && ReplaySaveKey.KeyboardAvailable(key, holding,
                     pressed => (pressed == key && !KeyFree) || (pressed == Keys.ShiftKey && !ModifiersFree));
             }
-            protected override bool SendToWindow(Keys key, bool down)
+            protected override bool SendKey(Keys key, bool down)
             {
                 Messages.Add((down ? "down " : "up ") + key);
                 if (down && AfterDown != null) AfterDown();
@@ -36,6 +37,16 @@ namespace NormCompanion
         }
         internal static void Check()
         {
+            Expect(Marshal.SizeOf(typeof(ReplaySaveKey.Input)) == (IntPtr.Size == 8 ? 40 : 28),
+                "SendInput rejected the native INPUT structure size");
+            var back = ReplaySaveKey.ScanInput(0x0e,true);
+            var release = ReplaySaveKey.ScanInput(0x0e,false);
+            Expect(back.type == 1 && back.data.keyboard.vk == 0 && back.data.keyboard.scan == 0x0e &&
+                back.data.keyboard.flags == 8 && release.data.keyboard.scan == 0x0e && release.data.keyboard.flags == 10,
+                "Backspace must use a matching keyboard scan-code down and up");
+            Expect(ReplaySaveKey.ScanInput(0xe01d,true).data.keyboard.flags == 9 &&
+                ReplaySaveKey.ScanInput(0xe01d,false).data.keyboard.flags == 11,
+                "Lost extended scan-code prefix");
             foreach (Keys key in new[] { Keys.Back, Keys.F1, Keys.F9, Keys.F11, Keys.A, Keys.Z,
                 Keys.D0, Keys.D9, Keys.NumPad0, Keys.NumPad9 })
                 Expect(ReplaySaveKey.IsSupported(key), "Expected save shortcut " + key);
@@ -52,8 +63,8 @@ namespace NormCompanion
                 "A mapped driving control prevented the initial save shortcut");
             target = new FakeWindow();
             target.AfterDown = () => target.KeyFree = false;
-            Expect(!Try(target) && target.Messages.Count == 2,
-                "A conflicting physical press on the save key should end the synthetic hold");
+            Expect(Try(target) && target.Messages.Count == 2,
+                "The Windows key-down state produced by SendInput canceled its own hold");
             foreach (var unavailable in new[] { new FakeWindow { Same = false }, new FakeWindow { Focused = false },
                 new FakeWindow { KeyFree = false }, new FakeWindow { ModifiersFree = false } })
                 Expect(!Try(unavailable) && unavailable.Messages.Count == 0, "Not ready before key-down");
@@ -65,10 +76,11 @@ namespace NormCompanion
             target = new FakeWindow();
             target.AfterDown = () => target.Focused = false;
             Expect(!Try(target) && String.Join(",", target.Messages) == "down F8,up F8",
-                "Focus loss must release only the captured window");
+                "Focus loss must release the held key without sending another key-down");
             target = new FakeWindow();
             target.AfterDown = () => target.Same = false;
-            Expect(!Try(target) && String.Join(",", target.Messages) == "down F8", "Never release to a replaced window");
+            Expect(!Try(target) && String.Join(",", target.Messages) == "down F8,up F8",
+                "Closing the original game window must release the Windows key state");
 
             using (var stop = new CancellationTokenSource())
             {

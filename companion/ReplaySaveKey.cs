@@ -27,7 +27,7 @@ namespace NormCompanion
             return TryHold(key, allowed, stop, NativeTarget.Find, HoldMilliseconds);
         }
 
-        // "Sent" means both messages were queued. Only a newly written replay confirms a save.
+        // "Sent" means Windows accepted the hold. Only a matching replay file confirms a save.
         internal static bool TryHold(Keys key, Func<bool> allowed, CancellationToken stop,
             Func<Target> findTarget, int holdMilliseconds)
         {
@@ -37,7 +37,7 @@ namespace NormCompanion
                 if (stop.IsCancellationRequested || !allowed()) return false;
                 var target = findTarget();
                 if (target == null || !target.Ready(key) || stop.IsCancellationRequested || !allowed()) return false;
-                if (!target.Post(key, true)) return false;
+                if (!target.Press(key)) return false;
 
                 bool completed = false, released;
                 try
@@ -52,8 +52,8 @@ namespace NormCompanion
                 }
                 finally
                 {
-                    // Release only the original game window, including after an Alt+Tab or cancellation.
-                    released = target.Post(key, false);
+                    // The keyboard state belongs to Windows. Balance our down even if the game closed.
+                    released = target.Release(key);
                 }
                 return completed && released;
             }
@@ -66,19 +66,18 @@ namespace NormCompanion
         internal abstract class Target
         {
             internal bool Ready(Keys key, bool holding = false) { return SameWindow() && AcceptsInput(key, holding); }
-            internal bool Post(Keys key, bool down)
-            {
-                return (down ? Ready(key) : SameWindow()) && SendToWindow(key, down);
-            }
+            internal bool Press(Keys key) { return Ready(key) && SendKey(key, true); }
+            internal bool Release(Keys key) { return SendKey(key, false); }
             protected abstract bool SameWindow();
             protected abstract bool AcceptsInput(Keys key, bool holding);
-            protected abstract bool SendToWindow(Keys key, bool down);
+            protected abstract bool SendKey(Keys key, bool down);
         }
 
         private sealed class NativeTarget : Target
         {
             private readonly IntPtr window;
             private readonly uint thread, process;
+            private uint scanCode;
             private NativeTarget(IntPtr window, uint thread, uint process)
             {
                 this.window = window; this.thread = thread; this.process = process;
@@ -117,18 +116,14 @@ namespace NormCompanion
             }
             private static bool Held(Keys key) { return (GetAsyncKeyState((int)key) & 0x8000) != 0; }
 
-            protected override bool SendToWindow(Keys key, bool down)
+            protected override bool SendKey(Keys key, bool down)
             {
-                uint scan = MapVirtualKeyEx((uint)key, 4, GetKeyboardLayout(thread)); // VK to scan code, including E0/E1.
-                if (scan == 0) return false;
-                uint flags = 1 | ((scan & 0xff) << 16);
-                if ((scan >> 8) == 0xe0) flags |= 1u << 24;
-                if (!down) flags |= 3u << 30;
-                // Address the HWND directly. Desktop-wide input can land in another application
-                // even if it was still the game a moment before sending it.
-                if (!SameWindow() || (down && GetForegroundWindow() != window)) return false;
-                return PostMessageW(window, down ? 0x100u : 0x101u, new UIntPtr((uint)key),
-                    new IntPtr(unchecked((int)flags)));
+                if (down) scanCode = MapVirtualKeyEx((uint)key, 4, GetKeyboardLayout(thread));
+                if (scanCode == 0) return false;
+                var input = ScanInput(scanCode, down);
+                // Reuse the original scan code for key-up, even after a layout or focus change.
+                if (down && !Ready(key)) return false;
+                return SendInput(1, ref input, Marshal.SizeOf(typeof(Input))) == 1;
             }
 
             [StructLayout(LayoutKind.Sequential)]
@@ -147,7 +142,30 @@ namespace NormCompanion
             [DllImport("user32.dll", CharSet = CharSet.Unicode)]
             private static extern uint MapVirtualKeyEx(uint code, uint type, IntPtr layout);
             [DllImport("user32.dll", ExactSpelling = true)]
-            private static extern bool PostMessageW(IntPtr window, uint message, UIntPtr wparam, IntPtr lparam);
+            private static extern uint SendInput(uint count, ref Input input, int bytes);
+        }
+
+        // INPUT has an architecture-dependent union. Its largest member is MOUSEINPUT,
+        // even when SendInput is called with a single KEYBDINPUT on a 32-bit client.
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Input { public uint type; public InputData data; }
+        [StructLayout(LayoutKind.Explicit)]
+        internal struct InputData
+        {
+            [FieldOffset(0)] public KeyInput keyboard;
+            [FieldOffset(0)] public MouseInput mouse;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct KeyInput { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct MouseInput { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+
+        internal static Input ScanInput(uint scan, bool down)
+        {
+            const uint extendedKey = 0x0001, keyUp = 0x0002, scanCode = 0x0008;
+            var keyboard = new KeyInput { scan = (ushort)(scan & 0xff),
+                flags = scanCode | ((scan >> 8) == 0xe0 ? extendedKey : 0) | (down ? 0 : keyUp) };
+            return new Input { type = 1, data = new InputData { keyboard = keyboard } };
         }
 
         internal static bool KeyboardAvailable(Keys key, bool holding, Func<Keys,bool> pressed)
@@ -155,8 +173,9 @@ namespace NormCompanion
             // Steam Input can map a controller action to a modifier, e.g. Shift for powerslide.
             // Guard the initial key-down against shortcuts. An unrelated modifier pressed
             // afterward does not end the hold or generate another keyboard event.
-            return !pressed(key) && (holding || (!pressed(Keys.ShiftKey) && !pressed(Keys.ControlKey) &&
-                !pressed(Keys.Menu) && !pressed(Keys.LWin) && !pressed(Keys.RWin)));
+            // GetAsyncKeyState also observes our own synthetic key-down during the hold.
+            return holding || (!pressed(key) && !pressed(Keys.ShiftKey) && !pressed(Keys.ControlKey) &&
+                !pressed(Keys.Menu) && !pressed(Keys.LWin) && !pressed(Keys.RWin));
         }
     }
 }

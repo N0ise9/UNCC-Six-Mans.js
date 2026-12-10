@@ -206,7 +206,8 @@ namespace NormCompanion
         private void Scan(string current, DateTime? enabledAt)
         {
             string manualDirectory = Path.Combine(current,"manual");
-            if (Directory.Exists(manualDirectory))
+            bool foundFolder = false, readError = false;
+            try
             {
                 foreach (var request in Directory.EnumerateFiles(manualDirectory))
                 {
@@ -222,13 +223,14 @@ namespace NormCompanion
                         }
                         else if (TryFile(current,path,true)) File.Delete(request);
                     }
-                    catch (Exception ex) { if (!IsFileError(ex)) throw; }
+                    catch (Exception ex) { if (!IsFileError(ex)) throw; readError = true; }
                 }
             }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) { if (!IsFileError(ex)) throw; readError = true; }
             bool includeContext = enabledAt.HasValue && seriesImport != null && contextEnabled(pairing());
             var upgrades = Upgrades(current,includeContext);
             if (!enabledAt.HasValue && upgrades.Count == 0) return;
-            bool foundFolder = false, readError = false;
             FileInfo latest = null;
             foreach (string folder in replayFolders)
             {
@@ -238,17 +240,21 @@ namespace NormCompanion
                     {
                         if (!Active(current,false)) return;
                         lock (gate) if (since != enabledAt) return;
-                        if (!IsReplay(file.FullName)) continue;
-                        if (enabledAt.HasValue && file.LastWriteTimeUtc >= enabledAt.Value)
+                        try
                         {
-                            if (latest == null || file.LastWriteTimeUtc > latest.LastWriteTimeUtc) latest = file;
-                            TryFile(current,file.FullName,false);
+                            if (!IsReplay(file.FullName)) continue;
+                            if (enabledAt.HasValue && file.LastWriteTimeUtc >= enabledAt.Value)
+                            {
+                                if (latest == null || file.LastWriteTimeUtc > latest.LastWriteTimeUtc) latest = file;
+                                TryFile(current,file.FullName,false);
+                            }
+                            else if (upgrades.Count != 0)
+                            {
+                                var selectedRevision = Revision(file);
+                                if (upgrades.Contains(selectedRevision)) TryFile(current,file.FullName,true,selectedRevision);
+                            }
                         }
-                        else if (upgrades.Count != 0)
-                        {
-                            var selectedRevision = Revision(file);
-                            if (upgrades.Contains(selectedRevision)) TryFile(current,file.FullName,true,selectedRevision);
-                        }
+                        catch (Exception ex) { if (!IsFileError(ex)) throw; readError = true; }
                     }
                     foundFolder = true;
                 }
@@ -268,21 +274,37 @@ namespace NormCompanion
         {
             lock (gate) if (current == scope && pendingUpgrades != null && upgradesWithContext == includeContext) return pendingUpgrades;
             var remaining = new HashSet<string>(StringComparer.Ordinal);
+            bool complete = true;
             const string coaching = "coaching-receipts";
             foreach (var previousName in new[] {"receipts", "scoreboard-receipts", "mechanics-receipts", "pickup-receipts", coaching})
             {
                 if (previousName == coaching && !includeContext) continue;
                 var previous = Path.Combine(current,previousName);
-                if (!Directory.Exists(previous)) continue;
-                foreach (var receipt in Directory.EnumerateFiles(previous))
+                try
                 {
-                    string revision = Path.GetFileName(receipt);
-                    if (revision.Length == 32 &&
-                        !(previousName == coaching ? ContextChecked(current,revision) : File.Exists(Path.Combine(current,coaching,revision))) &&
-                        File.ReadAllText(receipt).EndsWith("queued for sync.",StringComparison.Ordinal)) remaining.Add(revision);
+                    foreach (var receipt in Directory.EnumerateFiles(previous))
+                    {
+                        string revision = Path.GetFileName(receipt);
+                        if (revision.Length != 32) continue;
+                        try
+                        {
+                            bool checkedAlready = previousName == coaching ? ContextChecked(current,revision) :
+                                File.Exists(Path.Combine(current,coaching,revision));
+                            if (!checkedAlready && File.ReadAllText(receipt).EndsWith("queued for sync.",StringComparison.Ordinal))
+                                remaining.Add(revision);
+                        }
+                        catch (Exception ex) { if (!IsFileError(ex)) throw; complete = false; }
+                    }
                 }
+                catch (DirectoryNotFoundException) { } // Older release receipt folders are optional.
+                catch (Exception ex) { if (!IsFileError(ex)) throw; complete = false; }
             }
-            lock (gate) if (current == scope) { pendingUpgrades = remaining; upgradesWithContext = includeContext; }
+            // An unreadable historical receipt is retried next scan. New files can proceed now.
+            lock (gate) if (current == scope)
+            {
+                pendingUpgrades = complete ? remaining : null;
+                upgradesWithContext = includeContext;
+            }
             return remaining;
         }
 

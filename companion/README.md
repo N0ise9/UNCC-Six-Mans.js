@@ -28,6 +28,8 @@ Choose a player and compare them with a teammate or the rest of the server. Swit
 
 Open **Match walkthrough** and choose a recording by its Eastern date and time. The match picker includes recordings from everyone in your server. Play or pause, or drag the elapsed-time slider in either direction. Both fields follow the same clock. Use the 3D camera controls to view the same play from another angle. Older recordings can have gaps, missing height, or only a scoreboard.
 
+The picker lists games by when they were played. A replay uploaded today for an earlier game appears under that game's date. Use **Load earlier matches** to find it.
+
 A saved replay with a recorded start time and duration sets the walkthrough clock, including overtime. Norm uses the game's recording ID to match it to the original live session. Watching or seeking that replay later leaves the original match length and final scoreboard intact.
 
 Syncing with Discord lets that server see your Discord name and coaching in games recorded by other members, even when your companion did not record the match. The recorder needs **Include other cars in match analysis** enabled. Norm checks the game account against players paired to the same server when the match started. Other cars stay anonymous. Older saves can gain names if the companion can reread the original replay. Norm can also identify players from their own matching recordings or a recognized Six Mans roster.

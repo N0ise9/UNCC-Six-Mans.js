@@ -89,8 +89,42 @@ namespace NormCompanion
             CheckContextReselection(fixture);
             CheckReplayHeader(fixture);
             CheckScoreboardUpgrade(fixture);
+            CheckBlockedUpgradeReceipt(fixture);
             CheckImportIssue(fixture);
             ReplaySavePreferencesTests.Check(fixture);
+        }
+
+        private static void CheckBlockedUpgradeReceipt(string fixture)
+        {
+            const string player = "Steam|76561198012345678|0", device = "locked-upgrade";
+            string profile = Path.Combine(fixture,"blocked-upgrade");
+            string folder = Directory.CreateDirectory(Path.Combine(fixture,"blocked-demos")).FullName;
+            var previous = new FileInfo(Replay(folder,"previously queued",true));
+            string unrelated = Replay(folder,"unselected historical replay",true);
+            string fresh = Replay(folder,"new match",false);
+            File.SetLastWriteTimeUtc(fresh,DateTime.UtcNow.AddMinutes(-1));
+            string scope = Path.Combine(profile,"replay-import",ReplayPreferenceFile.Hash(player+"|"+device));
+            ReplayPreferenceFile.Write(Path.Combine(scope,"watch-since"),DateTime.UtcNow.AddHours(-1).ToString("O"));
+            string revision = ReplayPreferenceFile.Hash(previous.FullName.ToUpperInvariant()+"|"+
+                previous.Length.ToString(CultureInfo.InvariantCulture)+"|"+previous.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
+            string receipt = Path.Combine(scope,"receipts",revision);
+            ReplayPreferenceFile.Write(receipt,"Replay queued for sync.");
+            int newReads = 0, oldReads = 0, otherReads = 0;
+            using (var blocked = new FileStream(receipt,FileMode.Open,FileAccess.Read,FileShare.None))
+            using (var importer = new ReplayImporter(profile,new[]{folder},()=>player,()=>device,
+                (id,pair,json)=>"Scoreboard queued for sync.",(id,path,token)=>{
+                    if (path == fresh) Interlocked.Increment(ref newReads);
+                    if (path == previous.FullName) Interlocked.Increment(ref oldReads);
+                    if (path == unrelated) Interlocked.Increment(ref otherReads);
+                    return "{}";
+                },TimeSpan.FromMilliseconds(40)))
+            {
+                Until(()=>Volatile.Read(ref newReads)==1);
+                if (Volatile.Read(ref oldReads)!=0) throw new Exception("An unreadable old receipt authorized an upgrade.");
+                blocked.Dispose();
+                Until(()=>Volatile.Read(ref oldReads)==1);
+            }
+            if (otherReads!=0 || newReads!=1) throw new Exception("A historical retry changed automatic import selection.");
         }
 
         private static void CheckScoreboardUpgrade(string fixture)

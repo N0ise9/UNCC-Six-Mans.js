@@ -110,7 +110,7 @@ namespace NormCompanion
                     {
                         saveText += " Shortcut sent at " + time + ". Confirm any in-game save prompt.";
                         // Only a derived match ID can be recognized again in a saved replay.
-                        saveText += last.Game[14] == '8' ? " No matching replay has been queued." :
+                        saveText += last.Game[14] == '8' ? " Waiting for the replay file. After the match, you can save it from Profile → Match History." :
                             " This recording has no match ID for checking the saved file.";
                     }
                     else saveText += " Latest eligible match at " + time + ". No completed shortcut hold was recorded.";
