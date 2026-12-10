@@ -440,7 +440,9 @@ namespace NormCompanion
                 return;
             }
             var game = Object(data, "Game");
-            if (ended || (writer == null && Flag(game, "bHasWinner") == true)) return;
+            // A feed connection or seek can start in the middle of replay playback
+            // without delivering ReplayCreated. Wait for live play before opening a file.
+            if (ended || (writer == null && (Flag(game, "bHasWinner") == true || Flag(game, "bReplay") == true))) return;
             var player = matches[0];
             if (writer == null)
             {

@@ -20,7 +20,11 @@ namespace NormCompanion
         private static void CheckMatchWindows(string root)
         {
             string active = null;
-            var capture = new MatchCapture(Path.Combine(root,"captures","matches"), r=>{}, s=>{}, (id,n,json)=>{},
+            int records = 0, captures = 0;
+            var capture = new MatchCapture(Path.Combine(root,"captures","matches"), r=>{}, s=>{}, (id,n,json)=>{
+                records++;
+                if (n == 0) captures++;
+            },
                 null, (p,key) => active = key);
             var player = new Json {{"PrimaryId",Owner},{"Name","Fixture"},{"TeamNum",0},{"bHasCar",true}};
             var game = new Json {{"TimeSeconds",300},{"bReplay",false},{"bHasWinner",false}};
@@ -29,13 +33,22 @@ namespace NormCompanion
             Action<int> tick = sec => {game["TimeSeconds"]=sec; emit("UpdateState");};
             try
             {
+                game["bReplay"] = true;
+                for (int seek = 0; seek < 2; seek++)
+                {
+                    emit("MatchCreated"); tick(248); tick(247); emit("MatchDestroyed");
+                }
+                Check(records == 0 && active == null,"Opening or seeking in a saved replay created live telemetry.");
+                emit("MatchCreated"); tick(230);
+                Check(records == 0,"Reconnecting during a goal replay opened a live capture.");
+                game["bReplay"] = false;
                 emit("CountdownBegin"); tick(300); tick(299);
                 Check(active == null,"Requested a shortcut during kickoff.");
                 emit("RoundStarted"); tick(299); tick(298);
                 string first = active;
                 Check(first != null,"Live owner with an advancing clock did not qualify.");
                 game["bReplay"] = true; tick(297);
-                Check(active == null,"Requested a shortcut in a goal replay.");
+                Check(active == null && captures == 1,"A goal replay triggered a shortcut or split the live capture.");
                 game["bReplay"] = false;
                 emit("MatchPaused"); tick(296); tick(295);
                 Check(active == null,"Requested a shortcut in a paused match.");
