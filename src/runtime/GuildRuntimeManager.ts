@@ -1984,10 +1984,10 @@ export class GuildRuntimeManager {
                 `v${version} with newer v${currentCoordinator.latestVersion}.`
             );
           } else {
-            console.info(
-              `[${this.formatRenderLogLabel(key)}] Hot-surface render ` +
-                `v${version} resolved without applying a visible edit.`
-            );
+            // The scheduler skipped this edit (for example, its surface revision is stale).
+            // Redispatching the same closure cannot make that revision current.
+            currentCoordinator.render = null;
+            currentCoordinator.latestFingerprint = null;
           }
           this.armCollapsedRender(key);
           return;
@@ -2047,7 +2047,7 @@ export class GuildRuntimeManager {
     if (
       coordinator.scheduledTimer ||
       coordinator.pendingDispatchId !== null ||
-      coordinator.latestVersion > coordinator.lastSuccessfulVersion ||
+      (coordinator.render !== null && coordinator.latestVersion > coordinator.lastSuccessfulVersion) ||
       coordinator.lastSuccessfulRenderAt !== null
     ) {
       return;

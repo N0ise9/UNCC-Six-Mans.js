@@ -1332,6 +1332,29 @@ describe("GuildRuntimeManager six mans interactions", () => {
     expect(infoSpy).not.toHaveBeenCalledWith(expect.stringContaining("Skipped hot-surface render"));
   });
 
+  it("does not redispatch a skipped queue edit and can apply the same payload on a fresh request", async () => {
+    jest.useFakeTimers();
+    const scheduler = new DiscordWorkScheduler(1, 0);
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, {} as GuildConfigStore, scheduler);
+    const queueMessage = createDiscordMessage();
+    const context = createGuildRuntimeTestContext(createInMemoryRepositories(), { queueMessage, scheduler });
+    const dispatch = jest.spyOn(scheduler, "enqueue").mockResolvedValueOnce(undefined);
+    const join = () => manager.handleButtonInteraction(
+      context, createButtonInteraction(ButtonCustomID.JoinQueue, queueMessage, "player-1")
+    );
+    allowQueueSurface(context, queueMessage, [ButtonCustomID.JoinQueue, ButtonCustomID.LeaveQueue]);
+
+    await join();
+    await flushSurfaceWindow(context, 1250);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(queueMessage.edit).not.toHaveBeenCalled();
+
+    await join();
+    await flushSurfaceWindow(context);
+    expect(queueMessage.edit).toHaveBeenCalledTimes(1);
+    await manager.dispose();
+  });
+
   it("backs off failed queue edits, keeps the latest roster and resets after a successful edit", async () => {
     jest.useFakeTimers();
     const manager = createManager();
