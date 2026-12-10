@@ -288,6 +288,8 @@ and [image generation guide](https://developers.openai.com/api/docs/guides/tools
 - locks globally for 15 minutes after 3 failed password attempts within 10 minutes
 - uses Discord's normal TLS transport, but it is not end-to-end encrypted from the user directly to Norm because Discord processes slash command options
 
+For hosted Rocket League stats on Windows, see [DigitalOcean PostgreSQL setup](companion/database/DIGITALOCEAN.md).
+
 Use `/prisma` for the invoking guild's Six Mans database. Use `/rl inspect` to browse Rocket League records across the host's guilds. It opens the `norm_stats` schema in the host's browser and sends a private confirmation in Discord. The inspector uses the existing `NORM_STATS_DATABASE_URL` and starts its database sessions with read-only transactions by default.
 
 ## Windows EXE / Packaging

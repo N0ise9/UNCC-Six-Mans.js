@@ -3,7 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import { ensurePrismaStudioAssetsExtracted } from "./PrismaStudioAssets";
-import { playerStatsStudioUrl } from "./playerStatsStudioUrl";
+import { playerStatsStudioConnection } from "./playerStatsStudioUrl";
 import {
   getPrismaStudioCliPath,
   getPrismaStudioConfigPath,
@@ -18,6 +18,7 @@ type ManagedStudioProcess = {
   exited: boolean;
   target: string;
   databaseUrl: string;
+  caFile?: string;
   port: number;
 };
 
@@ -83,7 +84,8 @@ export class PrismaStudioManager {
   }
 
   async launchForPlayerStats(): Promise<void> {
-    await this.launch(PLAYER_STATS_TARGET, playerStatsStudioUrl(process.env.NORM_STATS_DATABASE_URL));
+    const { url, caFile } = playerStatsStudioConnection(process.env.NORM_STATS_DATABASE_URL);
+    await this.launch(PLAYER_STATS_TARGET, url, caFile);
   }
 
   private serialize(action: () => Promise<void>): Promise<void> {
@@ -93,12 +95,12 @@ export class PrismaStudioManager {
     return result;
   }
 
-  private async launch(target: string, databaseUrl: string): Promise<void> {
+  private async launch(target: string, databaseUrl: string, caFile?: string): Promise<void> {
     if (this.disposed) throw new Error("Prisma Studio is shutting down.");
-    await this.serialize(() => this.openTarget(target, databaseUrl));
+    await this.serialize(() => this.openTarget(target, databaseUrl, caFile));
   }
 
-  private async openTarget(target: string, databaseUrl: string): Promise<void> {
+  private async openTarget(target: string, databaseUrl: string, caFile?: string): Promise<void> {
     const isPlayerStats = target === PLAYER_STATS_TARGET;
     const path = isPlayerStats ? "/#schema=norm_stats&table=members" : "";
     if (
@@ -106,6 +108,7 @@ export class PrismaStudioManager {
       !this.activeProcess.exited &&
       this.activeProcess.target === target &&
       this.activeProcess.databaseUrl === databaseUrl &&
+      this.activeProcess.caFile === caFile &&
       (await this.isPortOpenFn(this.activeProcess.port))
     ) {
       await this.browserOpener(getStudioUrl(this.activeProcess.port) + path);
@@ -120,8 +123,9 @@ export class PrismaStudioManager {
     }
 
     const port = await this.resolvePort(isPlayerStats ? PLAYER_STATS_PORT_CANDIDATES : this.portCandidates);
-    const child = this.spawnStudio(databaseUrl, port, packaged);
+    const child = this.spawnStudio(databaseUrl, port, packaged, caFile);
     const managed: ManagedStudioProcess = {
+      caFile,
       child,
       databaseUrl,
       exited: false,
@@ -156,7 +160,7 @@ export class PrismaStudioManager {
     throw new Error("No localhost port is available for Prisma Studio.");
   }
 
-  private spawnStudio(databaseUrl: string, port: number, packaged: boolean): ChildProcess {
+  private spawnStudio(databaseUrl: string, port: number, packaged: boolean, caFile?: string): ChildProcess {
     const nodePath = getPrismaStudioNodePath({ packaged });
     const cliPath = getPrismaStudioCliPath({ packaged });
     const workspaceRoot = getPrismaStudioWorkspaceRoot({ packaged });
@@ -178,6 +182,7 @@ export class PrismaStudioManager {
           ...process.env,
           BROWSER: "none",
           DATABASE_URL: databaseUrl,
+          ...(caFile ? { NODE_EXTRA_CA_CERTS: caFile, NODE_TLS_REJECT_UNAUTHORIZED: "1" } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: false,

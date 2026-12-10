@@ -5,6 +5,7 @@ import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
+import { PlayerStatsDatabase, playerStatsDatabase } from "./playerStatsDatabase";
 import { scoreboardCtes } from "./rocketScoreboards";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { readSeriesGameplay } from "./analyticsSeriesGameplay";
@@ -110,15 +111,16 @@ export class RocketStats {
     this.origin = relayOrigin(settings.origin);
     this.key = settings.key;
     if (!this.origin || !this.key || this.key.length < 32 || !settings.database) return;
-    let database: URL;
+    let database: PlayerStatsDatabase;
     try {
-      database = new URL(settings.database);
-    } catch {
+      database = playerStatsDatabase(settings.database);
+    } catch (error) {
+      console.warn(error instanceof Error ? error.message : "Invalid Rocket League stats database configuration.");
       return;
     }
-    if (database.pathname !== "/NormPlayerStats" || !["postgres:", "postgresql:"].includes(database.protocol)) return;
     this.pool = new Pool({
-      connectionString: settings.database,
+      connectionString: database.url.href,
+      ...(database.tls ? { ssl: { ca: database.tls.ca, rejectUnauthorized: true } } : {}),
       connectionTimeoutMillis: 4000,
       max: 4,
       statement_timeout: 12000,
