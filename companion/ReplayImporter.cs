@@ -15,6 +15,7 @@ namespace NormCompanion
         private readonly string[] replayFolders;
         private readonly Func<string> owner, pairing;
         private readonly Func<string,string,string,string> queue;
+        private readonly Func<string,string,string,DateTime,string> queueWatched;
         private readonly Func<string,string,CancellationToken,string> read;
         private readonly SemaphoreSlim signal = new SemaphoreSlim(0, 1);
         private readonly CancellationTokenSource stop = new CancellationTokenSource();
@@ -34,7 +35,7 @@ namespace NormCompanion
         internal ReplayImporter(string root, IEnumerable<string> demoFolders, Func<string> owner, Func<string> pairing,
             Func<string,string,string,string> queue, Func<string,string,CancellationToken,string> read = null,
             TimeSpan? interval = null, Action<string,string,string,string,bool,CancellationToken> seriesImport = null,
-            Func<string,bool> contextEnabled = null)
+            Func<string,bool> contextEnabled = null, Func<string,string,string,DateTime,string> queueWatched = null)
         {
             this.root = Path.Combine(root, "replay-import");
             var folders = new List<string>();
@@ -55,6 +56,7 @@ namespace NormCompanion
             this.owner = owner;
             this.pairing = pairing;
             this.queue = queue;
+            this.queueWatched = queueWatched;
             this.read = read ?? ReplayReader.Read;
             this.seriesImport = seriesImport;
             this.contextEnabled = contextEnabled ?? (binding => true);
@@ -385,7 +387,9 @@ namespace NormCompanion
                             // A prior scoreboard receipt does not prove the reader extracted positions,
                             // mechanics, boost or coaching. Each available stream has its own durable
                             // outbox receipt, so checking the new decode only stages missing streams.
-                            result = json == null ? previousResult ?? "Linked player not found in that replay." : queue(id,binding,json);
+                            result = json == null ? previousResult ?? "Linked player not found in that replay." :
+                                !manual && !revisit && queueWatched != null ? queueWatched(id,binding,json,info.LastWriteTimeUtc) :
+                                queue(id,binding,json);
                             if (result == null) throw new IOException("Replay handoff unavailable.");
                             if (json != null && checkContext) metadata = ReplayUpload.SeriesMetadata(json);
                             if (metadata != null) ReplayPreferenceFile.Write(staged,result+"\n"+metadata);

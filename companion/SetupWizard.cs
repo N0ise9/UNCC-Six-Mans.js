@@ -15,6 +15,7 @@ namespace NormCompanion
         private readonly Label heading = Caption("");
         private readonly Label gameDetail = Caption("");
         private readonly Label finalDetail = Caption("");
+        private readonly Label replaySetup = Caption("Set your Save Replay key" + Environment.NewLine + CompanionWindow.ReplayBindingHelp);
         private readonly Label linkDetail = Caption("");
         private readonly Label discordDetail = Caption("");
         private readonly RadioButton local = Choice("wizardLocal", "Record on this PC");
@@ -72,7 +73,8 @@ namespace NormCompanion
             localDetail.Margin = new Padding(23, 0, 0, 12);
             discordDetail.Margin = new Padding(23, 0, 0, 2);
             choicePage = Stack(new TableLayoutPanel(), local, localDetail, discord, discordDetail);
-            finishPage = Stack(new TableLayoutPanel(), finalDetail, finishBrowse, enable, linkDetail);
+            replaySetup.Name = "wizardReplayBindingHelp";
+            finishPage = Stack(new TableLayoutPanel(), finalDetail, replaySetup, finishBrowse, enable, linkDetail);
             foreach (var label in new[] { gameDetail, localDetail, discordDetail, finalDetail, linkDetail })
                 label.Tag = ThemeRole.Muted;
 
@@ -193,6 +195,7 @@ namespace NormCompanion
                 PairingDialog.SharingNotice + " Local copies are removed after sync by default. You can keep them in More options.";
 
             bool showGame = choice == RecordingChoice.Local || paired;
+            replaySetup.Visible = IsDiscordPairingStep && paired;
             if (showGame)
             {
                 string status = paired ? "This PC is paired. " : "";

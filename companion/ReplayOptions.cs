@@ -8,7 +8,17 @@ namespace NormCompanion
         private readonly CheckBox watchReplays = new CheckBox { Name = "watchReplays", Text = "Import new saved replays", AutoSize = true };
         private readonly CheckBox saveReplays = new CheckBox { Name = "saveReplays", Text = "Automatically mark matches to save", AutoSize = true };
         private readonly CheckBox matchContext = new CheckBox { Name = "matchContext", Text = "Include other cars in match analysis", AutoSize = true };
-        private readonly ComboBox replayKey = new ComboBox { Name = "replayKey", Width = 170 };
+        private readonly ComboBox replayKey = new ComboBox { Name = "replayKey", Width = 155 };
+        private readonly Label activeReplayKey = TextLabel("");
+        private readonly CompanionButton changeReplayKey = new CompanionButton { Name = "changeReplayKey" };
+        private readonly CompanionButton confirmReplayKey = new CompanionButton { Name = "confirmReplayKey" };
+        private readonly CompanionButton cancelReplayKey = new CompanionButton { Name = "cancelReplayKey" };
+        private FlowLayoutPanel replayKeyEditor;
+        private ReplaySavePreferences.Settings editingReplayKey;
+        internal const string ReplayBindingHelp = "1. In Rocket League, open Settings > Controls > View/Change Bindings.\r\n" +
+            "2. Select Save Replay and press Backspace if it is free, even if you play on controller.\r\n" +
+            "3. If you use a different key, select it in the Companion under More options > Saved replays.";
+        private TableLayoutPanel replayBindingReminder;
         private readonly Label saveStatus = TextLabel("");
         private ReplaySavePreferences.Settings shownSaveSettings;
         private readonly CompanionButton importReplays = new CompanionButton { Name = "importReplays" };
@@ -17,7 +27,10 @@ namespace NormCompanion
         private Control ReplayOptions()
         {
             var section = Section("Saved replays");
-            saveReplays.Click += (s,e) => ChangeSaveSettings();
+            saveReplays.Click += (s,e) => {
+                CloseReplayKeyEditor();
+                if (shownSaveSettings != null) ChangeSaveSettings(shownSaveSettings, saveReplays.Checked, shownSaveSettings.Override);
+            };
             StyleList(replayKey,"In-game Save Replay keyboard binding");
             replayKey.FormattingEnabled = true;
             replayKey.Format += (s,e) => {
@@ -25,11 +38,23 @@ namespace NormCompanion
                 e.Value = key == Keys.None ? "Use game binding" : ReplaySavePreferences.Label(key);
             };
             foreach (Keys key in ReplaySavePreferences.Choices()) replayKey.Items.Add(key);
-            replayKey.SelectionChangeCommitted += (s,e) => ChangeSaveSettings();
+            SetButton(changeReplayKey, "Change", (s,e) => BeginReplayKeyEdit());
+            changeReplayKey.AccessibleName = "Change Save Replay key";
+            SetButton(confirmReplayKey, "Confirm", (s,e) => ConfirmReplayKeyEdit(), true);
+            confirmReplayKey.AccessibleName = "Confirm Save Replay key";
+            SetButton(cancelReplayKey, "Cancel", (s,e) => CloseReplayKeyEditor());
+            cancelReplayKey.AccessibleName = "Cancel Save Replay key change";
+            activeReplayKey.Name = "activeReplayKey";
+            activeReplayKey.Dock = DockStyle.None;
+            activeReplayKey.Anchor = AnchorStyles.Left;
+            replayKeyEditor = Actions(replayKey, confirmReplayKey, cancelReplayKey);
+            replayKeyEditor.Visible = false;
+            section.VisibleChanged += (s,e) => { if (!section.Visible) CloseReplayKeyEditor(false); };
             AddRow(section,saveReplays);
             OptionHelp(section, saveReplays, "On by default when paired. The companion sends your Save Replay shortcut once per match while Rocket League is in focus.");
-            AddRow(section,Actions(new Label { Text="Save replay key", AutoSize=true, Anchor=AnchorStyles.Left },replayKey));
-            OptionHelp(section, replayKey, "By default, use Rocket League’s Save Replay binding. Choose a key here if the companion cannot detect it.");
+            AddRow(section,Actions(activeReplayKey, changeReplayKey));
+            AddRow(section,replayKeyEditor);
+            OptionHelp(section, replayKey, "Use game binding is the default, but does not guarantee that a key is assigned in Rocket League. Choose your actual Save Replay key here if needed.");
             saveStatus.Tag = ThemeRole.Muted;
             saveStatus.MaximumSize = new System.Drawing.Size(350,0);
             AddRow(section,saveStatus);
@@ -62,12 +87,48 @@ namespace NormCompanion
             return section;
         }
 
-        private void ChangeSaveSettings()
+        private void BeginReplayKeyEdit()
         {
-            if (replaySavePreferences == null || shownSaveSettings == null || !(replayKey.SelectedItem is Keys)) return;
-            string binding = shownSaveSettings.Device;
-            if (!saveReplays.Checked) sync.PauseContext(binding);
-            try { replaySavePreferences.Change(shownSaveSettings,saveReplays.Checked,(Keys)replayKey.SelectedItem); }
+            if (!changeReplayKey.Enabled || editingReplayKey != null) return;
+            editingReplayKey = shownSaveSettings;
+            replayKey.SelectedItem = editingReplayKey.Override;
+            RefreshReplayControls();
+            replayKey.Focus();
+        }
+
+        private void CloseReplayKeyEditor(bool returnFocus = true)
+        {
+            if (editingReplayKey == null) return;
+            editingReplayKey = null;
+            replayKey.DroppedDown = false;
+            replayKeyEditor.Visible = false;
+            changeReplayKey.Enabled = !accountBusy && shownSaveSettings != null &&
+                shownSaveSettings.Enabled && shownSaveSettings.Device != null;
+            if (returnFocus) changeReplayKey.Focus();
+        }
+
+        private void ConfirmReplayKeyEdit()
+        {
+            var draft = editingReplayKey;
+            var current = replaySavePreferences == null ? null : replaySavePreferences.Current();
+            if (!CanApplyReplayKey(draft, current) || !(replayKey.SelectedItem is Keys)) return;
+            Keys selected = (Keys)replayKey.SelectedItem;
+            CloseReplayKeyEditor();
+            ChangeSaveSettings(current, true, selected);
+        }
+
+        private bool CanApplyReplayKey(ReplaySavePreferences.Settings draft, ReplaySavePreferences.Settings current)
+        {
+            return !accountBusy && draft != null && current != null && current.Enabled && current.Device != null &&
+                draft.Device == current.Device && draft.Player == current.Player && draft.Override == current.Override;
+        }
+
+        private void ChangeSaveSettings(ReplaySavePreferences.Settings expected, bool enabled, Keys key)
+        {
+            if (replaySavePreferences == null || expected == null || expected.Device == null || accountBusy) return;
+            string binding = expected.Device;
+            if (!enabled) sync.PauseContext(binding);
+            try { replaySavePreferences.Change(expected,enabled,key); }
             catch (Exception ex) { ShowProblem("Could not save the replay key setting",ex); }
             finally { sync.RefreshContextPreferences(binding); }
             RefreshReplayControls();
@@ -79,23 +140,25 @@ namespace NormCompanion
             if (replays != null) replays.Refresh();
             bool available = !accountBusy && replays != null && replays.Available;
             var settings = replaySavePreferences == null ? null : replaySavePreferences.Current();
-            if (replayKey.DroppedDown && (accountBusy || settings == null || !settings.Enabled ||
-                shownSaveSettings == null || settings.Device != shownSaveSettings.Device || settings.Player != shownSaveSettings.Player))
-            {
-                shownSaveSettings = null;
-                replayKey.DroppedDown = false;
-            }
             shownSaveSettings = settings;
+            if (editingReplayKey != null && !CanApplyReplayKey(editingReplayKey, settings))
+                CloseReplayKeyEditor(false);
             bool saveAvailable = !accountBusy && shownSaveSettings != null && shownSaveSettings.Device != null;
             bool saving = shownSaveSettings != null && shownSaveSettings.Enabled;
             saveReplays.Checked = saving;
             saveReplays.Enabled = saveAvailable;
-            replayKey.Enabled = saveAvailable && saving;
+            bool editing = editingReplayKey != null;
+            replayKey.Enabled = confirmReplayKey.Enabled = cancelReplayKey.Enabled = editing;
+            replayKeyEditor.Visible = editing;
+            changeReplayKey.Enabled = saveAvailable && saving && !editing;
             Keys chosen = shownSaveSettings == null ? Keys.None : shownSaveSettings.Override;
-            // An open WinForms list exposes its highlighted row as SelectedItem before the player commits it.
-            if (!replayKey.DroppedDown && !Object.Equals(replayKey.SelectedItem,chosen)) replayKey.SelectedItem = chosen;
+            string activeText = "Active Save Replay key: " +
+                (chosen == Keys.None ? "Use game binding" : ReplaySavePreferences.Label(chosen));
+            if (activeReplayKey.Text != activeText) activeReplayKey.Text = activeText;
             Keys effective = chosen != Keys.None ? chosen : shownSaveSettings == null ? Keys.None : shownSaveSettings.Detected;
             saveStatus.Visible = saveAvailable && saving;
+            replayBindingReminder.Visible = saveAvailable && saving &&
+                (replaySaveScheduler == null || !replaySaveScheduler.BindingVerified(shownSaveSettings.Device, effective));
             string saveText = effective == Keys.None ? "Choose the keyboard key bound to Save Replay in Rocket League." :
                 "Holds " + ReplaySavePreferences.Label(effective) + " while Rocket League is in focus.";
             if (effective != Keys.None && saveAvailable && saving && replaySaveScheduler != null)
@@ -108,7 +171,7 @@ namespace NormCompanion
                         saveText += " Matching replay queued for upload at " + time + ".";
                     else if (last.Stage == ReplaySaveScheduler.SaveStage.Sent)
                     {
-                        saveText += " Shortcut sent at " + time + ". Look for the replay-save message in game chat and confirm any post-game save prompt.";
+                        saveText += " Shortcut sent at " + time + ". This does not confirm the game accepted it. Check your in-game Save Replay binding if no new replay appears.";
                         // Only a derived match ID can be recognized again in a saved replay.
                         saveText += last.Game[14] == '8' ? " Waiting for the replay file. After the match, you can save it from Profile → Match History." :
                             " This recording has no match ID for checking the saved file.";

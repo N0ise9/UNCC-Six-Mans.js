@@ -11,7 +11,7 @@ namespace NormCompanion
 {
     public sealed partial class PrivateSync
     {
-        internal event Action<string,string> ReplayFileQueued;
+        internal event Action<string,string,DateTime?> ReplayFileQueued;
 
         internal string ReplayPairingId
         {
@@ -23,6 +23,16 @@ namespace NormCompanion
         }
 
         internal string QueueReplay(string expectedPlayerId, string expectedPairingId, string replayJson)
+        {
+            return QueueReplay(expectedPlayerId, expectedPairingId, replayJson, null);
+        }
+
+        internal string QueueWatchedReplay(string player, string pairing, string json, DateTime writtenUtc)
+        {
+            return QueueReplay(player, pairing, json, writtenUtc);
+        }
+
+        private string QueueReplay(string expectedPlayerId, string expectedPairingId, string replayJson, DateTime? watchedWriteUtc)
         {
             lock (gate) if (expectedPairingId == null || expectedPairingId != ReplayPairingId || expectedPlayerId != owner) return null;
             var keyPath = Path.Combine(Path.GetDirectoryName(directory), "game-key.dpapi");
@@ -37,7 +47,7 @@ namespace NormCompanion
                 if (archive.Mechanics != null) queue.QueueReplayMechanics(archive.Capture, archive.Mechanics);
             }
             var queued = ReplayFileQueued;
-            if (queued != null && archive.GameKey != null) queued(expectedPairingId, archive.GameKey);
+            if (queued != null && archive.GameKey != null) queued(expectedPairingId, archive.GameKey, watchedWriteUtc);
             if (archive.Mechanics != null)
                 return archive.Boost == null ? "Replay stats and mechanics queued for sync." : "Replay stats, mechanics and boost pickups queued for sync.";
             if (archive.Boost != null) return "Replay stats and boost pickups queued for sync.";

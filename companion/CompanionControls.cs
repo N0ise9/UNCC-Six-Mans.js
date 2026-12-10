@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace NormCompanion
 {
-    internal enum ThemeRole { Muted, Caption, Section, Divider }
+    internal enum ThemeRole { Muted, Caption, Section, Divider, Warning }
 
     internal static class CompanionControls
     {
@@ -21,6 +21,11 @@ namespace NormCompanion
             }
             else if (control is ThemeCard || Object.Equals(control.Tag, ThemeRole.Section))
                 control.BackColor = CompanionStyle.Surface;
+            else if (Object.Equals(control.Tag, ThemeRole.Warning))
+            {
+                control.BackColor = CompanionStyle.WarningSurface;
+                control.ForeColor = CompanionStyle.WarningInk;
+            }
             else if (Object.Equals(control.Tag, ThemeRole.Divider))
                 control.BackColor = CompanionStyle.Divider;
             else if (Object.Equals(control.Tag, ThemeRole.Muted))

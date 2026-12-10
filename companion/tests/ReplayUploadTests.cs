@@ -195,7 +195,7 @@ namespace NormCompanion
         {
             string pair = sync.ReplayPairingId;
             string queuedDevice = null, queuedGame = null;
-            sync.ReplayFileQueued += (device, game) => { queuedDevice = device; queuedGame = game; };
+            sync.ReplayFileQueued += (device, game, watchedWriteUtc) => { queuedDevice = device; queuedGame = game; };
             Check(!String.IsNullOrEmpty(pair) && sync.QueueReplay(Other,pair,"invalid fixture") == null &&
                 sync.QueueReplay(Owner,null,"invalid fixture") == null && sync.QueueReplay(Owner,"stale-pair","invalid fixture") == null,
                 "Stale account or pairing was accepted.");

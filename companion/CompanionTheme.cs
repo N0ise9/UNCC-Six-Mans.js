@@ -124,6 +124,8 @@ namespace NormCompanion
         internal static Color Divider     { get { return Pick(0xC9D2CB, 0x38423C, SystemColors.WindowText); } }
         internal static Color DisabledInk { get { return Pick(0x637066, 0x98A69B, SystemColors.GrayText); } }
         internal static Color Banner      { get { return Pick(0xE5EFE1, 0x162620, SystemColors.Window); } }
+        internal static Color WarningSurface { get { return Pick(0xFFE6A3, 0x422B09, SystemColors.Highlight); } }
+        internal static Color WarningInk     { get { return Pick(0x452600, 0xFFF1BF, SystemColors.HighlightText); } }
 
         internal static void StyleButton(Button button, bool primary)
         {

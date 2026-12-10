@@ -228,7 +228,7 @@ namespace NormCompanion
                 }
                 replays = new ReplayImporter(settingsDirectory, Array.ConvertAll(gameFolders,folder=>Path.Combine(folder,"Demos")),
                     () => sync.PairedPlayerId, () => sync.ReplayPairingId, sync.QueueReplay, seriesImport: sync.ImportSeriesReplay,
-                    contextEnabled: sync.ContextEnabled);
+                    contextEnabled: sync.ContextEnabled, queueWatched: sync.QueueWatchedReplay);
             }
             ShowFirstRunIfNeeded();
             FollowWindowsTheme(RefreshThemeControls);

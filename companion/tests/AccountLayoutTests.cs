@@ -33,6 +33,12 @@ namespace NormCompanion
                     form.Show();
                     var dashboard = Named<Panel>(form, "dashboard");
                     var accounts = Named<TableLayoutPanel>(form, "accountDetails");
+                    var warning = Named<TableLayoutPanel>(form, "replayBindingReminder");
+                    var captureStatus = Field<Label>(form, "status");
+                    var banner = warning.Parent as CaptureBanner;
+                    Expect(warning.Visible && banner != null && captureStatus.Parent == banner &&
+                        banner.GetRow(warning) > banner.GetRow(captureStatus) && Object.Equals(warning.Tag, ThemeRole.Warning),
+                        "The unverified replay warning belongs below the live capture status.");
                     var platformName = Named<Label>(form, "platformUsername");
                     var platformId = Named<Label>(form, "platformAccountId");
                     var discordName = Named<Label>(form, "discordUsername");
@@ -61,6 +67,8 @@ namespace NormCompanion
                             "The update couldn't be installed. The companion will try again.", false });
                         dashboard.ScrollControlIntoView(status);
                         CheckFittedText(status);
+                        foreach (Control child in warning.Controls)
+                            if (child is Label) CheckFittedText((Label)child);
                         Expect(IsFullyInView(status), "Show the full multi-sentence capture status at " + form.ClientSize);
                     }
                 }

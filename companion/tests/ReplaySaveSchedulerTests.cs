@@ -163,7 +163,15 @@ namespace NormCompanion
                 resumed.Observe(Owner,match); resumed.Completion.GetAwaiter().GetResult();
                 Check(sent == 1 && resumed.LastStatus(pair).Stage==ReplaySaveScheduler.SaveStage.Sent,
                     "Restart duplicated a successful shortcut or lost its status.");
-                resumed.RecordQueuedReplay(pair,match.ToUpperInvariant());
+                Check(!resumed.BindingVerified(pair, Keys.Back), "A shortcut alone verified the binding.");
+                resumed.RecordQueuedReplay(pair,match.ToUpperInvariant()); // Manual import.
+                resumed.RecordQueuedReplay(pair,match,DateTime.UtcNow.AddDays(-1));
+                resumed.RecordQueuedReplay(pair,next,DateTime.UtcNow);
+                resumed.RecordQueuedReplay("another",match,DateTime.UtcNow);
+                Check(!resumed.BindingVerified(pair, Keys.Back), "Manual, old, or unrelated replays verified the binding.");
+                resumed.RecordQueuedReplay(pair,match,DateTime.UtcNow);
+                Check(resumed.BindingVerified(pair, Keys.Back) && !resumed.BindingVerified(pair, Keys.F8) &&
+                    !resumed.BindingVerified("another", Keys.Back), "Verification was lost or credited to the wrong key or pairing.");
                 var verified = resumed.LastStatus(pair);
                 Check(verified.Stage==ReplaySaveScheduler.SaveStage.Queued,"A matching file discovered after restart was not recognized.");
                 resumed.RecordQueuedReplay(pair,match);

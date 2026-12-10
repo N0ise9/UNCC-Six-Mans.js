@@ -176,6 +176,15 @@ namespace NormCompanion
             restartNotice.BackColor = Color.Transparent;
             restartNotice.Visible = false;
             AddRow(banner, restartNotice);
+            replayBindingReminder = Section("\u26A0 Replay autosave not verified");
+            replayBindingReminder.Name = "replayBindingReminder";
+            replayBindingReminder.Tag = ThemeRole.Warning;
+            replayBindingReminder.Margin = new Padding(0, 10, 0, 0);
+            replayBindingReminder.Padding = new Padding(12, 6, 12, 8);
+            AddRow(replayBindingReminder, TextLabel("Autosave is on. Already set your Save Replay key? Play one match and let the Companion save it. This warning clears when it finds that replay."));
+            AddRow(replayBindingReminder, TextLabel("Still seeing this? In Rocket League, go to Settings > Controls > View/Change Bindings > Save Replay. Use Backspace if it is free. Make sure the key you bind matches the Companion\u0027s Save Replay key under More options > Saved replays."));
+            replayBindingReminder.Visible = false;
+            AddRow(banner, replayBindingReminder);
             SetButton(locateConfig, "Choose Rocket League config…", ChooseConfig);
             locateConfig.Anchor = AnchorStyles.Left;
             locateConfig.Visible = false;

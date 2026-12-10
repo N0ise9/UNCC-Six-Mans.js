@@ -440,6 +440,8 @@ namespace NormCompanion
                 var local = Named<RadioButton>(wizard, "wizardLocal");
                 var discord = Named<RadioButton>(wizard, "wizardDiscord");
                 var enable = Named<Button>(wizard, "wizardEnableLinks");
+                var replayHelp = Named<Label>(wizard, "wizardReplayBindingHelp");
+                Expect(!replayHelp.Visible, "Replay setup guidance appeared before pairing");
                 Expect(!next.Enabled && !later.Visible, "Detection must finish before setup can continue");
                 wizard.SetGameState(false, false, "No game found");
                 Named<Button>(wizard, "wizardChooseConfig").PerformClick();
@@ -468,6 +470,7 @@ namespace NormCompanion
                 Expect(!back.Enabled && !finish.Enabled, "Navigation must wait for the active pairing operation");
                 wizard.SetBusy(false);
                 Expect(finish.Enabled && finish.Visible, "Confirmed pairing must allow completion");
+                Expect(replayHelp.Visible && replayHelp.Text.Contains("Backspace"), "Confirmed pairing must show replay key guidance");
                 var finishBrowse = Named<Button>(wizard, "wizardFinishChooseConfig");
                 Expect(finishBrowse.Visible && finishBrowse.Enabled, "A paired player can locate a missing install during setup");
                 finishBrowse.PerformClick();
@@ -625,7 +628,7 @@ namespace NormCompanion
                 Field<Control>(form, "replayKey"), Field<Control>(form, "saveReplays"), Field<Control>(form, "watchReplays") })
                 Expect(control.AccessibleDescription.IndexOf("default", StringComparison.OrdinalIgnoreCase) >= 0,
                     "Document the default value for " + control.Name);
-            foreach (var field in new[] { "captureRate", "chooseConfig", "saveReplays", "replayKey", "watchReplays", "importReplays", "pair", "forgetPlayer" })
+            foreach (var field in new[] { "captureRate", "chooseConfig", "saveReplays", "changeReplayKey", "watchReplays", "importReplays", "pair", "forgetPlayer" })
                 CheckReachable(Field<Control>(form, field));
             more.PerformClick();
             Expect(!advanced.Visible, "Extra controls should collapse again");
@@ -674,10 +677,17 @@ namespace NormCompanion
             var combo = Field<ComboBox>(form, "replayKey");
             var more = (Button)form.Controls.Find("moreOptions", true).Single();
             more.PerformClick();
-            CheckReachable(combo);
+            var change = Field<Button>(form, "changeReplayKey");
+            var confirm = Field<Button>(form, "confirmReplayKey");
+            var cancel = Field<Button>(form, "cancelReplayKey");
+            var active = Field<Label>(form, "activeReplayKey");
+            Expect(!combo.Visible && !combo.Enabled && change.Visible, "The replay key editor must start closed.");
+            CheckReachable(change);
             var refresh = typeof(CompanionWindow).GetMethod("RefreshView", Private);
             prefs.Change(prefs.Current(), true, Keys.None);
             refresh.Invoke(form, null);
+            change.PerformClick();
+            CheckReachable(combo);
             try
             {
                 combo.DroppedDown = true;
@@ -698,15 +708,17 @@ namespace NormCompanion
                     "Dashboard refresh moved the open replay-key list away from its browsed row");
                 SendWindowMessage(combo.Handle, keyDown, (IntPtr)Keys.Return, IntPtr.Zero);
                 refresh.Invoke(form, null);
-                Expect(!combo.DroppedDown && prefs.Current().Override == browsed &&
-                    Object.Equals(combo.SelectedItem, browsed), "The browsed replay key did not persist when committed");
-
-                combo.DroppedDown = true;
-                SendWindowMessage(combo.Handle, keyDown, (IntPtr)Keys.Home, IntPtr.Zero);
-                SendWindowMessage(combo.Handle, keyDown, (IntPtr)Keys.Escape, IntPtr.Zero);
+                Expect(!combo.DroppedDown && prefs.Current().Override == Keys.None &&
+                    Object.Equals(combo.SelectedItem, browsed) && active.Text.EndsWith("Use game binding"),
+                    "Choosing a replay key in the dropdown must not apply it.");
+                confirm.PerformClick();
+                Expect(!combo.Visible && prefs.Current().Override == browsed &&
+                    active.Text.EndsWith(ReplaySavePreferences.Label(browsed)), "Confirm did not apply the replay key.");
+                change.PerformClick();
+                combo.SelectedItem = Keys.None;
+                cancel.PerformClick();
                 refresh.Invoke(form, null);
-                Expect(!combo.DroppedDown && Object.Equals(combo.SelectedItem, browsed) &&
-                    prefs.Current().Override == browsed, "Cancelling key selection changed the saved binding");
+                Expect(!combo.Visible && prefs.Current().Override == browsed, "Cancelling changed the saved binding.");
             }
             finally { combo.DroppedDown = false; more.PerformClick(); }
         }
@@ -740,8 +752,8 @@ namespace NormCompanion
                             Field<object>(form, "workerStop") != null, "Steam player did not repair a saved Epic config on startup");
                         Expect(Field<CheckBox>(form, "watchReplays").Enabled && Field<CheckBox>(form, "watchReplays").Checked &&
                             Field<Control>(form, "importReplays").Enabled, "Newly paired player did not start watching for new saved replays");
-                        Expect(Field<CheckBox>(form, "saveReplays").Checked && Field<ComboBox>(form, "replayKey").Enabled &&
-                            Object.Equals(Field<ComboBox>(form,"replayKey").SelectedItem,Keys.None),
+                        Expect(Field<CheckBox>(form, "saveReplays").Checked && !Field<ComboBox>(form, "replayKey").Enabled &&
+                            Field<Button>(form, "changeReplayKey").Enabled && Field<Label>(form, "activeReplayKey").Text.EndsWith("Use game binding"),
                             "Newly paired player did not use the detected in-game replay save key");
                         var context = Field<CheckBox>(form,"matchContext");
                         var privateSync = Field<PrivateSync>(form,"sync");

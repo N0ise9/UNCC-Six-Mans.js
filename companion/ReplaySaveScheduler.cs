@@ -105,11 +105,39 @@ namespace NormCompanion
             }
         }
 
-        internal void RecordQueuedReplay(string device, string gameKey)
+        private string VerifiedPath(string device, Keys key)
+        {
+            return Path.Combine(directory, "verified", ReplayPreferenceFile.Hash(device + "|" + (int)key) + ".txt");
+        }
+
+        internal bool BindingVerified(string device, Keys key)
+        {
+            return !String.IsNullOrEmpty(device) && key != Keys.None && File.Exists(VerifiedPath(device, key));
+        }
+
+        internal void RecordQueuedReplay(string device, string gameKey, DateTime? watchedWriteUtc = null)
         {
             Guid id;
-            if (!String.IsNullOrEmpty(device) && Guid.TryParseExact(gameKey, "D", out id))
-                SetStage(device, id.ToString("D"), SaveStage.Queued);
+            if (String.IsNullOrEmpty(device) || !Guid.TryParseExact(gameKey, "D", out id)) return;
+            SetStage(device, id.ToString("D"), SaveStage.Queued);
+            if (!watchedWriteUtc.HasValue) return; // Manual imports and historical rescans are not verification.
+            try
+            {
+                string receipt = ReplayPreferenceFile.ReadOptional(Path.Combine(directory, id.ToString("N") + ".sent"));
+                if (String.IsNullOrEmpty(receipt)) return; // Reservation, legacy receipt, or failed hold.
+                string[] parts = receipt.Split('\n');
+                int keyCode;
+                DateTime sentAt;
+                if (parts.Length != 3 || parts[0] != device ||
+                    !Int32.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out keyCode) ||
+                    !ReplaySaveKey.IsSupported((Keys)keyCode) ||
+                    !DateTime.TryParseExact(parts[2], "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out sentAt) ||
+                    sentAt.Kind != DateTimeKind.Utc || watchedWriteUtc.Value < sentAt) return;
+                var path = VerifiedPath(device, (Keys)keyCode);
+                if (!File.Exists(path)) ReplayPreferenceFile.Write(path, id.ToString("D"));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         internal void RecordMatchSeen(string player, string game)
@@ -183,11 +211,19 @@ namespace NormCompanion
                     else SetStage(device, id.ToString("D"), SaveStage.StorageUnavailable);
                     return;
                 }
+                DateTime holdStarted = DateTime.UtcNow;
                 var result = send(key, allowed, stop.Token);
                 sent = result == ReplayShortcutResult.Sent;
                 if (sent)
                 {
                     lock (gate) completed = game;
+                    try
+                    {
+                        ReplayPreferenceFile.Write(receipt, device + "\n" + ((int)key).ToString(CultureInfo.InvariantCulture) +
+                            "\n" + holdStarted.ToString("o", CultureInfo.InvariantCulture));
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
                     SetStage(device, id.ToString("D"), SaveStage.Sent);
                     foreach (var path in Directory.EnumerateFiles(directory, "*.sent"))
                         if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-7)) File.Delete(path);
