@@ -60,6 +60,32 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
       assert.deepEqual(review.touches.map(v=>[v.t,v.score]),[[9200,score]],"Touch grades follow the shared match clock");
     }
     assert.equal(detail.events[0].playerId,detail.players.find(p=>p.name==="nova").id);
+    // A finished live game and a saved replay keep their identity when a spectator later seeks
+    // the file. The replay's native duration includes any overtime.
+    const original=randomUUID(), playback=randomUUID(), exactReplay=randomUUID(), key=randomUUID();
+    await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,game_key,started_at,scoreboard,context)
+      VALUES ($1,$2,$3,$4,'{}',$5)`,[members[0],exactReplay,key,at(600),{durationMs:1505970,exactStart:true}]);
+    await db.query(`INSERT INTO norm_stats.capture_summaries(member_id,capture,game_key,sample_at,finished,finished_at)
+      VALUES ($1,$2,$4,$5,true,$6),($1,$3,$4,$7,false,NULL)`,
+      [members[0],original,playback,key,at(605),at(2120),at(3400)]);
+    await db.query(`INSERT INTO norm_stats.analytics_coach_minutes VALUES ($1,$2,$3,$4),($1,$5,$6,$7)`,
+      [members[0],original,at(600),{frames:{},events:{1:{kind:"Demolish",at:+new Date(at(611)),seq:1}}},
+        playback,at(3360),{frames:{},events:{1:{kind:"MatchPaused",at:+new Date(at(3400)),seq:1}}}]);
+    const exact=(await buildWalkthroughPage(db,guild)).matches.find(r=>r.startedAt===at(600));
+    assert.deepEqual([exact.source,exact.durationMs],["both",1505970]);
+    const exactDetail=await buildWalkthroughMatch(db,guild,exact.id);
+    assert.deepEqual(exactDetail.events.map(e=>[e.t,e.label]),[[11000,"Demolition"]]);
+    // Some files saved from Match History only carry an estimated recording date.
+    await db.query(`UPDATE norm_stats.replay_summaries SET started_at=$2,context=context||'{"exactStart":false}'
+      WHERE capture=$1`,[exactReplay,at(8500)]);
+    const delayed=(await buildWalkthroughPage(db,guild)).matches.find(r=>r.id===exact.id);
+    assert.deepEqual([delayed.startedAt,delayed.durationMs,delayed.source],[at(605),1515000,"both"]);
+    assert.deepEqual((await buildWalkthroughMatch(db,guild,exact.id)).events.map(e=>e.t),[6000]);
+    await db.query("DELETE FROM norm_stats.replay_summaries WHERE capture=$1",[exactReplay]);
+    const live=(await buildWalkthroughPage(db,guild)).matches.find(r=>r.startedAt===at(605));
+    assert.deepEqual([live.source,live.durationMs],["live",1515000],"Postgame playback cannot extend a live-only match");
+    await db.query("DELETE FROM norm_stats.capture_summaries WHERE capture=ANY($1::uuid[])",[[original,playback]]);
+    await db.query("DELETE FROM norm_stats.analytics_coach_minutes WHERE capture=ANY($1::uuid[])",[[original,playback]]);
     assert.equal(await buildWalkthroughMatch(db,"neighbour-server",header.id),null);
     assert.deepEqual(await buildWalkthroughPage(db,guild,"unrecognised cursor"),{matches:[],nextCursor:null});
     const ctx = await buildWalkthroughMatch(db,guild,matches.find(r=>r.startedAt===at(100)).id);

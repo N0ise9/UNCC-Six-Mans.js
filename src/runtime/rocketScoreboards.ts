@@ -17,9 +17,10 @@ export function scoreboardCtes(cutoff: "$2::timestamptz" | "now()") {
 segments AS (
   SELECT a.member_id,a.capture,lower(opening.payload->>'gameKey') AS game_key,
     latest.sample_at,latest.seq,latest.scoreboard,
-    EXISTS (SELECT FROM norm_stats.records r WHERE r.member_id=a.member_id AND r.capture=a.capture
+    (SELECT min((r.payload->>'utc')::timestamptz) FROM norm_stats.records r
+      WHERE r.member_id=a.member_id AND r.capture=a.capture
       AND r.payload->>'kind'='end' AND r.payload->>'partial'='false'
-      AND (r.payload->>'utc')::timestamptz<=${cutoff}) AS finished,0 AS source
+      AND (r.payload->>'utc')::timestamptz<=${cutoff}) AS finished_at,0 AS source
   FROM norm_stats.analytics_legacy a JOIN members m ON a.member_id=m.id
   LEFT JOIN norm_stats.records opening ON opening.member_id=a.member_id AND opening.capture=a.capture
     AND opening.seq=0 AND opening.payload->>'kind'='start'
@@ -41,15 +42,20 @@ segments AS (
       WHERE a.member_id=s.member_id AND a.capture=s.capture AND e.value->>'kind'='end'
         AND NOT EXISTS (SELECT 1 FROM norm_stats.analytics_archives q
           WHERE q.member_id=s.member_id AND NOT q.coach_indexed)
-    ))<=${cutoff} END,1 AS source
+    )) END,1 AS source
   FROM norm_stats.capture_summaries s JOIN members ON member_id=members.id
 ), keyed AS (
   SELECT *,coalesce(max(game_key) OVER (PARTITION BY member_id,capture),capture::text) AS game
   FROM segments
+), game_ends AS (
+  SELECT *,max(finished_at) FILTER (WHERE finished_at<=${cutoff}) OVER (PARTITION BY member_id,game) AS game_end
+  FROM keyed
 ), live AS (
   SELECT DISTINCT ON (member_id,game) member_id,game,sample_at,scoreboard,
-    coalesce(bool_or(finished) OVER (PARTITION BY member_id,game),false) AS finished
-  FROM keyed
+    game_end IS NOT NULL AS finished
+  FROM game_ends
+  -- A partial capture made while watching a finished replay can report an earlier in-game score.
+  WHERE game_end IS NULL OR sample_at IS NULL OR sample_at<=game_end OR finished_at<=${cutoff}
   ORDER BY member_id,game,sample_at DESC NULLS LAST,seq DESC NULLS LAST,source DESC,capture
 ), replays AS (
   SELECT r.member_id,coalesce(r.game_key,r.capture)::text AS game,min(r.started_at) AS started_at,

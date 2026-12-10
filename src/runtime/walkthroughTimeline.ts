@@ -75,11 +75,15 @@ export class WalkthroughTimeline {
   private readonly buckets = new Map<number, Bucket>();
   readonly players = new Map<string, Player>();
   private readonly markers = new Map<string, Marker>();
+  private readonly replayGoals: { t: number; team: Side }[] = [];
+  private readonly primaryActions = new Map<string, Set<number>>();
+  private readonly matchedActions = new Set<string>();
   private readonly observedPads = new Map<string, Pad>();
   private readonly segment = new Map<string, number>();
   private readonly touches = new WalkthroughTouches();
   private readonly previousCounters = new Map<string, {
-    at: number; goals?: number; demos?: number; touches?: number; shots?: number; saves?: number; team: Side | null;
+    at: number; goals?: number; demos?: number; touches?: number; shots?: number;
+    saves?: number; score?: number; team: Side | null;
   }>();
   arena: string | null = null;
   constructor(
@@ -104,31 +108,57 @@ export class WalkthroughTimeline {
     const key = [t, label, playerId ?? ""].join("/");
     this.markers.set(key, playerId ? { label, playerId, t } : { label, t });
   }
-  personal(t: number, f: CoachFrame, id: string, name: string, scope: string) {
+  private action(t: number, label: string, id: string | undefined, subject: string | undefined,
+    stream: string, secondary: boolean) {
+    if (subject) {
+      const key = label + "/" + subject;
+      let times = this.primaryActions.get(key);
+      if (!times) this.primaryActions.set(key, (times = new Set()));
+      if (secondary) {
+        const prefix = stream + "/" + key + "/";
+        const matches = [...times].filter(at => Math.abs(t - at) <= 2200 && !this.matchedActions.has(prefix + at));
+        if (matches.length === 1) {
+          this.matchedActions.add(prefix + matches[0]);
+          return;
+        }
+      } else times.add(t);
+    }
+    this.event(t, label, id);
+  }
+  personal(t: number, f: CoachFrame, id: string, name: string, scope: string, secondary = false) {
     if (t < -1000 || t > this.durationMs + 1000) return;
     if (f.arena && (!this.arena || this.arena === "Unknown")) this.arena = f.arena;
     this.player(id, name, f.side ?? null, true);
     this.touches.frame(t, f, id, scope);
+    if (secondary && !f.ball && !f.car) return;
     const frame = this.bucket(t);
     if (f.segment !== undefined) {
       if (this.segment.has(scope) && this.segment.get(scope) !== f.segment) frame.cut = true;
       this.segment.set(scope, f.segment);
     }
-    if (f.car) frame.cars.set(id, carAt(id, [...f.car, f.carZ ?? null], f.boost));
-    if (f.ball) frame.ball = [...f.ball, f.ballZ ?? null];
+    if (f.car && !(secondary && frame.cars.has(id))) frame.cars.set(id, carAt(id, [...f.car, f.carZ ?? null], f.boost));
+    if (f.ball && !(secondary && frame.ball)) frame.ball = [...f.ball, f.ballZ ?? null];
   }
-  coachEvent(t: number, e: CoachEvent, id: string, scope = id) {
+  coachEvent(t: number, e: CoachEvent, id: string, scope = id, hideMarker = false, secondary = false) {
     if (t >= 0 && t <= this.durationMs) this.touches.event(Math.round(t), e, id, scope);
+    if (hideMarker) return;
     const kind = e.event ?? e.stat ?? e.kind;
     if (kind === "pickup" && e.xy && e.pad)
       this.observedPads.set(e.xy.join("/"), { large: e.pad === "big", x: e.xy[0], y: e.xy[1] });
     let label = labels[kind];
     if (!label) return;
+    if (e.event === "goal" && isSide(e.side) && t >= 0 && t <= this.durationMs)
+      this.replayGoals.push({ t: Math.round(t), team: e.side });
     if (label === "Goal" && isSide(e.side ?? e.team)) label = teamName((e.side ?? e.team) as Side) + " goal";
     const personal = e.kind === "StatfeedEvent" || e.event === "shot";
+    if (personal && (label === "Shot" || label === "Demolition")) {
+      this.action(t, label, id, id, scope + "/official", secondary);
+      return;
+    }
     this.event(t, label, personal ? id : undefined);
   }
-  counters(t: number, key: string, car: Record<string, unknown>, team: Side | null, id?: string) {
+  counters(t: number, key: string, car: Record<string, unknown>, team: Side | null,
+    id?: string, scope = key, secondary = false) {
     const prior = this.previousCounters.get(key);
     if (prior && t <= prior.at) return;
     const goals = typeof car.Goals === "number" ? car.Goals : undefined;
@@ -136,6 +166,7 @@ export class WalkthroughTimeline {
     const touches = typeof car.Touches === "number" ? car.Touches : undefined;
     const shots = typeof car.Shots === "number" ? car.Shots : undefined;
     const saves = typeof car.Saves === "number" ? car.Saves : undefined;
+    const score = typeof car.Score === "number" ? car.Score : undefined;
     // A single touch alongside a single credited action in adjacent samples supports a rating.
     // Multiple touches in an interval contribute to coverage only.
     if (id && t >= 0 && t <= this.durationMs && prior && prior.team === team && t - prior.at <= 1100 &&
@@ -152,21 +183,28 @@ export class WalkthroughTimeline {
         this.event(t, team === null ? "Goal" : teamName(team) + " goal", id);
       if (prior.demos !== undefined && demos !== undefined && demos > prior.demos) {
         const count = demos - prior.demos;
-        this.event(t, count === 1 ? "Demolition" : count + " demolitions", id);
+        // Anonymous slots differ between recordings. Corroborate the side,
+        // score on both sides of the increment, count change, and nearby time.
+        const subject = id ?? (team !== null && prior.score !== undefined && score !== undefined
+          ? [team, prior.score, score].join("/") : undefined);
+        const label = count === 1 ? "Demolition" : count + " demolitions";
+        this.action(t, label, id, subject, scope + "/counters", secondary);
       }
     }
-    this.previousCounters.set(key, { at: t, demos, goals, saves, shots, team, touches });
+    this.previousCounters.set(key, { at: t, demos, goals, saves, score, shots, team, touches });
   }
-  context(t: number, f: Context, id: string, name: string, scope: string, names: Map<string, {id:string;name:string}>) {
+  context(t: number, f: Context, id: string, name: string, scope: string,
+    names: Map<string, {id:string;name:string}>, secondary = false) {
     if (t < -1000 || t > this.durationMs + 1000) return;
     const frame = this.bucket(t),
       guests: Car[] = [];
     this.player(id, name, f.selfTeam, true);
     const own = position(f.self);
-    if (own && f.self.car?.bDemolished !== true) frame.cars.set(id, carAt(id, own, f.self.car?.Boost));
-    if (f.self.car) this.counters(t, scope + "/self", f.self.car, f.selfTeam, id);
+    if (own && f.self.car?.bDemolished !== true && !(secondary && frame.cars.has(id)))
+      frame.cars.set(id, carAt(id, own, f.self.car?.Boost));
+    if (f.self.car) this.counters(t, scope + "/self", f.self.car, f.selfTeam, id, scope, secondary);
     const ball = position(f.ball);
-    if (ball) frame.ball = ball;
+    if (ball && !(secondary && frame.ball)) frame.ball = ball;
     for (const [side, cars] of [
       [f.selfTeam, f.teammates],
       [1 - f.selfTeam, f.opponents],
@@ -179,12 +217,12 @@ export class WalkthroughTimeline {
           this.player(named.id, named.name, side, true);
           if (p && c.car?.bDemolished !== true && c.car?.bHasCar !== false && !frame.cars.has(named.id))
             frame.cars.set(named.id, carAt(named.id, p, c.car?.Boost));
-          if (c.car) this.counters(t, scope + "/" + named.id, c.car, side, named.id);
+          if (c.car) this.counters(t, scope + "/" + named.id, c.car, side, named.id, scope, secondary);
           continue;
         }
         // Older uploads have no stable slots. Their markers are instantaneous observations.
         const id = scope + "-" + side + (c.slot === undefined ? "u" + i : "s" + c.slot);
-        if (c.slot !== undefined && c.car) this.counters(t, id, c.car, side);
+        if (c.slot !== undefined && c.car) this.counters(t, id, c.car, side, undefined, scope, secondary);
         if (!p || c.car?.bDemolished === true || c.car?.bHasCar === false) continue;
         this.player(id, teamName(side) + " car " + ((c.slot ?? i) + 1), side, false, c.slot !== undefined);
         guests.push(carAt(id, p, c.car?.Boost));
@@ -192,7 +230,8 @@ export class WalkthroughTimeline {
     }
     // Keep one simultaneous anonymous roster per tick. Other matched recorders contribute only
     // their own verified tracks, even if anonymous slots disagree between cameras.
-    if (!frame.context || guests.length > frame.context.guests.length) frame.context = { guests, scope };
+    if (!frame.context || (!secondary || !frame.context.guests.length) && guests.length > frame.context.guests.length)
+      frame.context = { guests, scope };
   }
   series(
     t: number,
@@ -254,9 +293,20 @@ export class WalkthroughTimeline {
     const players = [...this.players.values()].filter((p) => p.linked || used.has(p.id));
     const events: Marker[] = [];
     const previous = new Map<string, Marker>();
-    for (const e of [...this.markers.values()].sort((a, b) => a.t - b.t)) {
+    const markers = [...this.markers.values()];
+    for (const e of markers) {
       const team = e.playerId ? this.players.get(e.playerId)?.team : null;
       if (e.label === "Goal" && isSide(team)) e.label = teamName(team) + " goal";
+      // The scorer's stat and one-second scoreboard samples can precede or
+      // follow the network goal. Keep the decoded goal's timestamp and scorer.
+      if (e.label === "Blue goal" || e.label === "Orange goal") {
+        const side = e.label === "Blue goal" ? 0 : 1;
+        const closest = this.replayGoals.filter(g => g.team === side && Math.abs(e.t - g.t) <= 2000)
+          .sort((a, b) => Math.abs(e.t - a.t) - Math.abs(e.t - b.t))[0];
+        if (closest) e.t = closest.t;
+      }
+    }
+    for (const e of markers.sort((a, b) => a.t - b.t)) {
       // Replay and live team-score events can arrive alongside the scorer's personal stat.
       // One team can only score one goal at this instant. Keep its identified scorer.
       const goal = e.label === "Blue goal" || e.label === "Orange goal";

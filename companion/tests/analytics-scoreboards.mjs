@@ -39,6 +39,8 @@ export async function testAnalyticsScoreboards(pool, buildRocketAnalytics, analy
     await start(reconnect,game,at(1,2));
     await sample(reconnect,{Goals:2,Shots:3},at(1,3));
     await record(reconnect,2,{kind:'end',utc:at(1,11),partial:false,reason:'match-ended'});
+    // Watching and seeking the game later can send partial captures of an older scoreboard.
+    await summary(member,randomUUID(),game,at(1,1200000),{Goals:0,Shots:1,Score:2},false);
     // Independent recordings with sparse scoreboards, including a genuine observed zero.
     await summary(member,randomUUID(),null,at(6),{Shots:1,Saves:2},false);
     await summary(member,randomUUID(),null,at(7),{Goals:0,Assists:1},true);
