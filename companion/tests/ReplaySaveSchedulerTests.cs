@@ -19,15 +19,19 @@ namespace NormCompanion
 
         private static void CheckMatchWindows(string root)
         {
-            string active = null;
-            int records = 0, captures = 0;
+            string active = null, observedGame = null;
+            int records = 0, captures = 0, observedMatches = 0;
             var capture = new MatchCapture(Path.Combine(root,"captures","matches"), r=>{}, s=>{}, (id,n,json)=>{
                 records++;
                 if (n == 0) captures++;
             },
-                null, (p,key) => active = key);
+                null, (p,key) => active = key, (p,key) => {
+                    Check(p == Owner && !String.IsNullOrEmpty(key), "Expected a match for the paired player.");
+                    observedMatches++;
+                    observedGame = key;
+                });
             var player = new Json {{"PrimaryId",Owner},{"Name","Fixture"},{"TeamNum",0},{"bHasCar",true}};
-            var game = new Json {{"TimeSeconds",300},{"bReplay",false},{"bHasWinner",false}};
+            var game = new Json {{"PlaylistId",11},{"TimeSeconds",300},{"bReplay",false},{"bHasWinner",false}};
             var frame = new Json {{"Game",game},{"Players",new object[]{player}}};
             Action<string> emit = kind => capture.Process(new Json {{"Event",kind},{"Data",frame}},Owner);
             Action<int> tick = sec => {game["TimeSeconds"]=sec; emit("UpdateState");};
@@ -38,15 +42,19 @@ namespace NormCompanion
                 {
                     emit("MatchCreated"); tick(248); tick(247); emit("MatchDestroyed");
                 }
-                Check(records == 0 && active == null,"Opening or seeking in a saved replay created live telemetry.");
+                Check(records == 0 && active == null && observedMatches == 0,"Opening or seeking in a saved replay created live telemetry.");
                 emit("MatchCreated"); tick(230);
                 Check(records == 0,"Reconnecting during a goal replay opened a live capture.");
                 game["bReplay"] = false;
-                emit("CountdownBegin"); tick(300); tick(299);
-                Check(active == null,"Requested a shortcut during kickoff.");
+                emit("CountdownBegin");
+                game.Remove("PlaylistId"); tick(300);
+                game["PlaylistId"]=11; player["TeamNum"]=255; tick(300);
+                Check(observedMatches == 0,"A neutral or spectator frame registered a match.");
+                player["TeamNum"]=0; tick(300); tick(299);
+                Check(active == null && observedMatches == 1,"The kickoff should register the match before it can request a shortcut.");
                 emit("RoundStarted"); tick(299); tick(298);
                 string first = active;
-                Check(first != null,"Live owner with an advancing clock did not qualify.");
+                Check(first != null && first == observedGame && observedMatches == 1,"Live owner with an advancing clock did not qualify for the same match.");
                 game["bReplay"] = true; tick(297);
                 Check(active == null && captures == 1,"A goal replay triggered a shortcut or split the live capture.");
                 game["bReplay"] = false;
@@ -68,6 +76,21 @@ namespace NormCompanion
                 game["Target"]=new Json {{"Name","Another player"},{"TeamNum",1},{"Shortcut",3}};
                 tick(290); tick(289);
                 Check(active == null,"Someone else's spectator target qualified.");
+                player["Shortcut"]=4;
+                var camera=new Json {{"Name","Fixture"},{"TeamNum",0},{"Shortcut",4}};
+                game["Target"]=camera; tick(289); tick(288);
+                Check(active == first,"The paired player's camera target was rejected.");
+                camera["Name"]=""; camera["Shortcut"]=0; tick(288); tick(287);
+                Check(active == first,"The documented empty spectator target blocked active owner play.");
+                camera["PrimaryId"]="Steam|76561198000000001|0"; tick(287);
+                Check(active == null,"A camera target with another player's ID was accepted as empty.");
+                camera.Remove("PrimaryId"); camera.Remove("Name"); tick(287); tick(286);
+                Check(active == null,"A malformed camera target was accepted as an empty target.");
+                camera["Name"]=""; frame["Players"]=new object[]{player,
+                    new Json {{"PrimaryId","Steam|76561198000000001|0"},{"Name","Fixture"},{"TeamNum",0},{"Shortcut",4}}};
+                tick(286); tick(285);
+                Check(active == null,"An ambiguous owner tuple was accepted for an empty camera target.");
+                frame["Players"]=new object[]{player};
                 game.Remove("bHasTarget"); tick(289); tick(288);
                 Check(active == first,"The active owner was not restored.");
                 emit("GoalScored"); tick(287); tick(286);
@@ -76,6 +99,19 @@ namespace NormCompanion
                 Check(active == first,"A fresh kickoff became a different match.");
                 emit("ReplayCreated"); tick(284); tick(283);
                 Check(active == null,"Requested a shortcut watching a saved replay.");
+
+                foreach (int playlist in new[]{9,20,21})
+                {
+                    emit("MatchCreated"); game["PlaylistId"]=playlist;
+                    int beforeTraining=records;
+                    tick(0); tick(1); emit("RoundStarted"); tick(2);
+                    game.Remove("PlaylistId"); tick(3); tick(4);
+                    Check(active == null && observedMatches == 1 && records>beforeTraining,
+                        "Training replaced the save target, registered a match or silenced the live feed.");
+                }
+                emit("MatchCreated"); game["PlaylistId"]=6; tick(300); tick(299);
+                Check(active != null && active != first && active == observedGame && observedMatches == 2,
+                    "A private match after training failed to acquire a new save target.");
             }
             finally { capture.Finish("stopped",null); }
         }
@@ -88,22 +124,28 @@ namespace NormCompanion
             bool focused = false;
             int attempts = 0, sent = 0;
             Func<string,string,Keys> setting = (p,d) => p == Owner && d == pair ? binding : Keys.None;
-            Func<Keys,Func<bool>,CancellationToken,bool> key = (k,allowed,stop) => {
+            Func<Keys,Func<bool>,CancellationToken,ReplayShortcutResult> key = (k,allowed,stop) => {
                 attempts++;
-                if (!focused || !allowed() || stop.IsCancellationRequested) return false;
+                if (!focused) return ReplayShortcutResult.NoGameWindow;
+                if (!allowed() || stop.IsCancellationRequested) return ReplayShortcutResult.Interrupted;
                 sent++;
-                return true;
+                return ReplayShortcutResult.Sent;
             };
             using (var scheduler = new ReplaySaveScheduler(root,()=>pair,setting,key,0))
             {
                 Action<string> tick = id => {scheduler.Observe(Owner,id); scheduler.Completion.GetAwaiter().GetResult();};
                 tick(match);
                 Check(attempts == 0,"Unpaired device generated input.");
-                pair="first"; tick(match);
+                pair="first"; scheduler.RecordMatchSeen(Owner, match);
+                Check(scheduler.LastStatus(pair).Stage == ReplaySaveScheduler.SaveStage.Seen, "A match with no eligible window disappeared.");
+                tick(match);
                 var waiting = scheduler.LastStatus(pair);
                 Check(attempts == 1 && sent == 0 && waiting != null && waiting.Game == match &&
-                    waiting.Stage == ReplaySaveScheduler.SaveStage.Eligible,"Foreground skip was marked delivered.");
+                    waiting.Stage == ReplaySaveScheduler.SaveStage.NoGameWindow,"The missing game window was not reported.");
+                tick(match);
+                Check(scheduler.LastStatus(pair).AtUtc == waiting.AtUtc,"An identical retry rewrote the status.");
                 focused=true; tick(match); tick(match); scheduler.Observe(null,null); tick(match);
+                scheduler.RecordMatchSeen(Owner, match);
                 Check(sent == 1 && scheduler.LastStatus(pair).Stage == ReplaySaveScheduler.SaveStage.Sent &&
                     scheduler.LastStatus("another") == null,
                     "Repeated frames/reconnect delivered the same match twice or leaked another pairing's status.");
@@ -136,7 +178,7 @@ namespace NormCompanion
             using (var proceed = new ManualResetEventSlim())
             using (var scheduler = new ReplaySaveScheduler(root,()=>pair,setting,(k,allowed,stop) => {
                 started.Set(); proceed.Wait(5000);
-                return allowed() && !stop.IsCancellationRequested;
+                return allowed() && !stop.IsCancellationRequested ? ReplayShortcutResult.Sent : ReplayShortcutResult.Interrupted;
             },0))
             {
                 string interrupted = Guid.NewGuid().ToString("D");
@@ -144,7 +186,7 @@ namespace NormCompanion
                 Check(started.Wait(3000),"Test hold did not start.");
                 pair="other";
                 proceed.Set(); scheduler.Completion.GetAwaiter().GetResult();
-                Check(scheduler.LastStatus("first").Game==interrupted && scheduler.LastStatus("first").Stage==ReplaySaveScheduler.SaveStage.Eligible && Directory.GetFiles(
+                Check(scheduler.LastStatus("first").Game==interrupted && scheduler.LastStatus("first").Stage==ReplaySaveScheduler.SaveStage.Interrupted && Directory.GetFiles(
                     Path.Combine(root,"replay-shortcuts"),Guid.Parse(interrupted).ToString("N")+".sent").Length == 0,
                     "Pairing change failed to release an incomplete shortcut.");
                 scheduler.Stop(); scheduler.Observe(Owner, next);

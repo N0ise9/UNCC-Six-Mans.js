@@ -713,9 +713,9 @@ namespace NormCompanion
             using (var form = new CompanionWindow(state, discoverConfig: installs.Find,
                 configureGame: (file, hz) => RocketLeagueSettings.Configure(file, hz, null, true),
                 replayKeySender: (key, allowed, stop) => {
-                    if (key != Keys.F7 || !allowed() || stop.IsCancellationRequested) return false;
+                    if (key != Keys.F7 || !allowed() || stop.IsCancellationRequested) return ReplayShortcutResult.Interrupted;
                     Interlocked.Increment(ref requests);
-                    return true;
+                    return ReplayShortcutResult.Sent;
                 }))
             {
                 var prefs = Field<ReplaySavePreferences>(form, "replaySavePreferences");

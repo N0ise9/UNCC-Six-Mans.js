@@ -162,7 +162,7 @@ namespace NormCompanion
 
         internal CompanionWindow(string dataRoot, string initialConfigPath = null, Func<GameLauncher, string, bool, string> discoverConfig = null,
             Func<string, int?, ExporterSettings> configureGame = null, CompanionUpdater updater = null, bool startInTray = false,
-            Func<Keys,Func<bool>,CancellationToken,bool> replayKeySender = null,
+            Func<Keys,Func<bool>,CancellationToken,ReplayShortcutResult> replayKeySender = null,
             WindowsStartup startup = null, bool fromSignIn = false, RegistryKey browserRegistry = null,
             RegistryKey mergedBrowserClasses = null, Func<CompanionThemeMode> detectTheme = null,
             Func<Color?> detectAccent = null) : base(detectTheme, detectAccent)
@@ -828,11 +828,18 @@ namespace NormCompanion
                     activeCollector = collector;
                     if (!String.IsNullOrWhiteSpace(activePlayer)) collector.PlayerId = activePlayer;
                     if (replaySaveScheduler != null && !String.IsNullOrEmpty(activePlayer))
+                    {
+                        collector.ReplayMatchSeen += (player, game) => {
+                            lock (viewLock)
+                                if (session == Volatile.Read(ref generation) && !token.IsCancellationRequested)
+                                    replaySaveScheduler.RecordMatchSeen(player, game);
+                        };
                         collector.ReplaySaveWindow += (player, game) => {
                             lock (viewLock)
                                 if (session == Volatile.Read(ref generation) && !token.IsCancellationRequested)
                                     replaySaveScheduler.Observe(player, game);
                         };
+                    }
                     if (sync != null && !String.IsNullOrEmpty(activePlayer))
                     {
                         collector.SeriesScopes = sync.ActiveSeriesScopes;

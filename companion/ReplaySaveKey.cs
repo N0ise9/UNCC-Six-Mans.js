@@ -7,6 +7,8 @@ using System.Windows.Forms;
 
 namespace NormCompanion
 {
+    internal enum ReplayShortcutResult { Interrupted, NoGameWindow, InputBusy, InputRejected, Sent }
+
     internal static class ReplaySaveKey
     {
         private const int HoldMilliseconds = 2000;
@@ -22,22 +24,24 @@ namespace NormCompanion
                 (code >= (int)Keys.NumPad0 && code <= (int)Keys.NumPad9);
         }
 
-        internal static bool TryHold(Keys key, Func<bool> allowed, CancellationToken stop)
+        internal static ReplayShortcutResult TryHold(Keys key, Func<bool> allowed, CancellationToken stop)
         {
             return TryHold(key, allowed, stop, NativeTarget.Find, HoldMilliseconds);
         }
 
         // "Sent" means Windows accepted the hold. Only a matching replay file confirms a save.
-        internal static bool TryHold(Keys key, Func<bool> allowed, CancellationToken stop,
+        internal static ReplayShortcutResult TryHold(Keys key, Func<bool> allowed, CancellationToken stop,
             Func<Target> findTarget, int holdMilliseconds)
         {
-            if (!IsSupported(key) || Interlocked.CompareExchange(ref holding, 1, 0) != 0) return false;
+            if (!IsSupported(key) || Interlocked.CompareExchange(ref holding, 1, 0) != 0) return ReplayShortcutResult.InputBusy;
             try
             {
-                if (stop.IsCancellationRequested || !allowed()) return false;
+                if (stop.IsCancellationRequested || !allowed()) return ReplayShortcutResult.Interrupted;
                 var target = findTarget();
-                if (target == null || !target.Ready(key) || stop.IsCancellationRequested || !allowed()) return false;
-                if (!target.Press(key)) return false;
+                if (target == null) return ReplayShortcutResult.NoGameWindow;
+                if (!target.Ready(key)) return ReplayShortcutResult.InputBusy;
+                if (stop.IsCancellationRequested || !allowed()) return ReplayShortcutResult.Interrupted;
+                if (!target.Press(key)) return target.Ready(key) ? ReplayShortcutResult.InputRejected : ReplayShortcutResult.InputBusy;
 
                 bool completed = false, released;
                 try
@@ -55,11 +59,12 @@ namespace NormCompanion
                     // The keyboard state belongs to Windows. Balance our down even if the game closed.
                     released = target.Release(key);
                 }
-                return completed && released;
+                if (!released) return ReplayShortcutResult.InputRejected;
+                return completed ? ReplayShortcutResult.Sent : ReplayShortcutResult.Interrupted;
             }
-            catch (InvalidOperationException) { return false; }
-            catch (Win32Exception) { return false; }
-            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return ReplayShortcutResult.Interrupted; }
+            catch (Win32Exception) { return ReplayShortcutResult.InputRejected; }
+            catch (ArgumentException) { return ReplayShortcutResult.Interrupted; }
             finally { Interlocked.Exchange(ref holding, 0); }
         }
 

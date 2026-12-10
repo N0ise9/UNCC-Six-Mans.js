@@ -33,7 +33,7 @@ namespace NormCompanion
         }
         private static bool Try(FakeWindow window, Func<bool> allowed = null, CancellationToken stop = default(CancellationToken))
         {
-            return ReplaySaveKey.TryHold(Keys.F8, allowed ?? (() => true), stop, () => window, 1);
+            return ReplaySaveKey.TryHold(Keys.F8, allowed ?? (() => true), stop, () => window, 1) == ReplayShortcutResult.Sent;
         }
         internal static void Check()
         {
@@ -97,6 +97,12 @@ namespace NormCompanion
             Expect(!Try(target) && target.Messages.Count == 1, "Rejected down should not send a release");
             target = new FakeWindow { UpAccepted = false };
             Expect(!Try(target) && target.Messages.Count == 2, "Rejected release cannot count as successful hold");
+            Func<FakeWindow,ReplayShortcutResult> result = window =>
+                ReplaySaveKey.TryHold(Keys.F8, () => true, CancellationToken.None, () => window, 1);
+            Expect(result(null) == ReplayShortcutResult.NoGameWindow &&
+                result(new FakeWindow { KeyFree = false }) == ReplayShortcutResult.InputBusy &&
+                result(new FakeWindow { DownAccepted = false }) == ReplayShortcutResult.InputRejected,
+                "The local diagnostic must distinguish a missing game window, busy controls and rejected input");
         }
     }
 }

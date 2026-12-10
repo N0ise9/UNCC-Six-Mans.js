@@ -17,7 +17,7 @@ namespace NormCompanion
         private readonly string directory;
         private readonly Func<string> pairing;
         private readonly Func<string,string,Keys> activeKey;
-        private readonly Func<Keys,Func<bool>,CancellationToken,bool> send;
+        private readonly Func<Keys,Func<bool>,CancellationToken,ReplayShortcutResult> send;
         private readonly int retryMs;
         private string owner, match, completed, statusDevice;
         private MatchStatus status;
@@ -27,7 +27,7 @@ namespace NormCompanion
         private Task work = Task.FromResult(0);
 
         internal ReplaySaveScheduler(string root, Func<string> pairing, Func<string,string,Keys> activeKey,
-            Func<Keys,Func<bool>,CancellationToken,bool> send, int retryMs = 5000)
+            Func<Keys,Func<bool>,CancellationToken,ReplayShortcutResult> send, int retryMs = 5000)
         {
             directory = Path.Combine(root, "replay-shortcuts");
             this.pairing = pairing;
@@ -36,7 +36,7 @@ namespace NormCompanion
             this.retryMs = retryMs;
         }
 
-        internal enum SaveStage { Eligible, Sent, Queued }
+        internal enum SaveStage { Eligible, Sent, Queued, NoGameWindow, InputBusy, Interrupted, InputRejected, StorageUnavailable, PriorAttempt, Seen }
 
         internal sealed class MatchStatus
         {
@@ -90,7 +90,10 @@ namespace NormCompanion
             {
                 MatchStatus prior = LastStatus(device);
                 bool same = prior != null && prior.Game == game;
-                if ((!same && stage != SaveStage.Eligible) || (same && stage <= prior.Stage)) return;
+                if (!same && stage != SaveStage.Eligible && stage != SaveStage.Seen) return;
+                if (same && (stage == prior.Stage || stage == SaveStage.Seen ||
+                    (stage == SaveStage.Eligible && prior.Stage != SaveStage.Seen) || prior.Stage == SaveStage.Queued ||
+                    (prior.Stage == SaveStage.Sent && stage != SaveStage.Queued))) return;
                 status = new MatchStatus(game, stage, DateTime.UtcNow);
                 try
                 {
@@ -107,6 +110,14 @@ namespace NormCompanion
             Guid id;
             if (!String.IsNullOrEmpty(device) && Guid.TryParseExact(gameKey, "D", out id))
                 SetStage(device, id.ToString("D"), SaveStage.Queued);
+        }
+
+        internal void RecordMatchSeen(string player, string game)
+        {
+            string device = pairing();
+            Guid id;
+            if (device != null && activeKey(player, device) != Keys.None && Guid.TryParseExact(game, "D", out id))
+                SetStage(device, id.ToString("D"), SaveStage.Seen);
         }
 
         // Runs on the collector thread. Only a candidate play window starts a background task.
@@ -144,7 +155,11 @@ namespace NormCompanion
             Func<bool> allowed = () => Live(window) && pairing() == device && activeKey(player, device) == key;
             Guid id;
             if (!Guid.TryParseExact(game, "D", out id) || !allowed()) return;
-            SetStage(device, id.ToString("D"), SaveStage.Eligible);
+            lock (gate)
+            {
+                if (!Live(window)) return;
+                SetStage(device, id.ToString("D"), SaveStage.Eligible);
+            }
             // This ID is installation- and owner-specific. When the feed omits a match ID it is
             // the local capture ID, so only that uninterrupted capture can be deduplicated.
             string receipt = Path.Combine(directory, id.ToString("N") + ".sent");
@@ -160,10 +175,16 @@ namespace NormCompanion
                 }
                 catch (IOException)
                 {
-                    if (File.Exists(receipt)) lock (gate) completed = game;
+                    if (File.Exists(receipt))
+                    {
+                        lock (gate) completed = game;
+                        SetStage(device, id.ToString("D"), SaveStage.PriorAttempt);
+                    }
+                    else SetStage(device, id.ToString("D"), SaveStage.StorageUnavailable);
                     return;
                 }
-                sent = send(key, allowed, stop.Token);
+                var result = send(key, allowed, stop.Token);
+                sent = result == ReplayShortcutResult.Sent;
                 if (sent)
                 {
                     lock (gate) completed = game;
@@ -171,9 +192,21 @@ namespace NormCompanion
                     foreach (var path in Directory.EnumerateFiles(directory, "*.sent"))
                         if (File.GetLastWriteTimeUtc(path) < DateTime.UtcNow.AddDays(-7)) File.Delete(path);
                 }
+                else
+                {
+                    SaveStage stage;
+                    switch (result)
+                    {
+                        case ReplayShortcutResult.NoGameWindow: stage = SaveStage.NoGameWindow; break;
+                        case ReplayShortcutResult.InputBusy: stage = SaveStage.InputBusy; break;
+                        case ReplayShortcutResult.InputRejected: stage = SaveStage.InputRejected; break;
+                        default: stage = SaveStage.Interrupted; break;
+                    }
+                    SetStage(device, id.ToString("D"), stage);
+                }
             }
-            catch (IOException) { /* Storage unavailable: leave it for a later play window. */ }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException) { SetStage(device, id.ToString("D"), SaveStage.StorageUnavailable); }
+            catch (UnauthorizedAccessException) { SetStage(device, id.ToString("D"), SaveStage.StorageUnavailable); }
             catch (OperationCanceledException) { }
             finally
             {

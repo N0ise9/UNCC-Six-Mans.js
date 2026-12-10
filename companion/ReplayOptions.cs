@@ -108,12 +108,28 @@ namespace NormCompanion
                         saveText += " Matching replay queued for upload at " + time + ".";
                     else if (last.Stage == ReplaySaveScheduler.SaveStage.Sent)
                     {
-                        saveText += " Shortcut sent at " + time + ". Confirm any in-game save prompt.";
+                        saveText += " Shortcut sent at " + time + ". Look for the replay-save message in game chat and confirm any post-game save prompt.";
                         // Only a derived match ID can be recognized again in a saved replay.
                         saveText += last.Game[14] == '8' ? " Waiting for the replay file. After the match, you can save it from Profile → Match History." :
                             " This recording has no match ID for checking the saved file.";
                     }
-                    else saveText += " Latest eligible match at " + time + ". No completed shortcut hold was recorded.";
+                    else if (last.Stage == ReplaySaveScheduler.SaveStage.Seen)
+                        saveText += " Match detected at " + time + ". No eligible window for the save shortcut has been recorded.";
+                    else
+                    {
+                        string reason;
+                        switch (last.Stage)
+                        {
+                            case ReplaySaveScheduler.SaveStage.NoGameWindow: reason = "Rocket League was not the foreground game window."; break;
+                            case ReplaySaveScheduler.SaveStage.InputBusy: reason = "The game window or keyboard was busy."; break;
+                            case ReplaySaveScheduler.SaveStage.Interrupted: reason = "The active play window or keyboard hold was interrupted."; break;
+                            case ReplaySaveScheduler.SaveStage.InputRejected: reason = "Windows did not accept the full shortcut."; break;
+                            case ReplaySaveScheduler.SaveStage.StorageUnavailable: reason = "The companion could not write its local shortcut record."; break;
+                            case ReplaySaveScheduler.SaveStage.PriorAttempt: reason = "A previous shortcut attempt was recorded for this match."; break;
+                            default: reason = "No completed shortcut hold was recorded."; break;
+                        }
+                        saveText += " " + reason + " Status recorded at " + time + ".";
+                    }
                 }
             }
             if (saveStatus.Text != saveText) saveStatus.Text = saveText;
