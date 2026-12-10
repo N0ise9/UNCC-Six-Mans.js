@@ -72,13 +72,31 @@ h2 { font: 700 clamp(2rem, 3vw, 2.9rem)/1.03 var(--display); letter-spacing: -.0
 .features > div { border-left: 2px solid #7f9f5f; padding-left: 1rem; }
 dt, h3 { font-weight: 650; font-size: 1.04rem; }
 dd, details p { font-size: .93rem; color: var(--muted); margin-top: .35rem; }
-.account-guide { padding-block: clamp(3rem, 6vw, 5rem) 0; }
-.guide-intro, .guide-layout section > p, .guide-note { color: var(--muted); font-size: .95rem; margin-top: 1rem; max-width: 66ch; }
-.guide-links { margin-top: 1rem; flex-wrap: wrap; gap: .4rem 1.5rem; }
+.account-guide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); gap: clamp(2rem, 5vw, 5rem); align-items: start; padding-block: clamp(3rem, 6vw, 5rem) 0; }
+.guide-intro p, .guide-layout section > p { color: var(--muted); font-size: .95rem; margin-top: 1rem; max-width: 66ch; }
 .account-guide a { color: var(--lime); text-decoration: underline; text-underline-offset: .22em; }
-.platform-guides { margin-top: 1.7rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1.5rem, 4vw, 4rem); }
-.platform-guides section { border-top: 2px solid #7f9f5f; padding-top: 1.1rem; scroll-margin-top: 1rem; }
+.platform-guides { border: 1px solid var(--line); border-radius: 6px; background: #161e18; }
+.guide-links { display: grid; grid-template-columns: 1fr 1fr; gap: 0; border-bottom: 1px solid var(--line); }
+.guide-links a { padding: .75rem .5rem; text-align: center; text-decoration: none; color: var(--muted); font-size: .95rem; }
+.guide-links a:hover { color: var(--ink); background: #202b22; }
+.guide-links a:focus-visible { outline-offset: -4px; }
+.current-guide { display: none; }
+.platform-guides section { padding: clamp(1.2rem, 2.3vw, 2rem); scroll-margin-top: 4.5rem; }
+.platform-guides section:focus-visible { outline: 2px solid var(--lime); outline-offset: -2px; }
 .platform-guides h3 { font: 700 1.75rem/1.1 var(--display); }
+/* The selected guide is a shareable fragment. Older browsers can follow both guides as ordinary links. */
+@supports selector(:has(:target)) {
+  .platform-guides:not(:has(#epic-verification:target)) #epic-verification,
+  .platform-guides:has(#epic-verification:target) #steam-verification { display: none; }
+  .platform-guides:not(:has(#epic-verification:target)) a[href="#steam-verification"],
+  .platform-guides:has(#epic-verification:target) a[href="#epic-verification"] {
+    background: #24331f; color: var(--lime); box-shadow: inset 0 -3px var(--lime);
+  }
+  .platform-guides:not(:has(#epic-verification:target)) a[href="#steam-verification"] .current-guide,
+  .platform-guides:has(#epic-verification:target) a[href="#epic-verification"] .current-guide {
+    display: inline; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+}
 .steps { padding-left: 1.8rem; margin-top: 1rem; }
 .steps li { color: var(--muted); font-size: .95rem; padding-left: .35rem; margin-top: .75rem; }
 .steps li::marker { color: var(--lime); font-weight: 700; }
@@ -102,6 +120,7 @@ footer { border-top: 1px solid var(--line); color: var(--muted); }
 }
 @media(max-width: 880px){
   .features { gap: 1rem; }
+  .account-guide { grid-template-columns: 1fr; gap: 1.35rem; }
   .hero::after { background: linear-gradient(90deg,#06100be8 0%,#09130bcd 32%,#0c150d66 67%,transparent); }
   .lead { max-width: 26rem; }
 }
@@ -117,7 +136,7 @@ footer { border-top: 1px solid var(--line); color: var(--muted); }
   h1 { font-size: clamp(3.8rem, 14vw, 5.6rem); margin-block: .8rem 1rem; }
   .lead { max-width: 35rem; }
   .actions { margin-top: 1.25rem; }
-  .setup-steps, .features, .platform-guides { grid-template-columns: 1fr; }
+  .setup-steps, .features { grid-template-columns: 1fr; }
   .features { gap: 1.15rem; margin-top: 1.4rem; }
 }
 @media(max-width: 390px){

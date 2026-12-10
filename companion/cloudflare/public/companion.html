@@ -70,39 +70,40 @@
             <h3>Finish setup</h3>
             <p>After setup, check <strong>Rocket League player</strong> to see your game account and ID alongside your linked Discord username and ID. The companion shows your platform username when available. A name marked <strong>In-game</strong> comes from Rocket League.</p>
             <p><strong>Recording locally?</strong> Choose <strong>Finish setup</strong>. Launch or restart the configured copy of Rocket League. During your first match, pick yourself from the roster and click <strong>Use selected player</strong>.</p>
-            <p><strong>Syncing with Discord?</strong> Run <code>/rl verify</code> and follow the <a href="#steam-verification">Steam</a> or <a href="#epic-verification">Epic Games</a> walkthrough. Confirm your account in the app. If the companion asks for a config, choose it from that launcher’s game folder. Choose <strong>Finish setup</strong>, then launch or restart Rocket League from the same launcher.</p>
+            <p><strong>Syncing with Discord?</strong> Follow the <a href="#steam-verification">Steam</a> or <a href="#epic-verification">Epic Games</a> pairing steps. If the companion asks for a config, choose it from that launcher’s game folder. Choose <strong>Finish setup</strong>, then launch or restart Rocket League from the same launcher.</p>
           </li>
         </ol>
         <p class="setup-result">After your first game, choose <strong>More options → Open capture folder</strong> for local recordings. If you paired with Discord, give it a few minutes, then run <code>/rl stats</code> in the same server. Closing the window keeps the companion running. To exit, right-click Norm’s tray icon and choose <strong>Close</strong>.</p>
       </div>
     </section>
     <section id="guide" class="wrap account-guide" aria-labelledby="guide-title">
-      <h2 id="guide-title">Link your Rocket League account</h2>
-      <p class="guide-intro">You can pair in the <a href="#first-time-setup">setup wizard</a> or later from the dashboard. Browser links are on by default after you first run the companion. Open Discord on your gaming PC in a server with Rocket League stats enabled.</p>
-      <nav class="guide-links" aria-label="Choose your Rocket League platform">
-        <a href="#steam-verification">I play on Steam</a>
-        <a href="#epic-verification">I play on Epic Games</a>
-      </nav>
+      <div class="guide-intro">
+        <h2 id="guide-title">Link your Rocket League account</h2>
+        <p>On your gaming PC, open the companion and go to your Discord server with Rocket League stats enabled. Choose the launcher you use to play.</p>
+        <p>You can pair during <a href="#first-time-setup">first-time setup</a> or later from the dashboard.</p>
+      </div>
       <div class="platform-guides">
-        <section id="steam-verification" aria-labelledby="steam-title">
-          <h3 id="steam-title">Verify with Steam</h3>
+        <nav class="guide-links" aria-label="Rocket League launcher guides">
+          <a href="#steam-verification" aria-controls="steam-verification">Steam<span class="current-guide"> (current guide)</span></a>
+          <a href="#epic-verification" aria-controls="epic-verification">Epic Games<span class="current-guide"> (current guide)</span></a>
+        </nav>
+        <section id="steam-verification" tabindex="-1" aria-labelledby="steam-title">
+          <h3 id="steam-title">Sign in with Steam</h3>
           <ol class="steps">
-            <li>In Discord, run <code>/rl verify</code>. Leave <code>epic_id</code> empty and keep Norm’s private reply open.</li>
-            <li>In that reply, click <strong>Sign in</strong>. On the web page, choose <strong>Sign in with Steam</strong> and sign in with the Steam account you use to play Rocket League.</li>
-            <li>When the page says <strong>Signed in</strong>, return to the original Discord reply. Click <strong>Confirm account</strong> and use the same browser. Check the Discord and Steam IDs, then click <strong>Link these accounts</strong>.</li>
-            <li>Return to that Discord reply and click <strong>Get companion link</strong>. In Norm’s new private reply, click <strong>Open Norm Companion App</strong>.</li>
-            <li>On the web page, click <strong>Open Norm Companion App</strong> again and allow the browser to open it. In the Windows app, check the Steam ID and choose <strong>Yes</strong> to pair.</li>
+            <li>Run <code>/rl verify</code> in Discord with <code>epic_id</code> empty. In Norm’s private reply, choose <strong>Sign in</strong>, then <strong>Sign in with Steam</strong> on the web page.</li>
+            <li>Once you see <strong>Signed in</strong>, return to that Discord reply. Open <strong>Confirm account</strong> in the same browser, check your Discord and Steam IDs, then choose <strong>Link these accounts</strong>.</li>
+            <li>In the original Discord reply, choose <strong>Get companion link</strong>. Select <strong>Open Norm Companion App</strong> in the new reply and again on the web page. Allow the browser to open the app.</li>
+            <li>Check your Steam ID in the companion and choose <strong>Yes</strong> to pair this PC.</li>
           </ol>
         </section>
-        <section id="epic-verification" aria-labelledby="epic-title">
-          <h3 id="epic-title">Link with your Epic Account ID</h3>
+        <section id="epic-verification" tabindex="-1" aria-labelledby="epic-title">
+          <h3 id="epic-title">Use your Epic Account ID</h3>
           <ol class="steps">
-            <li>Sign in to the Epic Games website with the account you use for Rocket League. Open your profile menu, choose <strong>Account</strong>, then copy the 32-character <strong>Account ID</strong> under <strong>Account Information</strong>. <a href="https://www.epicgames.com/help/c-34406160/c-32910640/a24590453?lang=en-US">Find your Epic Account ID</a>.</li>
-            <li>In Discord, run <code>/rl verify</code>, select the optional <code>epic_id</code> field and paste your ID. Norm saves it as <strong>self-reported</strong> and trusts that it belongs to you.</li>
-            <li>Click <strong>Open Norm Companion App</strong> in Norm’s private reply. Check the Epic ID on the web page, click <strong>Open Norm Companion App</strong> there and allow the browser to open it.</li>
-            <li>In the Windows app, check the Epic ID once more. Choose <strong>Yes</strong> to pair this PC and sync future recordings for that player.</li>
+            <li>Sign in to the Epic Games website with your Rocket League account. Open your profile menu and choose <strong>Account</strong>. Under <strong>Account Information</strong>, copy your 32-character <strong>Account ID</strong>. <a href="https://www.epicgames.com/help/c-45487929/c-38978022/id-a24590453">Find your Epic Account ID</a>.</li>
+            <li>In Discord, run <code>/rl verify</code> and paste the ID into <code>epic_id</code>. Norm labels this ID <strong>self-reported</strong> because you entered it yourself.</li>
+            <li>Choose <strong>Open Norm Companion App</strong> in Norm’s private reply. Check the Epic ID on the web page, choose <strong>Open Norm Companion App</strong> again, and allow the browser to open the app.</li>
+            <li>Check your Epic ID in the companion and choose <strong>Yes</strong> to pair this PC.</li>
           </ol>
-          <p class="guide-note">Prefer to sign in through Epic? Leave <code>epic_id</code> empty. If the sign-in page offers <strong>Sign in with Epic Games</strong>, choose it. Then use the same Discord and web buttons as in the <a href="#steam-verification">Steam walkthrough</a>, checking your Epic ID when prompted.</p>
         </section>
       </div>
     </section>
