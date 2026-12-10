@@ -136,6 +136,11 @@ export function paintField(canvas,camera,game,players,frame,time,preview) {
       if (run.length>1) path(run,color,1.6);
     }
     ctx.setLineDash([]);
+    if (valid(preview.option.target?.p)) {
+      const [x,y]=project(preview.option.target.p);
+      ctx.beginPath();ctx.arc(x,y,9,0,2*Math.PI);
+      ctx.strokeStyle=model;ctx.lineWidth=2;ctx.stroke();
+    }
   }
   const items=[];
   for (const car of frame?.cars ?? []) {

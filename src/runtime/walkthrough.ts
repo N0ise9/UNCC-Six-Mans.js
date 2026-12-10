@@ -188,7 +188,7 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
       for (const f of Object.values(row.observations.frames).sort((a, b) => a.at - b.at)) {
         timeline.personal(f.at - anchor, f, player, r.name, scope);
       }
-      for (const e of Object.values(row.observations.events)) timeline.coachEvent(e.at - anchor, e, player);
+      for (const e of Object.values(row.observations.events)) timeline.coachEvent(e.at - anchor, e, player, scope);
     }
     if (!r.context) continue;
     for await (const s of readContext(pool, guild, r)) {
@@ -210,6 +210,8 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
   const interval = Math.max(1000, Math.ceil(entry.duration_ms / 4800 / 1000) * 1000);
   const timeline = new WalkthroughTimeline(Math.round(entry.duration_ms), interval);
   type Sample = {
+    reporter: string;
+    source: string;
     slot: number;
     at: Date;
     name: string | null;
@@ -237,7 +239,7 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
     GROUP BY at,reporter,source
   ), selected AS (
     SELECT DISTINCT ON (at) at,reporter,source FROM tracks ORDER BY at,n DESC,source='replay' DESC,reporter
-  ) SELECT s.slot,s.recorded_at AS at,s.name,s.linked,s.data,s.game FROM samples s
+  ) SELECT s.slot,s.recorded_at AS at,s.name,s.linked,s.data,s.game,s.reporter,s.source FROM samples s
     JOIN selected USING(at,reporter,source)
     WHERE EXISTS(SELECT FROM norm_stats.gameplay_series WHERE guild_id=$1 AND series_id=$2 AND NOT withdrawn)
     ORDER BY s.recorded_at,s.slot`,
@@ -251,7 +253,8 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
       r.name ?? team + ((r.slot % 8) + 1),
       r.linked,
       r.data,
-      r.game
+      r.game,
+      r.reporter + "/" + r.source
     );
   }
   return { ...publicEntry(entry), ...timeline.finish() };

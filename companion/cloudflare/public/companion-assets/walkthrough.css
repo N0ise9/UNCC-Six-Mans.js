@@ -21,6 +21,7 @@
 .walk-legend .blue {background:#74c9ff}.walk-legend .orange {background:#ffaf72}
 .walk-legend .ball {background:#fff1cb}.walk-legend .pad {background:transparent;border:1px solid #b99050}
 .walk-legend .projected {background:transparent;border:2px dashed var(--lime)}
+.walk-legend .target {background:transparent;border:2px solid var(--lime)}
 #walk-gap {margin:.55rem .2rem;color:var(--muted)}
 #walk-coverage {margin:0 .2rem .75rem}
 #walk-coverage:empty {display:none}
@@ -50,6 +51,16 @@
 #walk-options button {font-size:.8rem}
 #walk-options button[aria-pressed=true] {color:var(--lime);border-color:var(--lime)}
 #walk-original {margin-top:.8rem}
+#walk-quality .panel-heading {gap:1rem;align-items:start;flex-wrap:wrap}
+#walk-quality .panel-heading label {max-width:100%}
+.walk-touch-score,.walk-touch-review {display:flex;gap:.65rem 1rem;align-items:center;flex-wrap:wrap;margin-top:.8rem}
+.walk-touch-score strong {font:700 1.8rem/1 var(--font);color:var(--lime)}
+.walk-touch-review {align-items:end}
+.walk-touch-review label {min-width:0;width:min(100%,19rem)}
+#walk-touch-reason {margin-top:.7rem}
+.walk-grade-guide {max-width:68ch;margin-top:1rem;color:var(--muted);font-size:.85rem}
+.walk-grade-guide summary {color:var(--sky);cursor:pointer}
+.walk-grade-guide p {margin-top:.5rem}
 @media (max-width:700px) {
   .walk-fields {grid-template-columns:minmax(0,1fr);gap:.65rem}
   .walk-timeline {grid-template-columns:4.6rem minmax(0,1fr)}

@@ -2,6 +2,7 @@ import { object, type PlayerContext } from "../services/companionProtocol";
 import { type CoachEvent, type CoachFrame, isSide, type Side } from "./analyticsCoachIndex";
 import { standardArenas } from "./analyticsField";
 import { analyzeWalkthrough } from "./walkthroughCoaching";
+import { WalkthroughTouches } from "./walkthroughTouches";
 import type { StoredContextCar } from "./walkthroughIdentity";
 
 type Point = [number, number, number | null];
@@ -76,7 +77,10 @@ export class WalkthroughTimeline {
   private readonly markers = new Map<string, Marker>();
   private readonly observedPads = new Map<string, Pad>();
   private readonly segment = new Map<string, number>();
-  private readonly previousCounters = new Map<string, { at: number; goals?: number; demos?: number }>();
+  private readonly touches = new WalkthroughTouches();
+  private readonly previousCounters = new Map<string, {
+    at: number; goals?: number; demos?: number; touches?: number; shots?: number; saves?: number; team: Side | null;
+  }>();
   arena: string | null = null;
   constructor(
     readonly durationMs: number,
@@ -104,6 +108,7 @@ export class WalkthroughTimeline {
     if (t < -1000 || t > this.durationMs + 1000) return;
     if (f.arena && (!this.arena || this.arena === "Unknown")) this.arena = f.arena;
     this.player(id, name, f.side ?? null, true);
+    this.touches.frame(t, f, id, scope);
     const frame = this.bucket(t);
     if (f.segment !== undefined) {
       if (this.segment.has(scope) && this.segment.get(scope) !== f.segment) frame.cut = true;
@@ -112,7 +117,8 @@ export class WalkthroughTimeline {
     if (f.car) frame.cars.set(id, carAt(id, [...f.car, f.carZ ?? null], f.boost));
     if (f.ball) frame.ball = [...f.ball, f.ballZ ?? null];
   }
-  coachEvent(t: number, e: CoachEvent, id: string) {
+  coachEvent(t: number, e: CoachEvent, id: string, scope = id) {
+    if (t >= 0 && t <= this.durationMs) this.touches.event(Math.round(t), e, id, scope);
     const kind = e.event ?? e.stat ?? e.kind;
     if (kind === "pickup" && e.xy && e.pad)
       this.observedPads.set(e.xy.join("/"), { large: e.pad === "big", x: e.xy[0], y: e.xy[1] });
@@ -127,6 +133,18 @@ export class WalkthroughTimeline {
     if (prior && t <= prior.at) return;
     const goals = typeof car.Goals === "number" ? car.Goals : undefined;
     const demos = typeof car.Demos === "number" ? car.Demos : undefined;
+    const touches = typeof car.Touches === "number" ? car.Touches : undefined;
+    const shots = typeof car.Shots === "number" ? car.Shots : undefined;
+    const saves = typeof car.Saves === "number" ? car.Saves : undefined;
+    // A single touch alongside a single credited action in adjacent samples supports a rating.
+    // Multiple touches in an interval contribute to coverage only.
+    if (id && t >= 0 && t <= this.durationMs && prior && prior.team === team && t - prior.at <= 1100 &&
+      touches !== undefined && prior.touches !== undefined &&
+      Number.isSafeInteger(touches - prior.touches) && touches > prior.touches) {
+      const credit = saves !== undefined && prior.saves === saves - 1 ? "save" :
+        shots !== undefined && prior.shots === shots - 1 ? "shot" : undefined;
+      this.touches.counter(Math.round(t), id, key, touches - prior.touches, prior.at, credit);
+    }
     // A scoreboard-only replay header has no event timing. Changes between adjoining measured
     // frames can locate an observed goal or demo to this sample interval.
     if (prior && t - prior.at <= 2200) {
@@ -137,7 +155,7 @@ export class WalkthroughTimeline {
         this.event(t, count === 1 ? "Demolition" : count + " demolitions", id);
       }
     }
-    this.previousCounters.set(key, { at: t, demos, goals });
+    this.previousCounters.set(key, { at: t, demos, goals, saves, shots, team, touches });
   }
   context(t: number, f: Context, id: string, name: string, scope: string, names: Map<string, {id:string;name:string}>) {
     if (t < -1000 || t > this.durationMs + 1000) return;
@@ -182,7 +200,8 @@ export class WalkthroughTimeline {
     name: string,
     linked: boolean,
     data: Record<string, unknown>,
-    game: Record<string, unknown>
+    game: Record<string, unknown>,
+    scope = "series"
   ) {
     const team = isSide(data.TeamNum) ? data.TeamNum : null;
     this.player(id, name, team, linked);
@@ -193,7 +212,7 @@ export class WalkthroughTimeline {
     if (p && data.bDemolished !== true && data.bHasCar !== false) frame.cars.set(id, carAt(id, p, data.Boost));
     const ball = position(game.BallLocation);
     if (ball) frame.ball = ball;
-    this.counters(t, id, data, team, linked ? id : undefined);
+    this.counters(t, scope + "/" + id, data, team, linked ? id : undefined);
     for (const [key, side] of [
       ["blueScore", 0],
       ["orangeScore", 1],
@@ -253,6 +272,8 @@ export class WalkthroughTimeline {
       events.push(e);
     }
     const standard = this.arena !== null && standardArenas.has(this.arena.toLowerCase());
+    const stops = events.filter((e) =>
+      /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label));
     return {
       arena: this.arena,
       events,
@@ -262,6 +283,7 @@ export class WalkthroughTimeline {
       sampleMs: this.sampleMs,
       standardPitch: standard,
       suggestions: standard ? analyzeWalkthrough(players, frames, events) : [],
+      touchQuality: this.touches.finish(players, [...stops, ...frames.filter((f) => f.cut)], standard),
     };
   }
 }

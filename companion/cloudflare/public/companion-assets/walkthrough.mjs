@@ -87,6 +87,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const entries=[["blue","Blue team"],["orange","Orange team"],["ball","Ball"]];
     if (game.pads.length) entries.push(["pad","Boost pad"]);
     if (preview) entries.push(["projected","Projected player and ball"]);
+    if (preview?.option.target) entries.push(["target",preview.option.target.label]);
     for (const [color,name] of entries) {
       const item=document.createElement("span"),swatch=document.createElement("i");
       swatch.className=color;swatch.setAttribute("aria-hidden","true");item.append(swatch,name);container.append(item);
@@ -100,6 +101,47 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (!preview) return;
     preview=null;legend();review();
   }
+  function selectedTouchReport() {
+    return game?.touchQuality?.find(row=>row.playerId===$("touch-player").value);
+  }
+  function touchReport() {
+    const row=selectedTouchReport();
+    if (!row) return;
+    $("touch-average").textContent=row.average===null ? "No grade" : row.average+" / 100";
+    $("touch-count").textContent=row.scored+" of "+row.observed+" recorded "+(row.observed===1 ? "touch" : "touches")+" graded";
+    const select=$("touch");
+    select.replaceChildren();
+    for (const [i,touch] of row.touches.entries()) {
+      const score=touch.score===null ? "Ungraded" : touch.score+" / 100";
+      select.add(new Option(matchClock(touch.t)+" · "+score,String(i)));
+    }
+    $("touch-controls").hidden=!row.touches.length;
+    $("touch-reason").textContent=row.touches[0]?.detail ?? (row.observed
+      ? "These touches were counted together. The recording lacks separate timestamps for review."
+      : "This recording has no touches attributed to this player.");
+  }
+  function touchPlayers() {
+    const rows=(game.touchQuality ?? []).filter(row=>players.get(row.playerId)?.linked);
+    $("quality").hidden=!rows.length;
+    const select=$("touch-player");
+    select.replaceChildren();
+    for (const row of rows) select.add(new Option(players.get(row.playerId).name,row.playerId));
+    if (rows.length) {
+      select.value=(rows.find(row=>row.scored) ?? rows.find(row=>row.observed) ?? rows[0]).playerId;
+      touchReport();
+    }
+  }
+  $("touch-player").addEventListener("change",touchReport);
+  $("touch").addEventListener("change",()=>{
+    const touch=selectedTouchReport()?.touches[$("touch").selectedIndex];
+    $("touch-reason").textContent=touch?.detail ?? "";
+  });
+  $("touch-seek").addEventListener("click",()=>{
+    const touch=selectedTouchReport()?.touches[$("touch").selectedIndex];
+    if (!touch) return;
+    pause();scrub(touch.t);seek.focus({preventScroll:true});
+    (firstPosition ? $("fields") : seek).scrollIntoView({block:"start"});
+  });
   function review() {
     const options=$("options");options.replaceChildren();$("original").hidden=!preview;
     if (!selectedPoint) {
@@ -244,9 +286,9 @@ export function walkthroughView({loadPage,loadMatch}) {
       if (game.frames.some(f=>f.ball?.[2]===null || f.cars.some(c=>c.p[2]===null)))
         coverage.push("Markers with unrecorded height appear at field level.");
       $("coverage").textContent=coverage.join(" ");
-      const playable=game.durationMs>0 && (firstPosition || game.events.length);
+      const playable=game.durationMs>0 && (firstPosition || game.events.length || game.touchQuality?.some(row=>row.observed));
       seek.max=String(game.durationMs);seek.disabled=!playable;$("play").disabled=!playable;
-      legend();timeline();review();draw();
+      legend();timeline();review();touchPlayers();draw();
       status("");
     } catch (error) {
       if (!req.signal.aborted) {

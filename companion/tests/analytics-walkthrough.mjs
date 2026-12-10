@@ -20,7 +20,8 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
         VALUES($1,$2,$3,'{}',$4)`,[members[i],captures[i],at(0,shift),{arena:"Stadium_P",durationMs:9000,sharedGame:shared}]);
       const loc = xyz(300,i*400,30);
       await db.query(`INSERT INTO norm_stats.analytics_coach_minutes VALUES ($1,$2,$3,$4)`,[members[i],captures[i],at(0,shift),{
-        events:{3:{seq:3,at:base+shift+3000,kind:"replayCoach",event:"goal",side:1},
+        events:{2:{seq:2,at:base+shift+1200,kind:"replayCoach",event:"touch",side:i,nextTeam:0,xy:[10,20]},
+          3:{seq:3,at:base+shift+3000,kind:"replayCoach",event:"goal",side:1},
           ...(i ? {5:{seq:5,at:base+shift+3090,kind:"StatfeedEvent",stat:"Goal"}} : {})},frames:{
           4:{seq:4,at:base+shift+1000,source:"replay",side:i,car:[loc.X,loc.Y],carZ:loc.Z,ball:[10,20],ballZ:335},
         }}]);
@@ -53,6 +54,11 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
     assert.equal(detail.pads.length,34);
     assert.equal(detail.pads.filter(p=>p.large).length,6);
     assert.deepEqual(detail.events.map(e=>[e.t,e.label]),[[11000,"Orange goal"]]);
+    for (const [name,score] of [["atlas",62],["nova",42]]) {
+      const review=detail.touchQuality.find(r=>r.playerId===detail.players.find(p=>p.name===name).id);
+      assert.deepEqual([review.observed,review.scored,review.average],[1,1,score]);
+      assert.deepEqual(review.touches.map(v=>[v.t,v.score]),[[9200,score]],"Touch grades follow the shared match clock");
+    }
     assert.equal(detail.events[0].playerId,detail.players.find(p=>p.name==="nova").id);
     assert.equal(await buildWalkthroughMatch(db,"neighbour-server",header.id),null);
     assert.deepEqual(await buildWalkthroughPage(db,guild,"unrecognised cursor"),{matches:[],nextCursor:null});
@@ -90,6 +96,7 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
     await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[members[1]]);
     const unlinked=await buildWalkthroughMatch(db,guild,header.id);
     assert.ok(!unlinked.players.some(p=>p.name==="nova"));
+    assert.equal(unlinked.touchQuality.length,1,"Withdrawing a pairing also withdraws that player's touch grades");
     assert.ok(!JSON.stringify(unlinked).includes("nova"));
     await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[members[0]]);
     assert.deepEqual((await buildWalkthroughPage(db,guild)).matches,[]);

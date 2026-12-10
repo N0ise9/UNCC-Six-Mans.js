@@ -107,9 +107,15 @@ function walkthroughFixture(item) {
   const frames=Array.from({length:13},(_,i)=>({t:i*1000,ball:[400,-900+i*150,260],cars:[
     {id:"one",p:[0,-1800+i*250,null]},{id:"anon",p:[-1000,2000,35]}]}));
   return {...detail,...recordings[0],frames,standardPitch:true,pads:[{x:3072,y:4096,large:true}],
+    players:[...players,{id:"two",name:"Keeper",team:1,linked:true}],
+    touchQuality:[
+      {playerId:"one",observed:2,scored:1,average:85,touches:[{t:1250,score:85,detail:"A recorded save."},
+        {t:8000,score:null,detail:"The next contact was unavailable."}]},
+      {playerId:"two",observed:0,scored:0,average:null,touches:[]}
+    ],
     events:[{t:7000,label:"Goal",playerId:"one"}],suggestions:[{t:3000,playerId:"one",kind:"decision",
       title:"Hold the near post",detail:"A teammate can reach the ball first.",options:[{label:"Defend the near post",
-        outcome:"Leaves a shorter route to the goal line.",path:[{t:3000,car:[0,-1050,null],ball:[400,-450,260]},
+        outcome:"Leaves a shorter route to the goal line.",target:{label:"Near post",p:[600,-3000,20]},path:[{t:3000,car:[0,-1050,null],ball:[400,-450,260]},
           {t:5000,car:[600,-3000,null],ball:[0,-1200,130]}]}]}]};
 }
 
@@ -145,7 +151,8 @@ async function check(expectedTeams) {
     const recordedTop=walk("top").toDataURL(),recorded3d=walk("3d").toDataURL();
     walk("options").querySelector("button").click();
     verify(walk("play").textContent==="Pause" && !walk("original").hidden && walk("legend").textContent.includes("Projected") &&
-      walk("top").toDataURL()!==recordedTop && walk("3d").toDataURL()!==recorded3d,"alternative playback overlays paths on both fields");
+      walk("legend").textContent.includes("Near post") && walk("top").toDataURL()!==recordedTop &&
+      walk("3d").toDataURL()!==recorded3d,"alternative playback overlays paths and the tactical target on both fields");
     walk("original").click();walk("play").click();
     verify(walk("play").textContent==="Play" && walk("original").hidden && walk("top").toDataURL()===recordedTop,"return to the observed play and pause");
     const turn = () => walk("3d").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
@@ -154,6 +161,15 @@ async function check(expectedTeams) {
       "orbit and pan change only the three-dimensional view");
     walk("seek").value=1000;walk("seek").dispatchEvent(new Event("input",{bubbles:true}));
     verify(walk("clock").textContent==="0:01 / 0:12" && walk("moment").value==="","reverse seek restores recorded state");
+    verify(!walk("quality").hidden && walk("touch-average").textContent==="85 / 100" &&
+      walk("touch-count").textContent.includes("1 of 2") && walk("touch-player").options.length===2,
+      "touch quality reports scored coverage and links scores only to named players");
+    change(walk("touch"),"1");walk("touch-seek").click();
+    verify(walk("seek").value==="8000" && walk("touch-reason").textContent.includes("next contact") &&
+      walk("touch").selectedOptions[0].text.includes("Ungraded"),"an ungraded touch explains its evidence and seeks the recording");
+    change(walk("touch-player"),"two");
+    verify(walk("touch-average").textContent==="No grade" && walk("touch-controls").hidden &&
+      walk("touch-reason").textContent.includes("no touches"),"missing evidence is separate from a zero grade");
     walk("more").click();
     await waitForWalk(()=>walk("match").options.length===2);
     verify(walk("match").options[1].text.includes("11:22:10 PM EDT") && walk("more").hidden,"older games use Eastern daylight time");
@@ -162,6 +178,7 @@ async function check(expectedTeams) {
       document.documentElement.scrollWidth<=innerWidth,"two fields are adjacent on desktop and stack on mobile");
     change(walk("match"),"summer");await waitForWalk(()=>walk("fields").hidden && !walk("game").hidden);
     verify(walk("play").disabled && !walk("coach-marks").childElementCount && !walk("options").childElementCount,"scoreboard-only game clears old advice and positions");
+    verify(walk("quality").hidden,"an older host response clears the previous game's touch quality panel");
     verify(walk("gap").textContent.includes("only the live recording") && walk("gap").textContent.includes("Match History") &&
       walk("gap").textContent.includes("Choose replay files"),"empty live recording explains how the recorder can recover the maps");
     document.querySelector('[data-view="series"]').click();

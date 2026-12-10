@@ -1,3 +1,6 @@
+import { aerialChallenge, aerialHeight, aerialImpact } from "./walkthroughAerial";
+import { evaluateWalkthroughRoutes } from "./walkthroughRoutes";
+
 // Walkthrough time is elapsed milliseconds. World coordinates are Unreal units, with
 // Blue defending negative Y on a standard Soccar pitch. Older observations have no Z.
 export type WalkthroughCoachPoint = [number, number, number | null];
@@ -9,9 +12,9 @@ export type WalkthroughCoachFrame = {
   cut?: boolean;
 };
 export type WalkthroughCoachEvent = { t: number; label: string };
-type Point = WalkthroughCoachPoint;
+export type Point = WalkthroughCoachPoint;
 type Path = { t: number; car: Point; ball: Point }[];
-type Option = { label: string; outcome: string; path: Path };
+type Option = { label: string; outcome: string; path: Path; target?: { label: string; p: Point } };
 export type WalkthroughSuggestion = {
   t: number;
   playerId: string;
@@ -21,10 +24,18 @@ export type WalkthroughSuggestion = {
   options: Option[];
 };
 
-type Sample = { t: number; car: Point; ball: Point; boost?: number; frame: WalkthroughCoachFrame };
-type Tactic = "rotate" | "cover" | "support" | "challenge" | "jump";
-type Choice = { tactic: Tactic; label: string; detail: string; target: Point; weight: number };
-type Evaluation = { choice: Choice; score: number; option: Option };
+export type Sample = { t: number; car: Point; ball: Point; boost?: number; frame: WalkthroughCoachFrame };
+type Tactic =
+  "rotate" | "cover" | "support" | "challenge" | "jump" | "aerial" | "demolition" | "boostSteal" | "backPost";
+export type Choice = {
+  tactic: Tactic;
+  label: string;
+  detail: string;
+  target: Point;
+  weight: number;
+  interceptAt?: number;
+};
+export type Evaluation = { choice: Choice; score: number; option: Option };
 const halfWidth = 4096,
   halfLength = 5120,
   goalHalfWidth = 893;
@@ -257,7 +268,7 @@ function recordedWindow(run: Sample[], i: number): Sample[] {
     const a = run[j - 1],
       b = run[j],
       f = (t - a.t) / (b.t - a.t);
-    result.push({ ball: mix(a.ball, b.ball, f), car: mix(a.car, b.car, f), frame: a.frame, t });
+    result.push({ ball: mix(a.ball, b.ball, f), car: mix(a.car, b.car, f), frame: t === b.t ? b.frame : a.frame, t });
   }
   return result;
 }
@@ -271,6 +282,10 @@ function project(choice: Choice, before: Sample, window: Sample[]): Evaluation |
     y = now.car[1],
     z = now.car[2];
   const path: Path = [{ ball: now.ball, car: now.car, t: now.t }];
+  const aerial = choice.tactic === "aerial";
+  let bestAerialGap = Infinity,
+    recordedAerialGap = Infinity;
+  let actual = now;
   const speedLimit = now.boost !== undefined && now.boost >= 25 ? 2050 : 1600;
   let touched = false,
     ballVX = 0,
@@ -293,22 +308,56 @@ function project(choice: Choice, before: Sample, window: Sample[]): Evaluation |
     vy += deltaVY * change;
     x = clamp(x + vx * dt, -halfWidth + 65, halfWidth - 65);
     y = clamp(y + vy * dt, -halfLength + 65, halfLength - 65);
-    if (z !== null) {
+    if (aerial && !touched && now.car[2] !== null && target[2] !== null)
+      z = aerialHeight(now.car[2], target[2], (observed.t - now.t) / 1000);
+    else if (z !== null) {
       const height = choice.tactic === "jump" && !touched ? (target[2] ?? 20) : 20;
       z += clamp(height - z, -420 * dt, 420 * dt);
     }
     const car: Point = [Math.round(x), Math.round(y), z === null ? null : Math.round(z)];
     let ball = observed.ball;
+    let projectedFrom = path[path.length - 1].ball,
+      flightSeconds = dt;
+    if (aerial && choice.interceptAt !== undefined && previous.t <= choice.interceptAt + 300) {
+      if (ball[2] === null || observed.car[2] === null || now.car[2] === null || z === null) return null;
+      // A player already rising on the intercept line has made the aerial decision.
+      const actualRange = distance(observed.car, target);
+      if (observed.car[2] - now.car[2] > 110 && (actualRange < 420 || distance(now.car, target) - actualRange > 220))
+        return null;
+      const actualGap = Math.hypot(distance(observed.car, ball), observed.car[2] - ball[2]);
+      if (actualGap < 240 || aerialImpact(previous.car, observed.car, previous.ball, ball, dt)) return null;
+      if (Math.abs(observed.t - choice.interceptAt) <= 300) recordedAerialGap = Math.min(recordedAerialGap, actualGap);
+      if (!touched) {
+        const hit = aerialImpact(path[path.length - 1].car, car, previous.ball, ball, dt);
+        if (hit) {
+          const hitTime = previous.t + Math.round(hit.fraction * (observed.t - previous.t));
+          // A predicted interception at the wrong height or on a different ball path isn't evidence.
+          if (
+            Math.abs(hitTime - choice.interceptAt) > 300 ||
+            hit.ball[2]! < 300 ||
+            distance(hit.ball, target) > 550 ||
+            Math.abs(hit.ball[2]! - target[2]!) > 200
+          )
+            return null;
+          touched = true;
+          bestAerialGap = Math.hypot(distance(hit.car, hit.ball), hit.car[2]! - hit.ball[2]!);
+          if (hitTime > previous.t && hitTime < observed.t) path.push({ ball: hit.ball, car: hit.car, t: hitTime });
+          [ballVX, ballVY, ballVZ] = hit.velocity;
+          projectedFrom = hit.ball;
+          flightSeconds = dt * (1 - hit.fraction);
+        }
+      }
+    }
     if (touched) {
-      const p = path[path.length - 1].ball;
-      const bx = p[0] + ballVX * dt,
-        by = p[1] + ballVY * dt;
+      const p = projectedFrom;
+      const bx = p[0] + ballVX * flightSeconds,
+        by = p[1] + ballVY * flightSeconds;
       // Wall and goal collisions require geometry beyond this short contact model.
       if (Math.abs(bx) > halfWidth - 95 || Math.abs(by) > halfLength - 95) break;
       let bz: number | null = null;
       if (p[2] !== null) {
-        bz = Math.max(93, p[2] + ballVZ * dt - 325 * dt * dt);
-        ballVZ = bz === 93 ? Math.max(0, -0.5 * (ballVZ - 650 * dt)) : ballVZ - 650 * dt;
+        bz = Math.max(93, p[2] + ballVZ * flightSeconds - 325 * flightSeconds * flightSeconds);
+        ballVZ = bz === 93 ? Math.max(0, -0.5 * (ballVZ - 650 * flightSeconds)) : ballVZ - 650 * flightSeconds;
       }
       ball = [Math.round(bx), Math.round(by), bz === null ? null : Math.round(bz)];
     } else if (
@@ -331,13 +380,18 @@ function project(choice: Choice, before: Sample, window: Sample[]): Evaluation |
     closest = Math.min(closest, distance(car, observed.ball));
     actualClosest = Math.min(actualClosest, distance(observed.car, observed.ball));
     path.push({ ball, car, t: observed.t });
+    actual = observed;
   }
-  const end = path[path.length - 1],
-    actual = window[path.length - 1];
+  const end = path[path.length - 1];
   if (end.t - now.t < 1000) return null;
   let gain = distance(actual.car, choice.target) - distance(end.car, choice.target);
   let outcome: string;
-  if (choice.tactic === "jump") {
+  if (aerial) {
+    gain = recordedAerialGap - bestAerialGap;
+    if (!touched || !Number.isFinite(gain) || recordedAerialGap < 320) return null;
+    outcome =
+      "Taking off here could reach the ball before it drops. The preview shows a possible touch at the intercept.";
+  } else if (choice.tactic === "jump") {
     if (!touched) return null;
     gain = 500;
     outcome =
@@ -355,17 +409,26 @@ function project(choice: Choice, before: Sample, window: Sample[]): Evaluation |
   } else {
     outcome = `Turning back could put you ${meters(gain)} m closer to the recovery position in the time shown.`;
   }
-  if (gain < 380) return null;
+  if (gain < (aerial ? 220 : 380)) return null;
   // A player already making sustained progress down the suggested line has made that
   // decision. Unknown steering, boost or contact can account for a difference in speed.
-  if (choice.tactic !== "jump" && distance(now.car, choice.target) - distance(actual.car, choice.target) > 500) {
+  if (
+    !aerial &&
+    choice.tactic !== "jump" &&
+    distance(now.car, choice.target) - distance(actual.car, choice.target) > 500
+  ) {
     const [ax, ay] = unit(actual.car[0] - now.car[0], actual.car[1] - now.car[1]);
     const [tx, ty] = unit(choice.target[0] - now.car[0], choice.target[1] - now.car[1]);
     if (ax * tx + ay * ty > 0.85) return null;
   }
   return {
     choice,
-    option: { label: choice.label, outcome, path },
+    option: {
+      label: choice.label,
+      outcome,
+      path,
+      ...(aerial ? { target: { label: "Aerial intercept", p: choice.target } } : {}),
+    },
     score: choice.weight + Math.min(0.16, gain / 11000),
   };
 }
@@ -402,11 +465,11 @@ export function analyzeWalkthrough(
         const choices = choicesAt(before, now, side, roster, player.id);
         const jump = aerialChoice(run, i, before, side);
         if (jump) choices.push(jump);
-        if (!choices.length) continue;
+        const air = aerialChallenge(before, now, side, roster, player.id);
+        if (air) choices.push(air);
         const future = recordedWindow(run, i);
-        const ranked = choices
-          .map((c) => project(c, before, future))
-          .filter((v): v is Evaluation => v !== null)
+        const ranked = evaluateWalkthroughRoutes(before, now, future, side, roster, player.id)
+          .concat(choices.map((c) => project(c, before, future)).filter((v): v is Evaluation => v !== null))
           .sort((a, b) => b.score - a.score);
         if (!ranked.length) continue;
         const best = ranked[0],

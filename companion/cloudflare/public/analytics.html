@@ -239,6 +239,22 @@
               <p id="walk-coach-note" class="caption"></p><div id="walk-options"></div>
               <button id="walk-original" class="subtle" type="button" hidden>Watch recorded play</button>
             </section>
+            <section class="panel" id="walk-quality" aria-labelledby="walk-quality-title" hidden>
+              <div class="panel-heading"><div><h3 id="walk-quality-title">Ball touch quality</h3>
+                <p class="caption">Each graded touch counts once in the player’s average. Select a touch to see what happened.</p></div>
+                <label for="walk-touch-player">Linked player<select id="walk-touch-player"></select></label></div>
+              <div class="walk-touch-score"><strong id="walk-touch-average"></strong><span id="walk-touch-count" class="caption"></span></div>
+              <div class="walk-touch-review" id="walk-touch-controls">
+                <label for="walk-touch">Recorded touch<select id="walk-touch"></select></label>
+                <button type="button" id="walk-touch-seek">Jump to touch</button>
+              </div>
+              <p id="walk-touch-reason" aria-live="polite" class="caption"></p>
+              <details class="walk-grade-guide"><summary>How touches are graded</summary>
+                <p>A shot credited with a goal scores 100, a credited save 85, and a credited shot 75. For other touches, Norm starts at 50 when it can see an outcome. The next touch adds 12 if your team gets it or subtracts 8 if the opponent does.</p>
+                <p>One adjustment can come from the ball’s path in the first second. A clear at least 9 m upfield from the defensive third adds 24. Moving the ball wide out of the central goal area adds 18. A gain of at least 9 m followed by a friendly touch adds 10. Sending it at least 9 m back into your central goal lane before an opponent’s touch subtracts 16.</p>
+                <p>The match average uses only graded touches. An ungraded touch means the recording showed contact but too little of its outcome.</p>
+              </details>
+            </section>
           </div>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>
