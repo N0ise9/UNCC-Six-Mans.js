@@ -1,1 +1,3 @@
-export const APP_VERSION = "3.2.1";
+import metadata from "../../package.json";
+
+export const APP_VERSION = metadata.version;

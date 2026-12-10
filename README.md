@@ -296,6 +296,8 @@ Use `/prisma` for the invoking guild's Six Mans database. Use `/rl inspect` to b
 
 Norm can be packaged into a Windows single-EXE distribution using Node SEA.
 
+Bump the Norm JS version for each release. Use a minor or patch increment within `3.x.x` until the project owner explicitly approves a move to `4.x.x`. Run `npm version minor --no-git-tag-version` or `npm version patch --no-git-tag-version` to update the package and lockfile together. The Windows executable and runtime use the package version. The companion has its own release number in `companion/VERSION`.
+
 Build it with:
 
 ```powershell
