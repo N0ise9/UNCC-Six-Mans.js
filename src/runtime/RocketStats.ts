@@ -739,7 +739,8 @@ export class RocketStats {
     let page;
     try {
       page = await this.relay("pull", {
-        analytics: true, anonymousSeries: true, companionVersions: true, deviceProfiles: true, playerContext: true, replayBoost: true,
+        analytics: true, anonymousSeries: true, companionVersions: true, deviceProfiles: true,
+        playerContext: true, replayBoost: true,
         replayCoaching: true, replayContextScoreboards: true, replayMechanics: true, replayPositions: true,
         replaySummaries: true, seriesGameplay: true, walkthrough: true, walkthroughPlayers: true,
       }, 2);
