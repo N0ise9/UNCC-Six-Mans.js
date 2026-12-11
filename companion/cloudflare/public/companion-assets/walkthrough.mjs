@@ -63,7 +63,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   function tick(now) {
     if (!playing || !active || !game) return;
-    const end=preview?.option.path.at(-1).t ?? game.durationMs;
+    const end=preview?.option.path.at(-1)?.t ?? game.durationMs;
     const from=t;
     if (lastTick!==null) t=Math.min(end,t+(now-lastTick)*Number($("speed").value));
     const point=latest(game.suggestions,t);
@@ -74,6 +74,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   function start() {
     if (!active || !game || !game.durationMs) return;
     if (playing) pause();
+    if (preview && !preview.option.path.length) clearPreview();
     if (preview && t>=preview.option.path.at(-1).t) t=preview.option.path[0].t;
     else if (t>=game.durationMs) t=0;
     playing=true;lastTick=null;$("play").textContent="Pause";
@@ -87,7 +88,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const container=$("legend");container.replaceChildren();
     const entries=[["blue","Blue team"],["orange","Orange team"],["ball","Ball"]];
     if (game.pads.length) entries.push(["pad","Boost pad"]);
-    if (preview) entries.push(["projected","Projected player and ball"]);
+    if (preview?.option.path.length) entries.push(["projected","Projected player and ball"]);
     if (preview?.option.target) entries.push(["target",preview.option.target.label]);
     for (const [color,name] of entries) {
       const item=document.createElement("span"),swatch=document.createElement("i");
@@ -129,7 +130,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   const scenarioNames={
     onBall:"Ball at your car",underPressure:"Close pressure on the ball",opponentCarry:"Pressure an opponent",
     looseBall:"Loose ground ball",aerial:"Aerial opportunity",attackingSupport:"Support a teammate on the ball",
-    defensiveCover:"Defensive coverage",protectCounter:"Protect against a counter",
+    defensiveCover:"Defensive coverage",protectCounter:"Protect against a counter",contestedSupport:"Cover a contested touch",
   };
   const choiceNames={
     shot:"Recorded shot",aerialApproach:"Went up toward the ball",advancedWithBall:"Advanced near the ball",
@@ -314,8 +315,13 @@ export function walkthroughView({loadPage,loadMatch}) {
       const label=e.decision==="challenge" ? "Stepped out without cover" : "Stayed goal-side";
       button.setAttribute("aria-label",label+": show play at "+matchClock(e.t));
       button.addEventListener("click",()=>{
-        pause();scrub(e.t);seek.focus({preventScroll:true});
+        const tip={title:label,cue:e.cue,compare:[e.alternative,e.tradeoff].filter(Boolean).join(" "),guide:e.guide};
+        chooseMoment({key:"",type:"coach",row:{
+          t:e.t,playerId,title:label,context:{role:"last"},roleWorkup:{last:tip},recordedChoice:e.cue,options:[],
+        }});
+        if (e.guide) showAlternative(alternatives.at(-1));
         $("fields").scrollIntoView({block:"start"});
+        $("play").focus({preventScroll:true});
       });
       card.append(text("strong",label),text("p",e.cue),
         text("p",e.alternative),text("p",e.tradeoff),button);
@@ -398,9 +404,48 @@ export function walkthroughView({loadPage,loadMatch}) {
     pause();scrub(touch.t);seek.focus({preventScroll:true});
     (firstPosition ? $("fields") : seek).scrollIntoView({block:"start"});
   });
+  let alternatives=[];
+  function updateMapControls(point,tip) {
+    const button=$("map-preview"),select=$("preview-option"),picker=$("preview-pick"),advice=$("map-advice");
+    const prior=alternatives[Number(select.value)];
+    select.replaceChildren();
+    alternatives.forEach((option,index)=>select.add(new Option(option.label,String(index))));
+    const current=alternatives.findIndex(option=>option.label===(preview?.option.label ?? prior?.label));
+    select.selectedIndex=Math.max(0,current);
+    picker.hidden=alternatives.length<2;
+    select.disabled=alternatives.length<2;
+    button.hidden=!alternatives.length;
+    button.setAttribute("aria-pressed",String(!!preview));
+    const chosen=alternatives[select.selectedIndex];
+    button.textContent=chosen?.path?.length>=2 ? (preview ? "Replay alternative" : "Play alternative") : "Show position";
+    $("original").hidden=!preview;
+    advice.textContent=point ? (tip?.title ?? point.title) : "";
+    advice.hidden=!advice.textContent;
+  }
+  function showAlternative(option) {
+    if (!selectedPoint || !option) return;
+    pause();preview={point:selectedPoint,option};
+    t=option.path[0]?.t ?? selectedPoint.t;
+    legend();
+    const tip=selectedPoint.roleWorkup?.[effectiveRole(selectedPoint)];
+    updateMapControls(selectedPoint,tip);
+    for (const button of $("options").querySelectorAll("button")) {
+      button.setAttribute("aria-pressed",String(button.dataset.alternative===option.label));
+    }
+    if (option.path.length>=2) start();
+    else draw();
+  }
+  $("map-preview").addEventListener("click",()=>showAlternative(alternatives[$("preview-option").selectedIndex]));
+  $("preview-option").addEventListener("change",()=>{
+    const option=alternatives[$("preview-option").selectedIndex];
+    if (preview) showAlternative(option);
+    else $("map-preview").textContent=option?.path?.length>=2 ? "Play alternative" : "Show position";
+  });
   function review() {
-    const options=$("options");options.replaceChildren();$("original").hidden=!preview;
-    renderRoleEditor(selectedPoint);
+    const options=$("options");options.replaceChildren();
+    const point=selectedPoint,role=point && effectiveRole(point),tip=point?.roleWorkup?.[role];
+    renderRoleEditor(point);
+    if (!point) {alternatives=[];updateMapControls(null,null);}
     if (!selectedPoint && selectedMoment) {
       const {row,label,type}=selectedMoment;
       const who=players.get(row.playerId);
@@ -414,8 +459,8 @@ export function walkthroughView({loadPage,loadMatch}) {
         "No coaching points were identified from the available movement data.";
       return;
     }
-    const point=selectedPoint,name=players.get(point.playerId)?.name;
-    const corrected=corrections.has(roleKey(point)),tip=point.roleWorkup?.[effectiveRole(point)];
+    const name=players.get(point.playerId)?.name;
+    const corrected=corrections.has(roleKey(point));
     const title=(!point.options.length || corrected) && tip ? tip.title : point.title;
     $("coaching-title").textContent=[matchClock(point.t),name,title].filter(Boolean).join(" · ");
     $("coach-note").textContent=[!corrected && point.options.length ? point.detail : null,
@@ -425,21 +470,26 @@ export function walkthroughView({loadPage,loadMatch}) {
       last:["cover","backPost","jump","rotate"],
     }[effectiveRole(point)] ?? [];
     const order=option=>priorities.indexOf(option.tactic) < 0 ? 99 : priorities.indexOf(option.tactic);
-    const ordered=corrected ? [...point.options].sort((a,b)=>order(a)-order(b)) : point.options;
+    const ordered=corrected ? [...point.options].sort((a,b)=>order(a)-order(b)) : [...point.options];
+    if (tip?.guide) ordered.push({label:tip.guide.label,target:tip.guide,path:[],
+      outcome:"A position reference for the next touch, not a simulated drive path."});
+    alternatives=ordered.filter(option=>option.path?.length>=2 || option.target?.p);
+    updateMapControls(point,tip);
     for (const option of ordered) {
-      const card=document.createElement("article"),button=text("button","Preview on maps");
-      button.type="button";button.setAttribute("aria-label","Preview "+option.label+" on both maps");
-      button.setAttribute("aria-pressed",String(option===preview?.option));
-      button.disabled=!(option.path?.length>=2);
-      button.addEventListener("click",()=>{
-        pause();preview={point,option};t=option.path[0].t;
-        for (const b of options.querySelectorAll("button")) b.setAttribute("aria-pressed",String(b===button));
-        $("original").hidden=false;legend();start();
-      });
+      const motion=option.path?.length>=2;
+      const card=document.createElement("article"),button=text("button",motion ? "Preview on maps" : "Show position on maps");
+      button.type="button";button.dataset.alternative=option.label;
+      button.setAttribute("aria-label",(motion ? "Preview " : "Show ")+option.label+" on both maps");
+      button.setAttribute("aria-pressed",String(option.label===preview?.option.label));
+      button.disabled=!(motion || option.target?.p);
+      button.addEventListener("click",()=>showAlternative(option));
       card.append(text("strong",option.label),text("p",option.outcome),button);options.append(card);
     }
-    if (point.options.length) {
+    if (ordered.some(option=>option.path?.length>=2)) {
       const note=text("p","Preview paths show one possible outcome. Other cars follow the recording.");
+      note.className="caption";options.append(note);
+    } else if (!ordered.length) {
+      const note=text("p","No map preview for this moment. There is not enough evidence for a specific route.");
       note.className="caption";options.append(note);
     }
   }

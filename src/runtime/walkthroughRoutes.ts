@@ -345,7 +345,7 @@ function demolition(
       "demolition",
       "Look for a demolition in front of goal",
       "One teammate was near the advancing ball and another had cover. You were driving toward a defender.",
-      "This line could meet the defender at demolition speed and open a shooting lane. The preview ends at contact.",
+      "This line could meet the defender at demolition speed. Whether a shooting lane opens depends on the next touch.",
       defenderAtContact,
       1.14,
       approach

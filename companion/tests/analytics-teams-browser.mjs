@@ -115,7 +115,8 @@ function walkthroughFixture(item) {
       choices:{stayedAvailable:3},outcomes:{teamShot:2,ballRetreated:1},
       afterChoice:{stayedAvailable:{teamShot:2,ballRetreated:1}},
       examples:[{t:6500,choice:"stayedAvailable",outcome:"teamShot",outcomeMs:1500,
-        roleWorkup:{support:{title:"Stay open",cue:"Leave a passing lane",compare:"Don't crowd the first player."},
+        roleWorkup:{support:{title:"Stay open",cue:"Leave a passing lane",compare:"Don't crowd the first player.",
+            guide:{label:"Goal-side cover",p:[200,-1200,20]}},
           last:{title:"Protect against a counter",cue:"Stay behind the play",compare:"Wait for cover."}}}]}]}],
     roles:[{playerId:"one",spans:[{t:0,end:2500,role:"first"},{t:3000,end:5500,role:"last"},
       {t:6000,end:11000,role:"support"}],rotations:[{t:3000,from:"first",role:"last",settleMs:1000}]}],
@@ -165,7 +166,9 @@ async function check(expectedTeams) {
     walk("coach-marks").querySelector("button").click();
     verify(walk("seek").value==="3000" && walk("coaching-title").textContent.includes("Finisher"),"coaching marker selects linked player's decision");
     const recordedTop=walk("top").toDataURL(),recorded3d=walk("3d").toDataURL();
-    walk("options").querySelector("button").click();
+    verify(walk("play").parentElement===walk("map-preview").parentElement &&
+      walk("map-advice").textContent.includes("Hold the goal side"),"play and alternative are together under the maps");
+    walk("map-preview").click();
     verify(walk("play").textContent==="Pause" && !walk("original").hidden && walk("legend").textContent.includes("Projected") &&
       walk("legend").textContent.includes("Near post") && walk("top").toDataURL()!==recordedTop &&
       walk("3d").toDataURL()!==recorded3d,"alternative playback overlays paths and the tactical target on both fields");
@@ -238,6 +241,16 @@ async function check(expectedTeams) {
     measured.querySelector("button").click();
     verify(walk("seek").value==="6500" && walk("role-tip").textContent.includes("Stay open") &&
       walk("coach-note").textContent.includes("team shot"),"measured play opens its evidence and advice");
+    const mapGuide=walk("options").querySelector("button");
+    verify(mapGuide?.textContent==="Show position on maps","a grounded role guide is distinct from a simulated route");
+    verify(walk("map-preview").textContent==="Show position","static alternative is next to the replay controls");
+    walk("map-preview").click();
+    verify(walk("legend").textContent.includes("Goal-side cover") &&
+      !walk("legend").textContent.includes("Projected player and ball") && walk("play").textContent==="Play",
+      "static positioning guide draws on the paused maps without a simulated ball");
+    change(walk("role-choice"),"last");
+    verify(walk("options").textContent.includes("No map preview") && !walk("options").querySelector("button"),
+      "uncertain alternatives explain why they do not invent a map preview");
     walk("report-log").click();
     verify(walk("report-log").disabled && walk("report-progress").textContent.includes("1 of 5") &&
       walk("report-progress").textContent.includes("1 of 2"),"practice tally counts a chosen match once");

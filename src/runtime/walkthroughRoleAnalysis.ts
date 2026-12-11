@@ -2,6 +2,7 @@ import type {
   Point, WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughCoachPlayer,
 } from "./walkthroughCoaching";
 import { explainRoles, type ReplayRole, type reviewRotations, type RoleWorkup } from "./walkthroughRoles";
+import { contactDistance, hasContestedTouch, holdForNextTouch } from "./walkthroughPressure";
 
 type Event = { t: number; label: string; playerId?: string };
 type Car = WalkthroughCoachFrame["cars"][number];
@@ -10,7 +11,7 @@ type State = { ball: Point; me: Car; team: Car[]; opponents: Car[] };
 type Role = Exclude<ReplayRole, "solo">;
 type Scenario =
   "onBall" | "underPressure" | "opponentCarry" | "looseBall" | "aerial" |
-  "attackingSupport" | "defensiveCover" | "protectCounter";
+  "attackingSupport" | "contestedSupport" | "defensiveCover" | "protectCounter";
 type Choice =
   "shot" | "aerialApproach" | "advancedWithBall" | "closedDown" | "stayedAvailable" |
   "movedIntoPlay" | "droppedBack" | "heldGoalSide" | "boostGain" | "unclear";
@@ -48,6 +49,12 @@ function identify(s: State, role: Role, sign: number): Scenario | undefined {
   const height = s.ball[2]!;
   if (height > 500 && my < 2100 && role !== "last") return "aerial";
   if (height > 350) return;
+  if (role === "support" && my < 2500 && hasContestedTouch(
+    Math.min(...s.team.map(car=>contactDistance(car.p,s.ball))),
+    Math.min(...s.opponents.map(car=>contactDistance(car.p,s.ball)))
+  )) {
+    return "contestedSupport";
+  }
   if (role === "first" && my < 460 && my + 220 < ally) return foe < 850 ? "underPressure" : "onBall";
   if (foe < 420 && foe + 350 < Math.min(my, ally) && my < 2450) {
     return role === "first" ? "opponentCarry" : "defensiveCover";
@@ -190,6 +197,7 @@ type Example = {
   cue: string;
   alternative: string;
   tradeoff: string;
+  guide?: ReturnType<typeof holdForNextTouch>;
 };
 export type LastBackReport = {
   playerId: string;
@@ -286,16 +294,19 @@ export function reviewLastBack(
       if (decision !== "unclear" && report.examples.filter(e => e.decision === decision).length <
           (decision === "challenge" ? 2 : 1)) {
         const lead = "You were the last car back, the opponent was close to the ball, and no teammate covered goal.";
+        const guide = holdForNextTouch(frame,p.id,team);
         report.examples.push(decision === "challenge" ? {
           alternative: "Shadow between ball and goal until a loose touch or covering teammate gives you an opening.",
           cue: lead + " You moved toward the ball and left the direct goal-side lane.",
           decision,
+          guide,
           t: frame.t,
           tradeoff: "That protects the direct shot and buys recovery time, but gives the opponent more room.",
         } : {
           alternative: "Keep this shape until cover arrives or the opponent takes a loose touch you can reach.",
           cue: lead + " You stayed in the goal-side lane.",
           decision,
+          guide,
           t: frame.t,
           tradeoff: "Holding shape protects the direct shot while giving up immediate pressure.",
         });

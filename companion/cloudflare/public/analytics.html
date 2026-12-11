@@ -225,11 +225,16 @@
             <button type="button" id="walk-first" class="subtle" hidden>Jump to first position</button>
             <section class="panel walk-playback" aria-label="Playback">
               <div class="walk-transport"><button id="walk-play" type="button">Play</button>
+                <button id="walk-map-preview" type="button" hidden>Preview alternative</button>
+                <button id="walk-original" type="button" hidden>Play recorded</button>
+                <label id="walk-preview-pick" for="walk-preview-option" hidden>Alternative
+                  <select id="walk-preview-option"></select></label>
                 <output id="walk-clock" for="walk-seek" aria-live="off"></output>
                 <span id="walk-live-event" hidden></span>
                 <output id="walk-role-now" aria-live="off"></output>
                 <label for="walk-speed">Playback speed<select id="walk-speed"><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
               </div>
+              <p class="caption" id="walk-map-advice" aria-live="off" hidden></p>
               <div class="walk-timeline"><span class="walk-lane-label">Game events</span><div class="walk-marks" id="walk-events" role="group" aria-label="Game events"></div>
                 <label class="sr-only" for="walk-seek">Elapsed match time</label><input type="range" id="walk-seek" min="0" step="1" value="0">
                 <div class="walk-marks walk-coach-marks" id="walk-coach-marks" role="group" aria-label="Coaching points"></div><span class="walk-lane-label">Coaching</span></div>
@@ -262,7 +267,6 @@
                 <div id="walk-role-tip" aria-live="polite"></div>
               </div>
               <div id="walk-options"></div>
-              <button id="walk-original" class="subtle" type="button" hidden>Watch recorded play</button>
             </section>
             <details class="panel walk-coach-report" id="walk-coach-report" hidden>
               <summary id="walk-report-title">Match coaching summary</summary>

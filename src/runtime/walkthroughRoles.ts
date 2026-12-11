@@ -1,6 +1,7 @@
 import type {
   Point, WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughCoachPlayer,
 } from "./walkthroughCoaching";
+import { holdForNextTouch, outletLaneOpen, readPressure } from "./walkthroughPressure";
 
 export type ReplayRole = "first" | "support" | "last" | "solo";
 type Roster = ReadonlyMap<string, WalkthroughCoachPlayer>;
@@ -85,14 +86,9 @@ export function reviewRotations(players: WalkthroughCoachPlayer[], frames: Walkt
   });
 }
 
-export type RoleTip = { title: string; cue: string; compare: string };
+export type RoleTip = { title: string; cue: string; compare: string; guide?: ReturnType<typeof holdForNextTouch> };
 export type RoleWorkup = Partial<Record<ReplayRole, RoleTip>>;
 const onGround = (p: Point) => p[2] !== null && p[2] < 220;
-const laneDistance = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
-  const dx = bx - ax, dy = by - ay;
-  const f = ((px - ax) * dx + (py - ay) * dy) / Math.max(1, dx * dx + dy * dy);
-  return f > 0 && f < 1 ? Math.hypot(px - ax - f * dx, py - ay - f * dy) : Infinity;
-};
 
 // Evaluate the same recorded geometry for each perspective so changing the role
 // changes the analysis, not the coordinates or the feasibility checks.
@@ -111,9 +107,9 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
   const cover = team.some(car => distance(car.p, goal) < myHome - 700);
   const teammateNear = team.some(car => distance(car.p, ball) < myBall - 500);
   const attacking = side === 0 ? ball[1] > 1100 : ball[1] < -1100;
+  const shotTarget: Point = [0,target[1]*0.93,20];
   const shot = attacking && myBall < 480 && onGround(ball) && onGround(me.p) &&
-    distance(ball, target) < 4100 && !enemy.some(car =>
-      laneDistance(car.p[0], car.p[1], ball[0], ball[1], target[0], target[1]) < 610);
+    distance(ball, target) < 4100 && outletLaneOpen(ball,shotTarget,enemy);
   const nearEnemy = Math.min(...enemy.map(car => distance(car.p, ball)));
   const nearTeammate = Math.min(...team.map(car => distance(car.p, ball)));
   const enemyOnBall = onGround(ball) && nearEnemy < 430 && nearEnemy + 360 < Math.min(myBall, nearTeammate);
@@ -121,10 +117,15 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
   const closeControl = onGround(ball) && myBall < 430 && myBall + 300 < nearEnemy;
   const highBall = ball[2] !== null && ball[2] > 480;
   const loose = Math.min(myBall, nearEnemy, nearTeammate) > 550 && onGround(ball);
-  const first: RoleTip = shot ? {
+  const pressure = readPressure(frame,roster,id,side,size);
+  const contested = pressure?.contested===true;
+  const openOutlet = pressure?.room===true && outletLaneOpen(ball,me.p,enemy);
+  const layout = holdForNextTouch(frame,id,side);
+  const first: RoleTip = shot && nearEnemy>900 ? {
     compare: "Compare shooting now with carrying into traffic. A shot can force a response, not a goal.",
     cue: support && cover ? "The ball is close, the lane looks open, and teammates can follow and cover."
       : "The ball is close and the shot lane looks open, but follow-up and cover are not both clear.",
+    guide: { label:"Open shot lane", p:shotTarget },
     title: "Shoot now or keep possession?",
   } : enemyOnBall ? {
     compare: cover ? "Challenge if reachable, or steer the carrier wide for the next defender."
@@ -136,12 +137,19 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
     cue: "The ball is high. Position alone does not prove you can win an aerial.",
     title: "Challenge in the air or play the landing?",
   } : closeControl ? {
-    compare: support ? "Compare an outlet pass with carrying. Check who can intercept first."
+    compare: support && team.some(car=>outletLaneOpen(ball,car.p,enemy) && distance(car.p,ball)<2300)
+      ? "Compare carrying with the visible outlet. Confirm the defender cannot intercept first."
       : "Protect the ball or clear it if pressured. A blind pass can give possession back.",
     cue: "You are visibly closest to the grounded ball, but the direct shot lane was not confirmed.",
     title: "Carry, pass, or clear?",
+  } : contested ? {
+    compare: "Give your teammate room to finish the contest. Take over only when their approach clears.",
+    cue: "A teammate and opponent are both in immediate range of the ball.",
+    guide: holdForNextTouch(frame,id,side),
+    title: "Wait for the contest to resolve?",
   } : teammateOnBall ? {
-    compare: "Delay taking over unless your teammate peels away. Offer an outlet before committing past the ball.",
+    compare: openOutlet ? "Show an open outlet without crossing in front of your teammate."
+      : "Wait for the first player to peel off; a receive lane has not been established.",
     cue: "A teammate is closer to the ball even if you see yourself as the first player here.",
     title: "Hand off or take over?",
   } : loose ? {
@@ -150,15 +158,13 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
     cue: "No car is close enough to treat the ball as controlled in this sample.",
     title: "Claim the loose ball or hold?",
   } : {
-    compare: cover ? "Compare committing to a reachable challenge with containing the play or releasing a pass."
+    compare: cover ? "Compare a reachable challenge with containing the play until the next touch."
       : "Compare a direct challenge with slowing the play. A miss can expose the space behind you.",
     cue: cover ? "A teammate is visibly deeper. That can reduce the cost of a challenge, not remove it."
       : "No teammate is clearly positioned deeper than you.",
     title: "Commit first or delay?",
   };
-  return {
-    first,
-    last: attacking && teammateOnBall ? {
+  const last: RoleTip = attacking && teammateOnBall ? {
       compare: "Offer a recycle without giving up the counter lane. Move up once someone covers.",
       cue: "A teammate is nearest the ball in the attacking end; the opponent can still clear behind the play.",
       title: "Support sustained pressure or protect the counter?",
@@ -175,8 +181,13 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
       cue: cover ? "There is visible help behind this position; check who can take over."
         : "A missed challenge can leave the direct route to goal open.",
       title: "Step out or hold the goal side?",
-    },
-    support: enemyOnBall ? {
+    };
+  const second: RoleTip = contested ? {
+      compare: "Hold goal-side for the loose touch. Move up only when your team has control and a lane opens.",
+      cue: "Your teammate and an opponent are both close enough to challenge the ball. A pass is not established.",
+      guide: holdForNextTouch(frame,id,side),
+      title: "Cover the next touch, not a pass",
+    } : enemyOnBall ? {
       compare: "Cover the lane your first player gives up. Be ready for the loose ball without lunging beside them.",
       cue: "An opponent is closest. Doubling the challenge can leave the next touch undefended.",
       title: "Cover the challenge or step in?",
@@ -189,14 +200,16 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
       cue: "The grounded ball looks loose. Two players going for it can waste the advantage.",
       title: "Take the loose ball or support the pickup?",
     } : teammateNear ? {
-      compare: cover ? "Offer a pass or rebound lane without crowding. Take over if the first player leaves."
+      compare: cover && openOutlet ? "Offer the open outlet. Take over if the first player leaves."
         : "Stay connected but don't commit both players. Leave a route back if the challenge is lost.",
       cue: "A teammate is closer to the ball. Your spacing determines which next touch you can cover.",
       title: "Support the next touch or commit now?",
     } : {
-      compare: "Compare taking over with holding an outlet. Avoid the same lane until the first player leaves.",
+      compare: openOutlet ? "Hold the open outlet until the first player leaves the lane."
+        : "Cover the next touch. Take over only when the first player leaves the lane.",
       cue: "Nobody is clearly closer to the ball. The handoff is less certain here.",
-      title: "Take over or show an outlet?",
-    },
-  };
+      title: "Take over or hold support?",
+    };
+  const positioned = (tip: RoleTip): RoleTip => ({ ...tip, guide: tip.guide ?? layout });
+  return { first: positioned(first), last: positioned(last), support: positioned(second) };
 }

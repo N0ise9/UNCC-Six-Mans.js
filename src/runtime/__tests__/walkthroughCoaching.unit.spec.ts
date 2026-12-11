@@ -183,16 +183,22 @@ describe("walkthrough decisions and projected play", () => {
     expect(note.options[0].outcome).toContain("recorded path");
   });
 
-  it("offers two different viable routes when a teammate is on the ball and an opponent can contest", () => {
+  it("keeps a cover cue without drawing recovery through a car in a contested touch", () => {
     const source = frames(
       (s) => [-500, -1100 + 260 * s, 93],
       () => [0, 0, 20],
       (s) => [0, -1100 + 260 * s, 20]
     ).slice(0, 5);
-    for (const frame of source) frame.cars.push({ id: "mate", p: [-350, frame.ball![1] + 100, 20] });
-    const [note] = analyzeWalkthrough([...roster, { id: "mate", team: 0, linked: false }], source, []);
-    expect(note.options.map((o) => o.label)).toEqual(["Rotate behind the play", "Give your teammate an outlet"]);
-    expect(note.options[1].path.at(-1)!.car).not.toEqual(note.options[0].path.at(-1)!.car);
+    for (const frame of source) frame.cars.push(
+      { id: "mate", p: [-350, frame.ball![1] + 100, 20] },
+      { id: "defender", p: [2800, -500, 20] },
+    );
+    const twoTeams: WalkthroughCoachPlayer[] = [...roster,
+      { id: "mate", team: 0, linked: false }, { id: "defender", team: 1, linked: false },
+    ];
+    const [note] = analyzeWalkthrough(twoTeams, source, [], true, 2);
+    expect(note.options).toEqual([]);
+    expect(note.roleWorkup?.support?.guide?.label).toBe("Goal-side cover");
   });
 
   it("weighs an approaching opponent's speed before recommending a challenge", () => {
