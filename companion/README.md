@@ -115,6 +115,7 @@ Get-Content -Raw companion/database/15-player-context-evidence.sql | docker exec
 Get-Content -Raw companion/database/16-replay-teammate-review.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/17-capture-finish-time.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/18-walkthrough.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/19-companion-version.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm counts a finished capture from its confirmed game-end timestamp. Migration 17 keeps previously confirmed finishes. For an older summary with no indexed end time, the upgrade time is the earliest historical snapshot that can confirm its finish.

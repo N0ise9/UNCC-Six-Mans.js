@@ -87,6 +87,17 @@ try {
   await migrate('17-capture-finish-time.sql');
   await migrate('18-walkthrough.sql');
   await migrate('18-walkthrough.sql');
+  const memberBeforeVersion = (await pool.query("SELECT to_jsonb(m) AS row FROM norm_stats.members m WHERE id=$1",[historical])).rows[0].row;
+  await migrate('19-companion-version.sql');
+  await migrate('19-companion-version.sql');
+  const memberAfterVersion = (await pool.query("SELECT to_jsonb(m) AS row FROM norm_stats.members m WHERE id=$1",[historical])).rows[0].row;
+  assert.deepEqual(memberAfterVersion,{...memberBeforeVersion,companion_version:null,companion_version_reported_at:null});
+  await pool.query("UPDATE norm_stats.members SET companion_version='3.7.7',companion_version_reported_at=now() WHERE id=$1",[historical]);
+  const rotatedLink = randomUUID();
+  await pool.query("UPDATE norm_stats.members SET link=$2 WHERE id=$1",[historical,rotatedLink]);
+  assert.deepEqual((await pool.query("SELECT companion_version,companion_version_reported_at FROM norm_stats.members WHERE id=$1",[historical])).rows[0],
+    {companion_version:null,companion_version_reported_at:null});
+  await pool.query("UPDATE norm_stats.members SET link=$2 WHERE id=$1",[historical,link]);
   const upgradedFinishes=(await pool.query('SELECT capture,finished_at FROM norm_stats.capture_summaries WHERE member_id=$1',
     [historical])).rows;
   assert.equal(+upgradedFinishes.find(r=>r.capture===capture).finished_at,indexedEnd+1,

@@ -47,3 +47,34 @@ export async function publishDeviceProfiles(db, body) {
   if (updates.length) await db.batch(updates);
   return json({});
 }
+
+const versionPattern = /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/;
+const agentPattern = /^NormCompanionApp\/(\d{1,5}\.\d{1,5}\.\d{1,5})(?:\.\d{1,5})?$/;
+
+export async function noteCompanionVersion(db, tokenHash, agent) {
+  const version = agentPattern.exec(typeof agent === "string" && agent.length <= 64 ? agent : "")?.[1];
+  if (!version || !versionPattern.test(version)) return;
+  const time = Date.now();
+  await db.prepare(`INSERT INTO companion_versions(link,version,reported_at)
+    SELECT link,?,? FROM links WHERE token=?
+    ON CONFLICT(link) DO UPDATE SET version=excluded.version,reported_at=excluded.reported_at,pending=1
+    WHERE companion_versions.version<>excluded.version OR companion_versions.reported_at<=?`)
+    .bind(version,time,tokenHash,time-3600_000).run();
+}
+
+export async function pendingCompanionVersions(db) {
+  const { results } = await db.prepare(`SELECT v.link,l.guild,v.version,v.reported_at AS at
+    FROM companion_versions v JOIN links l USING(link)
+    WHERE v.pending=1 AND l.token IS NOT NULL ORDER BY v.reported_at,v.link LIMIT ?`).bind(64).all();
+  return results;
+}
+
+export async function acknowledgeCompanionVersions(db, body) {
+  if (!Array.isArray(body.versions) || body.versions.length > 64 || !body.versions.every(v =>
+    object(v) && uuid(v.link) && typeof v.version === "string" && versionPattern.test(v.version) &&
+    Number.isSafeInteger(v.at) && v.at > 0)) fail(400);
+  const updates = body.versions.map(v => db.prepare(`UPDATE companion_versions SET pending=0
+    WHERE link=? AND version=? AND reported_at=?`).bind(v.link,v.version,v.at));
+  if (updates.length) await db.batch(updates);
+  return json({});
+}

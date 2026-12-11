@@ -715,13 +715,31 @@ export class RocketStats {
     if (profiles.length) await this.relay("device/profiles", { profiles }, 2);
   }
 
+  private async importCompanionVersions(reports: unknown): Promise<void> {
+    if (!this.pool || !Array.isArray(reports) || !reports.length || reports.length > 64 || !reports.every(row =>
+      object(row) && uuid(row.link) && snowflake(row.guild) && typeof row.version === "string" &&
+      /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(row.version) &&
+      typeof row.at === "number" && Number.isSafeInteger(row.at) && row.at > 0 &&
+      row.at <= Date.now() + 300_000)) return;
+    const versions = reports.filter(row => this.enabled(row.guild));
+    if (versions.length) {
+      await this.pool.query(`UPDATE norm_stats.members m SET companion_version=r.version,
+          companion_version_reported_at=to_timestamp(r.at/1000.0)
+        FROM jsonb_to_recordset($1::jsonb) AS r(link uuid,guild text,version text,at bigint)
+        WHERE m.link=r.link AND m.guild_id=r.guild AND
+          (m.companion_version_reported_at IS NULL OR m.companion_version_reported_at<=to_timestamp(r.at/1000.0))`,
+        [JSON.stringify(versions)]);
+    }
+    await this.relay("device/versions/ack", { versions: reports }, 2);
+  }
+
   private async pullTelemetry(imports: SyncImport[]): Promise<number> {
     this.draining = false;
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
       page = await this.relay("pull", {
-        analytics: true, anonymousSeries: true, deviceProfiles: true, playerContext: true, replayBoost: true,
+        analytics: true, anonymousSeries: true, companionVersions: true, deviceProfiles: true, playerContext: true, replayBoost: true,
         replayCoaching: true, replayContextScoreboards: true, replayMechanics: true, replayPositions: true,
         replaySummaries: true, seriesGameplay: true, walkthrough: true, walkthroughPlayers: true,
       }, 2);
@@ -749,6 +767,7 @@ export class RocketStats {
     if (page.walkthrough) await this.answerWalkthrough(page.walkthrough).catch(() => this.warnAnalytics());
     if (page.analytics || page.walkthrough) this.walkthroughActiveUntil = Date.now() + 120_000;
     if (page.profileRequests) await this.publishDeviceProfiles(page.profileRequests).catch(() => this.warn());
+    if (page.companionVersions) await this.importCompanionVersions(page.companionVersions).catch(() => this.warn());
     return receipts.length + legacy;
   }
 

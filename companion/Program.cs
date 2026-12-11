@@ -185,6 +185,7 @@ namespace NormCompanion
             ClientSize = new Size(650, 488);
             MinimumSize = SizeFromClientSize(new Size(410, 365));
             settingsDirectory = dataRoot;
+            replayLaunchReminder = new ReplayLaunchReminder(settingsDirectory);
             captureDirectory = Path.Combine(settingsDirectory, "captures");
             ownerPath = Path.Combine(settingsDirectory, "player-id.txt");
             this.discoverConfig = discoverConfig ?? RocketLeagueSettings.FindConfig;
@@ -195,6 +196,11 @@ namespace NormCompanion
             menu.Items.Add("Close", null, async (s, e) => await ExitAsync());
             tray = new NotifyIcon { Text = Text, Icon = appIcon, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (s, e) => OpenWindow();
+            tray.BalloonTipClicked += (s, e) => {
+                OpenWindow();
+                if (openSavedReplayOptions != null) openSavedReplayOptions();
+            };
+            replayLaunchTimer.Tick += (s, e) => CheckReplayLaunchReminder();
 
             try
             {
@@ -240,6 +246,7 @@ namespace NormCompanion
             CompanionStarted += async (s, e) =>
             {
                 StartUpdateChecks();
+                if (replaySaveScheduler != null) replayLaunchTimer.Start();
                 await ConfigureAsync(initialConfigPath);
                 await RestartCollectorAsync();
             };
@@ -339,6 +346,7 @@ namespace NormCompanion
             StopUpdateChecks();
             StopCollector();
             displayTimer.Stop();
+            replayLaunchTimer.Stop();
             tray.Visible = false;
         }
 
@@ -373,6 +381,7 @@ namespace NormCompanion
                 DisposeUpdateChecks();
                 if (sync != null) sync.Dispose();
                 displayTimer.Dispose();
+                replayLaunchTimer.Dispose();
                 tray.Dispose();
                 menu.Dispose();
                 if (workerStop != null) workerStop.Dispose();

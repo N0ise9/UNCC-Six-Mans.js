@@ -51,6 +51,7 @@ namespace NormCompanion
                 CheckPairedAccountLayout(directory.FullName);
                 ReplayImportTests.Check(directory.FullName);
                 ReplaySaveSchedulerTests.Check(directory.FullName);
+                ReplayLaunchReminderTests.Check(directory.FullName);
                 CheckDualInstallWindow(directory.FullName);
                 CheckUpdatePolling(directory.FullName);
                 CheckManualUpdates(directory.FullName);

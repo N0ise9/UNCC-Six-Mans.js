@@ -109,8 +109,10 @@ for (const fileName of [".env.sample", "README.md"]) {
 // Ship the stats upgrade alongside the guide so an existing portable host can apply it before launch.
 fs.mkdirSync(path.join(packageDirectory, "companion", "database"), { recursive: true });
 fs.copyFileSync(path.join(rootDirectory, "companion", "README.md"), path.join(packageDirectory, "companion", "README.md"));
-const walkthroughMigration = path.join("companion", "database", "18-walkthrough.sql");
-fs.copyFileSync(path.join(rootDirectory, walkthroughMigration), path.join(packageDirectory, walkthroughMigration));
+for (const name of ["18-walkthrough.sql", "19-companion-version.sql"]) {
+  const migration = path.join("companion", "database", name);
+  fs.copyFileSync(path.join(rootDirectory, migration), path.join(packageDirectory, migration));
+}
 
 const postjectCliPath = require.resolve("postject/dist/cli.js");
 const injectResult = spawnSync(

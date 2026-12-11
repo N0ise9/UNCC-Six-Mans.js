@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { object, playerId, snowflake, uuid } from "../../src/services/companionProtocol.ts";
 import { queuedFormat, supportedFormats, uploadFormat } from "../relay/batch-formats.mjs";
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from "./series-scopes.mjs";
-import { pairedDevices, publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles } from "./device-profile.mjs";
+import { pairedDevices, publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles, noteCompanionVersion, pendingCompanionVersions, acknowledgeCompanionVersions } from "./device-profile.mjs";
 import { finishWalkthrough, nextWalkthroughJob, walkthroughData } from "./walkthrough.mjs";
 
 const MAX_COMPRESSED = 1024 * 1024;
@@ -143,8 +143,10 @@ async function pull(db, capabilities) {
   const analytics = capabilities.analytics === true ? await nextAnalyticsJob(db) : null;
   const walkthrough = capabilities.walkthrough === true ? await nextWalkthroughJob(db) : null;
   const profileRequests = capabilities.deviceProfiles === true ? await requestDeviceProfiles(db) : [];
+  const versions = capabilities.companionVersions === true ? await pendingCompanionVersions(db).catch(() => []) : [];
   return json({ items, more: (results[0]?.candidates ?? 0) > items.length, ...(analytics ? { analytics } : {}),
-    ...(walkthrough ? {walkthrough} : {}), ...(profileRequests.length ? { profileRequests } : {}) });
+    ...(walkthrough ? {walkthrough} : {}), ...(profileRequests.length ? { profileRequests } : {}),
+    ...(versions.length ? { companionVersions: versions } : {}) });
 }
 
 async function acknowledge(db, b) {
@@ -190,6 +192,7 @@ async function handle(req, env) {
     switch (route) {
       case "POST /v2/admin/analytics/open": return openAnalytics(db, url.origin, body);
       case "POST /v2/admin/device/profiles": return publishDeviceProfiles(db, body);
+      case "POST /v2/admin/device/versions/ack": return acknowledgeCompanionVersions(db, body);
       case "POST /v2/admin/device/paired": return pairedDevices(db, body);
       case "POST /v2/admin/series/scope": return publishSeriesScope(db, body);
       case "POST /v2/admin/analytics/result": return finishAnalytics(db, body);
@@ -237,6 +240,9 @@ async function handle(req, env) {
   const tokenHash = await hashText(bearer);
   const device = await queryLink(db, tokenHash);
   if (!device) requireDevice();
+  // Optional inventory cannot interrupt telemetry if the relay schema is still being upgraded.
+  if (route === "GET /v2/device/profile" || route === "POST /v2/receipts")
+    await noteCompanionVersion(db, tokenHash, req.headers.get("User-Agent")).catch(() => {});
   if (route === "GET /v2/device/profile") return readDeviceProfile(db, tokenHash);
   if (route === "GET /v2/series/scopes") return json({scopes:await readSeriesScopes(db, device.link,
     url.searchParams.get("at"), req.headers.get("X-Norm-Series-Version") === "8")});

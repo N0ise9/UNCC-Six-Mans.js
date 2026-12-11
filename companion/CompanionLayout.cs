@@ -287,6 +287,11 @@ namespace NormCompanion
                 more.Text = expanded ? "Fewer options" : "More options";
                 if (expanded) viewport.ScrollControlIntoView(options.GetControlFromPosition(0, 0));
             });
+            openSavedReplayOptions = () => {
+                if (!expanded) more.PerformClick();
+                var savedReplays = options.Controls.Find("savedReplayOptions", true);
+                if (savedReplays.Length != 0) viewport.ScrollControlIntoView(savedReplays[0]);
+            };
             AddRow(page, Actions(more));
             AddRow(page, options);
             AddRow(page, disclosure);

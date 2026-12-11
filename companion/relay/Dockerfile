@@ -10,6 +10,7 @@ COPY companion/cloudflare/walkthrough.mjs ./companion/cloudflare/
 COPY companion/cloudflare/migrations/0004_analytics.sql companion/cloudflare/migrations/0009_series_scopes.sql companion/cloudflare/migrations/0010_anonymous_series.sql companion/cloudflare/migrations/0011_analytics_refresh.sql ./companion/cloudflare/migrations/
 COPY companion/cloudflare/migrations/0012_device_profiles.sql ./companion/cloudflare/migrations/
 COPY companion/cloudflare/migrations/0013_walkthrough.sql ./companion/cloudflare/migrations/
+COPY companion/cloudflare/migrations/0015_companion_versions.sql ./companion/cloudflare/migrations/
 COPY companion/cloudflare/public ./companion/cloudflare/public
 RUN mkdir /queue && chown node:node /queue
 USER node

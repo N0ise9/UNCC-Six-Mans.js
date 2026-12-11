@@ -27,10 +27,10 @@ async function fixture() {
   } };
 }
 const { dispatch, endpoint, db, close } = await fixture();
-async function call(path, status, { body, token, cookie, guild, part, request, refresh, origin, item, method = "POST" } = {}) {
+async function call(path, status, { body, token, cookie, guild, part, request, refresh, origin, item, agent, method = "POST" } = {}) {
   const res = await dispatch(endpoint + path, { method, headers: {
     ...(body ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: "Bearer " + token } : {}),
-    ...(cookie ? { Cookie: cookie } : {}), ...(guild ? { "X-Analytics-Guild": guild } : {}), ...(origin ? { Origin: origin } : {}),
+    ...(agent ? { "User-Agent": agent } : {}), ...(cookie ? { Cookie: cookie } : {}), ...(guild ? { "X-Analytics-Guild": guild } : {}), ...(origin ? { Origin: origin } : {}),
     ...(part !== undefined ? { "X-Analytics-Part": String(part) } : {}), ...(request ? { "X-Analytics-Request": request } : {}),
     ...(refresh ? { "X-Analytics-Refresh": refresh } : {}), ...(item ? {"X-Walkthrough-Item":item} : {})
   }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -68,6 +68,32 @@ async function device(overrides = {}) {
 try {
   const paired = await device();
   const profile = (token,status=200) => call("/v2/device/profile",status,{method:"GET",token}).then(r=>r.data);
+  const versionReports = async () => (await admin("pull", {companionVersions:true})).companionVersions;
+  const report = (version,token=paired.token,status=200) => call("/v2/device/profile",status,{
+    method:"GET",token,agent:"NormCompanionApp/"+version
+  });
+  assert.equal(await versionReports(),undefined);
+  await report("3.7.7.0","x".repeat(43),401);
+  await report("invalid");
+  assert.equal(await versionReports(),undefined);
+  const privateProfile = await report("3.7.7.0");
+  assert.equal(privateProfile.data.companionVersion,undefined);
+  const [firstReport] = await versionReports();
+  assert.deepEqual(firstReport, {link:paired.link,guild:alpha,version:"3.7.7",at:firstReport.at});
+  assert.ok(Number.isSafeInteger(firstReport.at));
+  await report("3.7.7.0");
+  assert.deepEqual(await versionReports(),[firstReport],"Do not refresh the same metadata on every sync");
+  assert.equal((await admin("pull", {})).companionVersions,undefined,"Older bots are unchanged");
+  await call("/v2/admin/device/versions/ack",401,{token:paired.token,body:{versions:[firstReport]}});
+  await report("3.7.8.0");
+  await admin("device/versions/ack",{versions:[firstReport]});
+  const [nextReport] = await versionReports();
+  assert.equal(nextReport.version,"3.7.8","A stale acknowledgment must not lose a new report");
+  await admin("device/versions/ack",{versions:[nextReport]});
+  assert.equal(await versionReports(),undefined);
+  if (process.argv.includes("--versions-only")) {
+    console.log("Companion version report, privacy, deduplication and acknowledgment checks passed.");
+  } else {
   const bound = {link:paired.link,guild:alpha,user,playerId:"Steam|12345|0",discordUsername:"testuser",platformUsername:"Steam player"};
   const expected = {playerId:bound.playerId,discordId:user,discordUsername:null,platformUsername:null};
   assert.equal((await profile(null,401)).error, "invalid_device");
@@ -228,4 +254,5 @@ try {
   await walk(409,{part:1,request:walked.request});
   assert.equal((await writePart(0,"YQ==")).accepted,false);
   console.log("Guild analytics passed one-time access, server isolation, lease, bounded results, stale results, revocation and expiration.");
+  }
 } finally { await close(); }

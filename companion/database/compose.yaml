@@ -30,6 +30,7 @@ services:
       - ./16-replay-teammate-review.sql:/docker-entrypoint-initdb.d/16-replay-teammate-review.sql:ro
       - ./17-capture-finish-time.sql:/docker-entrypoint-initdb.d/17-capture-finish-time.sql:ro
       - ./18-walkthrough.sql:/docker-entrypoint-initdb.d/18-walkthrough.sql:ro
+      - ./19-companion-version.sql:/docker-entrypoint-initdb.d/19-companion-version.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

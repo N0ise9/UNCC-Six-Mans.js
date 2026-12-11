@@ -166,7 +166,7 @@ try {
   if (!ready) throw new Error("Disposable PostgreSQL startup timed out.");
   for (const file of ["init.sql", "02-login.sql", "03-batches.sql", "04-verification.sql", "05-self-reported.sql",
     "06-profile-names.sql", "07-analytics.sql", "08-field-analytics.sql", "09-replay-scoreboards.sql", "10-coaching.sql", "11-coach-series.sql", "12-series-gameplay.sql", "13-anonymous-series.sql",
-    "14-player-context-days.sql","15-player-context-evidence.sql","16-replay-teammate-review.sql","17-capture-finish-time.sql","18-walkthrough.sql"]) {
+    "14-player-context-days.sql","15-player-context-evidence.sql","16-replay-teammate-review.sql","17-capture-finish-time.sql","18-walkthrough.sql","19-companion-version.sql"]) {
     execFileSync("docker", ["exec", "-i", container, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "NormPlayerStats"],
       { input: await readFile(new URL("../database/" + file, import.meta.url)), stdio: ["pipe", "pipe", "pipe"] });
   }

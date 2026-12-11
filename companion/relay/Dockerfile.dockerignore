@@ -22,6 +22,7 @@
 !companion/cloudflare/migrations/0011_analytics_refresh.sql
 !companion/cloudflare/migrations/0012_device_profiles.sql
 !companion/cloudflare/migrations/0013_walkthrough.sql
+!companion/cloudflare/migrations/0015_companion_versions.sql
 !companion/cloudflare/public/
 !companion/cloudflare/public/companion.html
 !companion/cloudflare/public/analytics.html

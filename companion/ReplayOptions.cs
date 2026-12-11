@@ -27,6 +27,7 @@ namespace NormCompanion
         private Control ReplayOptions()
         {
             var section = Section("Saved replays");
+            section.Name = "savedReplayOptions";
             saveReplays.Click += (s,e) => {
                 CloseReplayKeyEditor();
                 if (shownSaveSettings != null) ChangeSaveSettings(shownSaveSettings, saveReplays.Checked, shownSaveSettings.Override);
