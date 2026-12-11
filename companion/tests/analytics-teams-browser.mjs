@@ -186,35 +186,38 @@ async function check(expectedTeams) {
     change(walk("touch-player"),"two");
     verify(walk("touch-average").textContent==="No grade" && walk("touch-controls").hidden &&
       walk("touch-reason").textContent.includes("no touches"),"missing evidence is separate from a zero grade");
-    document.querySelector('[data-view="coach-report"]').click();
-    verify(!byId("walkthrough").hidden && !walk("coach-report").hidden &&
-      walk("coach-report").compareDocumentPosition(walk("fields"))&Node.DOCUMENT_POSITION_FOLLOWING,
-      "Coach report is first in its tab");
+    verify(!document.querySelector('[data-view="coach-report"]') && !byId("walkthrough").hidden &&
+      !walk("coach-report").hidden && !walk("coach-report").open &&
+      walk("decision-panel").previousElementSibling.classList.contains("walk-playback") &&
+      walk("decision-panel").nextElementSibling===walk("coach-report"),
+      "one walkthrough tab puts the selected decision right under playback");
     verify(walk("report-summary").textContent.includes("2 last-back situations") &&
-      walk("report-examples").querySelectorAll("button").length===2 &&
-      walk("report-tactics").textContent.includes("Goal-line cover"),"show recorded choices and shared alternatives");
-    verify(walk("report-tactics").textContent.includes("Match timeline") &&
-      walk("report-tactics").textContent.includes("Recorded match event"),"alternatives and facts share the timeline");
-    walk("report-skill").value="touches";
-    walk("report-skill").dispatchEvent(new Event("change"));
-    verify(walk("report-tactics").textContent.includes("A recorded save.") &&
-      !walk("report-tactics").textContent.includes("The next contact was unavailable."),"only supported touch evidence is shown");
-    walk("report-skill").value="";
-    walk("report-role").value="first";
-    walk("report-role").dispatchEvent(new Event("change"));
-    verify(!walk("report-tactics").querySelector("button"),"role filter hides decisions in other roles");
-    walk("report-role").value="last";
-    walk("report-role").dispatchEvent(new Event("change"));
-    verify(walk("report-tactics").querySelectorAll("button").length===1,"role filter finds the last defender");
-    walk("report-skill").value="air";
-    walk("report-skill").dispatchEvent(new Event("change"));
-    verify(!walk("report-tactics").querySelector("button"),"skill and role filters combine");
-    walk("report-skill").value="";
-    walk("report-skill").dispatchEvent(new Event("change"));
+      walk("report-examples").querySelectorAll("button").length===2,
+      "specialized role evidence stays in the coaching summary");
+    verify([...walk("moment").options].some(o=>o.text.includes("Goal")) &&
+      [...walk("moment").options].some(o=>o.text.includes("Hold the near post")) &&
+      !walk("report-tactics").querySelector("article"),"moments share one picker, not a card grid");
+    change(walk("moment"),"e0");
+    verify(walk("coach-note").textContent==="Recorded match event." && walk("seek").value==="7000",
+      "selecting an event opens the single review panel");
+    change(walk("report-skill"),"touches");
+    verify(walk("moment").options.length===2,"only scored touches appear in the moment picker");
+    change(walk("moment"),walk("moment").options[1].value);
+    verify(walk("coach-note").textContent.includes("A recorded save."),"touch opens its evidence in the review panel");
+    change(walk("report-skill"),"");
+    change(walk("report-role"),"first");
+    verify(walk("moment").disabled,"role filter hides decisions in other roles");
+    change(walk("report-role"),"last");
+    verify(walk("moment").options.length===2,"role filter finds the last defender");
+    change(walk("report-skill"),"air");
+    verify(walk("moment").disabled,"skill and role filters combine");
+    change(walk("report-skill"),"");
+    walk("coach-report").open=true;
     walk("last-back").open=true;
     walk("report-examples").querySelector("button").click();
-    verify(walk("seek").value==="2000","report opens the recorded decision");
-    walk("report-tactics").querySelector('button[aria-label^="Hold the near post"]').click();
+    verify(walk("seek").value==="2000","summary opens the recorded decision");
+    change(walk("moment"),"c0");
+
     verify(walk("seek").value==="3000" && walk("options").textContent.includes("Defend the near post"),
       "shared alternative opens the same walkthrough point");
     verify(walk("role-now").textContent==="Last defender" &&

@@ -82,3 +82,6 @@
 .walk-role-scenario { border-top:1px solid rgba(150,170,195,.3); margin:.65rem 0; padding:.55rem 0; }
 .walk-role-scenario h5 { margin:.1rem 0; font-size:.94rem; }
 .walk-role-scenario button { margin:.3rem .4rem 0 0; }
+.walk-moment-filters { margin:.55rem 0; }
+.walk-moment-filters summary,.walk-coach-report>summary { cursor:pointer; font-weight:650; }
+.walk-moment-filters[open]>label { display:grid; margin-top:.45rem; }
