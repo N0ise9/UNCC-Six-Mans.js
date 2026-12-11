@@ -5,6 +5,7 @@ import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
 import type { GuildConfigStore } from "./GuildConfigStore";
+import { isDatabaseDisconnect, nextDatabaseRetry } from "./databaseReconnect";
 import { PlayerStatsDatabase, playerStatsDatabase } from "./playerStatsDatabase";
 import { scoreboardCtes } from "./rocketScoreboards";
 import { readRocketPlaystyle } from "./rocketPlaystyle";
@@ -83,6 +84,8 @@ export class RocketStats {
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private nextWarning = 0;
+  private syncDatabaseRetryMs = 0;
+  private indexDatabaseRetryMs = 0;
   private stopped = false;
   private legacyUntil = 0;
   private draining = false;
@@ -122,6 +125,7 @@ export class RocketStats {
       connectionString: database.url.href,
       ...(database.tls ? { ssl: { ca: database.tls.ca, rejectUnauthorized: true } } : {}),
       connectionTimeoutMillis: 4000,
+      keepAlive: true,
       max: 4,
       statement_timeout: 12000,
     });
@@ -147,16 +151,26 @@ export class RocketStats {
   private async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     if (!this.pool) throw new Error("Private stats are unavailable.");
     const client = await this.pool.connect();
+    let discard: Error | undefined;
     try {
       await client.query("BEGIN");
       const value = await fn(client);
       await client.query("COMMIT");
       return value;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (isDatabaseDisconnect(error)) {
+        discard = new Error("Database connection interrupted.");
+      } else {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          discard = new Error("Database rollback could not be confirmed.");
+        }
+      }
+      // Preserve the original failure. An ambiguous COMMIT must never be blindly retried.
       throw error;
     } finally {
-      client.release();
+      client.release(discard);
     }
   }
 
@@ -995,12 +1009,14 @@ export class RocketStats {
       let next = 60000;
       this.running = this.syncOnce()
         .then(() => {
+          this.syncDatabaseRetryMs = 0;
           if (this.draining) next = 250;
           else if (Date.now() < this.walkthroughActiveUntil) next = 5000;
         })
-        .catch(() => {
+        .catch(error => {
           this.warn();
-          next = 60000;
+          this.syncDatabaseRetryMs = isDatabaseDisconnect(error) ? nextDatabaseRetry(this.syncDatabaseRetryMs) : 0;
+          next = this.syncDatabaseRetryMs || 60000;
         })
         .finally(() => {
           this.running = undefined;
@@ -1017,8 +1033,15 @@ export class RocketStats {
     this.indexTimer = setTimeout(() => {
       let next = 60000;
       this.indexing = indexAnalyticsPage(this.pool!)
-        .then(more => { if (more) next = 250; })
-        .catch(() => this.warnAnalytics())
+        .then(more => {
+          this.indexDatabaseRetryMs = 0;
+          if (more) next = 250;
+        })
+        .catch(error => {
+          this.warnAnalytics();
+          this.indexDatabaseRetryMs = isDatabaseDisconnect(error) ? nextDatabaseRetry(this.indexDatabaseRetryMs) : 0;
+          next = this.indexDatabaseRetryMs || 60000;
+        })
         .finally(() => { if (!this.stopped) this.scheduleIndex(next); });
     }, delay).unref();
   }

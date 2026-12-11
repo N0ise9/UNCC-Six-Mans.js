@@ -143,7 +143,9 @@ function show(data, user) {
   $("dashboard").hidden = false;
   const walkTab = document.querySelector('[data-view="walkthrough"]');
   walkTab.hidden = data.walkthrough !== true;
-  showView(walkTab.hidden && selectedView === "walkthrough" ? "overview" : selectedView);
+  document.querySelector('[data-view="coach-report"]').hidden = walkTab.hidden;
+  for (const link of document.querySelectorAll("[data-coach-report-link]")) link.hidden = walkTab.hidden;
+  showView(walkTab.hidden && ["walkthrough", "coach-report"].includes(selectedView) ? "overview" : selectedView);
 }
 function label(player) {
   return duplicateNames.has(player.name)
@@ -166,13 +168,14 @@ function render() {
   const {player,period} = state;
   const teams = selectedView === "teams";
   const series = selectedView === "series";
-  const walking = selectedView === "walkthrough";
+  const report = selectedView === "coach-report";
+  const walking = selectedView === "walkthrough" || report;
   $("player").closest(".filters").hidden = walking;
   if (walking) {
     $("profile-identity").hidden = true;
-    $("selection-summary").textContent = "Match walkthrough for " + snapshot.guild.name + ".";
-    walkthrough.open(snapshot.guild.id,snapshot.generatedAt);
-    document.title = "Match walkthrough · " + snapshot.guild.name + " · Norm analytics";
+    $("selection-summary").textContent = (report ? "Coach’s Report for " : "Match walkthrough for ") + snapshot.guild.name + ".";
+    walkthrough.open(snapshot.guild.id,snapshot.generatedAt,report,report ? player?.name : undefined);
+    document.title = (report ? "Coaching report" : "Match walkthrough") + " · " + snapshot.guild.name + " · Norm analytics";
     return;
   }
   walkthrough.hide();
@@ -211,10 +214,12 @@ function render() {
 }
 function showView(name) {
   selectedView = name;
+  const panel = name === "coach-report" ? "walkthrough" : name;
   for (const button of document.querySelectorAll("[data-view]")) {
     const selected = button.dataset.view === name;
     button.setAttribute("aria-pressed",String(selected));
-    $(button.dataset.view).hidden = !selected;
+    const panelId = button.dataset.view === "coach-report" ? "walkthrough" : button.dataset.view;
+    $(panelId).hidden = panelId !== panel;
   }
   render();
 }
@@ -574,6 +579,7 @@ $("trend-chart").addEventListener("pointerdown",event => {
   inspectPoint(Math.floor((event.clientX-rect.left-left)/(rect.width-8-left)*chart.series.length));
 });
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click",() => showView(button.dataset.view));
+for (const link of document.querySelectorAll("[data-coach-report-link]")) link.addEventListener("click",() => showView("coach-report"));
 $("open-coaching").addEventListener("click",() => {
   showView("coaching");
   $("coach-topic").focus();

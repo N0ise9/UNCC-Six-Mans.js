@@ -3,13 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { rcedit } from "rcedit";
+import { packageDirectory, rootDirectory, seaDirectory } from "./norm-release-paths.mjs";
 
 const require = createRequire(import.meta.url);
 const packageJson = require("../package.json");
-const rootDirectory = process.cwd();
-const releaseDirectory = path.resolve(rootDirectory, "release");
-const seaDirectory = path.resolve(releaseDirectory, "sea");
-const packageDirectory = path.resolve(releaseDirectory, "windows-portable");
 const seaConfigPath = path.resolve(seaDirectory, "sea-config.json");
 const bundledBlobPath = path.resolve(seaDirectory, "norm.blob");
 const executablePath = path.resolve(packageDirectory, "Norm.exe");
@@ -126,6 +123,7 @@ const injectResult = spawnSync(
     sentinelFuse,
   ],
   {
+    cwd: rootDirectory,
     stdio: "inherit",
   }
 );

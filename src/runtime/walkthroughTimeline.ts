@@ -3,6 +3,8 @@ import { type CoachEvent, type CoachFrame, isSide, type Side } from "./analytics
 import { standardArenas } from "./analyticsField";
 import { analyzeWalkthrough } from "./walkthroughCoaching";
 import { WalkthroughTouches } from "./walkthroughTouches";
+import { analyzeRoleDecisions, reviewLastBack } from "./walkthroughRoleAnalysis";
+import { reviewRotations } from "./walkthroughRoles";
 import type { StoredContextCar } from "./walkthroughIdentity";
 
 type Point = [number, number, number | null];
@@ -88,7 +90,8 @@ export class WalkthroughTimeline {
   arena: string | null = null;
   constructor(
     readonly durationMs: number,
-    readonly sampleMs: number
+    readonly sampleMs: number,
+    readonly teamSize: number | null = null
   ) {}
   player(id: string, name: string, team: Side | null, linked: boolean, tracked = true) {
     const prev = this.players.get(id);
@@ -324,15 +327,20 @@ export class WalkthroughTimeline {
     const standard = this.arena !== null && standardArenas.has(this.arena.toLowerCase());
     const stops = events.filter((e) =>
       /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label));
+    const roles = standard ? reviewRotations(players, frames, events, this.teamSize, this.sampleMs) : [];
     return {
       arena: this.arena,
       events,
       frames,
+      lastBack: standard ? reviewLastBack(players, frames, events, this.teamSize, this.sampleMs) : [],
       pads: standard ? standardPads : [...this.observedPads.values()],
       players,
+      roleAnalysis: analyzeRoleDecisions(players, frames, events, roles, this.teamSize, this.sampleMs),
+      roles,
       sampleMs: this.sampleMs,
       standardPitch: standard,
-      suggestions: standard ? analyzeWalkthrough(players, frames, events) : [],
+      suggestions: standard ? analyzeWalkthrough(players, frames, events, standard, this.teamSize) : [],
+      teamSize: this.teamSize,
       touchQuality: this.touches.finish(players, [...stops, ...frames.filter((f) => f.cut)], standard),
     };
   }

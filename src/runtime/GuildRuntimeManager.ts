@@ -30,6 +30,7 @@ import MessageBuilder, { MenuCustomID } from "../utils/MessageHelper/MessageBuil
 import { ButtonCustomID } from "../utils/MessageHelper/CustomButtons";
 import { ApiStatusRuntime } from "./ApiStatusRuntime";
 import { GuildConfigReadResult, GuildConfigStore, maskSecret } from "./GuildConfigStore";
+import { isDatabaseDisconnect, nextDatabaseRetry } from "./databaseReconnect";
 import { DiscordWorkScheduler } from "./DiscordWorkScheduler";
 import { GuildRepositories, MatchRepositories } from "./GuildRepositories";
 import { InteractiveSurfaceRegistry } from "./InteractiveSurfaceRegistry";
@@ -159,6 +160,9 @@ export class GuildRuntimeManager {
 
   private readonly contexts = new Map<string, GuildContext>();
   private readonly contextLoads = new Map<string, Promise<GuildRuntimeLoadResult>>();
+  private readonly databaseRetryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly databaseRetryDelays = new Map<string, number>();
+  private stopped = false;
   private readonly queueTimers = new Map<string, NodeJS.Timeout>();
   private readonly pendingSeriesRestores = new WeakSet<GuildContext>();
   private readonly queueMessageCreates = new Map<string, Promise<Message | undefined>>();
@@ -228,6 +232,11 @@ export class GuildRuntimeManager {
   }
 
   async dispose(): Promise<void> {
+    this.stopped = true;
+    for (const timer of this.databaseRetryTimers.values()) clearTimeout(timer);
+    this.databaseRetryTimers.clear();
+    this.databaseRetryDelays.clear();
+    await Promise.allSettled(this.contextLoads.values());
     this.rocketUsernames.stop();
     this.rocketSteamNames.stop();
     await this.rocketStats.dispose();
@@ -252,6 +261,7 @@ export class GuildRuntimeManager {
   }
 
   async ensureContext(guildId: string): Promise<GuildContext | null> {
+    if (this.stopped) return null;
     const existing = this.contexts.get(guildId);
     if (existing) return existing;
 
@@ -923,11 +933,13 @@ export class GuildRuntimeManager {
   }
 
   async reloadContext(guildId: string): Promise<GuildRuntimeLoadFailure | null> {
+    if (this.stopped) return null;
     const activeLoad = this.contextLoads.get(guildId);
     if (activeLoad) {
       await activeLoad;
     }
 
+    this.clearDatabaseRetry(guildId);
     await this.teardownContext(guildId);
 
     // Read after teardown so setup changes saved during disconnect are included.
@@ -970,6 +982,29 @@ export class GuildRuntimeManager {
 
     const result = await this.loadContextOnce(config);
     return result.failure;
+  }
+
+  private clearDatabaseRetry(guildId: string): void {
+    clearTimeout(this.databaseRetryTimers.get(guildId));
+    this.databaseRetryTimers.delete(guildId);
+    this.databaseRetryDelays.delete(guildId);
+  }
+
+  private scheduleDatabaseRetry(guildId: string): void {
+    if (this.stopped || this.databaseRetryTimers.has(guildId)) return;
+    const delay = nextDatabaseRetry(this.databaseRetryDelays.get(guildId) ?? 0);
+    this.databaseRetryDelays.set(guildId, delay);
+    const timer = setTimeout(() => {
+      this.databaseRetryTimers.delete(guildId);
+      void this.ensureContext(guildId).then(context => {
+        // Invalid/disabled configuration does not create a new retry timer.
+        if (context || !this.databaseRetryTimers.has(guildId)) this.databaseRetryDelays.delete(guildId);
+      }).catch(error => {
+        this.databaseRetryDelays.delete(guildId);
+        this.reportInitializationError(guildId, "config", error);
+      });
+    }, delay).unref();
+    this.databaseRetryTimers.set(guildId, timer);
   }
 
   private async loadContextOnce(config: GuildInstanceConfig): Promise<GuildRuntimeLoadResult> {
@@ -1178,6 +1213,7 @@ export class GuildRuntimeManager {
       }
 
       this.contexts.set(config.guildId, context);
+      this.clearDatabaseRetry(config.guildId);
       this.operationalErrors.recovered(`guild-init:${config.guildId}`);
       return {
         context,
@@ -1200,6 +1236,11 @@ export class GuildRuntimeManager {
       });
       if (context) {
         await context.prisma.$disconnect().catch(() => undefined);
+      }
+      if ((failure.code === "database" || failure.code === "bootstrap") && isDatabaseDisconnect(error)) {
+        this.scheduleDatabaseRetry(config.guildId);
+      } else {
+        this.clearDatabaseRetry(config.guildId);
       }
       return {
         context: null,

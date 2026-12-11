@@ -980,6 +980,40 @@ describe("GuildRuntimeManager", () => {
     await manager.dispose();
   });
 
+  it("automatically loads a guild after temporary database downtime at startup", async () => {
+    jest.useFakeTimers();
+    const guildId = "guild-auto-recovery";
+    const context = createContext(guildId);
+    const config = createConfigResult(guildId);
+    const configStore = {
+      getGuildConfigResult: () => config, getGuildConfigResults: () => [config],
+    } as unknown as GuildConfigStore;
+    const manager = new GuildRuntimeManager({} as Client, {} as OpenAI, configStore, new DiscordWorkScheduler(1, 0));
+    const lost = Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" });
+    const load = jest.fn().mockResolvedValue(context);
+    manager["createContext"] = load;
+    manager["bootstrapContext"] = jest.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce(lost)
+      .mockResolvedValue(undefined);
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await manager.initializeConfiguredGuilds();
+      expect(load).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(load).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(load).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(4000);
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(manager["contexts"].get(guildId)).toBe(context);
+      await jest.advanceTimersByTimeAsync(60000);
+      expect(load).toHaveBeenCalledTimes(3);
+    } finally {
+      await manager.dispose();
+      errors.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
   it("clears a stale stored queue message id when the message no longer exists", async () => {
     const configStore = {
       updateGuildRuntimeFields: jest.fn(),

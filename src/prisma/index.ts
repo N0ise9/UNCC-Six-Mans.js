@@ -14,9 +14,10 @@ export function createPrismaClient(databaseUrl: string): PrismaClient {
   const adapter = new PrismaPg(hosted?.tls ? {
     connectionString: hosted.url.href,
     connectionTimeoutMillis: 7000,
+    keepAlive: true,
     max: 4,
     ssl: { ca: hosted.tls.ca, rejectUnauthorized: true },
-  } : { connectionString: databaseUrl });
+  } : { connectionString: databaseUrl, connectionTimeoutMillis: 7000, keepAlive: true });
 
   return new PrismaClient({ adapter });
 }

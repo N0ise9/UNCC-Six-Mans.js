@@ -140,6 +140,8 @@ type Recording = {
   replay: boolean;
   replay_start: Date | null;
   replay_duration_ms: number | null;
+  blue: number | null;
+  orange: number | null;
   arena: string | null;
   context: boolean;
 };
@@ -174,6 +176,7 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
       `
     SELECT p.member_id,p.capture,p.personal,p.origin AS local_start,p.replay,
       r.started_at AS replay_start,(r.context->>'durationMs')::int AS replay_duration_ms,
+      (r.context->>'blue')::int AS blue,(r.context->>'orange')::int AS orange,
       r.context->>'arena' AS arena,coalesce(m.discord_username,'Linked player') AS name,
       EXISTS(SELECT FROM norm_stats.player_context_evidence e WHERE e.member_id=p.member_id AND e.capture=p.capture
         AND e.game_key IN(p.personal::uuid,p.capture))
@@ -186,7 +189,9 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
   const duration = Math.round(entry.duration_ms);
   const hasContext = recordings.some((r) => r.context);
   const interval = Math.max(hasContext || entry.source === "live" ? 1000 : 250, Math.ceil(duration / 4800 / 250) * 250);
-  const timeline = new WalkthroughTimeline(duration, interval);
+  const sizes = new Set(recordings.filter(r => r.blue && r.blue === r.orange).map(r => r.blue));
+  const teamSize = sizes.size === 1 ? [...sizes][0] : null;
+  const timeline = new WalkthroughTimeline(duration, interval, teamSize);
   const members = [...new Set(recordings.map((r) => r.member_id))];
   const named = await pool.query<{ id: string; subject: string; name: string }>(`
     SELECT p.id,p.subject,coalesce(m.discord_username,'Linked player') AS name
@@ -253,16 +258,17 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
 }
 
 async function seriesTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry) {
-  const selected = await pool.query<{ series_id: string; game_key: string }>(
+  const selected = await pool.query<{ series_id: string; game_key: string; team_size: number }>(
     catalog +
       `
-    SELECT series_id,game_key FROM authorized_series WHERE id=$2`,
+    SELECT a.series_id,a.game_key,s.team_size FROM authorized_series a
+    JOIN norm_stats.gameplay_series s USING(guild_id,series_id) WHERE a.id=$2`,
     [guild, id]
   );
   if (!selected.rowCount) return null;
   const { series_id, game_key } = selected.rows[0];
   const interval = Math.max(1000, Math.ceil(entry.duration_ms / 4800 / 1000) * 1000);
-  const timeline = new WalkthroughTimeline(Math.round(entry.duration_ms), interval);
+  const timeline = new WalkthroughTimeline(Math.round(entry.duration_ms), interval, selected.rows[0].team_size);
   type Sample = {
     reporter: string;
     source: string;

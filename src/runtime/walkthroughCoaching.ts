@@ -1,5 +1,8 @@
 import { aerialChallenge, aerialHeight, aerialImpact } from "./walkthroughAerial";
+import { explainRoles, reviewContext, type RoleWorkup } from "./walkthroughRoles";
 import { evaluateWalkthroughRoutes } from "./walkthroughRoutes";
+
+export { reviewContext } from "./walkthroughRoles";
 
 // Walkthrough time is elapsed milliseconds. World coordinates are Unreal units, with
 // Blue defending negative Y on a standard Soccar pitch. Older observations have no Z.
@@ -14,12 +17,16 @@ export type WalkthroughCoachFrame = {
 export type WalkthroughCoachEvent = { t: number; label: string };
 export type Point = WalkthroughCoachPoint;
 type Path = { t: number; car: Point; ball: Point }[];
-type Option = { label: string; outcome: string; path: Path; target?: { label: string; p: Point } };
+type Option = { label: string; outcome: string; path: Path; tactic?: Tactic; target?: { label: string; p: Point } };
 export type WalkthroughSuggestion = {
   t: number;
   playerId: string;
   kind: "decision" | "execution";
   title: string;
+  tactic?: Tactic;
+  recordedChoice?: string;
+  context?: ReturnType<typeof reviewContext>;
+  roleWorkup?: RoleWorkup;
   detail: string;
   options: Option[];
 };
@@ -273,6 +280,29 @@ function recordedWindow(run: Sample[], i: number): Sample[] {
   return result;
 }
 
+// Require a measured gain at a standard large pad in adjacent recorded frames.
+// Never infer a pickup just from a nearby pad or a projected trajectory.
+export function recordedBoostChoice(window: Sample[], playerId: string): string | undefined {
+  const pads: Point[] = [
+    [-3072, -4096, 0], [3072, -4096, 0], [-3072, 4096, 0], [3072, 4096, 0],
+    [-3584, 0, 0], [3584, 0, 0],
+  ];
+  let previous: { t: number; p: Point; boost: number } | undefined;
+  for (const { frame } of window) {
+    if (previous && frame.t <= previous.t) continue;
+    const car = frame.cars.find(c => c.id === playerId);
+    if (car?.boost === undefined) {
+      previous = undefined;
+      continue;
+    }
+    if (previous && frame.t - previous.t <= 1200 && car.boost - previous.boost >= 35 &&
+        pads.some(p => Math.min(distance(car.p, p), distance(previous!.p, p)) <= 240)) {
+      return "Your boost rose near a large pad on the recorded route. Compare that pickup with the demo line.";
+    }
+    previous = { boost: car.boost, p: car.p, t: frame.t };
+  }
+}
+
 function project(choice: Choice, before: Sample, window: Sample[]): Evaluation | null {
   const now = window[0],
     initialDt = (now.t - before.t) / 1000;
@@ -437,7 +467,8 @@ export function analyzeWalkthrough(
   players: WalkthroughCoachPlayer[],
   frames: WalkthroughCoachFrame[],
   events: WalkthroughCoachEvent[],
-  standardPitch = true
+  standardPitch = true,
+  teamSize: number | null = null
 ): WalkthroughSuggestion[] {
   if (!standardPitch || frames.length < 3) return [];
   const roster = new Map(players.map((p) => [p.id, p])),
@@ -451,7 +482,7 @@ export function analyzeWalkthrough(
   const suggestions: WalkthroughSuggestion[] = [];
   for (const player of linked) {
     const side = player.team!;
-    const candidates = new Map<number, { score: number; note: WalkthroughSuggestion }>();
+    const candidates = new Map<string, { score: number; note: WalkthroughSuggestion }>();
     for (const run of continuousRuns(frames, player.id, breaks)) {
       let preceding = 0,
         lastTest = -Infinity;
@@ -471,28 +502,55 @@ export function analyzeWalkthrough(
         const ranked = evaluateWalkthroughRoutes(before, now, future, side, roster, player.id)
           .concat(choices.map((c) => project(c, before, future)).filter((v): v is Evaluation => v !== null))
           .sort((a, b) => b.score - a.score);
-        if (!ranked.length) continue;
+        const context = reviewContext(now.frame, roster, player.id, side, teamSize);
+        const roleWorkup = explainRoles(now.frame, roster, player.id, side, teamSize);
+        const roleTip = context?.role ? roleWorkup?.[context.role] : undefined;
+        const interval = Math.floor((now.t - frames[0].t) / (spacing / 3));
+        const bucket = interval + "/" + (context?.role ?? "unknown");
+        if (!ranked.length) {
+          // Keep clearly open shot and second-player decisions even when no path
+          // can be projected. This is a comparison cue, not a simulated outcome.
+          const shot = roleTip?.title === "Shoot now or keep possession?";
+          const support = context?.role === "support" && roleTip && distance(now.car, now.ball) < 2400;
+          const score = shot ? 0.85 : support ? 0.58 : 0;
+          if (score && roleTip && (candidates.get(bucket)?.score ?? -Infinity) < score) {
+            candidates.set(bucket, {
+              note: {
+                context, detail: roleTip.cue, kind: "decision", options: [], playerId: player.id,
+                roleWorkup, t: now.t, title: roleTip.title,
+              },
+              score,
+            });
+          }
+          continue;
+        }
         const best = ranked[0],
-          options = [best.option];
+          options = [{ ...best.option, tactic: best.choice.tactic }];
         // A second option must offer a materially different route with similar tactical merit.
         const second = ranked.find(
           (v) =>
             v !== best &&
             best.choice.tactic !== "jump" &&
             v.choice.tactic !== "jump" &&
-            best.score - v.score < 0.08 &&
+            (best.score - v.score < 0.08 ||
+              (["demolition", "boostSteal"].includes(best.choice.tactic) &&
+                ["demolition", "boostSteal"].includes(v.choice.tactic) && v.choice.tactic !== best.choice.tactic)) &&
             distance(best.choice.target, v.choice.target) > 1100
         );
-        if (second) options.push(second.option);
-        const bucket = Math.floor((now.t - frames[0].t) / (spacing / 3));
+        if (second) options.push({ ...second.option, tactic: second.choice.tactic });
         if ((candidates.get(bucket)?.score ?? -Infinity) >= best.score) continue;
         candidates.set(bucket, {
           note: {
+            context,
             detail: best.choice.detail,
             kind: best.choice.tactic === "jump" ? "execution" : "decision",
             options,
             playerId: player.id,
+            ...(options.some(option => option.tactic === "demolition")
+              ? { recordedChoice: recordedBoostChoice(future, player.id) } : {}),
+            roleWorkup,
             t: now.t,
+            tactic: best.choice.tactic,
             title: best.choice.tactic === "jump" ? "Good positioning, late takeoff" : best.choice.label,
           },
           score: best.score,
@@ -500,7 +558,17 @@ export function analyzeWalkthrough(
       }
     }
     const selected: WalkthroughSuggestion[] = [];
-    for (const candidate of [...candidates.values()].sort((a, b) => b.score - a.score || a.note.t - b.note.t)) {
+    const ranked = [...candidates.values()].sort((a, b) => b.score - a.score || a.note.t - b.note.t);
+    const diverse = new Set<string>();
+    for (const { note } of ranked) {
+      const role = note.context?.role;
+      if (!role || diverse.has(role) || !note.roleWorkup?.[role]) continue;
+      if (selected.every(n => Math.abs(n.t - note.t) >= Math.min(4000, spacing))) {
+        diverse.add(role);
+        selected.push(note);
+      }
+    }
+    for (const candidate of ranked) {
       if (selected.every((n) => Math.abs(n.t - candidate.note.t) >= spacing)) selected.push(candidate.note);
     }
     suggestions.push(...selected);

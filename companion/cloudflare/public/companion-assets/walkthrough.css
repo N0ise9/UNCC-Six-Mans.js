@@ -66,3 +66,19 @@
   .walk-timeline {grid-template-columns:4.6rem minmax(0,1fr)}
   .walk-camera button {min-height:2.15rem}
 }
+
+.walk-coach-report .panel-heading {align-items:start;gap:1rem;flex-wrap:wrap}
+.walk-coach-report .panel-heading label {width:min(100%,17rem)}
+.walk-report-examples {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.65rem}
+.walk-report-examples article {border:1px solid var(--line);border-radius:.35rem;padding:.8rem;background:var(--panel)}
+.walk-report-examples article p {margin:.45rem 0;color:var(--muted);font-size:.88rem}
+.walk-report-examples button {margin-top:.35rem}
+#walk-report-practice {margin-top:1rem}
+#walk-report-practice h4 {margin-bottom:.3rem}
+.walk-report-filters { display:flex; flex-wrap:wrap; gap:.75rem; margin:.65rem 0; }
+.walk-report-filters label { display:grid; gap:.25rem; }
+#walk-last-back { margin-top:1rem; }
+#walk-last-back summary { cursor:pointer; font-weight:650; }
+.walk-role-scenario { border-top:1px solid rgba(150,170,195,.3); margin:.65rem 0; padding:.55rem 0; }
+.walk-role-scenario h5 { margin:.1rem 0; font-size:.94rem; }
+.walk-role-scenario button { margin:.3rem .4rem 0 0; }

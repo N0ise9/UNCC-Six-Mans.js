@@ -47,6 +47,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const event=latest(game.events,t);
     const callout=event && t-event.t<2000 ? [players.get(event.playerId)?.name,event.label].filter(Boolean).join(" · ") : "";
     if ($("live-event").textContent!==callout) {$("live-event").textContent=callout;$("live-event").hidden=!callout;}
+    showLiveRole();
     if (firstPosition) {
       paintField(top,null,game,players,frame,t,preview);
       paintField(orbit,camera,game,players,frame,t,preview);
@@ -101,6 +102,305 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (!preview) return;
     preview=null;legend();review();
   }
+  let practiceLog=null,preferredName;
+  const tacticGroups = {
+    aerial:["Aerial challenge", "Try this only if you can take off in time, reach the height and still leave cover."],
+    jump:["Aerial save", "A lower-risk option is to set up earlier and protect the shot line before jumping."],
+    demolition:["Demo or bump", "Pressure the defender only if a teammate can use the opening and somebody covers the exit."],
+    boostSteal:["Boost route", "Compare the pad detour with how soon you need to recover."],
+    rotate:["Rotation", "Recover behind the play before spending boost on the next challenge."],
+    backPost:["Far-post recovery", "Use the wider route when a teammate already has the ball side."],
+    cover:["Goal-line cover", "Protect the direct shot before committing forward."],
+    support:["Support and passing", "Show a passing option without crowding the teammate on the ball."],
+    challenge:["Ground challenge", "Check who can reach the ball first and what is exposed if you miss."],
+    other:["Other decision", "Compare the recorded play with the suggested alternative."],
+  };
+
+  const roleNames={first:"First player",support:"Second / support",last:"Last defender",solo:"Solo"};
+  const corrections=new Map();
+  const roleName=role=>role==="last" && game?.teamSize===3 ? "Third / last defender" :
+    roleNames[role] ?? "Role unclear";
+  const roleData=id=>(game?.roles ?? []).find(row=>row.playerId===id);
+  const roleKey=point=>JSON.stringify([guild,game.id,point.playerId,point.t]);
+  function autoRole(point) {
+    const span=latest(roleData(point.playerId)?.spans ?? [],point.t);
+    return span && point.t<span.end ? span.role : point.context?.role;
+  }
+  function effectiveRole(point) { return corrections.get(roleKey(point)) ?? autoRole(point); }
+  function showLiveRole() {
+    const role=latest(roleData($("report-player").value)?.spans ?? [],t);
+    const label=role && t<role.end ? roleName(role.role) : "Role unclear";
+    if ($("role-now").textContent!==label) $("role-now").textContent=label;
+  }
+  function openRoleMoment(point) {
+    const moment=moments.find(m=>m.type==="coach" && m.row===point);
+    if (!moment) return;
+    chooseMoment(moment);
+    $("decision-panel").scrollIntoView({block:"start"});
+    $("role-choice").focus({preventScroll:true});
+  }
+  const scenarioNames={
+    onBall:"Ball at your car",underPressure:"Close pressure on the ball",opponentCarry:"Pressure an opponent",
+    looseBall:"Loose ground ball",aerial:"Aerial opportunity",attackingSupport:"Support a teammate on the ball",
+    defensiveCover:"Defensive coverage",protectCounter:"Protect against a counter",
+  };
+  const choiceNames={
+    shot:"Recorded shot",aerialApproach:"Went up toward the ball",advancedWithBall:"Advanced near the ball",
+    closedDown:"Closed the gap",stayedAvailable:"Stayed in support range",movedIntoPlay:"Moved toward the play",
+    droppedBack:"Dropped back",heldGoalSide:"Stayed goal-side",boostGain:"Boost increased",
+    unclear:"Action unclear",
+  };
+  const outcomeNames={
+    teamGoal:"Team scored",opponentGoal:"Opponents scored",teamShot:"Team shot",opponentShot:"Opponent shot",
+    ballAdvanced:"Ball advanced",ballRetreated:"Ball moved back",similarTerritory:"Similar ball territory",
+    unobserved:"Follow-up unavailable",
+  };
+  function measuredScenarios(details,id,role) {
+    const groups=(game.roleAnalysis ?? []).find(row=>row.playerId===id)?.groups?.filter(g=>g.role===role) ?? [];
+    if (!groups.length) {
+      details.append(text("p","No continuous, classifiable opportunities detected for this role."));
+      return;
+    }
+    details.append(text("p","The next result is what the replay recorded, not proof that your choice caused it."));
+    for (const group of groups) {
+      const block=document.createElement("section");block.className="walk-role-scenario";
+      block.append(text("h5",(scenarioNames[group.scenario] ?? "Observed situation")+" / "+
+        group.opportunities+" "+(group.opportunities===1 ? "opportunity" : "opportunities")));
+      const choices=document.createElement("ul");
+      for (const [choice,count] of Object.entries(group.choices).sort((a,b)=>b[1]-a[1])) {
+        const next=Object.entries(group.afterChoice?.[choice] ?? {}).map(([key,n])=>(outcomeNames[key] ?? key)+": "+n);
+        const pattern=count>=3 && choice!=="unclear" ? " (repeated this match)" : "";
+        choices.append(text("li",(choiceNames[choice] ?? choice)+": "+count+" of "+group.opportunities+pattern+
+          (next.length ? ". Next: "+next.join("; ") : "")));
+      }
+      block.append(choices);
+      for (const clip of group.examples ?? []) {
+        const button=text("button",matchClock(clip.t)+" / "+(choiceNames[clip.choice] ?? clip.choice));
+        button.type="button";
+        button.addEventListener("click",()=>{
+          const recorded=(choiceNames[clip.choice] ?? clip.choice)+"; then "+
+            (outcomeNames[clip.outcome] ?? clip.outcome).toLowerCase()+
+            (clip.outcomeMs>0 ? " within "+(clip.outcomeMs/1000).toFixed(1)+" s." : ".");
+          const point={t:clip.t,playerId:id,title:scenarioNames[group.scenario] ?? "Observed situation",
+            context:{role},recordedChoice:recorded,roleWorkup:clip.roleWorkup,options:[]};
+          chooseMoment({row:point,type:"coach",key:""});
+          $("decision-panel").scrollIntoView({block:"start"});
+          $("role-choice").focus({preventScroll:true});
+        });
+        block.append(button);
+      }
+      details.append(block);
+    }
+  }
+  function renderRoleWorkups(id) {
+    const panel=$("role-workups"),row=roleData(id);
+    panel.replaceChildren(text("h4","Role and rotation review"));
+    if (!row?.spans.length) {
+      panel.append(text("p","Not enough continuous teammate and ball positions to measure rotations."));
+    } else {
+      const measure=row.rotations.map(r=>r.settleMs).sort((a,b)=>a-b);
+      const timing=measure.length ? " Middle handoff: "+(measure[Math.floor(measure.length/2)]/1000).toFixed(1)+" s." : "";
+      panel.append(text("p",row.rotations.length+" observed role changes."+timing+
+        " Timing is between clear role observations, not a reaction-time grade."));
+      if (row.rotations.length) {
+        const details=document.createElement("details");
+        details.append(text("summary","Review rotation handoffs"));
+        const list=document.createElement("ul");
+        for (const change of row.rotations) {
+          const li=document.createElement("li"),button=text("button",matchClock(change.t)+" / "+
+            roleName(change.from)+" to "+roleName(change.role)+" ("+(change.settleMs/1000).toFixed(1)+" s)");
+          button.type="button";
+          button.addEventListener("click",()=>{pause();scrub(change.t);$("fields").scrollIntoView({block:"start"});});
+          li.append(button);list.append(li);
+        }
+        details.append(list);panel.append(details);
+      }
+    }
+    for (const role of ["first","support","last"]) {
+      const details=document.createElement("details");
+      details.append(text("summary",roleName(role)+" workup"));
+      const ms=(row?.spans ?? []).filter(s=>s.role===role)
+        .reduce((sum,s)=>sum+Math.max(0,Math.min(s.end,game.durationMs)-s.t),0);
+      const decisions=game.suggestions.filter(point=>point.playerId===id &&
+        effectiveRole(point)===role && point.roleWorkup?.[role]);
+      details.append(text("p",Math.round(ms/1000)+" s of clearly detected role time; "+
+        decisions.length+" reviewed decisions. Corrections change the review, not the measured time."));
+      measuredScenarios(details,id,role);
+      if (decisions.length) details.append(text("h5","Additional coached moments"));
+      for (const point of decisions) {
+        const tip=point.roleWorkup[role], item=document.createElement("article");
+        const button=text("button","Review at "+matchClock(point.t));
+        button.type="button";button.addEventListener("click",()=>openRoleMoment(point));
+        item.append(text("strong",tip.title),text("p",tip.cue),text("p",tip.compare),button);details.append(item);
+      }
+      panel.append(details);
+    }
+  }
+  function renderRoleEditor(point) {
+    const panel=$("role-edit"),select=$("role-choice"),out=$("role-tip");
+    panel.hidden=!point;out.replaceChildren();
+    if (!point) return;
+    const automatic=autoRole(point),role=effectiveRole(point),tip=point.roleWorkup?.[role];
+    select.options[0].textContent="Use detected role ("+roleName(automatic)+")";
+    select.options[3].textContent=roleName("last");
+    select.value=corrections.get(roleKey(point)) ?? "";
+    if (tip) out.append(text("strong",tip.title),text("p",tip.cue),text("p",tip.compare));
+    else out.append(text("p","Not enough evidence for role-specific advice at this moment."));
+  }
+  $("role-choice").addEventListener("change",()=>{
+    if (!selectedPoint || !game) return;
+    const key=roleKey(selectedPoint),value=$("role-choice").value;
+    if (["first","support","last"].includes(value)) corrections.set(key,value);
+    else corrections.delete(key);
+    pause();clearPreview();review();
+    renderRoleWorkups($("report-player").value);
+    renderReportTactics($("report-player").value);
+  });
+  const skills={aerial:"air",jump:"air",demolition:"resources",boostSteal:"resources",
+    rotate:"rotation",cover:"rotation",backPost:"rotation",support:"support",challenge:"ground"};
+
+  function renderReportTactics(playerId) {
+    const panel=$("report-tactics"),role=$("report-role").value,skill=$("report-skill").value;
+    const all=moments.filter(m=>m.type==="coach" ? m.row.playerId===playerId :
+      m.row.playerId===playerId || !m.row.playerId || /goal|kickoff/i.test(m.label));
+    const touches=(game.touchQuality ?? []).find(row=>row.playerId===playerId);
+    const recordedTouches=(touches?.touches ?? []).filter(row=>row.score!=null).map(row=>({
+      row,type:"touch",label:"Recorded touch",
+    }));
+    const shown=[...all,...recordedTouches].filter(({row,type})=>{
+      if (type==="touch") return !role && (!skill || skill==="touches");
+      if (type!=="coach") return !role && (!skill || skill==="events");
+      if (skill==="events" || (role && (effectiveRole(row) ?? "unknown")!==role)) return false;
+      return !skill || [row.tactic,...(row.options ?? []).map(o=>o.tactic)].some(t=>skills[t]===skill);
+    }).sort((a,b)=>a.row.t-b.row);
+    const decisions=all.filter(m=>m.type==="coach").length;
+    panel.replaceChildren(text("h4","Match timeline"),
+      text("p",decisions+" reviewed decisions across the available footage. Roles are estimated from positioning. Unrecorded or ambiguous plays are not graded."));
+    if (!shown.length) {
+      panel.append(text("p","No supported moments for this view. Try All roles and All skills."));
+      return;
+    }
+    const grid=document.createElement("div");grid.className="walk-report-examples";
+    for (const moment of shown) {
+      const {row:point,type}=moment,card=document.createElement("article"),coach=type==="coach";
+      const button=text("button","Review at "+matchClock(point.t));
+      const tip=coach ? point.roleWorkup?.[effectiveRole(point)] : undefined;
+      const title=coach ? (point.options?.length ? point.title : tip?.title ?? point.title) : moment.label;
+      button.type="button";
+      button.setAttribute("aria-label",title+": review at "+matchClock(point.t));
+      button.addEventListener("click",()=>{
+        if (type==="touch") { pause();scrub(point.t); }
+        else chooseMoment(moment);
+        $(coach ? "decision-panel" : "fields").scrollIntoView({block:"start"});
+        if (coach) $("options").querySelector("button")?.focus({preventScroll:true});
+        else seek.focus({preventScroll:true});
+      });
+      card.append(text("strong",matchClock(point.t)+" / "+title));
+      if (coach) {
+        const context=point.context;
+        if (context || corrections.has(roleKey(point))) {
+          card.append(text("p",[roleName(effectiveRole(point)),context?.zone].filter(Boolean).join(" / ")));
+        }
+        if (tip) card.append(text("p",tip.cue));
+        else if (point.detail) card.append(text("p",point.detail));
+        if (point.recordedChoice) card.append(text("p",point.recordedChoice));
+        for (const option of point.options ?? []) {
+          const category=tacticGroups[option.tactic ?? point.tactic]?.[0];
+          card.append(text("p",["Alternative",category,option.label].filter(Boolean).join(" / ")));
+          if (option.outcome) card.append(text("p",option.outcome));
+        }
+      } else if (type==="touch") {
+        card.append(text("p",point.detail ?? "Touch quality could be evaluated from recorded movement."));
+      } else card.append(text("p","Recorded match event"));
+      card.append(button);grid.append(card);
+    }
+    panel.append(grid);
+  }
+
+  function practiceProgress(row) {
+    const button=$("report-log"),output=$("report-progress");
+    const name=players.get(row?.playerId)?.name;
+    const same=practiceLog?.name===name && practiceLog?.teamSize===game.teamSize;
+    const entries=same ? practiceLog.games : new Map();
+    const count=entries.size;
+    button.disabled=!(row && row.challenge+row.shadow>0 && name && game.teamSize) ||
+      (same && (entries.has(game.id) || count>=5));
+    button.textContent=entries.has(game.id) ? "Match counted" : same || !practiceLog ? "Count this match" : "Start a separate practice check";
+    let challenged=0,classified=0;
+    for (const game of entries.values()) {challenged+=game.challenge;classified+=game.challenge+game.shadow;}
+    output.textContent=count
+      ? count+" of 5 matches you selected in this tab. Stepped out in "+challenged+" of "+classified+
+        " clear situations. Only count recordings of the same player."
+      : "After trying the focus, open another replay, select the same player, and count the match. The check stays in this tab.";
+  }
+
+  function renderLastBack() {
+    const playerId=$("report-player").value;
+    const row=(game.lastBack ?? []).find(item=>item.playerId===playerId);
+    renderReportTactics(playerId);renderRoleWorkups(playerId);showLiveRole();
+    const examples=$("report-examples");examples.replaceChildren();
+    const practice=$("report-practice");practice.hidden=!row?.opportunities;
+    const summary=$("report-summary");
+    if (!row?.observedSeconds) {
+      summary.textContent="Not enough verified team and ball positions to review last-back decisions.";
+      return;
+    }
+    if (!row.opportunities) {
+      summary.textContent="No clear last-back situations found in "+row.observedSeconds+" seconds with full roster coverage.";
+      return;
+    }
+    summary.textContent=row.opportunities+" last-back situations in "+row.observedSeconds+" tracked seconds: "+
+      row.challenge+" stepped out, "+row.shadow+" stayed goal-side, "+row.unclear+" unclear."+
+      (row.opportunities<3 ? " Too few to call it a pattern." : "");
+    for (const e of row.examples) {
+      const card=document.createElement("article"),button=text("button","Show play at "+matchClock(e.t));
+      button.type="button";
+      const label=e.decision==="challenge" ? "Stepped out without cover" : "Stayed goal-side";
+      button.setAttribute("aria-label",label+": show play at "+matchClock(e.t));
+      button.addEventListener("click",()=>{
+        pause();scrub(e.t);seek.focus({preventScroll:true});
+        $("fields").scrollIntoView({block:"start"});
+      });
+      card.append(text("strong",label),text("p",e.cue),
+        text("p",e.alternative),text("p",e.tradeoff),button);
+      examples.append(card);
+    }
+    practiceProgress(row);
+  }
+
+  function lastBackPlayers() {
+    const rows=(game.lastBack ?? []).filter(row=>players.get(row.playerId)?.linked);
+    const select=$("report-player");
+    const linked=game.players.filter(p=>p.linked);
+    $("coach-report").hidden=!linked.length;
+    select.replaceChildren();
+    for (const player of linked) select.add(new Option(player.name,player.id));
+    select.disabled=!linked.length;
+    const preferred=linked.filter(p=>p.name===(practiceLog?.name ?? preferredName));
+    if (preferred?.length===1) select.value=preferred[0].id;
+    else if (rows.length) select.value=(rows.find(row=>row.opportunities) ?? rows[0]).playerId;
+    $("report-role").value="";
+    $("report-skill").value="";
+    $("last-back").open=false;
+    renderLastBack();
+  }
+  $("report-player").addEventListener("change",renderLastBack);
+  for (const key of ["report-role","report-skill"]) $(key).addEventListener("change",()=>{
+    if (game) renderReportTactics($("report-player").value);
+  });
+  $("report-log").addEventListener("click",()=>{
+    const row=(game.lastBack ?? []).find(item=>item.playerId===$("report-player").value);
+    const name=players.get(row?.playerId)?.name;
+    if (!row || !name || !game.teamSize || !(row.challenge+row.shadow)) return;
+    if (practiceLog && (practiceLog.name!==name || practiceLog.teamSize!==game.teamSize)) {
+      if (!window.confirm("Start a new practice check for this player and team size? This replaces the current tab’s tally.")) return;
+      practiceLog=null;
+    }
+    if (!practiceLog) practiceLog={name,teamSize:game.teamSize,games:new Map()};
+    if (practiceLog.games.size>=5) return;
+    practiceLog.games.set(game.id,{challenge:row.challenge,shadow:row.shadow});
+    practiceProgress(row);
+  });
   function selectedTouchReport() {
     return game?.touchQuality?.find(row=>row.playerId===$("touch-player").value);
   }
@@ -144,6 +444,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   });
   function review() {
     const options=$("options");options.replaceChildren();$("original").hidden=!preview;
+    renderRoleEditor(selectedPoint);
     if (!selectedPoint) {
       $("coaching-title").textContent="Decision review";
       $("coach-note").textContent=game.suggestions.length ? "Select a coaching marker beneath the timeline to review a linked player’s decision." :
@@ -151,9 +452,18 @@ export function walkthroughView({loadPage,loadMatch}) {
       return;
     }
     const point=selectedPoint,name=players.get(point.playerId)?.name;
-    $("coaching-title").textContent=[matchClock(point.t),name,point.title].filter(Boolean).join(" · ");
-    $("coach-note").textContent=point.detail;
-    for (const option of point.options) {
+    const corrected=corrections.has(roleKey(point)),tip=point.roleWorkup?.[effectiveRole(point)];
+    const title=(!point.options.length || corrected) && tip ? tip.title : point.title;
+    $("coaching-title").textContent=[matchClock(point.t),name,title].filter(Boolean).join(" · ");
+    $("coach-note").textContent=[!corrected && point.options.length ? point.detail : null,
+      point.recordedChoice].filter(Boolean).join(" ");
+    const priorities={
+      first:["challenge","aerial","demolition"],support:["support","rotate","boostSteal"],
+      last:["cover","backPost","jump","rotate"],
+    }[effectiveRole(point)] ?? [];
+    const order=option=>priorities.indexOf(option.tactic) < 0 ? 99 : priorities.indexOf(option.tactic);
+    const ordered=corrected ? [...point.options].sort((a,b)=>order(a)-order(b)) : point.options;
+    for (const option of ordered) {
       const card=document.createElement("article"),button=text("button","Preview on maps");
       button.type="button";button.setAttribute("aria-label","Preview "+option.label+" on both maps");
       button.setAttribute("aria-pressed",String(option===preview?.option));
@@ -288,7 +598,7 @@ export function walkthroughView({loadPage,loadMatch}) {
       $("coverage").textContent=coverage.join(" ");
       const playable=game.durationMs>0 && (firstPosition || game.events.length || game.touchQuality?.some(row=>row.observed));
       seek.max=String(game.durationMs);seek.disabled=!playable;$("play").disabled=!playable;
-      legend();timeline();review();touchPlayers();draw();
+      legend();timeline();review();touchPlayers();lastBackPlayers();draw();
       status("");
     } catch (error) {
       if (!req.signal.aborted) {
@@ -326,9 +636,13 @@ export function walkthroughView({loadPage,loadMatch}) {
     pageRequest=null;detailRequest=null;$("more").disabled=false;
   }
   return {
-    open(server,stamp) {
+    open(server,stamp,coaching=false,name) {
+      preferredName=name;
+      $("title").textContent=coaching ? "Coach’s Report" : "Match walkthrough";
+      const card=$("coach-report");
+      card.parentElement.insertBefore(card,coaching ? $("fields") : $("decision-panel"));
       if (guild!==server || version!==stamp) {
-        hide();clearDetail();if (guild!==server) matchId=null;
+        hide();clearDetail();if (guild!==server) {matchId=null;practiceLog=null;}
         guild=server;version=stamp;loaded=false;choices=[];nextCursor=null;
         picker.replaceChildren();picker.disabled=true;$("more").hidden=true;
       }

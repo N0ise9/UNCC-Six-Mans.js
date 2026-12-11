@@ -43,6 +43,7 @@
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
           <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
+          <button type="button" data-view="coach-report" aria-controls="walkthrough" aria-pressed="false" hidden>Coach’s Report</button>
           <button type="button" data-view="walkthrough" aria-controls="walkthrough" aria-pressed="false" hidden>Match walkthrough</button>
           <button type="button" data-view="series" aria-controls="series" aria-pressed="false">Series Gameplay</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
@@ -52,7 +53,7 @@
         </div>
         <p id="selection-summary" class="sr-only" aria-live="polite"></p>
         <section id="overview" aria-label="Player overview">
-          <div class="panel coach-entry"><div><h2>Show me three plays</h2><p id="coach-preview" class="caption"></p></div><button id="open-coaching" type="button">Open replay review</button></div>
+          <div class="panel coach-entry"><div><h2>Show me three plays</h2><p id="coach-preview" class="caption"></p></div><button id="open-coaching" type="button">Open replay review</button><button data-coach-report-link type="button" hidden>Open coaching report</button></div>
           <div id="scorecards" class="scorecards"></div>
           <div class="panel trend-panel">
             <div class="panel-heading"><div><h2>Match form</h2><p id="trend-description"></p></div>
@@ -92,7 +93,7 @@
           <section class="panel"><h2>Boost distribution</h2><p id="boost-bands-caption" class="caption"></p>
             <div id="boost-bands-legend" class="field-peers"></div><div id="boost-bands" class="boost-bands"></div>
           </section>
-          <section class="panel"><h2>On-field habits</h2><div id="habits"></div></section>
+          <section class="panel"><h2>On-field habits</h2><div id="habits"></div><button data-coach-report-link type="button" hidden>Review decisions in a match</button></section>
           <section class="panel"><h2>Recorded events</h2><p class="caption">Events credited to this player in the selected period.</p><div id="events"></div></section>
         </section>
         <section id="field" aria-label="Field map" hidden>
@@ -227,6 +228,7 @@
               <div class="walk-transport"><button id="walk-play" type="button">Play</button>
                 <output id="walk-clock" for="walk-seek" aria-live="off"></output>
                 <span id="walk-live-event" hidden></span>
+                <output id="walk-role-now" aria-live="off"></output>
                 <label for="walk-speed">Playback speed<select id="walk-speed"><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
               </div>
               <div class="walk-timeline"><span class="walk-lane-label">Game events</span><div class="walk-marks" id="walk-events" role="group" aria-label="Game events"></div>
@@ -234,9 +236,44 @@
                 <div class="walk-marks walk-coach-marks" id="walk-coach-marks" role="group" aria-label="Coaching points"></div><span class="walk-lane-label">Coaching</span></div>
               <label for="walk-moment">Jump to a moment<select id="walk-moment"></select></label>
             </section>
-            <section class="panel walk-review" aria-labelledby="walk-coaching-title">
+            <section class="panel walk-coach-report" id="walk-coach-report" aria-labelledby="walk-report-title" hidden>
+              <div class="panel-heading"><div><h3 id="walk-report-title">Whole-match review</h3>
+                <p class="caption">What you did, what else was available, and what to try next.</p></div>
+                <label for="walk-report-player">Linked player<select id="walk-report-player"></select></label></div>
+              <div class="walk-report-filters">
+                <label for="walk-report-role">Role at the time<select id="walk-report-role">
+                  <option value="">All roles</option><option value="first">First to challenge</option>
+                  <option value="support">Second / support</option><option value="last">Last defender</option>
+                  <option value="solo">Solo</option><option value="unknown">Unclear</option></select></label>
+                <label for="walk-report-skill">Skill<select id="walk-report-skill">
+                  <option value="">All skills</option><option value="ground">Ground challenges</option>
+                  <option value="air">Aerials and takeoff</option><option value="rotation">Rotation and coverage</option>
+                  <option value="support">Support and passing</option><option value="resources">Demos and boost</option>
+                  <option value="touches">Touch execution</option><option value="events">Recorded match events</option></select></label>
+              </div>
+              <div id="walk-role-workups"></div>
+              <div id="walk-report-tactics"></div>
+              <details id="walk-last-back"><summary>Last-back decisions and practice</summary>
+              <p id="walk-report-summary" aria-live="polite"></p>
+              <div id="walk-report-examples" class="walk-report-examples"></div>
+              <div id="walk-report-practice"><h4>Your next five matches</h4>
+                <p>When you’re last back, stay goal-side until a teammate gets behind you or the opponent lets the ball get away.</p>
+                <button id="walk-report-log" class="subtle" type="button">Count this match</button>
+                <p id="walk-report-progress" class="caption" aria-live="polite"></p></div>
+              </details>
+            </section>
+            <section id="walk-decision-panel" class="panel walk-review" aria-labelledby="walk-coaching-title">
               <h3 id="walk-coaching-title">Decision review</h3>
-              <p id="walk-coach-note" class="caption"></p><div id="walk-options"></div>
+              <p id="walk-coach-note" class="caption"></p>
+              <div id="walk-role-edit" hidden>
+                <label for="walk-role-choice">Role for this decision<select id="walk-role-choice">
+                  <option value="">Use detected role</option><option value="first">First player</option>
+                  <option value="support">Second / support</option><option value="last">Last defender</option>
+                </select></label>
+                <p class="caption">Changes this decision's coaching in this tab, not the replay or measured rotations.</p>
+                <div id="walk-role-tip" aria-live="polite"></div>
+              </div>
+              <div id="walk-options"></div>
               <button id="walk-original" class="subtle" type="button" hidden>Watch recorded play</button>
             </section>
             <section class="panel" id="walk-quality" aria-labelledby="walk-quality-title" hidden>

@@ -3,9 +3,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import zlib from "node:zlib";
 import { build } from "esbuild";
+import { rootDirectory, seaDirectory } from "./norm-release-paths.mjs";
 
-const rootDirectory = process.cwd();
-const seaDirectory = path.resolve(rootDirectory, "release", "sea");
 const seaAssetsDirectory = path.resolve(seaDirectory, "assets");
 const prismaStudioAssetDirectory = path.resolve(seaAssetsDirectory, "prisma-studio");
 const runtimeFileAssetDirectory = path.resolve(seaAssetsDirectory, "runtime-files");
@@ -19,6 +18,7 @@ stageRuntimeFiles();
 stagePrismaStudioAssets();
 
 await build({
+  absWorkingDir: rootDirectory,
   banner: {
     js: 'const { createRequire } = require("node:module"); require = createRequire(__filename);',
   },
@@ -51,6 +51,7 @@ console.info(`SEA bundle created at ${bundledScriptPath}.`);
 console.info(`SEA config written to ${seaConfigPath}.`);
 
 const seaBuildResult = spawnSync(process.execPath, ["--experimental-sea-config", seaConfigPath], {
+  cwd: rootDirectory,
   stdio: "inherit",
 });
 
