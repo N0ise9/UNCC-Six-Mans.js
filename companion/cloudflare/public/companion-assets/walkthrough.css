@@ -50,7 +50,6 @@
 #walk-options>.caption {grid-column:1/-1}
 #walk-options button {font-size:.8rem}
 #walk-options button[aria-pressed=true] {color:var(--lime);border-color:var(--lime)}
-#walk-original {margin-top:.8rem}
 #walk-quality .panel-heading {gap:1rem;align-items:start;flex-wrap:wrap}
 #walk-quality .panel-heading label {max-width:100%}
 .walk-touch-score,.walk-touch-review {display:flex;gap:.65rem 1rem;align-items:center;flex-wrap:wrap;margin-top:.8rem}

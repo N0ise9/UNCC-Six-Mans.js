@@ -172,6 +172,14 @@ async function check(expectedTeams) {
     verify(walk("play").textContent==="Pause" && !walk("original").hidden && walk("legend").textContent.includes("Projected") &&
       walk("legend").textContent.includes("Near post") && walk("top").toDataURL()!==recordedTop &&
       walk("3d").toDataURL()!==recorded3d,"alternative playback overlays paths and the tactical target on both fields");
+    const playbackButtons=["play","map-preview","original"].map(id=>walk(id));
+    const centers=playbackButtons.map(button=>{
+      const rect=button.getBoundingClientRect();
+      return rect.top+rect.height/2;
+    });
+    verify(playbackButtons.every(button=>parseFloat(getComputedStyle(button).marginTop)===0) &&
+      (innerWidth<700 || Math.max(...centers)-Math.min(...centers)<1) &&
+      document.documentElement.scrollWidth<=innerWidth,"playback buttons align on desktop and wrap on mobile");
     walk("original").click();walk("play").click();
     verify(walk("play").textContent==="Play" && walk("original").hidden && walk("top").toDataURL()===recordedTop,"return to the observed play and pause");
     const turn = () => walk("3d").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
