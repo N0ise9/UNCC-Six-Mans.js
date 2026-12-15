@@ -48,11 +48,16 @@ namespace NormCompanion
                 ReplaySaveKey.ScanInput(0xe01d,false).data.keyboard.flags == 11,
                 "Lost extended scan-code prefix");
             foreach (Keys key in new[] { Keys.Back, Keys.F1, Keys.F9, Keys.F11, Keys.A, Keys.Z,
-                Keys.D0, Keys.D9, Keys.NumPad0, Keys.NumPad9 })
+                Keys.D0, Keys.D9, Keys.NumPad0, Keys.NumPad9, Keys.Oemtilde, Keys.OemMinus, Keys.Oemplus, Keys.OemOpenBrackets, Keys.OemCloseBrackets, Keys.OemPipe, Keys.OemSemicolon, Keys.OemQuotes, Keys.Oemcomma, Keys.OemPeriod, Keys.OemQuestion })
                 Expect(ReplaySaveKey.IsSupported(key), "Expected save shortcut " + key);
             foreach (Keys key in new[] { Keys.F10, Keys.F12, Keys.Tab, Keys.Return, Keys.Delete, Keys.LWin,
                 Keys.Menu, Keys.Control | Keys.S, Keys.None, Keys.Escape })
                 Expect(!ReplaySaveKey.IsSupported(key), "Unsafe or unrecognized shortcut " + key);
+            var tildeWindow = new FakeWindow();
+            Expect(ReplaySaveKey.TryHold(Keys.Oemtilde, () => true, CancellationToken.None, () => tildeWindow, 1) ==
+                ReplayShortcutResult.Sent && tildeWindow.Messages.Count == 2 &&
+                tildeWindow.Messages[0] == "down " + Keys.Oemtilde && tildeWindow.Messages[1] == "up " + Keys.Oemtilde,
+                "Grave/Tilde must send a single balanced hold without a modifier.");
             var target = new FakeWindow();
             Expect(Try(target) && String.Join(",", target.Messages) == "down F8,up F8", "Normal save hold");
             target = new FakeWindow();

@@ -226,7 +226,8 @@ namespace NormCompanion
                     return Keys.D0 + i;
                 if (String.Equals(name,"NumPad"+digits[i],StringComparison.OrdinalIgnoreCase)) return Keys.NumPad0 + i;
             }
-            Keys key;
+            Keys key = ReplaySaveKey.ParsePunctuation(name);
+            if (key != Keys.None) return key;
             return Enum.TryParse<Keys>(name,true,out key) && String.Equals(key.ToString(),name,StringComparison.OrdinalIgnoreCase) &&
                 ReplaySaveKey.IsSupported(key) ? key : Keys.None;
         }
@@ -235,7 +236,7 @@ namespace NormCompanion
         {
             if (key == Keys.Back) return "Backspace";
             if (key >= Keys.D0 && key <= Keys.D9) return ((int)key - (int)Keys.D0).ToString(CultureInfo.InvariantCulture);
-            return key.ToString();
+            return ReplaySaveKey.PunctuationLabel(key) ?? key.ToString();
         }
 
         internal static IEnumerable<Keys> Choices()

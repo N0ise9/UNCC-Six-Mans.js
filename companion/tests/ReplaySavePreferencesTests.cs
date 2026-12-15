@@ -46,6 +46,20 @@ namespace NormCompanion
             Expect(ReplaySavePreferences.ReadBinding(new StringReader(pc.Replace("F3","NumPadThree")))==Keys.NumPad3 &&
                 ReplaySavePreferences.ReadBinding(new StringReader(pc.Replace("F3","One")))==Keys.D1,
                 "Unreal numeric key names did not map to the correct keyboard keys.");
+            foreach (string name in new[] { "Tilde", "Grave", "`", "~" })
+                Expect(ReplaySavePreferences.ReadBinding(new StringReader(pc.Replace("F3",name)))==Keys.Oemtilde,
+                    "Grave/Tilde configuration alias failed: " + name);
+            Expect(ReplaySavePreferences.ReadBinding(new StringReader(pc.Replace("F3","LeftBracket")))==Keys.OemOpenBrackets &&
+                ReplaySavePreferences.ReadBinding(new StringReader(pc.Replace("F3","Semicolon")))==Keys.OemSemicolon,
+                "Rocket League punctuation names did not resolve.");
+            Expect(new System.Collections.Generic.List<Keys>(ReplaySavePreferences.Choices()).Contains(Keys.Oemtilde) &&
+                ReplaySavePreferences.Label(Keys.Oemtilde).Contains("Tilde"),
+                "The picker did not expose a readable Grave/Tilde choice.");
+            prefs.Change(prefs.Current(),true,Keys.Oemtilde);
+            prefs=open();
+            Expect(prefs.Current().Override==Keys.Oemtilde &&
+                prefs.ActiveSaveKey(steam,"first")==Keys.Oemtilde,
+                "Explicit Grave/Tilde choice did not persist.");
             prefs.Change(prefs.Current(),true,Keys.F7);
             Expect(prefs.ActiveSaveKey(steam,"first")==Keys.F7 && prefs.ActiveSaveKey(steam,"stale")==Keys.None,
                 "Key override escaped its pairing or failed to activate.");

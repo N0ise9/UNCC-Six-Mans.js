@@ -14,10 +14,54 @@ namespace NormCompanion
         private const int HoldMilliseconds = 2000;
         private static int holding;
 
+        // Windows OEM keys are mapped using the game's keyboard layout. These labels
+        // describe the key on a US keyboard, not a shifted character to type.
+        private sealed class PunctuationKey
+        {
+            internal readonly Keys Key;
+            internal readonly string Label;
+            internal readonly string[] Names;
+
+            internal PunctuationKey(Keys key, string label, params string[] names)
+            {
+                Key = key; Label = label; Names = names;
+            }
+        }
+
+        private static readonly PunctuationKey[] Punctuation =
+        {
+            new PunctuationKey(Keys.Oemtilde, "Grave / Tilde (` / ~)", "Tilde", "Grave", "Backtick", "`", "~"),
+            new PunctuationKey(Keys.OemMinus, "Minus (-)", "Hyphen", "Minus", "-"),
+            new PunctuationKey(Keys.Oemplus, "Equals (=)", "Equals", "Equal", "="),
+            new PunctuationKey(Keys.OemOpenBrackets, "Left Bracket ([)", "LeftBracket", "["),
+            new PunctuationKey(Keys.OemCloseBrackets, "Right Bracket (])", "RightBracket", "]"),
+            new PunctuationKey(Keys.OemPipe, "Backslash (\\)", "Backslash", "\\"),
+            new PunctuationKey(Keys.OemSemicolon, "Semicolon (;)", "Semicolon", ";"),
+            new PunctuationKey(Keys.OemQuotes, "Apostrophe (')", "Apostrophe", "Quote", "'"),
+            new PunctuationKey(Keys.Oemcomma, "Comma (,)", "Comma", ","),
+            new PunctuationKey(Keys.OemPeriod, "Period (.)", "Period", "."),
+            new PunctuationKey(Keys.OemQuestion, "Slash (/)", "Slash", "ForwardSlash", "/"),
+        };
+
+        internal static string PunctuationLabel(Keys key)
+        {
+            foreach (var entry in Punctuation)
+                if (entry.Key == key) return entry.Label;
+            return null;
+        }
+
+        internal static Keys ParsePunctuation(string name)
+        {
+            foreach (var entry in Punctuation)
+                foreach (string alias in entry.Names)
+                    if (String.Equals(name, alias, StringComparison.OrdinalIgnoreCase)) return entry.Key;
+            return Keys.None;
+        }
+
         internal static bool IsSupported(Keys key)
         {
             int code = (int)key;
-            return key == Keys.Back || key == Keys.F11 ||
+            return key == Keys.Back || key == Keys.F11 || PunctuationLabel(key) != null ||
                 (code >= (int)Keys.F1 && code <= (int)Keys.F9) ||
                 (code >= (int)Keys.A && code <= (int)Keys.Z) ||
                 (code >= (int)Keys.D0 && code <= (int)Keys.D9) ||
