@@ -9,6 +9,10 @@ This changes only the Rocket League stats and telemetry database. Leave `Norm.ex
 3. Create a non-admin login for the bot. Create the `norm_stats_writer` role and grant it to that login before restore. Make a custom-format `pg_dump` of the local database and restore into the empty target as the owner using `pg_restore --no-owner --exit-on-error`. Preserve ACLs so the existing writer grants are restored, and check for other named grantees beforehand. Use a dump client at least as new as the source. For a new setup without historical data, apply the SQL files in the order listed in `compose.yaml`, replacing Docker-only `02-login.sql` with creating a password-protected non-admin login and granting it the writer role.
 4. Validate row counts (members, telemetry batches and analytics tables) and writer access on a test restore. Before final cutover, stop writes, take a fresh dump and restore to a clean target. Keep the original database and a verified backup. Don't use the admin connection URL in the bot.
 
+## Upgrade an existing walkthrough database
+
+Back up `NormPlayerStats` and verify the restore before applying `21-walkthrough-learning.sql` as the schema owner. Migration 21 reuses `norm_stats_writer` when present. On managed clusters with direct grants, it recognizes `norm_stats_app` if that login can already insert into `norm_stats.walkthrough_players`. Check the application login's read and write access to `norm_stats.walkthrough_learning` after the upgrade.
+
 ## Configure the bot
 
 In the runtime `.env` (under `NORM_HOME` if set), edit only these fields:

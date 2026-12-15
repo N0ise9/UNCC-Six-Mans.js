@@ -15,7 +15,18 @@ CREATE TABLE IF NOT EXISTS norm_stats.walkthrough_learning (
   samples jsonb NOT NULL CHECK (jsonb_typeof(samples)='array'),
   PRIMARY KEY (guild_id,game_id)
 );
-GRANT SELECT,INSERT,UPDATE,DELETE ON norm_stats.walkthrough_learning TO norm_stats_writer;
+-- Managed installations can grant directly to the application login.
+-- Reuse the established writer without creating or elevating any role.
+DO $$ BEGIN
+  IF to_regrole('norm_stats_writer') IS NOT NULL THEN
+    GRANT SELECT,INSERT,UPDATE,DELETE ON norm_stats.walkthrough_learning TO norm_stats_writer;
+  ELSIF to_regrole('norm_stats_app') IS NOT NULL AND
+        has_table_privilege('norm_stats_app','norm_stats.walkthrough_players','INSERT') THEN
+    GRANT SELECT,INSERT,UPDATE,DELETE ON norm_stats.walkthrough_learning TO norm_stats_app;
+  ELSE
+    RAISE EXCEPTION 'Expected an existing player stats writer';
+  END IF;
+END $$;
 
 -- A revoked perspective can change the whole team read. Discard the entire
 -- derived row immediately and let the host re-evaluate any surviving sources.
