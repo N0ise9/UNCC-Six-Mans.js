@@ -17,10 +17,12 @@ namespace NormCompanion
             var capture = new MatchCapture(Path.Combine(root, "captures", "matches"), r => { }, s => { },
                 (id, seq, row) => rows.Add(row), Path.Combine(root, "game-key.dpapi"));
             var data = new Json {
-                { "Players", new object[] { new Json { { "PrimaryId", owner }, { "Name", "Private display name" } } } },
-                { "Game", new Json() }
+                { "Players", new object[] { new Json { { "PrimaryId", owner }, { "Name", "Private display name" }, { "TeamNum", 0 } },
+                    new Json { { "TeamNum", 1 } } } },
+                { "Game", new Json { {"PlaylistId",24},{"TimeSeconds",300},{"bReplay",false},{"bHasWinner",false} } }
             };
             if (matchId != null) data["MatchGuid"] = matchId;
+            capture.Process(new Json { { "Event", "MatchInitialized" }, { "Data", data } }, owner);
             capture.Process(new Json { { "Event", "UpdateState" }, { "Data", data } }, owner);
             capture.Finish("disconnected", null);
             if (rows.Count < 3 || rows.Any(s => s.Contains(owner) || s.Contains("Private display name") ||

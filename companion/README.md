@@ -28,7 +28,7 @@ Choose a player and compare them with a teammate or the rest of the server. Swit
 
 Open **Match walkthrough** and choose a recording by its Eastern date and time. The match picker includes recordings from everyone in your server. Play or pause, or drag the elapsed-time slider in either direction. Both fields follow the same clock. Use the 3D camera controls to view the same play from another angle. Older recordings can have gaps, missing height, or only a scoreboard.
 
-The picker lists games by when they were played. A replay uploaded today for an earlier game appears under that game's date. Use **Load earlier matches** to find it.
+The picker lists games by when they were played and shows the format when known. A replay uploaded today for an earlier game appears under that game's date. Use **Load earlier matches** to find it. Older recordings may show their format only after you open them. If the available evidence conflicts, the walkthrough shows **Format unknown** and skips role coaching.
 
 A saved replay with a recorded start time and duration sets the walkthrough clock, including overtime. Norm uses the game's recording ID to match it to the original live session. Watching or seeking that replay later leaves the original match length and final scoreboard intact.
 
@@ -40,7 +40,16 @@ On standard fields, the decision review can suggest a far-post rotation, a demol
 
 **Match Walkthrough** is the single match review view. Timeline markers and the filterable moment picker open one selected decision directly below playback. Expand Match coaching summary for role workups and practice. For last-back reviews Norm needs a known 2v2, 3v3 or 4v4 roster, continuous positions, and an observed opponent in range of the ball. It reports step-outs, goal-side holds and unclear reactions separately; a replay that lacks evidence is not scored as a mistake. Explore other evaluated options such as aerials, demos, boost routes and rotation, then open the matching point to compare the replay and the projected alternative. Suggestions explain the tradeoff and do not infer rank or guarantee a result. The five-match practice tally counts only matches you explicitly select in the current browser tab.
 
-Whole-match review includes first-player, second/support, and third/last-defender workups. Role labels estimate positioning from continuous replay samples; handoff timing is the interval between clear observations, not reaction time. Changing a decision's role in the review selects another evidence-based coaching perspective for that moment in the current tab. It does not alter the replay or the automatic rotation measurements. Match-wide workups count eligible continuous episodes, not video frames. They report the observed action and short follow-up separately; a recorded shot is not counted as its own follow-up, and a later result does not establish causation.
+Rotation roles depend on the number of players per side.
+
+- **1v1** focuses on solo pressure and recovery. There is no teammate to cover a missed challenge.
+- **2v2** has a first player and a second player. The second player supports the attack and protects against a counter until their partner recovers.
+- **3v3** separates those jobs. The first player pressures the ball, the second reads the next touch, and the third covers the counter.
+- **4v4** groups the two middle players as support. The fourth player is the last defender.
+
+Each decision starts with a practical cue. Expand **Closer look** for timing, positioning and recovery details. The walkthrough uses the recorded play without guessing your rank. For example, it can flag a defender who stayed in the shooting lane as a good example. A recorded save rules out a suggestion to jump earlier on that play.
+
+Role labels estimate positioning across continuous samples. Handoff time measures the interval between clear observations. Changing a moment's role in the review changes the advice for that moment in the current tab. The automatic rotation measurements stay intact. Match-wide workups count continuous episodes and show the observed action and short follow-up separately. A later result does not establish what caused it.
 
 **Ball touch quality** shows each linked player’s average out of 100 alongside the number of graded and observed touches. Select a touch to read its outcome or jump to it in the match. Norm uses credited shots and saves, the team making the next touch, and measurable changes in field position. Contacts with insufficient follow-up stay ungraded. Expand **How touches are graded** for the scoring rules.
 
@@ -66,13 +75,17 @@ Norm builds reports from PostgreSQL when someone opens the dashboard. The relay 
 
 The default capture rate is **120 Hz**. To change it, open **More options** → **Game settings** → **Capture rate** and choose **120, 90, 60, 45, or 30 Hz**. Launch or restart Rocket League to apply the change. The companion remembers your selection in the game's config. It uses `TAStatsAPI.ini` when available and otherwise uses `DefaultStatsAPI.ini` in the installation's `TAGame\Config` directory. It keeps a backup before modifying a file.
 
-If the companion doesn’t start recording while you’re in a match, check its status. If it reports a stats port error, close Rocket League and choose its config again. The companion checks for available ports and remembers the file you chose. Start Rocket League again and look for your player in the roster. A paired account starts recording when it appears. For local-only recording, choose **Use selected player**.
+The companion waits for your selected player to be on a team with an opponent and for the game to signal a match start or a running match clock. It skips training, free play, saved replay playback and the replays after goals. A goal replay keeps the original match open. Joining a live game partway through can take a clock tick to detect.
+
+If the companion doesn’t start recording while you’re in a match, check its status. If it reports a stats port error, close Rocket League and choose its config again. The companion checks for available ports and remembers the file you chose. Start Rocket League again and look for your player in the roster. For local-only recording, choose **Use selected player**.
 
 Leaving before the game ends saves a partial recording. Totals use the latest live scoreboard per game. A matched saved replay fills missing counters, including when the live recording has no scoreboard. A counter already measured live keeps its observed value, so an early exit can leave it below the final total. When the exporter provides a match ID, an installation-specific, player-specific key joins recordings across reconnects. When live and replay captures have no shared game ID, they can appear as separate games. Timestamps alone cannot reliably identify a match. Client-provided stats are suitable for personal history. The feed and the selected identity are not signed by Epic.
 
-New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-rate capture preserves each received state update and supported event for the selected player. Some measurements, including car speed and boost, depend on which fields the game exposes. Paired apps group new records across games into roughly five-minute uploads. Recent play can take about six minutes to appear in Discord on a healthy connection. Sync can take longer while recovering from an outage.
+New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-rate capture preserves eligible match updates and supported events for the selected player. Some measurements, including car speed and boost, depend on which fields the game exposes. Paired apps group new records across games into roughly five-minute uploads. Recent play can take about six minutes to appear in Discord on a healthy connection. Sync can take longer while recovering from an outage.
 
 ## Saved replays and field maps
+
+Live stats record automatically during a match. A full replay also requires Rocket League to save a file. The [Stats API](https://www.rocketleague.com/developer/stats-api) has no command to accept a save prompt. Once the file appears, automatic import can read it without you opening or watching the replay.
 
 The replay-save shortcut and automatic import both start on when you pair a Steam or Epic player. Use **More options → Saved replays** to change either setting independently. The shortcut holds the configured **Save Replay** key once during live play while Rocket League is in focus. Bind **Save Replay** to a keyboard key in Rocket League (Backspace is recommended if it is free), even if you play on a controller. If you use a different key, choose Change under Saved replays, pick the same key, and select Confirm. Cancel keeps the active key. The dashboard reminder clears when automatic import finds a new replay for a match after the companion sent that shortcut. If automatic import is off, it cannot verify the binding. Rocket League shows a message when it queues the save. Finish any save prompt the game displays. [Rocket League replay controls](https://www.rocketleague.com/news/patch-notes-v1-17)
 

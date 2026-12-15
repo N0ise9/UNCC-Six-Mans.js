@@ -71,13 +71,15 @@ namespace NormCompanion
                             var headers = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
                             stream.Write(headers, 0, headers.Length);
                             const string state = "{\"MatchGuid\":\"" + MatchId
-                                + "\",\"Players\":[{\"PrimaryId\":\"" + Other + "\",\"Name\":\"First candidate\",\"Goals\":58},{\"PrimaryId\":\""
-                                + Selected + "\",\"Name\":\"Second candidate\",\"Goals\":3}],\"Game\":{\"Teams\":[{\"TeamNum\":0,\"Score\":4}],"
+                                + "\",\"Players\":[{\"PrimaryId\":\"" + Other + "\",\"Name\":\"First candidate\",\"TeamNum\":1,\"Goals\":58},{\"PrimaryId\":\""
+                                + Selected + "\",\"Name\":\"Second candidate\",\"TeamNum\":0,\"Goals\":3}],\"Game\":{\"Teams\":[{\"TeamNum\":0,\"Score\":4}],"
+                                + "\"PlaylistId\":10,\"TimeSeconds\":180,\"bReplay\":false,\"bHasWinner\":false,"
                                 + "\"Ball\":{\"TeamNum\":255,\"Speed\":";
                             // A bad payload must not prevent a later valid roster on the same connection.
                             Send(stream, "{\"Event\":\"UpdateState\",\"Data\":\"{oops\"}");
                             Send(stream, "{\"Event\":\"UpdateState\",\"Data\":\"[]\"}");
                             var serializer = new JavaScriptSerializer();
+                            SendEvent(stream, serializer, "RoundStarted", "{}");
                             var runtime = Stopwatch.StartNew();
                             for (int i = 0; i < frames; ++i)
                             {
@@ -86,8 +88,8 @@ namespace NormCompanion
                                 string tick = replayPlayer == null
                                     ? state + (500 + i).ToString(System.Globalization.CultureInfo.InvariantCulture) + "}}}"
                                     : serializer.Serialize(new { MatchGuid = MatchId, Players = new[] { new {
-                                        PrimaryId = replayPlayer, TeamNum = 0 } }, Game = new {
-                                        bHasWinner = false, bReplay = false, TimeSeconds = 300 - i / rate } });
+                                        PrimaryId = replayPlayer, TeamNum = 0 }, new { PrimaryId = Other, TeamNum = 1 } }, Game = new {
+                                        PlaylistId = 10, bHasWinner = false, bReplay = false, TimeSeconds = 300 - i / rate } });
                                 SendEvent(stream, serializer, "UpdateState", tick);
                             }
                             if (rate > 0)

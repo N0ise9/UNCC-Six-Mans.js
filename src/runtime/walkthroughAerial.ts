@@ -174,6 +174,7 @@ export function aerialChallenge(
     }
     if (!pressure || beaten) continue;
     return {
+      advanced: "Read the defender's approach. If the race tightens, save your boost and cover the landing.",
       detail: `The ball could be ${Math.round(height / 100)} m high in about ${Number(seconds.toFixed(1))} s.` +
         ` You had ${Math.round(boost)} boost, a teammate covering behind you and a lead over the nearest opponent.`,
       interceptAt: now.t + seconds * 1000,

@@ -21,24 +21,31 @@ const catalog = `WITH members AS MATERIALIZED (
     r.started_at+coalesce((r.context->>'durationMs')::int,0)*interval '1 millisecond' AS last_at,
     true AS replay,false AS live,r.started_at AS replay_start,
     CASE WHEN r.context->>'exactStart'='true' AND (r.context->>'durationMs')::int>0
-      THEN (r.context->>'durationMs')::int END AS exact_duration,NULL::timestamptz AS finished_at
+      THEN (r.context->>'durationMs')::int END AS exact_duration,NULL::timestamptz AS finished_at,
+    CASE WHEN r.context->>'blue'=r.context->>'orange' THEN (r.context->>'blue')::int END AS declared,
+    CASE WHEN r.context->>'blue'=r.context->>'orange' THEN (r.context->>'blue')::int END AS balanced,
+    greatest((r.context->>'blue')::int,(r.context->>'orange')::int) AS largest,NULL::int AS active_size
   FROM norm_stats.replay_summaries r JOIN members m ON m.id=r.member_id
   UNION ALL
   SELECT c.member_id,c.capture,NULL,NULL,c.first_at,c.last_at,
-    c.report->>'source'='replay',c.report->>'source'='live',NULL,NULL,NULL
+    c.report->>'source'='replay',c.report->>'source'='live',NULL,NULL,NULL,
+    CASE WHEN c.report->>'source'='live' THEN (c.report->>'format')::int END,
+    (c.report->>'format')::int,(c.report->>'format')::int,NULL
   FROM norm_stats.analytics_coach_captures c JOIN members m ON m.id=c.member_id
   UNION ALL
   SELECT l.member_id,l.capture,l.game_key,NULL,least(l.sample_at,l.finished_at),greatest(l.sample_at,l.finished_at),
-    false,true,NULL,NULL,CASE WHEN l.finished THEN l.finished_at END
+    false,true,NULL,NULL,CASE WHEN l.finished THEN l.finished_at END,NULL,NULL,NULL,NULL
   FROM norm_stats.capture_summaries l JOIN members m ON m.id=l.member_id
   UNION ALL
   SELECT e.member_id,e.capture,nullif(e.game_key,e.capture),NULL,min(e.recorded_start),max(e.recorded_end),
-    bool_or(e.source='replay'),bool_or(e.source='live'),NULL,NULL,NULL
+    bool_or(e.source='replay'),bool_or(e.source='live'),NULL,NULL,NULL,NULL,
+    max((e.teammate_review->>'balanced')::int),max((e.teammate_review->>'largest')::int),
+    max((e.teammate_review->>'active')::int)
   FROM norm_stats.player_context_evidence e JOIN members m ON m.id=e.member_id
   WHERE e.recorded_start IS NOT NULL GROUP BY e.member_id,e.capture,e.game_key
   UNION ALL
   SELECT a.member_id,a.capture,NULL,NULL,coalesce(min(a.first_at),min(a.minute)),coalesce(max(a.last_at),max(a.minute)),
-    false,true,NULL,NULL,NULL FROM norm_stats.analytics_minutes a JOIN members m ON m.id=a.member_id
+    false,true,NULL,NULL,NULL,NULL,NULL,NULL,NULL FROM norm_stats.analytics_minutes a JOIN members m ON m.id=a.member_id
   WHERE NOT EXISTS(SELECT FROM norm_stats.analytics_coach_captures c
     WHERE c.member_id=a.member_id AND c.capture=a.capture)
     AND NOT EXISTS(SELECT FROM norm_stats.replay_summaries r WHERE r.member_id=a.member_id AND r.capture=a.capture)
@@ -47,7 +54,8 @@ const catalog = `WITH members AS MATERIALIZED (
   SELECT member_id,capture,coalesce(max(game_key::text),capture::text) AS personal,max(shared) AS shared,
     min(first_at) AS first_at,max(last_at) AS last_at,bool_or(replay) AS replay,bool_or(live) AS live,
     min(replay_start) AS replay_start,max(last_at) FILTER (WHERE replay_start IS NOT NULL) AS replay_end,
-    max(exact_duration) AS exact_duration,max(finished_at) AS finished_at
+    max(exact_duration) AS exact_duration,max(finished_at) AS finished_at,
+    min(declared) AS declared,max(balanced) AS balanced,max(largest) AS largest,max(active_size) AS active_size
   FROM capture_sources GROUP BY member_id,capture
 ), local_games AS (
   SELECT *,min(replay_start) FILTER (WHERE exact_duration IS NOT NULL) OVER local_game AS exact_start,
@@ -84,10 +92,15 @@ const catalog = `WITH members AS MATERIALIZED (
       greatest(0,extract(epoch FROM max(last_at-origin))*1000)::float8) AS duration_ms,
     CASE WHEN bool_or(replay) AND bool_or(live) THEN 'both' WHEN bool_or(live) THEN 'live' ELSE 'replay' END AS source,
     string_agg(DISTINCT coalesce(m.discord_username,'Linked player'),', '
-      ORDER BY coalesce(m.discord_username,'Linked player')) AS recorder
+      ORDER BY coalesce(m.discord_username,'Linked player')) AS recorder,
+    -- Mirror WalkthroughFormat using compact indexes only. Older recordings
+    -- without indexed counts can still resolve when their frames are opened.
+    CASE WHEN coalesce(min(declared),max(balanced))=max(largest) THEN nullif(max(largest),0)
+      WHEN max(active_size)>=max(balanced) AND (min(declared) IS NULL OR min(declared)=max(active_size))
+      THEN max(active_size) END AS team_size
   FROM personal p JOIN members m ON m.id=p.member_id WHERE p.first_at IS NOT NULL GROUP BY p.id
 ), authorized_series AS (
-  SELECT s.guild_id,s.series_id,g.game_key,g.started_at,g.last_at,
+  SELECT s.guild_id,s.series_id,g.game_key,g.started_at,g.last_at,s.team_size,
     md5($1||'/series/'||s.series_id||'/'||g.game_key) AS id
   FROM norm_stats.gameplay_series s JOIN norm_stats.gameplay_games g USING(guild_id,series_id)
   WHERE s.guild_id=$1 AND NOT s.withdrawn AND EXISTS (
@@ -96,16 +109,19 @@ const catalog = `WITH members AS MATERIALIZED (
 ), catalog AS (
   SELECT * FROM recorded UNION ALL
   SELECT id,date_trunc('milliseconds',started_at),greatest(0,extract(epoch FROM(last_at-started_at))*1000)::float8,
-    'series','Series roster' FROM authorized_series
+    'series','Series roster',team_size FROM authorized_series
 )`;
 
-type CatalogEntry = { id: string; started_at: Date; duration_ms: number; source: string; recorder: string };
+type CatalogEntry = {
+  id: string; started_at: Date; duration_ms: number; source: string; recorder: string; team_size: number | null;
+};
 const publicEntry = (r: CatalogEntry) => ({
   durationMs: Math.round(r.duration_ms),
   id: r.id,
   recorder: r.recorder,
   source: r.source,
   startedAt: r.started_at.toISOString(),
+  teamSize: r.team_size,
 });
 export async function buildWalkthroughPage(pool: Database, guild: string, cursor: string | null = null) {
   let time: Date | null = null,
@@ -189,9 +205,8 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
   const duration = Math.round(entry.duration_ms);
   const hasContext = recordings.some((r) => r.context);
   const interval = Math.max(hasContext || entry.source === "live" ? 1000 : 250, Math.ceil(duration / 4800 / 250) * 250);
-  const sizes = new Set(recordings.filter(r => r.blue && r.blue === r.orange).map(r => r.blue));
-  const teamSize = sizes.size === 1 ? [...sizes][0] : null;
-  const timeline = new WalkthroughTimeline(duration, interval, teamSize);
+  const timeline = new WalkthroughTimeline(duration, interval);
+  for (const r of recordings) timeline.format.observe(r.blue, r.orange, true);
   const members = [...new Set(recordings.map((r) => r.member_id))];
   const named = await pool.query<{ id: string; subject: string; name: string }>(`
     SELECT p.id,p.subject,coalesce(m.discord_username,'Linked player') AS name
@@ -261,8 +276,7 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
   const selected = await pool.query<{ series_id: string; game_key: string; team_size: number }>(
     catalog +
       `
-    SELECT a.series_id,a.game_key,s.team_size FROM authorized_series a
-    JOIN norm_stats.gameplay_series s USING(guild_id,series_id) WHERE a.id=$2`,
+    SELECT series_id,game_key,team_size FROM authorized_series WHERE id=$2`,
     [guild, id]
   );
   if (!selected.rowCount) return null;

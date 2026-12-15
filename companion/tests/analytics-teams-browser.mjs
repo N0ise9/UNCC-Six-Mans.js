@@ -94,8 +94,10 @@ refreshed.players[0].styles.all.boostAverage = 30;
 refreshed.players[3].name = refreshed.players[4].name = "Teammate";
 
 const recordings=[
-  {id:"winter",startedAt:"2026-12-09T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"replay"},
+  {id:"winter",startedAt:"2026-12-09T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"replay",teamSize:3},
   {id:"summer",startedAt:"2026-07-08T03:22:10Z",durationMs:0,recorder:"Keeper",source:"live"},
+  {id:"doubles",startedAt:"2026-06-18T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"replay"},
+  {id:"duel",startedAt:"2026-05-12T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"series",teamSize:1},
 ];
 function walkthroughFixture(item) {
   if (item==="catalog/") return {matches:recordings.slice(0,1),nextCursor:"more"};
@@ -103,13 +105,23 @@ function walkthroughFixture(item) {
   const players=[{id:"one",name:"Finisher",team:0,linked:true},{id:"anon",team:1,linked:false}];
   const detail={...recordings[1],players,frames:[],events:[],pads:[],suggestions:[]};
   if (item==="game/summer") return detail;
-  if (item!=="game/winter") throw Error("Unexpected walkthrough fixture request");
   const frames=Array.from({length:13},(_,i)=>({t:i*1000,ball:[400,-900+i*150,260],cars:[
     {id:"one",p:[0,-1800+i*250,null]},{id:"anon",p:[-1000,2000,35]}]}));
-  return {...detail,...recordings[0],frames,standardPitch:true,teamSize:2,pads:[{x:3072,y:4096,large:true}],
+  if (item==="game/duel") return {...detail,...recordings[3],frames,standardPitch:true,
+    roles:[{playerId:"one",spans:[{t:0,end:12000,role:"solo"}],rotations:[]}],
+    suggestions:[{t:2000,playerId:"one",kind:"decision",context:{role:"solo"},title:"Shoot or control the ball?",
+      roleWorkup:{solo:{decision:"shot",title:"Shoot or control the ball?",cue:"The shot lane looks open.",
+        compare:"Shoot if you can reach it. Otherwise keep your first touch close."}},
+      options:[]},{t:9000,playerId:"one",kind:"decision",context:{role:"solo"},title:"Control the first touch",
+      roleWorkup:{solo:{decision:"control",title:"Control the first touch",cue:"You have time.",
+        compare:"Take a small touch.",advanced:"Watch the defender's turn."}},options:[]}]};
+  if (item!=="game/winter" && item!=="game/doubles") throw Error("Unexpected walkthrough fixture request");
+  // Older reports can have an extra support role for doubles. The UI must ignore it.
+  const meta=item==="game/doubles" ? {...recordings[2],teamSize:2} : recordings[0];
+  return {...detail,...meta,frames,standardPitch:true,pads:[{x:3072,y:4096,large:true}],
     lastBack:[{playerId:"one",observedSeconds:11,opportunities:2,challenge:1,shadow:1,unclear:0,
       examples:[{t:2000,decision:"challenge",cue:"Stepped out in front of a threatening carrier.",alternative:"Shadow the carrier.",
-        tradeoff:"Protect the direct shot."},{t:6000,decision:"shadow",cue:"Held the goal-side lane.",
+        tradeoff:"Protect the direct shot.",advanced:"Track the next touch."},{t:6000,decision:"shadow",cue:"Held the goal-side lane.",
         alternative:"Wait for cover.",tradeoff:"Delay instead of diving."}]}],
     roleAnalysis:[{playerId:"one",groups:[{role:"support",scenario:"attackingSupport",opportunities:3,
       choices:{stayedAvailable:3},outcomes:{teamShot:2,ballRetreated:1},
@@ -129,11 +141,15 @@ function walkthroughFixture(item) {
     events:[{t:7000,label:"Goal",playerId:"one"}],suggestions:[{t:3000,playerId:"one",kind:"decision",
       title:"Hold the near post",context:{role:"last",zone:"defensive end"},roleWorkup:{
       first:{title:"Pressure the carrier",cue:"Look for the lane",compare:"Contain or challenge."},
-      support:{title:"Cover the next touch",cue:"A teammate is closer",compare:"Hold an outlet instead."},
-      last:{title:"Hold the goal side",cue:"No cover",compare:"Delay until help arrives."}
-    },tactic:"cover",detail:"A teammate can reach the ball first.",options:[{label:"Defend the near post",tactic:"cover",
+      support:{title:"Cover the next touch",cue:"A teammate is closer",compare:"Hold an outlet instead.",advanced:"Read the bounce.",
+        decision:"outlet",guide:{label:"Support lane",p:[1200,-1900,20]}},
+      last:{title:"Commit to a shot",cue:"The ball is free.",compare:"Shoot now.",advanced:"Check the shooting lane.",
+        decision:"shot",guide:{label:"Shooting lane",p:[0,4600,20]}}
+    },tactic:"cover",detail:"A teammate can reach the ball first.",advanced:"Check your approach angle.",
+      options:[{label:"Defend the near post",tactic:"cover",
         outcome:"Leaves a shorter route to the goal line.",target:{label:"Near post",p:[600,-3000,20]},path:[{t:3000,car:[0,-1050,null],ball:[400,-450,260]},
-          {t:5000,car:[600,-3000,null],ball:[0,-1200,130]}]}]}]};
+          {t:5000,car:[600,-3000,null],ball:[0,-1200,130]}]}]},
+      {t:6000,playerId:"two",kind:"decision",title:"Keep the ball close",options:[]}]};
 }
 
 // This script runs inside the real dashboard at both viewport widths.
@@ -156,6 +172,11 @@ async function check(expectedTeams) {
       obs.observe(byId("walkthrough"),{attributes:true,childList:true,characterData:true,subtree:true});
     });
     await waitForWalk(()=>!walk("game").hidden);
+    const roleOptions=id=>[...walk(id).options].map(o=>o.value).join("/");
+    verify(walk("match").selectedOptions[0].text.startsWith("3v3") &&
+      walk("format").textContent==="3v3" && walk("format-hint").textContent.includes("third") &&
+      roleOptions("report-role")==="/first/support/last/unknown" && walk("role-now").textContent.includes("1st man"),
+      "triples label, roles, and first-player read follow the confirmed format despite two visible cars");
     verify(walk("match").selectedOptions[0].text.includes("10:22:10 PM EST") &&
       walk("legend").textContent.includes("Finisher") && walk("coverage").textContent.includes("height"),
       "Eastern winter recording date, linked car identity and measured height coverage");
@@ -165,9 +186,16 @@ async function check(expectedTeams) {
       walk("top").toDataURL()!==beforeTop && walk("3d").toDataURL()!==before3d,"event seeks and redraws both views");
     walk("coach-marks").querySelector("button").click();
     verify(walk("seek").value==="3000" && walk("coaching-title").textContent.includes("Finisher"),"coaching marker selects linked player's decision");
+    verify(walk("coach-marks").childElementCount===1 && !walk("advanced").hidden && !walk("advanced").open &&
+      walk("advanced-notes").textContent==="Check your approach angle." && !walk("role-tip").textContent &&
+      walk("preview-option").options.length===1 && !walk("options").textContent.includes("Shooting lane") &&
+      walk("coach-note").innerText.includes("A teammate can reach the ball first."),
+      "the route keeps its own advice, advanced read and target without a conflicting role suggestion");
     const recordedTop=walk("top").toDataURL(),recorded3d=walk("3d").toDataURL();
     verify(walk("play").parentElement===walk("map-preview").parentElement &&
-      walk("map-advice").textContent.includes("Hold the goal side"),"play and alternative are together under the maps");
+      walk("map-advice").textContent.includes("Hold the near post") &&
+      walk("coaching-title").textContent.includes("Hold the near post"),
+      "play and alternative are together under the maps with the same recommendation as the review");
     walk("map-preview").click();
     verify(walk("play").textContent==="Pause" && !walk("original").hidden && walk("legend").textContent.includes("Projected") &&
       walk("legend").textContent.includes("Near post") && walk("top").toDataURL()!==recordedTop &&
@@ -217,37 +245,60 @@ async function check(expectedTeams) {
     verify(walk("coach-note").textContent.includes("A recorded save."),"touch opens its evidence in the review panel");
     change(walk("report-skill"),"");
     change(walk("report-role"),"first");
-    verify(walk("moment").disabled,"role filter hides decisions in other roles");
+    verify(walk("moment").disabled && !walk("coach-marks").childElementCount,"role filter hides decisions in other roles");
     change(walk("report-role"),"last");
     verify(walk("moment").options.length===2,"role filter finds the last defender");
+    change(walk("report-skill"),"ground");
+    verify(walk("moment").disabled,"a generic shooting read cannot put a coverage route in the shooting filter");
+    change(walk("report-skill"),"rotation");
+    verify(walk("moment").options.length===2,"skill filter finds the actual coverage route");
     change(walk("report-skill"),"air");
     verify(walk("moment").disabled,"skill and role filters combine");
     change(walk("report-skill"),"");
     walk("coach-report").open=true;
     walk("last-back").open=true;
     walk("report-examples").querySelector("button").click();
-    verify(walk("seek").value==="2000","summary opens the recorded decision");
+    verify(walk("seek").value==="2000" && walk("advanced-notes").textContent.includes("Track the next touch.") &&
+      walk("coaching-title").textContent.includes("3rd man"),"summary opens the recorded decision in the correct role");
     change(walk("moment"),"c0");
 
     verify(walk("seek").value==="3000" && walk("options").textContent.includes("Defend the near post"),
       "shared alternative opens the same walkthrough point");
-    verify(walk("role-now").textContent==="Last defender" &&
-      walk("role-workups").textContent.includes("1 observed role changes"),"playhead shows detected rotations and timing");
+    verify(walk("role-now").textContent==="3rd man · Last defender" &&
+      walk("role-workups").textContent.includes("1 observed role change.") &&
+      walk("role-workups").textContent.includes("2nd man · Support"),"playhead shows detected rotations and timing");
     const roleChoice=walk("role-choice");
-    verify(walk("role-tip").textContent.includes("Hold the goal side"),"detected role drives coaching");
+    verify(walk("role-workups").textContent.includes("Hold the near post") &&
+      walk("role-workups").textContent.includes("A teammate can reach the ball first.") &&
+      !walk("role-workups").textContent.includes("Commit to a shot"),"coaching summary agrees with the assessed route");
+    change(walk("report-role"),"");
     roleChoice.value="support";roleChoice.dispatchEvent(new Event("change"));
-    verify(walk("role-tip").textContent.includes("Cover the next touch") &&
-      walk("role-now").textContent==="Last defender" &&
+    verify(walk("coaching-title").textContent.includes("Cover the next touch") &&
+      walk("role-tip").textContent.includes("Hold an outlet instead.") &&
+      walk("role-now").textContent==="3rd man · Last defender" &&
+      walk("advanced-notes").textContent==="Read the bounce." && walk("map-preview").textContent==="Show position" &&
+      walk("options").textContent.includes("Support lane") && walk("preview-option").options.length===1 &&
+      walk("role-workups").textContent.includes("Hold an outlet instead.") &&
+      !walk("role-workups").textContent.includes("Hold the near post") && !walk("coach-note").textContent &&
+      !walk("options").textContent.includes("Defend the near post") &&
       walk("seek").value==="3000","correction changes advice without editing observed rotations or moving the replay");
+    change(walk("report-skill"),"support");
+    verify(walk("moment").options.length===2 && walk("moment").options[1].text.includes("Cover the next touch"),
+      "skill and moment selector follow the corrected role's decision");
     roleChoice.value="";roleChoice.dispatchEvent(new Event("change"));
-    verify(walk("role-tip").textContent.includes("Hold the goal side"),"reset restores detected role coaching");
+    verify(walk("moment").disabled && walk("coaching-title").textContent.includes("Hold the near post") &&
+      !walk("role-tip").textContent && walk("map-preview").textContent==="Play alternative" &&
+      walk("advanced-notes").textContent==="Check your approach angle.",
+      "reset restores the original recommendation and drops the corrected skill");
+    change(walk("report-skill"),"");
     const measured=walk("role-workups").querySelector(".walk-role-scenario");
     verify(measured.textContent.includes("Support a teammate on the ball / 3 opportunities") &&
       measured.textContent.includes("Team shot: 2") && measured.textContent.includes("repeated this match"),
       "role workup links measured opportunities to observed actions and follow-up");
     measured.closest("details").open=true;
     measured.querySelector("button").click();
-    verify(walk("seek").value==="6500" && walk("role-tip").textContent.includes("Stay open") &&
+    verify(walk("seek").value==="6500" && walk("coaching-title").textContent.includes("Stay open") &&
+      walk("role-tip").textContent.includes("Leave a passing lane") &&
       walk("coach-note").textContent.includes("team shot"),"measured play opens its evidence and advice");
     const mapGuide=walk("options").querySelector("button");
     verify(mapGuide?.textContent==="Show position on maps","a grounded role guide is distinct from a simulated route");
@@ -267,12 +318,57 @@ async function check(expectedTeams) {
       (walk("fields").compareDocumentPosition(walk("coach-report"))&Node.DOCUMENT_POSITION_FOLLOWING),
       "same report stays available under the walkthrough map");
     walk("more").click();
-    await waitForWalk(()=>walk("match").options.length===2);
+    await waitForWalk(()=>walk("match").options.length===4);
     verify(walk("match").options[1].text.includes("11:22:10 PM EDT") && walk("more").hidden,"older games use Eastern daylight time");
     const fields=[walk("top"),walk("3d")].map(el=>el.getBoundingClientRect());
     verify((innerWidth<700 ? fields[0].bottom<=fields[1].top : fields[0].right<=fields[1].left) &&
       document.documentElement.scrollWidth<=innerWidth,"two fields are adjacent on desktop and stack on mobile");
+    change(walk("match"),"doubles");await waitForWalk(()=>!walk("game").hidden);
+    walk("coach-marks").querySelector("button").click();
+    verify(walk("match").selectedOptions[0].text.startsWith("2v2") && walk("format").textContent==="2v2" &&
+      roleOptions("role-choice")==="/first/last" && roleOptions("report-role")==="/first/last/unknown" &&
+      walk("role-now").textContent==="2nd man · Last defender" &&
+      !walk("role-workups").textContent.includes("Support") && !walk("role-workups").textContent.includes("3rd man") &&
+      !walk("report-progress").textContent.includes("1 of 5"),
+      "doubles uses a single second/last role and separate practice history, even with an old catalog");
+    change(walk("report-player"),"two");
+    verify(walk("advanced").hidden && walk("role-edit").hidden && walk("coach-marks").childElementCount===1,
+      "changing players clears the prior player's advice");
+    // Step through a marker from each player without relying on wall-clock animation timing.
+    const raf=window.requestAnimationFrame;
+    let step;
+    try {
+      window.requestAnimationFrame=callback=>{step=callback;return -1;};
+      walk("seek").value=0;walk("seek").dispatchEvent(new Event("input"));
+      walk("play").click();step(0);step(3500);
+      verify(walk("coaching-title").textContent==="Decision review","autoplay skips other players' recommendations");
+      step(6500);walk("play").click();
+      verify(walk("coaching-title").textContent.includes("Keeper") && walk("moment").value==="c1",
+        "autoplay follows the selected player");
+    } finally {window.requestAnimationFrame=raf;}
+    walk("coach-marks").querySelector("button").click();
+    verify(walk("coaching-title").textContent.includes("Keeper") && walk("seek").value==="6000",
+      "coaching markers are specific to the selected player");
+    change(walk("match"),"duel");await waitForWalk(()=>!walk("game").hidden);
+    change(walk("report-skill"),"ground");
+    verify(walk("coach-marks").childElementCount===2,
+      "ground skill filters include shot and first-touch decisions without a projected route");
+    walk("coach-marks").querySelector("button").click();
+    verify(walk("format").textContent==="1v1" && walk("role-now").textContent==="Solo" &&
+      roleOptions("report-role")==="/solo" && walk("role-picker").hidden && walk("last-back").hidden &&
+      walk("role-tip").innerText.includes("keep your first touch close.") && walk("advanced").hidden &&
+      !walk("role-workups").textContent.includes("role changes") &&
+      walk("report-skill").querySelector('[value="support"]').hidden,
+      "duels offer solo decisions without teammate advice, corrections or handoff counts");
+    change(walk("moment"),"c1");
+    verify(walk("role-tip").textContent.includes("Take a small touch.") &&
+      walk("advanced-notes").textContent.includes("Watch the defender's turn.") &&
+      walk("role-workups").textContent.includes("Control the first touch"),
+      "a first-touch read has consistent advice in the review and summary");
     change(walk("match"),"summer");await waitForWalk(()=>walk("fields").hidden && !walk("game").hidden);
+    verify(walk("format").textContent==="Format unknown" && walk("role-now").hidden &&
+      walk("coach-report").hidden && walk("report-role").parentElement.hidden,
+      "unconfirmed formats do not reuse the previous recording's role controls");
     verify(walk("play").disabled && !walk("coach-marks").childElementCount && !walk("options").childElementCount,"scoreboard-only game clears old advice and positions");
     verify(walk("quality").hidden,"an older host response clears the previous game's touch quality panel");
     verify(walk("gap").textContent.includes("only the live recording") && walk("gap").textContent.includes("Match History") &&

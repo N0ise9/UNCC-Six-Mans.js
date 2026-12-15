@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { type CaptureEntry, object } from "../services/companionProtocol";
 import { standardArenas } from "./analyticsField";
+import { soccarSize } from "./walkthroughFormat";
 
 export type XY = [number, number];
 export type Side = 0 | 1;
@@ -102,7 +103,8 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       blue: numeric(record.BlueCount, 8),
       boost: numeric(self.Boost, 100),
       clock: numeric(game.TimeSeconds, 21600),
-      format: replay && record.BlueCount === record.OrangeCount ? numeric(record.BlueCount, 8) : undefined,
+      format: replay ? (record.BlueCount === record.OrangeCount ? numeric(record.BlueCount, 8) : undefined)
+        : soccarSize(game.PlaylistId),
       orange: numeric(record.OrangeCount, 8),
       ot: boolean(game.bOvertime),
       segment: numeric(record.segment, 2147483647),

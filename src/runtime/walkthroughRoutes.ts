@@ -67,8 +67,13 @@ function evaluation(
     .filter((_, i) => i % 5 === 0 || i === steps.length - 1)
     .map(({ t, car, ball }) => ({ ball, car, t }));
   const marker = { backPost: "Far post", boostSteal: "Corner boost", demolition: "Possible demolition" }[tactic];
+  const advanced = {
+    backPost: "Enter from the far side with enough momentum to cover a near-post shot or a pass across goal.",
+    boostSteal: "Skip the pad if the defender gets there first or the ball breaks toward midfield.",
+    demolition: "Check that a shot is still possible. If the defender jumps or turns away, rotate back.",
+  }[tactic];
   return {
-    choice: { detail, label, tactic, target, weight: score },
+    choice: { advanced, detail, label, tactic, target, weight: score },
     option: { label, outcome, path, target: { label: marker, p: target } },
     score,
   };
@@ -159,7 +164,7 @@ function backPost(
   return evaluation(
     "backPost",
     "Rotate through the far post",
-    "A teammate and an opponent were already close to the ball. No visible teammate covered the opposite post.",
+    "A teammate and an opponent were close to the ball. Give your teammate room and cover the opposite post.",
     `The wider line leaves room for the challenge and ends ${Math.round(improvement / 100)} m closer to the far post.`,
     post,
     1.1 + Math.min(0.09, improvement / 18000),
@@ -373,7 +378,12 @@ export function evaluateWalkthroughRoutes(
   const mateOnBall = mates.find((c) => gap(c.p, now.ball) < 650);
   // Preserve goal-side cover before spending time off the ball. A demo also needs attacking support.
   if (
-    !mates.some((c) => c !== mateOnBall && Math.abs(c.p[0]) < 2050 && dir * (now.ball[1] - c.p[1]) > 1300) ||
+    !mates.some((c) => c !== mateOnBall && Math.abs(c.p[0]) < 2050 && dir * (now.ball[1] - c.p[1]) > 1300 &&
+      future.every(s => {
+        if (s.t !== s.frame.t) return true;
+        const cover = s.frame.cars.find(car => car.id === c.id);
+        return cover && ground(cover.p) && Math.abs(cover.p[0]) < 2200 && dir * (s.ball[1] - cover.p[1]) > 700;
+      })) ||
     future.some((s) => dir * s.ball[1] < 1750 || gap(s.ball, s.car) < 420)
   )
     return [];

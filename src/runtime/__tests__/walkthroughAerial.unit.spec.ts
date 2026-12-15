@@ -5,6 +5,7 @@ const players: WalkthroughCoachPlayer[] = [
   { id: "lead", team: 0, linked: true },
   { id: "cover", team: 0, linked: false },
   { id: "opponent", team: 1, linked: false },
+  { id: "second", team: 1, linked: false },
 ];
 
 function match(): Sample[] {
@@ -25,6 +26,7 @@ function match(): Sample[] {
           { id: "lead", p: car, boost: 65 },
           { id: "cover", p: [350, -3900, 20] },
           { id: "opponent", p: [2450, 100, 20] },
+          { id: "second", p: [3200, 4200, 20] },
         ],
       },
     };
@@ -49,7 +51,7 @@ describe("walkthrough aerial challenges", () => {
     const notes = analyzeWalkthrough(
       players,
       samples.map((s) => s.frame),
-      []
+      [], true, 2
     );
     const option = notes.flatMap((n) => n.options).find((o) => o.label === candidate!.label);
     expect(option).toBeDefined();
@@ -70,7 +72,7 @@ describe("walkthrough aerial challenges", () => {
       }));
     for (const f of sampled) f.cars[0].p[1] = -1400;
     const choices = () =>
-      analyzeWalkthrough(players, sampled, [])
+      analyzeWalkthrough(players, sampled, [], true, 2)
         .flatMap((n) => n.options)
         .map((o) => o.label);
     expect(choices()).toContain("Challenge the high ball early");
@@ -148,7 +150,7 @@ describe("walkthrough aerial challenges", () => {
     [
       "no visible opponent",
       (s: Sample) => {
-        s.frame.cars.pop();
+        s.frame.cars.splice(2);
       },
     ],
     [

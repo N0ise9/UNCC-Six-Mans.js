@@ -5,6 +5,26 @@ import { boostProjection, carStateReading, finishingProjection, focusAreas, meas
 import { readSnapshot } from "../cloudflare/public/companion-assets/analytics-pages.mjs";
 import { boostBands, cellAt, cellName, defaultLayer, fieldGrid, fieldRoutes } from "../cloudflare/public/companion-assets/analytics-field.mjs";
 import { observedFrame } from "../cloudflare/public/companion-assets/walkthrough-field.mjs";
+import { walkthroughFormat } from "../cloudflare/public/companion-assets/walkthrough.mjs";
+
+test("walkthrough roles reflect confirmed team size and avoid guessing at missing formats",()=>{
+  for (const [size,roles] of [[1,["solo"]],[2,["first","last"]],[3,["first","support","last"]],[4,["first","support","last"]]]) {
+    const format=walkthroughFormat(size);
+    assert.equal(format.label,size+"v"+size);
+    assert.deepEqual(Object.keys(format.roles),roles);
+  }
+  assert.match(walkthroughFormat(2).roles.last,/2nd man/);
+  assert.match(walkthroughFormat(3).roles.support,/2nd man/);
+  assert.match(walkthroughFormat(3).roles.last,/3rd man/);
+  assert.match(walkthroughFormat(4).roles.support,/Middle/);
+  assert.match(walkthroughFormat(4).roles.last,/4th man/);
+  assert.equal(walkthroughFormat(5).label,"5v5");
+  assert.deepEqual(walkthroughFormat(5).roles,{});
+  for (const unknown of [null,undefined,0,2.5,"2",9]) {
+    assert.equal(walkthroughFormat(unknown).label,"Format unknown");
+    assert.deepEqual(walkthroughFormat(unknown).roles,{});
+  }
+});
 
 test("walkthrough playback preserves missing heights, camera cuts, gaps and anonymous observation identities",()=>{
   const a={t:0,ball:[0,0,null],cars:[{id:"linked",p:[0,0,100]},{id:"anonymous",p:[100,200,0]}]};

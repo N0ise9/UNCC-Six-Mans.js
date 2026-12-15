@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { PlayerContext } from "../services/companionProtocol";
+import { WalkthroughFormat } from "./walkthroughFormat";
 
 const unzip = promisify(gunzip);
 const fields = ["Goals","Shots","Assists","Saves","Score"] as const;
@@ -9,6 +10,7 @@ type Counter = Lowercase<typeof fields[number]>;
 type Reading = { reported: number; total: number };
 type Score = Partial<Record<Counter, Reading>>;
 type Minute = {
+  active: number | null; balanced: number; largest: number;
   start: string; end: string; observed: number; ownSize: number; otherSize: number;
   scores: Partial<Record<Counter, Reading & { at: string; final: boolean }>>;
 };
@@ -26,7 +28,9 @@ function validCounter(value: unknown): value is number {
 function summarize(frames: Omit<PlayerContext,"gameKey"|"source">[]): Minute {
   let start = Infinity, end = -Infinity, observed = 0, ownSize = 0, otherSize = 0;
   const scores: Minute["scores"] = {};
+  const format = new WalkthroughFormat();
   for (const frame of frames) {
+    format.context(frame);
     const at = Date.parse(frame.utc);
     start = Math.min(start, at - frame.second * 1000);
     end = Math.max(end, at);
@@ -51,7 +55,8 @@ function summarize(frames: Omit<PlayerContext,"gameKey"|"source">[]): Minute {
       }
     }
   }
-  return {end:new Date(end).toISOString(), observed, otherSize, ownSize, scores, start:new Date(start).toISOString()};
+  return {active:format.active, balanced:format.balanced, end:new Date(end).toISOString(), largest:format.largest,
+    observed, otherSize, ownSize, scores, start:new Date(start).toISOString()};
 }
 
 export async function indexReplayTeammates(db: PoolClient): Promise<boolean> {
@@ -66,7 +71,8 @@ export async function indexReplayTeammates(db: PoolClient): Promise<boolean> {
     await db.query(`UPDATE norm_stats.player_context_evidence SET teammate_review=$6,recorded_start=$7,recorded_end=$8
       WHERE member_id=$1 AND game_key=$2 AND capture=$3 AND source=$4 AND minute=$5`,
     [row.member_id,row.game_key,row.capture,row.source,row.minute,
-      row.source==="replay" ? review : null,review.start,review.end]);
+      row.source==="replay" ? review : {active:review.active, balanced:review.balanced, largest:review.largest},
+      review.start,review.end]);
   }
   return rows.length > 0;
 }

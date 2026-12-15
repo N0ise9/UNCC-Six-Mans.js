@@ -32,7 +32,8 @@ namespace NormCompanion
                 });
             var player = new Json {{"PrimaryId",Owner},{"Name","Fixture"},{"TeamNum",0},{"bHasCar",true}};
             var game = new Json {{"PlaylistId",11},{"TimeSeconds",300},{"bReplay",false},{"bHasWinner",false}};
-            var frame = new Json {{"Game",game},{"Players",new object[]{player}}};
+            var opponent = new Json {{"TeamNum",1}};
+            var frame = new Json {{"Game",game},{"Players",new object[]{player,opponent}}};
             Action<string> emit = kind => capture.Process(new Json {{"Event",kind},{"Data",frame}},Owner);
             Action<int> tick = sec => {game["TimeSeconds"]=sec; emit("UpdateState");};
             try
@@ -49,7 +50,7 @@ namespace NormCompanion
                 emit("CountdownBegin");
                 game.Remove("PlaylistId"); tick(300);
                 game["PlaylistId"]=11; player["TeamNum"]=255; tick(300);
-                Check(observedMatches == 0,"A neutral or spectator frame registered a match.");
+                Check(observedMatches == 0 && records == 0,"A neutral or spectator frame registered a match.");
                 player["TeamNum"]=0; tick(300); tick(299);
                 Check(active == null && observedMatches == 1,"The kickoff should register the match before it can request a shortcut.");
                 emit("RoundStarted"); tick(299); tick(298);
@@ -86,11 +87,11 @@ namespace NormCompanion
                 Check(active == null,"A camera target with another player's ID was accepted as empty.");
                 camera.Remove("PrimaryId"); camera.Remove("Name"); tick(287); tick(286);
                 Check(active == null,"A malformed camera target was accepted as an empty target.");
-                camera["Name"]=""; frame["Players"]=new object[]{player,
+                camera["Name"]=""; frame["Players"]=new object[]{player,opponent,
                     new Json {{"PrimaryId","Steam|76561198000000001|0"},{"Name","Fixture"},{"TeamNum",0},{"Shortcut",4}}};
                 tick(286); tick(285);
                 Check(active == null,"An ambiguous owner tuple was accepted for an empty camera target.");
-                frame["Players"]=new object[]{player};
+                frame["Players"]=new object[]{player,opponent};
                 game.Remove("bHasTarget"); tick(289); tick(288);
                 Check(active == first,"The active owner was not restored.");
                 emit("GoalScored"); tick(287); tick(286);
@@ -99,17 +100,18 @@ namespace NormCompanion
                 Check(active == first,"A fresh kickoff became a different match.");
                 emit("ReplayCreated"); tick(284); tick(283);
                 Check(active == null,"Requested a shortcut watching a saved replay.");
+                emit("MatchDestroyed");
 
-                foreach (int playlist in new[]{9,20,21})
+                foreach (int playlist in new[]{9,19,20,21,73})
                 {
                     emit("MatchCreated"); game["PlaylistId"]=playlist;
                     int beforeTraining=records;
                     tick(0); tick(1); emit("RoundStarted"); tick(2);
                     game.Remove("PlaylistId"); tick(3); tick(4);
-                    Check(active == null && observedMatches == 1 && records>beforeTraining,
-                        "Training replaced the save target, registered a match or silenced the live feed.");
+                    Check(active == null && observedMatches == 1 && records == beforeTraining,
+                        "Training replaced the save target or reached a recording.");
                 }
-                emit("MatchCreated"); game["PlaylistId"]=6; tick(300); tick(299);
+                emit("MatchCreated"); game["PlaylistId"]=6; emit("RoundStarted"); tick(300); tick(299);
                 Check(active != null && active != first && active == observedGame && observedMatches == 2,
                     "A private match after training failed to acquire a new save target.");
             }

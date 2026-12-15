@@ -72,15 +72,17 @@ namespace NormCompanion
             cars[3]["Location"]=new Json {{"X",15},{"Y",10},{"Z",25}};
             Action<Json[],int,bool> state = (items,second,finished) => capture.Process(new Json {
                 {"Event","UpdateState"},{"Data",new Json {{"MatchGuid",game},{"Players",items},
-                {"Game",new Json {{"bHasWinner",finished},{"bReplay",false},{"TimeSeconds",60}}}}}
+                {"Game",new Json {{"PlaylistId",6},{"bHasWinner",finished},{"bReplay",false},{"TimeSeconds",60}}}}}
             },a,start.AddSeconds(second));
             var bot=car("Xbox|123|0",1,9);
             bot["bBot"]=true;
+            capture.Process(new Json {{"Event","RoundStarted"},{"Data",new Json {{"MatchGuid",game}}}},a,start);
             state(new[]{cars[3],bot,car("PS4|456|1",0,3),car("Epic|displayname|0",0,3)},0,false);
             Expect(ordinary.Count==1 && !serializer.Serialize(ordinary[0]).Contains("walkthroughTag"),
                 "Bots, split seats and display names remain anonymous in live walkthroughs");
             Expect(records.Count==0,"Connecting during a game cannot qualify a series by observation time alone");
             capture.Process(new Json {{"Event","MatchCreated"},{"Data",new Json {{"MatchGuid",game}}}},a,start);
+            capture.Process(new Json {{"Event","RoundStarted"},{"Data",new Json {{"MatchGuid",game}}}},a,start);
             state(cars.Take(3).ToArray(),0,false);
             state(cars.Concat(new[]{car("Steam|76561198000000005|0",0,77)}).ToArray(),1,false);
             var wrong=(Json[])cars.Clone(); wrong[0]=car(c,1,3);

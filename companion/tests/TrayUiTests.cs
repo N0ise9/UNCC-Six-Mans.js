@@ -39,6 +39,7 @@ namespace NormCompanion
                     epic.Replace("4455", "4465"), "Spectator", null })
                     Expect(!MatchCapture.SamePlayer(epic, wrong), "Selected a different account or seat");
                 CheckVerifiedRoster(directory.FullName);
+                CheckLiveMatches(directory.FullName);
                 CheckSeriesCapture(directory.FullName);
                 new LauncherConfigFixture(Path.Combine(directory.FullName, "launcher-discovery")).CheckDiscovery();
                 foreach (int rate in new[] { 30, 45, 60, 90, 120 }) CheckFrameRate(directory.FullName, rate);
@@ -76,8 +77,11 @@ namespace NormCompanion
                 (id, seq, row) => rows.Add(row), Path.Combine(fixture, "key.dpapi"));
             Func<string, int, Json> player = (id, goals) => new Json { {"Name", "Same name"}, {"PrimaryId", id}, {"Goals", goals} };
             Action<Json[]> state = players => capture.Process(new Json { {"Event", "UpdateState"},
-                {"Data", new Json { {"Players", players}, {"Game", new Json()} }} }, verified);
+                {"Data", new Json { {"Players", players}, {"Game", new Json {
+                    {"PlaylistId",6},{"TimeSeconds",300},{"bHasWinner",false},{"bReplay",false} }} }} }, verified);
             var other = player("Steam|76561198012345000|0", 45);
+            other["TeamNum"] = 0;
+            capture.Process(new Json { {"Event","MatchInitialized"},{"Data",new Json()} }, verified);
             var guest = player("Steam|76561198012345678|1", 37);
             var own = player(verified, 2);
             own["Shortcut"] = 3;

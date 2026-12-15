@@ -12,7 +12,7 @@ type Contact = {
   seq?: number;
 };
 type BallSample = { t: number; xy?: XY; segment?: number; cut?: boolean };
-type Row = { t: number; score: number | null; detail: string };
+type Row = { t: number; score: number | null; detail: string; nextTeam?: Side };
 type Source = "replay" | "live" | "counters";
 type Ledger = {
   source: Source;
@@ -102,6 +102,7 @@ function outcome(hit: Contact, side: Side | null, value: ReturnType<typeof terri
   ];
   return {
     detail: detail.filter(Boolean).join(" "),
+    nextTeam: hit.nextTeam,
     score: 50 + (value?.points ?? 0) + (next ? (retained ? 12 : -8) : 0),
     t,
   };

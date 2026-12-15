@@ -46,6 +46,8 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
     assert.equal(header.durationMs,17000,"Both clocks keep the longest common lead-in plus the recorded game");
     assert.equal(header.startedAt,at(-8));
     const detail = await buildWalkthroughMatch(db,guild,header.id);
+    assert.deepEqual([header.teamSize,detail.teamSize],[1,1],
+      "Indexed team counts identify duels across multiple viewpoints without counting markers");
     assert.equal(detail.players.filter(p=>p.linked).length,2);
     assert.deepEqual(detail.players.filter(p=>p.linked).map(p=>p.name).sort(),["atlas","nova"]);
     const sampleFrame = detail.frames.find(f=>f.t===9000);
@@ -88,10 +90,33 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
     await db.query("DELETE FROM norm_stats.analytics_coach_minutes WHERE capture=ANY($1::uuid[])",[[original,playback]]);
     assert.equal(await buildWalkthroughMatch(db,"neighbour-server",header.id),null);
     assert.deepEqual(await buildWalkthroughPage(db,guild,"unrecognised cursor"),{matches:[],nextCursor:null});
-    const ctx = await buildWalkthroughMatch(db,guild,matches.find(r=>r.startedAt===at(100)).id);
+    const liveEntry = matches.find(r=>r.startedAt===at(100));
+    const ctx = await buildWalkthroughMatch(db,guild,liveEntry.id);
+    assert.deepEqual([liveEntry.teamSize,ctx.teamSize],[1,1],"Live-only context contributes roster counts");
     assert.deepEqual(ctx.frames.find(f=>f.t===1000).ball,[10,20,335]);
+    const substitutions=Array.from({length:10},(_,second)=>({...sample,second,utc:at(100+second),
+      teamSize:2,opponentSize:3,teammates:[{...xyz(-600,400,23),slot:0}],
+      opponents:[...sample.opponents,{...xyz(600,800,32),slot:1},{slot:2,car:{Score:7}}]}));
+    await db.query(`UPDATE norm_stats.player_context_evidence SET gzip=$2,observations=10
+      WHERE capture=$1`,[contextKey,gzipSync(JSON.stringify(substitutions))]);
+    await indexContext(db);
+    const changed=(await buildWalkthroughPage(db,guild)).matches.find(m=>m.id===liveEntry.id);
+    assert.deepEqual([changed.teamSize,(await buildWalkthroughMatch(db,guild,changed.id)).teamSize],[2,2],
+      "A departed player's score does not hide a consistent doubles roster in either view");
     const empty = await buildWalkthroughMatch(db,guild,matches.find(r=>r.startedAt===at(200)).id);
     assert.equal(empty.frames.length,0,"A summary-only capture must not invent geometry");
+    assert.equal(empty.teamSize,null);
+    // Replays without context still have team counts from their position summary.
+    await db.query(`UPDATE norm_stats.replay_summaries SET context=context||'{"blue":3,"orange":3}'
+      WHERE capture=ANY($1::uuid[])`,[captures]);
+    assert.equal((await buildWalkthroughPage(db,guild)).matches.find(m=>m.id===header.id).teamSize,3);
+    const short = await buildWalkthroughMatch(db,guild,header.id);
+    assert.equal(short.teamSize,3);
+    assert.ok(short.roles.every(r=>r.spans.length===0),"A partial 3v3 frame cannot produce a solo role");
+    await db.query(`UPDATE norm_stats.replay_summaries SET context=context||'{"blue":2,"orange":2}'
+      WHERE capture=$1`,[captures[1]]);
+    assert.equal((await buildWalkthroughPage(db,guild)).matches.find(m=>m.id===header.id).teamSize,null);
+    assert.equal((await buildWalkthroughMatch(db,guild,header.id)).teamSize,null);
     const series=randomUUID(), game=randomUUID();
     await db.query(`INSERT INTO norm_stats.gameplay_series(guild_id,series_id,match_id,opened_at,team_size,expected)
       VALUES ($1,$2,'series',$3,1,$4)`,[guild,series,at(300),["walk-snow-0","walk-snow-1"]]);
@@ -106,6 +131,7 @@ export async function testWalkthrough(pool, {buildWalkthroughPage,buildWalkthrou
     }
     const selected=(await buildWalkthroughPage(db,guild)).matches.find(m=>m.source==="series");
     const seriesDetail=await buildWalkthroughMatch(db,guild,selected.id);
+    assert.deepEqual([selected.teamSize,seriesDetail.teamSize],[1,1]);
     assert.deepEqual(seriesDetail.players.map(p=>[p.name,p.team,p.linked]),[["atlas",0,true],["nova",1,true]]);
     assert.deepEqual(seriesDetail.frames[0].ball,[0,80,135]);
     assert.equal(await buildWalkthroughMatch(db,"neighbour-server",selected.id),null);

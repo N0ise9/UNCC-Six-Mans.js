@@ -10,6 +10,8 @@ const roster: WalkthroughCoachPlayer[] = [
   { id: "first", team: 0, linked: false },
   { id: "cover", team: 0, linked: false },
   { id: "opponent", team: 1, linked: false, tracked: true },
+  { id: "second", team: 1, linked: false },
+  { id: "third", team: 1, linked: false },
 ];
 const pos = (x: number, y: number): Point => [x, y, 18];
 const ball = (x: number, y: number): Point => [x, y, 93];
@@ -25,6 +27,7 @@ function farPost(step = 1) {
       car("player", pos(0, -2500)),
       car("first", pos(2490, -3200 - 80 * s)),
       car("opponent", pos(2450, -2900 - 80 * s)),
+      car("second", pos(-3300, 1200)),
     ],
   }));
 }
@@ -36,6 +39,8 @@ function steal() {
       car("first", pos(520, 2200 + s * 85)),
       car("cover", pos(-500, 400)),
       car("opponent", pos(3072, Math.min(4860, 4096 + (2.85 - s) * 410)), s < 3 ? 22 : 94),
+      car("second", pos(-3300, 1200)),
+      car("third", pos(-3100, 3150)),
     ],
   }));
 }
@@ -56,11 +61,13 @@ function demo() {
       car("first", pos(-710, 2100 + s * 260)),
       car("cover", pos(0, 400)),
       car("opponent", pos(50, 3990)),
+      car("second", pos(-3300, 1200)),
+      car("third", pos(3100, 3150)),
     ],
   }));
 }
-function options(source: Frame[], players = roster) {
-  return analyzeWalkthrough(players, source, []).flatMap((n) => n.options);
+function options(source: Frame[], players = roster, size = 3) {
+  return analyzeWalkthrough(players, source, [], true, size).flatMap((n) => n.options);
 }
 function mirror(source: Frame[]): Frame[] {
   const flip = (p: Point): Point => [-p[0], -p[1], p[2]];
@@ -72,20 +79,20 @@ describe("evidence for off-ball walkthrough routes", () => {
   it("uses the far post to avoid a teammate’s ball-side challenge on either side", () => {
     for (const cadence of [0.5, 1]) {
       const source = farPost(cadence);
-      const note = options(source).find((o) => /far post/i.test(o.label))!;
+      const note = options(source, roster, 2).find((o) => /far post/i.test(o.label))!;
       expect(note).toBeDefined();
       expect(note.path.at(-1)!.car[0]).toBeLessThan(-350);
       expect(note.path.at(-1)!.car[1]).toBeLessThan(-3700);
-      expect(options(mirror(source), opposite).some((o) => /far post/i.test(o.label))).toBe(true);
+      expect(options(mirror(source), opposite, 2).some((o) => /far post/i.test(o.label))).toBe(true);
     }
     const covered = farPost();
-    covered.forEach((f) => f.cars.push(car("cover", pos(-700, -4700))));
+    covered.forEach((f) => f.cars.push(car("cover", pos(-700, -4700)), car("third", pos(3100, 3150))));
     expect(options(covered).some((o) => /far post/i.test(o.label))).toBe(false);
     const goodRecovery = farPost();
     goodRecovery.forEach((f, i) => {
       f.cars[0].p = pos(-Math.min(780, 300 * i), -Math.min(4700, 2500 + 820 * i));
     });
-    expect(options(goodRecovery).some((o) => /far post/i.test(o.label))).toBe(false);
+    expect(options(goodRecovery, roster, 2).some((o) => /far post/i.test(o.label))).toBe(false);
   });
 
   it("prefers a nearby opponent corner pad en route to midfield only with a defensible pickup window", () => {
@@ -152,7 +159,7 @@ describe("evidence for off-ball walkthrough routes", () => {
       expect(options(variant).some((o) => /demolition/i.test(o.label))).toBe(false);
     }
     expect(
-      analyzeWalkthrough(roster, source, [{ t: 1150, label: "Kickoff" }]).some((n) =>
+      analyzeWalkthrough(roster, source, [{ t: 1150, label: "Kickoff" }], true, 3).some((n) =>
         n.options.some((o) => /demolition/i.test(o.label))
       )
     ).toBe(false);
@@ -163,19 +170,19 @@ describe("evidence for off-ball walkthrough routes", () => {
       steal().map((f, i) => ({
         ...f,
         cars: f.cars
-          .filter((c) => c.id !== "first")
+          .filter((c) => c.id !== "first" && c.id !== "third")
           .map((c) => (c.id === "player" ? { ...c, p: pos(2740, 5030 - i * 570) } : c)),
       }));
-    const note = options(doubles()).find((o) => /steal/i.test(o.label))!;
+    const note = options(doubles(), roster, 2).find((o) => /steal/i.test(o.label))!;
     expect(note?.target).toEqual({ label: "Corner boost", p: pos(3072, 4096) });
     expect(note.path.at(-1)!.car[1]).toBeLessThanOrEqual(5030 - 3.5 * 570 + 200);
     const detour = doubles();
     detour.forEach((f) => {
       f.cars[0].p[0] -= 900;
     });
-    expect(options(detour).some((o) => /steal/i.test(o.label))).toBe(false);
+    expect(options(detour, roster, 2).some((o) => /steal/i.test(o.label))).toBe(false);
     const noCover = doubles().map((f) => ({ ...f, cars: f.cars.filter((c) => c.id !== "cover") }));
-    expect(options(noCover).some((o) => /steal/i.test(o.label))).toBe(false);
+    expect(options(noCover, roster, 2).some((o) => /steal/i.test(o.label))).toBe(false);
   });
 
   it("resolves a plausible demo from one-second observations and rejects a teammate blocking the approach", () => {
@@ -194,14 +201,14 @@ describe("evidence for off-ball walkthrough routes", () => {
           car("first", pos(10, 2100 + 190 * s)),
           car("cover", pos(0, 350)),
           car("opponent", pos(750, 4070)),
+          car("second", pos(-3300, 1200)),
+          car("third", pos(3100, 3150)),
         ],
       }));
     const note = options(build()).find((o) => /demolition/i.test(o.label));
     expect(note?.target?.label).toBe("Possible demolition");
     const blocked = build();
-    blocked.forEach((f) => f.cars.push(car("extra", pos(-520, 3970))));
-    expect(
-      options(blocked, [...roster, { id: "extra", linked: false, team: 0 }]).some((o) => /demolition/i.test(o.label))
-    ).toBe(false);
+    blocked.forEach((f) => f.cars[5].p = pos(-520, 3970));
+    expect(options(blocked).some((o) => /demolition/i.test(o.label))).toBe(false);
   });
 });

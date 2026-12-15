@@ -6,6 +6,7 @@ import { WalkthroughTouches } from "./walkthroughTouches";
 import { analyzeRoleDecisions, reviewLastBack } from "./walkthroughRoleAnalysis";
 import { reviewRotations } from "./walkthroughRoles";
 import type { StoredContextCar } from "./walkthroughIdentity";
+import { WalkthroughFormat } from "./walkthroughFormat";
 
 type Point = [number, number, number | null];
 type Car = { id: string; p: Point; boost?: number };
@@ -74,6 +75,7 @@ function carAt(id: string, p: Point, boost: unknown): Car {
 }
 
 export class WalkthroughTimeline {
+  readonly format = new WalkthroughFormat();
   private readonly buckets = new Map<number, Bucket>();
   readonly players = new Map<string, Player>();
   private readonly markers = new Map<string, Marker>();
@@ -130,6 +132,8 @@ export class WalkthroughTimeline {
   }
   personal(t: number, f: CoachFrame, id: string, name: string, scope: string, secondary = false) {
     if (t < -1000 || t > this.durationMs + 1000) return;
+    this.format.observe(f.blue, f.orange);
+    this.format.observe(f.format, f.format, f.source === "live");
     if (f.arena && (!this.arena || this.arena === "Unknown")) this.arena = f.arena;
     this.player(id, name, f.side ?? null, true);
     this.touches.frame(t, f, id, scope);
@@ -199,6 +203,7 @@ export class WalkthroughTimeline {
   context(t: number, f: Context, id: string, name: string, scope: string,
     names: Map<string, {id:string;name:string}>, secondary = false) {
     if (t < -1000 || t > this.durationMs + 1000) return;
+    this.format.context(f);
     const frame = this.bucket(t),
       guests: Car[] = [];
     this.player(id, name, f.selfTeam, true);
@@ -327,21 +332,23 @@ export class WalkthroughTimeline {
     const standard = this.arena !== null && standardArenas.has(this.arena.toLowerCase());
     const stops = events.filter((e) =>
       /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label));
-    const roles = standard ? reviewRotations(players, frames, events, this.teamSize, this.sampleMs) : [];
+    const teamSize = this.teamSize ?? this.format.size;
+    const roles = standard ? reviewRotations(players, frames, events, teamSize, this.sampleMs) : [];
+    const touchQuality = this.touches.finish(players, [...stops, ...frames.filter(f => f.cut)], standard);
     return {
       arena: this.arena,
       events,
       frames,
-      lastBack: standard ? reviewLastBack(players, frames, events, this.teamSize, this.sampleMs) : [],
+      lastBack: standard ? reviewLastBack(players, frames, events, teamSize, this.sampleMs) : [],
       pads: standard ? standardPads : [...this.observedPads.values()],
       players,
-      roleAnalysis: analyzeRoleDecisions(players, frames, events, roles, this.teamSize, this.sampleMs),
+      roleAnalysis: analyzeRoleDecisions(players, frames, events, roles, teamSize, this.sampleMs),
       roles,
       sampleMs: this.sampleMs,
       standardPitch: standard,
-      suggestions: standard ? analyzeWalkthrough(players, frames, events, standard, this.teamSize) : [],
-      teamSize: this.teamSize,
-      touchQuality: this.touches.finish(players, [...stops, ...frames.filter((f) => f.cut)], standard),
+      suggestions: standard ? analyzeWalkthrough(players, frames, events, standard, teamSize, touchQuality) : [],
+      teamSize,
+      touchQuality,
     };
   }
 }

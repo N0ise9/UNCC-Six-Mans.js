@@ -211,6 +211,10 @@
             <button type="button" id="walk-retry" hidden>Try again</button>
           </section>
           <div id="walk-game" hidden>
+            <div class="walk-format" aria-live="polite">
+              <strong id="walk-format"></strong>
+              <span id="walk-format-hint"></span>
+            </div>
             <div id="walk-fields" class="walk-fields">
               <figure class="panel walk-field"><figcaption><h3>Top-down</h3></figcaption>
                 <canvas id="walk-top" role="img" aria-label="Top-down field at the playhead"></canvas></figure>
@@ -231,22 +235,21 @@
                   <select id="walk-preview-option"></select></label>
                 <output id="walk-clock" for="walk-seek" aria-live="off"></output>
                 <span id="walk-live-event" hidden></span>
-                <output id="walk-role-now" aria-live="off"></output>
                 <label for="walk-speed">Playback speed<select id="walk-speed"><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+              </div>
+              <div class="walk-perspective" id="walk-perspective">
+                <label for="walk-report-player">Reviewing<select id="walk-report-player"></select></label>
+                <output id="walk-role-now" for="walk-report-player walk-seek" aria-label="Detected role at playhead" aria-live="off"></output>
               </div>
               <p class="caption" id="walk-map-advice" aria-live="off" hidden></p>
               <div class="walk-timeline"><span class="walk-lane-label">Game events</span><div class="walk-marks" id="walk-events" role="group" aria-label="Game events"></div>
                 <label class="sr-only" for="walk-seek">Elapsed match time</label><input type="range" id="walk-seek" min="0" step="1" value="0">
                 <div class="walk-marks walk-coach-marks" id="walk-coach-marks" role="group" aria-label="Coaching points"></div><span class="walk-lane-label">Coaching</span></div>
               <details class="walk-moment-filters"><summary>Filter moments</summary>
-                <label for="walk-report-player">Linked player<select id="walk-report-player"></select></label>
               <div class="walk-report-filters">
-                <label for="walk-report-role">Role at the time<select id="walk-report-role">
-                  <option value="">All roles</option><option value="first">First to challenge</option>
-                  <option value="support">Second / support</option><option value="last">Last defender</option>
-                  <option value="solo">Solo</option><option value="unknown">Unclear</option></select></label>
+                <label for="walk-report-role">Role at the time<select id="walk-report-role"></select></label>
                 <label for="walk-report-skill">Skill<select id="walk-report-skill">
-                  <option value="">All skills</option><option value="ground">Ground challenges</option>
+                  <option value="">All skills</option><option value="ground">Ground play and shots</option>
                   <option value="air">Aerials and takeoff</option><option value="rotation">Rotation and coverage</option>
                   <option value="support">Support and passing</option><option value="resources">Demos and boost</option>
                   <option value="touches">Touch execution</option><option value="events">Recorded match events</option></select></label>
@@ -256,27 +259,29 @@
               <label for="walk-moment">Jump to a moment<select id="walk-moment"></select></label>
             </section>
             <section id="walk-decision-panel" class="panel walk-review" aria-labelledby="walk-coaching-title">
-              <h3 id="walk-coaching-title">Decision review</h3>
+              <h3 id="walk-coaching-title" tabindex="-1">Decision review</h3>
               <p id="walk-coach-note" class="caption"></p>
               <div id="walk-role-edit" hidden>
-                <label for="walk-role-choice">Role for this decision<select id="walk-role-choice">
-                  <option value="">Use detected role</option><option value="first">First player</option>
-                  <option value="support">Second / support</option><option value="last">Last defender</option>
-                </select></label>
-                <p class="caption">Changes this decision's coaching in this tab, not the replay or measured rotations.</p>
                 <div id="walk-role-tip" aria-live="polite"></div>
+                <div id="walk-role-picker">
+                  <label for="walk-role-choice">Role for this decision<select id="walk-role-choice"></select></label>
+                  <p class="caption">Changes the advice for this moment in this tab. Measured rotations stay the same.</p>
+                </div>
               </div>
+              <details id="walk-advanced" hidden>
+                <summary>Closer look</summary>
+                <div id="walk-advanced-notes"></div>
+              </details>
               <div id="walk-options"></div>
             </section>
             <details class="panel walk-coach-report" id="walk-coach-report" hidden>
               <summary id="walk-report-title">Match coaching summary</summary>
-              <p class="caption">Role decisions, rotation handoffs, and practice ideas for the selected player.</p>
               <div id="walk-role-workups"></div>
               <details id="walk-last-back"><summary>Last-back decisions and practice</summary>
               <p id="walk-report-summary" aria-live="polite"></p>
               <div id="walk-report-examples" class="walk-report-examples"></div>
               <div id="walk-report-practice"><h4>Your next five matches</h4>
-                <p>When you’re last back, stay goal-side until a teammate gets behind you or the opponent lets the ball get away.</p>
+                <p>When you’re last back, check the direct shot first. Block an immediate threat. If you have time, stay between the ball and your goal and watch for a loose touch or a teammate returning to cover.</p>
                 <button id="walk-report-log" class="subtle" type="button">Count this match</button>
                 <p id="walk-report-progress" class="caption" aria-live="polite"></p></div>
               </details>

@@ -285,11 +285,11 @@ namespace NormCompanion
         private int samplesInWindow;
         private string sessionId;
         private string replayMatchKey;
-        private int? replayClock;
-        private bool replayPaused, replayCountdown, replayTraining, reportedReplayMatch;
+        private int? replayClock, candidateClock;
+        private bool replayPaused, replayCountdown, witnessedKickoff, skipEvents;
         private long clockAdvancedAt = -10000;
         private int sequence;
-        private bool ended, historyReplay;
+        private bool ended, historyReplay, goalReplay, postGame;
         internal Func<string,Guid,DateTime?,SeriesScope[]> SeriesScopes;
         internal Action<string,int,Json,string> SeriesFrame;
         internal Func<string,long> ContextGeneration;
@@ -298,7 +298,6 @@ namespace NormCompanion
         private readonly string[][] contextSeats = {new string[8],new string[8]};
         private DateTime gameStarted, nextSeriesFrame;
         private bool witnessedSeriesStart;
-        private bool sentFinalSeriesScore;
         private FileStream file;
         private StreamWriter writer;
 
@@ -324,6 +323,26 @@ namespace NormCompanion
             if (writer != null && owner != selected) Finish("identity-changed", null, received);
 
             string guid = Text(data, "MatchGuid");
+            Guid parsed;
+            if (guid != null && guid != sourceGuid && Guid.TryParse(guid, out parsed))
+                guid = parsed == Guid.Empty ? null : parsed.ToString("N");
+            // Loading a saved game can change the GUID before MatchDestroyed. Handle the
+            // playback boundary before filtering stale events from the previous match.
+            if (kind == "ReplayCreated")
+            {
+                Finish("replay-playback", null, received);
+                Reset(guid);
+                historyReplay = true;
+                status("Watching a saved replay. Waiting for a live match.");
+                return;
+            }
+            // Seeking can recreate the teams of the same historical game.
+            if (historyReplay && kind == "MatchCreated" &&
+                (guid == sourceGuid || (!ended && (guid == null || sourceGuid == null))))
+            {
+                if (guid != null) sourceGuid = guid;
+                return;
+            }
             if (kind == "MatchCreated" || (kind == "UpdateState" && guid != null && sourceGuid != null && guid != sourceGuid))
             {
                 Finish("match-changed", null, received);
@@ -336,17 +355,17 @@ namespace NormCompanion
             if (kind == "MatchDestroyed")
             {
                 Finish("left-match", null, received);
+                bool knownReplay = historyReplay && sourceGuid != null;
                 Reset(sourceGuid);
+                historyReplay = knownReplay;
                 ended = true;
                 return;
             }
-            if (kind == "ReplayCreated")
-            {
-                Finish("replay-playback", null, received);
-                historyReplay = true;
-            }
             if (historyReplay) return;
             // These transitions arrive before the next UpdateState (or with no following updates at all).
+            if (kind == "MatchInitialized" || kind == "CountdownBegin" || kind == "RoundStarted") witnessedKickoff = true;
+            if (kind == "GoalReplayStart") { goalReplay = true; SuspendCapture(); return; }
+            if (kind == "GoalReplayEnd" || kind == "CountdownBegin" || kind == "RoundStarted") goalReplay = false;
             if (kind == "CountdownBegin" || kind == "GoalScored")
             {
                 replayCountdown = true;
@@ -355,7 +374,7 @@ namespace NormCompanion
             else if (kind == "RoundStarted") replayCountdown = false;
             else if (kind == "MatchPaused") { replayPaused = true; SuspendReplaySave(); }
             else if (kind == "MatchUnpaused") replayPaused = false;
-            else if (kind == "PodiumStart") { replayPaused = true; SuspendReplaySave(); }
+            else if (kind == "PodiumStart") { postGame = true; SuspendCapture(); }
             if (kind == "UpdateState") { State(data, selected, received); return; }
             if (kind == "MatchEnded")
             {
@@ -363,7 +382,7 @@ namespace NormCompanion
                 ended = true;
                 return;
             }
-            if (writer == null) return;
+            if (writer == null || postGame) return;
             if (kind == "PlayerLeft" && SamePlayer(owner, Text(data, "PrimaryId")))
             {
                 SetRoster(roster.Where(p => !SamePlayer(owner, p.Id)).ToArray());
@@ -371,7 +390,7 @@ namespace NormCompanion
                 ended = true;
                 return;
             }
-            if (ended) return;
+            if (ended || (skipEvents && kind != "CountdownBegin" && kind != "RoundStarted")) return;
             var row = new Json();
             switch (kind)
             {
@@ -436,23 +455,58 @@ namespace NormCompanion
                 nextRosterRefresh = now + 250;
             }
             var game = Object(data, "Game");
-            int? playlist = Integer(game, "PlaylistId", 0, int.MaxValue);
-            // Training, custom training editor and custom training. Keep this state across sparse ticks.
-            if (playlist.HasValue) replayTraining = playlist == 9 || playlist == 20 || playlist == 21;
+            int? playlist = Integer(game, "PlaylistId", 1, int.MaxValue);
+            // Training, workshop, custom training editor, custom training and online free play.
+            // Online free play can have players on both teams and a running clock.
+            if (playlist == 9 || playlist == 19 || playlist == 20 || playlist == 21 || playlist == 73)
+            {
+                if (writer != null) { Finish("match-changed", null, received); Reset(null); }
+                witnessedKickoff = false;
+                SuspendCapture();
+                status("Practice session. Waiting for a live match.");
+                return;
+            }
+            if (ended || postGame) return;
+            // A reconnect can miss ReplayCreated. Frame and Elapsed are replay-only
+            // fields. Keep a real match open across goal replays without recording
+            // their samples, temporarily empty rosters or duplicate action events.
+            if (goalReplay || Flag(game, "bReplay") != false || Value(game, "Frame") != null || Value(game, "Elapsed") != null)
+            {
+                SuspendCapture();
+                return;
+            }
             var matches = players.Where(p => SamePlayer(selected, Text(p, "PrimaryId"))).ToArray();
             if (matches.Length != 1)
             {
-                SuspendReplaySave();
+                SuspendCapture();
                 if (writer != null) { Finish("player-absent", null, received); ended = true; }
                 status(String.IsNullOrEmpty(selected) ? "Select yourself from the Rocket League roster." : "Waiting for your player in a match.");
                 return;
             }
-            // A feed connection or seek can start in the middle of replay playback
-            // without delivering ReplayCreated. Wait for live play before opening a file.
-            if (ended || (writer == null && (Flag(game, "bHasWinner") == true || Flag(game, "bReplay") == true))) return;
             var player = matches[0];
+            ownerName = Text(player, "Name");
+            ownerShortcut = Integer(player, "Shortcut", 0, 255);
+            ownerTeam = Integer(player, "TeamNum", 0, 1);
+            if (players.Count(MatchesOwnerTuple) != 1) ownerShortcut = null;
+            int? seconds = Integer(game, "TimeSeconds", 0, 86400);
+            bool? hasWinner = Flag(game, "bHasWinner");
+            if (!playlist.HasValue || !seconds.HasValue || !hasWinner.HasValue ||
+                !PlayingMatch(game, player, players, selected, hasWinner.Value))
+            {
+                SuspendCapture();
+                if (writer == null) status("Waiting for your player in a live match.");
+                return;
+            }
             if (writer == null)
             {
+                // MatchCreated also fires in waiting rooms. Start on a witnessed
+                // kickoff or, when joining mid-game, a ticking regulation or OT clock.
+                if (!witnessedKickoff && !ClockAdvanced(candidateClock, seconds.Value))
+                {
+                    candidateClock = seconds;
+                    status("Waiting for kickoff or a running match clock.");
+                    return;
+                }
                 Directory.CreateDirectory(directory);
                 sessionId = Guid.NewGuid().ToString("D");
                 foreach (var seats in contextSeats) Array.Clear(seats,0,seats.Length);
@@ -468,22 +522,14 @@ namespace NormCompanion
                 replayMatchKey = gameKey ?? sessionId;
                 if (gameKey != null) start["gameKey"] = gameKey;
                 Write("start", start, received);
+                if (replayMatchSeen != null) replayMatchSeen(owner, replayMatchKey);
                 status(gameKey == null && !String.IsNullOrWhiteSpace(sourceGuid)
                     ? "Recording locally. Reconnected matches cannot currently be identified."
                     : "Recording your Rocket League stats locally.");
             }
-            ownerName = Text(player, "Name");
-            ownerShortcut = Integer(player, "Shortcut", 0, 255);
-            ownerTeam = Integer(player, "TeamNum", 0, 1);
+            skipEvents = false;
             actorAt = clock.ElapsedMilliseconds;
-            if (players.Count(MatchesOwnerTuple) != 1) ownerShortcut = null;
-            if (replayMatchSeen != null && !reportedReplayMatch && ownerTeam.HasValue && playlist.HasValue &&
-                !replayTraining && Flag(game, "bReplay") == false && Flag(game, "bHasWinner") == false)
-            {
-                reportedReplayMatch = true;
-                replayMatchSeen(owner, replayMatchKey);
-            }
-            ObserveReplaySave(game, player, now);
+            ObserveReplaySave(player, seconds.Value, hasWinner.Value, now);
 
             var self = ProjectCar(player);
             var context = new Json();
@@ -504,7 +550,7 @@ namespace NormCompanion
                 var score = Integer(team, "Score", 0, 100000);
                 if (side.HasValue && score.HasValue) context[side.Value == 0 ? "blueScore" : "orangeScore"] = score.Value;
             }
-            // The exporter sets the rate. Preserve every received state, including frames delivered together.
+            // Preserve every eligible state, including frames delivered together.
             Write("sample", new Json { { "self", self }, { "game", context } }, received);
             int contextSecond = (int)Math.Floor((received-gameStarted).TotalSeconds);
             if (ContextFrame!=null && ContextGeneration!=null && contextSecond>=0 && contextSecond<=86400 && contextSecond>lastContextSecond)
@@ -513,17 +559,17 @@ namespace NormCompanion
                 long generation=ContextGeneration(owner);
                 var completeRoster=Value(data,"Players") as object[];
                 if (generation>0 && completeRoster!=null && completeRoster.Length==players.Length &&
-                    Flag(game,"bReplay")!=true && !historyReplay && !replayPaused && !replayCountdown && Flag(game,"bHasWinner")!=true)
+                    !replayPaused && !replayCountdown && !hasWinner.Value)
                     RecordPlayerContext(players,player,ball,received,contextSecond,generation);
             }
-            bool finalScore = Flag(game,"bHasWinner") == true;
-            if (SeriesScopes != null && SeriesFrame != null && (received >= nextSeriesFrame || (finalScore && !sentFinalSeriesScore)))
+            // Keep one final scoreboard, then wait for MatchEnded to confirm the finish.
+            postGame = hasWinner.Value;
+            if (SeriesScopes != null && SeriesFrame != null && (received >= nextSeriesFrame || postGame))
             {
                 nextSeriesFrame = received.AddSeconds(1);
-                sentFinalSeriesScore = finalScore;
                 var all = Value(data,"Players") as object[];
                 if (all != null && all.Length == players.Length)
-                    RecordSeriesFrame(players,context,ball,received,finalScore);
+                    RecordSeriesFrame(players,context,ball,received,postGame);
             }
             samplesInWindow++;
             if (actorAt - rateWindow >= 2000)
@@ -533,6 +579,17 @@ namespace NormCompanion
                 rateWindow = actorAt;
                 samplesInWindow = 0;
             }
+        }
+
+        private bool PlayingMatch(Json game, Json player, Json[] players, string selected, bool hasWinner)
+        {
+            if (!ownerTeam.HasValue) return false;
+            // An opponent may already have left by the time a forfeit is reported.
+            if (hasWinner) return writer != null;
+            if (Flag(game, "bHasTarget") == true && !AllowsPlayerTarget(Object(game, "Target"), selected)) return false;
+            if (player.ContainsKey("bHasCar") && Flag(player, "bHasCar") != true &&
+                (writer == null || Flag(player, "bDemolished") != true)) return false;
+            return players.Any(p => Integer(p, "TeamNum", 0, 1) == 1 - ownerTeam.Value);
         }
 
         private static Json ProjectCar(Json player)
@@ -659,6 +716,13 @@ namespace NormCompanion
             ContextFrame(sessionId,record,owner,generation);
         }
 
+        private void SuspendCapture()
+        {
+            candidateClock = null;
+            skipEvents = true;
+            SuspendReplaySave();
+        }
+
         private void SuspendReplaySave()
         {
             replayClock = null;
@@ -666,35 +730,34 @@ namespace NormCompanion
             if (replaySaveWindow != null) replaySaveWindow(null, null);
         }
 
-        private void ObserveReplaySave(Json game, Json player, long now)
+        private static bool ClockAdvanced(int? previous, int seconds)
+        {
+            return previous.HasValue && seconds != previous && Math.Abs(seconds - previous.Value) <= 2;
+        }
+
+        private void ObserveReplaySave(Json player, int seconds, bool hasWinner, long now)
         {
             if (replaySaveWindow == null) return;
-            int? seconds = Integer(game, "TimeSeconds", 0, 86400);
-            // Player POV can omit the spectator-only bHasCar field. State() has already
-            // matched exactly one roster entry to the paired account; require an active
-            // team, a live advancing clock and the correct camera target in both formats.
-            if (replayTraining || replayPaused || replayCountdown || !ownerTeam.HasValue ||
-                (player.ContainsKey("bHasCar") && Flag(player, "bHasCar") != true) || Flag(player, "bDemolished") == true ||
-                Flag(game, "bReplay") != false || Flag(game, "bHasWinner") != false ||
-                !seconds.HasValue || (Flag(game, "bHasTarget") == true && !AllowsReplayTarget(Object(game, "Target"))))
+            // Player POV can omit the spectator-only bHasCar field.
+            if (replayPaused || replayCountdown || hasWinner ||
+                (player.ContainsKey("bHasCar") && Flag(player, "bHasCar") != true) || Flag(player, "bDemolished") == true)
             {
                 SuspendReplaySave();
                 return;
             }
             // An advancing match clock distinguishes play from lobby, kickoff, paused or frozen frames.
             // This also works when a reconnect misses RoundStarted and during a count-up overtime.
-            if (replayClock.HasValue && seconds != replayClock && Math.Abs(seconds.Value - replayClock.Value) <= 2)
-                clockAdvancedAt = now;
+            if (ClockAdvanced(replayClock, seconds)) clockAdvancedAt = now;
             replayClock = seconds;
             if (now - clockAdvancedAt <= 1500) replaySaveWindow(owner, replayMatchKey);
             else replaySaveWindow(null, null);
         }
 
-        private bool AllowsReplayTarget(Json target)
+        private bool AllowsPlayerTarget(Json target, string selected)
         {
             if (target == null || !ownerShortcut.HasValue) return false;
             bool noId = !target.ContainsKey("PrimaryId") || object.Equals(Value(target, "PrimaryId"), "");
-            if (MatchesOwnerTuple(target)) return noId || SamePlayer(owner, Text(target, "PrimaryId"));
+            if (MatchesOwnerTuple(target)) return noId || SamePlayer(selected, Text(target, "PrimaryId"));
             // The Stats API uses empty name and zero shortcut/team when there is no spectator target.
             // Only accept that explicit tuple with the unique owner established by State().
             return noId && object.Equals(Value(target, "Name"), "") &&
@@ -742,19 +805,16 @@ namespace NormCompanion
             witnessedSeriesStart = false;
             nextSeriesFrame = default(DateTime);
             lastContextSecond = -1;
-            sentFinalSeriesScore = false;
-            ended = false;
-            historyReplay = false;
-            replayPaused = replayCountdown = replayTraining = false;
-            SuspendReplaySave();
+            ended = historyReplay = goalReplay = postGame = false;
+            replayPaused = replayCountdown = witnessedKickoff = false;
+            SuspendCapture();
             nextRosterRefresh = 0;
             SetRoster(new RosterPlayer[0]);
         }
 
         internal void Finish(string reason, int? winner, DateTime? arrival = null)
         {
-            reportedReplayMatch = false;
-            SuspendReplaySave();
+            SuspendCapture();
             if (writer == null) return;
             try
             {
