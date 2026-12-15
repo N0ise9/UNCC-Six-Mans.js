@@ -5,6 +5,10 @@ import zlib from "node:zlib";
 import { build } from "esbuild";
 import { rootDirectory, seaDirectory } from "./norm-release-paths.mjs";
 
+const releaseNodeVersion = fs.readFileSync(path.join(rootDirectory, ".node-version"), "utf8").trim();
+if (process.versions.node !== releaseNodeVersion) {
+  throw new Error("Use Node " + releaseNodeVersion + " to build the Norm executable.");
+}
 const seaAssetsDirectory = path.resolve(seaDirectory, "assets");
 const prismaStudioAssetDirectory = path.resolve(seaAssetsDirectory, "prisma-studio");
 const runtimeFileAssetDirectory = path.resolve(seaAssetsDirectory, "runtime-files");
@@ -28,7 +32,7 @@ await build({
   legalComments: "none",
   outfile: bundledScriptPath,
   platform: "node",
-  target: "node24.14",
+  target: "node" + releaseNodeVersion,
 });
 
 fs.writeFileSync(

@@ -5,6 +5,10 @@ import { createRequire } from "node:module";
 import { rcedit } from "rcedit";
 import { packageDirectory, rootDirectory, seaDirectory } from "./norm-release-paths.mjs";
 
+const releaseNodeVersion = fs.readFileSync(path.join(rootDirectory, ".node-version"), "utf8").trim();
+if (process.versions.node !== releaseNodeVersion) {
+  throw new Error("Use Node " + releaseNodeVersion + " to package the Norm executable.");
+}
 const require = createRequire(import.meta.url);
 const packageJson = require("../package.json");
 const seaConfigPath = path.resolve(seaDirectory, "sea-config.json");
