@@ -10,6 +10,9 @@ import { learnMatch, type MatchSample } from "./walkthroughLearningSamples";
 import { WalkthroughCounterLearning } from "./walkthroughCounterLearning";
 import type { StoredContextCar } from "./walkthroughIdentity";
 import { WalkthroughFormat } from "./walkthroughFormat";
+import { learnMotion } from "./walkthroughForecast";
+import { reviewSequences } from "./walkthroughSequences";
+import { attachDecisionStates } from "./walkthroughOutcomes";
 
 type Point = [number, number, number | null];
 type Car = WalkthroughCoachFrame["cars"][number];
@@ -322,7 +325,8 @@ export class WalkthroughTimeline {
     ] as const)
       if (typeof game[key] === "number") this.counters(t, key, { Goals: game[key] }, side);
   }
-  finish(historyOnly = false, observe?: (samples: MatchSample[]) => void) {
+  finish(historyOnly = false, observe?: (samples: MatchSample[]) => void,
+    inspect?: (frames: WalkthroughCoachFrame[], evidence: Marker[]) => void) {
     const frames: Frame[] = [];
     const used = new Set<string>();
     const teamSize = this.teamSize ?? this.format.size;
@@ -414,9 +418,21 @@ export class WalkthroughTimeline {
       /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label));
     const roles = standard && !historyOnly ? reviewRotations(players, frames, events, teamSize, this.sampleMs) : [];
     const touchQuality = this.touches.finish(players, [...stops, ...frames.filter(f => f.cut)], standard);
+    const suggestions = standard && !historyOnly
+      ? analyzeWalkthrough(players, frames, events, standard, teamSize, touchQuality, this.sampleMs) : [];
+    const evidence = [...events, ...this.shotIntervals];
+    const samples = standard && (observe || !historyOnly)
+      ? learnMatch(players, frames, evidence, teamSize, this.sampleMs, touchQuality) : [];
+    const sequences = standard
+      ? reviewSequences(players, frames, evidence, teamSize, this.sampleMs, samples, suggestions, historyOnly) : [];
+    if (standard && !historyOnly) inspect?.(frames, evidence);
     if (observe && (standard || (missingArena && !this.nonstandardArena))) {
-      const samples = standard ?
-        learnMatch(players, frames, [...events, ...this.shotIntervals], teamSize, this.sampleMs, touchQuality) : [];
+      if (historyOnly && samples.length) {
+        attachDecisionStates(players, frames, teamSize, samples);
+        // A single anonymous summary covers the field, even with multiple linked players.
+        const motion = learnMotion(players, frames, evidence, teamSize, this.sampleMs);
+        if (motion) samples[0].motion = motion;
+      }
       for (const [playerId, counters] of this.counterLearning.finish(this.players, teamSize, !missingArena, stops)) {
         const sample = samples.find(s => s.playerId === playerId);
         if (sample) sample.counters = counters;
@@ -439,9 +455,9 @@ export class WalkthroughTimeline {
         analyzeRoleDecisions(players, frames, events, roles, teamSize, this.sampleMs, touchQuality),
       roles,
       sampleMs: this.sampleMs,
+      sequences,
       standardPitch: standard,
-      suggestions: standard && !historyOnly
-        ? analyzeWalkthrough(players, frames, events, standard, teamSize, touchQuality, this.sampleMs) : [],
+      suggestions,
       teamSize,
       touchQuality,
     };

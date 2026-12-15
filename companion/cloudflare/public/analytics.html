@@ -42,8 +42,8 @@
         <p id="scope-note" class="scope-note" hidden></p>
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
-          <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
           <button type="button" data-view="walkthrough" aria-controls="walkthrough" aria-pressed="false" hidden>Match walkthrough</button>
+          <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
           <button type="button" data-view="series" aria-controls="series" aria-pressed="false">Series Gameplay</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
           <button type="button" data-view="field" aria-controls="field" aria-pressed="false">Field map</button>
@@ -257,7 +257,7 @@
                   <option value="air">Aerials and takeoff</option><option value="rotation">Rotation and coverage</option>
                   <option value="team">Team decisions</option><option value="support">Support and passing</option>
                   <option value="resources">Demos and boost</option>
-                  <option value="touches">Touch execution</option><option value="events">Recorded match events</option></select></label>
+                  <option value="events">Recorded match events</option></select></label>
               </div>
                 <p id="walk-report-tactics" class="caption" aria-live="polite"></p>
               </details>
@@ -278,6 +278,12 @@
                 <p id="walk-recorded-choice"></p>
                 <dl id="walk-observations"></dl>
               </section>
+              <details id="walk-sequence" hidden>
+                <summary id="walk-sequence-title"></summary>
+                <ol id="walk-steps"></ol>
+                <p id="walk-lesson"></p>
+              </details>
+              <section id="walk-insight" aria-label="Decision coaching" hidden></section>
               <section id="walk-history" aria-labelledby="walk-history-title" hidden>
                 <h4 id="walk-history-title">Earlier matches</h4>
                 <p id="walk-history-note"></p>
@@ -301,22 +307,6 @@
                 <p id="walk-report-progress" class="caption" aria-live="polite"></p></div>
               </details>
             </details>
-            <section class="panel" id="walk-quality" aria-labelledby="walk-quality-title" hidden>
-              <div class="panel-heading"><div><h3 id="walk-quality-title">Ball touch quality</h3>
-                <p class="caption">Each graded touch counts once in the player’s average. Select a touch to see what happened.</p></div>
-                <label for="walk-touch-player">Linked player<select id="walk-touch-player"></select></label></div>
-              <div class="walk-touch-score"><strong id="walk-touch-average"></strong><span id="walk-touch-count" class="caption"></span></div>
-              <div class="walk-touch-review" id="walk-touch-controls">
-                <label for="walk-touch">Recorded touch<select id="walk-touch"></select></label>
-                <button type="button" id="walk-touch-seek">Jump to touch</button>
-              </div>
-              <p id="walk-touch-reason" aria-live="polite" class="caption"></p>
-              <details class="walk-grade-guide"><summary>How touches are graded</summary>
-                <p>A shot credited with a goal scores 100, a credited save 85, and a credited shot 75. For other touches, Norm starts at 50 when it can see an outcome. The next touch adds 12 if your team gets it or subtracts 8 if the opponent does.</p>
-                <p>One adjustment can come from the ball’s path in the first second. A clear at least 9 m upfield from the defensive third adds 24. Moving the ball wide out of the central goal area adds 18. A gain of at least 9 m followed by a friendly touch adds 10. Sending it at least 9 m back into your central goal lane before an opponent’s touch subtracts 16.</p>
-                <p>The match average uses only graded touches. An ungraded touch means the recording showed contact but too little of its outcome.</p>
-              </details>
-            </section>
           </div>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>

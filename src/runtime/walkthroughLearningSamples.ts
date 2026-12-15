@@ -7,6 +7,9 @@ import { goalLaneOffset, nearGround, type ReplayRole, reviewContext, roleSituati
   from "./walkthroughRoles";
 import type { TouchReview } from "./walkthroughTouches";
 import type { CounterSample } from "./walkthroughCounterLearning";
+import type { MotionSample } from "./walkthroughForecast";
+import type { LongResult } from "./walkthroughSequences";
+import type { DecisionState } from "./walkthroughOutcomes";
 
 export type Scenario = "onBall" | "pressure" | "teammatePush" | "support";
 export type Choice = "keepClose" | "release" | "closeDown" | "hold" | "push" | "cover";
@@ -17,12 +20,15 @@ export type Observation = {
   choice: Choice;
   outcome: "positive" | "negative" | "neutral";
   confirmed?: true;
+  followUp?: LongResult;
+  state?: DecisionState;
 };
 export type MatchSample = {
   playerId: string;
   tempo: number | null;
   observations: Observation[];
   counters?: CounterSample;
+  motion?: MotionSample;
 };
 
 type State = NonNullable<ReturnType<typeof roleSituation>>;
@@ -38,7 +44,7 @@ const toward = (from: Point, to: Point, target: Point) => {
 
 // Only what was observable at t. In particular, neither the next touch nor a
 // future role span can turn a contested ball into an uncontested opportunity.
-function situation(before: State, now: State, sign: number): Scenario | undefined {
+export function situation(before: State, now: State, sign: number): Scenario | undefined {
   const { ball, me, team, opponents } = now;
   if (!nearGround(me.p) || !nearGround(ball)) return;
   const mine = contactDistance(me.p, ball), mate = nearest(team, ball), enemy = nearest(opponents, ball);
@@ -63,7 +69,8 @@ function situation(before: State, now: State, sign: number): Scenario | undefine
 
 // Describe the player's movement over the first beat. Closing distance just
 // because the ball comes to a stationary car is not a push or a challenge.
-function action(scenario: Scenario, now: State, next: State, sign: number, touched: boolean): Choice | undefined {
+export function action(scenario: Scenario, now: State, next: State, sign: number,
+  touched: boolean): Choice | undefined {
   const { ball, me } = now;
   const p = next.me.p, approach = toward(me.p, p, ball);
   if (scenario === "onBall") {

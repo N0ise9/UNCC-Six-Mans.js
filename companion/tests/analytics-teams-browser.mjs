@@ -88,6 +88,7 @@ const seriesGameplay = [{id:"active",opened:reviewedAt,closed:null,teamSize:2,
 const snapshot = { version:1,walkthrough:true,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,seriesGameplay,seriesCount:1,
   generatedAt:"2026-12-08T12:00:00Z",players };
 const refreshed = structuredClone(snapshot);
+delete refreshed.walkthrough;
 refreshed.generatedAt = "2026-12-08T12:06:00Z";
 refreshed.players[0].styles.all.lowBoostPercent = 55;
 refreshed.players[0].styles.all.boostAverage = 30;
@@ -132,13 +133,21 @@ function walkthroughFixture(item) {
   if (item!=="game/winter" && item!=="game/doubles") throw Error("Unexpected walkthrough fixture request");
   // Older reports can have an extra support role for doubles. The UI must ignore it.
   const meta=item==="game/doubles" ? {...recordings[2],teamSize:2} : recordings[0];
+  const sequence=meta.teamSize===3 ? {playerId:"one",start:1000,end:7000,title:"From defense to a goal",steps:[
+    {t:1000,text:"The ball was in your end. An opponent had the shortest route to the ball by distance. You were between the ball and your goal."},
+    {t:3000,text:"You covered the near post."},
+    {t:7000,text:"Your teammate scored from midfield."}],lesson:"Your cover gave your teammate room to move."} : undefined;
   return {...detail,...meta,frames,standardPitch:true,pads:[{x:3072,y:4096,large:true}],
+    sequences:sequence ? [sequence,{...sequence,playerId:"two",title:"Another player’s play"},
+      {...sequence,playerId:"anon",title:"Not linked"}] : undefined,
     learning:meta.teamSize===3 ? [
       {playerId:"two",games:0,liveGames:0,replayGames:0,seriesGames:0,patterns:[]},
       {playerId:"three",games:4,patterns:[]},
       {playerId:"one",games:7,liveGames:2,replayGames:4,seriesGames:1,
         counterGames:1,counterSummary:"You scored on 2 of 8 shots.",
         level:"You usually played at a steady pace.",focus:"Check for cover before leaving the goal.",
+        progression:{title:"First touches under pressure",detail:"Your team kept the next touch in 8 of 12 recent plays, up from 4 of 12.",
+          next:"Watch for the second defender."},validation:"The estimates were checked on 20 later plays.",
         patterns:[{title:"Covering the middle",detail:"You stayed between the ball and goal in 5 of 8 plays.",
           next:"Check for cover before leaving the goal."},
           {title:"First touches",detail:"Your team reached 9 of 12 follow-ups.",next:"Watch for the second defender."}]},
@@ -175,6 +184,10 @@ function walkthroughFixture(item) {
         decision:"shot",guide:{label:"Shooting lane",p:[0,4600,20]}}
     },tactic:"cover",detail:"A teammate can reach the ball first.",advanced:"Check your approach angle.",
       history:meta.teamSize===3 ? "You stayed between the ball and goal in 5 of 8 earlier plays." : undefined,
+      sequence,insight:meta.teamSize===3 ? {forecast:"The nearest opponent may turn away from the ball (68%).",
+        alternatives:[{action:"Stay near the post",detail:"You could cover the direct shot."},
+          {action:"Move out",detail:"You could leave the center open."}],
+        takeaway:"Wait for a heavy touch before moving out.",basis:"Similar situations in earlier matches."} : undefined,
       evidence:meta.teamSize===3 ? {before:"An opponent moved down the wing.",at:"You were near the middle.",
         after:"The ball came across the goal."} : undefined,
       options:[{label:"Defend the near post",tactic:"cover",
@@ -209,8 +222,22 @@ async function check(expectedTeams) {
   try {
     await waitForDashboard();
     const change = (el,val) => { el.value = val; el.dispatchEvent(new Event("change",{bubbles:true})); };
+    verify([...document.querySelectorAll("[data-view]")].slice(0,3).map(el=>el.dataset.view).join("/")==="overview/walkthrough/coaching",
+      "Match walkthrough follows Overview and precedes Replay review");
     document.querySelector('[data-view="walkthrough"]').click();
     const walk=id=>byId("walk-"+id);
+    // Step past a marker without relying on wall-clock animation timing.
+    function withPlayback(run) {
+      const raf=window.requestAnimationFrame;
+      let frame;
+      try {
+        window.requestAnimationFrame=callback=>{frame=callback;return -1;};
+        walk("play").click();frame(0);run(ms=>frame(ms));
+      } finally {
+        if (walk("play").textContent==="Pause") walk("play").click();
+        window.requestAnimationFrame=raf;
+      }
+    }
     const waitForWalk = ready => new Promise(resolve=>{
       if (ready()) return resolve();
       const obs=new MutationObserver(()=>{if(ready()){obs.disconnect();resolve();}});
@@ -234,6 +261,24 @@ async function check(expectedTeams) {
     verify(walk("seek").value==="3000" && walk("coaching-title").textContent.includes("Finisher"),"coaching marker selects linked player's decision");
     verify(!walk("history").hidden && walk("history-note").innerText.includes("5 of 8 earlier plays") &&
       !walk("evidence").innerText.includes("earlier plays"),"earlier play history is separate from this game's observations");
+    const insight=walk("insight"),sequence=walk("sequence"),steps=walk("steps");
+    const [stay,moveOut]=[...insight.querySelectorAll("dl>div")].map(el=>el.getBoundingClientRect());
+    verify(!insight.hidden && insight.innerText.includes("Estimate from similar plays") && insight.innerText.includes("68%") &&
+      !walk("evidence").innerText.includes("68%") && insight.innerText.includes("Wait for a heavy touch") &&
+      insight.innerText.includes("Stay near the post") && insight.innerText.includes("leave the center open") &&
+      (innerWidth<700 ? stay.bottom<=moveOut.top : stay.right<=moveOut.left) && document.documentElement.scrollWidth<=innerWidth,
+      "estimates and tradeoffs are separate from recorded facts, side by side on desktop and stacked on mobile");
+    const basis=insight.querySelector("details");
+    verify(!basis.open && basis.textContent.includes("Similar situations in earlier matches."),"estimate basis available on demand");
+    verify(!sequence.hidden && !sequence.open && sequence.innerText.includes("From defense to a goal") &&
+      steps.childElementCount===3 && steps.querySelector("[aria-current=step]").textContent.includes("0:03"),
+      "a decision links one collapsed key play with the current step marked");
+    sequence.open=true;steps.querySelector("button").click();
+    verify(walk("seek").value==="1000" && walk("moment").value==="c0" &&
+      steps.querySelector("[aria-current=step]").textContent.includes("0:01") &&
+      !walk("lesson").textContent && document.documentElement.scrollWidth<=innerWidth,
+      "reviewing the lead-up preserves the selected decision without adding competing advice");
+    steps.querySelectorAll("button")[1].click();
     verify(walk("coach-marks").childElementCount===2 && !walk("advanced").hidden && !walk("advanced").open &&
       walk("advanced-notes").textContent==="Check your approach angle." && !walk("role-tip").textContent &&
       walk("preview-option").options.length===1 && !walk("options").textContent.includes("Shooting lane") &&
@@ -273,15 +318,11 @@ async function check(expectedTeams) {
     walk("seek").value=1000;walk("seek").dispatchEvent(new Event("input",{bubbles:true}));
     verify(walk("clock").textContent==="0:01 / 0:12" && walk("moment").value==="" && walk("history").hidden &&
       walk("evidence").hidden && !observations.childElementCount,"reverse seek clears the previous decision and its context");
-    verify(!walk("quality").hidden && walk("touch-average").textContent==="85 / 100" &&
-      walk("touch-count").textContent.includes("1 of 2") && walk("touch-player").options.length===2,
-      "touch quality reports scored coverage and links scores only to named players");
-    change(walk("touch"),"1");walk("touch-seek").click();
-    verify(walk("seek").value==="8000" && walk("touch-reason").textContent.includes("next contact") &&
-      walk("touch").selectedOptions[0].text.includes("Ungraded"),"an ungraded touch explains its evidence and seeks the recording");
-    change(walk("touch-player"),"two");
-    verify(walk("touch-average").textContent==="No grade" && walk("touch-controls").hidden &&
-      walk("touch-reason").textContent.includes("no touches"),"missing evidence is separate from a zero grade");
+    verify(!walk("quality") && !walk("touch-average") && !walk("report-skill").querySelector('[value="touches"]') &&
+      !/Ball touch quality|85 \/ 100|Recorded touch|How touches are graded/.test(byId("walkthrough").textContent),
+      "older reports containing touch grades cannot surface the removed rating or touch picker");
+    verify(insight.hidden && !insight.childElementCount && sequence.hidden && !steps.childElementCount,
+      "reverse seek clears estimates and key plays");
     verify(!document.querySelector('[data-view="coach-report"]') && !byId("walkthrough").hidden &&
       !walk("coach-report").hidden && !walk("coach-report").open &&
       walk("decision-panel").previousElementSibling.classList.contains("walk-playback") &&
@@ -296,13 +337,25 @@ async function check(expectedTeams) {
     change(walk("moment"),"e0");
     verify(walk("coach-note").textContent==="Recorded match event." && walk("seek").value==="7000",
       "selecting an event opens the single review panel");
-    change(walk("report-skill"),"touches");
-    verify(walk("moment").options.length===2,"only scored touches appear in the moment picker");
-    change(walk("moment"),walk("moment").options[1].value);
-    verify(walk("coach-note").textContent.includes("A recorded save."),"touch opens its evidence in the review panel");
-    change(walk("report-skill"),"");
+    const plays=walk("moment").querySelector("optgroup");
+    verify(plays.label==="Key plays" && plays.childElementCount===1 && plays.innerText.includes("From defense to a goal"),
+      "only the selected linked player’s key plays appear before other moments");
+    change(walk("moment"),plays.firstChild.value);
+    verify(walk("seek").value==="1000" && sequence.open && !sequence.hidden && insight.hidden &&
+      walk("coaching-title").innerText.includes("From defense to a goal") && steps.innerText.includes("scored from midfield") &&
+      sequence.innerText.split("Your cover gave your teammate room").length===2,
+      "a key play opens directly at the first recorded step");
+    withPlayback(step=>{
+      step(2500);
+      verify(walk("moment").value==="p0" && steps.querySelector("[aria-current=step]").innerText.includes("near post"),
+        "playing through a marker follows the selected sequence without opening a different decision");
+    });
+    steps.querySelectorAll("button")[2].click();
+    verify(walk("seek").value==="7000" && walk("live-event").textContent.includes("Goal") &&
+      walk("map-preview").hidden,"key play steps seek to the recorded outcome");
     change(walk("report-role"),"first");
-    verify(walk("moment").disabled && !walk("coach-marks").childElementCount,"role filter hides decisions in other roles");
+    verify(walk("moment").disabled && sequence.hidden && !walk("coach-marks").childElementCount,
+      "role filter hides match-wide plays and decisions in other roles");
     change(walk("report-role"),"last");
     verify(walk("moment").options.length===2,"role filter finds the last defender");
     change(walk("report-skill"),"ground");
@@ -324,14 +377,15 @@ async function check(expectedTeams) {
     learningHelp.open=true;
     verify(["earlier 3v3 matches","active pairings on this server","shots, touches and boost","without positions",
       "With tracked positions","three seconds","practice focus",
-      "anonymous group averages","doesn’t estimate rank","without counting the game twice"].every(s=>learningHelp.innerText.includes(s)) &&
+      "anonymous group averages","doesn’t estimate rank","without counting the game twice","checked on 20 later plays"].every(s=>learningHelp.innerText.includes(s)) &&
       document.documentElement.scrollWidth<=innerWidth,"the explanation describes comparison limits on desktop and mobile");
     learningHelp.open=false;
     const [cover,touches]=[...learning.querySelectorAll("article")].map(el=>el.getBoundingClientRect());
     verify(!learning.hidden && learning.innerText.includes("Finisher") && learning.innerText.includes("7 comparable 3v3 matches") &&
       learning.innerText.includes("steady pace") && learning.innerText.includes("Practice focus") &&
       learning.innerText.split("Check for cover before leaving the goal.").length===2 &&
-      learning.innerText.includes("5 of 8 plays") && learning.innerText.includes("Watch for the second defender.") &&
+      learning.innerText.includes("5 of 8 plays") && learning.innerText.split("Watch for the second defender.").length===2 &&
+      learning.innerText.includes("First touches under pressure") && learning.innerText.includes("up from 4 of 12") &&
       (innerWidth<700 ? cover.bottom<=touches.top : cover.right<=touches.left) && document.documentElement.scrollWidth<=innerWidth,
       "selected player history summarizes comparable matches, measured level and distinct practice ideas at both widths");
     walk("last-back").open=true;
@@ -361,7 +415,7 @@ async function check(expectedTeams) {
       walk("role-workups").textContent.includes("Hold an outlet instead.") &&
       !walk("role-workups").textContent.includes("Hold the near post") && !walk("coach-note").textContent &&
       walk("history").hidden && !walk("history-note").textContent && learning.innerText.includes("7 comparable 3v3 matches") &&
-      walk("evidence").hidden && !observations.childElementCount &&
+      walk("evidence").hidden && !observations.childElementCount && insight.hidden && sequence.hidden &&
       !walk("options").textContent.includes("Defend the near post") &&
       walk("seek").value==="3000","correction changes advice without editing observed rotations or moving the replay");
     change(walk("report-skill"),"support");
@@ -369,7 +423,8 @@ async function check(expectedTeams) {
       "skill and moment selector follow the corrected role's decision");
     roleChoice.value="";roleChoice.dispatchEvent(new Event("change"));
     verify(walk("moment").disabled && walk("coaching-title").textContent.includes("Hold the near post") &&
-      !walk("role-tip").textContent && !walk("history").hidden && walk("map-preview").textContent==="Play alternative" &&
+      !walk("role-tip").textContent && !walk("history").hidden && !insight.hidden && !sequence.hidden &&
+      walk("map-preview").textContent==="Play alternative" &&
       walk("advanced-notes").textContent==="Check your approach angle." && observationLabels()==="Before/At 0:03/After",
       "reset restores the original recommendation and drops the corrected skill");
     change(walk("report-skill"),"");
@@ -464,18 +519,14 @@ async function check(expectedTeams) {
     change(walk("report-player"),"two");
     verify(walk("advanced").hidden && walk("role-edit").hidden && walk("coach-marks").childElementCount===1,
       "changing players clears the prior player's advice");
-    // Step through a marker from each player without relying on wall-clock animation timing.
-    const raf=window.requestAnimationFrame;
-    let step;
-    try {
-      window.requestAnimationFrame=callback=>{step=callback;return -1;};
-      walk("seek").value=0;walk("seek").dispatchEvent(new Event("input"));
-      walk("play").click();step(0);step(3500);
+    walk("seek").value=0;walk("seek").dispatchEvent(new Event("input"));
+    withPlayback(step=>{
+      step(3500);
       verify(walk("coaching-title").textContent==="Decision review","autoplay skips other players' recommendations");
-      step(6500);walk("play").click();
+      step(6500);
       verify(walk("coaching-title").textContent.includes("Keeper") && walk("moment").value==="c1",
         "autoplay follows the selected player");
-    } finally {window.requestAnimationFrame=raf;}
+    });
     walk("coach-marks").querySelector("button").click();
     verify(walk("coaching-title").textContent.includes("Keeper") && walk("seek").value==="6000",
       "coaching markers are specific to the selected player");
@@ -528,7 +579,7 @@ async function check(expectedTeams) {
       walk("coach-report").hidden && walk("report-role").parentElement.hidden && teamSkill.hidden && teamSkill.disabled,
       "unconfirmed formats do not reuse the previous recording's role controls");
     verify(walk("play").disabled && !walk("coach-marks").childElementCount && !walk("options").childElementCount,"scoreboard-only game clears old advice and positions");
-    verify(walk("quality").hidden,"an older host response clears the previous game's touch quality panel");
+    verify(!walk("quality") && insight.hidden && sequence.hidden,"an older host response has no stale play context or grades");
     verify(walk("gap").textContent.includes("only the live recording") && !walk("replay-help").hidden &&
       walk("replay-help").textContent.includes("Match History") && walk("replay-help").textContent.includes("Choose replay files"),
       "empty live recording explains how the recorder can recover the maps");
@@ -796,6 +847,9 @@ async function check(expectedTeams) {
     byId("refresh").click(); await waitForDashboard();
     verify(!byId("playstyle").hidden && byId("player").value==="1" && byId("peer").value==="2" &&
       byId("period").value==="all" && boostPractice(),"new snapshot updates habits and preserves current filters and tab");
+    verify(document.querySelector('[data-view="walkthrough"]').hidden &&
+      [...document.querySelectorAll("[data-walkthrough-link]")].every(el=>el.hidden),
+      "snapshots without walkthrough support hide the tab and shortcuts");
     change(byId("player"),"4"); change(byId("peer"),"5");
     document.querySelector('[data-view="overview"]').click();
     const columns=byId("comparison").querySelector(".column-head").children;

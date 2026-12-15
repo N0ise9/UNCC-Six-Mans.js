@@ -63,13 +63,29 @@
 #walk-role-tip p+p,#walk-advanced p {margin-top:.35rem}
 #walk-role-picker {margin-top:.8rem}
 #walk-role-picker label {max-width:22rem}
-#walk-evidence,#walk-history {margin-top:.9rem;border-top:1px solid var(--line);padding-top:.75rem}
-#walk-evidence h4,#walk-history h4 {font-size:.9rem;margin:0 0 .45rem}
-#walk-history p {max-width:78ch;font-size:.9rem;overflow-wrap:anywhere}
+#walk-evidence,#walk-history,#walk-insight {margin-top:.9rem;border-top:1px solid var(--line);padding-top:.75rem}
+#walk-evidence h4,#walk-history h4,#walk-insight h4 {font-size:.9rem;margin:0 0 .45rem}
+#walk-history p,#walk-insight p,#walk-lesson {max-width:78ch;font-size:.9rem;overflow-wrap:anywhere}
 #walk-recorded-choice:not(:empty) {max-width:75ch;font-size:.86rem;margin-bottom:.5rem}
 #walk-observations {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.5rem 1.2rem;margin:0;font-size:.86rem}
 #walk-observations dt {color:var(--sky);font-weight:650;font-variant-numeric:tabular-nums}
 #walk-observations dd {margin:0;max-width:75ch;overflow-wrap:anywhere}
+#walk-sequence {margin-top:.85rem;overflow-wrap:anywhere}
+#walk-sequence summary {color:var(--sky)}
+#walk-steps {display:grid;gap:.4rem;margin:.7rem 0;padding:0;list-style:none}
+#walk-steps button {display:grid;grid-template-columns:3.3rem minmax(0,1fr);gap:.35rem;align-items:baseline;width:100%;text-align:left;font-weight:400}
+#walk-steps strong {color:var(--sky);font-variant-numeric:tabular-nums}
+#walk-steps [aria-current=step] {border-color:var(--lime);background:#273622}
+#walk-steps [aria-current=step] strong {color:var(--lime)}
+#walk-lesson:empty {display:none}
+#walk-insight {overflow-wrap:anywhere}
+#walk-insight p+h4 {margin-top:.85rem}
+#walk-insight dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.55rem 1.1rem;margin:0;font-size:.88rem}
+#walk-insight dt {font-weight:650;color:var(--accent)}
+#walk-insight dd {margin:.12rem 0 0}
+#walk-insight .walk-takeaway {border-left:3px solid var(--lime);padding-left:.8rem;margin-top:.7rem}
+#walk-insight details {margin-top:.5rem;border-top:0;color:var(--muted)}
+#walk-insight summary {padding:.25rem 0;color:var(--sky)}
 #walk-advanced {margin-top:.75rem}
 #walk-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.65rem}
 #walk-options article {border:1px solid var(--line);border-radius:.3rem;background:#151d17;padding:.85rem;margin-top:.85rem}
@@ -77,16 +93,6 @@
 #walk-options>.caption {grid-column:1/-1}
 #walk-options button {font-size:.8rem}
 #walk-options button[aria-pressed=true] {color:var(--lime);border-color:var(--lime)}
-#walk-quality .panel-heading {gap:1rem;align-items:start;flex-wrap:wrap}
-#walk-quality .panel-heading label {max-width:100%}
-.walk-touch-score,.walk-touch-review {display:flex;gap:.65rem 1rem;align-items:center;flex-wrap:wrap;margin-top:.8rem}
-.walk-touch-score strong {font:700 1.8rem/1 var(--font);color:var(--lime)}
-.walk-touch-review {align-items:end}
-.walk-touch-review label {min-width:0;width:min(100%,19rem)}
-#walk-touch-reason {margin-top:.7rem}
-.walk-grade-guide {max-width:68ch;margin-top:1rem;color:var(--muted);font-size:.85rem}
-.walk-grade-guide summary {color:var(--sky);cursor:pointer}
-.walk-grade-guide p {margin-top:.5rem}
 @media (max-width:700px) {
   .walk-fields {grid-template-columns:minmax(0,1fr);gap:.65rem}
   .walk-timeline {grid-template-columns:4.6rem minmax(0,1fr)}
@@ -105,6 +111,9 @@
 #walk-learning>h5 {color:var(--lime);margin-top:.75rem}
 #walk-learning details {margin-top:.8rem;border:0;color:var(--muted)}
 #walk-learning summary {padding:0;color:var(--sky)}
+#walk-learning details h5 {margin-top:.8rem}
+.walk-progress {margin-top:.85rem;padding:.15rem 0 .15rem .85rem;border-left:3px solid var(--lime)}
+.walk-progress p+p {font-weight:600}
 .walk-match-sources {display:flex;flex-wrap:wrap;gap:.2rem .75rem;margin:.35rem 0 .55rem;padding:0;list-style:none;font-size:.84rem;color:var(--sky)}
 .walk-match-sources li+li::before {content:"·";margin-right:.75rem;color:var(--muted)}
 .walk-patterns {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.8rem 1.25rem;margin-top:.8rem}

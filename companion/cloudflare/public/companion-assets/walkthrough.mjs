@@ -63,7 +63,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const event=latest(game.events,t);
     const callout=event && t-event.t<2000 ? [players.get(event.playerId)?.name,event.label].filter(Boolean).join(" · ") : "";
     if ($("live-event").textContent!==callout) {$("live-event").textContent=callout;$("live-event").hidden=!callout;}
-    showLiveRole();
+    showLiveRole();highlightStep();
     if (firstPosition) {
       paintField(top,null,game,players,frame,t,preview);
       paintField(orbit,camera,game,players,frame,t,preview);
@@ -83,7 +83,8 @@ export function walkthroughView({loadPage,loadMatch}) {
     const from=t;
     if (lastTick!==null) t=Math.min(end,t+(now-lastTick)*Number($("speed").value));
     const moment=latest(coaching,t);
-    if (!preview && moment && moment.t>=from && moment.row!==selectedPoint) {
+    const watchingPlay=currentPlay && $("sequence").open && t<=currentPlay.end;
+    if (!preview && !watchingPlay && moment && moment.t>=from && moment.row!==selectedPoint) {
       selectedPoint=moment.row;selectedMoment=null;jump.value=moment.key;review();
     }
     lastTick=now;draw();
@@ -342,10 +343,10 @@ export function walkthroughView({loadPage,loadMatch}) {
     const role=$("report-role").value,skill=$("report-skill").value;
     const filtered=!!(role || skill);
     const list=moments.filter(({row,type,label})=>{
-      if (type==="touch") return !role && (!skill || skill==="touches") && (!playerId || row.playerId===playerId);
+      if (type==="play") return !filtered && row.playerId===playerId;
       if (type==="event") return !role && (!skill || skill==="events") &&
         (!filtered || !playerId || row.playerId===playerId || !row.playerId || /goal|kickoff/i.test(label));
-      if ((playerId && row.playerId!==playerId) || skill==="events" || skill==="touches") return false;
+      if ((playerId && row.playerId!==playerId) || skill==="events") return false;
       const assigned=effectiveRole(row);
       if (role && (assigned ?? "unknown")!==role) return false;
       const advice=adviceFor(row,assigned);
@@ -353,18 +354,26 @@ export function walkthroughView({loadPage,loadMatch}) {
     });
     const previous=jump.value;
     coaching=list.filter(moment=>moment.type==="coach");
-    jump.replaceChildren(new Option(list.length ? "Choose a moment" : "No matching moments",""));
+    const hasPlays=list.some(moment=>moment.type==="play");
+    const prompt=hasPlays ? "Choose a key play or moment" : list.length ? "Choose a moment" : "No matching moments";
+    jump.replaceChildren(new Option(prompt,""));
+    const plays=document.createElement("optgroup"),other=hasPlays ? document.createElement("optgroup") : document.createDocumentFragment();
+    plays.label="Key plays";
+    if (hasPlays) other.label="Match moments";
     for (const moment of list) {
       const {row,type}=moment;
       const assigned=type==="coach" && effectiveRole(row);
       const pointTitle=type==="coach" ? adviceFor(row,assigned).title : moment.label;
       const who=players.get(row.playerId);
-      const prefix=type==="coach" ? "Coach: " : type==="touch" ? "Touch: " : "";
-      const description=[matchClock(row.t),prefix+pointTitle,assigned && roleName(assigned),who?.linked && who.name]
+      const prefix=type==="coach" ? "Coach: " : "";
+      const time=type==="play" ? playTime(row) : matchClock(row.t);
+      const description=[time,prefix+pointTitle,assigned && roleName(assigned),who?.linked && who.name]
         .filter(Boolean).join(" / ");
       moment.description=description;
-      jump.add(new Option(description,moment.key));
+      (type==="play" ? plays : other).append(new Option(description,moment.key));
     }
+    if (hasPlays) jump.append(plays);
+    if (other.childElementCount) jump.append(other);
     if (list.some(moment=>moment.key===previous)) jump.value=previous;
     jump.disabled=!list.length;
     $("report-tactics").textContent=list.length+" "+(list.length===1 ? "moment" : "moments")+
@@ -402,12 +411,14 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
     if (sources.childElementCount) panel.append(sources);
   }
-  function learningHelp(format) {
+  function learningHelp(format,validation) {
     const help=document.createElement("details");
     help.append(text("summary","How coaching adapts"),
       text("p","Only earlier "+format+" matches from active pairings on this server count. Live stats like shots, touches and boost use can help even without positions. A replay can add movement without counting the game twice."),
-      text("p","With tracked positions, Norm checks what happened in the three seconds after similar decisions. Repeated outcomes guide the practice focus, with more weight on recent games."),
+      text("p","With tracked positions, Norm checks the first three seconds after a decision. When the recording allows, it follows the same play for up to 15 seconds to see how it developed. Recent games have more weight when choosing a practice focus."),
       text("p","When enough players here have a similar pace and results, their anonymous group averages can help fine-tune the focus. Norm doesn’t estimate rank."));
+    if (validation) help.append(text("h5","Checking the estimates"),
+      text("p","Norm checks its predictions on matches it set aside before training. "+validation));
     return help;
   }
   function renderLearning(playerId) {
@@ -424,9 +435,13 @@ export function walkthroughView({loadPage,loadMatch}) {
     const summary=row.games
       ? "Based on "+count+" recorded before this one."+(row.pending ? " More recordings are still being processed." : "")
       : (row.pending ? "Earlier "+format+" matches are still being processed." :
-        "No earlier "+format+" matches were available for comparison.")+" This review uses only the current recording.";
+        "No earlier "+format+" matches were available for comparison.")+
+        (row.validation ? " Estimates can still draw on similar plays in this server." : " This review uses only the current recording.");
     const caption=text("p",summary);caption.className="caption";panel.append(caption);
-    if (!row.games) return;
+    if (!row.games) {
+      if (row.validation) panel.append(learningHelp(format,row.validation));
+      return;
+    }
     appendMatchSources(panel,row);
     if (Number.isSafeInteger(row.counterGames) && row.counterGames>0 && row.counterGames<=row.games) {
       const subset=row.games===1 ? "That match" : row.counterGames===row.games ? "All "+row.games+" matches" :
@@ -437,17 +452,24 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (row.counterSummary) panel.append(text("p",row.counterSummary));
     if (row.level) panel.append(text("p",row.level));
     if (row.focus) panel.append(text("h5","Practice focus"),text("p",row.focus));
+    const progress=row.progression?.title && row.progression.detail ? row.progression : null;
+    if (progress) {
+      const block=document.createElement("div");block.className="walk-progress";
+      block.append(text("h5",progress.title),text("p",progress.detail));
+      if (progress.next && progress.next!==row.focus) block.append(text("p",progress.next));
+      panel.append(block);
+    }
     const patterns=document.createElement("div");patterns.className="walk-patterns";
     for (const pattern of row.patterns ?? []) {
       const item=document.createElement("article"),detail=text("p",pattern.detail);
       detail.className="caption";
       item.append(text("h5",pattern.title),detail);
-      if (pattern.next && pattern.next!==row.focus) item.append(text("p",pattern.next));
+      if (pattern.next && pattern.next!==row.focus && pattern.next!==progress?.next) item.append(text("p",pattern.next));
       patterns.append(item);
     }
     if (patterns.childElementCount) panel.append(patterns);
-    else if (!row.focus && !row.pending && !row.counterSummary) panel.append(text("p","No consistent pattern stands out yet."));
-    panel.append(learningHelp(format));
+    else if (!row.focus && !progress && !row.pending && !row.counterSummary) panel.append(text("p","No consistent pattern stands out yet."));
+    panel.append(learningHelp(format,row.validation));
   }
   function renderPlayerReview() {
     const playerId=$("report-player").value;
@@ -520,7 +542,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   for (const key of ["report-role","report-skill"]) $(key).addEventListener("change",()=>{
     if (!game) return;
     renderReportTactics($("report-player").value);
-    if (selectedPoint && !coaching.some(moment=>moment.row===selectedPoint)) scrub(t);
+    if ((selectedPoint && !coaching.some(moment=>moment.row===selectedPoint)) || (selectedMoment && !jump.value)) scrub(t);
     else if (!selectedPoint && !selectedMoment) review();
   });
   $("report-log").addEventListener("click",()=>{
@@ -535,47 +557,6 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (practiceLog.games.size>=5) return;
     practiceLog.games.set(game.id,{challenge:row.challenge,shadow:row.shadow});
     practiceProgress(row);
-  });
-  function selectedTouchReport() {
-    return game?.touchQuality?.find(row=>row.playerId===$("touch-player").value);
-  }
-  function touchReport() {
-    const row=selectedTouchReport();
-    if (!row) return;
-    $("touch-average").textContent=row.average===null ? "No grade" : row.average+" / 100";
-    $("touch-count").textContent=row.scored+" of "+row.observed+" recorded "+(row.observed===1 ? "touch" : "touches")+" graded";
-    const select=$("touch");
-    select.replaceChildren();
-    for (const [i,touch] of row.touches.entries()) {
-      const score=touch.score===null ? "Ungraded" : touch.score+" / 100";
-      select.add(new Option(matchClock(touch.t)+" · "+score,String(i)));
-    }
-    $("touch-controls").hidden=!row.touches.length;
-    $("touch-reason").textContent=row.touches[0]?.detail ?? (row.observed
-      ? "These touches were counted together. The recording lacks separate timestamps for review."
-      : "This recording has no touches attributed to this player.");
-  }
-  function touchPlayers() {
-    const rows=(game.touchQuality ?? []).filter(row=>players.get(row.playerId)?.linked);
-    $("quality").hidden=!rows.length;
-    const select=$("touch-player");
-    select.replaceChildren();
-    for (const row of rows) select.add(new Option(players.get(row.playerId).name,row.playerId));
-    if (rows.length) {
-      select.value=(rows.find(row=>row.scored) ?? rows.find(row=>row.observed) ?? rows[0]).playerId;
-      touchReport();
-    }
-  }
-  $("touch-player").addEventListener("change",touchReport);
-  $("touch").addEventListener("change",()=>{
-    const touch=selectedTouchReport()?.touches[$("touch").selectedIndex];
-    $("touch-reason").textContent=touch?.detail ?? "";
-  });
-  $("touch-seek").addEventListener("click",()=>{
-    const touch=selectedTouchReport()?.touches[$("touch").selectedIndex];
-    if (!touch) return;
-    pause();scrub(touch.t);seek.focus({preventScroll:true});
-    (firstPosition ? $("fields") : seek).scrollIntoView({block:"start"});
   });
   let alternatives=[];
   function updateMapControls(point) {
@@ -634,22 +615,86 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
     section.hidden=!list.childElementCount && !recorded.textContent;
   }
+  const playTime=play=>matchClock(play.start)+" – "+matchClock(play.end);
+  let currentPlay=null,currentStep=null;
+  function highlightStep() {
+    if (!currentPlay) return;
+    const step=(!preview && t<=currentPlay.end && latest(currentPlay.steps,t)) || null;
+    if (step===currentStep) return;
+    const list=$("steps");
+    list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    if (step) list.children[currentPlay.steps.indexOf(step)].firstChild.setAttribute("aria-current","step");
+    currentStep=step;
+  }
+  function renderSequence(play,standalone) {
+    const panel=$("sequence"),list=$("steps");
+    if (!play?.steps?.length || play.playerId!==$("report-player").value) play=null;
+    if (play===currentPlay) return;
+    currentPlay=play;currentStep=null;
+    panel.hidden=!play;list.replaceChildren();
+    panel.open=!!play && standalone;
+    $("sequence-title").textContent=!play ? "" : standalone ? "How the play developed" :
+      "Key play · "+playTime(play)+" · "+play.title;
+    // The full decision already has advice for this player and role. A general
+    // lesson for the whole play may refer to a different moment in the build-up.
+    $("lesson").textContent=standalone ? play?.lesson ?? "" : "";
+    if (!play) return;
+    for (const step of play.steps) {
+      const item=document.createElement("li"),button=document.createElement("button");
+      button.type="button";
+      button.append(text("strong",matchClock(step.t)),text("span",step.text));
+      button.setAttribute("aria-label","Jump to "+matchClock(step.t)+" · "+step.text);
+      button.addEventListener("click",()=>{
+        // Keep this decision open while looking at its lead-up or outcome.
+        pause();clearPreview();seekTo(step.t);
+        (firstPosition ? $("fields") : seek).scrollIntoView({block:"nearest"});
+      });
+      item.append(button);list.append(item);
+    }
+    highlightStep();
+  }
+  function renderInsight(insight) {
+    const panel=$("insight");
+    panel.hidden=true;panel.replaceChildren();
+    if (!insight) return;
+    if (insight.forecast) panel.append(text("h4","Estimate from similar plays"),text("p",insight.forecast));
+    const choices=document.createElement("dl");
+    for (const option of insight.alternatives ?? []) {
+      if (!option.action || !option.detail) continue;
+      const item=document.createElement("div");
+      item.append(text("dt",option.action),text("dd",option.detail));choices.append(item);
+    }
+    if (choices.childElementCount) panel.append(text("h4",choices.childElementCount===1 ? "Another option" : "Compare options"),choices);
+    if (insight.takeaway) {
+      const note=text("p",insight.takeaway);note.className="walk-takeaway";panel.append(note);
+    }
+    if (!panel.childElementCount) return;
+    if (insight.basis) {
+      const basis=document.createElement("details");
+      basis.append(text("summary","What this is based on"),text("p",insight.basis));panel.append(basis);
+    }
+    panel.hidden=false;
+  }
   function review() {
     $("decision-panel").hidden=!firstPosition && !selectedMoment && !selectedPoint;
     const options=$("options");options.replaceChildren();
     const point=selectedPoint,role=point && effectiveRole(point),advice=point && adviceFor(point,role);
     renderRoleEditor(point,role,advice);
     renderEvidence(point,role,advice);
-    const history=point && role===autoRole(point) && point.playerId===$("report-player").value && point.history;
+    const original=point && role===autoRole(point) && point.playerId===$("report-player").value ? point : null;
+    const keyPlay=selectedMoment?.type==="play";
+    renderSequence(keyPlay ? selectedMoment.row : original?.sequence,keyPlay);
+    renderInsight(original?.insight);
+    const history=original?.history;
     $("history").hidden=!history;
     $("history-note").textContent=history || "";
     $("advanced").hidden=true;$("advanced-notes").replaceChildren();
     if (!point) {alternatives=[];updateMapControls(null);}
     if (!selectedPoint && selectedMoment) {
-      const {row,label,type}=selectedMoment;
+      const {row,label}=selectedMoment;
       const who=players.get(row.playerId);
-      $("coaching-title").textContent=[matchClock(row.t),label,who?.linked && who.name].filter(Boolean).join(" / ");
-      $("coach-note").textContent=type==="touch" ? (row.detail ?? "Recorded touch.") : "Recorded match event.";
+      $("coaching-title").textContent=[keyPlay ? playTime(row) : matchClock(row.t),label,who?.linked && who.name].filter(Boolean).join(" / ");
+      $("coach-note").textContent=keyPlay ? "Select a step to jump to that moment in the recording." : "Recorded match event.";
       return;
     }
     if (!selectedPoint) {
@@ -693,10 +738,8 @@ export function walkthroughView({loadPage,loadMatch}) {
     moments=[
       ...game.events.map((row,i)=>({row,type:"event",key:"e"+i,label:row.label})),
       ...game.suggestions.map((row,i)=>({row,t:row.t,type:"coach",key:"c"+i,label:row.title})),
-      ...(game.touchQuality ?? []).filter(entry=>players.get(entry.playerId)?.linked)
-        .flatMap((entry,i)=>entry.touches.filter(row=>row.score!=null).map((row,j)=>({
-          row:{...row,playerId:entry.playerId},type:"touch",key:"t"+i+"/"+j,label:"Recorded touch",
-        }))),
+      ...(game.sequences ?? []).filter(play=>players.get(play.playerId)?.linked && play.steps?.length)
+        .map((play,i)=>({row:{...play,t:play.start},type:"play",key:"p"+i,label:play.title})),
     ].sort((a,b)=>a.row.t-b.row.t);
     jump.replaceChildren(new Option("Choose a moment",""));
     for (const point of moments) {
@@ -765,7 +808,10 @@ export function walkthroughView({loadPage,loadMatch}) {
   $("first").addEventListener("click",()=>{if (firstPosition) scrub(firstPosition.t);});
   $("play").addEventListener("click",()=>playing ? pause() : start());
   $("original").addEventListener("click",()=>{pause();clearPreview();seekTo(selectedPoint.t);start();});
-  jump.addEventListener("change",()=>{const moment=moments.find(m=>m.key===jump.value);if (moment) chooseMoment(moment);});
+  jump.addEventListener("change",()=>{
+    const moment=moments.find(m=>m.key===jump.value);
+    if (moment) chooseMoment(moment);else scrub(t);
+  });
   new ResizeObserver(()=>{if (active && game) {draw();marks();}}).observe(top);
   document.addEventListener("visibilitychange",()=>{if (document.hidden) pause();});
 
@@ -807,12 +853,12 @@ export function walkthroughView({loadPage,loadMatch}) {
       if (game.frames.some(f=>f.ball?.[2]===null || f.cars.some(c=>c.p[2]===null)))
         coverage.push("Markers with unrecorded height appear at field level.");
       $("coverage").textContent=coverage.join(" ");
-      const playable=game.durationMs>0 && (firstPosition || game.events.length || game.touchQuality?.some(row=>row.observed));
-      seek.max=String(game.durationMs);seek.disabled=!playable;$("play").disabled=!playable;
       legend();timeline();
+      const playable=game.durationMs>0 && (firstPosition || moments.length);
+      seek.max=String(game.durationMs);seek.disabled=!playable;$("play").disabled=!playable;
       $("playback").classList.toggle("events-only",!firstPosition);
       $("playback").classList.toggle("player-only",!firstPosition && !moments.length);
-      touchPlayers();selectReviewPlayer();review();draw();
+      selectReviewPlayer();review();draw();
       status("");
     } catch (error) {
       if (!req.signal.aborted) {

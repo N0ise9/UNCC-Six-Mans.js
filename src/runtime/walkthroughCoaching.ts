@@ -5,6 +5,7 @@ import { evaluateWalkthroughRoutes } from "./walkthroughRoutes";
 import type { TouchReview } from "./walkthroughTouches";
 import { readSituation, type Situation } from "./walkthroughSituation";
 import { fullRoster, phaseBoundary, validStep } from "./walkthroughMeasuredPlay";
+import type { Sequence } from "./walkthroughSequences";
 
 export { reviewContext } from "./walkthroughRoles";
 
@@ -30,6 +31,13 @@ export type WalkthroughSuggestion = {
   tactic?: Tactic;
   recordedChoice?: string;
   history?: string;
+  sequence?: Sequence;
+  insight?: {
+    forecast?: string;
+    alternatives?: { action: string; detail: string }[];
+    takeaway?: string;
+    basis?: string;
+  };
   decision?: "adapt";
   cue?: string;
   compare?: string;
@@ -136,16 +144,19 @@ function arrival(car: Point, prior: Point | undefined, ball: Point, dt: number) 
 // earlier points too, since a defender can cut the ball off before our target.
 function groundRace(before: Sample, now: Sample, id: string, vx: number, vy: number, covered: boolean) {
   const dt = (now.t - before.t) / 1000;
-  const peers = now.frame.cars.filter(c => c.id !== id).map(c => ({
-    car: c.p, prior: before.frame.cars.find(p => p.id === c.id)?.p,
-  }));
+  const peers = now.frame.cars
+    .filter((c) => c.id !== id)
+    .map((c) => ({
+      car: c.p,
+      prior: before.frame.cars.find((p) => p.id === c.id)?.p,
+    }));
   const margin = covered ? 0.2 : 0.4;
   let lead = Infinity;
   for (let step = 1; step <= 15; step++) {
     const time = step / 10;
     const target: Point = [now.ball[0] + vx * time, now.ball[1] + vy * time, 20];
     if (Math.abs(target[0]) > halfWidth - 160 || Math.abs(target[1]) > halfLength - 160) return;
-    const other = Math.min(...peers.map(p => arrival(p.car, p.prior, target, dt)));
+    const other = Math.min(...peers.map((p) => arrival(p.car, p.prior, target, dt)));
     lead = Math.min(lead, other - time);
     if (lead < margin) return;
     if (arrival(now.car, before.car, target, dt) <= time) return { lead, target, time };
@@ -197,17 +208,24 @@ function choicesAt(
   }
   // A grounded car and a moving ball are necessary to infer these Soccar decisions.
   if ((car[2] !== null && car[2] > 190) || Math.hypot(vx, vy) < 160) return options;
-  if (ahead > 850 && ownDepth > -1200 && !scene.relieved && !scene.intervention &&
-      !scene.teammateControl && (incoming > 350 || nearestOpponent < gap - 350)) {
+  if (
+    ahead > 850 &&
+    ownDepth > -1200 &&
+    !scene.relieved &&
+    !scene.intervention &&
+    !scene.teammateControl &&
+    (incoming > 350 || nearestOpponent < gap - 350)
+  ) {
     const pressure = incoming > 350 ? "It was moving toward your goal." : "An opponent was closer to it.";
     options.push({
-      advanced: size === 1
-        ? "Take the shortest turn back inside the ball’s path. Skip the corner boost if it gives up a direct shot."
-        : size === 2
-          ? "If your partner steps in, get between the ball and your goal before turning for a second touch."
-          : size === 3 || size === 4
-            ? "Check who is covering goal. Recover outside the challenge so the next teammate has a clear path in."
-            : "Recover toward goal so you can face the next touch without cutting across the ball.",
+      advanced:
+        size === 1
+          ? "Take the shortest turn back inside the ball’s path. Skip the corner boost if it gives up a direct shot."
+          : size === 2
+            ? "If your partner steps in, get between the ball and your goal before turning for a second touch."
+            : size === 3 || size === 4
+              ? "Check who is covering goal. Recover outside the challenge so the next teammate has a clear path in."
+              : "Recover toward goal so you can face the next touch without cutting across the ball.",
       detail: `You were ${meters(ahead)} m upfield of the ball. ${pressure}`,
       label: "Rotate behind the play",
       tactic: "rotate",
@@ -222,9 +240,14 @@ function choicesAt(
     Math.abs(ball[0] + vx * clamp((halfLength - ownDepth) / incoming, 0, 1.8)) < 1500;
   const nearPostLine: Point = [clamp(leadX * 0.4, -700, 700), -dir * (halfLength - 480), 20];
   if (
-    movingTowardGoal && scene.threat && !scene.intervention && !scene.teammateControl &&
-    scene.goalSeconds && arrival(car, before.car, nearPostLine, dt) + 0.08 <= scene.goalSeconds &&
-    gap > 550 && !hasCover &&
+    movingTowardGoal &&
+    scene.threat &&
+    !scene.intervention &&
+    !scene.teammateControl &&
+    scene.goalSeconds &&
+    arrival(car, before.car, nearPostLine, dt) + 0.08 <= scene.goalSeconds &&
+    gap > 550 &&
+    !hasCover &&
     ownDepth < halfLength - 250 &&
     distance(car, nearPostLine) > 1100 &&
     (-dir * car[1] < halfLength - 1100 || Math.abs(car[0]) > goalHalfWidth + 280)
@@ -256,13 +279,15 @@ function choicesAt(
     // Do not promote a proximity snapshot to possession. Require room on
     // consecutive samples, the same carrier, an open pass lane, and cover.
     if (
-      current?.room && scene.teammateControl && !scene.closing &&
+      current?.room &&
+      scene.teammateControl &&
+      !scene.closing &&
       previous?.room &&
       current.mate.id === previous.mate.id &&
       outletLaneOpen(ball, target, current.enemy) &&
       outletLaneOpen(before.ball, target, previous.enemy) &&
-      (hasCover || (dir * (target[1] - car[1]) <= 250 && dir * (ball[1] - target[1]) >= 950 &&
-        Math.abs(target[0]) < 2200))
+      (hasCover ||
+        (dir * (target[1] - car[1]) <= 250 && dir * (ball[1] - target[1]) >= 950 && Math.abs(target[0]) < 2200))
     )
       options.push({
         advanced: hasCover
@@ -282,16 +307,22 @@ function choicesAt(
     nearestOpponent > gap + 450 &&
     nearestMate > gap + 500 &&
     ahead < (hasCover ? 350 : -250) &&
-    ball[2] !== null && ball[2] < 240 && before.ball[2] !== null && before.ball[2] < 240
+    ball[2] !== null &&
+    ball[2] < 240 &&
+    before.ball[2] !== null &&
+    before.ball[2] < 240
   ) {
     const race = groundRace(before, now, id, vx, vy, hasCover);
     if (!race) return options;
     const opponentMeters = meters(nearestOpponent);
     options.push({
-      advanced: `At the current pace, the ball looks reachable in about ${race.time.toFixed(1)} s. ` +
-        (hasCover ? "A teammate is deeper. Angle the touch away from the nearest defender."
+      advanced:
+        `At the current pace, the ball looks reachable in about ${race.time.toFixed(1)} s. ` +
+        (hasCover
+          ? "A teammate is deeper. Angle the touch away from the nearest defender."
           : "Keep your wheels down so you can turn back. If the opponent closes the gap, protect the shot first."),
-      detail: `You were ${meters(gap)} m from the ball. The nearest opponent was ${opponentMeters} m away. ` +
+      detail:
+        `You were ${meters(gap)} m from the ball. The nearest opponent was ${opponentMeters} m away. ` +
         "Try taking the ball before they close in.",
       interceptAt: now.t + race.time * 1000,
       label: "Step into the challenge",
@@ -390,8 +421,13 @@ export function recordedBoostChoice(window: Sample[], playerId: string): string 
   }
 }
 
-function project(choice: Choice, before: Sample, window: Sample[], roster: Map<string, WalkthroughCoachPlayer>,
-  actor: string): Evaluation | null {
+function project(
+  choice: Choice,
+  before: Sample,
+  window: Sample[],
+  roster: Map<string, WalkthroughCoachPlayer>,
+  actor: string
+): Evaluation | null {
   const now = window[0],
     initialDt = (now.t - before.t) / 1000;
   let vx = (now.car[0] - before.car[0]) / initialDt,
@@ -489,8 +525,12 @@ function project(choice: Choice, before: Sample, window: Sample[], roster: Map<s
       const [nx, ny] = unit(ball[0] - x, ball[1] - y);
       const impulse = clamp(((vx - bx) * nx + (vy - by) * ny) * 1.25, 0, 1800);
       if (impulse > 100) {
-        if (choice.tactic === "challenge" && choice.interceptAt !== undefined &&
-            (observed.t > choice.interceptAt + 250 || distance(ball, choice.target) > 500)) return null;
+        if (
+          choice.tactic === "challenge" &&
+          choice.interceptAt !== undefined &&
+          (observed.t > choice.interceptAt + 250 || distance(ball, choice.target) > 500)
+        )
+          return null;
         touched = true;
         ballVX = bx + nx * impulse;
         ballVY = by + ny * impulse;
@@ -528,9 +568,9 @@ function project(choice: Choice, before: Sample, window: Sample[], roster: Map<s
   } else {
     outcome = `Turning back could put you ${meters(gain)} m closer to the recovery position in the time shown.`;
   }
-  if (gain < (aerial ? 220 : 380) || projectedPathBlocked(path,window,roster,actor)) return null;
-  if (["rotate", "cover"].includes(choice.tactic) &&
-      window.some(s => contactDistance(s.car, s.ball) <= 240)) return null;
+  if (gain < (aerial ? 220 : 380) || projectedPathBlocked(path, window, roster, actor)) return null;
+  if (["rotate", "cover"].includes(choice.tactic) && window.some((s) => contactDistance(s.car, s.ball) <= 240))
+    return null;
   // A player already making sustained progress down the suggested line has made that
   // decision. Unknown steering, boost or contact can account for a difference in speed.
   if (
@@ -549,9 +589,17 @@ function project(choice: Choice, before: Sample, window: Sample[], roster: Map<s
       outcome,
       path,
       target: {
-        label: aerial ? "Aerial intercept" : choice.tactic==="jump" ? "Jump contact" :
-          choice.tactic==="support" ? "Outlet lane" : choice.tactic==="challenge" ? "Challenge line" :
-            choice.tactic==="cover" ? "Goal-line cover" : "Recovery position",
+        label: aerial
+          ? "Aerial intercept"
+          : choice.tactic === "jump"
+            ? "Jump contact"
+            : choice.tactic === "support"
+              ? "Outlet lane"
+              : choice.tactic === "challenge"
+                ? "Challenge line"
+                : choice.tactic === "cover"
+                  ? "Goal-line cover"
+                  : "Recovery position",
         p: choice.target,
       },
     },
@@ -580,9 +628,10 @@ export function analyzeWalkthrough(
   const suggestions: WalkthroughSuggestion[] = [];
   for (const player of linked) {
     const side = player.team!;
-    const touches = touchQuality.find(row => row.playerId === player.id)?.touches ?? [];
-    const credits = events.filter(e =>
-      e.playerId === player.id && /^(shot|save|epic save|assist|.*goal)$/i.test(e.label));
+    const touches = touchQuality.find((row) => row.playerId === player.id)?.touches ?? [];
+    const credits = events.filter(
+      (e) => e.playerId === player.id && /^(shot|save|epic save|assist|.*goal)$/i.test(e.label)
+    );
     const candidates = new Map<string, { score: number; note: WalkthroughSuggestion }>();
     for (const run of continuousRuns(frames, player.id, breaks, sampleMs)) {
       let preceding = 0,
@@ -597,16 +646,18 @@ export function analyzeWalkthrough(
         const future = recordedWindow(run, i);
         // A successful intervention is evidence against treating the same
         // movement as a missed opportunity, even between sampled positions.
-        if (credits.some(e => e.t >= now.t - 250 && e.t <= future.at(-1)!.t)) continue;
+        if (credits.some((e) => e.t >= now.t - 250 && e.t <= future.at(-1)!.t)) continue;
         // Use measured positions on either side of this decision, separately
         // from the interpolated route animation. A missed sample or a player
         // change can invalidate a race even when both endpoints look clear.
         let end = i;
         while (end + 1 < run.length && run[end + 1].t <= now.t + 2500) end++;
-        const observed = run.slice(preceding, end + 1).map(s => s.frame);
-        const reliable = !!teamSize && teamSize <= 4 && observed.every((f, n) =>
-          fullRoster(f, roster, teamSize) && (!n || validStep(observed[n - 1], f, sampleMs)));
-        const localTouches = touches.filter(h => h.t >= before.t && h.t <= run[end].t);
+        const observed = run.slice(preceding, end + 1).map((s) => s.frame);
+        const reliable =
+          !!teamSize &&
+          teamSize <= 4 &&
+          observed.every((f, n) => fullRoster(f, roster, teamSize) && (!n || validStep(observed[n - 1], f, sampleMs)));
+        const localTouches = touches.filter((h) => h.t >= before.t && h.t <= run[end].t);
         const scene = readSituation(observed, now.t, roster, player.id, side, reliable ? teamSize : null, localTouches);
         const context = reviewContext(now.frame, roster, player.id, side, teamSize);
         const roleWorkup = reliable ? explainRoles(now.frame, roster, player.id, side, teamSize, scene) : undefined;
@@ -616,31 +667,50 @@ export function analyzeWalkthrough(
         if (scene.adjustment) {
           const { title, advanced, cue, compare, evidence, recordedChoice } = scene.adjustment;
           const bucket = [interval, "adapt", title].join("/");
-          if (!candidates.has(bucket)) candidates.set(bucket, {
-            note: {
-              advanced, compare, context, cue, decision: "adapt", detail: cue, evidence, kind: "decision",
-              options: [], playerId: player.id, recordedChoice, roleWorkup, t: now.t, title,
-            },
-            score: 1.16,
-          });
+          if (!candidates.has(bucket))
+            candidates.set(bucket, {
+              note: {
+                advanced,
+                compare,
+                context,
+                cue,
+                decision: "adapt",
+                detail: cue,
+                evidence,
+                kind: "decision",
+                options: [],
+                playerId: player.id,
+                recordedChoice,
+                roleWorkup,
+                t: now.t,
+                title,
+              },
+              score: 1.16,
+            });
           continue;
         }
         const choices = choicesAt(before, now, side, roster, player.id, teamSize, reliable, scene);
         const jump = aerialChoice(run, i, before, side);
         if (jump) choices.push(jump);
-        const air = reliable && !scene.intervention && !scene.teammateControl &&
+        const air =
+          reliable &&
+          !scene.intervention &&
+          !scene.teammateControl &&
           aerialChallenge(before, now, side, roster, player.id);
         if (air) choices.push(air);
-        const routes = reliable && !scene.intervention && !scene.threat
-          ? evaluateWalkthroughRoutes(before, now, future, side, roster, player.id) : [];
+        const routes =
+          reliable && !scene.intervention && !scene.threat
+            ? evaluateWalkthroughRoutes(before, now, future, side, roster, player.id)
+            : [];
         let ranked = routes
-          .concat(choices.map((c) => project(c, before, future, roster, player.id))
-            .filter((v): v is Evaluation => v !== null))
+          .concat(
+            choices.map((c) => project(c, before, future, roster, player.id)).filter((v): v is Evaluation => v !== null)
+          )
           .sort((a, b) => b.score - a.score);
         const roleTip = context?.role ? roleWorkup?.[context.role] : undefined;
         const decision = roleTip?.decision;
-        if (scene.intervention || localTouches.some(touch => touch.t >= now.t && touch.t <= now.t + 1500))
-          ranked = ranked.filter(v => !["challenge", "jump", "aerial"].includes(v.choice.tactic));
+        if (scene.intervention || localTouches.some((touch) => touch.t >= now.t && touch.t <= now.t + 1500))
+          ranked = ranked.filter((v) => !["challenge", "jump", "aerial"].includes(v.choice.tactic));
         if (scene.space) ranked = [];
         if (decision === "contest" || decision === "contain") {
           ranked = ranked.filter((v) => ["cover", "rotate", "backPost"].includes(v.choice.tactic));
@@ -652,47 +722,75 @@ export function analyzeWalkthrough(
           if (!decision || !roleTip) continue;
           if (decision === "outlet") {
             const prior = readPressure(before.frame, roster, player.id, side, teamSize);
-            if (!reliable || !scene.teammateControl || scene.closing || !prior?.room ||
-                !outletLaneOpen(before.ball, now.car, prior.enemy) ||
-                prior.mate.id !== readPressure(now.frame, roster, player.id, side, teamSize)?.mate.id) continue;
+            if (
+              !reliable ||
+              !scene.teammateControl ||
+              scene.closing ||
+              !prior?.room ||
+              !outletLaneOpen(before.ball, now.car, prior.enemy) ||
+              prior.mate.id !== readPressure(now.frame, roster, player.id, side, teamSize)?.mate.id
+            )
+              continue;
           }
-          if (decision === "contest" &&
-              contactDistance(now.car, now.ball) > (context?.role === "last" ? 4700 : 3100)) continue;
-          const next = run.slice(i + 1, end + 1).find(s => s.t >= now.t + 750);
+          if (decision === "contest" && contactDistance(now.car, now.ball) > (context?.role === "last" ? 4700 : 3100))
+            continue;
+          const next = run.slice(i + 1, end + 1).find((s) => s.t >= now.t + 750);
           let recordedChoice: string | undefined;
           if (decision === "control") {
             // Prefer one attributed touch to a proximity estimate. A teammate
             // receiving the ball can be a good reason to let it leave the car.
-            const near = localTouches.filter(t => Math.abs(t.t - now.t) <= 350);
+            const near = localTouches.filter((t) => Math.abs(t.t - now.t) <= 350);
             // A later turnover does not make it wrong to take uncontested space.
-            const opening = scene.space && (scene.opponentRetreat || near.length > 0 &&
-              near[0].nextTeam === undefined) || scene.secondChallenge && scene.intervention;
+            const opening =
+              (scene.space && (scene.opponentRetreat || (near.length > 0 && near[0].nextTeam === undefined))) ||
+              (scene.secondChallenge && scene.intervention);
             if (!opening && near.length === 1 && near[0].nextTeam !== undefined) {
-              recordedChoice = near[0].nextTeam === side
-                ? (teamSize === 1 ? "You reached the ball again." : "Your side made the next touch.") +
-                  " Look at how much space you left for that follow-up."
-                : "An opponent made the next touch. Check when they moved in and where you could have played it.";
+              recordedChoice =
+                near[0].nextTeam === side
+                  ? (teamSize === 1 ? "You reached the ball again." : "Your side made the next touch.") +
+                    " Look at how much space you left for that follow-up."
+                  : "An opponent made the next touch. Check when they moved in and where you could have played it.";
             } else if (!opening) {
-              if (!reliable || !next || near.length || next.ball[2]! > 260 ||
-                contactDistance(next.car, next.ball) < 950) continue;
-              const nextPlay = roleSituation(next.frame, roster, player.id, side, teamSize)!;
-              const opponentGap = Math.min(...nextPlay.opponents.map(c => contactDistance(c.p, next.ball)));
-              if (opponentGap > 600 || nextPlay.team.some(c => contactDistance(c.p, next.ball) <= opponentGap + 350))
+              if (
+                !reliable ||
+                !next ||
+                near.length ||
+                next.ball[2]! > 260 ||
+                contactDistance(next.car, next.ball) < 950
+              )
                 continue;
-              recordedChoice = `Within ${(next.t - now.t) / 1000} s an opponent was closer to the ball. ` +
+              const nextPlay = roleSituation(next.frame, roster, player.id, side, teamSize)!;
+              const opponentGap = Math.min(...nextPlay.opponents.map((c) => contactDistance(c.p, next.ball)));
+              if (opponentGap > 600 || nextPlay.team.some((c) => contactDistance(c.p, next.ball) <= opponentGap + 350))
+                continue;
+              recordedChoice =
+                `Within ${(next.t - now.t) / 1000} s an opponent was closer to the ball. ` +
                 "Check whether a softer touch would have kept it in reach.";
             }
           } else if (next && (decision === "contain" || decision === "contest")) {
             const sign = side === 0 ? 1 : -1;
-            const protectedLine = run.slice(i, end + 1).filter(s => s.t <= next.t).every(s =>
-              s.car[2] !== null && s.car[2] <= 220 && sign * (s.ball[1] - s.car[1]) > 350 &&
-              goalLaneOffset(s.car, s.ball, sign) < 850);
-            if (protectedLine) recordedChoice = "You stayed between the ball and goal at both observations. " +
-              "Keep that angle as you close the gap.";
+            const protectedLine = run
+              .slice(i, end + 1)
+              .filter((s) => s.t <= next.t)
+              .every(
+                (s) =>
+                  s.car[2] !== null &&
+                  s.car[2] <= 220 &&
+                  sign * (s.ball[1] - s.car[1]) > 350 &&
+                  goalLaneOffset(s.car, s.ball, sign) < 850
+              );
+            if (protectedLine)
+              recordedChoice =
+                "You stayed between the ball and goal at both observations. " + "Keep that angle as you close the gap.";
           }
-          const score = { adapt: 1.16, contain: 0.94, contest: 1.02,
+          const score = {
+            adapt: 1.16,
+            contain: 0.94,
+            contest: 1.02,
             control: scene.space && scene.opponentRetreat ? 1.24 : 0.98,
-            outlet: 0.65, shot: 0.85 }[decision];
+            outlet: 0.65,
+            shot: 0.85,
+          }[decision];
           if ((candidates.get(bucket)?.score ?? -Infinity) < score) {
             candidates.set(bucket, {
               note: {
@@ -764,9 +862,9 @@ export function analyzeWalkthrough(
     // can illustrate a repeated habit, but identical text cues add little.
     for (const limit of [1, 2]) {
       for (const { note } of ranked) {
-        const repeats = selected.filter(n => n.title === note.title);
+        const repeats = selected.filter((n) => n.title === note.title);
         if (repeats.length >= limit || (!note.options.length && repeats.length)) continue;
-        if (selected.every(n => Math.abs(n.t - note.t) >= spacing)) selected.push(note);
+        if (selected.every((n) => Math.abs(n.t - note.t) >= spacing)) selected.push(note);
       }
     }
     suggestions.push(...selected);

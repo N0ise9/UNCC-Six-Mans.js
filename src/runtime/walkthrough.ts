@@ -8,6 +8,8 @@ import { liveClockOffset, matchPhases } from "./walkthroughLiveClock";
 import { replayPositionOffset } from "./walkthroughReplayClock";
 import type { MatchSample } from "./walkthroughLearningSamples";
 import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
+import { reviewAlternatives } from "./walkthroughAlternatives";
+import type { WalkthroughCoachEvent, WalkthroughCoachFrame } from "./walkthroughCoaching";
 
 type Database = Pick<Pool, "query">;
 const unzip = promisify(gunzip);
@@ -170,11 +172,13 @@ type CoachMinute = { observations: { frames: Record<string, CoachFrame>; events:
 function resolveTimeline(timeline: WalkthroughTimeline, entry: CatalogEntry,
   identities: Map<string, string>, historyOnly: boolean) {
   let samples: MatchSample[] = [];
+  let measured: WalkthroughCoachFrame[] = [];
+  let evidence: WalkthroughCoachEvent[] = [];
   const report = { ...publicEntry(entry), ...timeline.finish(historyOnly, learned => {
     samples = learned.filter(s => identities.has(s.playerId));
-  }) };
+  }, (frames, events) => { measured = frames; evidence = events; }) };
   const linked = new Map([...identities].filter(([id]) => report.players.some(p => p.id === id && p.linked)));
-  return { identities: linked, report, samples };
+  return { evidence, identities: linked, measured, report, samples };
 }
 
 async function* readContext(pool: Database, guild: string, r: Recording) {
@@ -302,11 +306,16 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
   if (!result.samples.length) return backup;
   if (result.report.teamSize !== backup.report.teamSize) return result;
   // Never add two sets of decisions for one player in one game.
+  const motion = result.samples.find(s => s.motion)?.motion ?? backup.samples.find(s => s.motion)?.motion;
   for (const sample of backup.samples) {
     const i = result.samples.findIndex(s => s.playerId === sample.playerId);
     if (i < 0) result.samples.push(sample);
     else result.samples[i] = combineSamples(result.samples[i], sample);
     result.identities.set(sample.playerId, identities.get(sample.playerId)!);
+  }
+  if (motion) {
+    for (const sample of result.samples) delete sample.motion;
+    result.samples[0].motion = motion;
   }
   return result;
 }
@@ -427,7 +436,7 @@ async function historyInventory(pool: Database, guild: string, reviewId?: string
       JOIN members m ON m.id=r.member_id AND m.link=r.link GROUP BY a.id
     )
     SELECT c.*,CASE WHEN v.rev IS NOT NULL
-      THEN md5(concat_ws('/','model1',v.rev,c.started_at,c.duration_ms,c.team_size,c.source))
+      THEN md5(concat_ws('/','model2',v.rev,c.started_at,c.duration_ms,c.team_size,c.source))
       END AS revision FROM catalog c LEFT JOIN versions v ON v.id=c.id ORDER BY started_at DESC,id`, [guild]);
   if (await hasLearningTable(pool)) {
     legacy.delete(pool);
@@ -448,7 +457,9 @@ async function historyInventory(pool: Database, guild: string, reviewId?: string
     for (const saved of stored.rows) {
       const row = current.get(saved.game_id);
       if (!row?.revision || row.revision !== saved.revision) {
-        stale.push(saved.game_id);
+        // Never read a superseded version. Replace it atomically after a
+        // successful rebuild. Missing or withdrawn sources still expire.
+        if (!row?.revision) stale.push(saved.game_id);
         continue;
       }
       const game = saved.samples?.length ? {
@@ -518,7 +529,10 @@ export async function buildWalkthroughMatch(pool: Database, guild: string, id: s
     } else if (cached.game && cached.game.size === report.teamSize) history.push(cached.game);
   }
   const supported = (report.standardPitch || data.samples.some(s => s.counters));
+  const checks = report.standardPitch && data.measured.length && identities.size
+    ? reviewAlternatives(history, { ...report, events: data.evidence }, data.measured, data.samples) : undefined;
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
+  for (const review of learning) review.validation = checks?.get(review.playerId);
   return { ...report, learning };
 }

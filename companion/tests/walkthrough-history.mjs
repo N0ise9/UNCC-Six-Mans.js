@@ -82,6 +82,8 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
     assert.ok(detail.learning.every(row=>detail.players.some(p=>p.linked && p.id===row.playerId)),
       "Anonymous slots cannot carry learning between games");
     const publicData=JSON.stringify(detail.learning);
+    assert.doesNotMatch(JSON.stringify(detail),/"(?:motion|state|followUp|probabilities)"\s*:/,
+      "Model inputs and labels must stay on the host");
     for (const key of [player.id,player.link,partner.id,partner.link,neighbor.id,neighbor.link])
       assert.ok(!publicData.includes(key),"History must use only walkthrough-local player handles");
     return history;
@@ -147,11 +149,15 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   const liveOnly=await read(90,guild,false,fresh);
   assert.equal(liveOnly.liveGames,1,"Active Soccar live tracking works without arena name or replay");
   assert.equal(liveOnly.games,baseline+1,"A fresh host must be able to use stored data without backfill");
-  const saved=async ()=>(await db.query(`SELECT samples FROM norm_stats.walkthrough_learning
+  const indexed=async ()=>(await db.query(`SELECT samples FROM norm_stats.walkthrough_learning
     WHERE guild_id=$1 AND game_id=$2`,[guild,(await buildWalkthroughPage(db,guild)).matches
-      .find(m=>Date.parse(m.startedAt)===start).id])).rows[0].samples[0].observations;
+      .find(m=>Date.parse(m.startedAt)===start).id])).rows[0].samples;
+  const saved=async ()=>(await indexed())[0].observations;
   const inferred=await saved();
   assert.ok(inferred.length && inferred.every(o=>!o.confirmed),"Live geometry can teach even without contact packets");
+  assert.ok(inferred.every(o=>o.state?.length===11) && inferred.some(o=>o.followUp?.seconds===15),
+    "A complete live game supplies both pre-decision features and longer outcomes");
+  assert.equal((await indexed()).filter(s=>s.motion?.rows.length).length,1);
   const upgrade=await replay(player,80,{summaryOnly:true});
   await db.query(`UPDATE norm_stats.replay_summaries SET game_key=$2,
     context=jsonb_set(context,'{durationMs}','2000') WHERE capture=$1`,[upgrade.capture,key]);
@@ -174,6 +180,8 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.equal(upgraded.liveGames,0);
   assert.equal(upgraded.replayGames,liveOnly.replayGames+1);
   const detailed=await saved();
+  assert.equal((await indexed()).filter(s=>s.motion?.rows.length).length,1,
+    "Live and replay perspectives share one set of movement statistics");
   assert.equal(detailed.length,inferred.length);
   assert.ok(detailed.some(o=>o.t===impact.t && o.confirmed),"A replay contact strengthens the same decision");
   // The live feed can have team scores and anonymous counters but no
@@ -206,6 +214,7 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   const info=await buildWalkthroughMatch(fresh,guild,statsId);
   assert.equal(info.standardPitch,false);
   assert.deepEqual(info.suggestions,[]);
+  assert.deepEqual(info.sequences,[]);
   assert.deepEqual(info.roles,[]);
   assert.equal(info.events.filter(e=>/goal/i.test(e.label)).length,1,"A cinematic echo contributes no second goal");
   assert.match(info.learning[0].currentSummary,/ball touches/);
