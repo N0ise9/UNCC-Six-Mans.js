@@ -226,8 +226,12 @@
             <div id="walk-legend" class="walk-legend" aria-label="Map legend"></div>
             <p id="walk-coverage" class="caption"></p>
             <p id="walk-gap" class="caption"></p>
+            <details id="walk-replay-help" hidden>
+              <summary>How to add a replay</summary>
+              <p class="caption">On the recorder’s PC, open Profile → Match History in Rocket League and save the replay if it’s still available. The companion can pick it up with Import new saved replays enabled. For a manual import, use More options → Saved replays → Choose replay files.</p>
+            </details>
             <button type="button" id="walk-first" class="subtle" hidden>Jump to first position</button>
-            <section class="panel walk-playback" aria-label="Playback">
+            <section class="panel walk-playback" id="walk-playback" aria-label="Playback">
               <div class="walk-transport"><button id="walk-play" type="button">Play</button>
                 <button id="walk-map-preview" type="button" hidden>Preview alternative</button>
                 <button id="walk-original" type="button" hidden>Play recorded</button>
@@ -245,13 +249,14 @@
               <div class="walk-timeline"><span class="walk-lane-label">Game events</span><div class="walk-marks" id="walk-events" role="group" aria-label="Game events"></div>
                 <label class="sr-only" for="walk-seek">Elapsed match time</label><input type="range" id="walk-seek" min="0" step="1" value="0">
                 <div class="walk-marks walk-coach-marks" id="walk-coach-marks" role="group" aria-label="Coaching points"></div><span class="walk-lane-label">Coaching</span></div>
-              <details class="walk-moment-filters"><summary>Filter moments</summary>
+              <details class="walk-moment-filters" id="walk-filters"><summary>Filter moments</summary>
               <div class="walk-report-filters">
                 <label for="walk-report-role">Role at the time<select id="walk-report-role"></select></label>
                 <label for="walk-report-skill">Skill<select id="walk-report-skill">
                   <option value="">All skills</option><option value="ground">Ground play and shots</option>
                   <option value="air">Aerials and takeoff</option><option value="rotation">Rotation and coverage</option>
-                  <option value="support">Support and passing</option><option value="resources">Demos and boost</option>
+                  <option value="team">Team decisions</option><option value="support">Support and passing</option>
+                  <option value="resources">Demos and boost</option>
                   <option value="touches">Touch execution</option><option value="events">Recorded match events</option></select></label>
               </div>
                 <p id="walk-report-tactics" class="caption" aria-live="polite"></p>
@@ -268,6 +273,15 @@
                   <p class="caption">Changes the advice for this moment in this tab. Measured rotations stay the same.</p>
                 </div>
               </div>
+              <section id="walk-evidence" aria-labelledby="walk-evidence-title" hidden>
+                <h4 id="walk-evidence-title">What happened in the recording</h4>
+                <p id="walk-recorded-choice"></p>
+                <dl id="walk-observations"></dl>
+              </section>
+              <section id="walk-history" aria-labelledby="walk-history-title" hidden>
+                <h4 id="walk-history-title">Earlier matches</h4>
+                <p id="walk-history-note"></p>
+              </section>
               <details id="walk-advanced" hidden>
                 <summary>Closer look</summary>
                 <div id="walk-advanced-notes"></div>
@@ -276,6 +290,7 @@
             </section>
             <details class="panel walk-coach-report" id="walk-coach-report" hidden>
               <summary id="walk-report-title">Match coaching summary</summary>
+              <section id="walk-learning" aria-label="Player coaching" hidden></section>
               <div id="walk-role-workups"></div>
               <details id="walk-last-back"><summary>Last-back decisions and practice</summary>
               <p id="walk-report-summary" aria-live="polite"></p>

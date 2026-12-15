@@ -407,6 +407,12 @@ export async function storeSeriesBatch(
         for (const row of added.rows) samplesChanged.add(row.sample);
       }
     }
+    // Late frames can change a walkthrough without changing the bounds or
+    // scoreboard. Advance the game's row version for the learning index.
+    if (samplesChanged.size && !accepted.rowCount) await db.query(
+      "UPDATE norm_stats.gameplay_games SET last_at=last_at WHERE guild_id=$1 AND series_id=$2 AND game_key=$3",
+      [guild, g.series, g.key]
+    );
     changed += Math.max(samplesChanged.size, Number(summaryChanged));
   }
   if (!valid) {

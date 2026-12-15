@@ -3,6 +3,8 @@ import { explainRoles, goalLaneOffset, reviewContext, roleSituation, type RoleWo
 import { contactDistance, outletLaneOpen, projectedPathBlocked, readPressure } from "./walkthroughPressure";
 import { evaluateWalkthroughRoutes } from "./walkthroughRoutes";
 import type { TouchReview } from "./walkthroughTouches";
+import { readSituation, type Situation } from "./walkthroughSituation";
+import { fullRoster, phaseBoundary, validStep } from "./walkthroughMeasuredPlay";
 
 export { reviewContext } from "./walkthroughRoles";
 
@@ -13,7 +15,7 @@ export type WalkthroughCoachPlayer = { id: string; team: 0 | 1 | null; linked: b
 export type WalkthroughCoachFrame = {
   t: number;
   ball: WalkthroughCoachPoint | null;
-  cars: { id: string; p: WalkthroughCoachPoint; boost?: number }[];
+  cars: { id: string; p: Point; boost?: number; v?: [number, number, number]; facing?: [number, number] }[];
   cut?: boolean;
 };
 export type WalkthroughCoachEvent = { t: number; label: string; playerId?: string };
@@ -27,6 +29,11 @@ export type WalkthroughSuggestion = {
   title: string;
   tactic?: Tactic;
   recordedChoice?: string;
+  history?: string;
+  decision?: "adapt";
+  cue?: string;
+  compare?: string;
+  evidence?: Situation["evidence"];
   context?: ReturnType<typeof reviewContext>;
   roleWorkup?: RoleWorkup;
   detail: string;
@@ -75,7 +82,7 @@ function mix(a: Point, b: Point, f: number): Point {
   ];
 }
 
-function continuousRuns(frames: WalkthroughCoachFrame[], playerId: string, breaks: number[]) {
+function continuousRuns(frames: WalkthroughCoachFrame[], playerId: string, breaks: number[], sampleMs: number) {
   const runs: Sample[][] = [];
   let run: Sample[] = [],
     cutIndex = 0;
@@ -96,7 +103,7 @@ function continuousRuns(frames: WalkthroughCoachFrame[], playerId: string, break
       const dt = frame.t - last.t;
       if (
         dt <= 0 ||
-        dt > 1500 ||
+        dt > Math.min(1100, sampleMs * 1.5) ||
         distance(actor.p, last.car) > 200 + 2.5 * dt ||
         distance(frame.ball, last.ball) > 220 + 6.2 * dt ||
         (actor.p[2] !== null && last.car[2] !== null && Math.abs(actor.p[2] - last.car[2]) > 200 + 2.5 * dt)
@@ -145,27 +152,6 @@ function groundRace(before: Sample, now: Sample, id: string, vx: number, vy: num
   }
 }
 
-// A teammate's presence in one frame can't establish cover or a clear route.
-// Reject missing tracks, substitutions, and movement discontinuities across
-// measured samples. Interpolated preview steps aren't additional evidence.
-function continuousRoster(before: Sample, window: Sample[], roster: Map<string, WalkthroughCoachPlayer>,
-  actor: string, side: 0 | 1, size: number | null) {
-  let prior = before;
-  if (!roleSituation(before.frame, roster, actor, side, size)) return false;
-  for (const s of window) {
-    if (s.t !== s.frame.t) continue;
-    const dt = s.t - prior.t;
-    if (dt <= 0 || dt > 1100 || !roleSituation(s.frame, roster, actor, side, size)) return false;
-    for (const car of s.frame.cars) {
-      const previous = prior.frame.cars.find(c => c.id === car.id);
-      if (!previous || roster.get(car.id)?.tracked === false ||
-          contactDistance(previous.p, car.p) > 270 + 2.65 * dt) return false;
-    }
-    prior = s;
-  }
-  return true;
-}
-
 function choicesAt(
   before: Sample,
   now: Sample,
@@ -173,7 +159,8 @@ function choicesAt(
   roster: Map<string, WalkthroughCoachPlayer>,
   id: string,
   size: number | null,
-  reliable: boolean
+  reliable: boolean,
+  scene: Situation
 ) {
   const dir = side === 0 ? 1 : -1;
   const { car, ball } = now,
@@ -210,7 +197,8 @@ function choicesAt(
   }
   // A grounded car and a moving ball are necessary to infer these Soccar decisions.
   if ((car[2] !== null && car[2] > 190) || Math.hypot(vx, vy) < 160) return options;
-  if (ahead > 850 && ownDepth > -1200 && (incoming > 350 || nearestOpponent < gap - 350)) {
+  if (ahead > 850 && ownDepth > -1200 && !scene.relieved && !scene.intervention &&
+      !scene.teammateControl && (incoming > 350 || nearestOpponent < gap - 350)) {
     const pressure = incoming > 350 ? "It was moving toward your goal." : "An opponent was closer to it.";
     options.push({
       advanced: size === 1
@@ -234,7 +222,9 @@ function choicesAt(
     Math.abs(ball[0] + vx * clamp((halfLength - ownDepth) / incoming, 0, 1.8)) < 1500;
   const nearPostLine: Point = [clamp(leadX * 0.4, -700, 700), -dir * (halfLength - 480), 20];
   if (
-    movingTowardGoal &&
+    movingTowardGoal && scene.threat && !scene.intervention && !scene.teammateControl &&
+    scene.goalSeconds && arrival(car, before.car, nearPostLine, dt) + 0.08 <= scene.goalSeconds &&
+    gap > 550 && !hasCover &&
     ownDepth < halfLength - 250 &&
     distance(car, nearPostLine) > 1100 &&
     (-dir * car[1] < halfLength - 1100 || Math.abs(car[0]) > goalHalfWidth + 280)
@@ -249,7 +239,7 @@ function choicesAt(
       weight: 0.92 + Math.min(incoming / 9000, 0.2),
     });
   }
-  if (!reliable) return options;
+  if (!reliable || scene.intervention || scene.threat) return options;
   if (
     nearestMate < 475 &&
     gap > nearestMate + 300 &&
@@ -266,7 +256,7 @@ function choicesAt(
     // Do not promote a proximity snapshot to possession. Require room on
     // consecutive samples, the same carrier, an open pass lane, and cover.
     if (
-      current?.room &&
+      current?.room && scene.teammateControl && !scene.closing &&
       previous?.room &&
       current.mate.id === previous.mate.id &&
       outletLaneOpen(ball, target, current.enemy) &&
@@ -575,13 +565,14 @@ export function analyzeWalkthrough(
   events: WalkthroughCoachEvent[],
   standardPitch = true,
   teamSize: number | null = null,
-  touchQuality: TouchReview[] = []
+  touchQuality: TouchReview[] = [],
+  sampleMs = 1000
 ): WalkthroughSuggestion[] {
   if (!standardPitch || frames.length < 3) return [];
   const roster = new Map(players.map((p) => [p.id, p])),
     linked = players.filter((p) => p.linked && p.team !== null);
   const breaks = events
-    .filter((e) => /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label))
+    .filter((e) => phaseBoundary.test(e.label))
     .map((e) => e.t)
     .sort((a, b) => a - b);
   const span = frames[frames.length - 1].t - frames[0].t;
@@ -593,7 +584,7 @@ export function analyzeWalkthrough(
     const credits = events.filter(e =>
       e.playerId === player.id && /^(shot|save|epic save|assist|.*goal)$/i.test(e.label));
     const candidates = new Map<string, { score: number; note: WalkthroughSuggestion }>();
-    for (const run of continuousRuns(frames, player.id, breaks)) {
+    for (const run of continuousRuns(frames, player.id, breaks, sampleMs)) {
       let preceding = 0,
         lastTest = -Infinity;
       for (let i = 1; i < run.length; i++) {
@@ -607,27 +598,53 @@ export function analyzeWalkthrough(
         // A successful intervention is evidence against treating the same
         // movement as a missed opportunity, even between sampled positions.
         if (credits.some(e => e.t >= now.t - 250 && e.t <= future.at(-1)!.t)) continue;
-        const reliable = continuousRoster(before, future, roster, player.id, side, teamSize);
-        const choices = choicesAt(before, now, side, roster, player.id, teamSize, reliable);
+        // Use measured positions on either side of this decision, separately
+        // from the interpolated route animation. A missed sample or a player
+        // change can invalidate a race even when both endpoints look clear.
+        let end = i;
+        while (end + 1 < run.length && run[end + 1].t <= now.t + 2500) end++;
+        const observed = run.slice(preceding, end + 1).map(s => s.frame);
+        const reliable = !!teamSize && teamSize <= 4 && observed.every((f, n) =>
+          fullRoster(f, roster, teamSize) && (!n || validStep(observed[n - 1], f, sampleMs)));
+        const localTouches = touches.filter(h => h.t >= before.t && h.t <= run[end].t);
+        const scene = readSituation(observed, now.t, roster, player.id, side, reliable ? teamSize : null, localTouches);
+        const context = reviewContext(now.frame, roster, player.id, side, teamSize);
+        const roleWorkup = reliable ? explainRoles(now.frame, roster, player.id, side, teamSize, scene) : undefined;
+        const interval = Math.floor((now.t - frames[0].t) / (spacing / 3));
+        // A handoff can be clear even when the two cars are too close to
+        // assign first and second. Do not invent a role to explain the play.
+        if (scene.adjustment) {
+          const { title, advanced, cue, compare, evidence, recordedChoice } = scene.adjustment;
+          const bucket = [interval, "adapt", title].join("/");
+          if (!candidates.has(bucket)) candidates.set(bucket, {
+            note: {
+              advanced, compare, context, cue, decision: "adapt", detail: cue, evidence, kind: "decision",
+              options: [], playerId: player.id, recordedChoice, roleWorkup, t: now.t, title,
+            },
+            score: 1.16,
+          });
+          continue;
+        }
+        const choices = choicesAt(before, now, side, roster, player.id, teamSize, reliable, scene);
         const jump = aerialChoice(run, i, before, side);
         if (jump) choices.push(jump);
-        const air = reliable && aerialChallenge(before, now, side, roster, player.id);
+        const air = reliable && !scene.intervention && !scene.teammateControl &&
+          aerialChallenge(before, now, side, roster, player.id);
         if (air) choices.push(air);
-        const routes = reliable ? evaluateWalkthroughRoutes(before, now, future, side, roster, player.id) : [];
+        const routes = reliable && !scene.intervention && !scene.threat
+          ? evaluateWalkthroughRoutes(before, now, future, side, roster, player.id) : [];
         let ranked = routes
           .concat(choices.map((c) => project(c, before, future, roster, player.id))
             .filter((v): v is Evaluation => v !== null))
           .sort((a, b) => b.score - a.score);
-        const context = reviewContext(now.frame, roster, player.id, side, teamSize);
-        const roleWorkup = explainRoles(now.frame, roster, player.id, side, teamSize);
         const roleTip = context?.role ? roleWorkup?.[context.role] : undefined;
         const decision = roleTip?.decision;
-        if (touches.some(touch => touch.t >= now.t && touch.t <= now.t + 1500))
+        if (scene.intervention || localTouches.some(touch => touch.t >= now.t && touch.t <= now.t + 1500))
           ranked = ranked.filter(v => !["challenge", "jump", "aerial"].includes(v.choice.tactic));
+        if (scene.space) ranked = [];
         if (decision === "contest" || decision === "contain") {
           ranked = ranked.filter((v) => ["cover", "rotate", "backPost"].includes(v.choice.tactic));
         }
-        const interval = Math.floor((now.t - frames[0].t) / (spacing / 3));
         const bucket = [interval, context?.role ?? "unknown", ranked[0]?.choice.tactic ?? decision].join("/");
         if (!ranked.length) {
           // Specific reads are useful even without a reachable alternate route.
@@ -635,23 +652,27 @@ export function analyzeWalkthrough(
           if (!decision || !roleTip) continue;
           if (decision === "outlet") {
             const prior = readPressure(before.frame, roster, player.id, side, teamSize);
-            if (!reliable || !prior?.room || !outletLaneOpen(before.ball, now.car, prior.enemy) ||
+            if (!reliable || !scene.teammateControl || scene.closing || !prior?.room ||
+                !outletLaneOpen(before.ball, now.car, prior.enemy) ||
                 prior.mate.id !== readPressure(now.frame, roster, player.id, side, teamSize)?.mate.id) continue;
           }
           if (decision === "contest" &&
               contactDistance(now.car, now.ball) > (context?.role === "last" ? 4700 : 3100)) continue;
-          const next = future.find(s => s.t >= now.t + 750 && s.t === s.frame.t);
+          const next = run.slice(i + 1, end + 1).find(s => s.t >= now.t + 750);
           let recordedChoice: string | undefined;
           if (decision === "control") {
             // Prefer one attributed touch to a proximity estimate. A teammate
             // receiving the ball can be a good reason to let it leave the car.
-            const near = touches.filter(t => Math.abs(t.t - now.t) <= 350);
-            if (near.length === 1 && near[0].nextTeam !== undefined) {
+            const near = localTouches.filter(t => Math.abs(t.t - now.t) <= 350);
+            // A later turnover does not make it wrong to take uncontested space.
+            const opening = scene.space && (scene.opponentRetreat || near.length > 0 &&
+              near[0].nextTeam === undefined) || scene.secondChallenge && scene.intervention;
+            if (!opening && near.length === 1 && near[0].nextTeam !== undefined) {
               recordedChoice = near[0].nextTeam === side
                 ? (teamSize === 1 ? "You reached the ball again." : "Your side made the next touch.") +
                   " Look at how much space you left for that follow-up."
-                : "An opponent made the next touch. Compare a softer first touch with playing past them.";
-            } else {
+                : "An opponent made the next touch. Check when they moved in and where you could have played it.";
+            } else if (!opening) {
               if (!reliable || !next || near.length || next.ball[2]! > 260 ||
                 contactDistance(next.car, next.ball) < 950) continue;
               const nextPlay = roleSituation(next.frame, roster, player.id, side, teamSize)!;
@@ -663,18 +684,21 @@ export function analyzeWalkthrough(
             }
           } else if (next && (decision === "contain" || decision === "contest")) {
             const sign = side === 0 ? 1 : -1;
-            const protectedLine = future.filter(s => s.t <= next.t && s.t === s.frame.t).every(s =>
+            const protectedLine = run.slice(i, end + 1).filter(s => s.t <= next.t).every(s =>
               s.car[2] !== null && s.car[2] <= 220 && sign * (s.ball[1] - s.car[1]) > 350 &&
               goalLaneOffset(s.car, s.ball, sign) < 850);
             if (protectedLine) recordedChoice = "You stayed between the ball and goal at both observations. " +
               "Keep that angle as you close the gap.";
           }
-          const score = { contain: 0.94, contest: 1.02, control: 0.98, outlet: 0.65, shot: 0.85 }[decision];
+          const score = { adapt: 1.16, contain: 0.94, contest: 1.02,
+            control: scene.space && scene.opponentRetreat ? 1.24 : 0.98,
+            outlet: 0.65, shot: 0.85 }[decision];
           if ((candidates.get(bucket)?.score ?? -Infinity) < score) {
             candidates.set(bucket, {
               note: {
                 context,
                 detail: roleTip.cue,
+                evidence: scene.evidence,
                 kind: "decision",
                 options: [],
                 playerId: player.id,
@@ -709,6 +733,7 @@ export function analyzeWalkthrough(
             advanced: best.choice.advanced,
             context,
             detail: best.choice.detail,
+            evidence: scene.evidence,
             kind: best.choice.tactic === "jump" ? "execution" : "decision",
             options,
             playerId: player.id,

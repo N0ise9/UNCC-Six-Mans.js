@@ -2,6 +2,7 @@ import type {
   Point, WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughCoachPlayer,
 } from "./walkthroughCoaching";
 import { contactDistance, holdForNextTouch, outletLaneOpen, readPressure } from "./walkthroughPressure";
+import type { Situation } from "./walkthroughSituation";
 
 export type ReplayRole = "first" | "support" | "last" | "solo";
 type Roster = ReadonlyMap<string, WalkthroughCoachPlayer>;
@@ -152,16 +153,93 @@ export type RoleTip = {
   cue: string;
   compare: string;
   advanced?: string;
-  decision?: "shot" | "contain" | "contest" | "outlet" | "control";
+  decision?: "shot" | "contain" | "contest" | "outlet" | "control" | "adapt";
   guide?: ReturnType<typeof holdForNextTouch>;
 };
 export type RoleWorkup = Partial<Record<ReplayRole, RoleTip>>;
 const onGround = (p: Point) => p[2] !== null && p[2] < 220;
 
+// All perspectives refer to the same play. Once the player has room to take
+// the ball forward, even a last defender should reassess the old cover lane.
+function inContext(tip: RoleTip, role: ReplayRole, scene: Situation | undefined, closeControl: boolean): RoleTip {
+  if (!scene) return tip;
+  if (scene.adjustment) {
+    const { advanced, compare, cue, title } = scene.adjustment;
+    return { advanced, compare, cue, decision: "adapt", title };
+  }
+  if (scene.threat) {
+    if (role !== "support") return tip;
+    return {
+      advanced: "Watch which side of the goal your teammate can cover. Leave their route clear.",
+      compare: "Block the shot if you are closest. If a teammate can reach it, be ready for the rebound.",
+      cue: "The ball kept moving toward your goal.",
+      title: "Cover the shot or the rebound?",
+    };
+  }
+  if (scene.space) {
+    if (tip.decision === "shot") return tip;
+    const advanced = role === "last" ? "Keep your next touch short enough to block a counter until help gets back."
+      : role === "support" ? "Check where the first player is recovering and carry into a different lane."
+      : role === "solo" ? "Shorten your next touch when the defender turns back so you can block the challenge."
+      : "Angle the next touch away from the second defender. Shorten it if the first challenger turns back.";
+    return {
+      advanced,
+      compare: "Follow the ball upfield while you have space. Check where the next challenge can come from.",
+      cue: scene.opponentRetreat ? "The nearest challenger backed off as you reached the ball."
+        : "You had room to play the ball before an opponent could get close.",
+      decision: "control",
+      title: "Take the space with the ball",
+    };
+  }
+  if (scene.closing && (closeControl || tip.decision === "control" || tip.decision === "outlet" ||
+    scene.secondChallenge && scene.intervention)) {
+    const receiver = tip.decision === "outlet";
+    return {
+      advanced: receiver ? "Angle your approach so the same block cannot beat you and your teammate."
+        : "Read the approach angle. A touch across the defender's line can leave you close enough to block.",
+      compare: receiver ? "Be ready for a block before moving into the passing lane."
+        : "Take your next touch away from the challenge. If there is no room, stay low and block through the ball.",
+      cue: scene.secondChallenge && scene.opponentRetreat
+        ? "The first challenger moved away, but a second opponent was closing the gap."
+        : "An opponent was closing the gap to the ball.",
+      decision: receiver ? undefined : "control",
+      title: receiver ? "Prepare for the block" : "Play before the gap closes",
+    };
+  }
+  if (scene.intervention && tip.decision !== "shot") {
+    return {
+      advanced: "Read the next challenge. Turn so you can follow the ball or recover if it gets past you.",
+      compare: "Follow up if you can reach it again. If an opponent gets there first, turn to protect the middle.",
+      cue: "The ball came within reach as the play changed.",
+      decision: tip.decision === "control" ? "control" : undefined,
+      title: "Who can reach the next touch?",
+    };
+  }
+  if (scene.teammateControl && tip.decision !== "outlet") {
+    return {
+      advanced: role === "last" ? "Leave room to turn with a clear if the challenge goes against you."
+        : "Check the defender's angle. Move into a passing lane only while it stays open.",
+      compare: "Give your teammate a clear route forward. Stay close enough to play a loose touch.",
+      cue: "Your teammate stayed near the ball with room to play it.",
+      title: "Stay connected as the play moves up",
+    };
+  }
+  if ((scene.opponentRetreat || scene.relieved) && (tip.decision === "contain" || tip.decision === "contest")) {
+    return {
+      advanced: "Watch the first challenger. A gap can disappear as soon as they turn back toward the ball.",
+      compare: "Check who can reach the ball first. If it is yours, take a touch you can follow.",
+      cue: scene.opponentRetreat ? "The nearest challenger moved away from the ball."
+        : "The ball moved away from the direct route to your goal.",
+      title: "Recheck the race to the ball",
+    };
+  }
+  return tip;
+}
+
 // Evaluate the same recorded geometry for each perspective. Changing the role
 // never creates an extra player, a passing lane, or cover that was missing.
 export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: string, side: 0 | 1,
-  size: number | null): RoleWorkup | undefined {
+  size: number | null, scene?: Situation): RoleWorkup | undefined {
   const situation = roleSituation(frame, roster, id, side, size);
   if (!situation) return;
   const { ball, me, team, opponents } = situation;
@@ -196,13 +274,14 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
     approach > 0.45 * distance(me.p, ball) * distance(ball, target) &&
     outletLaneOpen(ball, shotTarget, [...opponents, ...team]);
 
-  const immediateThreat = enemyOnBall && dir * ball[1] < -3400 && Math.abs(ball[0]) < 1400;
+  const immediateThreat = scene?.threat || enemyOnBall && dir * ball[1] < -3400 && Math.abs(ball[0]) < 1400;
   const contain = enemyOnBall && !contested && onGround(me.p) && myBall <= 2450 &&
     dir * ball[1] < -450 && dir * (ball[1] - me.p[1]) > 300;
   const defendShot: RoleTip = {
-    advanced: "Match the shooter's angle. Keep your wheels down for a low block until the touch forces a jump.",
+    advanced: "Match the angle of the ball. Keep your wheels down for a low block until the touch forces a jump.",
     compare: "Get between the ball and the open part of your net. If a shot is coming, block it now.",
-    cue: "The ball is close to the middle of your goal and an opponent is within reach.",
+    cue: scene?.threat ? "The ball kept moving toward your goal."
+      : "The ball is close to the middle of your goal and an opponent is within reach.",
     decision: contested ? "contest" : contain ? "contain" : undefined,
     title: "Can you block the shot?",
   };
@@ -280,7 +359,8 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
       title: "Commit first or delay?",
     };
   }
-  if (size === 1) return { solo: first };
+  if (size === 1) return { solo: inContext(first, "solo", scene, closeControl) };
+  first = inContext(first, "first", scene, closeControl);
 
   let last: RoleTip;
   if (immediateThreat) {
@@ -334,6 +414,7 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
       title: "Step out or hold the goal side?",
     };
   }
+  last = inContext(last, "last", scene, closeControl);
   if (size === 2) return { first, last };
 
   let support: RoleTip;
@@ -392,6 +473,7 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
       title: "Take over or hold support?",
     };
   }
+  support = inContext(support, "support", scene, closeControl);
   if (size === 4) support.advanced += " Check the other support player's lane before crossing into it.";
   return { first, last, support };
 }

@@ -12,7 +12,7 @@ type Contact = {
   seq?: number;
 };
 type BallSample = { t: number; xy?: XY; segment?: number; cut?: boolean };
-type Row = { t: number; score: number | null; detail: string; nextTeam?: Side };
+type Row = { t: number; score: number | null; detail: string; nextTeam?: Side; approximate?: true };
 type Source = "replay" | "live" | "counters";
 type Ledger = {
   source: Source;
@@ -236,11 +236,14 @@ export class WalkthroughTouches {
             stops[after(stops, hit.t - 1)]?.t ?? Infinity
           );
           const value = standard && side !== null ? territory(source.ball, hit, side, stop) : undefined;
-          return outcome(
+          const row = outcome(
             hit.since !== undefined && crossesStop(stops, hit.since, hit.t) ? { ...hit, credit: undefined } : hit,
             side,
             value
           );
+          // A change in a one-second counter cannot date contact to the frame.
+          if (hit.since !== undefined) row.approximate = true;
+          return row;
         });
       const scored = touches.flatMap((r) => (r.score === null ? [] : [r.score]));
       return {

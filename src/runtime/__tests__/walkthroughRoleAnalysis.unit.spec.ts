@@ -1,5 +1,6 @@
 import type { WalkthroughCoachFrame, WalkthroughCoachPlayer } from "../walkthroughCoaching";
 import { analyzeRoleDecisions, reviewLastBack } from "../walkthroughRoleAnalysis";
+import { measuredPlay } from "../walkthroughMeasuredPlay";
 import { explainRoles, reviewContext, reviewRotations } from "../walkthroughRoles";
 
 const players: WalkthroughCoachPlayer[] = [
@@ -15,7 +16,84 @@ const frames = Array.from({length: 21}, (_,i): WalkthroughCoachFrame => ({
 const timeline = (role: "first"|"support"|"last") => [{
   playerId:"a",rotations:[],spans:[{t:0,end:10500,role}],
 }];
+// The ball rolls into the defensive half, the first player meets it at 0:36
+// and the closest opponent turns away. A second defender can close the gap.
+function collection(sign: number, pressure = false): WalkthroughCoachFrame[] {
+  return [-1250, -1750, -2150, -2150, -1800, -1470, -1000, -600].map((y, i) => ({
+    ball: [0, sign * y, 93],
+    cars: [
+      { id: "a", p: [0, sign * (i === 0 ? -2150 : y - 150), 17] },
+      { id: "b", p: [-1000, sign * -4150, 17] },
+      { id: "x", p: [[650, 900, 1260, 1760, 2110, 2550, 2880, 2990][i], sign * y, 17] },
+      { id: "y", p: [pressure ? [3400, 2800, 2080, 1250, 550, 450, 320, 250][i] : 3400, sign * y, 17] },
+    ],
+    t: 35000 + i * 500,
+  }));
+}
 describe("match-wide role decisions", () => {
+  it("follows the ball through the 0:36 collection and drops the stale goal-line guide on either side", () => {
+    for (const sign of [1, -1]) {
+      const lineup = players.map(p => ({ ...p, team: (sign < 0 ? 1 - p.team! : p.team) as 0 | 1 }));
+      const play = collection(sign);
+      const roles = reviewRotations(lineup, play, [], 2, 500);
+      const result = analyzeRoleDecisions(lineup, play, [], roles, 2, 500)[0];
+      const clip = result.groups.find(g => g.role === "first" && g.scenario === "onBall")?.examples[0];
+      expect(clip).toMatchObject({
+        t: 36000,
+        evidence: { before: expect.any(String), at: expect.any(String), after: expect.any(String) },
+        roleWorkup: { first: { decision: "control" }, last: { decision: "control" } },
+      });
+      expect(clip?.roleWorkup?.first?.cue).toMatch(/backed off/);
+      expect(clip?.roleWorkup?.first?.compare).toMatch(/upfield/);
+      expect(clip?.roleWorkup?.first?.guide).toBeUndefined();
+      expect(clip?.roleWorkup?.last?.guide).toBeUndefined();
+    }
+  });
+  it("does not give the same free-space cue when a second challenger moves in", () => {
+    const play = collection(1, true);
+    const roles = reviewRotations(players, play, [], 2, 500);
+    const clip = analyzeRoleDecisions(players, play, [], roles, 2, 500)[0].groups[0].examples[0];
+    expect(clip.t).toBe(36000);
+    expect(clip.roleWorkup?.first?.cue).toMatch(/closing/);
+    expect(clip.roleWorkup?.first?.decision).toBe("control");
+  });
+  it("uses only measured evidence on the same side of a phase break, roster change or impossible jump", () => {
+    const roster = new Map(players.map(p => [p.id, p]));
+    for (const kind of ["cut", "missing", "jump", "sub", "kickoff", "gap", "goal", "untracked"]) {
+      const play = collection(1);
+      const events = [];
+      const current = new Map(roster);
+      if (kind === "cut") play[3].cut = true;
+      if (kind === "missing") play[3].cars.pop();
+      if (kind === "jump") play[3].cars[2].p[0] = -2750;
+      if (kind === "sub") play[3].cars[2].id = "z";
+      if (kind === "kickoff" || kind === "goal") events.push({ t: 36250, label: kind });
+      if (kind === "gap") play.splice(3, 1);
+      if (kind === "untracked") current.set("x", { ...roster.get("x")!, tracked: false });
+      const check = measuredPlay(play, events, current, 2, 500);
+      const scene = check.at(2, "a", 0, [{ t: 36300, score: null, detail: "Recorded touch" }]);
+      expect(scene.evidence.after).toBeUndefined();
+      expect(scene.space || scene.intervention || scene.opponentRetreat).toBe(false);
+      expect(check.at(3, "a", 0).evidence.before).toBeUndefined();
+    }
+  });
+  it("updates a last-back example when the player reaches the ball and the attacker retreats", () => {
+    const play = collection(1);
+    play[0].ball = [0, -1970, 93];
+    play[0].cars[0].p[1] = -3350;
+    play[0].cars[1].p = [-2000, -950, 17];
+    play[0].cars[2].p = [50, -1830, 17];
+    for (const [i, f] of play.entries()) {
+      f.cars[1].p = [-2000, -950, 17];
+      if (i === 1) f.cars[0].p[1] = -2700;
+      if (i === 2) f.cars[0].p[1] = -2200;
+    }
+    const example = reviewLastBack(players, play, [], 2, 500)[0].examples[0];
+    expect(example).toMatchObject({ decision: "challenge", t: 35000 });
+    expect(example.evidence.after).toBeTruthy();
+    expect(example.alternative).toMatch(/upfield/);
+    expect(example.guide).toBeUndefined();
+  });
   it("counts solo possessions without inventing teammate decisions or rotation handoffs", () => {
     const duels = frames.map(f => ({ ...f, cars: f.cars.filter(c => ["a", "x"].includes(c.id)) }));
     const roles = reviewRotations(players, duels, [], 1, 500);

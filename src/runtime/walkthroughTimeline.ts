@@ -1,21 +1,31 @@
 import { object, type PlayerContext } from "../services/companionProtocol";
 import { type CoachEvent, type CoachFrame, isSide, type Side } from "./analyticsCoachIndex";
 import { standardArenas } from "./analyticsField";
-import { analyzeWalkthrough } from "./walkthroughCoaching";
+import { analyzeWalkthrough, type WalkthroughCoachFrame } from "./walkthroughCoaching";
 import { WalkthroughTouches } from "./walkthroughTouches";
 import { analyzeRoleDecisions, reviewLastBack } from "./walkthroughRoleAnalysis";
-import { reviewRotations } from "./walkthroughRoles";
+import { reviewRotations, validRoleSize } from "./walkthroughRoles";
+import { fieldPoint, fullRoster } from "./walkthroughMeasuredPlay";
+import { learnMatch, type MatchSample } from "./walkthroughLearningSamples";
+import { WalkthroughCounterLearning } from "./walkthroughCounterLearning";
 import type { StoredContextCar } from "./walkthroughIdentity";
 import { WalkthroughFormat } from "./walkthroughFormat";
 
 type Point = [number, number, number | null];
-type Car = { id: string; p: Point; boost?: number };
+type Car = WalkthroughCoachFrame["cars"][number];
 type Player = { id: string; name: string; team: Side | null; linked: boolean; tracked: boolean };
 type Frame = { t: number; ball: Point | null; cars: Car[]; cut?: true };
 type Marker = { t: number; label: string; playerId?: string };
 type Pad = { x: number; y: number; large: boolean };
 type Context = Omit<PlayerContext, "gameKey" | "source">;
-type Bucket = { cars: Map<string, Car>; ball: Point | null; context?: { guests: Car[]; scope: string }; cut: boolean };
+type Bucket = {
+  cars: Map<string, Car>;
+  ball: Point | null;
+  cut: boolean;
+  context?: { guests: Car[]; scope: string; activeOwner?: string; activeSize: number };
+  live?: { id: string; scope: string; side: Side; size: number; measured: boolean };
+  seriesScope?: string;
+};
 
 // Standard Soccar reference sites in world units. https://wiki.rlbot.org/v5/botmaking/useful-game-values/
 const halfPitch = [
@@ -40,6 +50,7 @@ const standardPads: Pad[] = halfPitch.flatMap(([x, y]) =>
 );
 const labels: Record<string, string> = {
   Assist: "Assist",
+  CountdownBegin: "Countdown",
   Demolish: "Demolition",
   EpicSave: "Epic save",
   FirstTouch: "First touch",
@@ -70,13 +81,29 @@ function position(value: unknown): Point | null {
     typeof value.Z === "number" && Number.isFinite(value.Z) ? Math.round(value.Z) : null,
   ];
 }
-function carAt(id: string, p: Point, boost: unknown): Car {
-  return typeof boost === "number" && boost >= 0 && boost <= 100 ? { boost: Math.round(boost), id, p } : { id, p };
+function carAt(id: string, p: Point, boost: unknown, physics?: Record<string, unknown>): Car {
+  const car: Car = { id, p };
+  if (typeof boost === "number" && boost >= 0 && boost <= 100) car.boost = Math.round(boost);
+  const v = position(physics?.Velocity);
+  if (v && v[2] !== null && Math.hypot(v[0], v[1], v[2]) <= 2600) car.v = [v[0], v[1], v[2]];
+  const rotation = physics?.Rotation;
+  if (object(rotation)) {
+    const { X: x, Y: y, Z: z, W: w } = rotation;
+    // Horizontal projection of the car's forward axis. A flipped or
+    // near-vertical car can move in a different direction from its nose.
+    if (typeof x === "number" && typeof y === "number" && typeof z === "number" && typeof w === "number" &&
+      Math.abs(Math.hypot(x, y, z, w) - 1) < 0.01) {
+      const dx = 1 - 2 * (y * y + z * z), dy = 2 * (x * y + w * z);
+      if (Math.hypot(dx, dy) >= 0.7) car.facing = [dx, dy];
+    }
+  }
+  return car;
 }
 
 export class WalkthroughTimeline {
   readonly format = new WalkthroughFormat();
   private readonly buckets = new Map<number, Bucket>();
+  private nonstandardArena = false;
   readonly players = new Map<string, Player>();
   private readonly markers = new Map<string, Marker>();
   private readonly replayGoals: { t: number; team: Side }[] = [];
@@ -85,6 +112,8 @@ export class WalkthroughTimeline {
   private readonly observedPads = new Map<string, Pad>();
   private readonly segment = new Map<string, number>();
   private readonly touches = new WalkthroughTouches();
+  private readonly counterLearning = new WalkthroughCounterLearning();
+  private readonly shotIntervals: { since: number; t: number; label: string; playerId: string }[] = [];
   private readonly previousCounters = new Map<string, {
     at: number; goals?: number; demos?: number; touches?: number; shots?: number;
     saves?: number; score?: number; team: Side | null;
@@ -135,14 +164,23 @@ export class WalkthroughTimeline {
     this.format.observe(f.blue, f.orange);
     this.format.observe(f.format, f.format, f.source === "live");
     if (f.arena && (!this.arena || this.arena === "Unknown")) this.arena = f.arena;
+    if (f.arena && f.arena !== "Unknown" && !standardArenas.has(f.arena.toLowerCase())) this.nonstandardArena = true;
     this.player(id, name, f.side ?? null, true);
     this.touches.frame(t, f, id, scope);
+    const segmentChange = f.segment !== undefined && this.segment.has(scope) && this.segment.get(scope) !== f.segment;
+    this.counterLearning.frame(scope, t, id, f, segmentChange);
     if (secondary && !f.ball && !f.car) return;
     const frame = this.bucket(t);
-    if (f.segment !== undefined) {
-      if (this.segment.has(scope) && this.segment.get(scope) !== f.segment) frame.cut = true;
-      this.segment.set(scope, f.segment);
-    }
+    // The live arena allowlist can omit a standard map. collectCoach marks
+    // that as a barrier, but also suppresses the car on replays, demos and
+    // final scoreboards. Only defer the barrier for an active Soccar car.
+    if (!secondary && f.source === "live" && !f.arena && f.car && isSide(f.side) &&
+        f.format !== undefined && validRoleSize(f.format)) {
+      const measured = !!f.ball && fieldPoint([...f.car, f.carZ ?? null]) && fieldPoint([...f.ball, f.ballZ ?? null]);
+      frame.live = { id, measured, scope, side: f.side, size: f.format };
+    } else if (f.barrier && !secondary) frame.cut = true;
+    if (segmentChange) frame.cut = true;
+    if (f.segment !== undefined) this.segment.set(scope, f.segment);
     if (f.car && !(secondary && frame.cars.has(id))) frame.cars.set(id, carAt(id, [...f.car, f.carZ ?? null], f.boost));
     if (f.ball && !(secondary && frame.ball)) frame.ball = [...f.ball, f.ballZ ?? null];
   }
@@ -165,7 +203,7 @@ export class WalkthroughTimeline {
     this.event(t, label, personal ? id : undefined);
   }
   counters(t: number, key: string, car: Record<string, unknown>, team: Side | null,
-    id?: string, scope = key, secondary = false) {
+    id?: string, scope = key, secondary = false, actor = id ?? key) {
     const prior = this.previousCounters.get(key);
     if (prior && t <= prior.at) return;
     const goals = typeof car.Goals === "number" ? car.Goals : undefined;
@@ -174,6 +212,12 @@ export class WalkthroughTimeline {
     const shots = typeof car.Shots === "number" ? car.Shots : undefined;
     const saves = typeof car.Saves === "number" ? car.Saves : undefined;
     const score = typeof car.Score === "number" ? car.Score : undefined;
+    // Anonymous opponents have no personal stat feed. A single shot increment
+    // on a stable track can still count for that team inside a bounded window.
+    if (!secondary && prior && prior.team === team && team !== null && t - prior.at <= 1100 &&
+        shots !== undefined && prior.shots === shots - 1) {
+      this.shotIntervals.push({ label: "Shot", playerId: actor, since: prior.at, t });
+    }
     // A single touch alongside a single credited action in adjacent samples supports a rating.
     // Multiple touches in an interval contribute to coverage only.
     if (id && t >= 0 && t <= this.durationMs && prior && prior.team === team && t - prior.at <= 1100 &&
@@ -204,15 +248,18 @@ export class WalkthroughTimeline {
     names: Map<string, {id:string;name:string}>, secondary = false) {
     if (t < -1000 || t > this.durationMs + 1000) return;
     this.format.context(f);
+    if (t >= 0 && t <= this.durationMs) this.counterLearning.context(scope, t, id, f, names);
     const frame = this.bucket(t),
       guests: Car[] = [];
     this.player(id, name, f.selfTeam, true);
     const own = position(f.self);
-    if (own && f.self.car?.bDemolished !== true && !(secondary && frame.cars.has(id)))
-      frame.cars.set(id, carAt(id, own, f.self.car?.Boost));
+    const active = own && f.self.car?.bDemolished !== true && f.self.car?.bHasCar !== false;
+    if (active && !(secondary && frame.cars.has(id)))
+      frame.cars.set(id, carAt(id, own, f.self.car?.Boost, f.self.car));
     if (f.self.car) this.counters(t, scope + "/self", f.self.car, f.selfTeam, id, scope, secondary);
     const ball = position(f.ball);
     if (ball && !(secondary && frame.ball)) frame.ball = ball;
+    let friendly = 1, opposing = 0;
     for (const [side, cars] of [
       [f.selfTeam, f.teammates],
       [1 - f.selfTeam, f.opponents],
@@ -220,26 +267,34 @@ export class WalkthroughTimeline {
       for (let i = 0; i < cars.length; i++) {
         const c = cars[i],
           p = position(c);
+        const playing = p && c.car?.bDemolished !== true && c.car?.bHasCar !== false;
+        if (playing) {
+          if (side === f.selfTeam) friendly++;
+          else opposing++;
+        }
         const named = c.walkthroughPlayer && names.get(c.walkthroughPlayer);
         if (named) {
           this.player(named.id, named.name, side, true);
-          if (p && c.car?.bDemolished !== true && c.car?.bHasCar !== false && !frame.cars.has(named.id))
-            frame.cars.set(named.id, carAt(named.id, p, c.car?.Boost));
+          if (playing && !frame.cars.has(named.id))
+            frame.cars.set(named.id, carAt(named.id, p, c.car?.Boost, c.car));
           if (c.car) this.counters(t, scope + "/" + named.id, c.car, side, named.id, scope, secondary);
           continue;
         }
         // Older uploads have no stable slots. Their markers are instantaneous observations.
         const id = scope + "-" + side + (c.slot === undefined ? "u" + i : "s" + c.slot);
         if (c.slot !== undefined && c.car) this.counters(t, id, c.car, side, undefined, scope, secondary);
-        if (!p || c.car?.bDemolished === true || c.car?.bHasCar === false) continue;
+        if (!playing) continue;
         this.player(id, teamName(side) + " car " + ((c.slot ?? i) + 1), side, false, c.slot !== undefined);
-        guests.push(carAt(id, p, c.car?.Boost));
+        guests.push(carAt(id, p, c.car?.Boost, c.car));
       }
     }
     // Keep one simultaneous anonymous roster per tick. Other matched recorders contribute only
     // their own verified tracks, even if anonymous slots disagree between cameras.
-    if (!frame.context || (!secondary || !frame.context.guests.length) && guests.length > frame.context.guests.length)
-      frame.context = { guests, scope };
+    if (!frame.context || (!secondary || !frame.context.guests.length) && guests.length > frame.context.guests.length) {
+      const activeOwner = !secondary && active && this.players.get(id)?.team === f.selfTeam &&
+        fieldPoint(own) && fieldPoint(ball) ? id : undefined;
+      frame.context = { activeOwner, activeSize: friendly === opposing ? friendly : 0, guests, scope };
+    }
   }
   series(
     t: number,
@@ -255,22 +310,29 @@ export class WalkthroughTimeline {
     if (typeof game.Arena === "string") this.arena = game.Arena;
     if (game.bReplay === true || game.bHasWinner === true) return;
     const frame = this.bucket(t);
+    frame.seriesScope = scope;
     const p = position(data.Location) ?? position(data.Position);
-    if (p && data.bDemolished !== true && data.bHasCar !== false) frame.cars.set(id, carAt(id, p, data.Boost));
+    if (p && data.bDemolished !== true && data.bHasCar !== false) frame.cars.set(id, carAt(id, p, data.Boost, data));
     const ball = position(game.BallLocation);
     if (ball) frame.ball = ball;
-    this.counters(t, scope + "/" + id, data, team, linked ? id : undefined);
+    this.counters(t, scope + "/" + id, data, team, linked ? id : undefined, scope, false, id);
     for (const [key, side] of [
       ["blueScore", 0],
       ["orangeScore", 1],
     ] as const)
       if (typeof game[key] === "number") this.counters(t, key, { Goals: game[key] }, side);
   }
-  finish() {
+  finish(historyOnly = false, observe?: (samples: MatchSample[]) => void) {
     const frames: Frame[] = [];
     const used = new Set<string>();
+    const teamSize = this.teamSize ?? this.format.size;
+    let measuredSoccar = false;
     let last = -Infinity;
+    let lastScope: string | undefined;
     for (const [t, b] of [...this.buckets].sort(([a], [b]) => a - b)) {
+      const scope = b.seriesScope ?? b.context?.scope;
+      if (scope && lastScope && scope !== lastScope) b.cut = true;
+      lastScope = scope;
       const cars = [...b.cars.values()];
       for (const guest of b.context?.guests ?? []) {
         // Co-located linked self measurements from the same identified replay already have
@@ -290,6 +352,18 @@ export class WalkthroughTimeline {
         cars.push(guest);
       }
       for (const car of cars) used.add(car.id);
+      // Personal live samples usually store the ball only in playerContext.
+      // Never borrow it from a different recording, a nearby tick or a
+      // scoreboard-only roster to lift a missing-arena barrier.
+      const live = b.live;
+      if (live) {
+        const measured = b.context ? b.context.scope === live.scope && b.context.activeOwner === live.id &&
+          b.context.activeSize === live.size && fullRoster({ ball: b.ball, cars, t }, this.players, live.size)
+          : live.measured;
+        if (live.size !== teamSize || this.players.get(live.id)?.team !== live.side || !measured)
+          b.cut = true;
+        else if (!b.cut) measuredSoccar = true;
+      }
       frames.push({
         ball: b.ball,
         cars,
@@ -329,24 +403,45 @@ export class WalkthroughTimeline {
       previous.set(key, e);
       events.push(e);
     }
-    const standard = this.arena !== null && standardArenas.has(this.arena.toLowerCase());
+    const arena = this.arena;
+    const missingArena = !arena || arena === "Unknown";
+    const standard = !this.nonstandardArena &&
+      (missingArena ? measuredSoccar : standardArenas.has(arena.toLowerCase()));
+    if (standard && missingArena) {
+      for (const frame of frames) if (!this.buckets.get(frame.t)?.live) frame.cut = true;
+    }
     const stops = events.filter((e) =>
       /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label));
-    const teamSize = this.teamSize ?? this.format.size;
-    const roles = standard ? reviewRotations(players, frames, events, teamSize, this.sampleMs) : [];
+    const roles = standard && !historyOnly ? reviewRotations(players, frames, events, teamSize, this.sampleMs) : [];
     const touchQuality = this.touches.finish(players, [...stops, ...frames.filter(f => f.cut)], standard);
+    if (observe && (standard || (missingArena && !this.nonstandardArena))) {
+      const samples = standard ?
+        learnMatch(players, frames, [...events, ...this.shotIntervals], teamSize, this.sampleMs, touchQuality) : [];
+      for (const [playerId, counters] of this.counterLearning.finish(this.players, teamSize, !missingArena, stops)) {
+        const sample = samples.find(s => s.playerId === playerId);
+        if (sample) sample.counters = counters;
+        else samples.push({ counters, observations: [], playerId, tempo: null });
+      }
+      if (samples.length || standard) observe(samples);
+    }
     return {
       arena: this.arena,
       events,
-      frames,
-      lastBack: standard ? reviewLastBack(players, frames, events, teamSize, this.sampleMs) : [],
+      // Full motion is needed only while analysing the recording. Keep the
+      // original compact playback format for the relay and older clients.
+      frames: frames.map(f => ({ ...f, cars: f.cars.map(({ id, p, boost }) =>
+        boost === undefined ? { id, p } : { boost, id, p }) })),
+      lastBack: standard && !historyOnly
+        ? reviewLastBack(players, frames, events, teamSize, this.sampleMs, touchQuality) : [],
       pads: standard ? standardPads : [...this.observedPads.values()],
       players,
-      roleAnalysis: analyzeRoleDecisions(players, frames, events, roles, teamSize, this.sampleMs),
+      roleAnalysis: historyOnly ? [] :
+        analyzeRoleDecisions(players, frames, events, roles, teamSize, this.sampleMs, touchQuality),
       roles,
       sampleMs: this.sampleMs,
       standardPitch: standard,
-      suggestions: standard ? analyzeWalkthrough(players, frames, events, standard, teamSize, touchQuality) : [],
+      suggestions: standard && !historyOnly
+        ? analyzeWalkthrough(players, frames, events, standard, teamSize, touchQuality, this.sampleMs) : [],
       teamSize,
       touchQuality,
     };

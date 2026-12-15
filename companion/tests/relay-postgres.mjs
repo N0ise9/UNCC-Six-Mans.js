@@ -94,6 +94,8 @@ try {
   assert.deepEqual(memberAfterVersion,{...memberBeforeVersion,companion_version:null,companion_version_reported_at:null});
   await migrate('20-companion-settings.sql');
   await migrate('20-companion-settings.sql');
+  await migrate('21-walkthrough-learning.sql');
+  await migrate('21-walkthrough-learning.sql');
   const memberAfterSettings = (await pool.query("SELECT to_jsonb(m) AS row FROM norm_stats.members m WHERE id=$1",[historical])).rows[0].row;
   assert.deepEqual(memberAfterSettings,{...memberAfterVersion,companion_settings:null,
     companion_settings_reported_at:null,companion_settings_launch_at:null});

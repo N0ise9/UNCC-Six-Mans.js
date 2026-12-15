@@ -6,6 +6,8 @@ import type { CoachEvent, CoachFrame } from "./analyticsCoachIndex";
 import { WalkthroughTimeline } from "./walkthroughTimeline";
 import { liveClockOffset, matchPhases } from "./walkthroughLiveClock";
 import { replayPositionOffset } from "./walkthroughReplayClock";
+import type { MatchSample } from "./walkthroughLearningSamples";
+import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
 
 type Database = Pick<Pool, "query">;
 const unzip = promisify(gunzip);
@@ -15,7 +17,7 @@ const gameId = /^[0-9a-f]{32}$/;
 // Guild and active membership are enforced before resolving recording identities. Only an explicit
 // shared replay fingerprint joins different recorders. Member-local keys join their own sources.
 const catalog = `WITH members AS MATERIALIZED (
-  SELECT id,discord_username FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
+  SELECT id,discord_username,link FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
 ), capture_sources AS (
   SELECT r.member_id,r.capture,r.game_key,r.context->>'sharedGame' AS shared,r.started_at AS first_at,
     r.started_at+coalesce((r.context->>'durationMs')::int,0)*interval '1 millisecond' AS last_at,
@@ -153,6 +155,8 @@ type Recording = {
   personal: string;
   name: string;
   local_start: Date;
+  first_at: Date;
+  last_at: Date;
   replay: boolean;
   replay_start: Date | null;
   replay_duration_ms: number | null;
@@ -162,6 +166,16 @@ type Recording = {
   context: boolean;
 };
 type CoachMinute = { observations: { frames: Record<string, CoachFrame>; events: Record<string, CoachEvent> } };
+
+function resolveTimeline(timeline: WalkthroughTimeline, entry: CatalogEntry,
+  identities: Map<string, string>, historyOnly: boolean) {
+  let samples: MatchSample[] = [];
+  const report = { ...publicEntry(entry), ...timeline.finish(historyOnly, learned => {
+    samples = learned.filter(s => identities.has(s.playerId));
+  }) };
+  const linked = new Map([...identities].filter(([id]) => report.players.some(p => p.id === id && p.linked)));
+  return { identities: linked, report, samples };
+}
 
 async function* readContext(pool: Database, guild: string, r: Recording) {
   // A long match can contain hundreds of compressed minutes. Only keep one page in
@@ -186,11 +200,11 @@ async function* readContext(pool: Database, guild: string, r: Recording) {
   }
 }
 
-async function personalTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry) {
+async function personalTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry, historyOnly: boolean) {
   const { rows: recordings } = await pool.query<Recording>(
     catalog +
       `
-    SELECT p.member_id,p.capture,p.personal,p.origin AS local_start,p.replay,
+    SELECT p.member_id,p.capture,p.personal,p.origin AS local_start,p.first_at,p.last_at,p.replay,
       r.started_at AS replay_start,(r.context->>'durationMs')::int AS replay_duration_ms,
       (r.context->>'blue')::int AS blue,(r.context->>'orange')::int AS orange,
       r.context->>'arena' AS arena,coalesce(m.discord_username,'Linked player') AS name,
@@ -205,8 +219,15 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
   const duration = Math.round(entry.duration_ms);
   const hasContext = recordings.some((r) => r.context);
   const interval = Math.max(hasContext || entry.source === "live" ? 1000 : 250, Math.ceil(duration / 4800 / 250) * 250);
-  const timeline = new WalkthroughTimeline(duration, interval);
-  for (const r of recordings) timeline.format.observe(r.blue, r.orange, true);
+  const primary = new WalkthroughTimeline(duration, interval);
+  // A delayed or incomplete replay must not discard a valid live observation.
+  // Keep independent clocks for learning if the phase markers cannot be aligned.
+  const separate = historyOnly && entry.source === "both" ? recordings.filter(r => !r.replay) : [];
+  const liveStart = Math.min(...separate.map(r => +r.first_at));
+  const liveDuration = Math.max(...separate.map(r => +r.last_at)) - liveStart;
+  const live = separate.length ? new WalkthroughTimeline(liveDuration,
+    Math.max(1000, Math.ceil(liveDuration / 4800000) * 1000)) : null;
+  for (const r of recordings) primary.format.observe(r.blue, r.orange, true);
   const members = [...new Set(recordings.map((r) => r.member_id))];
   const named = await pool.query<{ id: string; subject: string; name: string }>(`
     SELECT p.id,p.subject,coalesce(m.discord_username,'Linked player') AS name
@@ -228,7 +249,8 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
   for (const [index, r] of recordings.entries()) {
     const player = handles.get(r.member_id)!,
       scope = "c" + index;
-    let anchor = +r.local_start;
+    const timeline = !r.replay && live ? live : primary;
+    let anchor = timeline === live ? liveStart : +r.local_start;
     timeline.player(player, r.name, null, true);
     if (r.arena && (!timeline.arena || timeline.arena === "Unknown")) timeline.arena = r.arena;
     const args = [guild, r.member_id, r.capture];
@@ -239,13 +261,14 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
       args
     );
     const events = minutes.rows.flatMap(row => Object.values(row.observations.events));
-    const secondary = !r.replay && sawReplay;
+    const secondary = !r.replay && sawReplay && timeline === primary;
+    const phases = matchPhases(events, anchor, r.replay);
+    const goals = new Set(phases.filter(p => p.kind === "goal").map(p => p.t + anchor));
     if (r.replay) {
       sawReplay = true;
-      const phases = matchPhases(events, anchor, true);
       if (phases.length > replayPhases.length) replayPhases = phases;
-    } else if (replayPhases.length) {
-      const offset = liveClockOffset(replayPhases, matchPhases(events, anchor, false));
+    } else if (secondary && replayPhases.length) {
+      const offset = liveClockOffset(replayPhases, phases);
       if (offset === null) continue;
       anchor += offset;
     }
@@ -260,7 +283,10 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
         // Decoded phase markers already give the whistle and scoring side. Keep
         // the live packet in its touch ledger without publishing another marker.
         const phase = e.kind === "RoundStarted" ? "kickoff" : e.kind === "GoalScored" ? "goal" : null;
-        const hideMarker = secondary && phase !== null && replayPhases.some(p => p.kind === phase);
+        // The live feed can repeat GoalScored during the cinematic, even
+        // with a different team. Use the same phase clock as alignment.
+        const echo = !r.replay && phase === "goal" && e.team !== undefined && !goals.has(e.at);
+        const hideMarker = echo || secondary && phase !== null && replayPhases.some(p => p.kind === phase);
         timeline.coachEvent(e.at - anchor, e, player, scope, hideMarker, secondary);
       }
     }
@@ -269,10 +295,23 @@ async function personalTimeline(pool: Database, guild: string, id: string, entry
       timeline.context(Date.parse(s.utc) - anchor, s, player, r.name, scope, guests, secondary);
     }
   }
-  return { ...publicEntry(entry), durationMs: duration, ...timeline.finish() };
+  const identities = new Map([...handles].map(([member, player]) => [player, member]));
+  const result = resolveTimeline(primary, entry, identities, historyOnly);
+  if (!live) return result;
+  const backup = resolveTimeline(live, entry, identities, true);
+  if (!result.samples.length) return backup;
+  if (result.report.teamSize !== backup.report.teamSize) return result;
+  // Never add two sets of decisions for one player in one game.
+  for (const sample of backup.samples) {
+    const i = result.samples.findIndex(s => s.playerId === sample.playerId);
+    if (i < 0) result.samples.push(sample);
+    else result.samples[i] = combineSamples(result.samples[i], sample);
+    result.identities.set(sample.playerId, identities.get(sample.playerId)!);
+  }
+  return result;
 }
 
-async function seriesTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry) {
+async function seriesTimeline(pool: Database, guild: string, id: string, entry: CatalogEntry, historyOnly: boolean) {
   const selected = await pool.query<{ series_id: string; game_key: string; team_size: number }>(
     catalog +
       `
@@ -284,6 +323,7 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
   const interval = Math.max(1000, Math.ceil(entry.duration_ms / 4800 / 1000) * 1000);
   const timeline = new WalkthroughTimeline(Math.round(entry.duration_ms), interval, selected.rows[0].team_size);
   type Sample = {
+    member: string | null;
     reporter: string;
     source: string;
     slot: number;
@@ -298,12 +338,12 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
   const { rows } = await pool.query<Sample>(
     `WITH named AS (
     SELECT f.slot,f.at,f.recorded_at,f.reporter,f.source,f.data,f.game,
-      coalesce(m.discord_username,'Linked player') AS name,true AS linked
+      coalesce(m.discord_username,'Linked player') AS name,true AS linked,m.id AS member
     FROM norm_stats.gameplay_player_frames f JOIN norm_stats.gameplay_roster r USING(guild_id,series_id,slot)
     JOIN norm_stats.members m ON m.id=r.member_id AND m.guild_id=r.guild_id AND m.link=r.link
     WHERE f.guild_id=$1 AND f.series_id=$2 AND f.game_key=$3
   ), samples AS (
-    SELECT * FROM named UNION ALL SELECT slot,at,recorded_at,reporter,source,data,game,NULL,false
+    SELECT * FROM named UNION ALL SELECT slot,at,recorded_at,reporter,source,data,game,NULL,false,NULL
     FROM norm_stats.gameplay_anonymous_frames WHERE guild_id=$1 AND series_id=$2 AND game_key=$3
   ), tracks AS (
     SELECT at,reporter,source,count(*) FILTER(WHERE data ? 'Location' OR data ? 'Position') AS n
@@ -313,13 +353,15 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
     GROUP BY at,reporter,source
   ), selected AS (
     SELECT DISTINCT ON (at) at,reporter,source FROM tracks ORDER BY at,n DESC,source='replay' DESC,reporter
-  ) SELECT s.slot,s.recorded_at AS at,s.name,s.linked,s.data,s.game,s.reporter,s.source FROM samples s
+  ) SELECT s.slot,s.recorded_at AS at,s.name,s.linked,s.data,s.game,s.reporter,s.source,s.member FROM samples s
     JOIN selected USING(at,reporter,source)
     WHERE EXISTS(SELECT FROM norm_stats.gameplay_series WHERE guild_id=$1 AND series_id=$2 AND NOT withdrawn)
     ORDER BY s.recorded_at,s.slot`,
     [guild, series_id, game_key]
   );
+  const identities = new Map<string, string>();
   for (const r of rows) {
+    if (r.member) identities.set("s" + r.slot, r.member);
     const team = r.data.TeamNum === 1 ? "Orange car " : r.data.TeamNum === 0 ? "Blue car " : "Car ";
     timeline.series(
       +r.at - +entry.started_at,
@@ -331,14 +373,152 @@ async function seriesTimeline(pool: Database, guild: string, id: string, entry: 
       r.reporter + "/" + r.source
     );
   }
-  return { ...publicEntry(entry), ...timeline.finish() };
+  return resolveTimeline(timeline, entry, identities, historyOnly);
+}
+
+const load = (pool: Database, guild: string, entry: CatalogEntry, historyOnly: boolean) =>
+  entry.source === "series" ? seriesTimeline(pool, guild, entry.id, entry, historyOnly)
+    : personalTimeline(pool, guild, entry.id, entry, historyOnly);
+
+// The source recordings remain authoritative. Validate stored observations
+// against today's grants and recording revisions before every use.
+type Versioned = CatalogEntry & { revision: string | null };
+type Index = Map<string, { revision: string; game?: LearnedGame }>;
+// Older installations can still serve walkthroughs during a rolling migration.
+const legacy = new WeakMap<Database, Map<string, Index>>();
+const migrated = new WeakSet<Database>();
+
+async function hasLearningTable(pool: Database) {
+  if (migrated.has(pool)) return true;
+  const { rows } = await pool.query("SELECT to_regclass('norm_stats.walkthrough_learning') IS NOT NULL AS ready");
+  if (rows[0]?.ready) migrated.add(pool);
+  return migrated.has(pool);
+}
+
+async function historyInventory(pool: Database, guild: string, reviewId?: string) {
+  // xmin and ctid are change tokens, never identities. A table rewrite may
+  // cause a safe rebuild. Bump the model prefix when extraction rules change.
+  // A late replay, corrected minute, replacement approval or guest withdrawal
+  // invalidates the affected game instead of adding another training example.
+  const { rows } = await pool.query<Versioned>(catalog + `,
+    evidence AS (
+      SELECT e.member_id,e.capture,string_agg(e.xmin::text||e.ctid::text,',' ORDER BY e.ctid) AS rev
+      FROM norm_stats.player_context_evidence e JOIN members m ON m.id=e.member_id GROUP BY 1,2
+    ), minutes AS (
+      SELECT a.member_id,a.capture,string_agg(a.xmin::text||a.ctid::text,',' ORDER BY a.ctid) AS rev
+      FROM norm_stats.analytics_coach_minutes a JOIN members m ON m.id=a.member_id GROUP BY 1,2
+    ), guests AS (
+      SELECT w.recorder,w.capture,string_agg(w.id::text,',' ORDER BY w.id) AS rev
+      FROM norm_stats.walkthrough_players w JOIN members m ON m.id=w.subject AND m.link=w.grant_link GROUP BY 1,2
+    ), versions AS (
+      SELECT p.id,md5(string_agg(concat_ws('/',m.link,p.capture,p.origin,e.rev,w.rev,a.rev,
+        r.xmin,r.ctid,c.xmin,c.ctid),',' ORDER BY p.member_id,p.capture)) AS rev
+      FROM personal p JOIN members m ON m.id=p.member_id
+      LEFT JOIN evidence e ON e.member_id=p.member_id AND e.capture=p.capture
+      LEFT JOIN minutes a ON a.member_id=p.member_id AND a.capture=p.capture
+      LEFT JOIN guests w ON w.recorder=p.member_id AND w.capture=p.capture
+      LEFT JOIN norm_stats.replay_summaries r ON r.member_id=p.member_id AND r.capture=p.capture
+      LEFT JOIN norm_stats.analytics_coach_captures c ON c.member_id=p.member_id AND c.capture=p.capture
+      GROUP BY p.id HAVING bool_or(e.rev IS NOT NULL) OR count(DISTINCT p.member_id)>1
+      UNION ALL
+      SELECT a.id,md5(string_agg(concat_ws('/',r.slot,m.link,g.xmin,g.ctid),',' ORDER BY r.slot))
+      FROM authorized_series a JOIN norm_stats.gameplay_games g USING(guild_id,series_id,game_key)
+      JOIN norm_stats.gameplay_roster r USING(guild_id,series_id)
+      JOIN members m ON m.id=r.member_id AND m.link=r.link GROUP BY a.id
+    )
+    SELECT c.*,CASE WHEN v.rev IS NOT NULL
+      THEN md5(concat_ws('/','model1',v.rev,c.started_at,c.duration_ms,c.team_size,c.source))
+      END AS revision FROM catalog c LEFT JOIN versions v ON v.id=c.id ORDER BY started_at DESC,id`, [guild]);
+  if (await hasLearningTable(pool)) {
+    legacy.delete(pool);
+    const index: Index = new Map();
+    const reviewed = rows.find(r => r.id === reviewId);
+    // Background scans only need revision tokens. Limit the full observation
+    // read to earlier games of this format when the user opens a walkthrough.
+    const eligible = reviewed ? rows.filter(r => r.revision &&
+      +r.started_at + r.duration_ms < +reviewed.started_at) : [];
+    const stored = await pool.query<{
+      game_id: string; revision: string; team_size: number; samples: MatchSample[] | null;
+    }>(`SELECT game_id,revision,team_size,CASE WHEN game_id=ANY($2::text[])
+        AND ($3::int IS NULL OR team_size=$3) THEN samples END AS samples
+        FROM norm_stats.walkthrough_learning WHERE guild_id=$1`,
+    [guild, eligible.map(r => r.id), reviewed?.team_size ?? null]);
+    const current = new Map(rows.map(r => [r.id, r]));
+    const stale: string[] = [];
+    for (const saved of stored.rows) {
+      const row = current.get(saved.game_id);
+      if (!row?.revision || row.revision !== saved.revision) {
+        stale.push(saved.game_id);
+        continue;
+      }
+      const game = saved.samples?.length ? {
+        at: +row.started_at, duration: row.duration_ms, samples: saved.samples,
+        size: saved.team_size, source: row.source,
+      } : undefined;
+      index.set(row.id, { game, revision: row.revision });
+    }
+    if (!reviewId && stale.length) await pool.query(
+      "DELETE FROM norm_stats.walkthrough_learning WHERE guild_id=$1 AND game_id=ANY($2::text[])", [guild, stale]
+    );
+    return { durable: true, index, rows };
+  }
+  let guilds = legacy.get(pool);
+  if (!guilds) legacy.set(pool, guilds = new Map());
+  let index = guilds.get(guild);
+  if (!index) guilds.set(guild, index = new Map());
+  const current = new Map(rows.map(row => [row.id, row.revision]));
+  for (const [id, item] of index) if (current.get(id) !== item.revision) index.delete(id);
+  return { durable: false, index, rows };
+}
+
+// Process whole games in small batches outside the telemetry transaction.
+// No player movement, names, database IDs or pairing grants are sent to a model provider.
+export async function indexWalkthroughHistory(pool: Database, guild: string, limit = 2) {
+  const { durable, index, rows } = await historyInventory(pool, guild);
+  let processed = 0;
+  for (const row of rows) {
+    if (!row.revision || index.get(row.id)?.revision === row.revision) continue;
+    if (processed++ >= limit) return true;
+    const data = await load(pool, guild, row, true);
+    const learned = data ? data.samples.map(s => ({ ...s, playerId: data.identities.get(s.playerId)! })) : [];
+    const game = data && learned.length ? {
+      at: +row.started_at, duration: row.duration_ms, samples: learned, size: data.report.teamSize!, source: row.source,
+    } : undefined;
+    if (durable) {
+      const participants = data ? [...data.identities.values()] : [];
+      // Check grants again after loading the evidence. Lock the member rows
+      // through the write so a concurrent withdrawal clears this result too.
+      await pool.query(`WITH active AS (
+        SELECT id FROM norm_stats.members WHERE guild_id=$1 AND id=ANY($4::uuid[]) AND link IS NOT NULL FOR SHARE
+      ) INSERT INTO norm_stats.walkthrough_learning(guild_id,game_id,revision,participants,team_size,samples)
+        SELECT $1,$2,$3,$4,$5,$6 WHERE (SELECT count(*) FROM active)=cardinality($4::uuid[])
+        ON CONFLICT(guild_id,game_id) DO UPDATE SET revision=excluded.revision,participants=excluded.participants,
+          team_size=excluded.team_size,samples=excluded.samples`,
+      [guild, row.id, row.revision, participants, game?.size ?? null, JSON.stringify(learned)]);
+    } else index.set(row.id, { game, revision: row.revision });
+  }
+  return false;
 }
 
 export async function buildWalkthroughMatch(pool: Database, guild: string, id: string) {
   if (!gameId.test(id)) return null;
-  const { rows } = await pool.query<CatalogEntry>(catalog + " SELECT * FROM catalog WHERE id=$2", [guild, id]);
-  if (rows.length !== 1) return null;
-  return rows[0].source === "series"
-    ? seriesTimeline(pool, guild, id, rows[0])
-    : personalTimeline(pool, guild, id, rows[0]);
+  const { rows, index } = await historyInventory(pool, guild, id);
+  const entry = rows.find(r => r.id === id);
+  if (!entry) return null;
+  const data = await load(pool, guild, entry, false);
+  if (!data) return null;
+  const { report, identities } = data;
+  const history: LearnedGame[] = [];
+  let pending = false;
+  for (const row of rows) {
+    if (!row.revision || row.id === id || +row.started_at + row.duration_ms >= +entry.started_at) continue;
+    const cached = index.get(row.id);
+    if (cached?.revision !== row.revision) {
+      if (!row.team_size || row.team_size === report.teamSize) pending = true;
+    } else if (cached.game && cached.game.size === report.teamSize) history.push(cached.game);
+  }
+  const supported = (report.standardPitch || data.samples.some(s => s.counters));
+  const learning = supported && report.teamSize && report.teamSize <= 4
+    ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
+  return { ...report, learning };
 }

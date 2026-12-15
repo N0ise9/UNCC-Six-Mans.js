@@ -13,7 +13,7 @@ import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { readSeriesGameplay } from "./analyticsSeriesGameplay";
 import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
 import { indexAnalyticsPage } from "./analyticsTelemetry";
-import { buildWalkthroughPage, buildWalkthroughMatch } from "./walkthrough";
+import { buildWalkthroughPage, buildWalkthroughMatch, indexWalkthroughHistory } from "./walkthrough";
 import { logTimestamp } from "./logTime";
 import { closeReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
@@ -96,6 +96,9 @@ export class RocketStats {
   private draining = false;
   private indexTimer?: NodeJS.Timeout;
   private indexing?: Promise<void>;
+  private readonly learningQueue: string[] = [];
+  private nextLearningScan = 0;
+  private nextLearningBatch = 0;
   private nextAnalyticsWarning = 0;
   private walkthroughActiveUntil = 0;
   private nextSeriesPublish = 0;
@@ -1209,13 +1212,34 @@ export class RocketStats {
     if (this.configured && !this.stopped && !this.timer) this.schedule(0);
     if (this.pool && !this.stopped && !this.indexTimer) this.scheduleIndex(0);
   }
+  private async learnHistory() {
+    if (!this.pool || this.stopped) return false;
+    if (!this.learningQueue.length && Date.now() >= this.nextLearningScan) {
+      this.nextLearningScan = Date.now() + 60000;
+      const { rows } = await this.pool.query<{ guild_id: string }>(
+        "SELECT DISTINCT guild_id FROM norm_stats.members WHERE link IS NOT NULL"
+      );
+      for (const row of rows) if (snowflake(row.guild_id)) this.learningQueue.push(row.guild_id);
+    }
+    const guild = this.learningQueue.shift();
+    if (guild && this.enabled(guild) && await indexWalkthroughHistory(this.pool, guild)) {
+      this.learningQueue.push(guild);
+    }
+    return this.learningQueue.length > 0;
+  }
   private scheduleIndex(delay: number) {
     this.indexTimer = setTimeout(() => {
       let next = 60000;
       this.indexing = indexAnalyticsPage(this.pool!)
-        .then((more) => {
+        .then(async (more) => {
           this.indexDatabaseRetryMs = 0;
+          // Give historical analysis a turn even during a sustained upload
+          // backlog, while reserving most of the indexer for incoming data.
           if (more) next = 250;
+          if (!more || Date.now() >= this.nextLearningBatch) {
+            this.nextLearningBatch = Date.now() + 5000;
+            if (await this.learnHistory() && !more) next = 500;
+          }
         })
         .catch((error) => {
           this.warnAnalytics();

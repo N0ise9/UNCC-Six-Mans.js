@@ -26,6 +26,8 @@
 .walk-legend .projected {background:transparent;border:2px dashed var(--lime)}
 .walk-legend .target {background:transparent;border:2px solid var(--lime)}
 #walk-gap {margin:.55rem .2rem;color:var(--muted)}
+#walk-replay-help {margin:.5rem .2rem 1rem;max-width:80ch}
+#walk-replay-help summary {color:var(--sky);font-size:.88rem}
 #walk-coverage {margin:0 .2rem .75rem}
 #walk-coverage:empty {display:none}
 #walk-first {margin:0 0 .7rem}
@@ -43,6 +45,10 @@
 #walk-seek {appearance:auto;grid-column:2;grid-row:2;width:100%;accent-color:var(--lime);padding:0;margin:0;cursor:pointer}
 .walk-marks {position:relative;grid-column:2;height:100%;margin:0 7px}
 .walk-coach-marks {grid-row:3}
+.walk-playback.events-only .walk-timeline {grid-template-rows:1.65rem 1.2rem}
+.walk-playback.events-only :is(.walk-coach-marks,.walk-lane-label:last-child),
+.walk-playback.player-only>:not(.walk-perspective) {display:none}
+.walk-playback.player-only .walk-perspective {margin-top:0}
 .walk-marks button {position:absolute;top:0;transform:translateX(-50%);min-height:0;height:100%;width:1.15rem;border:0;padding:0;background:transparent;color:var(--accent)}
 .walk-marks button:before {content:"";display:block;width:.43rem;height:.7rem;margin:auto;background:currentColor;border-radius:2px 2px 0 0}
 .walk-marks button:hover,.walk-marks button:focus-visible {color:white}
@@ -52,9 +58,18 @@
 .walk-review h3 {overflow-wrap:anywhere}
 #walk-role-tip:not(:empty) {margin-top:.8rem;padding:.1rem 0 .1rem .85rem;border-left:3px solid var(--lime)}
 #walk-role-tip p,#walk-advanced p {font-size:.9rem;max-width:78ch}
+#walk-role-tip h4 {margin:0 0 .15rem;font-size:.85rem;color:var(--lime)}
+#walk-role-tip p+h4 {margin-top:.6rem}
 #walk-role-tip p+p,#walk-advanced p {margin-top:.35rem}
 #walk-role-picker {margin-top:.8rem}
 #walk-role-picker label {max-width:22rem}
+#walk-evidence,#walk-history {margin-top:.9rem;border-top:1px solid var(--line);padding-top:.75rem}
+#walk-evidence h4,#walk-history h4 {font-size:.9rem;margin:0 0 .45rem}
+#walk-history p {max-width:78ch;font-size:.9rem;overflow-wrap:anywhere}
+#walk-recorded-choice:not(:empty) {max-width:75ch;font-size:.86rem;margin-bottom:.5rem}
+#walk-observations {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:.5rem 1.2rem;margin:0;font-size:.86rem}
+#walk-observations dt {color:var(--sky);font-weight:650;font-variant-numeric:tabular-nums}
+#walk-observations dd {margin:0;max-width:75ch;overflow-wrap:anywhere}
 #walk-advanced {margin-top:.75rem}
 #walk-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.65rem}
 #walk-options article {border:1px solid var(--line);border-radius:.3rem;background:#151d17;padding:.85rem;margin-top:.85rem}
@@ -76,10 +91,23 @@
   .walk-fields {grid-template-columns:minmax(0,1fr);gap:.65rem}
   .walk-timeline {grid-template-columns:4.6rem minmax(0,1fr)}
   .walk-camera button {min-height:2.15rem}
+  #walk-observations {grid-auto-flow:row}
+  #walk-observations>div {display:grid;grid-template-columns:4.5rem minmax(0,1fr);gap:.5rem}
 }
 
 .walk-coach-report .panel-heading {align-items:start;gap:1rem;flex-wrap:wrap}
 .walk-coach-report .panel-heading label {width:min(100%,17rem)}
+#walk-learning {margin-top:1rem;border-bottom:1px solid var(--line);padding-bottom:1rem;overflow-wrap:anywhere}
+#walk-learning h4,#walk-learning h5 {margin:0}
+#walk-learning p+h4 {margin-top:1rem}
+#walk-learning p {max-width:80ch;font-size:.88rem;margin-top:.27rem}
+#walk-learning h5 {font-size:.86rem;color:var(--sky)}
+#walk-learning>h5 {color:var(--lime);margin-top:.75rem}
+#walk-learning details {margin-top:.8rem;border:0;color:var(--muted)}
+#walk-learning summary {padding:0;color:var(--sky)}
+.walk-match-sources {display:flex;flex-wrap:wrap;gap:.2rem .75rem;margin:.35rem 0 .55rem;padding:0;list-style:none;font-size:.84rem;color:var(--sky)}
+.walk-match-sources li+li::before {content:"·";margin-right:.75rem;color:var(--muted)}
+.walk-patterns {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.8rem 1.25rem;margin-top:.8rem}
 .walk-report-examples {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.65rem}
 .walk-report-examples article {border:1px solid var(--line);border-radius:.35rem;padding:.8rem;background:var(--panel)}
 .walk-report-examples article p {margin:.45rem 0;color:var(--muted);font-size:.88rem}

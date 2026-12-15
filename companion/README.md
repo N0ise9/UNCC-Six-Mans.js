@@ -49,6 +49,16 @@ Rotation roles depend on the number of players per side.
 
 Each decision starts with a practical cue. Expand **Closer look** for timing, positioning and recovery details. The walkthrough uses the recorded play without guessing your rank. For example, it can flag a defender who stayed in the shooting lane as a good example. A recorded save rules out a suggestion to jump earlier on that play.
 
+For tracked decisions, compare the observations before, at and after the play. Watch whether the closest defender turns away, whether another opponent closes in and who stays behind the ball. A teammate moving up can change your best response. The coach can point out a lost layer of cover and suggest how to adjust, including when you already made a good recovery.
+
+### How the coach learns
+
+**Earlier matches** compares the selected player with their own earlier games of the same format on this server. Norm updates this history automatically as recordings arrive. Recent outcomes have more influence on practice suggestions. The coach keeps the tactical rules for each play and uses repeated patterns to choose a practice focus. Similar players' results can help refine that focus when enough comparable evidence exists. No match data goes to an external AI service.
+
+- Live tracking can teach Norm about touches, shots, saves, goals and boost even when the game supplies no coordinates. With stable counters, Norm checks which team made the next clear touch within three seconds. A clear that reaches an opponent may still be the right play.
+- Position tracking lets Norm compare decisions in the same role and situation. A saved replay can add positions, timed touches and shot evidence to a live game. Norm updates the game once and keeps useful live observations if the replay is incomplete.
+- Unclear plays stay neutral. A favorable follow-up describes what happened to the team. It cannot establish that a different decision would have worked better. Without enough evidence the coach skips the comparison. Historical data never supplies missing car positions or a guessed rotation.
+
 Role labels estimate positioning across continuous samples. Handoff time measures the interval between clear observations. Changing a moment's role in the review changes the advice for that moment in the current tab. The automatic rotation measurements stay intact. Match-wide workups count continuous episodes and show the observed action and short follow-up separately. A later result does not establish what caused it.
 
 **Ball touch quality** shows each linked player’s average out of 100 alongside the number of graded and observed touches. Select a touch to read its outcome or jump to it in the match. Norm uses credited shots and saves, the team making the next touch, and measurable changes in field position. Contacts with insufficient follow-up stay ungraded. Expand **How touches are graded** for the scoring rules.
@@ -133,6 +143,8 @@ Get-Content -Raw companion/database/16-replay-teammate-review.sql | docker exec 
 Get-Content -Raw companion/database/17-capture-finish-time.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/18-walkthrough.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/19-companion-version.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/20-companion-settings.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/21-walkthrough-learning.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm counts a finished capture from its confirmed game-end timestamp. Migration 17 keeps previously confirmed finishes. For an older summary with no indexed end time, the upgrade time is the earliest historical snapshot that can confirm its finish.
@@ -140,6 +152,8 @@ Norm counts a finished capture from its confirmed game-end timestamp. Migration 
 Norm indexes existing uploads and legacy records in the background and picks up future recordings as they arrive. The source captures stay in place. Container restarts retain the data. Back up `NormPlayerStats` using PostgreSQL's normal backup tools and keep the database credentials private. The bot uses the following settings in its own `.env`. Percent-encode special characters in database URL passwords.
 
 The walkthrough reuses the movement index. After migration, Norm revisits existing archives and legacy rows in batches to recover recorded heights. It builds the requested match on demand and the relay caches the compressed result for up to five minutes.
+
+Migration 21 adds the durable learning index in the player stats database. Norm processes old and new games in small batches and checks for changed recordings and pairing grants. The index stores derived observations by game and linked member without player names or raw position tracks. Removing or replacing a pairing invalidates affected rows. Norm can recompute them from the remaining authorized recordings. Earlier matches may show as pending during backfill. Before migration 21 the host keeps this index in memory and rebuilds it after a restart. The Windows host and analytics web assets both need the walkthrough update.
 
 ```dotenv
 NORM_STATS_DATABASE_URL=postgresql://norm_stats_app:<writer-password>@127.0.0.1:55432/NormPlayerStats

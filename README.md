@@ -308,7 +308,7 @@ That produces `release/windows-portable` with:
 - `Norm.exe`
 - `.env.sample`
 - `README.md`
-- The companion guide and the walkthrough upgrade for existing stats databases in `companion/database/18-walkthrough.sql`
+- The companion guide and stats database migrations 18 through 21 in `companion/database`, including persistent walkthrough learning
 
 The packaged build does not require the source repo beside it.
 

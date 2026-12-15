@@ -49,9 +49,8 @@ export function walkthroughView({loadPage,loadMatch}) {
     const covered=frame?.cars?.length || frame?.ball;
     let gap="";
     if (!firstPosition) {
-      gap=game.source==="live"
-        ? "Norm has only the live recording for this match. Its samples didn’t track car or ball movement. On the recorder’s PC, open Profile → Match History in Rocket League and save the replay if it is still available. With Import new saved replays enabled, the companion can pick it up automatically. You can also use More options → Saved replays → Choose replay files."
-        : "This recording has no tracked car or ball positions for the maps.";
+      gap=(game.source==="live" ? "Norm has only the live recording for this match. " : "")+
+        "This recording has no car or ball positions. A replay with movement data can add maps and show how the play developed.";
     } else if (!covered) gap="No positions were recorded at this point.";
     if ($("gap").textContent!==gap) $("gap").textContent=gap;
     $("first").hidden=!(firstPosition && firstPosition.t>t && !covered);
@@ -128,16 +127,19 @@ export function walkthroughView({loadPage,loadMatch}) {
   function configureFormat() {
     const format=walkthroughFormat(game.teamSize);
     // One recording may only show a single car. Visible markers cannot establish the format.
-    roleNames=game.standardPitch===false ? {} : format.roles;
+    roleNames=!firstPosition || game.standardPitch===false ? {} : format.roles;
     $("format").textContent=format.label;
-    $("format-hint").textContent=game.standardPitch===false && Object.keys(format.roles).length
+    $("format-hint").textContent=!firstPosition ? "Available stats can still help guide practice." :
+      game.standardPitch===false && Object.keys(format.roles).length
       ? "Role coaching requires a recognized standard field." : format.hint;
     const filter=$("report-role");
     filter.replaceChildren(new Option("All roles",""));
     for (const [role,name] of Object.entries(roleNames)) filter.add(new Option(name,role));
     if (roleNames.first) filter.add(new Option("Unclear","unknown"));
     filter.parentElement.hidden=!Object.keys(roleNames).length;
-    $("report-skill").querySelector('[value="support"]').hidden=!roleNames.first;
+    for (const option of $("report-skill").querySelectorAll('[value="team"],[value="support"]')) {
+      option.hidden=option.disabled=!roleNames.first;
+    }
     $("last-back").hidden=!roleNames.last;
     $("role-now").hidden=filter.parentElement.hidden;
     const index=choices.findIndex(match=>match.id===game.id);
@@ -147,6 +149,8 @@ export function walkthroughView({loadPage,loadMatch}) {
   const roleKey=point=>JSON.stringify([guild,game.id,point.playerId,point.t]);
   function autoRole(point) {
     if (roleNames.solo) return "solo";
+    // Two converging players can share a clear team decision without a clear order.
+    if (point.decision==="adapt" && !point.context?.role) return undefined;
     const span=latest(roleData(point.playerId)?.spans ?? [],point.t);
     const role=point.context?.role ?? (span && point.t<span.end ? span.role : undefined);
     return roleNames[role] ? role : undefined;
@@ -155,10 +159,10 @@ export function walkthroughView({loadPage,loadMatch}) {
     const corrected=corrections.get(roleKey(point));
     return roleNames[corrected] && point.roleWorkup?.[corrected] ? corrected : autoRole(point);
   }
-  // A scored route and a general role read can suggest different actions. Use one
+  // A route or team decision and a general role read can suggest different actions. Use one
   // source for the entire review, including its skill filters and map references.
   function adviceFor(point,role=effectiveRole(point)) {
-    if (point.options?.length && role===autoRole(point)) return point;
+    if ((point.options?.length || point.decision==="adapt") && role===autoRole(point)) return point;
     return point.roleWorkup?.[role] ?? point;
   }
   function showLiveRole() {
@@ -228,13 +232,23 @@ export function walkthroughView({loadPage,loadMatch}) {
             outcomeName(clip.outcome).toLowerCase()+
             (clip.outcomeMs>0 ? " within "+(clip.outcomeMs/1000).toFixed(1)+" s." : ".");
           const point={t:clip.t,playerId:id,title:scenarioNames[group.scenario] ?? "Observed situation",
-            context:{role},recordedChoice:recorded,roleWorkup:clip.roleWorkup,options:[]};
+            context:{role},recordedChoice:recorded,evidence:clip.evidence,roleWorkup:clip.roleWorkup,options:[]};
           chooseMoment({row:point,type:"coach",key:""});
           focusDecision();
         });
         block.append(button);
       }
       details.append(block);
+    }
+  }
+  function appendDecisions(details,decisions) {
+    for (const point of decisions) {
+      const advice=adviceFor(point),item=document.createElement("article");
+      const button=text("button","Review at "+matchClock(point.t));
+      button.type="button";button.addEventListener("click",()=>openRoleMoment(point));
+      item.append(text("strong",advice.title));
+      for (const note of new Set([advice.detail,advice.cue,advice.compare])) if (note) item.append(text("p",note));
+      item.append(button);details.append(item);
     }
   }
   function renderRoleWorkups(id) {
@@ -268,24 +282,27 @@ export function walkthroughView({loadPage,loadMatch}) {
         details.append(list);panel.append(details);
       }
     }
+    const points=game.suggestions.filter(point=>point.playerId===id);
     for (const role of Object.keys(roleNames)) {
       const details=document.createElement("details");
       const ms=(row?.spans ?? []).filter(s=>s.role===role)
         .reduce((sum,s)=>sum+Math.max(0,Math.min(s.end,game.durationMs)-s.t),0);
-      const decisions=game.suggestions.filter(point=>point.playerId===id && effectiveRole(point)===role);
+      const decisions=points.filter(point=>effectiveRole(point)===role);
       if (!ms && !decisions.length) continue;
       details.append(text("summary",roleName(role)+" · "+Math.round(ms/1000)+" s observed"+
         (decisions.length ? " · "+decisions.length+(decisions.length===1 ? " decision" : " decisions") : "")));
       measuredScenarios(details,id,role);
-      if (decisions.length) details.append(text("h5","Additional coached moments"));
-      for (const point of decisions) {
-        const advice=adviceFor(point,role),item=document.createElement("article");
-        const button=text("button","Review at "+matchClock(point.t));
-        button.type="button";button.addEventListener("click",()=>openRoleMoment(point));
-        item.append(text("strong",advice.title));
-        for (const note of [advice.detail,advice.cue,advice.compare]) if (note) item.append(text("p",note));
-        item.append(button);details.append(item);
+      if (decisions.length) {
+        details.append(text("h5","Additional coached moments"));
+        appendDecisions(details,decisions);
       }
+      panel.append(details);
+    }
+    const unclear=points.filter(point=>point.decision==="adapt" && !effectiveRole(point));
+    if (roleNames.first && unclear.length) {
+      const details=document.createElement("details");
+      details.append(text("summary","Team decisions · Role unclear ("+unclear.length+")"));
+      appendDecisions(details,unclear);
       panel.append(details);
     }
   }
@@ -296,14 +313,17 @@ export function walkthroughView({loadPage,loadMatch}) {
     const automatic=autoRole(point);
     const available=Object.keys(roleNames).filter(r=>point.roleWorkup?.[r]);
     const editable=!roleNames.solo && available.some(r=>r!==automatic);
-    panel.hidden=!editable && advice===point;
+    panel.hidden=!editable && advice===point && advice.decision!=="adapt";
     $("role-picker").hidden=!editable;
     if (editable) {
       select.add(new Option("Detected · "+roleName(automatic),""));
       for (const r of available) select.add(new Option(roleName(r),r));
       select.value=role!==automatic ? role : "";
     }
-    if (advice!==point) out.append(text("p",advice.cue),text("p",advice.compare));
+    if (advice.decision==="adapt") {
+      out.append(text("h4","Team decision"),text("p",advice.cue),
+        text("h4","How to adjust"),text("p",advice.compare));
+    } else if (advice!==point) out.append(text("p",advice.cue),text("p",advice.compare));
   }
   $("role-choice").addEventListener("change",()=>{
     if (!selectedPoint || !game) return;
@@ -316,7 +336,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   });
   const skills={aerial:"air",jump:"air",demolition:"resources",boostSteal:"resources",
     rotate:"rotation",cover:"rotation",backPost:"rotation",support:"support",challenge:"ground",
-    shot:"ground",control:"ground",contain:"rotation",contest:"rotation",outlet:"support"};
+    shot:"ground",control:"ground",contain:"rotation",contest:"rotation",outlet:"support",adapt:"team"};
 
   function renderReportTactics(playerId) {
     const role=$("report-role").value,skill=$("report-skill").value;
@@ -364,14 +384,77 @@ export function walkthroughView({loadPage,loadMatch}) {
     let challenged=0,classified=0;
     for (const game of entries.values()) {challenged+=game.challenge;classified+=game.challenge+game.shadow;}
     output.textContent=count
-      ? count+" of 5 matches you selected in this tab. Stepped out in "+challenged+" of "+classified+
+      ? count+" of 5 matches you selected in this tab. Stepped toward the ball in "+challenged+" of "+classified+
         " clear situations. Only count recordings of the same player."
       : "After trying the focus, open another replay, select the same player, and count the match. The check stays in this tab.";
   }
 
-  function renderLastBack() {
+  function appendMatchSources(panel,row) {
+    const sources=document.createElement("ul");
+    sources.className="walk-match-sources";
+    sources.setAttribute("aria-label","Recording sources");
+    for (const [games,label] of [
+      [row.liveGames,"live only"],
+      [row.replayGames,row.replayGames===1 ? "with a replay" : "with replays"],
+      [row.seriesGames,row.seriesGames===1 ? "series game" : "series games"],
+    ]) {
+      if (Number.isSafeInteger(games) && games>0) sources.append(text("li",games+" "+label));
+    }
+    if (sources.childElementCount) panel.append(sources);
+  }
+  function learningHelp(format) {
+    const help=document.createElement("details");
+    help.append(text("summary","How coaching adapts"),
+      text("p","Only earlier "+format+" matches from active pairings on this server count. Live stats like shots, touches and boost use can help even without positions. A replay can add movement without counting the game twice."),
+      text("p","With tracked positions, Norm checks what happened in the three seconds after similar decisions. Repeated outcomes guide the practice focus, with more weight on recent games."),
+      text("p","When enough players here have a similar pace and results, their anonymous group averages can help fine-tune the focus. Norm doesn’t estimate rank."));
+    return help;
+  }
+  function renderLearning(playerId) {
+    const panel=$("learning"),player=players.get(playerId);
+    panel.hidden=true;panel.replaceChildren();
+    // Names can be shared. Match only the recording's linked player handle.
+    const row=game.learning?.find(item=>item.playerId===playerId);
+    if (!player?.linked || !row || !Number.isSafeInteger(row.games) || row.games<0) return;
+    const format=game.teamSize ? $("format").textContent : "same-format";
+    panel.hidden=false;
+    if (row.currentSummary) panel.append(text("h4","This match · "+player.name),text("p",row.currentSummary));
+    panel.append(text("h4",row.currentSummary ? "Earlier matches" : "Earlier matches · "+player.name));
+    const count=row.games+" comparable "+format+(row.games===1 ? " match" : " matches");
+    const summary=row.games
+      ? "Based on "+count+" recorded before this one."+(row.pending ? " More recordings are still being processed." : "")
+      : (row.pending ? "Earlier "+format+" matches are still being processed." :
+        "No earlier "+format+" matches were available for comparison.")+" This review uses only the current recording.";
+    const caption=text("p",summary);caption.className="caption";panel.append(caption);
+    if (!row.games) return;
+    appendMatchSources(panel,row);
+    if (Number.isSafeInteger(row.counterGames) && row.counterGames>0 && row.counterGames<=row.games) {
+      const subset=row.games===1 ? "That match" : row.counterGames===row.games ? "All "+row.games+" matches" :
+        row.counterGames+" of "+row.games+" matches";
+      const coverage=text("p",subset+" had stats only, with no tracked positions.");
+      coverage.className="caption";panel.append(coverage);
+    }
+    if (row.counterSummary) panel.append(text("p",row.counterSummary));
+    if (row.level) panel.append(text("p",row.level));
+    if (row.focus) panel.append(text("h5","Practice focus"),text("p",row.focus));
+    const patterns=document.createElement("div");patterns.className="walk-patterns";
+    for (const pattern of row.patterns ?? []) {
+      const item=document.createElement("article"),detail=text("p",pattern.detail);
+      detail.className="caption";
+      item.append(text("h5",pattern.title),detail);
+      if (pattern.next && pattern.next!==row.focus) item.append(text("p",pattern.next));
+      patterns.append(item);
+    }
+    if (patterns.childElementCount) panel.append(patterns);
+    else if (!row.focus && !row.pending && !row.counterSummary) panel.append(text("p","No consistent pattern stands out yet."));
+    panel.append(learningHelp(format));
+  }
+  function renderPlayerReview() {
     const playerId=$("report-player").value;
-    renderReportTactics(playerId);renderRoleWorkups(playerId);showLiveRole();
+    renderReportTactics(playerId);renderLearning(playerId);renderRoleWorkups(playerId);showLiveRole();
+    const report=$("coach-report");
+    report.hidden=!playerId || ($("learning").hidden && !Object.keys(roleNames).length);
+    if (!firstPosition && !report.hidden) report.open=true;
     const examples=$("report-examples");examples.replaceChildren();
     if (!roleNames.last) return;
     const row=(game.lastBack ?? []).find(item=>item.playerId===playerId);
@@ -386,18 +469,18 @@ export function walkthroughView({loadPage,loadMatch}) {
       return;
     }
     summary.textContent=row.opportunities+" last-back situations in "+row.observedSeconds+" tracked seconds: "+
-      row.challenge+" stepped out, "+row.shadow+" stayed goal-side, "+row.unclear+" unclear."+
+      row.challenge+" stepped toward the ball, "+row.shadow+" stayed goal-side, "+row.unclear+" unclear."+
       (row.opportunities<3 ? " Too few to call it a pattern." : "");
     for (const e of row.examples) {
       const card=document.createElement("article"),button=text("button","Show play at "+matchClock(e.t));
       button.type="button";
-      const label=e.decision==="challenge" ? "Stepped out without cover" : "Stayed goal-side";
+      const label=e.decision==="challenge" ? "Stepped toward the ball" : "Stayed goal-side";
       button.setAttribute("aria-label",label+": show play at "+matchClock(e.t));
       button.addEventListener("click",()=>{
         const tip={title:label,cue:e.cue,compare:[e.alternative,e.tradeoff].filter(Boolean).join(" "),
           guide:e.guide,advanced:e.advanced};
         chooseMoment({key:"",type:"coach",row:{
-          t:e.t,playerId,title:label,context:{role:"last"},roleWorkup:{last:tip},options:[],
+          t:e.t,playerId,title:label,context:{role:"last"},evidence:e.evidence,roleWorkup:{last:tip},options:[],
         }});
         if (e.guide) showAlternative(alternatives.at(-1));
         $("fields").scrollIntoView({block:"start"});
@@ -410,12 +493,12 @@ export function walkthroughView({loadPage,loadMatch}) {
     practiceProgress(row);
   }
 
-  function lastBackPlayers() {
+  function selectReviewPlayer() {
     const rows=(game.lastBack ?? []).filter(row=>players.get(row.playerId)?.linked);
     const select=$("report-player");
     const linked=game.players.filter(p=>p.linked);
     $("perspective").hidden=!linked.length;
-    $("coach-report").hidden=!linked.length || !Object.keys(roleNames).length;
+    $("playback").hidden=!firstPosition && !moments.length && linked.length<2;
     $("report-title").textContent=$("format").textContent+" coaching summary";
     select.replaceChildren();
     for (const player of linked) select.add(new Option(player.name,player.id));
@@ -428,11 +511,11 @@ export function walkthroughView({loadPage,loadMatch}) {
     $("report-role").value="";
     $("report-skill").value="";
     $("last-back").open=false;
-    renderLastBack();
+    renderPlayerReview();
   }
   $("report-player").addEventListener("change",()=>{
     if (!game) return;
-    pause();renderLastBack();scrub(t);
+    pause();renderPlayerReview();scrub(t);
   });
   for (const key of ["report-role","report-skill"]) $(key).addEventListener("change",()=>{
     if (!game) return;
@@ -530,10 +613,36 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (preview) showAlternative(option);
     else $("map-preview").textContent=option?.path?.length>=2 ? "Play alternative" : "Show position";
   });
+  function renderEvidence(point,role,advice) {
+    const section=$("evidence"),list=$("observations"),recorded=$("recorded-choice");
+    section.hidden=true;list.replaceChildren();recorded.textContent="";
+    // These observations describe the original decision. A role correction
+    // can change which player, lane or challenge the coach is discussing.
+    if (!point || role!==autoRole(point)) return;
+    if (advice.decision==="adapt") recorded.textContent=point.recordedChoice ?? "";
+    if (!point.evidence && !recorded.textContent) return;
+    const normalize=value=>value.trim().replace(/\s+/g," ").toLowerCase().replace(/[.!?]+$/,"");
+    const shown=[advice.title,advice.detail,advice.cue,advice.compare,point.recordedChoice].filter(Boolean).map(normalize);
+    for (const [key,label] of [["before","Before"],["at","At "+matchClock(point.t)],["after","After"]]) {
+      const value=point.evidence?.[key];
+      if (typeof value!=="string") continue;
+      const note=normalize(value);
+      if (!note || shown.some(line=>line.includes(note))) continue;
+      const item=document.createElement("div");
+      item.append(text("dt",label),text("dd",value.trim()));
+      list.append(item);shown.push(note);
+    }
+    section.hidden=!list.childElementCount && !recorded.textContent;
+  }
   function review() {
+    $("decision-panel").hidden=!firstPosition && !selectedMoment && !selectedPoint;
     const options=$("options");options.replaceChildren();
     const point=selectedPoint,role=point && effectiveRole(point),advice=point && adviceFor(point,role);
     renderRoleEditor(point,role,advice);
+    renderEvidence(point,role,advice);
+    const history=point && role===autoRole(point) && point.playerId===$("report-player").value && point.history;
+    $("history").hidden=!history;
+    $("history-note").textContent=history || "";
     $("advanced").hidden=true;$("advanced-notes").replaceChildren();
     if (!point) {alternatives=[];updateMapControls(null);}
     if (!selectedPoint && selectedMoment) {
@@ -552,7 +661,8 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
     const name=players.get(point.playerId)?.name;
     $("coaching-title").textContent=[matchClock(point.t),name,role && roleName(role),advice.title].filter(Boolean).join(" · ");
-    $("coach-note").textContent=[advice.detail,role===autoRole(point) && point.recordedChoice].filter(Boolean).join(" ");
+    const recorded=role===autoRole(point) && advice.decision!=="adapt" && point.recordedChoice;
+    $("coach-note").textContent=[advice.detail!==advice.cue && advice.detail,recorded].filter(Boolean).join(" ");
     $("advanced").hidden=!advice.advanced;
     if (advice.advanced) $("advanced-notes").append(text("p",advice.advanced));
     const ordered=advice.options ?? (advice.guide ? [{label:advice.guide.label,target:advice.guide,path:[],
@@ -571,9 +681,6 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
     if (ordered.some(option=>option.path?.length>=2)) {
       const note=text("p","Preview paths show one possible outcome. Other cars follow the recording.");
-      note.className="caption";options.append(note);
-    } else if (!ordered.length) {
-      const note=text("p","No map preview for this moment. There is not enough evidence for a specific route.");
       note.className="caption";options.append(note);
     }
   }
@@ -683,11 +790,14 @@ export function walkthroughView({loadPage,loadMatch}) {
       const detail=await loadMatch(guild,id,req.signal);
       if (req.signal.aborted) return;
       game=detail;players=new Map(game.players.map(player=>[player.id,player]));t=0;
+      firstPosition=game.frames.find(f=>f.cars.length || f.ball);
       configureFormat();
       camera=defaultCamera();setCameraMode("orbit");
-      firstPosition=game.frames.find(f=>f.cars.length || f.ball);
       $("game").hidden=false;$("fields").hidden=!firstPosition;
       $("legend").hidden=!firstPosition;
+      $("replay-help").hidden=!!firstPosition || game.source!=="live";
+      $("replay-help").open=false;
+      $("filters").hidden=!firstPosition;
       const coverage=[];
       const maxCars=game.frames.reduce((max,f)=>Math.max(max,f.cars.length),0);
       if (firstPosition && maxCars===1) coverage.push("This recording tracks one car at a time.");
@@ -699,7 +809,10 @@ export function walkthroughView({loadPage,loadMatch}) {
       $("coverage").textContent=coverage.join(" ");
       const playable=game.durationMs>0 && (firstPosition || game.events.length || game.touchQuality?.some(row=>row.observed));
       seek.max=String(game.durationMs);seek.disabled=!playable;$("play").disabled=!playable;
-      legend();timeline();touchPlayers();lastBackPlayers();review();draw();
+      legend();timeline();
+      $("playback").classList.toggle("events-only",!firstPosition);
+      $("playback").classList.toggle("player-only",!firstPosition && !moments.length);
+      touchPlayers();selectReviewPlayer();review();draw();
       status("");
     } catch (error) {
       if (!req.signal.aborted) {

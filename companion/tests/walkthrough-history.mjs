@@ -1,0 +1,220 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
+
+// A complete 48-second recording. Blue repeatedly advances into pressure and
+// turns back, with one tracked partner covering and two tracked opponents.
+function lineup(start, size, guest) {
+  const point = (X,Y,Z=17) => ({X,Y,Z});
+  const track = [-1700,-1100,-500,100,700,1300,1900,1400,800,100,-500,-1100];
+  return Array.from({length:48}, (_,second) => {
+    const phase = second % track.length, y = track[phase], pressure = phase>=6;
+    const carrier = {...point(0,y-(pressure ? 1350 : 220)),car:{Boost:40}};
+    const cover = {...point(900,y-1800),car:{Boost:30}};
+    const teammates = [{...(guest ? carrier : cover),slot:0,...(guest && {walkthroughPlayer:guest})}];
+    const opponents = [
+      {...point(pressure ? 400 : 1600,y+310),slot:0},
+      {...point(-800,3300),slot:1},
+    ];
+    if (size===3) {
+      teammates.push({...point(-1200,y-1000),slot:1});
+      opponents.push({...point(2600,1400),slot:2});
+    }
+    return {kind:"playerContext",utc:new Date(start+second*1000).toISOString(),second,
+      selfTeam:0,teamSize:size,opponentSize:size,self:guest ? cover : carrier,
+      teammates,opponents,ball:point(0,y,93)};
+  });
+}
+
+export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalkthroughMatch,indexWalkthroughHistory},
+  indexContext) {
+  const guild=randomUUID(), otherGuild=randomUUID(), base=Date.UTC(2026,9,2);
+  const time = minute => base+minute*60000;
+  async function member(server,name) {
+    const id=randomUUID(), link=randomUUID();
+    await db.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link,discord_username)
+      VALUES ($1,$2,$3,$4,$5,$3)`,[id,server,name,"fixture-"+name,link]);
+    return {id,link,name};
+  }
+  const player=await member(guild,"wing"), partner=await member(guild,"partner");
+  const neighbor=await member(otherGuild,player.name);
+  async function observations(owner,capture,start,size,guest) {
+    const frames=lineup(start,size,guest);
+    await db.query(`INSERT INTO norm_stats.player_context_evidence
+      (member_id,game_key,capture,source,minute,observations,gzip) VALUES ($1,$2,$2,'replay',0,$3,$4)`,
+      [owner.id,capture,frames.length,gzipSync(JSON.stringify(frames))]);
+  }
+  async function replay(owner,minute,{size=2,sharedGame=randomBytes(32).toString("hex"),guest,summaryOnly=false}={}) {
+    const capture=randomUUID(), start=time(minute);
+    await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)
+      VALUES ($1,$2,$3,'{}',$4)`,[owner.id,capture,new Date(start),
+      {arena:"Stadium_P",durationMs:48000,exactStart:true,blue:size,orange:size,sharedGame}]);
+    let ref;
+    if (guest) {
+      ref=randomUUID();
+      await db.query(`INSERT INTO norm_stats.walkthrough_players(id,recorder,capture,subject,grant_link)
+        VALUES ($1,$2,$3,$4,$5)`,[ref,owner.id,capture,guest.id,guest.link]);
+    }
+    if (!summaryOnly) await observations(owner,capture,start,size,ref);
+    return {capture,start,size,sharedGame};
+  }
+  async function index(server=guild) {
+    while (await indexContext(db)) { /* resolve all context bounds before indexing games */ }
+    for (let i=0;i<25;i++) if (!await indexWalkthroughHistory(db,server,2)) return;
+    assert.fail("Historical analysis did not finish its bounded batches");
+  }
+  async function read(minute,server=guild,pending=false,reader=db) {
+    let page=await buildWalkthroughPage(db,server);
+    while (page.nextCursor && Date.parse(page.matches.at(-1).startedAt)>time(minute))
+      page=await buildWalkthroughPage(db,server,page.nextCursor);
+    const match=page.matches.find(m=>Date.parse(m.startedAt)===time(minute));
+    assert.ok(match,"The selected game must remain visible");
+    const detail=await buildWalkthroughMatch(reader,server,match.id);
+    const actor=detail.players.find(p=>p.linked && p.name===player.name);
+    assert.ok(actor,"The linked player must be present in the selected game");
+    const history=detail.learning?.find(row=>row.playerId===actor.id);
+    assert.equal(history?.pending,pending,"The review should report any unfinished history indexing");
+    if (minute===30) {
+      const recorder=detail.players.find(p=>p.name===partner.name);
+      assert.equal(detail.learning.find(row=>row.playerId===recorder.id)?.games,0,
+        "The recorder does not inherit the guest's playing history");
+    }
+    assert.ok(detail.learning.every(row=>detail.players.some(p=>p.linked && p.id===row.playerId)),
+      "Anonymous slots cannot carry learning between games");
+    const publicData=JSON.stringify(detail.learning);
+    for (const key of [player.id,player.link,partner.id,partner.link,neighbor.id,neighbor.link])
+      assert.ok(!publicData.includes(key),"History must use only walkthrough-local player handles");
+    return history;
+  }
+
+  // Upload out of order. The known shared game has two copies, and in one
+  // earlier match the player is identified only in a partner's recording.
+  await replay(player,50);
+  await replay(player,60);
+  await replay(player,70);
+  const first=await replay(player,10);
+  await replay(player,10,{sharedGame:first.sharedGame});
+  await replay(player,20,{size:3});
+  await replay(partner,30,{guest:player});
+  const late=await replay(player,40,{summaryOnly:true});
+  await replay(neighbor,5);
+  // Push all earlier games off the first page without adding any measurements.
+  await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)
+    SELECT $1,gen_random_uuid(),$2,'{}','{}' FROM generate_series(1,41)`,[player.id,new Date(time(45))]);
+  await index(otherGuild);
+  assert.equal(await indexWalkthroughHistory(db,guild,2),true,"One bounded pass should report work remaining");
+  await read(70,guild,true);
+  await index();
+  const cold=await read(10);
+  assert.equal(cold.games,0,"A first game cannot learn from itself, later games or another server");
+  assert.deepEqual(cold.patterns,[],"No personal pattern is known on a first game");
+  assert.equal((await read(20)).games,0,"Doubles history cannot become a triples baseline");
+  assert.equal((await read(30)).games,1,"A paired guest keeps their own history across recording perspectives");
+  assert.equal((await read(50)).games,2,"Count each earlier eligible doubles game once, including the guest track");
+  assert.equal((await read(60)).games,3,"The reviewed match becomes history for a later one");
+  await observations(player,late.capture,late.start,late.size);
+  await index();
+  assert.equal((await read(50)).games,3,"Late movement data can qualify an earlier scoreboard-only replay");
+  const learned=await read(70);
+  assert.equal(learned.games,5);
+  assert.ok(learned.level && learned.focus && learned.patterns.some(p=>p.title && p.detail && p.next),
+    "Repeated situations across several games should produce a personal practice focus");
+  await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[partner.id]);
+  assert.deepEqual((await read(60)).patterns,[],"Revoked evidence must disappear even before another indexing pass");
+  await index();
+  assert.equal((await read(50)).games,2,"Removing the recorder's pairing withdraws their match from guest history");
+  const sparse=lineup(late.start,late.size).slice(0,1);
+  await db.query(`UPDATE norm_stats.player_context_evidence SET gzip=$2,observations=1 WHERE capture=$1`,
+    [late.capture,gzipSync(JSON.stringify(sparse))]);
+  await index();
+  assert.equal((await read(50)).games,1,"Correcting the same recording invalidates its old measurements");
+  assert.equal((await read(5,otherGuild)).games,0,"The same game account has separate histories in separate servers");
+  const live=randomUUID(), key=randomUUID(), start=time(80), frames=lineup(start,2);
+  const baseline=(await read(70)).games+1;
+  await replay(player,90);
+  await db.query(`INSERT INTO norm_stats.analytics_coach_captures(member_id,capture,first_at,last_at,report,dirty)
+    VALUES ($1,$2,$3,$4,'{"source":"live","format":2}',false)`,
+    [player.id,live,new Date(start),new Date(start+48000)]);
+  const measured=frames.map((f,i)=>({at:start+i*1000,barrier:true,source:"live",format:2,seq:i,
+    side:0,car:[f.self.X,f.self.Y],carZ:f.self.Z}));
+  await db.query(`INSERT INTO norm_stats.analytics_coach_minutes VALUES ($1,$2,$3,$4)`,
+    [player.id,live,new Date(start),{events:{},frames:{...measured}}]);
+  await db.query(`INSERT INTO norm_stats.player_context_evidence
+    (member_id,game_key,capture,source,minute,observations,gzip) VALUES ($1,$2,$3,'live',0,$4,$5)`,
+    [player.id,key,live,frames.length,gzipSync(JSON.stringify(frames))]);
+  await index();
+  const fresh={query:(sql,args)=>db.query(sql,args)};
+  const liveOnly=await read(90,guild,false,fresh);
+  assert.equal(liveOnly.liveGames,1,"Active Soccar live tracking works without arena name or replay");
+  assert.equal(liveOnly.games,baseline+1,"A fresh host must be able to use stored data without backfill");
+  const saved=async ()=>(await db.query(`SELECT samples FROM norm_stats.walkthrough_learning
+    WHERE guild_id=$1 AND game_id=$2`,[guild,(await buildWalkthroughPage(db,guild)).matches
+      .find(m=>Date.parse(m.startedAt)===start).id])).rows[0].samples[0].observations;
+  const inferred=await saved();
+  assert.ok(inferred.length && inferred.every(o=>!o.confirmed),"Live geometry can teach even without contact packets");
+  const upgrade=await replay(player,80,{summaryOnly:true});
+  await db.query(`UPDATE norm_stats.replay_summaries SET game_key=$2,
+    context=jsonb_set(context,'{durationMs}','2000') WHERE capture=$1`,[upgrade.capture,key]);
+  await index();
+  assert.deepEqual(await saved(),inferred,"A replay header alone cannot wipe out valid live observations");
+  await db.query(`UPDATE norm_stats.replay_summaries SET context=jsonb_set(context,'{durationMs}','48000')
+    WHERE capture=$1`,[upgrade.capture]);
+  await db.query(`INSERT INTO norm_stats.player_context_evidence
+    (member_id,game_key,capture,source,minute,observations,gzip) VALUES ($1,$2,$3,'replay',0,$4,$5)`,
+    [player.id,key,upgrade.capture,frames.length,gzipSync(JSON.stringify(frames))]);
+  const impact=inferred.find(o=>o.scenario==="onBall");
+  assert.ok(impact);
+  await db.query(`INSERT INTO norm_stats.analytics_coach_minutes VALUES ($1,$2,$3,$4)`,
+    [player.id,upgrade.capture,new Date(start),{frames:{},events:{
+      1:{at:start+impact.t-100,kind:"replayCoach",event:"touch",side:0,seq:1,xy:[0,-1100],nextTeam:0}
+    }}]);
+  await index();
+  const upgraded=await read(90,guild,false,fresh);
+  assert.equal(upgraded.games,liveOnly.games,"Adding a replay never counts the match twice");
+  assert.equal(upgraded.liveGames,0);
+  assert.equal(upgraded.replayGames,liveOnly.replayGames+1);
+  const detailed=await saved();
+  assert.equal(detailed.length,inferred.length);
+  assert.ok(detailed.some(o=>o.t===impact.t && o.confirmed),"A replay contact strengthens the same decision");
+  // The live feed can have team scores and anonymous counters but no
+  // coordinates for any car, even on a recognized ranked playlist.
+  const startStats=time(100), stats=randomUUID();
+  const empty={Goals:0,Shots:0,Saves:0,Touches:0,Demos:0};
+  const series=Array.from({length:40},(_,i)=>({
+    kind:"playerContext",utc:new Date(startStats+i*1000).toISOString(),second:i,
+    selfTeam:0,teamSize:2,opponentSize:2,
+    self:{car:{...empty,Touches:Math.floor((i+2)/4),Boost:30,Speed:1200,bHasCar:true}},
+    teammates:[{slot:0,car:{...empty,Touches:Math.floor((i+1)/4)}}],
+    opponents:[{slot:0,car:empty},{slot:1,car:empty}],
+  }));
+  const liveFrames=series.map((f,i)=>({at:startStats+i*1000,barrier:true,source:"live",format:2,seq:i,side:0}));
+  await db.query(`INSERT INTO norm_stats.analytics_coach_captures(member_id,capture,first_at,last_at,report,dirty)
+    VALUES ($1,$2,$3,$4,'{"source":"live","format":2}',false)`,
+    [player.id,stats,new Date(startStats),new Date(startStats+40000)]);
+  await db.query(`INSERT INTO norm_stats.analytics_coach_minutes VALUES ($1,$2,$3,$4)`,
+    [player.id,stats,new Date(startStats),{frames:{...liveFrames},events:{
+      1:{seq:1,at:startStats+1000,kind:"RoundStarted"},
+      2:{seq:2,at:startStats+30000,kind:"GoalScored",team:1},
+      3:{seq:3,at:startStats+34000,kind:"GoalScored",team:0},
+    }}]);
+  await db.query(`INSERT INTO norm_stats.player_context_evidence
+    (member_id,game_key,capture,source,minute,observations,gzip) VALUES ($1,$2,$2,'live',0,$3,$4)`,
+    [player.id,stats,series.length,gzipSync(JSON.stringify(series))]);
+  await replay(player,110);
+  await index();
+  const statsId=(await buildWalkthroughPage(db,guild)).matches.find(m=>Date.parse(m.startedAt)===startStats).id;
+  const info=await buildWalkthroughMatch(fresh,guild,statsId);
+  assert.equal(info.standardPitch,false);
+  assert.deepEqual(info.suggestions,[]);
+  assert.deepEqual(info.roles,[]);
+  assert.equal(info.events.filter(e=>/goal/i.test(e.label)).length,1,"A cinematic echo contributes no second goal");
+  assert.match(info.learning[0].currentSummary,/ball touches/);
+  const later=await read(110,guild,false,fresh);
+  assert.equal(later.counterGames,1);
+  assert.equal(later.liveGames,1);
+  assert.match(later.counterSummary,/next touch/);
+  await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[player.id]);
+  assert.equal((await db.query(`SELECT * FROM norm_stats.walkthrough_learning
+    WHERE $1=ANY(participants)`,[player.id])).rows.length,0,"Unlinking immediately removes stored observations");
+  console.info("Walkthrough history respects game order, format, identity, late evidence and withdrawn grants.");
+}

@@ -6,6 +6,9 @@ import {
   type RoleWorkup, uncoveredDefender, validRoleSize,
 } from "./walkthroughRoles";
 import { contactDistance, hasContestedTouch, holdForNextTouch } from "./walkthroughPressure";
+import { measuredPlay, phaseBoundary } from "./walkthroughMeasuredPlay";
+import type { Situation } from "./walkthroughSituation";
+import type { TouchReview } from "./walkthroughTouches";
 
 type Event = { t: number; label: string; playerId?: string };
 type Car = WalkthroughCoachFrame["cars"][number];
@@ -19,7 +22,14 @@ type Choice =
   "movedIntoPlay" | "droppedBack" | "heldGoalSide" | "boostGain" | "unclear";
 type Outcome = "teamGoal" | "opponentGoal" | "teamShot" | "opponentShot" |
   "ballAdvanced" | "ballRetreated" | "similarTerritory" | "unobserved";
-type Clip = { t: number; choice: Choice; outcome: Outcome; outcomeMs: number; roleWorkup?: RoleWorkup };
+type Clip = {
+  t: number;
+  choice: Choice;
+  outcome: Outcome;
+  outcomeMs: number;
+  roleWorkup?: RoleWorkup;
+  evidence: Situation["evidence"];
+};
 type Group = {
   afterChoice: Partial<Record<Choice, Partial<Record<Outcome, number>>>>;
   choices: Partial<Record<Choice, number>>;
@@ -32,7 +42,6 @@ type Group = {
 type Agenda = ReturnType<typeof reviewRotations>;
 const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const nearest = (cars: Car[], ball: Point) => Math.min(...cars.map(c => contactDistance(c.p, ball)));
-const phaseBoundary = /goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i;
 
 function identify(s: State, role: Role, sign: number): Scenario | undefined {
   const my = contactDistance(s.me.p, s.ball), ally = nearest(s.team, s.ball), foe = nearest(s.opponents, s.ball);
@@ -103,9 +112,10 @@ function outcome(s: State, last: State, events: Event[], roster: Roster, side: 0
 // Require sustained role evidence and a short uninterrupted clip. Count episodes,
 // not frames; a prolonged press or support run is not dozens of opportunities.
 export function analyzeRoleDecisions(players: WalkthroughCoachPlayer[], frames: WalkthroughCoachFrame[],
-  events: Event[], slots: Agenda, teamSize: number | null, sampleMs: number) {
+  events: Event[], slots: Agenda, teamSize: number | null, sampleMs: number, touchQuality: TouchReview[] = []) {
   if (!validRoleSize(teamSize) || sampleMs <= 0 || sampleMs > 1000) return [];
   const roster = new Map(players.map(player=>[player.id,player]));
+  const play = measuredPlay(frames, events, roster, teamSize, sampleMs);
   const suffix = Math.ceil(2200 / sampleMs), pre = Math.ceil(500 / sampleMs);
   const ordered = [...events].sort((a,b)=>a.t-b.t);
   const lastT = frames.at(-1)?.t ?? 0;
@@ -113,6 +123,7 @@ export function analyzeRoleDecisions(players: WalkthroughCoachPlayer[], frames: 
     const side = roster.get(row.playerId)?.team;
     if (side === null || side === undefined) return [];
     const sign = side === 0 ? 1 : -1, id = row.playerId;
+    const touches = touchQuality.find(p => p.playerId === id)?.touches ?? [];
     const runs: Map<string, Group> = new Map();
     const snapshots = frames.map(f=>roleSituation(f,roster,id,side,teamSize));
     let k = 0, m = 0, lastEpisode = -Infinity, activeKey = "", lastSeen = -Infinity, lastTest = -Infinity;
@@ -139,13 +150,8 @@ export function analyzeRoleDecisions(players: WalkthroughCoachPlayer[], frames: 
       const following: State[] = [];
       let end = i;
       for (let j=i-pre+1; j <= Math.min(i+suffix, frames.length-1); j++) {
-        const f = frames[j], prev = frames[j-1], a = snapshots[j], b = snapshots[j-1];
-        const dt = f.t - prev.t;
-        if (!a || !b || dt <= 0 || dt > sampleMs*1.6 || f.cars.some(car => {
-          const prior = prev.cars.find(c => c.id === car.id);
-          return !prior || contactDistance(car.p, prior.p) > dt * 2.7 + 250;
-        }) || contactDistance(a.ball,b.ball) > dt*6.2+350 ||
-          nearby.some(e=>phaseBoundary.test(e.label) && e.t > prev.t && e.t <= f.t)) {
+        const a = snapshots[j];
+        if (!a || !play.linked[j]) {
           if (j <= i) end = -1;
           break;
         }
@@ -174,9 +180,10 @@ export function analyzeRoleDecisions(players: WalkthroughCoachPlayer[], frames: 
       next[then] = (next[then] ?? 0)+1;
       if (group.examples.length < 4 && (!group.examples.some(clip=>clip.choice===choice) ||
         group.examples.length < 2)) {
+        const scene = play.at(i, id, side, touches);
         group.examples.push({
-          choice, outcome: then, outcomeMs: until-t,
-          roleWorkup: explainRoles(now,roster,id,side,teamSize), t,
+          choice, evidence: scene.evidence, outcome: then, outcomeMs: until-t,
+          roleWorkup: explainRoles(now,roster,id,side,teamSize,scene), t,
         });
       }
       runs.set(key,group);
@@ -194,6 +201,7 @@ type Example = {
   alternative: string;
   tradeoff: string;
   advanced: string;
+  evidence: Situation["evidence"];
   guide?: ReturnType<typeof holdForNextTouch>;
 };
 export type LastBackReport = {
@@ -205,44 +213,31 @@ export type LastBackReport = {
   unclear: number;
   examples: Example[];
 };
-const fieldPoint = (p: Point | null): p is Point =>
-  !!p && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) <= 4296 && Math.abs(p[1]) <= 5270;
 const orient = (p: Point, team: number): Point => [p[0], team === 0 ? p[1] : -p[1], p[2]];
-const fullRoster = (f: WalkthroughCoachFrame, roster: Map<string, WalkthroughCoachPlayer>, size: number) => {
-  const ids = new Set<string>();
-  const counts = [0, 0];
-  for (const c of f.cars) {
-    const p = roster.get(c.id);
-    if (!p || p.team === null || p.tracked === false || ids.has(c.id) || !fieldPoint(c.p)) return false;
-    ids.add(c.id);
-    counts[p.team]++;
-  }
-  return counts[0] === size && counts[1] === size;
-};
 
 /** Evaluate conservative position-based cues, not inferred intent or quality of outcome. */
 export function reviewLastBack(
   players: WalkthroughCoachPlayer[], frames: WalkthroughCoachFrame[], events: WalkthroughCoachEvent[],
-  teamSize: number | null, sampleMs: number
+  teamSize: number | null, sampleMs: number, touchQuality: TouchReview[] = []
 ): LastBackReport[] {
   if (!validRoleSize(teamSize) || teamSize < 2 || sampleMs > 1000 || sampleMs <= 0) return [];
   const roster = new Map(players.map(p => [p.id, p]));
-  const stops = events.filter(e => phaseBoundary.test(e.label))
-    .map(e => e.t).sort((a, b) => a - b);
-  const eligible = frames.map(f => !f.cut && fieldPoint(f.ball) && fullRoster(f, roster, teamSize));
+  const play = measuredPlay(frames, events, roster, teamSize, sampleMs);
+  const { stops } = play;
   const chapters = frames.map(f => new Map(f.cars.map(c => [c.id, c.p])));
   const duration = Math.max(600, sampleMs);
   return players.filter(p => p.linked && p.team !== null).map(p => {
     const team = p.team as 0 | 1;
+    const touches = touchQuality.find(row => row.playerId === p.id)?.touches ?? [];
     const report: LastBackReport = {
       challenge: 0, examples: [], observedSeconds: 0, opportunities: 0, playerId: p.id, shadow: 0, unclear: 0,
     };
     let coveredMs = 0, lastOpportunity = -Infinity, end = 1, boundary = 0;
     for (let i = 0; i < frames.length - 1; i++) {
       const frame = frames[i], gap = frames[i + 1].t - frame.t;
-      if (eligible[i] && eligible[i + 1] && chapters[i].has(p.id) && chapters[i+1].has(p.id) &&
-        gap > 0 && gap <= sampleMs * 1.5) coveredMs += gap;
-      if (!eligible[i] || frame.t - lastOpportunity < 6000) continue;
+      if (!play.linked[i + 1] || !chapters[i].has(p.id)) continue;
+      coveredMs += gap;
+      if (frame.t - lastOpportunity < 6000) continue;
       const actor = chapters[i].get(p.id);
       if (!actor || !frame.ball || uncoveredDefender(frame, roster, team, teamSize) !== p.id) continue;
       const a = orient(actor, team), b = orient(frame.ball, team);
@@ -252,18 +247,7 @@ export function reviewLastBack(
       if (end >= frames.length || frames[end].t - frame.t > 1600) continue;
       while (boundary < stops.length && stops[boundary] < frame.t - 1000) boundary++;
       if (boundary < stops.length && stops[boundary] <= frames[end].t) continue;
-      let contiguous = true;
-      for (let j = i; j < end; j++) {
-        const step = frames[j + 1].t - frames[j].t;
-        if (!eligible[j + 1] || step <= 0 || step > sampleMs * 1.5 ||
-            frames[j + 1].cars.some(c => {
-              const prev = chapters[j].get(c.id);
-              return !prev || distance(c.p, prev) > 270 + step * 2.65;
-            }) || distance(frames[j].ball!, frames[j + 1].ball!) > 260 + step * 6.5) {
-          contiguous = false;
-          break;
-        }
-      }
+      const contiguous = play.linked.slice(i + 1, end + 1).every(Boolean);
       const later = chapters[end].get(p.id), laterBall = frames[end].ball;
       if (!contiguous || !later || !laterBall || !nearGround(later) || !nearGround(laterBall)) continue;
       const a1 = orient(later, team), b1 = orient(laterBall, team);
@@ -279,12 +263,36 @@ export function reviewLastBack(
           (decision === "challenge" ? 2 : 1)) {
         const lead = teamSize === 2 ? "Your partner was upfield and an opponent was near the ball."
           : "An opponent was near the ball and you were the only player covering the goal.";
+        const scene = play.at(i, p.id, team, touches);
+        const evidence = scene.evidence;
+        // A step toward the ball can be the start of a useful possession.
+        // Keep the observed movement, but retire the earlier defensive pin.
+        const follow = play.at(end, p.id, team, touches);
+        if (follow.space || !scene.threat && (scene.intervention || scene.opponentRetreat || scene.relieved)) {
+          const read = follow.space
+            ? explainRoles(frames[end], roster, p.id, team, teamSize, follow)?.last
+            : explainRoles(frame, roster, p.id, team, teamSize, scene)?.last;
+          if (read) {
+            report.examples.push({
+              advanced: read.advanced ?? "",
+              alternative: read.compare,
+              cue: lead + (follow.space ? " Then " + read.cue[0].toLowerCase() + read.cue.slice(1) : " " + read.cue),
+              decision,
+              evidence,
+              t: frame.t,
+              tradeoff: follow.space ? "A long touch can give a returning defender time to cut in."
+                : "Following too early can leave a clear route to your goal.",
+            });
+            continue;
+          }
+        }
         const guide = holdForNextTouch(frame,p.id,team);
         report.examples.push(decision === "challenge" ? {
           advanced: "Close the angle with enough speed to turn with the attacker. Watch for a heavy touch.",
           alternative: "Block an immediate shot. Otherwise stay between the ball and goal until a touch gets away.",
-          cue: lead + " You moved toward the ball and left the direct goal-side lane.",
+          cue: lead + " You moved toward the ball.",
           decision,
+          evidence,
           guide,
           t: frame.t,
           tradeoff: "Delaying gives your team time to recover but leaves the attacker more room.",
@@ -293,6 +301,7 @@ export function reviewLastBack(
           alternative: "Keep covering the shot. Step out when the attacker takes a loose touch you can reach.",
           cue: lead + " You stayed in the goal-side lane.",
           decision,
+          evidence,
           guide,
           t: frame.t,
           tradeoff: "Holding shape protects the direct shot while giving up immediate pressure.",
