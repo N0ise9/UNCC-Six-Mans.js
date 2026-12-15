@@ -51,6 +51,7 @@ namespace NormCompanion
         {
             if (exiting || accountBusy || changingOwner || replaySaveScheduler == null) return;
             var gameStart = RocketLeagueFeedDiagnostics.RunningGameStart();
+            ReportLaunchSettings(gameStart);
             if (gameStart.HasValue && replayLaunchReminder.TryClaim(gameStart, replaySavePreferences.Current(),
                 replaySaveScheduler.BindingVerified))
             {

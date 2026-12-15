@@ -92,11 +92,20 @@ try {
   await migrate('19-companion-version.sql');
   const memberAfterVersion = (await pool.query("SELECT to_jsonb(m) AS row FROM norm_stats.members m WHERE id=$1",[historical])).rows[0].row;
   assert.deepEqual(memberAfterVersion,{...memberBeforeVersion,companion_version:null,companion_version_reported_at:null});
+  await migrate('20-companion-settings.sql');
+  await migrate('20-companion-settings.sql');
+  const memberAfterSettings = (await pool.query("SELECT to_jsonb(m) AS row FROM norm_stats.members m WHERE id=$1",[historical])).rows[0].row;
+  assert.deepEqual(memberAfterSettings,{...memberAfterVersion,companion_settings:null,
+    companion_settings_reported_at:null,companion_settings_launch_at:null});
+  await pool.query("UPDATE norm_stats.members SET companion_settings=$2,companion_settings_reported_at=now(),companion_settings_launch_at=now() WHERE id=$1",
+    [historical,{startWithWindows:true}]);
   await pool.query("UPDATE norm_stats.members SET companion_version='3.7.7',companion_version_reported_at=now() WHERE id=$1",[historical]);
   const rotatedLink = randomUUID();
   await pool.query("UPDATE norm_stats.members SET link=$2 WHERE id=$1",[historical,rotatedLink]);
   assert.deepEqual((await pool.query("SELECT companion_version,companion_version_reported_at FROM norm_stats.members WHERE id=$1",[historical])).rows[0],
     {companion_version:null,companion_version_reported_at:null});
+  assert.deepEqual((await pool.query("SELECT companion_settings,companion_settings_reported_at,companion_settings_launch_at FROM norm_stats.members WHERE id=$1",[historical])).rows[0],
+    {companion_settings:null,companion_settings_reported_at:null,companion_settings_launch_at:null});
   await pool.query("UPDATE norm_stats.members SET link=$2 WHERE id=$1",[historical,link]);
   const upgradedFinishes=(await pool.query('SELECT capture,finished_at FROM norm_stats.capture_summaries WHERE member_id=$1',
     [historical])).rows;

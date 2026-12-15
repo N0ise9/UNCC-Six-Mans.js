@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { batchQueue } from './batches.mjs';
 import { uploadFormat } from './batch-formats.mjs';
 import { analyticsOriginFor, sendWebResponse, sqliteAnalytics } from './analytics.mjs';
+import { noteCompanionSettings, pendingCompanionSettings, acknowledgeCompanionSettings } from '../cloudflare/companion-settings.mjs';
 import { pairedDevices, publishDeviceProfiles, readDeviceProfile, requestDeviceProfiles, noteCompanionVersion, pendingCompanionVersions, acknowledgeCompanionVersions } from '../cloudflare/device-profile.mjs';
 import { publishSeriesScope, readSeriesScopes, scopeExpiry } from '../cloudflare/series-scopes.mjs';
 import { analyticsData, analyticsRateBucket, clearAnalytics, finishAnalytics, nextAnalyticsJob, openAnalytics, redeemAnalytics } from '../cloudflare/analytics.mjs';
@@ -143,6 +144,7 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
         const b = await jsonBody(req, ['POST /v2/admin/analytics/result','POST /v2/admin/walkthrough/result'].includes(route) ? 1024 * 1024 : maxBody);
         if (route === 'POST /v2/admin/analytics/open') return await sendWebResponse(res, await openAnalytics(analytics, analyticsOrigin(req), b));
         if (route === 'POST /v2/admin/device/profiles') return await sendWebResponse(res, await publishDeviceProfiles(analytics, b));
+        if (route === 'POST /v2/admin/device/settings/ack') return await sendWebResponse(res, await acknowledgeCompanionSettings(analytics, b));
         if (route === 'POST /v2/admin/device/versions/ack') return await sendWebResponse(res, await acknowledgeCompanionVersions(analytics, b));
         if (route === 'POST /v2/admin/device/paired') return await sendWebResponse(res, await pairedDevices(analytics, b));
         if (route === 'POST /v2/admin/series/scope') return await sendWebResponse(res, await publishSeriesScope(analytics, b));
@@ -156,7 +158,10 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
           const walkthrough = b.walkthrough === true ? await nextWalkthroughJob(analytics) : null;
           const profileRequests = b.deviceProfiles === true ? await requestDeviceProfiles(analytics) : [];
           const versions = b.companionVersions === true ? await pendingCompanionVersions(analytics).catch(() => []) : [];
-          return json(res, { ...page, ...(job ? { analytics: job } : {}), ...(walkthrough ? {walkthrough} : {}), ...(profileRequests.length ? {profileRequests} : {}), ...(versions.length ? {companionVersions: versions} : {}) });
+          const snapshots = b.companionSettings === true ? await pendingCompanionSettings(analytics).catch(() => []) : [];
+          return json(res, { ...page, ...(job ? { analytics: job } : {}), ...(walkthrough ? {walkthrough} : {}),
+            ...(profileRequests.length ? {profileRequests} : {}), ...(versions.length ? {companionVersions: versions} : {}),
+            ...(snapshots.length ? {companionSettings: snapshots} : {}) });
         }
         if (route === 'POST /v2/admin/ack') {
           execTx(() => batches.ack(b.items));
@@ -212,7 +217,8 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       const batchUpload = req.method === 'PUT' && format !== 0;
       const scopeRequest = req.method === 'GET' && req.url.split('?')[0] === '/v2/series/scopes';
       const profileRequest = req.method === 'GET' && req.url.split('?')[0] === '/v2/device/profile';
-      const v2Device = route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || scopeRequest || profileRequest || batchUpload;
+      const settingsRequest = route === 'POST /v2/device/settings';
+      const v2Device = settingsRequest || route === 'POST /v2/analytics/open' || route === 'POST /v2/receipts' || scopeRequest || profileRequest || batchUpload;
       if (!isSecret(bearer) && v2Device) return json(res, {error: 'invalid_device', protocol: 2}, 401);
       if (!isSecret(bearer)) fail(401);
       const link = findToken.get(hash(bearer))?.link;
@@ -220,6 +226,10 @@ export function createRelay({ filename, adminKey, downloadFile, publicOrigin }) 
       if (!link) fail(401);
       if (profileRequest || route === 'POST /v2/receipts')
         await noteCompanionVersion(analytics, hash(bearer), req.headers['user-agent']).catch(() => {});
+      if (settingsRequest) {
+        limit('settings/' + link, 30);
+        return await sendWebResponse(res, await noteCompanionSettings(analytics, hash(bearer), await jsonBody(req, 1024)));
+      }
       if (profileRequest) {
         if (req.url.includes('?')) fail(400);
         limit('profile/' + link, 30);

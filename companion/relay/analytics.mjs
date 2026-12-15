@@ -24,6 +24,9 @@ export function sqliteAnalytics(db, transaction) {
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companion_versions'").get()) {
       db.exec(readFileSync(new URL("../cloudflare/migrations/0015_companion_versions.sql", import.meta.url), "utf8"));
     }
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='companion_settings'").get()) {
+      db.exec(readFileSync(new URL("../cloudflare/migrations/0016_companion_settings.sql", import.meta.url), "utf8"));
+    }
     if (!db.prepare("PRAGMA table_info(links)").all().some(row => row.name === "paired_since")) {
       db.exec(readFileSync(new URL("./device-pairing.sql", import.meta.url), "utf8"));
     }

@@ -4,6 +4,7 @@ import { gzip } from "node:zlib";
 import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
 import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
+import { validCompanionSettings } from "../services/companionSettings";
 import type { GuildConfigStore } from "./GuildConfigStore";
 import { isDatabaseDisconnect, nextDatabaseRetry } from "./databaseReconnect";
 import { PlayerStatsDatabase, playerStatsDatabase } from "./playerStatsDatabase";
@@ -19,7 +20,11 @@ import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 import { inspectPlayerContext, storePlayerContext } from "./playerContext";
 import {
-  closeGameplay, inspectSeriesBatch, openGameplay, publishGameplayScopes, storeSeriesBatch,
+  closeGameplay,
+  inspectSeriesBatch,
+  openGameplay,
+  publishGameplayScopes,
+  storeSeriesBatch,
 } from "./seriesGameplay";
 
 type ConfigReader = Pick<GuildConfigStore, "getGuildConfigResult">;
@@ -94,12 +99,25 @@ export class RocketStats {
   private nextAnalyticsWarning = 0;
   private walkthroughActiveUntil = 0;
   private nextSeriesPublish = 0;
-  private readonly pendingSeriesOpens = new Map<string, {
-    at: Date; guild: string; match: string; post: string; teams: [string[], string[]];
-  }>();
-  private readonly pendingSeriesCloses = new Map<string, {
-    guild: string; post: string; match: string; at: Date | null;
-  }>();
+  private readonly pendingSeriesOpens = new Map<
+    string,
+    {
+      at: Date;
+      guild: string;
+      match: string;
+      post: string;
+      teams: [string[], string[]];
+    }
+  >();
+  private readonly pendingSeriesCloses = new Map<
+    string,
+    {
+      guild: string;
+      post: string;
+      match: string;
+      at: Date | null;
+    }
+  >();
   private readonly confirmedMatches = new Set<string>();
 
   constructor(
@@ -225,7 +243,7 @@ export class RocketStats {
        WHERE link IS NOT NULL AND discord_username IS NULL AND discord_id > $1 ORDER BY discord_id LIMIT $2`,
       [afterId, Math.min(limit, 100)]
     );
-    return rows.map(row => row.discord_id);
+    return rows.map((row) => row.discord_id);
   }
 
   async updateDiscordUsername(user: string, username: string, onlyMissing = false): Promise<void> {
@@ -247,7 +265,7 @@ export class RocketStats {
        ORDER BY player_id LIMIT $2`,
       [afterId, Math.min(limit, 100)]
     );
-    return rows.map(row => row.player_id);
+    return rows.map((row) => row.player_id);
   }
 
   async updateSteamName(player: string, username: string): Promise<void> {
@@ -268,8 +286,15 @@ export class RocketStats {
     });
   }
 
-  private async bindMember(db: PoolClient, guild: string, user: string, player: string, link: string,
-    username?: string, selfReported = false) {
+  private async bindMember(
+    db: PoolClient,
+    guild: string,
+    user: string,
+    player: string,
+    link: string,
+    username?: string,
+    selfReported = false
+  ) {
     if (!this.enabled(guild)) throw new VerificationError("Private Rocket League stats are disabled.");
     const epic = normalizeEpicPlayerId(player);
     if (epic) {
@@ -278,7 +303,7 @@ export class RocketStats {
         "SELECT discord_id,player_id FROM norm_stats.members WHERE guild_id=$1 AND lower(player_id)=lower($2)",
         [guild, epic]
       );
-      if (existing.rows.some(row => row.discord_id !== user)) {
+      if (existing.rows.some((row) => row.discord_id !== user)) {
         throw new VerificationError("This game account is already linked in this server. Ask a Bot Admin for help.");
       }
       player = existing.rows[0]?.player_id ?? player;
@@ -412,7 +437,7 @@ export class RocketStats {
     if (!pending) return;
     const { at, guild, match, post, teams } = pending;
     if (this.enabled(guild))
-      await this.guildTransaction(guild, client => openGameplay(client, guild, post, match, teams, at));
+      await this.guildTransaction(guild, (client) => openGameplay(client, guild, post, match, teams, at));
     if (pending === this.pendingSeriesOpens.get(key)) this.pendingSeriesOpens.delete(key);
     this.nextSeriesPublish = 0;
   }
@@ -491,17 +516,25 @@ export class RocketStats {
       ]);
       const ids = members.rows.map((r) => r.id);
       // Retiring one identity immediately closes its full-roster grants; the individual data cascades at unlink.
-      await client.query(`UPDATE norm_stats.gameplay_series SET closed_at=greatest(opened_at,now()),published_at=NULL
-        WHERE guild_id=$1 AND closed_at IS NULL AND ($2::text IS NULL OR $2=ANY(expected))`, [guild, user ?? null]);
+      await client.query(
+        `UPDATE norm_stats.gameplay_series SET closed_at=greatest(opened_at,now()),published_at=NULL
+        WHERE guild_id=$1 AND closed_at IS NULL AND ($2::text IS NULL OR $2=ANY(expected))`,
+        [guild, user ?? null]
+      );
       if (user) {
-        await client.query(`UPDATE norm_stats.gameplay_series SET expected=array_replace(expected,$2,NULL)
-          WHERE guild_id=$1 AND $2=ANY(expected)`, [guild, user]);
+        await client.query(
+          `UPDATE norm_stats.gameplay_series SET expected=array_replace(expected,$2,NULL)
+          WHERE guild_id=$1 AND $2=ANY(expected)`,
+          [guild, user]
+        );
         await client.query("DELETE FROM norm_stats.members WHERE id=ANY($1::uuid[])", [ids]);
       } else await client.query("UPDATE norm_stats.members SET link=NULL WHERE id=ANY($1::uuid[])", [ids]);
       await client.query(
         `INSERT INTO norm_stats.analytics_invalidations AS old(guild_id,revision,close_sessions) VALUES($1,$2,$3)
          ON CONFLICT(guild_id) DO UPDATE SET revision=excluded.revision,
-           close_sessions=old.close_sessions OR excluded.close_sessions`, [guild, randomUUID(), !user]);
+           close_sessions=old.close_sessions OR excluded.close_sessions`,
+        [guild, randomUUID(), !user]
+      );
     });
     this.wake();
   }
@@ -520,20 +553,31 @@ export class RocketStats {
 
   async recentSeries(guild: string, members: readonly string[], post?: string) {
     if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
-    return this.transaction(async client => {
+    return this.transaction(async (client) => {
       await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const [series] = await readSeriesGameplay(client, guild, new Date().toISOString(), { members, post });
       if (!series) return null;
-      const team = (slot: number) => slot < series.teamSize ? "blue" : "orange";
+      const team = (slot: number) => (slot < series.teamSize ? "blue" : "orange");
       return {
         closedAt: series.closed,
         games: series.games.map((game, index) => ({
-          finishObserved: game.complete, liveFeed: game.live, observedScore: game.scores, players: game.players,
-          recordedGame: index + 1, savedReplay: game.replay, startedAt: game.started, teamStats: game.teams,
+          finishObserved: game.complete,
+          liveFeed: game.live,
+          observedScore: game.scores,
+          players: game.players,
+          recordedGame: index + 1,
+          savedReplay: game.replay,
+          startedAt: game.started,
+          teamStats: game.teams,
         })),
-        openedAt: series.opened, playersPerTeam: series.teamSize, recordedGames: series.recordedGameCount,
-        roster: series.roster.map(p => ({
-          member: `<@${p.id}>`, slot: p.slot, team: team(p.slot), username: p.username,
+        openedAt: series.opened,
+        playersPerTeam: series.teamSize,
+        recordedGames: series.recordedGameCount,
+        roster: series.roster.map((p) => ({
+          member: `<@${p.id}>`,
+          slot: p.slot,
+          team: team(p.slot),
+          username: p.username,
         })),
         seriesPostId: series.id,
       };
@@ -544,15 +588,19 @@ export class RocketStats {
     if (!snowflake(guild) || !snowflake(user) || !this.enabled(guild) || !this.pool)
       throw new VerificationError("Rocket League analytics are disabled for this server.");
     let result;
-    try { result = await this.relay("analytics/open", { guild, user }, 2); }
-    catch (error) {
+    try {
+      result = await this.relay("analytics/open", { guild, user }, 2);
+    } catch (error) {
       if (error instanceof RelayError && error.status === 404)
         throw new VerificationError("The configured relay does not have the analytics website installed.");
       throw error;
     }
     const prefix = this.origin + "/analytics#";
-    if (typeof result.url !== "string" || !result.url.startsWith(prefix) ||
-      !/^[A-Za-z0-9_-]{43}$/.test(result.url.slice(prefix.length))) {
+    if (
+      typeof result.url !== "string" ||
+      !result.url.startsWith(prefix) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(result.url.slice(prefix.length))
+    ) {
       throw new Error("Invalid analytics link");
     }
     this.wake();
@@ -562,12 +610,18 @@ export class RocketStats {
   private async invalidateAnalytics(): Promise<void> {
     if (!this.pool) return;
     const { rows } = await this.pool.query(
-      "SELECT guild_id,revision,close_sessions FROM norm_stats.analytics_invalidations LIMIT 32");
+      "SELECT guild_id,revision,close_sessions FROM norm_stats.analytics_invalidations LIMIT 32"
+    );
     for (const row of rows) {
-      try { await this.relay("analytics/clear", { dataOnly: !row.close_sessions, guild: row.guild_id }, 2); }
-      catch (error) { if (!(error instanceof RelayError && error.status === 404)) throw error; }
-      await this.pool.query("DELETE FROM norm_stats.analytics_invalidations WHERE guild_id=$1 AND revision=$2",
-        [row.guild_id, row.revision]);
+      try {
+        await this.relay("analytics/clear", { dataOnly: !row.close_sessions, guild: row.guild_id }, 2);
+      } catch (error) {
+        if (!(error instanceof RelayError && error.status === 404)) throw error;
+      }
+      await this.pool.query("DELETE FROM norm_stats.analytics_invalidations WHERE guild_id=$1 AND revision=$2", [
+        row.guild_id,
+        row.revision,
+      ]);
     }
   }
 
@@ -580,7 +634,9 @@ export class RocketStats {
         const snapshot = await buildRocketAnalytics(this.pool, guild, this.guildName?.(guild));
         pages = analyticsPages(snapshot);
       }
-    } catch { this.warnAnalytics(); }
+    } catch {
+      this.warnAnalytics();
+    }
     if (!pages.length || pages.length > 128 || !this.enabled(guild)) {
       await this.relay("analytics/result", { guild, request, snapshot: null }, 2);
       return;
@@ -668,10 +724,17 @@ export class RocketStats {
         " assists · " +
         (r.saves ?? "unreported") +
         " saves",
-      [r.score != null && r.score + " score points", r.touches != null && r.touches + " touches",
-        r.demos != null && r.demos + " demos"].filter(Boolean).join(" · "),
+      [
+        r.score != null && r.score + " score points",
+        r.touches != null && r.touches + " touches",
+        r.demos != null && r.demos + " demos",
+      ]
+        .filter(Boolean)
+        .join(" · "),
       Number(r.replay_games) && `Saved replays supplied the scoreboard for ${r.replay_games} of these games.`,
-    ].filter(Boolean).join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
 
   // Each batch is acknowledged only after committing. The primary key makes replay safe after interruption.
@@ -693,17 +756,25 @@ export class RocketStats {
       for (const key of this.pendingSeriesOpens.keys()) await this.flushSeriesOpen(key);
       if (Date.now() >= this.nextSeriesPublish) {
         this.nextSeriesPublish = Date.now() + 30_000;
-        await publishGameplayScopes(this.pool, (guild, match) => {
-          const key = guild + ":" + match;
-          if (this.pendingSeriesCloses.has(key)) return undefined;
-          const result = this.configs.getGuildConfigResult(guild);
-          if (result?.error) throw new Error("Guild settings unavailable.");
-          if (!result?.config?.enabled || !result.config.rocketLeagueStats || !result.config.matchMessageIds?.[match]) {
-            this.confirmedMatches.delete(key);
-            return false;
-          }
-          return this.confirmedMatches.has(key) ? true : undefined;
-        }, scope => this.relay("series/scope", scope, 2)).catch(() => this.warn());
+        await publishGameplayScopes(
+          this.pool,
+          (guild, match) => {
+            const key = guild + ":" + match;
+            if (this.pendingSeriesCloses.has(key)) return undefined;
+            const result = this.configs.getGuildConfigResult(guild);
+            if (result?.error) throw new Error("Guild settings unavailable.");
+            if (
+              !result?.config?.enabled ||
+              !result.config.rocketLeagueStats ||
+              !result.config.matchMessageIds?.[match]
+            ) {
+              this.confirmedMatches.delete(key);
+              return false;
+            }
+            return this.confirmedMatches.has(key) ? true : undefined;
+          },
+          (scope) => this.relay("series/scope", scope, 2)
+        ).catch(() => this.warn());
       }
       await this.invalidateAnalytics().catch(() => this.warnAnalytics());
       return await this.pullTelemetry(imports);
@@ -714,37 +785,106 @@ export class RocketStats {
   }
 
   private async publishDeviceProfiles(requests: unknown): Promise<void> {
-    if (!this.pool || !Array.isArray(requests) || !requests.length || requests.length > 16 ||
-        !requests.every(uuid)) return;
+    if (!this.pool || !Array.isArray(requests) || !requests.length || requests.length > 16 || !requests.every(uuid))
+      return;
     const { rows } = await this.pool.query<{
-      link: string; guild: string; user: string; playerId: string;
-      discordUsername: string | null; platformUsername: string | null;
-    }>(`SELECT link,guild_id AS guild,discord_id AS "user",player_id AS "playerId",
+      link: string;
+      guild: string;
+      user: string;
+      playerId: string;
+      discordUsername: string | null;
+      platformUsername: string | null;
+    }>(
+      `SELECT link,guild_id AS guild,discord_id AS "user",player_id AS "playerId",
        discord_username AS "discordUsername",
        CASE WHEN NOT self_reported AND player_id LIKE 'Steam|%' THEN steam_name END AS "platformUsername"
-       FROM norm_stats.members WHERE link=ANY($1::uuid[])`, [requests]);
-    const profiles = rows.filter(row => this.enabled(row.guild)).map(row => ({ ...row,
-      discordUsername: profileName(row.discordUsername, 32), platformUsername: profileName(row.platformUsername, 128),
-    }));
+       FROM norm_stats.members WHERE link=ANY($1::uuid[])`,
+      [requests]
+    );
+    const profiles = rows
+      .filter((row) => this.enabled(row.guild))
+      .map((row) => ({
+        ...row,
+        discordUsername: profileName(row.discordUsername, 32),
+        platformUsername: profileName(row.platformUsername, 128),
+      }));
     if (profiles.length) await this.relay("device/profiles", { profiles }, 2);
   }
 
   private async importCompanionVersions(reports: unknown): Promise<void> {
-    if (!this.pool || !Array.isArray(reports) || !reports.length || reports.length > 64 || !reports.every(row =>
-      object(row) && uuid(row.link) && snowflake(row.guild) && typeof row.version === "string" &&
-      /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(row.version) &&
-      typeof row.at === "number" && Number.isSafeInteger(row.at) && row.at > 0 &&
-      row.at <= Date.now() + 300_000)) return;
-    const versions = reports.filter(row => this.enabled(row.guild));
+    if (
+      !this.pool ||
+      !Array.isArray(reports) ||
+      !reports.length ||
+      reports.length > 64 ||
+      !reports.every(
+        (row) =>
+          object(row) &&
+          uuid(row.link) &&
+          snowflake(row.guild) &&
+          typeof row.version === "string" &&
+          /^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/.test(row.version) &&
+          typeof row.at === "number" &&
+          Number.isSafeInteger(row.at) &&
+          row.at > 0 &&
+          row.at <= Date.now() + 300_000
+      )
+    )
+      return;
+    const versions = reports.filter((row) => this.enabled(row.guild));
     if (versions.length) {
-      await this.pool.query(`UPDATE norm_stats.members m SET companion_version=r.version,
+      await this.pool.query(
+        `UPDATE norm_stats.members m SET companion_version=r.version,
           companion_version_reported_at=to_timestamp(r.at/1000.0)
         FROM jsonb_to_recordset($1::jsonb) AS r(link uuid,guild text,version text,at bigint)
         WHERE m.link=r.link AND m.guild_id=r.guild AND
           (m.companion_version_reported_at IS NULL OR m.companion_version_reported_at<=to_timestamp(r.at/1000.0))`,
-        [JSON.stringify(versions)]);
+        [JSON.stringify(versions)]
+      );
     }
     await this.relay("device/versions/ack", { versions: reports }, 2);
+  }
+
+  private async importCompanionSettings(reports: unknown): Promise<void> {
+    if (
+      !this.pool ||
+      !Array.isArray(reports) ||
+      !reports.length ||
+      reports.length > 32 ||
+      !reports.every(
+        (row) =>
+          object(row) &&
+          uuid(row.link) &&
+          snowflake(row.guild) &&
+          validCompanionSettings(row.settings) &&
+          typeof row.launch === "number" &&
+          Number.isSafeInteger(row.launch) &&
+          row.launch > 0 &&
+          typeof row.at === "number" &&
+          Number.isSafeInteger(row.at) &&
+          row.at > 0 &&
+          row.launch <= row.at + 300_000 &&
+          row.at <= Date.now() + 300_000
+      )
+    )
+      return;
+    const snapshots = reports.filter((row) => this.enabled(row.guild));
+    if (snapshots.length) {
+      await this.pool.query(
+        `UPDATE norm_stats.members m SET companion_settings=r.settings,
+          companion_settings_reported_at=to_timestamp(r.at/1000.0),
+          companion_settings_launch_at=to_timestamp(r.launch/1000.0)
+        FROM jsonb_to_recordset($1::jsonb) AS r(link uuid,guild text,settings jsonb,launch bigint,at bigint)
+        WHERE m.link=r.link AND m.guild_id=r.guild AND
+          (m.companion_settings_launch_at IS NULL OR m.companion_settings_launch_at<to_timestamp(r.launch/1000.0))`,
+        [JSON.stringify(snapshots)]
+      );
+    }
+    await this.relay(
+      "device/settings/ack",
+      { snapshots: reports.map(({ link, guild, launch, at }) => ({ at, guild, launch, link })) },
+      2
+    );
   }
 
   private async pullTelemetry(imports: SyncImport[]): Promise<number> {
@@ -752,12 +892,27 @@ export class RocketStats {
     if (Date.now() < this.legacyUntil) return this.pullLegacy(imports);
     let page;
     try {
-      page = await this.relay("pull", {
-        analytics: true, anonymousSeries: true, companionVersions: true, deviceProfiles: true,
-        playerContext: true, replayBoost: true,
-        replayCoaching: true, replayContextScoreboards: true, replayMechanics: true, replayPositions: true,
-        replaySummaries: true, seriesGameplay: true, walkthrough: true, walkthroughPlayers: true,
-      }, 2);
+      page = await this.relay(
+        "pull",
+        {
+          analytics: true,
+          anonymousSeries: true,
+          companionSettings: true,
+          companionVersions: true,
+          deviceProfiles: true,
+          playerContext: true,
+          replayBoost: true,
+          replayCoaching: true,
+          replayContextScoreboards: true,
+          replayMechanics: true,
+          replayPositions: true,
+          replaySummaries: true,
+          seriesGameplay: true,
+          walkthrough: true,
+          walkthroughPlayers: true,
+        },
+        2
+      );
     } catch (error) {
       if (!(error instanceof RelayError) || ![401, 404, 405].includes(error.status)) throw error;
       // A running v1 Docker relay may be upgraded independently of the bot.
@@ -770,9 +925,10 @@ export class RocketStats {
     for (const item of page.items) {
       if (!object(item) || !uuid(item.id) || !uuid(item.link)) throw new Error("Invalid batch identifier.");
       const format = item.format;
-      const status = format === 7 || format === 8 || format === 9 || format === 10 || format === 11
-        ? await this.importGameplayBatch(item.link, item.id, item.body, imports, format)
-        : await this.importBatch(item.link, item.id, item.body, imports);
+      const status =
+        format === 7 || format === 8 || format === 9 || format === 10 || format === 11
+          ? await this.importGameplayBatch(item.link, item.id, item.body, imports, format)
+          : await this.importBatch(item.link, item.id, item.body, imports);
       if (status !== "pending") receipts.push({ id: item.id, link: item.link, status });
     }
     if (receipts.length) await this.relay("ack", { items: receipts }, 2);
@@ -783,6 +939,7 @@ export class RocketStats {
     if (page.analytics || page.walkthrough) this.walkthroughActiveUntil = Date.now() + 120_000;
     if (page.profileRequests) await this.publishDeviceProfiles(page.profileRequests).catch(() => this.warn());
     if (page.companionVersions) await this.importCompanionVersions(page.companionVersions).catch(() => this.warn());
+    if (page.companionSettings) await this.importCompanionSettings(page.companionSettings).catch(() => this.warn());
     return receipts.length + legacy;
   }
 
@@ -796,8 +953,14 @@ export class RocketStats {
         throw new Error("Invalid pairing response.");
       }
       for (const entry of result.paired) {
-        if (!object(entry) || !uuid(entry.link) || !page.includes(entry.link) ||
-          typeof entry.since !== "number" || !Number.isSafeInteger(entry.since) || entry.since <= 0) {
+        if (
+          !object(entry) ||
+          !uuid(entry.link) ||
+          !page.includes(entry.link) ||
+          typeof entry.since !== "number" ||
+          !Number.isSafeInteger(entry.since) ||
+          entry.since <= 0
+        ) {
           throw new Error("Invalid paired player.");
         }
         paired.push({ link: entry.link, since: entry.since });
@@ -807,28 +970,43 @@ export class RocketStats {
   }
 
   private async importGameplayBatch(
-    link: string, id: string, encoded: unknown, imports: SyncImport[], format: 7 | 8 | 9 | 10 | 11
+    link: string,
+    id: string,
+    encoded: unknown,
+    imports: SyncImport[],
+    format: 7 | 8 | 9 | 10 | 11
   ): Promise<"rejected" | "committed" | "pending"> {
     let batch;
     try {
-      batch = format === 7 || format === 8
-        ? await inspectSeriesBatch(encoded, format) : await inspectPlayerContext(encoded, format);
-    } catch { return "rejected"; }
+      batch =
+        format === 7 || format === 8
+          ? await inspectSeriesBatch(encoded, format)
+          : await inspectPlayerContext(encoded, format);
+    } catch {
+      return "rejected";
+    }
     const result = await this.transaction(async (client) => {
       const { rows } = await client.query(
-        "SELECT id,guild_id,discord_id,discord_username FROM norm_stats.members WHERE link=$1 FOR SHARE", [link]
+        "SELECT id,guild_id,discord_id,discord_username FROM norm_stats.members WHERE link=$1 FOR SHARE",
+        [link]
       );
       if (!rows.length || !this.enabled(rows[0].guild_id)) return "rejected" as const;
       const member = rows[0];
-      const count = "rows" in batch ? await storePlayerContext(client, member.id, id, batch,
-        links => this.pairedWalkthroughPlayers(member.guild_id, links))
-        : await storeSeriesBatch(client, member.guild_id, member.id, id, batch,
-          match => this.confirmedMatches.has(member.guild_id + ":" + match));
+      const count =
+        "rows" in batch
+          ? await storePlayerContext(client, member.id, id, batch, (links) =>
+              this.pairedWalkthroughPlayers(member.guild_id, links)
+            )
+          : await storeSeriesBatch(client, member.guild_id, member.id, id, batch, (match) =>
+              this.confirmedMatches.has(member.guild_id + ":" + match)
+            );
       if (count === null) return "pending" as const;
       if (count < 0) return "rejected" as const;
       if (!count) return "committed" as const;
       return {
-        compressedBytes: batch.compressedBytes, discordId: member.discord_id, discordUsername: member.discord_username,
+        compressedBytes: batch.compressedBytes,
+        discordId: member.discord_id,
+        discordUsername: member.discord_username,
         guildId: member.guild_id,
       };
     });
@@ -888,7 +1066,8 @@ export class RocketStats {
         [owner, JSON.stringify(batch.captures)]
       );
       if (batch.replays.length) {
-        await client.query(`
+        await client.query(
+          `
           INSERT INTO norm_stats.replay_summaries AS old(member_id,capture,game_key,started_at,scoreboard,context)
           SELECT $1,capture,game_key,started_at,scoreboard,context FROM jsonb_to_recordset($2::jsonb)
           AS v(capture uuid,game_key uuid,started_at timestamptz,scoreboard jsonb,context jsonb)
@@ -899,7 +1078,8 @@ export class RocketStats {
               jsonb_set(old.context || excluded.context,'{mechanics}',
                 coalesce(old.context->'mechanics','{}'::jsonb) || (excluded.context->'mechanics'))
               ELSE old.context || excluded.context END`,
-          [owner, JSON.stringify(batch.replays)]);
+          [owner, JSON.stringify(batch.replays)]
+        );
       }
       return {
         compressedBytes: batch.compressedBytes,
@@ -1013,7 +1193,7 @@ export class RocketStats {
           if (this.draining) next = 250;
           else if (Date.now() < this.walkthroughActiveUntil) next = 5000;
         })
-        .catch(error => {
+        .catch((error) => {
           this.warn();
           this.syncDatabaseRetryMs = isDatabaseDisconnect(error) ? nextDatabaseRetry(this.syncDatabaseRetryMs) : 0;
           next = this.syncDatabaseRetryMs || 60000;
@@ -1033,16 +1213,18 @@ export class RocketStats {
     this.indexTimer = setTimeout(() => {
       let next = 60000;
       this.indexing = indexAnalyticsPage(this.pool!)
-        .then(more => {
+        .then((more) => {
           this.indexDatabaseRetryMs = 0;
           if (more) next = 250;
         })
-        .catch(error => {
+        .catch((error) => {
           this.warnAnalytics();
           this.indexDatabaseRetryMs = isDatabaseDisconnect(error) ? nextDatabaseRetry(this.indexDatabaseRetryMs) : 0;
           next = this.indexDatabaseRetryMs || 60000;
         })
-        .finally(() => { if (!this.stopped) this.scheduleIndex(next); });
+        .finally(() => {
+          if (!this.stopped) this.scheduleIndex(next);
+        });
     }, delay).unref();
   }
   async dispose(): Promise<void> {

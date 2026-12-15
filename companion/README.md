@@ -155,6 +155,8 @@ Players upgrading from a version released before automatic updates need to close
 
 The companion’s release version is set in `companion/VERSION`. Each signed build has a separate increasing build number. The first release build creates a publisher key under `data/rocket-stats/companion-signing`. Back up that directory privately. Restoring it on a replacement build machine lets existing installations verify future releases. Distribute the executable and its matching `update.json` from the same build. Changing the executable after the manifest is signed invalidates the update.
 
+Paired Companion installations report their current Companion settings to Norm administrators when Rocket League launches. The latest snapshot replaces the previous one and includes replay autosave verification. The snapshot does not include credentials, file paths, or match data. Unpaired installations do not report settings.
+
 ## Set up the Cloudflare Free relay
 
 Building the companion from source on 64-bit Windows requires .NET Framework 4.8, a Rust MSVC toolchain (tested with 1.95), and the Visual Studio C++ build tools with a Windows SDK. Cargo builds the locked replay reader and includes it in the signed executable. Players only install the companion.

@@ -347,6 +347,7 @@ namespace NormCompanion
             StopCollector();
             displayTimer.Stop();
             replayLaunchTimer.Stop();
+            stopSettingsReport.Cancel();
             tray.Visible = false;
         }
 
@@ -382,6 +383,7 @@ namespace NormCompanion
                 if (sync != null) sync.Dispose();
                 displayTimer.Dispose();
                 replayLaunchTimer.Dispose();
+                stopSettingsReport.Dispose();
                 tray.Dispose();
                 menu.Dispose();
                 if (workerStop != null) workerStop.Dispose();

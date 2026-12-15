@@ -91,6 +91,38 @@ try {
   assert.equal(nextReport.version,"3.7.8","A stale acknowledgment must not lose a new report");
   await admin("device/versions/ack",{versions:[nextReport]});
   assert.equal(await versionReports(),undefined);
+  const readSettings = async () => (await admin("pull", {companionSettings:true})).companionSettings;
+  const launch = Date.now() - 1000;
+  const settings = {startWithWindows:true,browserLinks:false,keepRecordings:false,captureRate:120,
+    replayImport:true,replayAutosave:true,replayAutosaveVerified:false,replayKey:"Use game binding",matchContext:true};
+  const sendSettings = (body, status=200, token=paired.token) =>
+    call("/v2/device/settings",status,{body,token});
+  assert.equal(await readSettings(),undefined);
+  await sendSettings({launch,settings},401,"x".repeat(43));
+  await sendSettings({launch,settings:{...settings,secret:"private"}},400);
+  await sendSettings({launch,settings:{...settings,replayKey:"F12"}},400);
+  await sendSettings({launch,settings:{...settings,replayAutosaveVerified:"yes"}},400);
+  await sendSettings({launch,settings:{...settings,captureRate:121}},400);
+  assert.equal(await readSettings(),undefined);
+  await sendSettings({launch,settings});
+  const [firstSettings] = await readSettings();
+  assert.deepEqual(firstSettings.settings,settings);
+  assert.equal(firstSettings.link,paired.link);
+  assert.equal(firstSettings.guild,alpha);
+  await sendSettings({launch,settings:{...settings,replayAutosaveVerified:true}});
+  assert.deepEqual(await readSettings(),[firstSettings],"The same launch is idempotent");
+  assert.equal((await admin("pull", {})).companionSettings,undefined);
+  assert.equal((await profile(paired.token)).companionSettings,undefined);
+  const receipt = ({link,guild,launch,at}) => ({link,guild,launch,at});
+  await call("/v2/admin/device/settings/ack",401,{token:paired.token,body:{snapshots:[receipt(firstSettings)]}});
+  await sendSettings({launch:launch+1,settings:{...settings,replayAutosaveVerified:true,replayKey:"Grave / Tilde (` / ~)"}});
+  await admin("device/settings/ack",{snapshots:[receipt(firstSettings)]});
+  const [latest] = await readSettings();
+  assert.equal(latest.launch,launch+1);
+  assert.equal(latest.settings.replayAutosaveVerified,true);
+  await admin("device/settings/ack",{snapshots:[receipt(latest)]});
+  await sendSettings({launch,settings});
+  assert.equal(await readSettings(),undefined,"An older launch cannot replace the existing snapshot");
   if (process.argv.includes("--versions-only")) {
     console.log("Companion version report, privacy, deduplication and acknowledgment checks passed.");
   } else {
