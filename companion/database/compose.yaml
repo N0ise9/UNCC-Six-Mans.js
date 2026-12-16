@@ -33,6 +33,8 @@ services:
       - ./19-companion-version.sql:/docker-entrypoint-initdb.d/19-companion-version.sql:ro
       - ./20-companion-settings.sql:/docker-entrypoint-initdb.d/20-companion-settings.sql:ro
       - ./21-walkthrough-learning.sql:/docker-entrypoint-initdb.d/21-walkthrough-learning.sql:ro
+      - ./22-pro-replay-training.sql:/docker-entrypoint-initdb.d/22-pro-replay-training.sql:ro
+      - ./23-training-sources.sql:/docker-entrypoint-initdb.d/23-training-sources.sql:ro
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "NormPlayerStats"]
       interval: 10s

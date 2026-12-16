@@ -111,7 +111,7 @@ for (const fileName of [".env.sample", "README.md"]) {
 fs.mkdirSync(path.join(packageDirectory, "companion", "database"), { recursive: true });
 fs.copyFileSync(path.join(rootDirectory, "companion", "README.md"), path.join(packageDirectory, "companion", "README.md"));
 for (const name of ["18-walkthrough.sql", "19-companion-version.sql", "20-companion-settings.sql",
-  "21-walkthrough-learning.sql"]) {
+  "21-walkthrough-learning.sql", "22-pro-replay-training.sql", "23-training-sources.sql"]) {
   const migration = path.join("companion", "database", name);
   fs.copyFileSync(path.join(rootDirectory, migration), path.join(packageDirectory, migration));
 }

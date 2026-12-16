@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { createRequire } from "node:module";
 
 // A complete 48-second recording. Blue repeatedly advances into pressure and
 // turns back, with one tracked partner covering and two tracked opponents.
@@ -110,6 +111,72 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   const cold=await read(10);
   assert.equal(cold.games,0,"A first game cannot learn from itself, later games or another server");
   assert.deepEqual(cold.patterns,[],"No personal pattern is known on a first game");
+  await db.query("SAVEPOINT before_pro_import");
+  const require=createRequire(import.meta.url);
+  const {prepareProReplay,saveProReplay,saveProReplayBatch,trainingCheckpointKey}=
+    require("../../src/runtime/proReplayImport.ts");
+  const checkpoint=await trainingCheckpointKey(db);
+  assert.match(checkpoint,/^[0-9a-f]{64}$/);
+  const {readProReference}=require("../../src/runtime/proReplayLibrary.ts");
+  const roster=["b0","b1","o0","o1"].map((id,i)=>({id,team:i<2?0:1}));
+  const proFrames=lineup(base,2).map(f=>({
+    t:f.second*1000,ball:[f.ball.X,f.ball.Y,f.ball.Z],
+    cars:[f.self,...f.teammates,...f.opponents].map(({X,Y,Z,car},i)=>({
+      id:roster[i].id,p:[X,Y,Z],boost:car?.Boost,
+    })),
+  }));
+  const libraryRow=(i,source="pro")=>({source,...prepareProReplay({version:1,matchId:(i+1).toString(16).padStart(32,"0"),
+    size:2,arena:"Stadium_P",startedAt:time(-i-1),players:roster,frames:proFrames,events:[]},
+  (i+1).toString(16).padStart(64,"0"))});
+  const before=await buildWalkthroughPage(db,guild), other=await buildWalkthroughPage(db,otherGuild);
+  const secondPage=await buildWalkthroughPage(db,guild,before.nextCursor);
+  const target=secondPage.matches.find(m=>Date.parse(m.startedAt)===time(10));
+  const firstRecord=libraryRow(0);
+  const situation=firstRecord.observations.find(o=>o.scenario==="onBall" && o.outcome==="positive");
+  assert.ok(situation);
+  assert.equal(await readProReference(db,2,time(10)),undefined);
+  assert.equal(await saveProReplay(db,firstRecord),true);
+  assert.equal(await saveProReplay(db,firstRecord),false);
+  assert.equal(await saveProReplay(db,{...firstRecord,fileHash:"d".repeat(64)}),false,
+    "A second recording with the same match GUID is ignored");
+  for(let i=1;i<11;i++)assert.equal(await saveProReplay(db,libraryRow(i)),true);
+  assert.equal((await readProReference(db,2,time(10))).compare(situation),undefined);
+  assert.equal(await saveProReplay(db,libraryRow(11)),true);
+  const reference=await readProReference(db,2,time(10));
+  assert.match(reference.compare(situation),/12 of 12 similar 2v2/);
+  assert.equal(reference,await readProReference(db,2,time(10)),"Use the cached model until evidence changes");
+  assert.equal(await readProReference(db,3,time(10)),undefined);
+  assert.equal(await readProReference(db,2,time(-20)),undefined);
+  assert.deepEqual(await buildWalkthroughPage(db,guild),before);
+  assert.deepEqual(await buildWalkthroughPage(db,guild,before.nextCursor),secondPage);
+  assert.deepEqual(await buildWalkthroughPage(db,otherGuild),other);
+  assert.deepEqual(await read(10),cold,"Training examples must never contribute to the player's history");
+  const coached=await buildWalkthroughMatch(db,guild,target.id);
+  assert.ok(coached.suggestions.some(n=>n.insight?.forecast?.includes("pro reference")),
+    "Comparable professional data should inform coaching without creating a catalog entry");
+  assert.ok(!JSON.stringify(coached).includes(firstRecord.gameKey));
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM norm_stats.pro_replay_training")).rows[0].n,12);
+  const mixed=Array.from({length:12},(_,i)=>libraryRow(i+12,i<6?"ssl":"elite"));
+  assert.deepEqual(await saveProReplayBatch(db,mixed),Array(12).fill(true));
+  assert.deepEqual(await saveProReplayBatch(db,mixed),Array(12).fill(false));
+  assert.match((await readProReference(db,2,time(10))).compare(situation),/pro reference/i,
+    "Six SSL and six general matches cannot reach the decision threshold together");
+  const promotion=mixed.slice(6).map(row=>({...row,source:"ssl",observations:[]}));
+  assert.deepEqual(await saveProReplayBatch(db,promotion),Array(6).fill(true));
+  assert.deepEqual(await saveProReplayBatch(db,mixed),Array(12).fill(false));
+  assert.match((await readProReference(db,2,time(10))).compare(situation),/SSL/i,
+    "An upgrade preserves the original observations and refreshes the reference");
+  const pair=libraryRow(24,"elite");
+  assert.deepEqual(await saveProReplayBatch(db,[pair,{...pair,source:"pro"},libraryRow(25,"elite"),
+    {...libraryRow(26,"ssl"),fileHash:firstRecord.fileHash}]),[false,true,true,false]);
+  assert.equal(await trainingCheckpointKey(db),checkpoint);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM norm_stats.pro_replay_training")).rows[0].n,26);
+  assert.deepEqual(await buildWalkthroughPage(db,guild),before);
+  assert.deepEqual(await buildWalkthroughPage(db,otherGuild),other);
+  assert.deepEqual(await read(10),cold);
+  await db.query("ROLLBACK TO SAVEPOINT before_pro_import");
+  assert.equal(await readProReference(db,2,time(10)),undefined);
+  console.info("Manual training is duplicate-safe, refreshes on import and stays outside both servers' catalogs.");
   assert.equal((await read(20)).games,0,"Doubles history cannot become a triples baseline");
   assert.equal((await read(30)).games,1,"A paired guest keeps their own history across recording perspectives");
   assert.equal((await read(50)).games,2,"Count each earlier eligible doubles game once, including the guest track");

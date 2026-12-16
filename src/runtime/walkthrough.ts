@@ -9,6 +9,7 @@ import { replayPositionOffset } from "./walkthroughReplayClock";
 import type { MatchSample } from "./walkthroughLearningSamples";
 import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
 import { reviewAlternatives } from "./walkthroughAlternatives";
+import { readProReference } from "./proReplayLibrary";
 import type { WalkthroughCoachEvent, WalkthroughCoachFrame } from "./walkthroughCoaching";
 
 type Database = Pick<Pool, "query">;
@@ -529,8 +530,12 @@ export async function buildWalkthroughMatch(pool: Database, guild: string, id: s
     } else if (cached.game && cached.game.size === report.teamSize) history.push(cached.game);
   }
   const supported = (report.standardPitch || data.samples.some(s => s.counters));
-  const checks = report.standardPitch && data.measured.length && identities.size
-    ? reviewAlternatives(history, { ...report, events: data.evidence }, data.measured, data.samples) : undefined;
+  // Training examples never enter the guild history, catalog, personal
+  // profiles, peer cohorts, validation checks or match totals.
+  const tracked = report.standardPitch && data.measured.length && identities.size;
+  const reference = tracked ? await readProReference(pool, report.teamSize, +entry.started_at) : undefined;
+  const checks = tracked ? reviewAlternatives(history, { ...report, events: data.evidence },
+    data.measured, data.samples, reference) : undefined;
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);

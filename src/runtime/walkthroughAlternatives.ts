@@ -12,6 +12,7 @@ import { explainRoles, goalLaneOffset, nearGround, reviewContext, roleSituation,
   from "./walkthroughRoles";
 import { reviewSequences } from "./walkthroughSequences";
 import type { TouchReview } from "./walkthroughTouches";
+import type { proReference } from "./walkthroughProReference";
 
 type Car = Frame["cars"][number];
 type Scene = NonNullable<ReturnType<typeof roleSituation>>;
@@ -208,7 +209,8 @@ const actions = {
   release: "You played the ball ahead.",
 };
 
-export function reviewAlternatives(history: LearnedGame[], report: Report, frames: Frame[], current: MatchSample[]) {
+export function reviewAlternatives(history: LearnedGame[], report: Report, frames: Frame[], current: MatchSample[],
+  reference?: ReturnType<typeof proReference>) {
   const { teamSize: size, players, sampleMs, events, suggestions } = report;
   const validation = new Map<string, string>();
   if (!validRoleSize(size) || !(sampleMs > 0 && sampleMs <= 1000)) return validation;
@@ -297,24 +299,38 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
     const prior = roleSituation(frames[k], roster, id, side, size)!;
     const scenario = situation(prior, scene, sign);
     const read = at(i, id, side, report.touchQuality?.find(r => r.playerId === id)?.touches);
-    const comparison = scenario && !read.threat && !read.secondChallenge &&
+    const comparable = scenario && !read.threat && !read.secondChallenge &&
       !(scenario === "onBall" && read.closing) &&
       !(scenario === "pressure" && (read.intervention || read.opponentRetreat || read.relieved)) &&
       now.cars.every(c => nearGround(c.p)) &&
       !(note.decision === "adapt" && scenario !== "teammatePush") &&
-      note.roleWorkup?.[role]?.decision !== "shot" &&
+      note.roleWorkup?.[role]?.decision !== "shot";
+    const position = comparable && scenario ? {
+      role, scenario, state: decisionState(prior, scene, sign, (note.t - frames[k].t) / 1000),
+    } : undefined;
+    const comparison = position && scenario &&
       (scenario === "onBall" ? touches(scene, before, sign, predictions) :
         routes(scene, before, sign, predictions, scenario));
-    if (extra && !comparison) continue;
-    if (comparison && scenario) {
+    // A reference comparison describes a pattern, never a directive
+    // to abandon a save, double commit or overrule the tactical read.
+    const tip = note.roleWorkup?.[role]?.decision;
+    const canCompare = position && !note.decision && !read.adjustment && tip !== "adapt" &&
+      !(read.space && scenario !== "onBall") && !(read.intervention && scenario !== "onBall");
+    const tendency = canCompare ? reference?.compare(position, choice => {
+      if (comparison && !comparison.branches.some(branch => branch.choice === choice)) return false;
+      if (tip === "control") return choice === "keepClose";
+      if (tip === "contain") return choice === "hold";
+      if (tip === "contest") return choice === "closeDown";
+      return tip !== "outlet";
+    }) : undefined;
+    if (extra && !comparison && !tendency) continue;
+    if (comparison && position) {
       insight.alternatives = comparison.branches.map(({ action, detail }) => ({ action, detail }));
       insight.takeaway = comparison.takeaway;
       basis.push("These one-second ground paths use current speed and spacing. " +
         (scenario === "onBall" ? "They assume two different touch speeds on the same line." :
           "They assume the ball keeps moving on its current line.") +
         " A turn, bounce or new touch can change the result.");
-      const state = decisionState(prior, scene, sign, (note.t - frames[k].t) / 1000);
-      const position = { role, scenario, state };
       const evidence = compareOutcomes(short, position, comparison.branches, false) ??
         compareOutcomes(long, position, comparison.branches, true);
       if (evidence) {
@@ -322,6 +338,16 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
         basis.push("The model compares the same role, situation and action in earlier games of this format. " +
           "It must improve on typical outcomes for that action in separate, newer games.");
       }
+    }
+    const benchmark = tendency ?? (canCompare && !tip && !comparison && !estimate && scenario === "support" &&
+      position.state[5] && role !== "last" && !read.closing
+      ? reference?.forecast(before, now, roster, id) : undefined);
+    if (benchmark) {
+      insight.forecast = [insight.forecast, benchmark].filter(Boolean).join(" ");
+      basis.push(tendency
+        ? "This comparison uses one play per earlier match in the same group and format, " +
+          "with a similar role, pressure and cover. A frequent choice may still depend on team coordination."
+        : "This movement pattern was checked on other games in the same group and format. Your options may differ.");
     }
     if (!basis.length) continue;
     insight.basis = basis.join(" ");
