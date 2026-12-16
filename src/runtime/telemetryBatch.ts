@@ -38,10 +38,16 @@ export async function inspectTelemetryBatch(encoded: unknown) {
   if (gzip.length > maxBatchBytes || gzip[0] !== 31 || gzip[1] !== 139) throw new Error("Invalid gzip batch.");
   const raw = await unzip(gzip, { maxOutputLength: maxInflated });
   const captures = new Map<string, CaptureSummary | null>();
-  const replays = new Map<string, {
-    capture: string; game_key?: string; started_at: string; scoreboard: Record<string, unknown>;
-    context: Record<string, unknown>;
-  }>();
+  const replays = new Map<
+    string,
+    {
+      capture: string;
+      game_key?: string;
+      started_at: string;
+      scoreboard: Record<string, unknown>;
+      context: Record<string, unknown>;
+    }
+  >();
   const validated: string[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let offset = 0,
@@ -59,14 +65,18 @@ export async function inspectTelemetryBatch(encoded: unknown) {
       if (captures.size >= 512) throw new Error("Too many captures in one batch.");
       captures.set(capture, null);
     }
-    if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost" ||
-        (record.kind === "replayCoach" && record.event === "start")) {
+    if (
+      record.kind === "replaySummary" ||
+      record.kind === "replayMechanics" ||
+      record.kind === "replayBoost" ||
+      (record.kind === "replayCoach" && record.event === "start")
+    ) {
       const replay = replays.get(capture) ?? { capture, context: {}, scoreboard: {}, started_at: record.utc as string };
       if (replay.started_at !== record.utc || (replay.game_key && record.gameKey && replay.game_key !== record.gameKey))
         throw new Error("Conflicting replay identity.");
       if (typeof record.gameKey === "string") replay.game_key = record.gameKey;
       if (record.kind === "replayCoach") {
-        if (Object.hasOwn(replay.context,"exactStart")) throw new Error("Duplicate replay coaching anchor.");
+        if (Object.hasOwn(replay.context, "exactStart")) throw new Error("Duplicate replay coaching anchor.");
         replay.context.exactStart = record.exactStart;
         if (record.sharedGame) replay.context.sharedGame = record.sharedGame;
       } else if (record.kind === "replayBoost") {
@@ -79,7 +89,10 @@ export async function inspectTelemetryBatch(encoded: unknown) {
         if (Object.keys(replay.scoreboard).length) throw new Error("Duplicate replay scoreboard.");
         replay.scoreboard = record.self as Record<string, unknown>;
         Object.assign(replay.context, {
-          arena: record.Arena, blue: record.BlueCount, durationMs: record.durationMs, orange: record.OrangeCount,
+          arena: record.Arena,
+          blue: record.BlueCount,
+          durationMs: record.durationMs,
+          orange: record.OrangeCount,
         });
       }
       replays.set(capture, replay);

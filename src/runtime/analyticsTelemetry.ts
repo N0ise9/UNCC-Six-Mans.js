@@ -8,7 +8,13 @@ import { projectCoachCapture } from "./analyticsCoaching";
 import { indexReplayTeammates } from "./analyticsReplayTeammates";
 import { earlierRecordedUtc } from "./telemetryBatch";
 import {
-  emptyField, fieldSummary, type FieldObservations, mergeField, newFieldObservations, observeField, readAnalyticsFields,
+  emptyField,
+  fieldSummary,
+  type FieldObservations,
+  mergeField,
+  newFieldObservations,
+  observeField,
+  readAnalyticsFields,
 } from "./analyticsField";
 
 const unzip = promisify(gunzip);
@@ -54,13 +60,17 @@ type Observations = { frames: Record<string, Frame>; events: Record<string, Even
 type Minute = Observations & { capture: string; minute: string };
 type Period = "week" | "month" | "quarter" | "all";
 const fresh = (): Observations => ({ events: {}, frames: {} });
-const nonnegative = (v: unknown): number | null =>
-  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+const nonnegative = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
 function collect(minutes: Map<string, Minute>, { capture, seq, record }: CaptureEntry) {
   // Replay scoreboards are projected at ingest and have no per-minute observations.
-  if (record.kind === "replaySummary" || record.kind === "replayMechanics" || record.kind === "replayBoost" ||
-    record.kind === "replayCoach") return;
+  if (
+    record.kind === "replaySummary" ||
+    record.kind === "replayMechanics" ||
+    record.kind === "replayBoost" ||
+    record.kind === "replayCoach"
+  )
+    return;
   const at = Date.parse(String(record.utc));
   const minute = new Date(Math.floor(at / 60000) * 60000).toISOString();
   const key = capture + minute;
@@ -166,8 +176,12 @@ async function mergeMinutes(client: PoolClient, member: string, minutes: Map<str
       if (m.field) mergeField(field, m.field);
       const { bins, routes } = fieldSummary(field);
       return {
-        capture: m.capture, field_bins: bins.length ? bins : null, field_routes: routes.length ? routes : null,
-        minute: m.minute, observations: data, ...summarize(data),
+        capture: m.capture,
+        field_bins: bins.length ? bins : null,
+        field_routes: routes.length ? routes : null,
+        minute: m.minute,
+        observations: data,
+        ...summarize(data),
       };
     });
     await client.query(
@@ -227,24 +241,30 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
         }
       } catch {
         // Leave the source available for recovery without holding up other players' histories.
-        await client.query(`UPDATE norm_stats.analytics_archives SET retry_after=now()+interval '1 day'
-          WHERE member_id=$1 AND id=$2`, [row.member_id, row.id]);
+        await client.query(
+          `UPDATE norm_stats.analytics_archives SET retry_after=now()+interval '1 day'
+          WHERE member_id=$1 AND id=$2`,
+          [row.member_id, row.id]
+        );
         continue;
       }
       await mergeMinutes(client, row.member_id, minutes);
       await mergeCoachMinutes(client, row.member_id, coaching);
       // During the upgrade an earlier host can still write untimed finish flags.
-      if (finishes.size) await client.query(`
+      if (finishes.size)
+        await client.query(
+          `
         UPDATE norm_stats.capture_summaries s SET finished_at=e.at
         FROM jsonb_to_recordset($2::jsonb) e(capture uuid,at timestamptz)
         WHERE s.member_id=$1 AND s.capture=e.capture AND s.finished AND (s.finished_at IS NULL OR e.at<s.finished_at)`,
-      [row.member_id, JSON.stringify([...finishes].map(([capture, at]) => ({ at, capture })))]);
-      await client.query(`UPDATE norm_stats.analytics_archives
+          [row.member_id, JSON.stringify([...finishes].map(([capture, at]) => ({ at, capture })))]
+        );
+      await client.query(
+        `UPDATE norm_stats.analytics_archives
         SET indexed=true,field_indexed=true,coach_indexed=true,walkthrough_indexed=true
-        WHERE member_id=$1 AND id=$2`, [
-        row.member_id,
-        row.id,
-      ]);
+        WHERE member_id=$1 AND id=$2`,
+        [row.member_id, row.id]
+      );
     }
     const legacy = await client.query<{ member_id: string; capture: string; pending_from: number }>(`
       SELECT a.member_id,a.capture,least(a.pending_from,a.field_from,a.coach_from,a.walkthrough_from) AS pending_from
@@ -261,10 +281,11 @@ export async function indexAnalyticsPage(pool: Pool): Promise<boolean> {
       );
       const minutes = new Map<string, Minute>();
       const coaching = new Map<string, CoachMinute>();
-      for (const entry of page.rows.slice(0, 2000)) if (validEntry(entry)) {
-        collect(minutes, entry);
-        collectCoach(coaching, entry);
-      }
+      for (const entry of page.rows.slice(0, 2000))
+        if (validEntry(entry)) {
+          collect(minutes, entry);
+          collectCoach(coaching, entry);
+        }
       await mergeMinutes(client, row.member_id, minutes);
       await mergeCoachMinutes(client, row.member_id, coaching);
       await client.query(
@@ -343,23 +364,34 @@ export async function analyticsIndexPending(pool: Pick<Pool, "query">, guild: st
 
 export async function readAnalyticsTelemetry(pool: Pick<Pool, "query">, guild: string, generatedAt: string) {
   // Completed minutes use stored rollups. Only the minute straddling the snapshot needs individual timestamps.
-  const boundary = await pool.query<{ discord_id: string; capture: string; observations: Observations }>(`
+  const boundary = await pool.query<{ discord_id: string; capture: string; observations: Observations }>(
+    `
     SELECT m.discord_id,b.capture,b.observations FROM norm_stats.analytics_minutes b
     JOIN norm_stats.members m ON m.id=b.member_id
     WHERE m.guild_id=$1 AND m.link IS NOT NULL AND b.minute=date_trunc('minute',$2::timestamptz)`,
-  [guild, generatedAt]);
+    [guild, generatedAt]
+  );
   const until = Date.parse(generatedAt);
-  const partial = JSON.stringify(boundary.rows.map(({ discord_id, capture, observations }) => {
-    const frames = Object.fromEntries(Object.entries(observations.frames).filter(([,frame]) => frame.at <= until));
-    // Older event records without a timestamp can be placed once this minute is complete.
-    const events = Object.fromEntries(Object.entries(observations.events).filter(([seq,event]) =>
-      (event.at ?? observations.field?.events[seq]?.at ?? Infinity) <= until));
-    const field = observations.field && fieldSummary(observations.field, until);
-    return {
-      capture, discord_id, field_bins: field?.bins, field_routes: field?.routes,
-      has_events: Object.keys(events).length > 0, ...summarize({ events, frames }),
-    };
-  }));
+  const partial = JSON.stringify(
+    boundary.rows.map(({ discord_id, capture, observations }) => {
+      const frames = Object.fromEntries(Object.entries(observations.frames).filter(([, frame]) => frame.at <= until));
+      // Older event records without a timestamp can be placed once this minute is complete.
+      const events = Object.fromEntries(
+        Object.entries(observations.events).filter(
+          ([seq, event]) => (event.at ?? observations.field?.events[seq]?.at ?? Infinity) <= until
+        )
+      );
+      const field = observations.field && fieldSummary(observations.field, until);
+      return {
+        capture,
+        discord_id,
+        field_bins: field?.bins,
+        field_routes: field?.routes,
+        has_events: Object.keys(events).length > 0,
+        ...summarize({ events, frames }),
+      };
+    })
+  );
   const sums = measures.map((_, i) => "sum(measured[" + (i + 1) + "])").join(",");
   const { rows } = await pool.query<{
     discord_id: string;
@@ -393,8 +425,12 @@ export async function readAnalyticsTelemetry(pool: Pick<Pool, "query">, guild: s
   function stylesFor(discordId: string) {
     let periods = result.get(discordId);
     if (!periods) {
-      periods = { all: emptyAnalyticsStyle(), month: emptyAnalyticsStyle(),
-        quarter: emptyAnalyticsStyle(), week: emptyAnalyticsStyle() };
+      periods = {
+        all: emptyAnalyticsStyle(),
+        month: emptyAnalyticsStyle(),
+        quarter: emptyAnalyticsStyle(),
+        week: emptyAnalyticsStyle(),
+      };
       result.set(discordId, periods);
     }
     return periods;

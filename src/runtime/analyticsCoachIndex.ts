@@ -67,7 +67,10 @@ function xy(v: unknown): XY | undefined {
 }
 function putFrame(target: Observations, slot: number, frame: CoachFrame) {
   const old = target.frames[slot];
-  const enriched = old && old.seq === frame.seq && old.at === frame.at &&
+  const enriched =
+    old &&
+    old.seq === frame.seq &&
+    old.at === frame.at &&
     ((old.carZ === undefined && frame.carZ !== undefined) || (old.ballZ === undefined && frame.ballZ !== undefined));
   const newest = !old || old.seq < frame.seq || enriched ? frame : old;
   if (old && (old.barrier || frame.barrier || frame.side !== old.side || frame.segment !== old.segment))
@@ -103,7 +106,10 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       blue: numeric(record.BlueCount, 8),
       boost: numeric(self.Boost, 100),
       clock: numeric(game.TimeSeconds, 21600),
-      format: replay ? (record.BlueCount === record.OrangeCount ? numeric(record.BlueCount, 8) : undefined)
+      format: replay
+        ? record.BlueCount === record.OrangeCount
+          ? numeric(record.BlueCount, 8)
+          : undefined
         : soccarSize(game.PlaylistId),
       orange: numeric(record.OrangeCount, 8),
       ot: boolean(game.bOvertime),
@@ -122,8 +128,15 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       frame.ball = xy(ball);
       if (frame.ball && object(ball) && typeof ball.Z === "number") frame.ballZ = Math.round(ball.Z);
     }
-    if (!arena || !standardArenas.has(arena.toLowerCase()) || frame.side === undefined ||
-        game.bReplay === true || game.bHasWinner === true || self.bHasCar === false || self.bDemolished === true)
+    if (
+      !arena ||
+      !standardArenas.has(arena.toLowerCase()) ||
+      frame.side === undefined ||
+      game.bReplay === true ||
+      game.bHasWinner === true ||
+      self.bHasCar === false ||
+      self.bDemolished === true
+    )
       frame.barrier = true;
   } else if (kind === "replayCoach") {
     event = {
@@ -145,10 +158,7 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       side: side(record.TeamNum),
       xy: xy(record.Location),
     };
-  } else if (
-    liveEvents.has(kind) ||
-    (kind === "StatfeedEvent" && playerStats.has(String(record.stat)))
-  ) {
+  } else if (liveEvents.has(kind) || (kind === "StatfeedEvent" && playerStats.has(String(record.stat)))) {
     event = {
       at,
       boost: numeric(record.BoostAmount, 100),
