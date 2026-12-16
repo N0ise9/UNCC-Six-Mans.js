@@ -3,6 +3,10 @@
 .guild-instance-config.json.match-messages.json
 __pycache__/
 data/
+Replay Training/
+.norm-internal/
+*.replay
+companion/replay-reader/target/
 norm-relay.sqlite
 norm-relay.sqlite-shm
 norm-relay.sqlite-wal

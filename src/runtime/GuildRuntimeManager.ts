@@ -48,6 +48,7 @@ import { QueueRolePing } from "./QueueRolePing";
 import { RocketDiscordUsernames } from "./RocketDiscordUsernames";
 import { RocketSteamNames } from "./RocketSteamNames";
 import { RocketStats, VerificationError } from "./RocketStats";
+import type { TrainingInbox } from "./TrainingInbox";
 import { serverPlayerStats } from "./rocketStatsPlayers";
 import {
   calculateMMR,
@@ -172,6 +173,8 @@ export class GuildRuntimeManager {
   private readonly queueRolePing: QueueRolePing;
   private readonly rocketUsernames: RocketDiscordUsernames;
   private readonly rocketSteamNames: RocketSteamNames;
+  private trainingInbox?: TrainingInbox;
+  private readonly refreshTrainingInbox = () => this.trainingInbox?.refresh();
 
   constructor(
     private readonly client: Client,
@@ -191,9 +194,38 @@ export class GuildRuntimeManager {
   }
 
   startRocketStatsSync(): void {
+    if (this.stopped) return;
     this.rocketStats.start();
     this.rocketUsernames.start();
     this.rocketSteamNames.start();
+    if (this.trainingInbox) return this.refreshTrainingInbox();
+    this.trainingInbox = this.rocketStats.createTrainingInbox(() => this.trainingEnabled());
+    this.client.on("guildCreate", this.refreshTrainingInbox);
+    this.client.on("guildDelete", this.refreshTrainingInbox);
+    this.trainingInbox.start();
+  }
+
+  // One inbox belongs to the host. A saved config can outlive membership,
+  // and active contexts can lag a setting change while the database reloads.
+  private trainingEnabled(): boolean {
+    if (this.stopped) return false;
+    try {
+      return this.configStore.getGuildConfigResults().some(({ config, enabled, error, guildId }) =>
+        !error && enabled === true && config?.enabled === true && config.guildId === guildId &&
+        config.rocketLeagueStats === true && this.client.guilds.cache.has(guildId) &&
+        config.enabledMatchSizes?.length > 0 && getMissingRequiredSetupFields(config).length === 0);
+    } catch {
+      return false;
+    }
+  }
+
+  private updateGuildSetup<T>(write: () => T): T {
+    try {
+      return write();
+    } finally {
+      // A write can succeed but decrypting the saved configuration can fail.
+      this.refreshTrainingInbox();
+    }
   }
 
   refreshRocketStatsUsername(discordId: string, username: string): Promise<void> {
@@ -233,6 +265,11 @@ export class GuildRuntimeManager {
 
   async dispose(): Promise<void> {
     this.stopped = true;
+    if (this.trainingInbox) {
+      this.client.off("guildCreate", this.refreshTrainingInbox);
+      this.client.off("guildDelete", this.refreshTrainingInbox);
+      await this.trainingInbox.dispose().catch(() => console.warn("Could not finish stopping replay training."));
+    }
     for (const timer of this.databaseRetryTimers.values()) clearTimeout(timer);
     this.databaseRetryTimers.clear();
     this.databaseRetryDelays.clear();
@@ -574,7 +611,8 @@ export class GuildRuntimeManager {
         return;
       }
       case "disable": {
-        const config = this.configStore.disableGuild(interaction.guildId);
+        const guildId = interaction.guildId;
+        const config = this.updateGuildSetup(() => this.configStore.disableGuild(guildId));
         const revoked = await this.revokeGuildStats(interaction.guildId);
         await this.reloadContext(interaction.guildId);
         if (!revoked) {
@@ -661,7 +699,7 @@ export class GuildRuntimeManager {
           rocketLeagueStats: mergedInput.rocketLeagueStats,
         };
 
-        this.configStore.setGuildConfig(input);
+        this.updateGuildSetup(() => this.configStore.setGuildConfig(input));
         const revoked =
           interaction.options.getBoolean("rocket_league_stats") !== false ||
           (await this.revokeGuildStats(interaction.guildId));

@@ -3,6 +3,8 @@ mod coaching;
 mod context;
 mod mechanics;
 mod series;
+#[cfg(feature = "pro-training")]
+mod training;
 
 use boxcars::{Attribute, HeaderProp, RemoteId, RigidBody, Vector3f};
 use serde_json::{Value, json};
@@ -19,13 +21,21 @@ const LIMIT: u8 = 5;
 const NO_METADATA: u8 = 6;
 const NO_PLAYER_DATA: u8 = 7;
 const MAX_POINTS: usize = 20_000;
+const MAX_BODY_FILE: u64 = 32 * 1024 * 1024;
 const COUNTERS: [&str; 5] = ["Score", "Goals", "Shots", "Assists", "Saves"];
+
+fn parse_replay(bytes: &[u8]) -> Option<boxcars::Replay> {
+    boxcars::ParserBuilder::new(bytes)
+        .always_check_crc()
+        .ignore_network_data_on_error()
+        .parse()
+        .ok()
+}
 
 fn read_replay(
     mut file: impl Read + Seek,
     source_size: u64,
 ) -> Result<(boxcars::Replay, bool), u8> {
-    const MAX_BODY_FILE: u64 = 32 * 1024 * 1024;
     const MAX_HEADER: usize = 2 * 1024 * 1024;
     let mut oversized = source_size > MAX_BODY_FILE;
     if !oversized {
@@ -36,11 +46,7 @@ fn read_replay(
             .map_err(|_| UNSUPPORTED)?;
         oversized = bytes.len() as u64 > MAX_BODY_FILE;
         if !oversized {
-            if let Ok(replay) = boxcars::ParserBuilder::new(&bytes)
-                .always_check_crc()
-                .ignore_network_data_on_error()
-                .parse()
-            {
+            if let Some(replay) = parse_replay(&bytes) {
                 return Ok((replay, false));
             }
         }
@@ -239,6 +245,10 @@ fn run() -> Result<(), u8> {
     if args.len() != 1 {
         return Err(UNSUPPORTED);
     }
+    #[cfg(feature = "pro-training")]
+    if args[0] == "--training-stdin" {
+        return training::export(&training::read_body(io::stdin().lock())?);
+    }
     let mut owner = String::new();
     io::stdin()
         .take(32768)
@@ -252,6 +262,10 @@ fn run() -> Result<(), u8> {
     }
     if owner.starts_with('{') {
         let input: Value = serde_json::from_str(&owner).map_err(|_| UNSUPPORTED)?;
+        #[cfg(feature = "pro-training")]
+        if input == json!({"training": true}) {
+            return training::export(&replay);
+        }
         let capture = input["capture"].as_str().filter(|s| {
             s.len() == 36
                 && s.bytes().enumerate().all(|(i, b)| {

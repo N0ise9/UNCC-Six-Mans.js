@@ -19,6 +19,7 @@ import { closeReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
 import { inspectTelemetryBatch } from "./telemetryBatch";
 import { inspectPlayerContext, storePlayerContext } from "./playerContext";
+import { TrainingInbox } from "./TrainingInbox";
 import {
   closeGameplay,
   inspectSeriesBatch,
@@ -155,6 +156,10 @@ export class RocketStats {
 
   get configured(): boolean {
     return !!this.pool;
+  }
+
+  createTrainingInbox(enabled: () => boolean): TrainingInbox {
+    return new TrainingInbox(enabled, () => (this.stopped ? undefined : this.pool));
   }
 
   private warn(): void {
@@ -1222,7 +1227,7 @@ export class RocketStats {
       for (const row of rows) if (snowflake(row.guild_id)) this.learningQueue.push(row.guild_id);
     }
     const guild = this.learningQueue.shift();
-    if (guild && this.enabled(guild) && await indexWalkthroughHistory(this.pool, guild)) {
+    if (guild && this.enabled(guild) && (await indexWalkthroughHistory(this.pool, guild))) {
       this.learningQueue.push(guild);
     }
     return this.learningQueue.length > 0;
@@ -1238,7 +1243,7 @@ export class RocketStats {
           if (more) next = 250;
           if (!more || Date.now() >= this.nextLearningBatch) {
             this.nextLearningBatch = Date.now() + 5000;
-            if (await this.learnHistory() && !more) next = 500;
+            if ((await this.learnHistory()) && !more) next = 500;
           }
         })
         .catch((error) => {

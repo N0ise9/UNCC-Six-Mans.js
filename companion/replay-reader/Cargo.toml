@@ -4,6 +4,9 @@ version = "1.0.0"
 edition = "2024"
 publish = false
 
+[features]
+pro-training = []
+
 [dependencies]
 boxcars = "0.13"
 subtr-actor = "=3.1.0"

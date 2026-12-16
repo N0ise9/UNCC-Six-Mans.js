@@ -13,6 +13,8 @@ This changes only the Rocket League stats and telemetry database. Leave `Norm.ex
 
 Back up `NormPlayerStats` and verify the restore before applying `21-walkthrough-learning.sql` as the schema owner. Migration 21 reuses `norm_stats_writer` when present. On managed clusters with direct grants, it recognizes `norm_stats_app` if that login can already insert into `norm_stats.walkthrough_players`. Check the application login's read and write access to `norm_stats.walkthrough_learning` after the upgrade.
 
+For [Replay Training](../README.md#replay-training), apply `22-pro-replay-training.sql` and then `23-training-sources.sql` to `NormPlayerStats` as the schema owner after migration 21. The application role needs `SELECT`, `INSERT` and permission to update only the training source on `norm_stats.pro_replay_training`. The bot checks storage before each batch. Monitor cluster usage separately if other databases share the same plan. Walkthroughs continue without imported examples until migrations are installed.
+
 ## Configure the bot
 
 In the runtime `.env` (under `NORM_HOME` if set), edit only these fields:

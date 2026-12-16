@@ -65,6 +65,8 @@ Role labels estimate positioning across continuous samples. Handoff time measure
 
 **Movement estimates** use earlier games of the same format on this server. Norm learns how cars tend to move over the next second using their speed, heading, position relative to the ball, pressure and cover. It checks accuracy on newer games kept out of training. If a movement estimate is available, compare it with the recorded follow-up. **How coaching adapts** shows the results of these checks. A predicted turn can be wrong.
 
+**High-level comparisons** use a separate library shared by the coach across eligible servers. A comparison needs at least 12 earlier games of the same format and source with a similar role, pressure and cover. Norm uses one comparable play per game. The tendency must hold up in both older and newer matches. Movement predictions have their own accuracy checks. Norm prefers ranked SSL examples for individual decisions. For rotations it can also show how a professional team kept cover. A tactic that relies on coordinated teammates may be risky in a solo queue.
+
 **Compare options** shows how a different touch weight or a choice to close space could change the next second on the ground. These projections assume specific routes and stop being useful when a player changes direction or makes contact. When enough comparable decisions exist, Norm can also estimate team outcomes for each option. It withholds percentages unless the model predicts held-out games better than the typical results for those choices. The comparison is observational. Your practice focus follows your own repeated decisions and how their outcomes change over time.
 
 Distances on the dashboard use meters, with smaller distances shown in centimeters or millimeters and distances over 1,000 meters shown in kilometers. Car and ball speeds use km/h. Observation time scales from milliseconds to days. Replay review keeps game clocks and replay timestamps in clock notation so you can find the play.
@@ -149,6 +151,8 @@ Get-Content -Raw companion/database/18-walkthrough.sql | docker exec -i NormPlay
 Get-Content -Raw companion/database/19-companion-version.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/20-companion-settings.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 Get-Content -Raw companion/database/21-walkthrough-learning.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/22-pro-replay-training.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
+Get-Content -Raw companion/database/23-training-sources.sql | docker exec -i NormPlayerStats psql -v ON_ERROR_STOP=1 -U postgres -d NormPlayerStats
 ```
 
 Norm counts a finished capture from its confirmed game-end timestamp. Migration 17 keeps previously confirmed finishes. For an older summary with no indexed end time, the upgrade time is the earliest historical snapshot that can confirm its finish.
@@ -167,6 +171,32 @@ NORM_RELAY_URL=https://stats.example.org
 NORM_RELAY_KEY=<shared-random-relay-admin-key>
 NORM_COMPANION_DOWNLOAD_URL=https://stats.example.org/companion
 ```
+
+### Replay Training
+
+Run migrations 22 and 23 on the stats database. Start the updated Windows bot. When at least one enabled Discord server that Norm belongs to has `/setup set rocket_league_stats:True`, Norm creates a **Replay Training** folder beside `Norm.exe`. The desktop Companion and relay need no update. If the last eligible server turns stats off or removes Norm, processing pauses. Files and previously learned examples stay intact.
+
+1. Put completed ZIP or ZIP64 archives, folders or individual `.replay` files directly in **Replay Training**, or list their existing folders in **Replay Training/Sources.txt**. Keep the [high-level dataset](https://github.com/Rolv-Arild/rl-high-level-dataset) together with its per-mode `metadata.json` files. Leave ZIP archives compressed.
+2. Norm checks that files are stable across two scans, roughly 20 seconds apart. A background worker reads one match at a time. The bot console reports progress and totals by source. The original files stay in place. If interrupted, Norm resumes automatically using a local checkpoint under `.norm-internal/training`. It can safely retry an unconfirmed batch.
+3. Open a later Match Walkthrough. Comparisons appear only when enough similar examples are available. A cached review can take up to five minutes to refresh.
+
+**Using another drive**. Edit the generated `Sources.txt` in a text editor. Each active line should contain the full path of one dedicated training folder. The examples in the file start with `#` so they are inactive. Replace them with your own paths and remove the leading `#` on the lines you want to use.
+
+```text
+D:\Rocket League\Training Replays
+E:\Datasets\SSL Replays
+F:\RLCS Replays
+```
+
+Save as UTF-8. Norm checks for edits about every 20 seconds. It reads these folders and their subfolders in place alongside **Replay Training**, without copying or extracting the archives. A disconnected drive is skipped until it returns. Comment out or remove a line to stop scanning that source. Previously imported summaries stay available. Shortcuts, junctions, symbolic links and nested copies of `Sources.txt` are ignored.
+
+Use these folders only for high-level training games. In automatic mode, matching dataset metadata can establish a professional event on an RLCS server or an SSL ranked lobby with all players reporting that rank. A dataset selection score alone cannot establish rank. Missing or ambiguous evidence goes into the broader high-level group. To label a separately verified collection, create a subfolder named `Pro` or `SSL` directly inside **Replay Training** or a listed folder. Files in those subfolders must match the corresponding unranked or ranked game type. Keep mixed ZIPs at the top level.
+
+The reader checks for complete lineups, standard Soccar, a confirmed finish and enough usable play. Norm analyzes both teams locally. It sends hashes, timing, format, source, anonymous decision outcomes and pooled movement statistics to `norm_stats.pro_replay_training`. Replay bytes, player identifiers, names and position tracks stay out of the table. A file hash and the shared match ID when available prevent duplicates. Older recordings without a shared ID should have just one perspective per game. Better evidence can upgrade a general label without counting the game twice.
+
+Imported games never enter a server's replay catalog, match totals, peer comparisons or personal history. Each review uses only games that ended earlier. The coach samples up to 144 games across the eligible history and adds up to 24 recent games per source in the same format. The historical sample rotates by the reviewed month. Keep the original archives for future reanalysis. These summaries cannot reproduce the original match.
+
+Before each batch of up to 32 games, Norm checks database space and allows room for the incoming write. Imports pause near 2 GiB for the training table including indexes, or 14 GiB for `NormPlayerStats`. These checks exclude other databases on the same cluster. If space is low or a database write fails, the bot keeps the last confirmed checkpoint and retries in five minutes. No existing records or source files are deleted.
 
 ### Inspect stored player stats
 

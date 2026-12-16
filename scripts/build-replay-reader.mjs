@@ -2,15 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-// Build the local decoder from its locked dependency graph. It is embedded into the
-// signed companion so players only need the ordinary Windows download.
-export function buildReplayReader(project, scratch) {
+function compileReader(project, training) {
   const root = path.join(project, "companion", "replay-reader");
-  const target = path.join(project, "release", "replay-reader");
-  const privateRoot = path.join(process.env.LOCALAPPDATA, "NormBuildTools", "replay");
-  const bundled = path.join(privateRoot, "cargo", "bin", "cargo.exe");
-  const usePrivate = !process.env.CARGO && fs.existsSync(bundled);
-  const cargo = process.env.CARGO || (usePrivate ? bundled : "cargo.exe");
+  const target = path.join(project, "release", training ? "pro-reader" : "replay-reader");
+  const windows = !training || process.platform === "win32";
+  const triple = "x86_64-pc-windows-msvc";
+  const privateRoot = windows && process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "NormBuildTools", "replay");
+  const bundled = privateRoot && path.join(privateRoot, "cargo", "bin", "cargo.exe");
+  const usePrivate = !process.env.CARGO && bundled && fs.existsSync(bundled);
+  const cargo = process.env.CARGO || (usePrivate ? bundled : windows ? "cargo.exe" : "cargo");
   const env = { ...process.env, CARGO_TARGET_DIR: target };
   if (usePrivate) {
     env.CARGO_HOME = path.join(privateRoot, "cargo");
@@ -18,7 +18,47 @@ export function buildReplayReader(project, scratch) {
     env.PATH = path.dirname(cargo) + path.delimiter + process.env.PATH;
   }
   const options = { cwd: root, env, windowsHide: true };
-  execFileSync(cargo, ["build", "--locked", "--release", "--target", "x86_64-pc-windows-msvc"], { ...options, stdio: "inherit" });
+  const args = ["build", "--locked", "--release"];
+  if (windows) args.push("--target", triple);
+  if (training) args.push("--features", "pro-training");
+  execFileSync(cargo, args, { ...options, stdio: training ? "pipe" : "inherit" });
+  const exe = windows ? path.join(target, triple, "release", "norm-replay-reader.exe")
+    : path.join(target, "release", "norm-replay-reader");
+  return { exe, root, cargo, options };
+}
+
+// The local importer and Windows bot use the same worker and decoder.
+// Keep their build artifacts separate from the signed Companion.
+export async function buildTrainingWorker(project) {
+  const { build } = await import("esbuild");
+  const nodeVersion = fs.readFileSync(path.join(project, ".node-version"), "utf8").trim();
+  const bundle = await build({
+    absWorkingDir: project,
+    entryPoints: ["scripts/training-worker.mjs"],
+    bundle: true,
+    format: "cjs",
+    platform: "node",
+    target: "node" + nodeVersion,
+    legalComments: "inline",
+    write: false,
+  });
+  return bundle.outputFiles[0].text;
+}
+
+export function buildTrainingReader(project, licenseOutput) {
+  const build = compileReader(project, true);
+  if (licenseOutput) fs.writeFileSync(licenseOutput, readerNotices(build));
+  return build.exe;
+}
+
+export function buildReplayReader(project, scratch) {
+  const build = compileReader(project, false);
+  const licenses = path.join(scratch, "ReplayLicenses.txt");
+  fs.writeFileSync(licenses, readerNotices(build));
+  return { exe: build.exe, licenses };
+}
+
+function readerNotices({ root, cargo, options }) {
   const metadata = JSON.parse(execFileSync(cargo, ["metadata", "--locked", "--format-version", "1"], { ...options, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
   const notices = [];
   for (const pkg of metadata.packages.filter(pkg => pkg.source)) {
@@ -32,7 +72,5 @@ export function buildReplayReader(project, scratch) {
     notices.push(pkg.name + " " + pkg.version + " (" + pkg.license + ")\n" +
       files.map(file => fs.readFileSync(file, "utf8").trim()).join("\n\n"));
   }
-  const licenses = path.join(scratch, "ReplayLicenses.txt");
-  fs.writeFileSync(licenses, notices.join("\n\n") + "\n");
-  return { exe: path.join(target, "x86_64-pc-windows-msvc", "release", "norm-replay-reader.exe"), licenses };
+  return notices.join("\n\n") + "\n";
 }

@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import zlib from "node:zlib";
 import { build } from "esbuild";
+import { buildTrainingReader, buildTrainingWorker } from "./build-replay-reader.mjs";
 import { rootDirectory, seaDirectory } from "./norm-release-paths.mjs";
 
 const releaseNodeVersion = fs.readFileSync(path.join(rootDirectory, ".node-version"), "utf8").trim();
@@ -20,6 +21,7 @@ fs.mkdirSync(seaDirectory, { recursive: true });
 fs.rmSync(seaAssetsDirectory, { force: true, recursive: true });
 stageRuntimeFiles();
 stagePrismaStudioAssets();
+await stageTrainingAssets();
 
 await build({
   absWorkingDir: rootDirectory,
@@ -64,6 +66,27 @@ if (seaBuildResult.status !== 0) {
 }
 
 console.info(`SEA blob created at ${seaBlobPath}.`);
+
+async function stageTrainingAssets() {
+  const directory = path.join(seaAssetsDirectory, "training");
+  fs.mkdirSync(directory, { recursive: true });
+  const licenses = path.join(directory, "licenses.txt");
+  const reader = buildTrainingReader(rootDirectory, licenses);
+  fs.copyFileSync(reader, path.join(directory, "reader.exe"));
+  fs.writeFileSync(path.join(directory, "worker.cjs"), await buildTrainingWorker(rootDirectory));
+
+  // Resolve pend from yauzl so a nested dependency uses the same notice
+  // and version as the code bundled into the worker.
+  let parent = rootDirectory;
+  for (const name of ["yauzl", "pend"]) {
+    const dir = resolveInstalledPackagePath(name, parent);
+    if (!dir) throw new Error(`Missing training dependency ${name}.`);
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const text = fs.readFileSync(path.join(dir, "LICENSE"), "utf8");
+    fs.appendFileSync(licenses, `\n${name} ${manifest.version} (${manifest.license})\n${text}\n`);
+    parent = dir;
+  }
+}
 
 function stageRuntimeFiles() {
   fs.mkdirSync(runtimeFileAssetDirectory, { recursive: true });

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import {
   type ActionRowBuilder,
   type ButtonBuilder,
@@ -21,9 +22,12 @@ import { GuildRuntimeManager, logInteractionAudit } from "../GuildRuntimeManager
 import { DiscordWorkScheduler } from "../DiscordWorkScheduler";
 import { PrismaStudioManager } from "../PrismaStudioManager";
 import { ApiStatusRuntime } from "../ApiStatusRuntime";
-import type { RocketStats } from "../RocketStats";
+import { RocketStats } from "../RocketStats";
+import { TrainingInbox } from "../TrainingInbox";
 import { GuildContext, GuildInstanceConfig } from "../types";
 import { runClientReadyStartup } from "../runClientReadyStartup";
+
+jest.mock("../TrainingInbox", () => ({ TrainingInbox: jest.fn() }));
 
 function createConfig(guildId: string): GuildInstanceConfig {
   return {
@@ -218,6 +222,125 @@ function createSetupInteraction(options?: {
 }
 
 describe("GuildRuntimeManager", () => {
+  describe("host replay training", () => {
+    function createHost() {
+      const client = Object.assign(new EventEmitter(), { guilds: { cache: new Map([["guild-1", {}]]) } });
+      const first = createConfigResult("guild-1");
+      const second = createConfigResult("guild-2");
+      second.config!.rocketLeagueStats = true;
+      const store = {
+        getGuildConfigResult: jest.fn(() => first),
+        getGuildConfigResults: jest.fn(() => [first, second]),
+        setGuildConfig: jest.fn(({ rocketLeagueStats }) => {
+          first.config!.rocketLeagueStats = rocketLeagueStats;
+        }),
+        disableGuild: jest.fn(() => {
+          first.enabled = first.config!.enabled = false;
+          return first.config;
+        }),
+      };
+      const stats = new RocketStats(store, {});
+      const close = jest.spyOn(stats, "dispose");
+      const manager = new GuildRuntimeManager(
+        client as unknown as Client, {} as OpenAI, store as unknown as GuildConfigStore,
+        new DiscordWorkScheduler(1, 0), undefined, undefined, undefined, stats
+      );
+      const checks: boolean[] = [];
+      const inbox = {
+        start: jest.fn(() => { checks.push(enabled()); }),
+        refresh: jest.fn(() => { checks.push(enabled()); }),
+        dispose: jest.fn(async (): Promise<void> => undefined),
+      };
+      let enabled: () => boolean;
+      let database: () => unknown;
+      const create = jest.mocked(TrainingInbox).mockClear().mockImplementation((gate, connect) => {
+        enabled = gate;
+        database = connect;
+        return inbox as unknown as TrainingInbox;
+      });
+      return { manager, client, first, store, create, inbox, checks, close,
+        enabled: () => enabled(), database: () => database() };
+    }
+
+    it("shares one inbox across joined guilds and rechecks membership and config without a stats pool", async () => {
+      const { manager, client, first, store, create, inbox, checks, enabled, database } = createHost();
+      first.config!.rocketLeagueStats = true;
+      manager.startRocketStatsSync();
+      manager.startRocketStatsSync();
+      expect(database()).toBeUndefined();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(inbox.start).toHaveBeenCalledTimes(1);
+      client.guilds.cache.set("guild-2", {});
+      client.emit("guildCreate");
+      client.guilds.cache.delete("guild-2");
+      client.emit("guildDelete");
+      client.guilds.cache.delete("guild-1");
+      client.emit("guildDelete");
+      expect(checks).toEqual([true, true, true, true, false]);
+      client.guilds.cache.set("guild-1", {});
+      store.getGuildConfigResults.mockImplementationOnce(() => { throw new Error("unreadable"); });
+      expect(enabled()).toBe(false);
+      first.enabled = false;
+      expect(enabled()).toBe(false);
+      first.enabled = true;
+      first.config!.queueChannelId = "";
+      expect(enabled()).toBe(false);
+      first.error = new Error("invalid config");
+      first.config = null;
+      expect(enabled()).toBe(false);
+      await manager.dispose();
+    });
+
+    it("rechecks a saved disable even if returning the decrypted config fails", async () => {
+      const { first, manager, store, checks } = createHost();
+      first.config!.rocketLeagueStats = true;
+      manager.startRocketStatsSync();
+      store.disableGuild.mockImplementationOnce(() => {
+        first.enabled = false;
+        throw new Error("decryption failed");
+      });
+      await expect(manager.handleSetupCommand(createSetupInteraction({ subcommand: "disable" })))
+        .rejects.toThrow("decryption failed");
+      expect(checks).toEqual([true, false]);
+      await manager.dispose();
+    });
+
+    it("applies setup toggles and guild disable before reloading the runtime", async () => {
+      const { manager, checks } = createHost();
+      const beforeReload: boolean[] = [];
+      jest.spyOn(manager, "reloadContext").mockImplementation(async () => {
+        beforeReload.push(checks[checks.length - 1]);
+        return null;
+      });
+      manager.startRocketStatsSync();
+      for (const value of [true, false, true]) {
+        await manager.handleSetupCommand(createSetupInteraction({ booleans: { rocket_league_stats: value } }));
+      }
+      await manager.handleSetupCommand(createSetupInteraction({ subcommand: "disable" }));
+      expect(checks).toEqual([false, true, false, true, false]);
+      expect(beforeReload).toEqual([true, false, true, false]);
+      await manager.dispose();
+    });
+
+    it("stops new work and waits for training to finish before closing the stats pool", async () => {
+      const { manager, first, client, inbox, enabled, create, close } = createHost();
+      first.config!.rocketLeagueStats = true;
+      manager.startRocketStatsSync();
+      const stopped = createDeferred();
+      inbox.dispose.mockReturnValueOnce(stopped.promise);
+      const done = manager.dispose();
+      expect(enabled()).toBe(false);
+      expect(client.listenerCount("guildCreate")).toBe(0);
+      expect(client.listenerCount("guildDelete")).toBe(0);
+      expect(close).not.toHaveBeenCalled();
+      stopped.resolve();
+      await done;
+      expect(close).toHaveBeenCalledTimes(1);
+      manager.startRocketStatsSync();
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("automatic Rocket League stats in /norm", () => {
     const usage = { input_tokens: 10, output_tokens: 2, total_tokens: 12 };
     const lookup = {
