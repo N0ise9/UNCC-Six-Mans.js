@@ -355,6 +355,12 @@ describe("GuildRuntimeManager", () => {
       return { output: [{ ...lookup, arguments: JSON.stringify({ detail, players, seriesPostId }) }], status: "completed", usage };
     }
 
+    function coach(player: string, options: object = {}) {
+      const args = { detail: "coaching", players: [player], seriesPostId: null, seriesGame: null,
+        teamSize: null, recent: null, atSeconds: null, ...options };
+      return { output: [{ ...lookup, arguments: JSON.stringify(args) }], status: "completed", usage };
+    }
+
     function chat(enabled = true, configured = true, guildId = "guild-1") {
       const context = createContext(guildId);
       const members = [
@@ -406,7 +412,11 @@ describe("GuildRuntimeManager", () => {
         carSnapshots: {}, coverage: { observedPlaytime: "0 seconds", recordingsSeen: 0, source: "recent uploads" },
       }));
       const recentSeries = jest.fn(async (_guild: string, _players: readonly string[], _post?: string) => ({ recordedGames: 2 }));
-      const service = { configured, start: jest.fn(), dispose: jest.fn(), playstyle, recentSeries, stats };
+      const coaching = jest.fn(async (_guild: string, _member: string, _options: object): Promise<object | null> => ({
+        learning: { games: 8, focus: "Practice controlling the first touch." },
+        moments: [{ elapsedSeconds: 36, role: "first", reference: "In high-level matches, players kept the ball close." }],
+      }));
+      const service = { configured, start: jest.fn(), dispose: jest.fn(), coaching, playstyle, recentSeries, stats };
       const manager = new GuildRuntimeManager({} as Client, context.openai, context.configStore, context.scheduler,
         undefined, undefined, undefined, service as unknown as RocketStats);
       jest.spyOn(manager, "ensureContext").mockResolvedValue(context);
@@ -420,7 +430,7 @@ describe("GuildRuntimeManager", () => {
         await manager.handleSlashCommand(interaction as unknown as Parameters<typeof manager.handleSlashCommand>[0]);
         return interaction;
       }
-      return { ask, charge, create, createConversation, createItems, guild, listItems, manager, playstyle, recentSeries, stats };
+      return { ask, charge, coaching, create, createConversation, createItems, guild, listItems, manager, playstyle, recentSeries, stats };
     }
 
     function toolResult(request: Record<string, unknown>) {
@@ -473,6 +483,53 @@ describe("GuildRuntimeManager", () => {
           expect((part.flags ?? 0) & MessageFlags.Ephemeral).toBe(0);
         }
         expect(reply.deleteReply).not.toHaveBeenCalled();
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it("uses the current speaker's walkthrough for a simple practice question with no filters", async () => {
+      const { ask, coaching, create, manager, stats, playstyle } = chat();
+      try {
+        create.mockResolvedValueOnce(coach("$self")).mockResolvedValueOnce(textResponse("Work on your first touch."));
+        await ask("What should I work on?", riley);
+        expect(coaching.mock.calls).toEqual([["guild-1", riley, {}]]);
+        const request = create.mock.calls[0][0];
+        expect(request.instructions).toContain("request coaching");
+        const tools = request.tools as { name: string; parameters: { properties: object; required: string[] } }[];
+        const schema = tools.find(t => t.name === lookup.name)!.parameters;
+        expect(schema.required.slice().sort()).toEqual(Object.keys(schema.properties).sort());
+        expect(schema.properties).toMatchObject({ detail: { enum: expect.arrayContaining(["coaching"]) } });
+        expect(JSON.stringify(schema)).not.toMatch(/benchmark|trainingSource|SSL/i);
+        expect(toolResult(create.mock.calls[1][0])).toMatchObject({
+          status: "ok", member: `<@${riley}>`, coaching: {
+            learning: { games: 8, focus: "Practice controlling the first touch." },
+            moments: [{ elapsedSeconds: 36, reference: expect.stringContaining("high-level matches") }],
+          },
+        });
+        expect(stats).not.toHaveBeenCalled();
+        expect(playstyle).not.toHaveBeenCalled();
+      } finally {
+        await manager.dispose();
+      }
+    });
+
+    it("selects the named member's match and handles series follow-ups without guessing missing evidence", async () => {
+      const { ask, coaching, create, manager } = chat();
+      try {
+        const position = { recent: 2, teamSize: 2, atSeconds: 36 };
+        const game = { seriesPostId: "123456789012345678", seriesGame: 2, atSeconds: 0 };
+        create.mockResolvedValueOnce(coach("Sol", position)).mockResolvedValueOnce(textResponse("Take the space."))
+          .mockResolvedValueOnce(coach(`<@${sol}>`, game)).mockResolvedValueOnce(textResponse("No recording."))
+          .mockResolvedValueOnce(coach("Blue")).mockResolvedValueOnce(textResponse("Which Blue?"));
+        await ask("At 0:36 in his previous doubles game, what could Sol do?", riley);
+        expect(toolResult(create.mock.calls[1][0]).member).toEqual(`<@${sol}>`);
+        coaching.mockResolvedValueOnce(null);
+        await ask("What about the start of his second game in this series?", riley);
+        expect(toolResult(create.mock.calls[3][0]).status).toBe("no_matching_walkthrough");
+        await ask("Review Blue too.", riley);
+        expect(toolResult(create.mock.calls[5][0]).status).toBe("needs_clarification");
+        expect(coaching.mock.calls).toEqual([["guild-1", sol, position], ["guild-1", sol, game]]);
       } finally {
         await manager.dispose();
       }
@@ -630,14 +687,21 @@ describe("GuildRuntimeManager", () => {
     it.each([
       '{"userId":"another-player"}', '{"players":"123","detail":"totals"}',
       '{"players":[],"detail":"totals"}', '{"players":["$self"],"detail":"everything"}',
+      ...[{ players: [] }, { players: ["$self", "Sol"] }, { seriesGame: 1, recent: 1 },
+        { seriesGame: 6 }, { seriesGame: 0 }, { seriesPostId: riley }, { teamSize: 2.5 },
+        { atSeconds: -1 }, { atSeconds: "36" }, { recent: 0 }, { recent: 101 },
+        { detail: "series", recent: 1 }, { guild: "another" }, { gameKey: "hidden" }].map(options =>
+        JSON.stringify({ players: ["$self"], detail: "coaching", ...options })),
     ])("returns malformed tool arguments to the model without a database read (%s)", async (args) => {
-      const { ask, create, manager, stats } = chat();
+      const { ask, coaching, create, manager, stats, recentSeries } = chat();
       const message = "Which recorded stat do you want me to check?";
       create.mockResolvedValueOnce({ output: [{ ...lookup, arguments: args }], status: "completed", usage })
         .mockResolvedValueOnce(textResponse(message));
       try {
         const reply = await ask("How are my stats?");
         expect(stats).not.toHaveBeenCalled();
+        expect(coaching).not.toHaveBeenCalled();
+        expect(recentSeries).not.toHaveBeenCalled();
         expect(create).toHaveBeenCalledTimes(2);
         expect(toolResult(create.mock.calls[1][0])).toMatchObject({ status: "invalid_arguments" });
         expect(JSON.stringify(reply.editReply.mock.calls)).toContain(message);

@@ -57,10 +57,10 @@ export function serverPlayerStats(
   scheduler: DiscordWorkScheduler,
   stats: RocketStats
 ): ReadRocketStats {
-  return async (selectors, detail, seriesPostId) => {
+  return async (selectors, detail, selection = {}) => {
     if (interaction.guildId !== guildId) return { clarification: "membership_unavailable" };
     if (!selectors.length && detail !== "series") return { clarification: "no_matching_member" };
-    if (selectors.length > 4) return { clarification: "too_many_targets" };
+    if (selectors.length > (detail === "coaching" ? 1 : 4)) return { clarification: "too_many_targets" };
     const targets = new Map<string, { reference: string; label: string; username: string }>();
     const caller = interaction.user.id;
     const self = { label: "you", reference: "$self", username: interaction.user.username };
@@ -86,8 +86,13 @@ export function serverPlayerStats(
     }
 
     // Resolve the complete comparison before reading anyone's stats.
-    if (detail === "series") return { series: await stats.recentSeries(guildId, [...targets.keys()], seriesPostId) };
+    if (detail === "series")
+      return { series: await stats.recentSeries(guildId, [...targets.keys()], selection.seriesPostId) };
     const members = Array.from(targets);
+    if (detail === "coaching") {
+      const [[id, target]] = members;
+      return { coaching: await stats.coaching(guildId, id, selection), reference: target.reference };
+    }
     const players = [];
     for (const [id, target] of members) {
       const name = target.label.toLowerCase();

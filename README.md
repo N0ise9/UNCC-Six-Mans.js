@@ -253,6 +253,7 @@ Current command behavior:
 - `/norm` uses a stored conversation per guild for channel chat
 - `/norm` supports up to three optional image or file attachments
 - In servers with Rocket League stats enabled, ask `/norm` about anyone who syncs to that server. Try “How do Alex and I use boost differently?” and mention Alex as you type. Norm can look up the players’ totals or a summary of recent recorded play when the conversation calls for it. Those summaries and follow-up answers are part of that server’s OpenAI conversation. Use `/rl stats` for your own totals, or select another member with `/rl stats player:@Alex`.
+- Ask `/norm` “What should I practice?” or “What could I have done at 0:36 in my last 2v2?” Norm can use Match Walkthrough coaching, earlier patterns in that format and examples from similar high-level plays. It can also review a recorded Six Mans game. Use elapsed walkthrough time for a specific play. The server’s OpenAI conversation receives a short coaching summary. Raw replay files, position tracks and individual training records stay out of the conversation.
 - `/norm` is an optional feature and only works when a `chat_channel` is configured
 - `/norm` uses `gpt-6.2-astra` through the Responses API for text, attachment analysis, and web search
 - image generation and editing use `gpt-image-2.6-sunburst` through the Responses image generation tool
@@ -308,7 +309,7 @@ That produces `release/windows-portable` with:
 - `Norm.exe`
 - `.env.sample`
 - `README.md`
-- The companion guide and stats database migrations 18 through 21 in `companion/database`, including persistent walkthrough learning
+- The companion guide in `companion/README.md` and stats database migrations 18 through 23 in `companion/database`, including walkthrough learning and replay training
 
 The packaged build does not require the source repo beside it.
 

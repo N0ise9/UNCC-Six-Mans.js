@@ -34,6 +34,7 @@ export type WalkthroughSuggestion = {
   sequence?: Sequence;
   insight?: {
     forecast?: string;
+    reference?: string;
     alternatives?: { action: string; detail: string }[];
     takeaway?: string;
     basis?: string;

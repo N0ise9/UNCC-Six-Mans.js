@@ -27,7 +27,7 @@ function lineup(start, size, guest) {
   });
 }
 
-export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalkthroughMatch,indexWalkthroughHistory},
+export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalkthroughMatch,indexWalkthroughHistory,readCoachingMatch},
   indexContext) {
   const guild=randomUUID(), otherGuild=randomUUID(), base=Date.UTC(2026,9,2);
   const time = minute => base+minute*60000;
@@ -39,6 +39,7 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   }
   const player=await member(guild,"wing"), partner=await member(guild,"partner");
   const neighbor=await member(otherGuild,player.name);
+  const chat=(options={},server=guild)=>readCoachingMatch(db,server,player.name,options);
   async function observations(owner,capture,start,size,guest) {
     const frames=lineup(start,size,guest);
     await db.query(`INSERT INTO norm_stats.player_context_evidence
@@ -107,10 +108,19 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   await index(otherGuild);
   assert.equal(await indexWalkthroughHistory(db,guild,2),true,"One bounded pass should report work remaining");
   await read(70,guild,true);
+  assert.equal((await chat()).learning.pending,true,"Chat must disclose incomplete history indexing");
   await index();
   const cold=await read(10);
   assert.equal(cold.games,0,"A first game cannot learn from itself, later games or another server");
   assert.deepEqual(cold.patterns,[],"No personal pattern is known on a first game");
+  const second=await chat({recent:2});
+  assert.equal(Date.parse(second.startedAt),time(60));
+  assert.equal(second.learning.games,3,"The selected game and newer matches cannot become its own baseline");
+  const triples=await chat({teamSize:3});
+  assert.equal(Date.parse(triples.startedAt),time(20),"A format filter must reach games beyond the first catalog page");
+  assert.equal(triples.learning.games,0);
+  assert.equal(await chat({teamSize:3,recent:2}),null,"Apply the format filter before counting games");
+  assert.equal(await chat({teamSize:4}),null);
   await db.query("SAVEPOINT before_pro_import");
   const require=createRequire(import.meta.url);
   const {prepareProReplay,saveProReplay,saveProReplayBatch,trainingCheckpointKey}=
@@ -155,6 +165,19 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.ok(coached.suggestions.some(n=>n.insight?.forecast?.includes("pro reference")),
     "Comparable professional data should inform coaching without creating a catalog entry");
   assert.ok(!JSON.stringify(coached).includes(firstRecord.gameKey));
+  // The same Discord user in a second server has only one recording. Its
+  // coaching can use the shared benchmarks, but none of the first server's history.
+  const pro=await chat({},otherGuild);
+  assert.equal(Date.parse(pro.startedAt),time(5));
+  assert.equal(pro.learning.games,0);
+  const moment=pro.moments.find(m=>m.reference?.includes("high-level matches"));
+  assert.ok(moment,"Only supported walkthrough comparisons should reach /norm");
+  const focused=await chat({atSeconds:moment.elapsedSeconds},otherGuild);
+  assert.ok(focused.moments.some(m=>m.elapsedSeconds===moment.elapsedSeconds && m.reference===moment.reference));
+  const serialized=JSON.stringify(pro);
+  assert.doesNotMatch(serialized,/"(?:frames|cars|observations|motion|probabilities|playerId|gameKey|recorder)"\s*:/);
+  for (const key of [neighbor.id,neighbor.link,firstRecord.gameKey,firstRecord.fileHash])
+    assert.ok(!serialized.includes(key),"The chat projection must omit private identifiers and training hashes");
   assert.equal((await db.query("SELECT count(*)::int AS n FROM norm_stats.pro_replay_training")).rows[0].n,12);
   const mixed=Array.from({length:12},(_,i)=>libraryRow(i+12,i<6?"ssl":"elite"));
   assert.deepEqual(await saveProReplayBatch(db,mixed),Array(12).fill(true));
@@ -166,6 +189,8 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.deepEqual(await saveProReplayBatch(db,mixed),Array(12).fill(false));
   assert.match((await readProReference(db,2,time(10))).compare(situation),/SSL/i,
     "An upgrade preserves the original observations and refreshes the reference");
+  assert.ok((await chat({},otherGuild)).moments.some(m=>m.reference===moment.reference),
+    "Source labels stay behind the scenes when the same high-level pattern is supported");
   const pair=libraryRow(24,"elite");
   assert.deepEqual(await saveProReplayBatch(db,[pair,{...pair,source:"pro"},libraryRow(25,"elite"),
     {...libraryRow(26,"ssl"),fileHash:firstRecord.fileHash}]),[false,true,true,false]);
@@ -174,6 +199,12 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.deepEqual(await buildWalkthroughPage(db,guild),before);
   assert.deepEqual(await buildWalkthroughPage(db,otherGuild),other);
   assert.deepEqual(await read(10),cold);
+  await replay(neighbor,-20);
+  await index(otherGuild);
+  const earlier=await chat({recent:2},otherGuild);
+  assert.equal(Date.parse(earlier.startedAt),time(-20));
+  assert.ok(earlier.moments.length && earlier.moments.every(m=>!m.reference),
+    "Cached comparisons from games played after the selected match cannot leak into an earlier review");
   await db.query("ROLLBACK TO SAVEPOINT before_pro_import");
   assert.equal(await readProReference(db,2,time(10)),undefined);
   console.info("Manual training is duplicate-safe, refreshes on import and stays outside both servers' catalogs.");
@@ -188,6 +219,10 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.equal(learned.games,5);
   assert.ok(learned.level && learned.focus && learned.patterns.some(p=>p.title && p.detail && p.next),
     "Repeated situations across several games should produce a personal practice focus");
+  const latest=await chat();
+  assert.equal(Date.parse(latest.startedAt),time(70));
+  assert.equal(latest.learning.games,learned.games);
+  assert.equal(latest.learning.focus,learned.focus,"Chat should use the walkthrough engine's own practice priority");
   await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[partner.id]);
   assert.deepEqual((await read(60)).patterns,[],"Revoked evidence must disappear even before another indexing pass");
   await index();
@@ -285,11 +320,16 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.deepEqual(info.roles,[]);
   assert.equal(info.events.filter(e=>/goal/i.test(e.label)).length,1,"A cinematic echo contributes no second goal");
   assert.match(info.learning[0].currentSummary,/ball touches/);
+  const counters=await chat({recent:2});
+  assert.equal(counters.source,"live");
+  assert.equal(counters.learning.currentSummary,info.learning[0].currentSummary);
+  assert.deepEqual(counters.moments,[],"Live counters alone cannot justify positioning advice");
   const later=await read(110,guild,false,fresh);
   assert.equal(later.counterGames,1);
   assert.equal(later.liveGames,1);
   assert.match(later.counterSummary,/next touch/);
   await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[player.id]);
+  assert.equal(await chat(),null,"A removed pairing cannot fall back to the user's other server");
   assert.equal((await db.query(`SELECT * FROM norm_stats.walkthrough_learning
     WHERE $1=ANY(participants)`,[player.id])).rows.length,0,"Unlinking immediately removes stored observations");
   console.info("Walkthrough history respects game order, format, identity, late evidence and withdrawn grants.");

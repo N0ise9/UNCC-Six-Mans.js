@@ -29,7 +29,7 @@ export async function readSeriesGameplay(
 ): Promise<GameplaySeries[]> {
   const list = await client.query<{ series_id: string; opened_at: Date; closed_at: Date | null; team_size: number }>(`
     SELECT series_id,opened_at,CASE WHEN closed_at <= $2 THEN closed_at END AS closed_at,team_size
-    FROM norm_stats.gameplay_series s WHERE guild_id=$1 AND opened_at <= $2
+    FROM norm_stats.gameplay_series s WHERE guild_id=$1 AND NOT s.withdrawn AND opened_at <= $2
       AND ($4::text IS NULL OR s.series_id=$4)
       AND NOT EXISTS (SELECT FROM unnest($5::text[]) target(id) WHERE NOT EXISTS (
         SELECT FROM norm_stats.gameplay_roster r JOIN norm_stats.members m ON m.id=r.member_id

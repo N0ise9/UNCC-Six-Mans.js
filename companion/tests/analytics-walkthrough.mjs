@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 import { gzipSync } from "node:zlib";
 import { testWalkthroughGrants } from "./walkthrough-grants.mjs";
 import { testWalkthroughHistory } from "./walkthrough-history.mjs";
 
 export async function testWalkthrough(pool, walkthrough, indexContext) {
-  const {buildWalkthroughPage,buildWalkthroughMatch} = walkthrough;
+  const {buildWalkthroughPage,buildWalkthroughMatch,readCoachingMatch} = walkthrough;
   const db = await pool.connect(), guild = "walkthrough-test";
   const members = [randomUUID(),randomUUID()], captures = members.map(()=>randomUUID());
   const shared = "c".repeat(64), base = Date.UTC(2026,10,1,5,30);
@@ -119,7 +120,7 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
       WHERE capture=$1`,[captures[1]]);
     assert.equal((await buildWalkthroughPage(db,guild)).matches.find(m=>m.id===header.id).teamSize,null);
     assert.equal((await buildWalkthroughMatch(db,guild,header.id)).teamSize,null);
-    const series=randomUUID(), game=randomUUID();
+    const series="123456789012345678", game="z-first";
     await db.query(`INSERT INTO norm_stats.gameplay_series(guild_id,series_id,match_id,opened_at,team_size,expected)
       VALUES ($1,$2,'series',$3,1,$4)`,[guild,series,at(300),["walk-snow-0","walk-snow-1"]]);
     await db.query(`INSERT INTO norm_stats.gameplay_games(guild_id,series_id,game_key,started_at,last_at,live,replay,complete,team_scores)
@@ -137,7 +138,28 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
     assert.deepEqual(seriesDetail.players.map(p=>[p.name,p.team,p.linked]),[["atlas",0,true],["nova",1,true]]);
     assert.deepEqual(seriesDetail.frames[0].ball,[0,80,135]);
     assert.equal(await buildWalkthroughMatch(db,"neighbour-server",selected.id),null);
+    // Deliberately reverse the key order. Game numbers must agree with the
+    // series tool's recording order, even when the player has personal games too.
+    await db.query(`INSERT INTO norm_stats.gameplay_games(guild_id,series_id,game_key,started_at,last_at,live,replay,complete,team_scores)
+      VALUES($1,$2,'a-second',$3,$4,true,false,true,'{}')`,[guild,series,at(320),at(330)]);
+    await db.query(`INSERT INTO norm_stats.gameplay_player_frames(guild_id,series_id,game_key,slot,reporter,source,at,recorded_at,data,game)
+      SELECT guild_id,series_id,'a-second',slot,reporter,source,$3,$3,data,game
+      FROM norm_stats.gameplay_player_frames WHERE guild_id=$1 AND series_id=$2 AND game_key=$4`,
+      [guild,series,at(321),game]);
+    const firstGame=await readCoachingMatch(db,guild,"walk-snow-0",{seriesGame:1});
+    assert.deepEqual([firstGame.source,firstGame.startedAt],["series",at(300)]);
+    const options={seriesPostId:series,seriesGame:2};
+    const secondGame=await readCoachingMatch(db,guild,"walk-snow-1",options);
+    assert.equal(secondGame.startedAt,at(320));
+    const { readSeriesGameplay } = createRequire(import.meta.url)("../../src/runtime/analyticsSeriesGameplay.ts");
+    const summary=()=>readSeriesGameplay(db,guild,at(340),{post:series,members:["walk-snow-1"]});
+    assert.deepEqual((await summary())[0].games.map(g=>g.started),[firstGame.startedAt,secondGame.startedAt]);
+    assert.equal(await readCoachingMatch(db,guild,"walk-snow-1",{...options,seriesGame:3}),null);
+    assert.equal(await readCoachingMatch(db,guild,"not-on-roster",options),null);
+    assert.equal(await readCoachingMatch(db,"neighbour-server","walk-snow-0",options),null);
     await db.query("UPDATE norm_stats.gameplay_series SET withdrawn=true WHERE guild_id=$1 AND series_id=$2",[guild,series]);
+    assert.equal(await readCoachingMatch(db,guild,"walk-snow-1",options),null,"Withdrawing the series also removes chat access");
+    assert.deepEqual(await summary(),[],"Series totals and coaching must honor the same withdrawal");
     assert.ok(!(await buildWalkthroughPage(db,guild)).matches.some(m=>m.id===selected.id));
     assert.equal(await buildWalkthroughMatch(db,guild,selected.id),null);
     await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)

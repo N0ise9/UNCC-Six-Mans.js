@@ -210,7 +210,8 @@ const actions = {
 };
 
 export function reviewAlternatives(history: LearnedGame[], report: Report, frames: Frame[], current: MatchSample[],
-  reference?: ReturnType<typeof proReference>) {
+  reference?: ReturnType<typeof proReference>, audience: "analytics" | "chat" = "analytics") {
+  const groupLabel = audience === "chat" ? "high-level matches" : undefined;
   const { teamSize: size, players, sampleMs, events, suggestions } = report;
   const validation = new Map<string, string>();
   if (!validRoleSize(size) || !(sampleMs > 0 && sampleMs <= 1000)) return validation;
@@ -322,7 +323,7 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
       if (tip === "contain") return choice === "hold";
       if (tip === "contest") return choice === "closeDown";
       return tip !== "outlet";
-    }) : undefined;
+    }, groupLabel) : undefined;
     if (extra && !comparison && !tendency) continue;
     if (comparison && position) {
       insight.alternatives = comparison.branches.map(({ action, detail }) => ({ action, detail }));
@@ -341,9 +342,10 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
     }
     const benchmark = tendency ?? (canCompare && !tip && !comparison && !estimate && scenario === "support" &&
       position.state[5] && role !== "last" && !read.closing
-      ? reference?.forecast(before, now, roster, id) : undefined);
+      ? reference?.forecast(before, now, roster, id, groupLabel) : undefined);
     if (benchmark) {
-      insight.forecast = [insight.forecast, benchmark].filter(Boolean).join(" ");
+      if (audience === "chat") insight.reference = benchmark;
+      else insight.forecast = [insight.forecast, benchmark].filter(Boolean).join(" ");
       basis.push(tendency
         ? "This comparison uses one play per earlier match in the same group and format, " +
           "with a similar role, pressure and cover. A frequent choice may still depend on team coordination."

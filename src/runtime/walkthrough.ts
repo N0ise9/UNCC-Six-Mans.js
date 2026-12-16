@@ -10,6 +10,7 @@ import type { MatchSample } from "./walkthroughLearningSamples";
 import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
 import { reviewAlternatives } from "./walkthroughAlternatives";
 import { readProReference } from "./proReplayLibrary";
+import { coachingDigest } from "./normCoachingDigest";
 import type { WalkthroughCoachEvent, WalkthroughCoachFrame } from "./walkthroughCoaching";
 
 type Database = Pick<Pool, "query">;
@@ -20,7 +21,7 @@ const gameId = /^[0-9a-f]{32}$/;
 // Guild and active membership are enforced before resolving recording identities. Only an explicit
 // shared replay fingerprint joins different recorders. Member-local keys join their own sources.
 const catalog = `WITH members AS MATERIALIZED (
-  SELECT id,discord_username,link FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
+  SELECT id,discord_id,discord_username,link FROM norm_stats.members WHERE guild_id=$1 AND link IS NOT NULL
 ), capture_sources AS (
   SELECT r.member_id,r.capture,r.game_key,r.context->>'sharedGame' AS shared,r.started_at AS first_at,
     r.started_at+coalesce((r.context->>'durationMs')::int,0)*interval '1 millisecond' AS last_at,
@@ -512,7 +513,7 @@ export async function indexWalkthroughHistory(pool: Database, guild: string, lim
   return false;
 }
 
-export async function buildWalkthroughMatch(pool: Database, guild: string, id: string) {
+async function reviewMatch(pool: Database, guild: string, id: string, audience: "analytics" | "chat") {
   if (!gameId.test(id)) return null;
   const { rows, index } = await historyInventory(pool, guild, id);
   const entry = rows.find(r => r.id === id);
@@ -535,9 +536,59 @@ export async function buildWalkthroughMatch(pool: Database, guild: string, id: s
   const tracked = report.standardPitch && data.measured.length && identities.size;
   const reference = tracked ? await readProReference(pool, report.teamSize, +entry.started_at) : undefined;
   const checks = tracked ? reviewAlternatives(history, { ...report, events: data.evidence },
-    data.measured, data.samples, reference) : undefined;
+    data.measured, data.samples, reference, audience) : undefined;
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);
-  return { ...report, learning };
+  return { identities, measured: data.measured, report: { ...report, learning } };
+}
+
+export async function buildWalkthroughMatch(pool: Database, guild: string, id: string) {
+  return (await reviewMatch(pool, guild, id, "analytics"))?.report ?? null;
+}
+
+export type CoachingSelection = {
+  recent?: number;
+  teamSize?: number;
+  seriesGame?: number;
+  seriesPostId?: string;
+  atSeconds?: number;
+};
+
+// The caller holds one read-only snapshot across selection, review and projection.
+// Resolve by current grant, never by a recorder name or a player handle from chat.
+export async function readCoachingMatch(pool: Database, guild: string, discordId: string,
+  options: CoachingSelection = {}) {
+  const { seriesPostId, seriesGame, recent, teamSize, atSeconds } = options;
+  type Target = { id: string; member: string };
+  // Series numbers use the same capture order as readSeriesGameplay. Choose the
+  // series first so a missing game can't silently select a different series.
+  const { rows } = seriesGame !== undefined
+    ? await pool.query<Target>(catalog + `,
+      chosen AS (
+        SELECT s.series_id,m.id AS member FROM norm_stats.gameplay_series s
+        JOIN norm_stats.gameplay_roster r USING(guild_id,series_id)
+        JOIN members m ON m.id=r.member_id AND m.link=r.link
+        WHERE s.guild_id=$1 AND NOT s.withdrawn AND m.discord_id=$2 AND s.opened_at<=now()
+          AND ($3::text IS NULL OR s.series_id=$3)
+        ORDER BY s.opened_at DESC,s.series_id DESC LIMIT 1
+      )
+      SELECT a.id,c.member FROM authorized_series a JOIN chosen c USING(series_id)
+      WHERE a.started_at<=now() ORDER BY a.started_at,a.game_key LIMIT 1 OFFSET $4`,
+    [guild, discordId, seriesPostId ?? null, seriesGame - 1])
+    : await pool.query<Target>(catalog + `
+      SELECT g.id,m.id AS member FROM recorded g JOIN members m ON m.discord_id=$2
+      WHERE ($3::int IS NULL OR g.team_size=$3)
+        AND EXISTS (SELECT FROM personal p WHERE p.id=g.id AND
+          (p.member_id=m.id OR EXISTS (SELECT FROM norm_stats.walkthrough_players w
+            WHERE w.recorder=p.member_id AND w.capture=p.capture AND w.subject=m.id AND w.grant_link=m.link)))
+      ORDER BY g.started_at DESC,g.id DESC LIMIT 1 OFFSET $4`,
+    [guild, discordId, teamSize ?? null, (recent ?? 1) - 1]);
+  const target = rows[0];
+  if (!target) return null;
+  const review = await reviewMatch(pool, guild, target.id, "chat");
+  if (!review || (teamSize !== undefined && teamSize !== review.report.teamSize)) return null;
+  const player = [...review.identities].find(([, member]) => member === target.member);
+  if (!player) return null;
+  return coachingDigest(review.report, player[0], atSeconds, review.measured) ?? null;
 }

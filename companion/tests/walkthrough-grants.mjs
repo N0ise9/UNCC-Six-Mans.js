@@ -5,6 +5,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 
 const require = createRequire(import.meta.url);
 const { inspectPlayerContext, storePlayerContext } = require("../../src/runtime/playerContext.ts");
+const { readCoachingMatch } = require("../../src/runtime/walkthrough.ts");
 const tag = (capture, id) => createHash("sha256")
   .update("norm-walkthrough-player-v1\n" + capture.toLowerCase() + "\n" + id).digest("hex");
 
@@ -88,9 +89,17 @@ export async function testWalkthroughGrants(db, readPage, readMatch, indexContex
   assert.ok(detail.suggestions.some(s=>s.playerId===id),"A guest without an uploaded recording can receive coaching");
   assert.ok(!detail.frames.find(f=>f.t===9000).cars.some(c=>c.id===id));
   assert.ok(!JSON.stringify(detail).includes("walkthroughPlayer") && !JSON.stringify(detail).includes(guest.link));
+  const chat=await readCoachingMatch(db,guild,guest.name,{});
+  assert.ok(chat?.moments.length,"A currently authorized guest can ask about their own decisions");
+  assert.equal(await readCoachingMatch(db,guild,guest.name,{recent:2}),null,"Two recorders share one guest game");
+  assert.equal(await readCoachingMatch(db,guild,late.name,{}),null,"Pairing later cannot identify an anonymous car");
+  const output=JSON.stringify(chat);
+  for (const key of [guest.id,guest.link,guest.player,recorder.id,second.id,...captures])
+    assert.ok(!output.includes(key),"The chat result must not contain internal player or recording identifiers");
   await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[guest.id]);
   await db.query("UPDATE norm_stats.members SET link=$2 WHERE id=$1",[guest.id,randomUUID()]);
   assert.equal((await db.query("SELECT FROM norm_stats.walkthrough_players WHERE subject=$1",[guest.id])).rowCount,0);
   assert.ok(!(await readMatch(db,guild,selected.id)).players.some(p=>p.name==="guest"));
+  assert.equal(await readCoachingMatch(db,guild,guest.name,{}),null,"Re-pairing does not revive an old guest grant");
   console.info("Walkthrough names and coaches paired guests, strips unknown tags, and forgets withdrawn grants.");
 }

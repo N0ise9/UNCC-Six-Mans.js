@@ -13,7 +13,9 @@ import { readRocketPlaystyle } from "./rocketPlaystyle";
 import { readSeriesGameplay } from "./analyticsSeriesGameplay";
 import { analyticsPages, buildRocketAnalytics } from "./rocketAnalytics";
 import { indexAnalyticsPage } from "./analyticsTelemetry";
-import { buildWalkthroughPage, buildWalkthroughMatch, indexWalkthroughHistory } from "./walkthrough";
+import {
+  buildWalkthroughPage, buildWalkthroughMatch, indexWalkthroughHistory, readCoachingMatch, type CoachingSelection,
+} from "./walkthrough";
 import { logTimestamp } from "./logTime";
 import { closeReviewSeries, tagReviewGame } from "./rocketSeriesReviews";
 import { steamIdFromPlayerId } from "./steamPersona";
@@ -557,6 +559,16 @@ export class RocketStats {
   async playstyle(guild: string, user: string) {
     if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
     return readRocketPlaystyle(this.pool, guild, user);
+  }
+
+  async coaching(guild: string, user: string, selection: CoachingSelection) {
+    if (!this.enabled(guild) || !this.pool) throw new Error("Rocket League stats are disabled.");
+    const summary = await this.transaction(async (client) => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      return readCoachingMatch(client, guild, user, selection);
+    });
+    if (!this.enabled(guild)) throw new Error("Rocket League stats are disabled.");
+    return summary;
   }
 
   async recentSeries(guild: string, members: readonly string[], post?: string) {

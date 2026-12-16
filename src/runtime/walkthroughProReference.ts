@@ -134,7 +134,7 @@ export function proReference(games: ProGame[], size: number, startedAt: number) 
   const models = priority.filter(source => bySource[source].length)
     .map(source => ({ source, ...train(bySource[source], size) }));
 
-  function compare(position: Position, allowed?: (choice: Choice) => boolean): string | undefined {
+  function compare(position: Position, allowed?: (choice: Choice) => boolean, groupLabel?: string): string | undefined {
     const { role, scenario, state } = position;
     if (!valid(state) || !Object.hasOwn(choices, scenario) || (role === "solo") !== (size === 1) ||
         (role === "support" && size < 3) || (size === 1 && (scenario === "support" || scenario === "teammatePush")))
@@ -152,14 +152,15 @@ export function proReference(games: ProGame[], size: number, startedAt: number) 
     }
     if (!pick || allowed && !allowed(pick.choice)) return;
     const [move, cue] = cues[pick.choice];
-    return `In ${labels[pick.source]}, players ${move} in ${pick.count} of ${pick.total} ` +
+    return `In ${groupLabel ?? labels[pick.source]}, players ${move} in ${pick.count} of ${pick.total} ` +
       `similar ${size}v${size} plays. ${cue}`;
   }
 
-  function forecast(before: Frame, now: Frame, roster: ReadonlyMap<string, Player>, id: string): string | undefined {
+  function forecast(before: Frame, now: Frame, roster: ReadonlyMap<string, Player>, id: string,
+    groupLabel?: string): string | undefined {
     for (const model of models) {
       const move = model.predict?.(before, now, roster, id);
-      if (move) return `In ${labels[model.source]}, a common move from a similar approach was to ` +
+      if (move) return `In ${groupLabel ?? labels[model.source]}, a common move from a similar approach was to ` +
         `${move.action} over the next second.`;
     }
   }

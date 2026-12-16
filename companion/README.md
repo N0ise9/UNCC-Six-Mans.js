@@ -51,6 +51,14 @@ Each decision starts with a practical cue. Expand **Closer look** for timing, po
 
 For tracked decisions, compare the observations before, at and after the play. Watch whether the closest defender turns away, whether another opponent closes in and who stays behind the ball. A teammate moving up can change your best response. The coach can point out a lost layer of cover and suggest how to adjust, including when you already made a good recovery.
 
+### Ask Norm about a play
+
+In the server’s bot chat channel, ask `/norm` “What should I work on?” or “Was I too far forward at 0:36 in my last doubles game?” Use the time since the start of the walkthrough. For Six Mans, try “What could I have done differently in game two of our last series?” Game numbers follow recording order, so a missing recording can change the numbering.
+
+Norm uses your latest personal match by default. When the recording supports it, Norm can explain how a teammate’s push or an opponent turning away changed your options. Earlier matches in the same format help identify habits. Norm checks for similar high-level plays automatically. A single decision cannot establish a player’s rank.
+
+Anyone in the server can ask about a linked player. The coaching summary becomes part of that server’s OpenAI conversation and replies are visible in the channel. Norm keeps replay files, raw car tracks and individual training records out of the chat lookup.
+
 ### How the coach learns
 
 **Earlier matches** compares the selected player with their own earlier games of the same format on this server. Norm updates this history automatically as recordings arrive. Recent outcomes have more influence on practice suggestions. The coach keeps the tactical rules for each play and uses repeated patterns to choose a practice focus. Similar players' results can help refine that focus when enough comparable evidence exists. No match data goes to an external AI service.
