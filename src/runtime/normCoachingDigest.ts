@@ -1,7 +1,9 @@
 import type { buildWalkthroughMatch } from "./walkthrough";
-import type { WalkthroughCoachFrame, WalkthroughSuggestion } from "./walkthroughCoaching";
+import type { WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughSuggestion } from "./walkthroughCoaching";
+import { decisionWindowMs } from "./walkthroughBuildup";
 import { measuredPlay, phaseBoundary } from "./walkthroughMeasuredPlay";
 import { explainRoles, type ReplayRole, reviewContext, validRoleSize } from "./walkthroughRoles";
+import { reviewSequences, type Sequence } from "./walkthroughSequences";
 
 type Report = NonNullable<Awaited<ReturnType<typeof buildWalkthroughMatch>>>;
 type Review = Report["learning"][number];
@@ -11,25 +13,36 @@ const seconds = (ms: number) => ms / 1000;
 const fits = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) <= 6144;
 const pattern = ({ title, detail, next }: Review["patterns"][number]) => ({ detail, next, title });
 
-function learningSummary(review: Review) {
+function learningSummary(review: Review, compact = false) {
   return {
     counterGames: review.counterGames,
-    counterSummary: review.counterSummary,
-    currentSummary: review.currentSummary,
-    focus: review.focus,
+    counterSummary: compact ? undefined : review.counterSummary,
+    currentSummary: compact ? undefined : review.currentSummary,
+    focus: compact ? undefined : review.focus,
     games: review.games,
-    level: review.level,
+    level: compact ? undefined : review.level,
     liveGames: review.liveGames,
-    patterns: review.patterns.slice(0, 2).map(pattern),
+    patterns: compact ? [] : review.patterns.slice(0, 2).map(pattern),
     pending: review.pending,
-    progression: review.progression && pattern(review.progression),
+    progression: !compact && review.progression ? pattern(review.progression) : undefined,
     replayGames: review.replayGames,
     seriesGames: review.seriesGames,
-    validation: review.validation,
+    validation: compact ? undefined : review.validation,
   };
 }
 
-function moment(note: WalkthroughSuggestion, role?: ReplayRole, clip?: Clip) {
+function timeline(sequence: Sequence, t: number) {
+  type Step = { elapsedSeconds: number; text: string };
+  const before: Step[] = [], decision: Step[] = [], after: Step[] = [];
+  for (const step of sequence.steps) {
+    if (Math.abs(step.t - t) > decisionWindowMs || step.t < sequence.start || step.t > sequence.end) continue;
+    const part = step.t < t ? before : step.t === t ? decision : after;
+    part.push({ elapsedSeconds: seconds(step.t), text: step.text.replace(/^(?:Build-up|Decision|Afterward) · /u, "") });
+  }
+  if (decision.length) return { after, before, decision };
+}
+
+function moment(note: WalkthroughSuggestion, role?: ReplayRole, clip?: Clip, sequence?: Sequence) {
   // Mirror the walkthrough's default role view. An adjustment to a teammate or a
   // simulated route takes precedence over generic advice for the same position.
   const tip = role && !note.options.length && note.decision !== "adapt" ? note.roleWorkup?.[role] : undefined;
@@ -45,13 +58,14 @@ function moment(note: WalkthroughSuggestion, role?: ReplayRole, clip?: Clip) {
     cue: tip?.cue ?? note.cue ?? note.detail,
     elapsedSeconds: seconds(note.t),
     evidence: evidence && { after: evidence.after, at: evidence.at, before: evidence.before },
-    forecast,
+    forecast: forecast === reference ? undefined : forecast,
     history: note.history,
     kind: note.kind,
     observedFollowUp: clip && { outcome: clip.outcome, seconds: seconds(clip.outcomeMs) },
     recordedChoice: note.recordedChoice,
     reference,
     role,
+    sequence: sequence && timeline(sequence, note.t),
     takeaway: insight?.takeaway,
     title: tip?.title ?? note.title,
     zone: note.context?.zone,
@@ -60,7 +74,7 @@ function moment(note: WalkthroughSuggestion, role?: ReplayRole, clip?: Clip) {
 
 function priority(note: WalkthroughSuggestion) {
   return Number(!!note.insight?.reference) * 8 + Number(note.decision === "adapt") * 4 +
-    Number(!!note.history) * 2 + Number(!!note.evidence?.after);
+    Number(!!note.history) * 2;
 }
 
 function rotationSummary(row: Report["roles"][number], durationMs: number) {
@@ -75,38 +89,44 @@ function rotationSummary(row: Report["roles"][number], durationMs: number) {
 }
 
 // An explicit question can land between the highlights chosen for playback.
-// Require continuous observations on both sides of the requested sample before
-// using the same field read and role advice as the walkthrough.
-function inspectMoment(report: Report, frames: WalkthroughCoachFrame[], player: Report["players"][number],
-  target: number, role: ReplayRole) {
+// Base the recommendation on active play leading up to the decision. A later
+// touch, track cut or missing follow-through can only change the evidence.
+function inspectMoment(report: Report, frames: WalkthroughCoachFrame[], events: WalkthroughCoachEvent[],
+  player: Report["players"][number], target: number): WalkthroughSuggestion | undefined {
   const { sampleMs, teamSize } = report;
   if (player.team === null || !validRoleSize(teamSize) || sampleMs <= 0 || sampleMs > 1000) return;
-  const index = frames.findIndex(f => Math.abs(f.t - target) <= sampleMs / 2);
+  const index = frames.findLastIndex(f => f.t <= target && target - f.t <= sampleMs / 2);
   if (index < 1) return;
   const frame = frames[index];
   const roster = new Map(report.players.map(p => [p.id, p]));
   const context = reviewContext(frame, roster, player.id, player.team, teamSize);
-  if (context?.role !== role) return;
-  const play = measuredPlay(frames, report.events, roster, teamSize, sampleMs);
-  let first = index, last = index;
-  while (play.linked[first] && frame.t - frames[first].t < 800) first--;
-  while (play.linked[last + 1] && frames[last].t - frame.t < 1000) last++;
-  if (frame.t - frames[first].t < 800 || frames[last].t - frame.t < 1000) return;
+  const role = context?.role;
+  if (!role) return;
+  const play = measuredPlay(frames, events, roster, teamSize, sampleMs);
+  let first = index;
+  // A full-match rotation span may be confirmed by samples after this
+  // moment. Check the position over the preceding observations directly.
+  while (play.playing[first] && frame.t - frames[first].t < 800) {
+    first--;
+    if (reviewContext(frames[first], roster, player.id, player.team, teamSize)?.role !== role) return;
+  }
+  if (frame.t - frames[first].t < 800) return;
   const touches = report.touchQuality.find(t => t.playerId === player.id)?.touches;
-  const read = play.at(index, player.id, player.team, touches);
-  const tip = explainRoles(frame, roster, player.id, player.team, teamSize, read)?.[role];
+  const read = play.at(index, player.id, player.team, touches, true);
+  const tip = explainRoles(frame, roster, player.id, player.team, teamSize, read)?.[role] ?? read.adjustment;
   if (!tip) return;
-  return moment({
-    advanced: tip.advanced, compare: tip.compare, context, detail: tip.cue, evidence: read.evidence,
+  return {
+    advanced: tip.advanced, compare: tip.compare, context, detail: tip.cue,
+    evidence: read.evidence,
     kind: "decision", options: [], playerId: player.id, recordedChoice: read.adjustment?.recordedChoice,
     t: frame.t, title: tip.title,
-  }, role);
+  };
 }
 
 // Project one authorized walkthrough handle. Nothing from the roster, raw
 // tracks, simulated paths, or identifiers belongs in the model conversation.
 export function coachingDigest(report: Report, playerId: string, atSeconds?: number,
-  frames: WalkthroughCoachFrame[] = report.frames) {
+  frames: WalkthroughCoachFrame[] = report.frames, events: WalkthroughCoachEvent[] = report.events) {
   const player = report.players.find(p => p.id === playerId);
   if (!player?.linked) return;
   const target = atSeconds === undefined ? undefined : atSeconds * 1000;
@@ -115,15 +135,17 @@ export function coachingDigest(report: Report, playerId: string, atSeconds?: num
   const roles = measured ? report.roles.find(r => r.playerId === playerId) : undefined;
   const last = measured ? report.lastBack.find(r => r.playerId === playerId) : undefined;
   const stableRole = (t: number) => roles?.spans.find(s => s.t <= t && t < s.end && t <= report.durationMs)?.role;
-  const roleAtRequestedSecond = target === undefined ? undefined : stableRole(target);
+  const inspected = measured && target !== undefined && target >= 0 && target <= report.durationMs
+    ? inspectMoment(report, frames, events, player, target) : undefined;
+  const roleAtRequestedSecond = target === undefined ? undefined : inspected?.context?.role ?? stableRole(target);
 
   function nearby(t: number, role = stableRole(t)) {
     if (target === undefined) return true;
     if (!(target >= 0 && target <= report.durationMs) || Math.abs(t - target) > 1000) return false;
     if (roleAtRequestedSecond && role && roleAtRequestedSecond !== role) return false;
     const between = (time: number) => Math.min(t, target) < time && time <= Math.max(t, target);
-    return !report.events.some(e => between(e.t) && phaseBoundary.test(e.label)) &&
-      !report.frames.some(f => f.cut && between(f.t));
+    return !events.some(e => between(e.t) && phaseBoundary.test(e.label)) &&
+      !frames.some(f => f.cut && between(f.t));
   }
   const notes = measured ? report.suggestions.filter(n => n.playerId === playerId && nearby(n.t, n.context?.role)) : [];
   notes.sort((a, b) => target === undefined ? priority(b) - priority(a) :
@@ -149,22 +171,41 @@ export function coachingDigest(report: Report, playerId: string, atSeconds?: num
     team: player.team === 0 ? "blue" : player.team === 1 ? "orange" : undefined,
     teamSize: report.teamSize,
   };
-  // Keep complete decisions and their qualifications together. Avoid sending
-  // unrelated highlights when the user asked about a particular second.
-  for (const note of notes) {
-    const role = note.context?.role ?? (note.decision === "adapt" ? undefined : stableRole(note.t));
-    const item = moment(note, role);
-    if (moments.some(m => m.title === item.title && m.role === role)) continue;
-    moments.push(item);
-    if (!fits(summary)) moments.pop();
-    if (moments.length >= (target === undefined ? 3 : 1)) break;
-  }
-  if (target !== undefined && roleAtRequestedSecond && !moments.length) {
-    const item = inspectMoment(report, frames, player, target, roleAtRequestedSecond);
-    if (item && nearby(item.elapsedSeconds * 1000, item.role)) {
-      moments.push(item);
-      if (!fits(summary)) moments.pop();
+  if (review && !fits(summary)) summary.learning = learningSummary(review, true);
+
+  // Budget each decision with its entire measured window. A busy finish or a
+  // lower-priority highlight must never crowd out what led to this decision.
+  function add(note: WalkthroughSuggestion, role?: ReplayRole, clip?: Clip) {
+    let sequence = note.sequence;
+    if (sequence?.playerId !== playerId || sequence.decisionAt !== note.t) {
+      const synthetic = { ...note };
+      const window = frames.filter(f => Math.abs(f.t - note.t) <= decisionWindowMs);
+      reviewSequences(report.players, window, events, report.teamSize, report.sampleMs, [], [synthetic], false);
+      sequence = synthetic.sequence;
     }
+    const item = moment(note, role, clip, sequence);
+    if (moments.some(m => m.title === item.title && m.role === role)) return;
+    if (item.reference && moments.some(m => m.reference === item.reference)) item.reference = undefined;
+    moments.push(item);
+    if (fits(summary)) return;
+    if (moments.length === 1) {
+      const learning = summary.learning;
+      if (review) summary.learning = learningSummary(review, true);
+      if (fits(summary)) return;
+      item.advanced = item.history = undefined;
+      if (fits(summary)) return;
+      summary.learning = learning;
+    }
+    moments.pop();
+  }
+
+  // Prefer a reliable sample at the requested instant over a nearby highlight.
+  // Preserve an exact highlight's richer comparisons and reviewed alternatives.
+  if (target !== undefined && inspected && nearby(inspected.t, roleAtRequestedSecond) &&
+      (!notes.length || Math.abs(notes[0].t - target) > target - inspected.t)) add(inspected, roleAtRequestedSecond);
+  for (const note of notes) {
+    if (moments.length >= (target === undefined ? 3 : 1)) break;
+    add(note, note.context?.role ?? (note.decision === "adapt" ? undefined : stableRole(note.t)));
   }
   if (measured && !moments.length) {
     const groups = report.roleAnalysis.find(r => r.playerId === playerId)?.groups ?? [];
@@ -175,18 +216,17 @@ export function coachingDigest(report: Report, playerId: string, atSeconds?: num
     if (target !== undefined) examples.sort((a, b) => Math.abs(a.clip.t - target) - Math.abs(b.clip.t - target));
     if (examples.length) {
       const { clip, role, tip } = examples[0];
-      moments.push(moment({
+      add({
         detail: tip.cue, evidence: clip.evidence, kind: "decision", options: [], playerId,
         recordedChoice: clip.choice, roleWorkup: clip.roleWorkup, t: clip.t, title: tip.title,
-      }, role, clip));
-      if (!fits(summary)) moments.pop();
+      }, role, clip);
     }
   }
   const relevant = (s: Report["sequences"][number]) =>
     measured && s.playerId === playerId && (target === undefined || (s.start <= target && target <= s.end));
-  const attached = notes.find(n => n.sequence && relevant(n.sequence) &&
-    moments.some(m => m.elapsedSeconds === seconds(n.t)))?.sequence;
-  const play = attached ?? report.sequences.find(relevant);
+  const attached = notes.find(n => n.sequence && n.sequence.decisionAt === undefined && relevant(n.sequence) &&
+    moments.some(m => !m.sequence && m.elapsedSeconds === seconds(n.t)))?.sequence;
+  const play = moments.length ? attached : report.sequences.find(relevant);
   const sequence = play && {
     lesson: attached ? undefined : play.lesson,
     steps: play.steps.map(({ t, text }) => ({ elapsedSeconds: seconds(t), text })),

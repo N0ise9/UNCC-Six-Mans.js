@@ -3,6 +3,7 @@ import { fitMotion, type MotionSample } from "./walkthroughForecast";
 import type { Choice, Observation, Scenario } from "./walkthroughLearningSamples";
 import type { DecisionState, Position } from "./walkthroughOutcomes";
 import { validRoleSize } from "./walkthroughRoles";
+import { buildupDistance } from "./walkthroughBuildup";
 
 export type TrainingSource = "pro" | "ssl" | "elite";
 export type ProGame = {
@@ -38,7 +39,7 @@ function valid(s?: DecisionState): s is DecisionState {
     (s[5] === 0 || s[5] === 1);
 }
 
-type Example = Pick<Observation, "choice" | "outcome" | "t"> & {
+type Example = Pick<Observation, "choice" | "outcome" | "t" | "buildup"> & {
   state: DecisionState;
   later?: Observation["outcome"];
 };
@@ -59,7 +60,7 @@ function train(games: ProGame[], size: number) {
       const { choice, outcome, role, scenario, state, t } = o;
       const k = key({ role, scenario, state });
       const examples = rows.get(k) ?? [];
-      examples.push({ choice, later: o.followUp?.outcome, outcome, state, t });
+      examples.push({ buildup: o.buildup, choice, later: o.followUp?.outcome, outcome, state, t });
       rows.set(k, examples);
     }
     for (const [k, examples] of rows) {
@@ -75,12 +76,12 @@ function train(games: ProGame[], size: number) {
 // The same role can be played with or without cover. Match that exactly,
 // then check field position, opponent distance and movement using the
 // normalized, pre-decision measurements from decisionState.
-function closest(examples: Example[], state: DecisionState) {
+function closest(examples: Example[], { state, buildup }: Position) {
   let best: Example | undefined, distance = 4;
   for (const o of examples) {
     const s = o.state;
     if (Math.abs(s[0] - state[0]) > 1 || Math.abs(s[3] - state[3]) > 1 || Math.abs(s[8] - state[8]) > 1) continue;
-    let d = 0;
+    let d = buildupDistance(buildup, o.buildup);
     for (let i = 0; i < s.length; i++) d += (s[i] - state[i]) ** 2;
     if (d < distance || d === distance && best && o.t < best.t) {
       best = o;
@@ -99,10 +100,11 @@ function consistent(votes: Example[], choice: Choice) {
     selected.filter(o => o.outcome === "negative").length * 4 <= selected.length;
 }
 
-function tendency(examples: Example[][], { role, scenario, state }: Position) {
+function tendency(examples: Example[][], position: Position) {
+  const { role, scenario, state } = position;
   const votes: Example[] = [];
   for (const game of examples) {
-    const vote = closest(game, state);
+    const vote = closest(game, position);
     if (vote) votes.push(vote);
     if (votes.length === 48) break;
   }

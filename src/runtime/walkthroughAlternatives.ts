@@ -300,14 +300,15 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
     const prior = roleSituation(frames[k], roster, id, side, size)!;
     const scenario = situation(prior, scene, sign);
     const read = at(i, id, side, report.touchQuality?.find(r => r.playerId === id)?.touches);
-    const comparable = scenario && !read.threat && !read.secondChallenge &&
+    const comparable = scenario && !read.threat && !read.secondChallenge && !read.buildup?.lostCover &&
       !(scenario === "onBall" && read.closing) &&
       !(scenario === "pressure" && (read.intervention || read.opponentRetreat || read.relieved)) &&
       now.cars.every(c => nearGround(c.p)) &&
       !(note.decision === "adapt" && scenario !== "teammatePush") &&
       note.roleWorkup?.[role]?.decision !== "shot";
     const position = comparable && scenario ? {
-      role, scenario, state: decisionState(prior, scene, sign, (note.t - frames[k].t) / 1000),
+      buildup: read.buildup?.vector, role, scenario,
+      state: decisionState(prior, scene, sign, (note.t - frames[k].t) / 1000),
     } : undefined;
     const comparison = position && scenario &&
       (scenario === "onBall" ? touches(scene, before, sign, predictions) :

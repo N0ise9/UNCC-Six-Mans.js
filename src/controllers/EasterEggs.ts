@@ -256,6 +256,8 @@ function buildNormResponseRequest(
           "Answer simply. Lead with one useful takeaway, a recorded example with elapsed time when available, " +
           "and a concrete adjustment or drill appropriate to their experience. Explain how teammate and opponent " +
           "movement changed their options. Separate observations from forecasts and possible alternatives. " +
+          "Judge a decision only from the buildup and what was visible at that moment. Use the next 15 seconds " +
+          "to explain what followed. A later goal or challenge alone cannot prove a mistake or its cause. " +
           "Use earlier patterns for recurring habits. One play cannot establish a trend, blame or rank. " +
           "Use only returned reference evidence for high-level comparisons. Describe the play in plain language, " +
           "without naming training categories. If evidence is missing or history is pending, say what's uncertain. " +

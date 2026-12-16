@@ -101,7 +101,7 @@ export function prepareProReplay(decoded: unknown, fileHash: string): ProRecord 
     return { average: null, observed: hits.length, playerId: id, scored: 0, touches: hits };
   });
   const samples = learnMatch(players, frames, events, size, 1000, touches);
-  attachDecisionStates(players, frames, size, samples);
+  attachDecisionStates(players, frames, size, samples, events, 1000);
   reviewSequences(players, frames, events, size, 1000, samples, [], true);
   const motion = learnMotion(players, frames, events, size, 1000);
   if (!motion || !samples.length) throw new TrainingRejection("No usable training examples.");

@@ -365,7 +365,8 @@ export function evaluateWalkthroughRoutes(
   future: Sample[],
   side: 0 | 1,
   roster: Roster,
-  actorId: string
+  actorId: string,
+  mode: "decision" | "execution"
 ): Evaluation[] {
   if (!ground(before.car) || !ground(now.car) || future.length < 3 || now.ball[2] === null || now.ball[2] > 370)
     return [];
@@ -373,8 +374,10 @@ export function evaluateWalkthroughRoutes(
   const mates = now.frame.cars.filter((c) => c.id !== actorId && roster.get(c.id)?.team === side && ground(c.p));
   const opponents = now.frame.cars.filter((c) => roster.get(c.id)?.team === 1 - side && ground(c.p));
   if (!mates.length || !opponents.length) return [];
-  const recovery = backPost(before, future, dir, mates, opponents, roster, actorId);
-  if (recovery) return [recovery];
+  if (mode === "decision") {
+    const recovery = backPost(before, future, dir, mates, opponents, roster, actorId);
+    return recovery ? [recovery] : [];
+  }
   const mateOnBall = mates.find((c) => gap(c.p, now.ball) < 650);
   // Preserve goal-side cover before spending time off the ball. A demo also needs attacking support.
   if (

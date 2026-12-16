@@ -1,4 +1,7 @@
-import type { WalkthroughCoachFrame as Frame, WalkthroughCoachPlayer as Player } from "./walkthroughCoaching";
+import type { WalkthroughCoachEvent, WalkthroughCoachFrame as Frame,
+  WalkthroughCoachPlayer as Player } from "./walkthroughCoaching";
+import { buildupDistance, type Buildup } from "./walkthroughBuildup";
+import { measuredPlay } from "./walkthroughMeasuredPlay";
 import type { LearnedGame } from "./walkthroughLearning";
 import { combineSamples } from "./walkthroughLearning";
 import type { Choice, MatchSample, Scenario } from "./walkthroughLearningSamples";
@@ -33,20 +36,27 @@ export function decisionState(before: Scene, now: Scene, sign: number, seconds: 
 
 // learnMatch has already checked these points for continuity. Use the same
 // pre-decision window as the original scenario classifier.
-export function attachDecisionStates(players: Player[], frames: Frame[], size: number | null, samples: MatchSample[]) {
+export function attachDecisionStates(players: Player[], frames: Frame[], size: number | null, samples: MatchSample[],
+  events: WalkthroughCoachEvent[] = [], sampleMs = 1000) {
   const roster = new Map(players.map(p => [p.id, p]));
+  const play = size && measuredPlay(frames, events, roster, size, sampleMs);
   const index = new Map(frames.map((f, i) => [f.t, i]));
   for (const { playerId, observations } of samples) {
     const side = roster.get(playerId)?.team;
     if (side == null) continue;
     for (const o of observations) {
+      delete o.buildup;
       const i = index.get(o.t);
       if (!i) continue;
       let j = i - 1;
       while (j && o.t - frames[j].t < 500) j--;
       const prior = roleSituation(frames[j], roster, playerId, side, size);
       const here = roleSituation(frames[i], roster, playerId, side, size);
-      if (prior && here) o.state = decisionState(prior, here, side ? -1 : 1, (o.t - frames[j].t) / 1000);
+      if (prior && here) {
+        o.state = decisionState(prior, here, side ? -1 : 1, (o.t - frames[j].t) / 1000);
+        const buildup = play && play.buildup(i, playerId, side);
+        if (buildup) o.buildup = buildup.vector;
+      }
     }
   }
 }
@@ -87,7 +97,7 @@ export function trainingGames(games: LearnedGame[], size: number) {
   return [...unique];
 }
 
-export type Position = { role: ReplayRole; scenario: Scenario; state: DecisionState };
+export type Position = { role: ReplayRole; scenario: Scenario; state: DecisionState; buildup?: Buildup };
 type Example = Position & { choice: Choice; game: number; label: number };
 type Prediction = { games: number; probabilities: number[] };
 const group = (x: Position, choice: Choice) => [x.role, x.scenario, choice].join("/");
@@ -101,7 +111,9 @@ function examples(games: LearnedGame[], long: boolean) {
       const result = long ? o.followUp?.outcome : o.outcome;
       if (!result || !valid(o.state)) continue;
       const label = result === "positive" ? 0 : result === "negative" ? 1 : 2;
-      rows.push({ choice: o.choice, game, label, role: o.role, scenario: o.scenario, state: o.state });
+      rows.push({
+        buildup: o.buildup, choice: o.choice, game, label, role: o.role, scenario: o.scenario, state: o.state,
+      });
     }
   }
   return rows;
@@ -121,13 +133,13 @@ function index(rows: Example[]) {
 // A local classifier for three distinct outcomes. Compare the same role,
 // read and action. One game gets at most one vote. Shrink toward the
 // matching action's base rates, especially near the edge of support.
-function estimate(rows: Example[], state: DecisionState) {
+function estimate(rows: Example[], { state, buildup }: Position) {
   if (rows.length < 10 || !valid(state)) return;
   const prior = [1, 1, 1];
   const best = new Map<number, { d: number; label: number }>();
   for (const row of rows) {
     prior[row.label]++;
-    let d = 0;
+    let d = buildupDistance(buildup, row.buildup);
     for (let i = 0; i < state.length; i++) d += (state[i] - row.state[i]) ** 2;
     if (d > 8 || Math.abs(state[0] - row.state[0]) > 1.4 || Math.abs(state[3] - row.state[3]) > 1.5) continue;
     if (d < (best.get(row.game)?.d ?? Infinity)) best.set(row.game, { d, label: row.label });
@@ -162,7 +174,7 @@ export function fitOutcomes(games: LearnedGame[], long: boolean) {
   const groups = new Map<string, { loss: number; count: number; games: Set<number> }>();
   for (const row of examples(usable.slice(0, split), long)) {
     const k = group(row, row.choice);
-    const predicted = estimate(model.get(k) ?? [], row.state);
+    const predicted = estimate(model.get(k) ?? [], row);
     if (!predicted) continue;
     const score = (p: number[]) => p.reduce((sum, n, i) => sum + (n - Number(i === row.label)) ** 2, 0);
     const loss = score(predicted.probabilities), base = score(predicted.base);
@@ -187,7 +199,7 @@ export function fitOutcomes(games: LearnedGame[], long: boolean) {
     const key = group(position, choice);
     const tested = groups.get(key);
     if (!final || !tested || tested.count < 8 || tested.games.size < 5 || tested.loss >= 0) return;
-    const result = estimate(final.get(key) ?? [], position.state);
+    const result = estimate(final.get(key) ?? [], position);
     if (result) return { games: result.games, probabilities: result.probabilities };
   }
   return { metrics, passed, predict };

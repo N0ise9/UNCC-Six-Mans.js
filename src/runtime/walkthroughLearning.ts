@@ -2,6 +2,7 @@ import type { WalkthroughSuggestion } from "./walkthroughCoaching";
 import type { Choice, MatchSample, Observation, Scenario } from "./walkthroughLearningSamples";
 import type { ReplayRole } from "./walkthroughRoles";
 import type { CounterSample } from "./walkthroughCounterLearning";
+import { buildupDistance } from "./walkthroughBuildup";
 
 export type LearnedGame = { at: number; duration: number; source: string; size: number; samples: MatchSample[] };
 type Pattern = { title: string; detail: string; next: string };
@@ -84,8 +85,9 @@ const practice = {
   ],
 };
 
-function profile(history: History): Profile {
+function profile(history: History, comparable?: Observation): Profile {
   const groups = new Map<string, Bucket>();
+  const only = comparable && key(comparable);
   const pace: number[] = [];
   let decisions = 0,
     score = 0;
@@ -100,6 +102,7 @@ function profile(history: History): Profile {
     for (const o of sample.observations) {
       const k = key(o),
         { scenario, role, choice } = o;
+      if (comparable && (k !== only || buildupDistance(comparable.buildup, o.buildup) > 1.5)) continue;
       const bucket = groups.get(k) ?? {
         bad: 0,
         choice,
@@ -332,10 +335,16 @@ export function personalize(
     reviewCounters(previous, review);
     review.focus = review.progression?.next ?? review.patterns[0]?.next;
     for (const note of suggestions) {
-      if (note.playerId !== playerId) continue;
-      const observed = sample?.observations.find((o) => Math.abs(note.t - o.t) <= 550 && o.role === note.context?.role);
+      if (note.playerId !== playerId || note.kind !== "decision") continue;
+      const observed = sample?.observations.find((o) => o.t <= note.t && note.t - o.t <= 550 &&
+        o.role === note.context?.role);
       if (!observed) continue;
-      const prior = own.groups.get(key(observed));
+      const name = key(observed);
+      let prior = own.groups.get(name);
+      if (!prior || !supported(prior)) continue;
+      // A player's overall practice summary still covers all games. At a
+      // specific moment, exclude unlike buildups from the personal comparison.
+      if (observed.buildup) prior = profile(previous, observed).groups.get(name);
       if (!prior || !supported(prior)) continue;
       note.history =
         situationNames[prior.scenario] + ". " + summarize(prior) + " " + practiceTip(prior, estimate(prior, peers));

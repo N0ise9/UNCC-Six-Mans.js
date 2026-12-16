@@ -71,6 +71,20 @@ describe("walkthrough pattern learning", () => {
     expect(JSON.stringify(slow)).not.toMatch(/private-id|bronze|legend/i);
   });
 
+  it("compares the player's own earlier games with similar buildups and ignores decisions still to come", () => {
+    const history = games(10, "positive");
+    for (const game of history) {
+      const [first, next] = game.samples[0].observations;
+      first.buildup = [15, 1, 1, 0, 1, 0];
+      next.buildup = [15, -1, 1, 0, 0, 1];
+    }
+    const [sample] = history[0].samples;
+    const notes = [note(1000), note(750)];
+    personalize(history, [{ ...sample, playerId: "p0" }], users, notes, false);
+    expect(notes[0].history).toContain("10 times across 10 games");
+    expect(notes[1].history).toBeUndefined();
+  });
+
   it("keeps the rule and annotates only matching moments for the selected player", () => {
     const notes = [note(1000), note(1600), note(1000, "last"), { ...note(1000), playerId: "p1" }];
     const current = [{ observations: [play("negative")], playerId: "p0", tempo: null }];

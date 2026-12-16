@@ -259,6 +259,8 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.ok(inferred.length && inferred.every(o=>!o.confirmed),"Live geometry can teach even without contact packets");
   assert.ok(inferred.every(o=>o.state?.length===11) && inferred.some(o=>o.followUp?.seconds===15),
     "A complete live game supplies both pre-decision features and longer outcomes");
+  assert.ok(inferred.some(o=>o.buildup?.length===6 && o.buildup[0]===15),
+    "The learning record preserves the last 15 seconds of buildup without a replay");
   assert.equal((await indexed()).filter(s=>s.motion?.rows.length).length,1);
   const upgrade=await replay(player,80,{summaryOnly:true});
   await db.query(`UPDATE norm_stats.replay_summaries SET game_key=$2,

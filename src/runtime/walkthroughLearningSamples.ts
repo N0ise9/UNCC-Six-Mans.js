@@ -10,6 +10,7 @@ import type { CounterSample } from "./walkthroughCounterLearning";
 import type { MotionSample } from "./walkthroughForecast";
 import type { LongResult } from "./walkthroughSequences";
 import type { DecisionState } from "./walkthroughOutcomes";
+import type { Buildup } from "./walkthroughBuildup";
 
 export type Scenario = "onBall" | "pressure" | "teammatePush" | "support";
 export type Choice = "keepClose" | "release" | "closeDown" | "hold" | "push" | "cover";
@@ -22,6 +23,7 @@ export type Observation = {
   confirmed?: true;
   followUp?: LongResult;
   state?: DecisionState;
+  buildup?: Buildup;
 };
 export type MatchSample = {
   playerId: string;
@@ -160,17 +162,13 @@ export function learnMatch(players: Player[], frames: Frame[], events: LearningE
   }).sort((a, b) => a.t - b.t);
   const ordered = [...events].sort((a, b) => a.t - b.t);
   const { linked } = measuredPlay(frames, ordered, roster, size, sampleMs);
-  let pause = false, marker = 0, restart = -Infinity;
+  let marker = 0, restart = -Infinity;
   const active = frames.map((f, i) => {
     while (marker < ordered.length && ordered[marker].t <= f.t) {
       const event = ordered[marker++];
-      if (/^pause$/i.test(event.label)) pause = true;
-      if (/kickoff|countdown|round start|play resumed/i.test(event.label)) {
-        pause = false;
-        restart = event.t;
-      }
+      if (/kickoff|countdown|round start|play resumed/i.test(event.label)) restart = event.t;
     }
-    if (!linked[i] || pause || f.t - restart <= 1000) return false;
+    if (!linked[i] || f.t - restart <= 1000) return false;
     const prior = frames[i - 1];
     // Exclude countdown freezes even when no kickoff marker was supplied.
     if (Math.hypot(f.ball![0], f.ball![1]) < 150 && f.ball![2]! < 130 &&

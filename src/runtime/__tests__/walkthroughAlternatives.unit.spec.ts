@@ -58,10 +58,17 @@ describe("comparing feasible options from the decision point", () => {
   it("checks the second challenger and current threat before suggesting space", () => {
     const frames = possession();
     frames[1].cars[3].p = [0, 1300, 17];
+    expect(insight(frames)?.alternatives).toBeUndefined();
     frames[2].cars[3].p = [0, -150, 17];
     expect(insight(frames)?.alternatives).toBeUndefined();
     const shot = possession();
+    const onBall = insight(shot);
+    expect(onBall?.alternatives).toHaveLength(2);
     shot[2].ball = [0, -3100, 93];
+    expect(insight(shot)).toEqual(onBall);
+    // Only a path that is already dangerous at the decision can suppress
+    // these options. Do not import a deflection from the following second.
+    shot[0].ball = [0, 940, 93];
     expect(insight(shot)?.alternatives).toBeUndefined();
   });
 

@@ -90,7 +90,7 @@ describe("walkthrough decisions and projected play", () => {
     expect(notes.filter(n => n.tactic === "challenge")).toHaveLength(1);
   });
 
-  it("compares the challenge to actual separation and projects a possible touch in 3D", () => {
+  it("compares the challenge with continuing on the current line and projects a possible touch in 3D", () => {
     const source = looseBall(),
       [note] = analyzeWalkthrough(roster, source, [], true, 1);
     expect(note.title).toBe("Step into the challenge");
@@ -104,7 +104,8 @@ describe("walkthrough decisions and projected play", () => {
       (s) => [0, Math.min(-650 + s * 1000, 190 * s), 20],
       (s) => [2400, 190 * s, 20]
     );
-    expect(analyzeWalkthrough(roster, alreadyChallenged, [], true, 1)).toEqual([]);
+    const collected = analyzeWalkthrough(roster, alreadyChallenged, [], true, 1);
+    expect(collected.every(n => !n.options.length && n.roleWorkup?.solo?.decision === "control")).toBe(true);
     // A teammate has first access. Do not mistake the linked car's support for a free challenge.
     source.forEach((f) => f.cars.push({ id: "mate", p: f.ball! }, { id: "other", p: [-3500, 3900, 17] }));
     const supported = analyzeWalkthrough([...roster, { id: "mate", team: 0, linked: false },
@@ -242,7 +243,7 @@ describe("walkthrough decisions and projected play", () => {
     expect(analyzeWalkthrough(roster.map(p => ({ ...p, tracked: p.linked })), looseBall(), [], true, 1)).toEqual([]);
   });
 
-  it("compares a soft touch only when space turned into closer opposition, without inventing a mistake", () => {
+  it("keeps the same free-space cue across a shot, a loose touch and a controlled follow-up", () => {
     const source = frames(
       s => [0, Math.max(0, s - 0.5) * 1400, 93],
       () => [0, -120, 20],
@@ -250,10 +251,17 @@ describe("walkthrough decisions and projected play", () => {
     ).slice(0, 5);
     const points = analyzeWalkthrough(roster, source, [], true, 1);
     expect(points[0]).toMatchObject({ roleWorkup: { solo: { decision: "control" } }, options: [] });
-    expect(points[0].recordedChoice).toMatch(/softer touch/);
-    expect(analyzeWalkthrough(roster, source, [{ t: 800, label: "Shot", playerId: "blue" }], true, 1)).toEqual([]);
-    for (const f of source) f.cars[1].p[0] = 2400;
-    expect(analyzeWalkthrough(roster, source, [], true, 1)).toEqual([]);
+    expect(points[0].evidence?.after).toContain("nearest opponent was 3 m");
+    const shot = analyzeWalkthrough(roster, source, [{ t: 800, label: "Shot", playerId: "blue" }], true, 1);
+    for (const f of source.slice(2)) f.cars[0].p[1] = f.ball![1] - 120;
+    const controlled = analyzeWalkthrough(roster, source, [], true, 1);
+    expect(controlled[0].evidence?.after).not.toBe(points[0].evidence?.after);
+    for (const [note] of [shot, controlled]) {
+      expect(note.t).toBe(points[0].t);
+      expect(note.roleWorkup).toEqual(points[0].roleWorkup);
+      expect(note.title).toBe(points[0].title);
+      expect(note.recordedChoice).toBeUndefined();
+    }
   });
 
   it("reinforces holding the shot line without inventing a teammate or repeating the same cue", () => {

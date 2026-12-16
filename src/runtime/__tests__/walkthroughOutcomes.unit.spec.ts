@@ -22,6 +22,19 @@ function games(count: number, drift = false): LearnedGame[] {
 }
 
 describe("outcomes with comparable positioning and chronological game splits", () => {
+  it("separates identical positions reached after sustained pressure or open possession", () => {
+    const history = games(48);
+    for (const g of history) g.samples[0].observations.forEach((o, j) => {
+      o.state = position(true).state;
+      o.buildup = j < 2 ? [15, 1, 1, 0, 1, 0] : [15, -1, 1, 0, 0, 1];
+    });
+    const model = fitOutcomes(history, false);
+    const [open, , pressed] = history[0].samples[0].observations;
+    const predict = (o: Observation) => model.predict({ ...position(true), buildup: o.buildup }, "keepClose");
+    expect(predict(open)!.probabilities[0]).toBeGreaterThan(0.8);
+    expect(predict(pressed)!.probabilities[0]).toBeLessThan(0.2);
+  });
+
   it("checks short and longer outcomes independently and returns uncertainty for unsupported actions", () => {
     const history = games(48);
     const model = fitOutcomes(history, false);

@@ -2,6 +2,7 @@ import type {
   WalkthroughCoachEvent, WalkthroughCoachFrame as Frame, WalkthroughCoachPlayer as Player, WalkthroughSuggestion,
 } from "./walkthroughCoaching";
 import type { MatchSample } from "./walkthroughLearningSamples";
+import { decisionWindowMs as horizon } from "./walkthroughBuildup";
 import { measuredPlay, phaseBoundary, validStep } from "./walkthroughMeasuredPlay";
 import { contactDistance } from "./walkthroughPressure";
 import { goalLaneOffset, nearGround, reviewContext, type ReplayRole, validRoleSize } from "./walkthroughRoles";
@@ -12,7 +13,9 @@ export type LongResult = {
   seconds: number;
 };
 type Step = { t: number; text: string };
-export type Sequence = { playerId: string; start: number; end: number; title: string; steps: Step[]; lesson: string };
+export type Sequence = {
+  playerId: string; start: number; end: number; decisionAt?: number; title: string; steps: Step[]; lesson: string;
+};
 type Side = 0 | 1;
 type Event = WalkthroughCoachEvent & { since?: number };
 type Roster = ReadonlyMap<string, Player>;
@@ -26,52 +29,42 @@ type Read = {
   access: "you" | "mate" | "team" | "opponent" | "contested" | "loose" | "high";
   cover: "you" | "mate" | "none" | "wide";
 };
-const horizon = 15000;
 
-// Each interval must have the same cars on both sides. A goal is a boundary,
-// so it can close the preceding interval, never join two intervals together.
+// Callers supply ordered frames and events. Each interval must have the same
+// cars on both sides. A goal can close an interval, never join two intervals.
 function phases(frames: Frame[], events: Event[], roster: Roster, size: number, sampleMs: number): Phase[] {
-  const { linked } = measuredPlay(frames, events, roster, size, sampleMs);
+  const { playing } = measuredPlay(frames, events, roster, size, sampleMs);
   const runs: Frame[][] = [];
-  let paused = false, cursor = 0, active = false;
   for (const [i, frame] of frames.entries()) {
-    while (cursor < events.length && events[cursor].t <= frame.t) {
-      const { label } = events[cursor++];
-      if (/^pause$|countdown/i.test(label)) paused = true;
-      if (/kickoff|round start|play resumed/i.test(label)) paused = false;
-    }
-    const prior = frames[i - 1];
-    if (paused || !linked[i]) { active = false; continue; }
-    const ball = frame.ball!, travel = contactDistance(prior.ball!, ball);
-    if (travel < 20 && ((Math.hypot(ball[0], ball[1]) < 150 && ball[2]! < 130) ||
-      frame.cars.every(c => contactDistance(c.p, prior.cars.find(p => p.id === c.id)!.p) < 2))) {
-      active = false;
-      continue;
-    }
-    if (!active) runs.push([prior]);
+    if (!playing[i]) continue;
+    if (!playing[i - 1]) runs.push([frames[i - 1]]);
     runs.at(-1)!.push(frame);
-    active = true;
   }
   const next = new Map(frames.map((f, i) => [f, frames[i + 1]]));
-  return runs.filter(run => run.at(-1)!.t - run[0].t >= 3000).map(run => {
+  const stops = events.filter(e => phaseBoundary.test(e.label));
+  const attempts = events.filter(e => /^shot$/i.test(e.label));
+  let boundary = 0, shot = 0;
+  return runs.map(run => {
     const start = run[0], last = run.at(-1)!, following = next.get(last);
-    const stops = events.filter(e => e.t > last.t && e.t - last.t <= sampleMs * 1.1 && phaseBoundary.test(e.label));
-    const stop = stops[0];
+    while (boundary < stops.length && stops[boundary].t <= last.t) boundary++;
+    const stop = stops[boundary];
     let goal: Marker | undefined;
-    if (stop && /^(Blue|Orange) goal$/i.test(stop.label) && stops[1]?.t !== stop.t &&
+    if (stop && stop.t - last.t <= sampleMs * 1.1 && /^(Blue|Orange) goal$/i.test(stop.label) &&
+        stops[boundary + 1]?.t !== stop.t &&
         (!following || following.t > stop.t || following.t === stop.t && validStep(last, following, sampleMs))) {
       goal = { kind: "goal", side: /^Blue/i.test(stop.label) ? 0 : 1, t: stop.t };
     }
     const shots: Marker[] = [], unattributed: number[] = [];
-    for (const e of events) {
-      if (!/^shot$/i.test(e.label) || e.t < start.t || e.t > (goal?.t ?? last.t)) continue;
+    while (shot < attempts.length && attempts[shot].t < start.t) shot++;
+    for (let i = shot; i < attempts.length && attempts[i].t <= (goal?.t ?? last.t); i++) {
+      const e = attempts[i];
       const side = e.playerId ? roster.get(e.playerId)?.team : undefined;
       if (side == null || !start.cars.some(c => c.id === e.playerId)) {
         unattributed.push(e.t);
         continue;
       }
       if (e.since !== undefined && (e.since < start.t || e.since >= e.t || e.t - e.since > 1100 ||
-          events.some(hit => hit.since === undefined && hit.playerId === e.playerId && /^shot$/i.test(hit.label) &&
+          attempts.some(hit => hit.since === undefined && hit.playerId === e.playerId &&
             hit.t > e.since! && hit.t <= e.t))) continue;
       shots.push({ kind: "shot", side, since: e.since, t: e.t });
     }
@@ -174,9 +167,7 @@ function describe(r: Read, size: number) {
   return `The ball was ${zone}. ${accessText[r.access]} ${position}`;
 }
 
-function lesson(r: Read, size: number, run: Read[]) {
-  if (r.access === "you" && run.some(s => s.t > r.t && s.access === "mate"))
-    return "If a teammate moves in for the next touch, turn outside their path. Check who can cover the return.";
+function lesson(r: Read, size: number) {
   if (r.access === "you") return size === 1
     ? "Check the defender before your next touch. Keep it close enough to block if they turn back in."
     : "Check where your cover is before the next touch. If nobody is behind you, keep the ball within reach.";
@@ -203,26 +194,29 @@ function eventText(marker: Marker, side: Side, size: number) {
     : "The other side stayed closer to the ball in your end for at least two seconds.";
 }
 
-function clip(reads: Read[], id: string, side: Side, size: number, shots: Marker[], end: number,
-  marker?: Marker, focus?: number): Sequence | undefined {
-  const run = reads.filter(r => r.t >= end - horizon && r.t <= end);
-  if (run.length < 4 || end - run[0].t < 4000) return;
-  const start = run[0].t;
-  const selected: Step[] = [{ t: start, text: describe(run[0], size) }];
-  const decision = run.find(r => r.t === focus);
-  if (decision && decision.t !== start && decision.t < end)
-    selected.push({ t: decision.t, text: describe(decision, size) });
-  for (const team of [side, 1 - side]) {
-    const shot = shots.findLast(s => s.side === team && (s.since ?? s.t) > start && s.t < end &&
-      selected.every(p => p.t !== s.t));
-    if (shot) selected.push({ t: shot.t, text: eventText(shot, side, size) });
-  }
-  const changes = run.slice(1).map((r, i) => {
+function transitions(run: Read[]) {
+  return run.slice(1).map((r, i) => {
     const prev = run[i];
     const score = 3 * Number(prev.access !== r.access) + 2 * Number(prev.cover !== r.cover) +
       Number(!!r.role && !!prev.role && prev.role !== r.role) + Number(Math.abs(prev.depth - r.depth) > 900);
     return { r, score };
   }).sort((a, b) => b.score - a.score);
+}
+
+// A standalone highlight looks back from the event that made it noteworthy.
+function clip(reads: Read[], id: string, side: Side, size: number, shots: Marker[],
+  marker: Marker): Sequence | undefined {
+  const end = marker.t;
+  const run = reads.filter(r => r.t >= end - horizon && r.t <= end);
+  if (run.length < 4 || end - run[0].t < 4000) return;
+  const start = run[0].t;
+  const selected: Step[] = [{ t: start, text: describe(run[0], size) }];
+  for (const team of [side, 1 - side]) {
+    const shot = shots.findLast(s => s.side === team && (s.since ?? s.t) > start && s.t < end &&
+      selected.every(p => p.t !== s.t));
+    if (shot) selected.push({ t: shot.t, text: eventText(shot, side, size) });
+  }
+  const changes = transitions(run);
   for (const { r, score } of changes) {
     if (selected.length >= 5 || !score) break;
     if (end - r.t < 700 || selected.some(p => Math.abs(p.t - r.t) < 1200)) continue;
@@ -230,27 +224,101 @@ function clip(reads: Read[], id: string, side: Side, size: number, shots: Marker
   }
   if (selected.length < 2) {
     const middle = run[Math.floor(run.length / 2)];
-    if (!marker && !changes[0]?.score) return;
     selected.push({ t: middle.t, text: describe(middle, size) });
   }
-  const last = run.at(-1)!;
-  selected.push({ t: end, text: marker ? eventText(marker, side, size) : describe(last, size) });
-  const own = marker?.side === side;
-  const title = !marker ? "How the play developed" : marker.kind === "goal"
+  selected.push({ t: end, text: eventText(marker, side, size) });
+  const own = marker.side === side;
+  const title = marker.kind === "goal"
     ? own ? "Before your side scored" : "Before the other side scored"
     : marker.kind === "shot" ? own ? "Building a shot" : "Facing a shot"
       : own ? "Keeping pressure up" : "Defending under pressure";
-  return { end, lesson: lesson(decision ?? changes[0]?.r ?? run[0], size, run), playerId: id, start,
+  return { end, lesson: lesson(changes[0]?.r ?? run[0], size), playerId: id, start,
     steps: selected.sort((a, b) => a.t - b.t), title };
+}
+
+// A decision has two independent windows. A shot or a change of pressure
+// belongs in the timeline, but only a break in measured play ends the view.
+function decisionClip(reads: Read[], index: number, phase: Phase, id: string, side: Side,
+  size: number, sampleMs: number): Sequence {
+  const decisionAt = reads[index].t;
+  let first = index, last = index;
+  while (first > 0 && decisionAt - reads[first - 1].t <= horizon) first--;
+  while (last + 1 < reads.length && reads[last + 1].t - decisionAt <= horizon) last++;
+  const start = reads[first].t;
+  const goal = phase.goal && phase.goal.t - decisionAt <= horizon ? phase.goal : undefined;
+  const end = goal?.t ?? reads[last].t;
+
+  // Do not backdate a settled role to a moment when the player had only
+  // just changed places. Even the decision itself uses past dwell only.
+  const dwell = Math.max(700, 2 * sampleMs);
+  let entered = start;
+  const run = reads.slice(first, last + 1).map((r, i, raw) => {
+    if (i && r.role !== raw[i - 1].role) entered = r.t;
+    return r.t - entered >= dwell ? r : { ...r, role: undefined };
+  });
+  const pivot = index - first, decision = run[pivot];
+  const selected = new Map<number, string>();
+  const add = (t: number, text: string) => selected.set(t, [selected.get(t), text].filter(Boolean).join(" "));
+
+  // Select each half separately so a busy finish cannot displace the
+  // build-up. A delayed shot counter that straddles the decision cannot
+  // tell us whether the shot came before or after it.
+  function highlights(part: Read[], until: number, after: boolean) {
+    const limit = selected.size + 3;
+    for (const team of [side, 1 - side]) {
+      const shot = phase.shots.findLast(s => s.side === team && (s.since ?? s.t) >= part[0].t &&
+        s.t <= until && (!after || s.t > decisionAt));
+      if (shot) add(shot.t, eventText(shot, side, size));
+    }
+    const spell = pressure(part, side).at(-1);
+    if (spell) add(spell.t, eventText(spell, side, size));
+    for (const { r, score } of transitions(part)) {
+      if (!score || selected.size >= limit) break;
+      if ([...selected.keys()].every(t => Math.abs(t - r.t) >= 1200)) add(r.t, describe(r, size));
+    }
+  }
+
+  if (start < decisionAt) add(start, describe(run[0], size));
+  add(decisionAt, describe(decision, size));
+  highlights(run.slice(0, pivot + 1), decisionAt, false);
+  if (end > decisionAt) {
+    if (!goal) add(end, describe(run.at(-1)!, size));
+    highlights(run.slice(pivot), end, true);
+    if (goal) add(end, eventText(goal, side, size));
+  }
+  const steps = [...selected].sort(([a], [b]) => a - b).map(([t, text]) => ({
+    t, text: (t < decisionAt ? "Build-up" : t === decisionAt ? "Decision" : "Afterward") + " · " + text,
+  }));
+  return { decisionAt, end, lesson: lesson(decision, size), playerId: id, start, steps,
+    title: "The play around your decision" };
+}
+
+// Role and last-defender examples have a short evidence panel. Keep their
+// measured immediate result intact and append one later observation, if any.
+type Example = { playerId: string; t: number; evidence: NonNullable<WalkthroughSuggestion["evidence"]> };
+function laterEvidence(example: Example, phase: Phase, reads: Read[], index: number, side: Side, size: number) {
+  const from = example.t + 3000, until = example.t + horizon;
+  const goal = phase.goal && phase.goal.t <= until ? phase.goal : undefined;
+  const shot = phase.shots.find(s => (s.since ?? s.t) > from && s.t <= until);
+  const event = goal ?? shot;
+  let last = index;
+  while (last + 1 < reads.length && reads[last + 1].t <= until) last++;
+  const at = event?.t ?? reads[last].t;
+  if (at <= from) return;
+  const text = event ? eventText(event, side, size) : accessText[reads[last].access];
+  const elapsed = Math.round((at - example.t) / 100) / 10;
+  const later = `After ${elapsed} s, ${text[0].toLowerCase()}${text.slice(1)}`;
+  example.evidence.after = [example.evidence.after, later].filter(Boolean).join(" ");
 }
 
 // The timeline owns these annotations. Never use an eventual score to
 // reclassify the original choice, its short result, or the recommended route.
 export function reviewSequences(players: Player[], frames: Frame[], events: Event[], size: number | null,
-  sampleMs: number, samples: MatchSample[], suggestions: WalkthroughSuggestion[], historyOnly: boolean): Sequence[] {
+  sampleMs: number, samples: MatchSample[], suggestions: WalkthroughSuggestion[], historyOnly: boolean,
+  examples: Example[] = []): Sequence[] {
   for (const sample of samples) for (const observation of sample.observations) delete observation.followUp;
   if (!historyOnly) for (const note of suggestions) delete note.sequence;
-  if (!validRoleSize(size) || !(sampleMs > 0 && sampleMs <= 1000) || frames.length < 4) return [];
+  if (!validRoleSize(size) || !(sampleMs > 0 && sampleMs <= 1000) || frames.length < 2) return [];
   const roster = new Map(players.map(p => [p.id, p]));
   if (roster.size !== players.length || frames.some((f, i) => i && f.t <= frames[i - 1].t)) return [];
   const runs = phases(frames, [...events].sort((a, b) => a.t - b.t), roster, size, sampleMs);
@@ -260,11 +328,23 @@ export function reviewSequences(players: Player[], frames: Frame[], events: Even
     const observations = samples.find(s => s.playerId === id)?.observations ?? [];
     if (historyOnly && !observations.length) continue;
     const notes = suggestions.filter(s => s.playerId === id);
+    const clipsForPlayer = examples.filter(e => e.playerId === id);
     const highlights: { clip: Sequence; priority: number }[] = [];
     for (const phase of runs) {
       if (!phase.frames[0].cars.some(c => c.id === id)) continue;
+      const short = phase.frames.at(-1)!.t - phase.frames[0].t < 3000;
+      if (short && (historyOnly || !notes.length)) continue;
       const reads = phase.frames.map(f => read(f, roster, size, id, side));
-      const times = new Set(reads.map(r => r.t));
+      const times = new Map(reads.map((r, i) => [r.t, i]));
+      if (!historyOnly) for (const note of notes) {
+        const index = times.get(note.t);
+        if (index !== undefined) note.sequence = decisionClip(reads, index, phase, id, side, size, sampleMs);
+      }
+      if (short) continue;
+      if (!historyOnly) for (const example of clipsForPlayer) {
+        const index = times.get(example.t);
+        if (index !== undefined) laterEvidence(example, phase, reads, index, side, size);
+      }
       const spells = pressure(reads, side);
       for (const observation of observations) {
         if (!times.has(observation.t)) continue;
@@ -275,17 +355,9 @@ export function reviewSequences(players: Player[], frames: Frame[], events: Even
       stableRoles(reads, sampleMs);
       const markers = [...(phase.goal ? [phase.goal] : []), ...phase.shots, ...spells];
       for (const marker of markers) {
-        const sequence = clip(reads, id, side, size, phase.shots, marker.t, marker);
+        const sequence = clip(reads, id, side, size, phase.shots, marker);
         if (sequence) highlights.push({ clip: sequence, priority: marker.kind === "goal" ? 3 :
           marker.kind === "shot" ? 2 : 1 });
-      }
-      for (const note of notes) {
-        if (!times.has(note.t)) continue;
-        const marker = markers.find(m => m.t > note.t && m.t <= note.t + horizon &&
-          (m.kind !== "shot" || (m.since ?? m.t) >= note.t));
-        const end = marker?.t ?? reads.find(r => r.t >= note.t + 8000)?.t ?? reads.at(-1)!.t;
-        const sequence = clip(reads, id, side, size, phase.shots, end, marker, note.t);
-        if (sequence) note.sequence = sequence;
       }
     }
     const chosen: Sequence[] = [];

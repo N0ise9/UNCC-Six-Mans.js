@@ -20,6 +20,8 @@ Run `/rl analytics` in a stats-enabled Discord server or choose **Open server an
 
 Open **Match walkthrough** to review an indexed match from anyone in the server. Pick the recording by Eastern date and time, then play or scrub through the synchronized overhead and 3D fields. Select an event above the timeline to jump to it. Select a coaching marker below it to see what a linked player could try and preview the projected movement on both fields. The walkthrough shows the cars, ball and height measurements available in that recording.
 
+For a coaching marker, Norm can review up to 15 seconds before the decision and another 15 seconds afterward. A teammate moving up or a defender turning away can change your options. The later steps show what happened next. A goal against you does not prove the decision was wrong. You can also ask `/norm` about the elapsed time shown in the walkthrough.
+
 Syncing a companion with Discord lets that server see your name and coaching in games other members record from then on. A player who has never synced to that server appears anonymously. Older recordings can gain names when the original replay is still available for the companion to read again.
 
 Open **Play style → Spacing and rotation** to see a linked player's teammate spacing, distance to the nearest opponent, and time as the deepest defender across their matches. **Include other cars in match analysis** is on by default and requires both automatic replay saving and automatic import. Unlinked players contribute match context and stay anonymous.

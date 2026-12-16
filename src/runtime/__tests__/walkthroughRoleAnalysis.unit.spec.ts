@@ -73,11 +73,14 @@ describe("match-wide role decisions", () => {
       const check = measuredPlay(play, events, current, 2, 500);
       const scene = check.at(2, "a", 0, [{ t: 36300, score: null, detail: "Recorded touch" }]);
       expect(scene.evidence.after).toBeUndefined();
-      expect(scene.space || scene.intervention || scene.opponentRetreat).toBe(false);
+      // Missing later data limits the outcome. Only a missing earlier
+      // observation or an untracked participant invalidates the opening.
+      expect(scene.space).toBe(kind !== "untracked");
+      expect(scene.opponentRetreat).toBe(kind !== "untracked");
       expect(check.at(3, "a", 0).evidence.before).toBeUndefined();
     }
   });
-  it("updates a last-back example when the player reaches the ball and the attacker retreats", () => {
+  it("reports a later recovery separately from the earlier last-back decision", () => {
     const play = collection(1);
     play[0].ball = [0, -1970, 93];
     play[0].cars[0].p[1] = -3350;
@@ -90,9 +93,14 @@ describe("match-wide role decisions", () => {
     }
     const example = reviewLastBack(players, play, [], 2, 500)[0].examples[0];
     expect(example).toMatchObject({ decision: "challenge", t: 35000 });
-    expect(example.evidence.after).toBeTruthy();
-    expect(example.alternative).toMatch(/upfield/);
-    expect(example.guide).toBeUndefined();
+    expect(example.evidence.after).toMatch(/space to take the ball upfield/);
+    expect(example.alternative).toMatch(/Block an immediate shot/);
+    expect(example.guide?.label).toBe("Goal-side cover");
+    for (const f of play.slice(1)) f.cars[2].p[0] = 300;
+    const contested = reviewLastBack(players, play, [], 2, 500)[0].examples[0];
+    expect(contested.evidence.after).not.toMatch(/space to take the ball upfield/);
+    expect(contested.alternative).toBe(example.alternative);
+    expect(contested.guide).toEqual(example.guide);
   });
   it("counts solo possessions without inventing teammate decisions or rotation handoffs", () => {
     const duels = frames.map(f => ({ ...f, cars: f.cars.filter(c => ["a", "x"].includes(c.id)) }));

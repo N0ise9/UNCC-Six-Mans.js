@@ -423,12 +423,21 @@ export class WalkthroughTimeline {
     const evidence = [...events, ...this.shotIntervals];
     const samples = standard && (observe || !historyOnly)
       ? learnMatch(players, frames, evidence, teamSize, this.sampleMs, touchQuality) : [];
-    const sequences = standard
-      ? reviewSequences(players, frames, evidence, teamSize, this.sampleMs, samples, suggestions, historyOnly) : [];
+    const lastBack = standard && !historyOnly
+      ? reviewLastBack(players, frames, events, teamSize, this.sampleMs, touchQuality) : [];
+    const roleAnalysis = standard && !historyOnly
+      ? analyzeRoleDecisions(players, frames, events, roles, teamSize, this.sampleMs, touchQuality) : [];
+    const examples = [
+      ...lastBack.flatMap(r => r.examples.map(({ t, evidence }) => ({ evidence, playerId: r.playerId, t }))),
+      ...roleAnalysis.flatMap(r => r.groups.flatMap(g => g.examples.map(({ t, evidence }) =>
+        ({ evidence, playerId: r.playerId, t })))),
+    ];
+    const sequences = standard ? reviewSequences(players, frames, evidence, teamSize, this.sampleMs,
+      samples, suggestions, historyOnly, examples) : [];
     if (standard && !historyOnly) inspect?.(frames, evidence);
     if (observe && (standard || (missingArena && !this.nonstandardArena))) {
+      if (samples.length) attachDecisionStates(players, frames, teamSize, samples, evidence, this.sampleMs);
       if (historyOnly && samples.length) {
-        attachDecisionStates(players, frames, teamSize, samples);
         // A single anonymous summary covers the field, even with multiple linked players.
         const motion = learnMotion(players, frames, evidence, teamSize, this.sampleMs);
         if (motion) samples[0].motion = motion;
@@ -447,12 +456,10 @@ export class WalkthroughTimeline {
       // original compact playback format for the relay and older clients.
       frames: frames.map(f => ({ ...f, cars: f.cars.map(({ id, p, boost }) =>
         boost === undefined ? { id, p } : { boost, id, p }) })),
-      lastBack: standard && !historyOnly
-        ? reviewLastBack(players, frames, events, teamSize, this.sampleMs, touchQuality) : [],
+      lastBack,
       pads: standard ? standardPads : [...this.observedPads.values()],
       players,
-      roleAnalysis: historyOnly ? [] :
-        analyzeRoleDecisions(players, frames, events, roles, teamSize, this.sampleMs, touchQuality),
+      roleAnalysis,
       roles,
       sampleMs: this.sampleMs,
       sequences,

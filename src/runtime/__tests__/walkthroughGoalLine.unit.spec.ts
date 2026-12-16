@@ -21,10 +21,11 @@ it("rechecks the path through a first player touch at 0:36 as the closest defend
       { id: "a", p: [2001,-3361,169] }, { id: "b", p: [-3434,-3211,67] },
       { id: "x", p: [342,-2735,43] }, { id: "y", p: [2773,-718,17] }], t: 38000 },
   ];
-  const notes = analyzeWalkthrough(roster, frames, [], true, 2, [{
+  const read = (nextTeam: 0 | 1) => analyzeWalkthrough(roster, frames, [], true, 2, [{
     average: null, observed: 1, playerId: "a", scored: 0,
-    touches: [{ detail: "Touch", nextTeam: 1, score: null, t: 35790 }],
+    touches: [{ detail: "Touch", nextTeam, score: null, t: 35790 }],
   }]);
+  const notes = read(1);
   expect(notes).toHaveLength(1);
   expect(notes[0]).toMatchObject({
     context: { role: "first" },
@@ -33,20 +34,32 @@ it("rechecks the path through a first player touch at 0:36 as the closest defend
     options: [], t: 36000, title: "Take the space with the ball",
   });
   expect(notes[0].roleWorkup?.first?.compare).toContain("upfield");
+  // The turnover belongs in the review. Seeing a different next touch or
+  // the same defender turning back in does not change the read at 0:36.
+  frames[2].cars[2].p[0] = 1200;
+  const [other] = read(0);
+  expect(other.title).toBe(notes[0].title);
+  expect(other.roleWorkup).toEqual(notes[0].roleWorkup);
+  expect(other.evidence?.after).not.toEqual(notes[0].evidence?.after);
+  expect(notes[0].recordedChoice).toMatch(/opponent made the next touch/i);
+  expect(other.recordedChoice).toMatch(/your side made the next touch/i);
 });
 
-it("requires continuing danger, an uncovered net and enough time to reach the suggested position", () => {
-  const cover = (x: number, wide = false, keeper = false) => {
-    const frames = [-1550, -2350, -3550, -4750].map((y, i): Frame => ({
-      ball: [wide && i >= 2 ? 1500 : 0, y, 93],
+it("requires an incoming shot, an uncovered net and enough time to reach the suggested position", () => {
+  const cover = (x: number, wideAt = Infinity, keeper = false, start = -1150) => {
+    const frames = [start, -2350, -3550, -4750].map((y, i): Frame => ({
+      ball: [i >= wideAt ? 1500 : 0, y, 93],
       cars: [{ id: "a", p: [x,-3200,17] }, { id: "b", p: [0, keeper ? -4700 : 1900,17] },
         { id: "x", p: [2600,300,17] }, { id: "y", p: [-1600,800,17] }],
       t: i * 1000,
     }));
-    return analyzeWalkthrough(roster, frames, [], true, 2).some(n => n.tactic === "cover");
+    return analyzeWalkthrough(roster, frames, [], true, 2).some(n => n.tactic === "cover" && n.t === 1000);
   };
   expect(cover(1300)).toBe(true);
-  expect(cover(1300, true)).toBe(false);
-  expect(cover(1300, false, true)).toBe(false);
+  expect(cover(1300, 1)).toBe(false);
+  expect(cover(1300, 2)).toBe(true);
+  expect(cover(1300, Infinity, true)).toBe(false);
+  // A later speed increase cannot convert a 3.46 s approach into an imminent shot.
+  expect(cover(1300, Infinity, false, -1550)).toBe(false);
   expect(cover(3950)).toBe(false);
 });

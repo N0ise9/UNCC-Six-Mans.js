@@ -24,6 +24,7 @@ describe("manual training preparation", () => {
     expect(row.motion.rows.length).toBeGreaterThan(0);
     expect(row.observations.length).toBeGreaterThan(0);
     expect(row.observations.every(o => o.state?.length === 11)).toBe(true);
+    expect(row.observations.some(o => o.buildup?.length === 6)).toBe(true);
     expect(row).toMatchObject({ at: game.startedAt, duration: 64000, fileHash: digest, size: 1 });
     const saved = JSON.stringify(row);
     expect(saved).not.toMatch(/private|seat-|playerId|players|frames|cars|arena|matchId|Stadium/);

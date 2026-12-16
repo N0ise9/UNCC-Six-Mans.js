@@ -162,6 +162,13 @@ const onGround = (p: Point) => p[2] !== null && p[2] < 220;
 // All perspectives refer to the same play. Once the player has room to take
 // the ball forward, even a last defender should reassess the old cover lane.
 function inContext(tip: RoleTip, role: ReplayRole, scene: Situation | undefined, closeControl: boolean): RoleTip {
+  const read = tacticalRead(tip, role, scene, closeControl);
+  const caution = scene?.buildup?.caution;
+  if (!caution || read.advanced?.includes(caution)) return read;
+  return { ...read, advanced: [caution, read.advanced].filter(Boolean).join(" ") };
+}
+
+function tacticalRead(tip: RoleTip, role: ReplayRole, scene: Situation | undefined, closeControl: boolean): RoleTip {
   if (!scene) return tip;
   if (scene.adjustment) {
     const { advanced, compare, cue, title } = scene.adjustment;
@@ -172,7 +179,7 @@ function inContext(tip: RoleTip, role: ReplayRole, scene: Situation | undefined,
     return {
       advanced: "Watch which side of the goal your teammate can cover. Leave their route clear.",
       compare: "Block the shot if you are closest. If a teammate can reach it, be ready for the rebound.",
-      cue: "The ball kept moving toward your goal.",
+      cue: "The ball was on a line toward your goal.",
       title: "Cover the shot or the rebound?",
     };
   }
@@ -186,7 +193,7 @@ function inContext(tip: RoleTip, role: ReplayRole, scene: Situation | undefined,
       advanced,
       compare: "Follow the ball upfield while you have space. Check where the next challenge can come from.",
       cue: scene.opponentRetreat ? "The nearest challenger backed off as you reached the ball."
-        : "You had room to play the ball before an opponent could get close.",
+        : "You were close to the ball and the nearest opponent left you room.",
       decision: "control",
       title: "Take the space with the ball",
     };
@@ -280,7 +287,7 @@ export function explainRoles(frame: WalkthroughCoachFrame, roster: Roster, id: s
   const defendShot: RoleTip = {
     advanced: "Match the angle of the ball. Keep your wheels down for a low block until the touch forces a jump.",
     compare: "Get between the ball and the open part of your net. If a shot is coming, block it now.",
-    cue: scene?.threat ? "The ball kept moving toward your goal."
+    cue: scene?.threat ? "The ball was on a line toward your goal."
       : "The ball is close to the middle of your goal and an opponent is within reach.",
     decision: contested ? "contest" : contain ? "contain" : undefined,
     title: "Can you block the shot?",

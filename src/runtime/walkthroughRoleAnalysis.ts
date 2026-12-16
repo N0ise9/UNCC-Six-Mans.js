@@ -132,7 +132,7 @@ export function analyzeRoleDecisions(players: WalkthroughCoachPlayer[], frames: 
       while (k < row.spans.length && row.spans[k].end <= t) k++;
       while (m < ordered.length && ordered[m].t <= frames[i-pre].t) m++;
       const span = row.spans[k], start = snapshots[i];
-      if (!span || span.t > frames[i-pre].t || !start) continue;
+      if (!span || span.t > frames[i-pre].t || !start || t - span.t < Math.max(700, sampleMs * 2)) continue;
       const role = span.role;
       if ((teamSize === 1) !== (role === "solo") || teamSize === 2 && role === "support") continue;
       const scenario = identify(start,role,sign);
@@ -265,22 +265,22 @@ export function reviewLastBack(
           : "An opponent was near the ball and you were the only player covering the goal.";
         const scene = play.at(i, p.id, team, touches);
         const evidence = scene.evidence;
-        // A step toward the ball can be the start of a useful possession.
-        // Keep the observed movement, but retire the earlier defensive pin.
+        // A later win of the ball is a consequence. Never replace the initial
+        // defensive read with advice from a later position or a different role.
         const follow = play.at(end, p.id, team, touches);
-        if (follow.space || !scene.threat && (scene.intervention || scene.opponentRetreat || scene.relieved)) {
-          const read = follow.space
-            ? explainRoles(frames[end], roster, p.id, team, teamSize, follow)?.last
-            : explainRoles(frame, roster, p.id, team, teamSize, scene)?.last;
+        if (follow.space && !scene.space)
+          evidence.after = [evidence.after, "You then had space to take the ball upfield."].filter(Boolean).join(" ");
+        if (!scene.threat && (scene.intervention || scene.opponentRetreat || scene.relieved)) {
+          const read = explainRoles(frame, roster, p.id, team, teamSize, scene)?.last;
           if (read) {
             report.examples.push({
               advanced: read.advanced ?? "",
               alternative: read.compare,
-              cue: lead + (follow.space ? " Then " + read.cue[0].toLowerCase() + read.cue.slice(1) : " " + read.cue),
+              cue: lead + " " + read.cue,
               decision,
               evidence,
               t: frame.t,
-              tradeoff: follow.space ? "A long touch can give a returning defender time to cut in."
+              tradeoff: scene.space ? "A long touch can give a returning defender time to cut in."
                 : "Following too early can leave a clear route to your goal.",
             });
             continue;

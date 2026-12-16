@@ -41,6 +41,29 @@ function match(): Parameters<typeof coachingDigest>[0] {
   };
 }
 
+function trackedMatch() {
+  const report = match();
+  report.suggestions = [];
+  report.players = [
+    { id: playerId, name: "private name", team: 0, linked: true, tracked: true },
+    { id: other, name: "private teammate", team: 0, linked: true, tracked: true },
+    ...["a", "b"].map(id => ({ id, name: "unknown", team: 1 as const, linked: false, tracked: true })),
+  ];
+  report.frames = Array.from({ length: 35 }, (_, i) => {
+    const y = -1700 + (i - 17) * 90;
+    return {
+      t: 19000 + i * 1000, ball: [0, y, 93],
+      cars: [
+        { id: playerId, p: [0, y - 200, 17] },
+        { id: other, p: [1200, -3900, 17] },
+        { id: "a", p: [i < 17 ? 500 : 1100, -1700, 17] },
+        { id: "b", p: [0, 2500, 17] },
+      ],
+    };
+  });
+  return report;
+}
+
 describe("walkthrough evidence for /norm", () => {
   it("keeps the player's own evidence and separates a learned comparison from the local forecast", () => {
     const report = match();
@@ -99,10 +122,94 @@ describe("walkthrough evidence for /norm", () => {
       cue: expect.stringMatching(/backed off/), evidence: { before: expect.any(String), after: expect.any(String) },
     }]);
     report.frames[2].cut = true;
-    expect(coachingDigest(report, playerId, 36)?.moments).toEqual([]);
+    const cut = coachingDigest(report, playerId, 36)!.moments[0];
+    expect(cut.title).toBe(result.moments[0].title);
+    expect(cut.cue).toBe(result.moments[0].cue);
+    expect(cut.evidence?.after).toBeUndefined();
+    expect(cut.sequence?.after).toEqual([]);
     report.frames[2].cut = undefined;
     report.frames[0].cars.pop();
     expect(coachingDigest(report, playerId, 36)?.moments).toEqual([]);
+  });
+
+  it("looks up the requested second before a neighboring highlight and keeps both sides of the play", () => {
+    const report = trackedMatch();
+    report.suggestions = [note({ t: 37000, insight: { reference } })];
+    const evidence = [
+      { t: 25000, label: "Shot", playerId: "a" }, { t: 46000, label: "Shot", playerId },
+    ];
+    const result = coachingDigest(report, playerId, 36, report.frames, evidence)!;
+    expect(result.moments).toHaveLength(1);
+    const moment = result.moments[0], sequence = moment.sequence!;
+    expect(moment.elapsedSeconds).toBe(36);
+    expect(moment.reference).toBeUndefined();
+    expect(sequence.before[0].elapsedSeconds).toBe(21);
+    expect(sequence.before).toContainEqual({ elapsedSeconds: 25, text: "The other team took a shot." });
+    expect(sequence.decision).toEqual([{ elapsedSeconds: 36, text: expect.stringMatching(/^The ball/) }]);
+    expect(sequence.after).toContainEqual({ elapsedSeconds: 46, text: "Your team took a shot." });
+    expect(sequence.after.at(-1)?.elapsedSeconds).toBe(51);
+    expect(result.sequence).toBeUndefined();
+    expect(JSON.stringify(result)).not.toMatch(/private|handle|unknown|Build-up ·|Decision ·|Afterward ·/);
+    expect(report.suggestions[0].sequence).toBeUndefined();
+  });
+
+  it("uses the measured buildup at an unmarked time even when later samples cannot confirm a role span", () => {
+    const report = trackedMatch();
+    report.frames = report.frames.filter(f => f.t <= 36000);
+    report.roles = [];
+    const moment = coachingDigest(report, playerId, 36)!.moments[0];
+    expect(moment).toMatchObject({ elapsedSeconds: 36, role: "first", title: "Take the space with the ball" });
+    expect(moment.sequence?.before[0].elapsedSeconds).toBe(21);
+    expect(moment.sequence?.after).toEqual([]);
+  });
+
+  it("does not infer advice from a paused or frozen lead-in, or use a later challenge to choose a cue", () => {
+    const report = trackedMatch();
+    const read = () => coachingDigest(report, playerId, 36)!.moments[0];
+    const first = read();
+    report.frames[18].cars[2].p = [100, -1610, 17];
+    report.frames[18].ball = [0, -2400, 93];
+    const changed = read();
+    expect([changed.title, changed.cue, changed.compare]).toEqual([first.title, first.cue, first.compare]);
+    expect(changed.evidence?.after).not.toBe(first.evidence?.after);
+    report.events.push({ t: 18000, label: "Pause" });
+    expect(read()).toBeUndefined();
+    report.suggestions = [note()];
+    expect(read().sequence).toBeUndefined();
+    report.suggestions = [];
+    report.events = [];
+    report.frames[16] = { ...report.frames[17], t: 35000 };
+    expect(read()).toBeUndefined();
+  });
+
+  it("keeps separate windows for each example and never substitutes an unrelated highlight", () => {
+    const report = trackedMatch();
+    report.suggestions = [
+      note({ insight: { reference, forecast: reference } }),
+      note({ t: 43000, title: "Switch sides", roleWorkup: undefined, insight: { reference } }),
+    ];
+    report.sequences = [{ playerId, title: "Unrelated", start: 1000, end: 2000,
+      lesson: "Other decision", steps: [{ t: 1000, text: "Earlier." }] }];
+    const result = coachingDigest(report, playerId)!;
+    expect(result.moments.map(m => m.sequence?.decision[0].elapsedSeconds)).toEqual([36, 43]);
+    expect(result.sequence).toBeUndefined();
+    expect(JSON.stringify(result).split(reference)).toHaveLength(2);
+  });
+
+  it("reserves the full focused window before allocating space to history or secondary decisions", () => {
+    const report = match();
+    report.learning[0].focus = "Older advice. ".repeat(300);
+    const text = "Complete observation. ".repeat(6);
+    const steps = [21, 25, 28, 31, 36, 40, 43, 47, 51].map(t => ({ t: t * 1000, text: t + " " + text }));
+    report.suggestions = [note({ insight: { reference }, sequence: {
+      playerId, title: "Focused", start: 21000, end: 51000, decisionAt: 36000, steps, lesson: "Generic lesson",
+    } }), note({ t: 78000, title: "Second", roleWorkup: undefined, detail: "Other cue. ".repeat(400) })];
+    const result = coachingDigest(report, playerId)!;
+    expect(result.moments).toHaveLength(1);
+    const { before, decision, after } = result.moments[0].sequence!;
+    expect([...before, ...decision, ...after]).toEqual(steps.map(s => ({ elapsedSeconds: s.t / 1000, text: s.text })));
+    expect(result.moments[0].reference).toBe(reference);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(6144);
   });
 
   it("preserves team adaptations and simulated alternatives without exposing the projected route", () => {
@@ -134,6 +241,12 @@ describe("walkthrough evidence for /norm", () => {
       recordedChoice: "advancedWithBall", observedFollowUp: { outcome: "ballAdvanced", seconds: 2.2 }, ...advice,
     }]);
     expect(coachingDigest(report, playerId, 5)?.moments).toEqual([]);
+    const tracked = trackedMatch();
+    tracked.roleAnalysis = report.roleAnalysis;
+    const clip = coachingDigest(tracked, playerId)?.moments[0];
+    expect(clip?.observedFollowUp?.seconds).toBe(2.2);
+    expect(clip?.sequence?.before[0].elapsedSeconds).toBe(21);
+    expect(clip?.sequence?.after.at(-1)?.elapsedSeconds).toBe(51);
     report.standardPitch = false;
     report.learning[0].currentSummary = "Two saves in the measured period.";
     const sparse = coachingDigest(report, playerId)!;

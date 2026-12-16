@@ -2,6 +2,7 @@ import type {
   Point, WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughCoachPlayer,
 } from "./walkthroughCoaching";
 import { contactDistance } from "./walkthroughPressure";
+import { readBuildup } from "./walkthroughBuildup";
 import { readSituation } from "./walkthroughSituation";
 import type { TouchReview } from "./walkthroughTouches";
 
@@ -39,8 +40,20 @@ export function validStep(prior: WalkthroughCoachFrame, frame: WalkthroughCoachF
 // measured history, no follow-through, or neither, even inside a long game.
 export function measuredPlay(frames: WalkthroughCoachFrame[], events: WalkthroughCoachEvent[], roster: Roster,
   size: number, sampleMs: number) {
-  const stops = events.filter(e => phaseBoundary.test(e.label)).map(e => e.t).sort((a, b) => a - b);
-  const valid = frames.map(f => fullRoster(f, roster, size));
+  // A valid track may still show a countdown, pause or frozen picture. Build
+  // the active steps once for both the lookback and the consequence window.
+  const ordered = events.filter(e => phaseBoundary.test(e.label)).sort((a, b) => a.t - b.t);
+  const stops = ordered.map(e => e.t);
+  let marker = 0, paused = false;
+  const inactive = frames.map(frame => {
+    while (marker < ordered.length && ordered[marker].t <= frame.t) {
+      const { label } = ordered[marker++];
+      if (/pause|countdown/i.test(label)) paused = true;
+      if (/kickoff|round start|play resumed|unpause/i.test(label)) paused = false;
+    }
+    return paused;
+  });
+  const valid = frames.map((f, i) => !inactive[i] && fullRoster(f, roster, size));
   let stop = 0;
   const linked = frames.map((frame, i) => {
     const prior = frames[i - 1];
@@ -48,13 +61,27 @@ export function measuredPlay(frames: WalkthroughCoachFrame[], events: Walkthroug
     while (stop < stops.length && stops[stop] <= prior.t) stop++;
     return (stop === stops.length || stops[stop] > frame.t) && validStep(prior, frame, sampleMs);
   });
-  function at(i: number, id: string, side: 0 | 1, touches: TouchReview["touches"] = []) {
+  const playing = frames.map((frame, i) => {
+    if (!linked[i]) return false;
+    const prior = frames[i - 1], ball = frame.ball!;
+    if (contactDistance(prior.ball!, ball) >= 20) return true;
+    if (Math.hypot(ball[0], ball[1]) < 150 && ball[2]! < 130) return false;
+    return frame.cars.some(car => contactDistance(car.p, prior.cars.find(c => c.id === car.id)!.p) >= 2);
+  });
+  const buildup = (i: number, id: string, side: 0 | 1) => readBuildup(frames, playing, roster, i, id, side);
+  function at(i: number, id: string, side: 0 | 1, touches: TouchReview["touches"] = [], activeOnly = false) {
     const t = frames[i].t;
+    const steps = activeOnly ? playing : linked;
     let start = i, end = i;
-    while (linked[start] && t - frames[start - 1].t <= 2200) start--;
-    while (linked[end + 1] && frames[end + 1].t - t <= 2200) end++;
+    while (steps[start] && t - frames[start - 1].t <= 2200) start--;
+    while (steps[end + 1] && frames[end + 1].t - t <= 2200) end++;
     const hits = touches.filter(h => h.t >= frames[start].t && h.t <= frames[end].t);
-    return readSituation(frames.slice(start, end + 1), t, roster, id, side, size, hits);
+    const scene = readSituation(frames.slice(start, end + 1), t, roster, id, side, size, hits);
+    scene.buildup = buildup(i, id, side);
+    if (scene.buildup?.evidence) {
+      scene.evidence.before = [scene.buildup.evidence, scene.evidence.before].filter(Boolean).join(" ");
+    }
+    return scene;
   }
-  return { at, linked, stops };
+  return { at, buildup, inactive, linked, playing, stops };
 }

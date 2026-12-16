@@ -18,6 +18,14 @@ const sample = (source: TrainingSource, count = 12, overrides: Partial<Observati
   history(count, overrides).map(g => ({ ...g, source }));
 
 describe("independent gameplay references", () => {
+  it("excludes the opposite buildup, while still accepting older summaries without the extra context", () => {
+    const open: Position = { ...position, buildup: [15, 1, 1, 0, 1, 0] };
+    const model = proReference(history(12, { buildup: open.buildup }), 3, now);
+    expect(model.compare({ ...position, buildup: [15, -1, 1, 0, 0, 1] })).toBeUndefined();
+    expect(model.compare(open)).toBeDefined();
+    expect(proReference(history(), 3, now).compare(open)).toBeDefined();
+  });
+
   it("never pools decisions across reference groups and only treats missing labels as legacy pro games", () => {
     const mixed = [...sample("ssl", 11), ...sample("elite", 11), ...sample("pro", 6), ...history(5)];
     expect(compare(mixed)).toBeUndefined();

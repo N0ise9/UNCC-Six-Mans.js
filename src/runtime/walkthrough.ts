@@ -438,7 +438,7 @@ async function historyInventory(pool: Database, guild: string, reviewId?: string
       JOIN members m ON m.id=r.member_id AND m.link=r.link GROUP BY a.id
     )
     SELECT c.*,CASE WHEN v.rev IS NOT NULL
-      THEN md5(concat_ws('/','model2',v.rev,c.started_at,c.duration_ms,c.team_size,c.source))
+      THEN md5(concat_ws('/','model3',v.rev,c.started_at,c.duration_ms,c.team_size,c.source))
       END AS revision FROM catalog c LEFT JOIN versions v ON v.id=c.id ORDER BY started_at DESC,id`, [guild]);
   if (await hasLearningTable(pool)) {
     legacy.delete(pool);
@@ -540,7 +540,7 @@ async function reviewMatch(pool: Database, guild: string, id: string, audience: 
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);
-  return { identities, measured: data.measured, report: { ...report, learning } };
+  return { evidence: data.evidence, identities, measured: data.measured, report: { ...report, learning } };
 }
 
 export async function buildWalkthroughMatch(pool: Database, guild: string, id: string) {
@@ -590,5 +590,5 @@ export async function readCoachingMatch(pool: Database, guild: string, discordId
   if (!review || (teamSize !== undefined && teamSize !== review.report.teamSize)) return null;
   const player = [...review.identities].find(([, member]) => member === target.member);
   if (!player) return null;
-  return coachingDigest(review.report, player[0], atSeconds, review.measured) ?? null;
+  return coachingDigest(review.report, player[0], atSeconds, review.measured, review.evidence) ?? null;
 }

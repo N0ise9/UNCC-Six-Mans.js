@@ -46,6 +46,111 @@ function outcome(frames: Frame[], events: Event[], sampleMs = 1000) {
   return s.observations[0].followUp;
 }
 
+// Constant speed and unchanged spacing make the only intervening events
+// the ones introduced by each test. Blue gains sustained pressure at 27 s.
+function carry(sampleMs = 1000): Frame[] {
+  return Array.from({ length: 40000 / sampleMs + 1 }, (_, i) => {
+    const t = i * sampleMs, y = -1000 + t / 10;
+    return { t, ball: [0, y, 93], cars: [
+      { id: "blue", p: [0, y - 150, 17] }, { id: "ally", p: [100, y - 1350, 17] },
+      { id: "orange", p: [800, y + 800, 17] }, { id: "foe", p: [-600, y + 1500, 17] },
+    ] };
+  });
+}
+function focused(frames: Frame[], events: Event[] = [], t = 20000, sampleMs = 1000) {
+  const n = note("blue", t);
+  reviewSequences(players, frames, events, 2, sampleMs, [], [n], false);
+  return n.sequence!;
+}
+
+describe("decision-centered walkthrough sequences", () => {
+  it("adds the later result to role evidence only within the same continuous play", () => {
+    const example = (events: Event[]) => {
+      const evidence = { before: "Had cover.", at: "Close.", after: "Kept the ball." };
+      reviewSequences(players, carry(), events, 2, 1000, [], [], false, [{ playerId: "blue", t: 20000, evidence }]);
+      return evidence;
+    };
+    expect(example([goal(34500)])).toEqual({
+      before: "Had cover.", at: "Close.", after: "Kept the ball. After 14.5 s, the other team scored.",
+    });
+    expect(example([goal(35500)]).after).toMatch(/After 15 s, you were closest/);
+    expect(example([{ label: "Pause", t: 22000 }, goal(25000)]).after).toBe("Kept the ball.");
+  });
+
+  it.each([250, 1000])("keeps both 15 s windows through shots and sustained pressure at %i ms", sampleMs => {
+    const frames = carry(sampleMs);
+    for (const f of frames) if (f.t > 30000) f.ball![2] = 500;
+    const sequence = focused(frames, [shot(4800, "ally"), shot(9300, "ally"), shot(22600, "orange"),
+      shot(28800, "blue"), goal(35500)], 20000, sampleMs);
+    expect(sequence).toMatchObject({ start: 5000, decisionAt: 20000, end: 35000 });
+    expect(sequence.steps.length).toBeLessThanOrEqual(9);
+    expect(sequence.steps).toEqual(expect.arrayContaining([
+      { t: 9300, text: "Build-up · Your team took a shot." },
+      { t: 20000, text: expect.stringMatching(/^Decision · /) },
+      { t: 22600, text: "Afterward · The other team took a shot." },
+      { t: 28800, text: "Afterward · Your team took a shot." },
+      { t: 30000, text: expect.stringMatching(/^Afterward · .*two seconds/) },
+    ]));
+    expect(sequence.steps[0].t).toBe(5000);
+    expect(sequence.steps.at(-1)?.t).toBe(35000);
+    expect(sequence.steps.some(s => s.text.includes("scored"))).toBe(false);
+  });
+
+  it("keeps the same advice and build-up when the future changes or the recording ends at the decision", () => {
+    const untilDecision = (sequence: ReturnType<typeof focused>) => ({
+      title: sequence.title, lesson: sequence.lesson, steps: sequence.steps.filter(s => s.t <= 20000),
+    });
+    const early = [shot(6500, "orange"), shot(11500, "blue")];
+    const truncated = focused(carry().slice(0, 21), early);
+    const turnover = carry();
+    for (const f of turnover.slice(21)) [f.cars[0].p, f.cars[1].p] = [f.cars[1].p, f.cars[0].p];
+    const full = focused(turnover, [...early, shot(23000, "orange"), goal(23700)]);
+    expect(untilDecision(full)).toEqual(untilDecision(truncated));
+    expect(full.steps.at(-1)).toEqual({ t: 23700, text: "Afterward · The other team scored." });
+    expect(truncated.end).toBe(20000);
+    expect(truncated.steps.at(-1)?.text).toMatch(/^Decision · /);
+    expect(truncated.lesson).not.toMatch(/teammate moves in/);
+  });
+
+  it("does not backdate a rotation that only becomes established after the decision", () => {
+    const frames = carry();
+    for (const f of frames.slice(20)) [f.cars[0].p, f.cars[1].p] = [f.cars[1].p, f.cars[0].p];
+    const decision = (t: number) => focused(frames, [], t).steps.find(s => s.t === t)!.text;
+    expect(decision(20000)).not.toContain("last in rotation");
+    expect(decision(22000)).toContain("last in rotation");
+    expect(focused(frames.slice(0, 21)).steps.at(-1)?.text).toBe(decision(20000));
+  });
+
+  it("uses only measured play on each side of a pause, freeze, cut or broken track", () => {
+    const paused = [{ t: 12000, label: "MatchPaused" }, { t: 18000, label: "Play resumed" },
+      { t: 26000, label: "Demolition" }, goal(26800)];
+    expect(focused(carry(), paused)).toMatchObject({ start: 18000, end: 25000 });
+    expect(focused(carry(), paused, 15000)).toBeUndefined();
+    for (const issue of ["cut", "freeze", "gap", "invalid"]) {
+      const frames = carry();
+      for (const i of [28, 12]) {
+        if (issue === "cut") frames[i].cut = true;
+        if (issue === "freeze") frames[i] = { ...frames[i - 1], t: frames[i].t };
+        if (issue === "gap") frames.splice(i, 1);
+        if (issue === "invalid") frames[i].cars.pop();
+      }
+      const sequence = focused(frames, [shot(10000, "orange"), goal(31000)]);
+      expect(sequence.start).toBeGreaterThanOrEqual(12000);
+      expect(sequence.end).toBeLessThan(28000);
+      expect(sequence.steps.some(s => /shot|scored/.test(s.text))).toBe(false);
+    }
+  });
+
+  it("includes short partial phases and never places a delayed shot across the decision", () => {
+    const clipped = focused(carry().slice(19, 22), [shot(20500, "orange", 19500)]);
+    expect(clipped).toMatchObject({ start: 19000, decisionAt: 20000, end: 21000 });
+    expect(clipped.steps.map(s => s.t)).toEqual([19000, 20000, 21000]);
+    expect(clipped.steps.some(s => s.text.includes("shot"))).toBe(false);
+    const known = focused(carry(), [shot(20800, "orange", 20000)]);
+    expect(known.steps.find(s => s.t === 20800)?.text).toMatch(/^Afterward · .*recorded by this point/);
+  });
+});
+
 describe("whole-play walkthrough sequences", () => {
   it("shows the measured buildup, intervening shot and both perspectives of a goal", () => {
     const frames = play(), notes = [note("blue", 5000), note("orange", 10000)];
