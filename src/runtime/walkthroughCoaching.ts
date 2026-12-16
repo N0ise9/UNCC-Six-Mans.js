@@ -6,6 +6,7 @@ import type { TouchReview } from "./walkthroughTouches";
 import { readSituation, type Situation } from "./walkthroughSituation";
 import { measuredPlay, phaseBoundary } from "./walkthroughMeasuredPlay";
 import type { Sequence } from "./walkthroughSequences";
+import type { DecisionCoach } from "./walkthroughDecisionCoach";
 
 export { reviewContext } from "./walkthroughRoles";
 
@@ -22,7 +23,10 @@ export type WalkthroughCoachFrame = {
 export type WalkthroughCoachEvent = { t: number; label: string; playerId?: string };
 export type Point = WalkthroughCoachPoint;
 type Path = { t: number; car: Point; ball: Point }[];
-type Option = { label: string; outcome: string; path: Path; tactic?: Tactic; target?: { label: string; p: Point } };
+type Option = {
+  label: string; outcome: string; path: Path; tactic?: Tactic; target?: { label: string; p: Point };
+  illustrated?: true; contactAt?: number;
+};
 export type WalkthroughSuggestion = {
   t: number;
   playerId: string;
@@ -31,6 +35,8 @@ export type WalkthroughSuggestion = {
   tactic?: Tactic;
   recordedChoice?: string;
   history?: string;
+  pattern?: string;
+  coach?: DecisionCoach;
   sequence?: Sequence;
   insight?: {
     forecast?: string;
@@ -661,6 +667,7 @@ export function analyzeWalkthrough(
       (e) => e.playerId === player.id && /^(shot|save|epic save|assist|.*goal)$/i.test(e.label)
     );
     const candidates = new Map<string, { score: number; note: WalkthroughSuggestion }>();
+    const circumstances = new Map<number, string>();
     for (const run of continuousRuns(frames, player.id, breaks, sampleMs)) {
       let preceding = 0,
         lastTest = -Infinity;
@@ -684,6 +691,8 @@ export function analyzeWalkthrough(
         const scene = reliable ? play.at(index, player.id, side, touches) :
           readSituation([before.frame, now.frame], now.t, roster, player.id, side, null, localTouches);
         const context = reviewContext(now.frame, roster, player.id, side, teamSize);
+        circumstances.set(now.t, [context?.role, context?.zone, scene.buildup?.lostCover, scene.secondChallenge,
+          scene.closing, scene.opponentRetreat].join("/"));
         const roleWorkup = reliable ? explainRoles(now.frame, roster, player.id, side, teamSize, scene) : undefined;
         const interval = Math.floor((now.t - frames[0].t) / (spacing / 3));
         // A handoff can be clear even when the two cars are too close to
@@ -755,7 +764,7 @@ export function analyzeWalkthrough(
             "execution"));
           ranked.sort((a, b) => b.score - a.score);
         }
-        const bucket = [interval, context?.role ?? "unknown", ranked[0]?.choice.tactic ?? decision].join("/");
+        const bucket = [interval, circumstances.get(now.t), ranked[0]?.choice.tactic ?? decision].join("/");
         if (!ranked.length) {
           // Specific reads are useful even without a reachable alternate route.
           // A passing lane needs space on consecutive observations for the same teammate.
@@ -882,12 +891,13 @@ export function analyzeWalkthrough(
         selected.push(note);
       }
     }
-    // Give new decisions the first available slots. A second projected route
-    // can illustrate a repeated habit, but identical text cues add little.
+    // A defender backing off and a second challenger arriving can share a
+    // title. Keep another example when the actual read changes.
     for (const limit of [1, 2]) {
       for (const { note } of ranked) {
         const repeats = selected.filter((n) => n.title === note.title);
-        if (repeats.length >= limit || (!note.options.length && repeats.length)) continue;
+        if (repeats.length >= limit || (!note.options.length &&
+          repeats.some(n => circumstances.get(n.t) === circumstances.get(note.t)))) continue;
         if (selected.every((n) => Math.abs(n.t - note.t) >= spacing)) selected.push(note);
       }
     }

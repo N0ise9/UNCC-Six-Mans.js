@@ -1,4 +1,4 @@
-import {defaultCamera,observedFrame,paintField,panCamera,rotateCamera,zoomCamera} from "./walkthrough-field.mjs";
+import {defaultCamera,frameCamera,observedFrame,paintField,panCamera,rotateCamera,zoomCamera} from "./walkthrough-field.mjs";
 
 const $=id=>document.getElementById("walk-"+id);
 const dateFormat=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",year:"numeric",
@@ -39,6 +39,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   let active=false,guild,version,pageRequest,detailRequest,nextCursor,loaded=false,matchId,game,players=new Map();
   let choices=[],moments=[],coaching=[],selectedPoint=null,selectedMoment=null,preview=null,retry=null,firstPosition=null;
   let t=0,playing=false,lastTick=null,animation=0,camera=defaultCamera(),cameraMode="orbit",drag=null;
+  let filmEnd=null,related=null,previousPoint=null;
 
   function pause() {
     playing=false;lastTick=null;cancelAnimationFrame(animation);$("play").textContent="Play";
@@ -65,8 +66,9 @@ export function walkthroughView({loadPage,loadMatch}) {
     if ($("live-event").textContent!==callout) {$("live-event").textContent=callout;$("live-event").hidden=!callout;}
     showLiveRole();highlightStep();
     if (firstPosition) {
-      paintField(top,null,game,players,frame,t,preview);
-      paintField(orbit,camera,game,players,frame,t,preview);
+      const focus=$("report-player").value;
+      paintField(top,null,game,players,frame,t,preview,focus);
+      paintField(orbit,camera,game,players,frame,t,preview,focus);
     }
   }
   function latest(rows,time) {
@@ -79,21 +81,21 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   function tick(now) {
     if (!playing || !active || !game) return;
-    const end=preview?.option.path.at(-1)?.t ?? game.durationMs;
+    const end=filmEnd ?? preview?.option.path.at(-1)?.t ?? game.durationMs;
     const from=t;
     if (lastTick!==null) t=Math.min(end,t+(now-lastTick)*Number($("speed").value));
     const moment=latest(coaching,t);
     const watchingPlay=currentPlay && $("sequence").open && t<=currentPlay.end;
-    if (!preview && !watchingPlay && moment && moment.t>=from && moment.row!==selectedPoint) {
+    if (filmEnd===null && !preview && !watchingPlay && moment && moment.t>=from && moment.row!==selectedPoint) {
       selectedPoint=moment.row;selectedMoment=null;jump.value=moment.key;review();
     }
     lastTick=now;draw();
-    if (t>=end) pause(); else animation=requestAnimationFrame(tick);
+    if (t>=end) {pause();filmEnd=null;} else animation=requestAnimationFrame(tick);
   }
   function start() {
     if (!active || !game || !game.durationMs) return;
     if (playing) pause();
-    if (preview && !preview.option.path.length) clearPreview();
+    if (preview && (preview.still || !preview.option.path.length)) clearPreview();
     if (preview && t>=preview.option.path.at(-1).t) t=preview.option.path[0].t;
     else if (t>=game.durationMs) scrub(0);
     playing=true;lastTick=null;$("play").textContent="Pause";
@@ -101,13 +103,15 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   function seekTo(ms) {
     if (!game) return;
+    filmEnd=null;
     t=Math.max(0,Math.min(game.durationMs,ms));lastTick=null;draw();
   }
   function legend() {
     const container=$("legend");container.replaceChildren();
     const entries=[["blue","Blue team"],["orange","Orange team"],["ball","Ball"]];
     if (game.pads.length) entries.push(["pad","Boost pad"]);
-    if (preview?.option.path.length) entries.push(["projected","Projected player and ball"]);
+    if (preview?.option.path.length) entries.push(["projected","Projected car"],["ball-route","Projected ball"]);
+    if (preview?.option.contactAt!=null) entries.push(["contact","Possible touch"]);
     if (preview?.option.target) entries.push(["target",preview.option.target.label]);
     for (const [color,name] of entries) {
       const item=document.createElement("span"),swatch=document.createElement("i");
@@ -119,7 +123,9 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
   }
   function clearPreview() {
+    filmEnd=null;
     if (!preview) return;
+    if (camera.center) camera=defaultCamera();
     preview=null;legend();review();
   }
   let practiceLog=null,preferredName,roleNames={};
@@ -163,9 +169,11 @@ export function walkthroughView({loadPage,loadMatch}) {
   // A route or team decision and a general role read can suggest different actions. Use one
   // source for the entire review, including its skill filters and map references.
   function adviceFor(point,role=effectiveRole(point)) {
-    if ((point.options?.length || point.decision==="adapt") && role===autoRole(point)) return point;
+    if ((point.options?.some(o=>!o.illustrated) || point.decision==="adapt") && role===autoRole(point)) return point;
     return point.roleWorkup?.[role] ?? point;
   }
+  const coachFor=point=>point && effectiveRole(point)===autoRole(point) ? point.coach : undefined;
+  const heading=point=>coachFor(point)?.title ?? adviceFor(point).title;
   function showLiveRole() {
     const playerId=$("report-player").value;
     const span=latest(roleData(playerId)?.spans ?? [],t);
@@ -175,7 +183,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     if ($("role-now").textContent!==label) $("role-now").textContent=label;
   }
   function focusDecision() {
-    $("decision-panel").scrollIntoView({block:"start"});
+    $("decision-panel").scrollIntoView({block:"nearest"});
     $("coaching-title").focus({preventScroll:true});
   }
   function openRoleMoment(point) {
@@ -232,9 +240,8 @@ export function walkthroughView({loadPage,loadMatch}) {
           const recorded=(choiceNames[clip.choice] ?? clip.choice)+", then "+
             outcomeName(clip.outcome).toLowerCase()+
             (clip.outcomeMs>0 ? " within "+(clip.outcomeMs/1000).toFixed(1)+" s." : ".");
-          const point={t:clip.t,playerId:id,title:scenarioNames[group.scenario] ?? "Observed situation",
-            context:{role},recordedChoice:recorded,evidence:clip.evidence,roleWorkup:clip.roleWorkup,options:[]};
-          chooseMoment({row:point,type:"coach",key:""});
+          const shared=moments.find(m=>m.type==="coach" && m.row.playerId===id && m.t===clip.t && autoRole(m.row)===role);
+          chooseMoment(shared ?? {row:roleMoment(clip,group,id,recorded),type:"coach",key:""});
           focusDecision();
         });
         block.append(button);
@@ -242,13 +249,20 @@ export function walkthroughView({loadPage,loadMatch}) {
       details.append(block);
     }
   }
+  function roleMoment(clip,group,id,recorded) {
+    const tip=clip.roleWorkup?.[group.role];
+    return {t:clip.t,playerId:id,title:tip?.title ?? scenarioNames[group.scenario] ?? "Observed situation",
+      context:{role:group.role},recordedChoice:recorded,evidence:clip.evidence,roleWorkup:clip.roleWorkup,
+      options:[],...clip.review};
+  }
   function appendDecisions(details,decisions) {
     for (const point of decisions) {
       const advice=adviceFor(point),item=document.createElement("article");
       const button=text("button","Review at "+matchClock(point.t));
       button.type="button";button.addEventListener("click",()=>openRoleMoment(point));
-      item.append(text("strong",advice.title));
-      for (const note of new Set([advice.detail,advice.cue,advice.compare])) if (note) item.append(text("p",note));
+      item.append(text("strong",heading(point)));
+      if (!coachFor(point)) for (const note of new Set([advice.detail,advice.cue,advice.compare]))
+        if (note) item.append(text("p",note));
       item.append(button);details.append(item);
     }
   }
@@ -321,7 +335,9 @@ export function walkthroughView({loadPage,loadMatch}) {
       for (const r of available) select.add(new Option(roleName(r),r));
       select.value=role!==automatic ? role : "";
     }
-    if (advice.decision==="adapt") {
+    if (coachFor(point)) {
+      panel.hidden=!editable;
+    } else if (advice.decision==="adapt") {
       out.append(text("h4","Team decision"),text("p",advice.cue),
         text("h4","How to adjust"),text("p",advice.compare));
     } else if (advice!==point) out.append(text("p",advice.cue),text("p",advice.compare));
@@ -331,7 +347,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const key=roleKey(selectedPoint),value=$("role-choice").value;
     if (roleNames[value] && value!==autoRole(selectedPoint) && selectedPoint.roleWorkup?.[value]) corrections.set(key,value);
     else corrections.delete(key);
-    pause();clearPreview();review();
+    pause();clearPreview();review();draw();
     renderRoleWorkups($("report-player").value);
     renderReportTactics($("report-player").value);
   });
@@ -363,7 +379,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     for (const moment of list) {
       const {row,type}=moment;
       const assigned=type==="coach" && effectiveRole(row);
-      const pointTitle=type==="coach" ? adviceFor(row,assigned).title : moment.label;
+      const pointTitle=type==="coach" ? heading(row) : moment.label;
       const who=players.get(row.playerId);
       const prefix=type==="coach" ? "Coach: " : "";
       const time=type==="play" ? playTime(row) : matchClock(row.t);
@@ -376,10 +392,25 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (other.childElementCount) jump.append(other);
     if (list.some(moment=>moment.key===previous)) jump.value=previous;
     jump.disabled=!list.length;
+    updateNavigator();
     $("report-tactics").textContent=list.length+" "+(list.length===1 ? "moment" : "moments")+
       (filtered ? " match these filters." : " in the selector.");
     marks();
   }
+  function updateNavigator() {
+    const i=coaching.findIndex(m=>m.row===selectedPoint);
+    $("moment-label").textContent=i>=0 ? "Decision "+(i+1)+" of "+coaching.length : "Jump to a moment";
+    $("prev").disabled=!coaching.length || i===0;
+    $("next").disabled=!coaching.length || i===coaching.length-1;
+    $("navigator").hidden=!firstPosition && jump.disabled;
+  }
+  function stepDecision(delta) {
+    const i=coaching.findIndex(m=>m.row===selectedPoint);
+    const next=coaching[i<0 ? (delta<0 ? coaching.length-1 : 0) : i+delta];
+    if (next) chooseMoment(next);
+  }
+  $("prev").addEventListener("click",()=>stepDecision(-1));
+  $("next").addEventListener("click",()=>stepDecision(1));
 
   function practiceProgress(row) {
     const button=$("report-log"),output=$("report-progress");
@@ -501,10 +532,11 @@ export function walkthroughView({loadPage,loadMatch}) {
       button.addEventListener("click",()=>{
         const tip={title:label,cue:e.cue,compare:[e.alternative,e.tradeoff].filter(Boolean).join(" "),
           guide:e.guide,advanced:e.advanced};
-        chooseMoment({key:"",type:"coach",row:{
-          t:e.t,playerId,title:label,context:{role:"last"},evidence:e.evidence,roleWorkup:{last:tip},options:[],
+        const shared=moments.find(m=>m.type==="coach" && m.row.playerId===playerId && m.t===e.t && autoRole(m.row)==="last");
+        chooseMoment(shared ?? {key:"",type:"coach",row:{
+          t:e.t,playerId,title:label,context:{role:"last"},evidence:e.evidence,roleWorkup:{last:tip},options:[],...e.review,
         }});
-        if (e.guide) showAlternative(alternatives.at(-1));
+        if (!shared && !e.review && e.guide) showAlternative(alternatives.at(-1));
         $("fields").scrollIntoView({block:"start"});
         $("play").focus({preventScroll:true});
       });
@@ -537,7 +569,8 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   $("report-player").addEventListener("change",()=>{
     if (!game) return;
-    pause();renderPlayerReview();scrub(t);
+    pause();scrub(t);renderPlayerReview();review();draw();
+    if (coaching[0]?.row.coach) chooseMoment(coaching[0]);
   });
   for (const key of ["report-role","report-skill"]) $(key).addEventListener("change",()=>{
     if (!game) return;
@@ -561,31 +594,31 @@ export function walkthroughView({loadPage,loadMatch}) {
   let alternatives=[];
   function updateMapControls(point) {
     const button=$("map-preview"),select=$("preview-option"),picker=$("preview-pick"),advice=$("map-advice");
-    const prior=alternatives[Number(select.value)];
     select.replaceChildren();
     alternatives.forEach((option,index)=>select.add(new Option(option.label,String(index))));
-    const current=alternatives.findIndex(option=>option.label===(preview?.option.label ?? prior?.label));
+    const current=alternatives.findIndex(option=>option.label===preview?.option.label);
     select.selectedIndex=Math.max(0,current);
     picker.hidden=alternatives.length<2;
     select.disabled=alternatives.length<2;
     button.hidden=!alternatives.length;
-    button.setAttribute("aria-pressed",String(!!preview));
+    button.setAttribute("aria-pressed",String(!!preview && !preview.still));
     const chosen=alternatives[select.selectedIndex];
-    button.textContent=chosen?.path?.length>=2 ? (preview ? "Replay alternative" : "Play alternative") : "Show position";
+    button.textContent=chosen?.path?.length>=2 ? (preview && !preview.still ? "Replay alternative" : "Play alternative") : "Show position";
     $("original").hidden=!preview;
-    advice.textContent=point ? [matchClock(point.t),adviceFor(point).title].join(" · ") : "";
+    advice.textContent=point ? [matchClock(point.t),heading(point),preview?.option.label].filter(Boolean).join(" · ") : "";
     advice.hidden=!advice.textContent;
   }
-  function showAlternative(option) {
+  function showAlternative(option,still=false) {
     if (!selectedPoint || !option) return;
-    pause();preview={point:selectedPoint,option};
+    pause();filmEnd=null;preview={point:selectedPoint,option,still};
     t=option.path[0]?.t ?? selectedPoint.t;
+    if (!still || option.contactAt!=null) camera=frameCamera(preview,observedFrame(game.frames,t,players,game.sampleMs));
     legend();
     updateMapControls(selectedPoint);
     for (const button of $("options").querySelectorAll("button")) {
       button.setAttribute("aria-pressed",String(button.dataset.alternative===option.label));
     }
-    if (option.path.length>=2) start();
+    if (option.path.length>=2 && !still) start();
     else draw();
   }
   $("map-preview").addEventListener("click",()=>showAlternative(alternatives[$("preview-option").selectedIndex]));
@@ -653,7 +686,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
     highlightStep();
   }
-  function renderInsight(insight) {
+  function renderInsight(insight,illustrations=[]) {
     const panel=$("insight");
     panel.hidden=true;panel.replaceChildren();
     if (!insight) return;
@@ -661,6 +694,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const choices=document.createElement("dl");
     for (const option of insight.alternatives ?? []) {
       if (!option.action || !option.detail) continue;
+      if (illustrations.some(o=>o.label===option.action)) continue;
       const item=document.createElement("div");
       item.append(text("dt",option.action),text("dd",option.detail));choices.append(item);
     }
@@ -675,6 +709,51 @@ export function walkthroughView({loadPage,loadMatch}) {
     }
     panel.hidden=false;
   }
+  function onMaps() {
+    const fields=$("fields").getBoundingClientRect();
+    if (fields.top<0 || fields.bottom>innerHeight) $("fields").scrollIntoView({block:"start"});
+  }
+  function watchPart(which) {
+    if (!selectedPoint) return;
+    const at=selectedPoint.t,seq=currentPlay;
+    pause();clearPreview();
+    if (which==="freeze") {
+      seekTo(at);
+      if (alternatives[0]) showAlternative(alternatives[0],true);
+    } else if (seq) {
+      seekTo(which==="lead" ? seq.start : at);
+      filmEnd=which==="lead" ? at : seq.end;
+      if (filmEnd>t) start();
+    }
+    onMaps();
+  }
+  for (const part of ["lead","freeze","follow"]) $(part).addEventListener("click",()=>watchPart(part));
+  $("compare").addEventListener("click",()=>{if (related) chooseMoment(related);});
+  function renderCoach(point,coach,role) {
+    $("instruction").hidden=$("practice").hidden=$("situation").hidden=!coach;
+    $("action").textContent=coach?.action ?? "";
+    $("pattern").hidden=!coach || !point.pattern;
+    $("pattern").textContent=coach && point.pattern || "";
+    $("checkpoint").textContent=coach?.checkpoint ?? "";
+    $("situation").textContent=coach ? [matchClock(point.t),role && roleName(role),point.context?.zone]
+      .filter(Boolean).join(" · ") : "";
+    const observed=coach && [point.recordedChoice,coach.observed].filter(Boolean);
+    $("observed").hidden=!observed?.length;
+    $("observed").textContent=observed?.length ? "In the replay · "+[...new Set(observed)].join(" ") : "";
+    related=coach?.relatedAt==null ? null : coaching.find(m=>m.t===coach.relatedAt &&
+      m.row.playerId===point.playerId && effectiveRole(m.row)===role && coachFor(m.row));
+    $("compare").hidden=!related;
+    $("compare").textContent=related ? "Compare with "+matchClock(related.t) : "";
+    $("film").hidden=!point || !currentPlay;
+    if (point && currentPlay) {
+      const lead=(point.t-currentPlay.start)/1000,after=(currentPlay.end-point.t)/1000;
+      $("lead").disabled=lead<=0;$("follow").disabled=after<=0;
+      $("lead").textContent="Build-up"+(lead>0 ? " · "+Number(lead.toFixed(1))+"s" : "");
+      $("freeze").textContent=matchClock(point.t);
+      $("freeze").setAttribute("aria-label","Pause at the decision, "+matchClock(point.t));
+      $("follow").textContent="Afterward"+(after>0 ? " · "+Number(after.toFixed(1))+"s" : "");
+    }
+  }
   function review() {
     $("decision-panel").hidden=!firstPosition && !selectedMoment && !selectedPoint;
     const options=$("options");options.replaceChildren();
@@ -682,12 +761,23 @@ export function walkthroughView({loadPage,loadMatch}) {
     renderRoleEditor(point,role,advice);
     renderEvidence(point,role,advice);
     const original=point && role===autoRole(point) && point.playerId===$("report-player").value ? point : null;
+    const coach=original?.coach;
     const keyPlay=selectedMoment?.type==="play";
     renderSequence(keyPlay ? selectedMoment.row : original?.sequence,keyPlay);
-    renderInsight(original?.insight);
+    renderInsight(original?.insight,original?.options);
+    updateNavigator();renderCoach(point,coach,role);
     const history=original?.history;
     $("history").hidden=!history;
     $("history-note").textContent=history || "";
+    const details=$("analysis");
+    details.hidden=!keyPlay && (!point || (!original?.sequence && $("evidence").hidden && $("insight").hidden &&
+      !history && !advice.advanced));
+    if (previousPoint!==point || !coach) {
+      details.open=!coach;
+      $("advanced").open=false;
+    }
+    previousPoint=point;
+    details.classList.toggle("walk-standalone",keyPlay || !coach);
     $("advanced").hidden=true;$("advanced-notes").replaceChildren();
     if (!point) {alternatives=[];updateMapControls(null);}
     if (!selectedPoint && selectedMoment) {
@@ -705,27 +795,31 @@ export function walkthroughView({loadPage,loadMatch}) {
       return;
     }
     const name=players.get(point.playerId)?.name;
-    $("coaching-title").textContent=[matchClock(point.t),name,role && roleName(role),advice.title].filter(Boolean).join(" · ");
+    $("coaching-title").textContent=coach?.title ?? [matchClock(point.t),name,role && roleName(role),advice.title]
+      .filter(Boolean).join(" · ");
     const recorded=role===autoRole(point) && advice.decision!=="adapt" && point.recordedChoice;
-    $("coach-note").textContent=[advice.detail!==advice.cue && advice.detail,recorded].filter(Boolean).join(" ");
+    $("coach-note").textContent=coach?.why ?? [advice.detail!==advice.cue && advice.detail,recorded].filter(Boolean).join(" ");
     $("advanced").hidden=!advice.advanced;
     if (advice.advanced) $("advanced-notes").append(text("p",advice.advanced));
-    const ordered=advice.options ?? (advice.guide ? [{label:advice.guide.label,target:advice.guide,path:[],
+    const ordered=original?.options?.length ? original.options : advice.options ?? (advice.guide ? [{label:advice.guide.label,target:advice.guide,path:[],
       outcome:"A reference position for the next touch."}] : []);
     alternatives=ordered.filter(option=>option.path?.length>=2 || option.target?.p);
     updateMapControls(point);
     for (const option of ordered) {
       const motion=option.path?.length>=2;
-      const card=document.createElement("article"),button=text("button",motion ? "Preview on maps" : "Show position on maps");
+      const card=document.createElement("article"),button=text("button",coach ?
+        (motion ? "▶  " : "◎  ")+option.label : motion ? "Preview on maps" : "Show position on maps");
       button.type="button";button.dataset.alternative=option.label;
       button.setAttribute("aria-label",(motion ? "Preview " : "Show ")+option.label+" on both maps");
       button.setAttribute("aria-pressed",String(option.label===preview?.option.label));
       button.disabled=!(motion || option.target?.p);
-      button.addEventListener("click",()=>showAlternative(option));
-      card.append(text("strong",option.label),text("p",option.outcome),button);options.append(card);
+      button.addEventListener("click",()=>{showAlternative(option);onMaps();});
+      if (coach) card.append(button,text("p",option.outcome));
+      else card.append(text("strong",option.label),text("p",option.outcome),button);
+      options.append(card);
     }
     if (ordered.some(option=>option.path?.length>=2)) {
-      const note=text("p","Preview paths show one possible outcome. Other cars follow the recording.");
+      const note=text("p","Dashed paths are simulations. Other cars follow the recording.");
       note.className="caption";options.append(note);
     }
   }
@@ -733,11 +827,23 @@ export function walkthroughView({loadPage,loadMatch}) {
     pause();clearPreview();selectedPoint=moment.type==="coach" ? moment.row : null;
     selectedMoment=moment.type==="coach" ? null : moment;
     jump.value=moment.key;review();seekTo(moment.row.t);
+    if (coachFor(selectedPoint) && alternatives.length) showAlternative(alternatives[0],true);
   }
   function timeline() {
+    // Merge additional measured role examples into this same selector and
+    // review, keeping the original markers when they cover the same play.
+    const extra=[];
+    for (const {playerId,groups} of game.roleAnalysis ?? []) for (const group of groups) {
+      for (const clip of group.examples ?? []) {
+        if (!clip.review?.coach || [...game.suggestions,...extra].some(p=>p.playerId===playerId &&
+          Math.abs(p.t-clip.t)<4500)) continue;
+        extra.push(roleMoment(clip,group,playerId));
+        break;
+      }
+    }
     moments=[
       ...game.events.map((row,i)=>({row,type:"event",key:"e"+i,label:row.label})),
-      ...game.suggestions.map((row,i)=>({row,t:row.t,type:"coach",key:"c"+i,label:row.title})),
+      ...[...game.suggestions,...extra].map((row,i)=>({row,t:row.t,type:"coach",key:"c"+i,label:row.title})),
       ...(game.sequences ?? []).filter(play=>players.get(play.playerId)?.linked && play.steps?.length)
         .map((play,i)=>({row:{...play,t:play.start},type:"play",key:"p"+i,label:play.title})),
     ].sort((a,b)=>a.row.t-b.row.t);
@@ -817,6 +923,8 @@ export function walkthroughView({loadPage,loadMatch}) {
 
   function clearDetail() {
     pause();game=null;players.clear();moments=[];coaching=[];selectedPoint=null;selectedMoment=null;preview=null;drag=null;firstPosition=null;
+    filmEnd=null;currentPlay=null;currentStep=null;related=null;previousPoint=null;alternatives=[];
+    $("coach-report").open=false;
     $("game").hidden=true;$("clock").textContent="";$("gap").textContent="";
   }
   function status(message,onRetry=null) {
@@ -840,6 +948,7 @@ export function walkthroughView({loadPage,loadMatch}) {
       configureFormat();
       camera=defaultCamera();setCameraMode("orbit");
       $("game").hidden=false;$("fields").hidden=!firstPosition;
+      $("studio").classList.toggle("walk-sparse",!firstPosition);
       $("legend").hidden=!firstPosition;
       $("replay-help").hidden=!!firstPosition || game.source!=="live";
       $("replay-help").open=false;
@@ -859,6 +968,7 @@ export function walkthroughView({loadPage,loadMatch}) {
       $("playback").classList.toggle("events-only",!firstPosition);
       $("playback").classList.toggle("player-only",!firstPosition && !moments.length);
       selectReviewPlayer();review();draw();
+      if (coaching[0]?.row.coach) chooseMoment(coaching[0]);
       status("");
     } catch (error) {
       if (!req.signal.aborted) {

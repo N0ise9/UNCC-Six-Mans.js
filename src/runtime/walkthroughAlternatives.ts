@@ -11,6 +11,7 @@ import { contactDistance } from "./walkthroughPressure";
 import { explainRoles, goalLaneOffset, nearGround, reviewContext, roleSituation, validRoleSize }
   from "./walkthroughRoles";
 import { reviewSequences } from "./walkthroughSequences";
+import { touchWeights } from "./walkthroughIllustrations";
 import type { TouchReview } from "./walkthroughTouches";
 import type { proReference } from "./walkthroughProReference";
 
@@ -81,7 +82,7 @@ function touches(scene: Scene, before: Frame, sign: number, predictions: Forecas
       action("onBall", scene, { ...scene, ball: target, me: { ...me, p } }, sign, true);
     return { blocked, choice };
   }
-  const soft = forward + 90, hard = forward + 1050;
+  const { soft, hard } = touchWeights(forward);
   const carry = trace(soft), release = trace(hard);
   if (!carry || !release || carry.blocked && release.blocked) return;
   const detail = (speed: number, contested: boolean) => contested

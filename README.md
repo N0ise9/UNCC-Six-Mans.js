@@ -18,7 +18,9 @@ Norm Companion App is an optional Windows tray app that records the selected pla
 
 Run `/rl analytics` in a stats-enabled Discord server or choose **Open server analytics** in a paired companion. The dashboard compares players and server benchmarks, charts scoring trends, and uses recorded boost, movement and contact data to suggest what to practice. Players can model changes in shot volume, finishing and boost use over the same amount of play.
 
-Open **Match walkthrough** to review an indexed match from anyone in the server. Pick the recording by Eastern date and time, then play or scrub through the synchronized overhead and 3D fields. Select an event above the timeline to jump to it. Select a coaching marker below it to see what a linked player could try and preview the projected movement on both fields. The walkthrough shows the cars, ball and height measurements available in that recording.
+Open **Match walkthrough** to review an indexed match from anyone in the server. Pick the recording by Eastern date and time, then choose a linked player under **Coaching for**. Step through their decisions with the arrows or choose a marker below the timeline. Each measured review brings together the situation, an adjustment to try, what the player did and a question to check on the replay. Select an event above the timeline to jump to it.
+
+The overhead and 3D maps share a playhead. Select a suggested route to compare it with the recording. A dashed green path shows the projected car, a purple path shows the projected ball and a diamond marks a possible touch. For example, compare how far the ball gets from the car after a soft touch and a harder push. **Play recorded** returns to the original movement.
 
 For a coaching marker, Norm can review up to 15 seconds before the decision and another 15 seconds afterward. A teammate moving up or a defender turning away can change your options. The later steps show what happened next. A goal against you does not prove the decision was wrong. You can also ask `/norm` about the elapsed time shown in the walkthrough.
 

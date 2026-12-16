@@ -9,6 +9,7 @@ import { replayPositionOffset } from "./walkthroughReplayClock";
 import type { MatchSample } from "./walkthroughLearningSamples";
 import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
 import { reviewAlternatives } from "./walkthroughAlternatives";
+import { coachDecisions, illustrateReview } from "./walkthroughDecisionCoach";
 import { readProReference } from "./proReplayLibrary";
 import { coachingDigest } from "./normCoachingDigest";
 import type { WalkthroughCoachEvent, WalkthroughCoachFrame } from "./walkthroughCoaching";
@@ -540,6 +541,9 @@ async function reviewMatch(pool: Database, guild: string, id: string, audience: 
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);
+  if (tracked && audience === "analytics") illustrateReview(report, data.measured, data.evidence);
+  else if (tracked) coachDecisions(report.players, data.measured, data.evidence, report.teamSize,
+    report.sampleMs, report.suggestions, report.touchQuality);
   return { evidence: data.evidence, identities, measured: data.measured, report: { ...report, learning } };
 }
 

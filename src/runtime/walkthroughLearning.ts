@@ -346,6 +346,8 @@ export function personalize(
       // specific moment, exclude unlike buildups from the personal comparison.
       if (observed.buildup) prior = profile(previous, observed).groups.get(name);
       if (!prior || !supported(prior)) continue;
+      note.pattern = `You ${actions[prior.choice]} ${prior.total} times in ${prior.games} earlier games. ` +
+        `Your team had a favorable follow-up within three seconds on ${prior.good} of those plays.`;
       note.history =
         situationNames[prior.scenario] + ". " + summarize(prior) + " " + practiceTip(prior, estimate(prior, peers));
     }

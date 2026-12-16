@@ -1,5 +1,5 @@
 import type {
-  Point, WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughCoachPlayer,
+  Point, WalkthroughCoachEvent, WalkthroughCoachFrame, WalkthroughCoachPlayer, WalkthroughSuggestion,
 } from "./walkthroughCoaching";
 import {
   explainRoles, goalLaneOffset, nearGround, type ReplayRole as Role, type reviewRotations, roleSituation,
@@ -22,13 +22,16 @@ type Choice =
   "movedIntoPlay" | "droppedBack" | "heldGoalSide" | "boostGain" | "unclear";
 type Outcome = "teamGoal" | "opponentGoal" | "teamShot" | "opponentShot" |
   "ballAdvanced" | "ballRetreated" | "similarTerritory" | "unobserved";
-type Clip = {
+export type ReviewableClip = {
+  review?: Pick<WalkthroughSuggestion, "coach" | "options" | "sequence">;
   t: number;
+  evidence: Situation["evidence"];
+};
+type Clip = ReviewableClip & {
   choice: Choice;
   outcome: Outcome;
   outcomeMs: number;
   roleWorkup?: RoleWorkup;
-  evidence: Situation["evidence"];
 };
 type Group = {
   afterChoice: Partial<Record<Choice, Partial<Record<Outcome, number>>>>;
@@ -194,14 +197,12 @@ export function analyzeRoleDecisions(players: WalkthroughCoachPlayer[], frames: 
 
 // Specialized review of uncovered last-defender decisions.
 type Decision = "challenge" | "shadow" | "unclear";
-type Example = {
-  t: number;
+type Example = ReviewableClip & {
   decision: Exclude<Decision, "unclear">;
   cue: string;
   alternative: string;
   tradeoff: string;
   advanced: string;
-  evidence: Situation["evidence"];
   guide?: ReturnType<typeof holdForNextTouch>;
 };
 export type LastBackReport = {

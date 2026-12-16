@@ -83,6 +83,15 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
     }
     assert.ok(detail.learning.every(row=>detail.players.some(p=>p.linked && p.id===row.playerId)),
       "Anonymous slots cannot carry learning between games");
+    if (minute===70) {
+      const clips=detail.roleAnalysis.flatMap(row=>row.groups.flatMap(g=>g.examples.map(e=>e.review))).filter(Boolean);
+      const examples=[...detail.suggestions,...clips];
+      assert.ok(examples.some(n=>n.coach?.why && n.coach?.action && n.coach?.checkpoint),
+        "A measured game includes personal evidence, an adjustment and a replay check");
+      const touches=examples.flatMap(n=>n.options).filter(o=>o.illustrated && o.contactAt!=null);
+      assert.ok(touches.length && touches.every(o=>o.path.some(step=>step.t===o.contactAt) &&
+        o.path.at(-1).t-o.path[0].t===1000 && o.path.length<=12),"The display can locate each projected touch");
+    }
     const publicData=JSON.stringify(detail.learning);
     assert.doesNotMatch(JSON.stringify(detail),/"(?:motion|state|followUp|probabilities)"\s*:/,
       "Model inputs and labels must stay on the host");

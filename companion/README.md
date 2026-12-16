@@ -38,7 +38,13 @@ Event markers above the slider jump to plays such as goals and demolitions. Coac
 
 On standard fields, the decision review can suggest a far-post rotation, a demolition attempt on a defender, a steal of the opposing corner boost on the way out, or an aerial challenge. Each requires the relevant positions and a reachable alternative. The boost-steal review looks for a recorded opponent boost gain at the pad. The aerial review considers ball height and flight, available boost, teammates covering behind, and the race to the intercept.
 
-**Match Walkthrough** is the single match review view. Timeline markers and the filterable moment picker open one selected decision directly below playback. Expand Match coaching summary for role workups and practice. For last-back reviews Norm needs a known 2v2, 3v3 or 4v4 roster, continuous positions, and an observed opponent in range of the ball. It reports step-outs, goal-side holds and unclear reactions separately; a replay that lacks evidence is not scored as a mistake. Explore other evaluated options such as aerials, demos, boost routes and rotation, then open the matching point to compare the replay and the projected alternative. Suggestions explain the tradeoff and do not infer rank or guarantee a result. The five-match practice tally counts only matches you explicitly select in the current browser tab.
+In **Match Walkthrough**, choose a linked player under **Coaching for**. Use the arrows to step through decisions or filter by role and skill. The coaching panel follows the maps. A measured decision explains what gave you room or put you under pressure, what to try and what to check on the recording. If there is a comparable earlier decision, you can jump back to it. Expand the coaching summary for the player’s longer-term practice focus, role workups and other measured plays.
+
+Use **Build-up** to play into the decision and stop there. Select the timestamp to freeze the decision or **Afterward** to watch the consequences. The top-down map keeps the whole field in view. The 3D map can zoom in on a projected route. Your car and the ball leave short trails of their recorded movement.
+
+Choose an alternative to compare the projected car (dashed green) and ball (dotted purple) with the recording. A diamond marks a possible contact. When two ground touches are plausible, compare how far the ball gets from you after a second. Other cars follow the recording during playback. A defender could react differently to a different play. A position marker without a path is a reference for spacing. **Play recorded** clears the preview.
+
+For last-back reviews Norm needs a known 2v2, 3v3 or 4v4 roster, continuous positions and an opponent in range of the ball. It counts step-outs, goal-side holds and unclear reactions separately. The five-match practice tally counts only matches you explicitly select in the current browser tab.
 
 Rotation roles depend on the number of players per side.
 
@@ -47,7 +53,7 @@ Rotation roles depend on the number of players per side.
 - **3v3** separates those jobs. The first player pressures the ball, the second reads the next touch, and the third covers the counter.
 - **4v4** groups the two middle players as support. The fourth player is the last defender.
 
-Each decision starts with a practical cue. Expand **Closer look** for timing, positioning and recovery details. The walkthrough uses the recorded play without guessing your rank. For example, it can flag a defender who stayed in the shooting lane as a good example. A recorded save rules out a suggestion to jump earlier on that play.
+Open **Evidence and comparisons** for the measured play, similar earlier games and supporting estimates. **Closer look** adds timing, positioning and recovery details. The walkthrough uses the recorded play without guessing your rank. A recorded save rules out a suggestion to jump earlier on that play.
 
 For tracked decisions, open the key play and select **Build-up**, **Decision** or **Afterward** steps. Norm can look back up to 15 seconds and follow the next 15 seconds separately. Watch who leaves cover, whether pressure lasts and whether a defender is already turning away when you get the ball. If they turn away later, that belongs in the follow-up. An early shot does not cut the review short.
 

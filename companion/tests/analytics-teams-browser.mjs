@@ -15,6 +15,7 @@ const browser = [process.env.CHROME_BIN,
   path.join(process.env.ProgramFiles || "", "Google/Chrome/Application/chrome.exe"),
   "/usr/bin/chromium", "/usr/bin/google-chrome"].find(bin => bin && existsSync(bin));
 const root = new URL("../cloudflare/public/",import.meta.url);
+const widths = [1440,1100,360];
 function windowStats(games,goals,assists,saves) {
   return { totals:{games,finished:games,goals,assists,saves,shots:goals*2},
     reported:{goals:games,assists:games,saves:games,shots:games}, shooting:{goals,shots:goals*2,games} };
@@ -101,10 +102,54 @@ const recordings=[
   {id:"duel",startedAt:"2026-05-12T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"series",teamSize:1},
   {id:"stats",startedAt:"2026-05-11T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"live",teamSize:2},
   {id:"totals",startedAt:"2026-05-10T03:22:10Z",durationMs:12000,recorder:"Finisher",source:"live",teamSize:2},
+  {id:"coached",startedAt:"2026-05-09T03:22:10Z",durationMs:52000,recorder:"Finisher",source:"both",teamSize:2},
 ];
+
+// A newer host supplies one player's decision, two possible touches, a
+// comparable earlier play and a separately measured example for their role.
+function coachedMatch() {
+  const frames=Array.from({length:53},(_,i)=>{
+    const y=-1000+Math.round(1200*Math.sin((i-36)*.3));
+    return {t:i*1000,ball:[0,y,93],cars:[
+      {id:"one",p:[0,y-150,17],boost:36},{id:"two",p:[-500,y-1650,17]},
+      {id:"near",p:[1450+Math.max(-600,Math.min(600,500*(i-36))),y,17]},{id:"far",p:[-1400,2800,17]},
+    ]};
+  });
+  const roleWorkup={
+    first:{decision:"control",title:"Control the ball",cue:"You had space.",compare:"Take a small touch."},
+    last:{decision:"contain",title:"Protect the center",cue:"You were last.",compare:"Keep a route back."},
+  };
+  const marker=(t,title)=>({playerId:"one",t,title:"Control the ball",kind:"decision",options:[],
+    context:{role:"first",zone:"defensive end"},roleWorkup,
+    coach:{title,why:"The defender backed off to 14.5 m.",action:"Take one touch up the right side.",
+      checkpoint:"Can you reach the second touch?"}});
+  const carry=marker(36000,"Use the space on the right");
+  carry.coach.relatedAt=22000;
+  carry.recordedChoice=carry.coach.observed="You kept the ball close.";
+  carry.history="Your team kept possession in 5 earlier plays.";
+  carry.evidence={before:"You had a teammate behind you.",at:"The defender turned away.",after:"You moved upfield."};
+  carry.sequence={playerId:"one",start:21000,decisionAt:36000,end:51000,title:"Around the first touch",steps:[
+    {t:21000,text:"Build-up · A teammate moved back."},{t:36000,text:"Decision · You reached the ball."},
+    {t:51000,text:"Afterward · Your team took a shot."}]};
+  carry.options=["Keep it close","Play it ahead"].map((label,i)=>{
+    const path=[0,.5,1].map(s=>({t:36000+s*1000,car:[0,-1150+s*400,17],ball:[0,-1000+s*(490+i*960),93]}));
+    return {label,path,illustrated:true,contactAt:36000,target:{label:"Ball after the touch",p:path.at(-1).ball},
+      outcome:i ? "Check who can reach the longer touch." : "Stay within reach of the ball."};
+  });
+  carry.insight={alternatives:carry.options.map(o=>({action:o.label,detail:o.outcome})),forecast:"An opponent may turn back."};
+  return {...recordings[6],frames,sampleMs:1000,standardPitch:true,pads:[],events:[{t:51000,label:"Shot",playerId:"one"}],
+    players:[{id:"one",name:"Finisher",team:0,linked:true},{id:"two",name:"Keeper",team:0,linked:true},
+      {id:"near",team:1,linked:false},{id:"far",team:1,linked:false}],
+    suggestions:[marker(22000,"Turn upfield"),carry],
+    roleAnalysis:[{playerId:"one",groups:[{role:"first",scenario:"onBall",opportunities:1,choices:{advancedWithBall:1},
+      examples:[{t:27000,roleWorkup,choice:"advancedWithBall",outcome:"ballAdvanced",outcomeMs:1800,
+        review:{coach:marker(27000,"Use the inside lane").coach,options:[]}}]}]}]};
+}
+
 function walkthroughFixture(item) {
   if (item==="catalog/") return {matches:recordings.slice(0,1),nextCursor:"more"};
   if (item==="catalog/more") return {matches:recordings.slice(1),nextCursor:null};
+  if (item==="game/coached") return coachedMatch();
   const players=[{id:"one",name:"Finisher",team:0,linked:true},{id:"anon",team:1,linked:false}];
   const detail={...recordings[1],players,frames:[],events:[],pads:[],suggestions:[]};
   if (item==="game/summer") return detail;
@@ -227,12 +272,12 @@ async function check(expectedTeams) {
     document.querySelector('[data-view="walkthrough"]').click();
     const walk=id=>byId("walk-"+id);
     // Step past a marker without relying on wall-clock animation timing.
-    function withPlayback(run) {
+    function withPlayback(run,button=walk("play")) {
       const raf=window.requestAnimationFrame;
       let frame;
       try {
         window.requestAnimationFrame=callback=>{frame=callback;return -1;};
-        walk("play").click();frame(0);run(ms=>frame(ms));
+        button.click();frame(0);run(ms=>frame(ms));
       } finally {
         if (walk("play").textContent==="Pause") walk("play").click();
         window.requestAnimationFrame=raf;
@@ -244,6 +289,7 @@ async function check(expectedTeams) {
       obs.observe(byId("walkthrough"),{attributes:true,childList:true,characterData:true,subtree:true});
     });
     await waitForWalk(()=>!walk("game").hidden);
+    const sideBySide=innerWidth>1100, narrowCoach=sideBySide || innerWidth<=700;
     const roleOptions=id=>[...walk(id).options].map(o=>o.value).join("/");
     const observationLabels=()=>[...walk("observations").querySelectorAll("dt")].map(el=>el.textContent).join("/");
     verify(walk("match").selectedOptions[0].text.startsWith("3v3") &&
@@ -266,8 +312,8 @@ async function check(expectedTeams) {
     verify(!insight.hidden && insight.innerText.includes("Estimate from similar plays") && insight.innerText.includes("68%") &&
       !walk("evidence").innerText.includes("68%") && insight.innerText.includes("Wait for a heavy touch") &&
       insight.innerText.includes("Stay near the post") && insight.innerText.includes("leave the center open") &&
-      (innerWidth<700 ? stay.bottom<=moveOut.top : stay.right<=moveOut.left) && document.documentElement.scrollWidth<=innerWidth,
-      "estimates and tradeoffs are separate from recorded facts, side by side on desktop and stacked on mobile");
+      (narrowCoach ? stay.bottom<=moveOut.top : stay.right<=moveOut.left) && document.documentElement.scrollWidth<=innerWidth,
+      "estimates and tradeoffs are separate from facts and stack when the coaching column is narrow");
     const basis=insight.querySelector("details");
     verify(!basis.open && basis.textContent.includes("Similar situations in earlier matches."),"estimate basis available on demand");
     verify(!sequence.hidden && !sequence.open && sequence.innerText.includes("From defense to a goal") &&
@@ -290,7 +336,7 @@ async function check(expectedTeams) {
       observations.innerText.includes("The ball came across the goal.") &&
       !walk("options").textContent.includes("The ball came across the goal.") &&
       !walk("coach-note").textContent.includes("The ball came across the goal.") &&
-      (innerWidth<700 ? before.bottom<=at.top && at.bottom<=after.top : before.right<=at.left && at.right<=after.left),
+      (narrowCoach ? before.bottom<=at.top && at.bottom<=after.top : before.right<=at.left && at.right<=after.left),
       "recorded observations follow the play in order, distinct from advice and projections on both layouts");
     const recordedTop=walk("top").toDataURL(),recorded3d=walk("3d").toDataURL();
     verify(walk("play").parentElement===walk("map-preview").parentElement &&
@@ -325,9 +371,10 @@ async function check(expectedTeams) {
       "reverse seek clears estimates and key plays");
     verify(!document.querySelector('[data-view="coach-report"]') && !byId("walkthrough").hidden &&
       !walk("coach-report").hidden && !walk("coach-report").open &&
-      walk("decision-panel").previousElementSibling.classList.contains("walk-playback") &&
+      walk("notebook").contains(walk("report-player")) && walk("notebook").contains(walk("moment")) &&
+      walk("notebook").contains(walk("decision-panel")) && walk("notebook").previousElementSibling.contains(walk("playback")) &&
       walk("decision-panel").nextElementSibling===walk("coach-report"),
-      "one walkthrough tab puts the selected decision right under playback");
+      "one walkthrough tab keeps the player, moment, decision and summary together beside the map controls");
     verify(walk("report-summary").textContent.includes("2 last-back situations") &&
       walk("report-examples").querySelectorAll("button").length===2,
       "specialized role evidence stays in the coaching summary");
@@ -386,7 +433,7 @@ async function check(expectedTeams) {
       learning.innerText.split("Check for cover before leaving the goal.").length===2 &&
       learning.innerText.includes("5 of 8 plays") && learning.innerText.split("Watch for the second defender.").length===2 &&
       learning.innerText.includes("First touches under pressure") && learning.innerText.includes("up from 4 of 12") &&
-      (innerWidth<700 ? cover.bottom<=touches.top : cover.right<=touches.left) && document.documentElement.scrollWidth<=innerWidth,
+      (narrowCoach ? cover.bottom<=touches.top : cover.right<=touches.left) && document.documentElement.scrollWidth<=innerWidth,
       "selected player history summarizes comparable matches, measured level and distinct practice ideas at both widths");
     walk("last-back").open=true;
     walk("report-examples").querySelector("button").click();
@@ -501,7 +548,7 @@ async function check(expectedTeams) {
       (walk("fields").compareDocumentPosition(walk("coach-report"))&Node.DOCUMENT_POSITION_FOLLOWING),
       "same report stays available under the walkthrough map");
     walk("more").click();
-    await waitForWalk(()=>walk("match").options.length===6);
+    await waitForWalk(()=>walk("match").options.length===7);
     verify(walk("match").options[1].text.includes("11:22:10 PM EDT") && walk("more").hidden,"older games use Eastern daylight time");
     const fields=[walk("top"),walk("3d")].map(el=>el.getBoundingClientRect());
     verify((innerWidth<700 ? fields[0].bottom<=fields[1].top : fields[0].right<=fields[1].left) &&
@@ -531,6 +578,8 @@ async function check(expectedTeams) {
     verify(walk("coaching-title").textContent.includes("Keeper") && walk("seek").value==="6000",
       "coaching markers are specific to the selected player");
     change(walk("match"),"duel");await waitForWalk(()=>!walk("game").hidden);
+    verify(!walk("coach-report").open,"loading another recording resets expanded match summaries");
+    walk("coach-report").open=true;
     change(walk("report-skill"),"ground");
     verify(walk("coach-marks").childElementCount===2,
       "ground skill filters include shot and first-touch decisions without a projected route");
@@ -583,6 +632,63 @@ async function check(expectedTeams) {
     verify(walk("gap").textContent.includes("only the live recording") && !walk("replay-help").hidden &&
       walk("replay-help").textContent.includes("Match History") && walk("replay-help").textContent.includes("Choose replay files"),
       "empty live recording explains how the recorder can recover the maps");
+
+    change(walk("match"),"coached");await waitForWalk(()=>!walk("game").hidden);
+    const viewer=walk("viewer").getBoundingClientRect(),notebook=walk("notebook").getBoundingClientRect();
+    verify((sideBySide ? viewer.right<=notebook.left : viewer.bottom<=notebook.top) &&
+      document.documentElement.scrollWidth<=innerWidth,"maps and coaching share the desktop view and stack on smaller screens");
+    verify(walk("prev").disabled && !walk("next").disabled && walk("seek").value==="22000" &&
+      walk("coaching-title").textContent==="Turn upfield","open on the selected player's first coached decision");
+    walk("next").click();
+    verify(walk("seek").value==="27000" && walk("coaching-title").textContent==="Use the inside lane",
+      "measured examples are included in the same chronological navigation");
+    walk("next").click();
+    const atCarry=()=>walk("moment").value==="c1" && walk("coaching-title").textContent==="Use the space on the right";
+    verify(atCarry() && walk("next").disabled && walk("coach-note").innerText.includes("14.5 m") &&
+      walk("action").innerText.includes("right side") && walk("checkpoint").innerText.includes("second touch") &&
+      walk("observed").innerText.split("You kept the ball close.").length===2 && !walk("role-tip").textContent &&
+      !walk("analysis").open && walk("history-note").textContent.includes("5 earlier plays") &&
+      !walk("insight").querySelector("dl"),"one cue, observation and replay check with evidence available on demand");
+    verify(walk("play").textContent==="Play" && walk("legend").textContent.includes("Projected car") &&
+      walk("legend").textContent.includes("Projected ball") && walk("legend").textContent.includes("Possible touch"),
+      "the first illustrated route is visible on selection without starting playback");
+    const views=()=>[walk("top").toDataURL(),walk("3d").toDataURL()];
+    const weights=walk("options").querySelectorAll("button"),routes=[];
+    verify(weights.length===2 && walk("preview-option").options.length===2,"choose either illustrated touch");
+    for (const button of weights) withPlayback(step=>{
+      step(750);routes.push(views());step(1100);
+      verify(atCarry() && walk("play").textContent==="Play" && walk("seek").value==="37000" &&
+        walk("preview-option").selectedOptions[0].text===button.dataset.alternative,
+        "map selector follows the chosen touch and pauses at its endpoint");
+    },button);
+    verify(routes[0].every((image,i)=>image!==routes[1][i]),"both maps distinguish the two projected touches");
+    withPlayback(step=>{
+      verify(walk("seek").value==="21000","build-up uses the measured lead-in");
+      step(7000);verify(atCarry(),"crossing an earlier marker preserves the reviewed decision");
+      step(16000);
+      verify(atCarry() && walk("play").textContent==="Play" && walk("seek").value==="36000",
+        "build-up stops at the decision");
+    },walk("lead"));
+    withPlayback(step=>{
+      step(16000);
+      verify(atCarry() && walk("play").textContent==="Play" && walk("seek").value==="51000",
+        "follow-up stops at the end of the decision window");
+    },walk("follow"));
+    walk("freeze").click();
+    verify(walk("seek").value==="36000" && walk("play").textContent==="Play" && atCarry(),
+      "freeze returns to the decision");
+    walk("compare").click();
+    verify(walk("seek").value==="22000" && walk("compare").hidden,"compare goes back to the related earlier play");
+    change(walk("moment"),"c1");walk("prev").click();
+    verify(walk("seek").value==="27000","previous returns to the neighboring role example");
+    walk("next").click();change(walk("role-choice"),"last");
+    verify(walk("instruction").hidden && walk("observed").hidden && walk("history").hidden && walk("compare").hidden &&
+      walk("map-preview").hidden && walk("coaching-title").textContent.includes("Protect the center"),
+      "an alternate role does not inherit the personalized plan or preview");
+    change(walk("role-choice"),"");change(walk("report-player"),"two");
+    verify(!walk("action").textContent && !walk("observed").textContent && !walk("history-note").textContent &&
+      !walk("options").childElementCount && !walk("coach-marks").childElementCount && walk("film").hidden,
+      "switching player clears personalized text and map actions together");
     document.querySelector('[data-view="series"]').click();
     verify(byId("series-select").options.length===2 && byId("series-status").textContent.includes("2 recognized games"),"server series and historical reviews");
     verify(byId("series-scoreboards").textContent.includes("Orange team") && byId("series-scoreboards").textContent.includes("Keeper"),"show both rosters from one recording");
@@ -866,7 +972,7 @@ test("match walkthroughs, teams, player habits and refreshed snapshots on deskto
     if (url.pathname === "/") {
       res.setHeader("Content-Type","text/html");
       return res.end('<body><script>onmessage=e=>{if(e.origin===location.origin)document.body.append(e.data+";")}</script>' +
-        [1100,360].map(w=>'<iframe style="width:'+w+'px;height:800px;border:0" src="/analytics?frame='+w+'"></iframe>').join(""));
+        widths.map(w=>'<iframe style="width:'+w+'px;height:800px;border:0" src="/analytics?frame='+w+'"></iframe>').join(""));
     }
     if (url.pathname === "/v2/analytics/data") {
       res.setHeader("Content-Type","application/json");
@@ -897,7 +1003,7 @@ test("match walkthroughs, teams, player habits and refreshed snapshots on deskto
     }
     if (url.pathname === "/analytics") {
       res.setHeader("Content-Type","text/html");
-      // Distinguish the two headless clients at the fixture server.
+      // Distinguish the headless clients at the fixture server.
       const html = (await readFile(new URL("analytics.html",root),"utf8")).replace('name="referrer" content="no-referrer"', 'name="referrer" content="same-origin"');
       return res.end(html.replace("</body>",'<script type="module" src="/check.mjs"></script></body>'));
     }
@@ -916,7 +1022,7 @@ test("match walkthroughs, teams, player habits and refreshed snapshots on deskto
     "--virtual-time-budget=7000","--dump-dom","http://127.0.0.1:" + server.address().port],
     {windowsHide:true,timeout:45000,maxBuffer:2<<20});
   assert.doesNotMatch(stdout,/fail [^;<]+;/);
-  for (const width of [1100,360]) assert.ok(stdout.includes("pass " + width + ";"),stdout);
+  for (const width of widths) assert.ok(stdout.includes("pass " + width + ";"),stdout);
   for (const requests of refreshHeaders.values()) {
     assert.deepEqual(requests,[null,null,"1",null,"1",null],"only the first page of an explicit refresh asks for a new snapshot");
   }

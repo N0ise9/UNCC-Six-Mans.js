@@ -45,29 +45,30 @@ function timeline(sequence: Sequence, t: number) {
 function moment(note: WalkthroughSuggestion, role?: ReplayRole, clip?: Clip, sequence?: Sequence) {
   // Mirror the walkthrough's default role view. An adjustment to a teammate or a
   // simulated route takes precedence over generic advice for the same position.
-  const tip = role && !note.options.length && note.decision !== "adapt" ? note.roleWorkup?.[role] : undefined;
+  const tip = role && !note.options.some(o => !o.illustrated) && note.decision !== "adapt"
+    ? note.roleWorkup?.[role] : undefined;
   const { insight, evidence } = note;
   const { forecast, reference } = insight ?? {};
   const options = insight?.alternatives?.map(({ action, detail }) => ({ action, detail })) ??
     note.options.map(({ label, outcome }) => ({ action: label, detail: outcome }));
   return {
-    advanced: tip?.advanced ?? note.advanced,
+    advanced: note.coach?.checkpoint ?? tip?.advanced ?? note.advanced,
     alternatives: options.length ? options.slice(0, 2) : undefined,
     basis: insight?.basis,
-    compare: tip?.compare ?? note.compare,
-    cue: tip?.cue ?? note.cue ?? note.detail,
+    compare: note.coach?.action ?? tip?.compare ?? note.compare,
+    cue: note.coach?.why ?? tip?.cue ?? note.cue ?? note.detail,
     elapsedSeconds: seconds(note.t),
     evidence: evidence && { after: evidence.after, at: evidence.at, before: evidence.before },
     forecast: forecast === reference ? undefined : forecast,
     history: note.history,
     kind: note.kind,
     observedFollowUp: clip && { outcome: clip.outcome, seconds: seconds(clip.outcomeMs) },
-    recordedChoice: note.recordedChoice,
+    recordedChoice: note.recordedChoice ?? note.coach?.observed,
     reference,
     role,
     sequence: sequence && timeline(sequence, note.t),
     takeaway: insight?.takeaway,
-    title: tip?.title ?? note.title,
+    title: note.coach?.title ?? tip?.title ?? note.title,
     zone: note.context?.zone,
   };
 }

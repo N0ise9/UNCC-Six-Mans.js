@@ -215,6 +215,8 @@
               <strong id="walk-format"></strong>
               <span id="walk-format-hint"></span>
             </div>
+            <div class="walk-studio" id="walk-studio">
+            <div class="walk-viewer" id="walk-viewer">
             <div id="walk-fields" class="walk-fields">
               <figure class="panel walk-field"><figcaption><h3>Top-down</h3></figcaption>
                 <canvas id="walk-top" role="img" aria-label="Top-down field at the playhead"></canvas></figure>
@@ -241,14 +243,22 @@
                 <span id="walk-live-event" hidden></span>
                 <label for="walk-speed">Playback speed<select id="walk-speed"><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
               </div>
-              <div class="walk-perspective" id="walk-perspective">
-                <label for="walk-report-player">Reviewing<select id="walk-report-player"></select></label>
-                <output id="walk-role-now" for="walk-report-player walk-seek" aria-label="Detected role at playhead" aria-live="off"></output>
-              </div>
               <p class="caption" id="walk-map-advice" aria-live="off" hidden></p>
               <div class="walk-timeline"><span class="walk-lane-label">Game events</span><div class="walk-marks" id="walk-events" role="group" aria-label="Game events"></div>
                 <label class="sr-only" for="walk-seek">Elapsed match time</label><input type="range" id="walk-seek" min="0" step="1" value="0">
                 <div class="walk-marks walk-coach-marks" id="walk-coach-marks" role="group" aria-label="Coaching points"></div><span class="walk-lane-label">Coaching</span></div>
+            </section>
+            </div>
+            <div class="panel walk-notebook" id="walk-notebook">
+              <div class="walk-perspective" id="walk-perspective">
+                <label for="walk-report-player">Coaching for<select id="walk-report-player"></select></label>
+                <output id="walk-role-now" for="walk-report-player walk-seek" aria-label="Detected role at playhead" aria-live="off"></output>
+              </div>
+              <div class="walk-navigator" id="walk-navigator">
+                <button type="button" id="walk-prev" aria-label="Previous coaching point">‹</button>
+                <label for="walk-moment"><span id="walk-moment-label">Jump to a moment</span><select id="walk-moment"></select></label>
+                <button type="button" id="walk-next" aria-label="Next coaching point">›</button>
+              </div>
               <details class="walk-moment-filters" id="walk-filters"><summary>Filter moments</summary>
               <div class="walk-report-filters">
                 <label for="walk-report-role">Role at the time<select id="walk-report-role"></select></label>
@@ -261,11 +271,27 @@
               </div>
                 <p id="walk-report-tactics" class="caption" aria-live="polite"></p>
               </details>
-              <label for="walk-moment">Jump to a moment<select id="walk-moment"></select></label>
-            </section>
-            <section id="walk-decision-panel" class="panel walk-review" aria-labelledby="walk-coaching-title">
+            <section id="walk-decision-panel" class="walk-review" aria-labelledby="walk-coaching-title">
+              <p id="walk-situation" hidden></p>
               <h3 id="walk-coaching-title" tabindex="-1">Decision review</h3>
               <p id="walk-coach-note" class="caption"></p>
+              <div id="walk-instruction" hidden>
+                <h4>What to try</h4>
+                <p id="walk-action"></p>
+              </div>
+              <div id="walk-options"></div>
+              <div id="walk-film" role="group" aria-label="Review this play on both maps" hidden>
+                <button type="button" id="walk-lead">Build-up</button>
+                <button type="button" id="walk-freeze">Decision</button>
+                <button type="button" id="walk-follow">Afterward</button>
+              </div>
+              <p id="walk-observed" hidden></p>
+              <div id="walk-practice" hidden>
+                <h4>Replay check</h4>
+                <p id="walk-pattern" hidden></p>
+                <p id="walk-checkpoint"></p>
+                <button id="walk-compare" type="button" hidden></button>
+              </div>
               <div id="walk-role-edit" hidden>
                 <div id="walk-role-tip" aria-live="polite"></div>
                 <div id="walk-role-picker">
@@ -273,6 +299,8 @@
                   <p class="caption">Changes the advice for this moment in this tab. Measured rotations stay the same.</p>
                 </div>
               </div>
+              <details id="walk-analysis" class="walk-analysis" open>
+              <summary>Evidence and comparisons</summary>
               <section id="walk-evidence" aria-labelledby="walk-evidence-title" hidden>
                 <h4 id="walk-evidence-title">What happened in the recording</h4>
                 <p id="walk-recorded-choice"></p>
@@ -292,9 +320,9 @@
                 <summary>Closer look</summary>
                 <div id="walk-advanced-notes"></div>
               </details>
-              <div id="walk-options"></div>
+              </details>
             </section>
-            <details class="panel walk-coach-report" id="walk-coach-report" hidden>
+            <details class="walk-coach-report" id="walk-coach-report" hidden>
               <summary id="walk-report-title">Match coaching summary</summary>
               <section id="walk-learning" aria-label="Player coaching" hidden></section>
               <div id="walk-role-workups"></div>
@@ -307,6 +335,8 @@
                 <p id="walk-report-progress" class="caption" aria-live="polite"></p></div>
               </details>
             </details>
+            </div>
+            </div>
           </div>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>

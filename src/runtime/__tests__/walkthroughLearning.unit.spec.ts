@@ -82,7 +82,9 @@ describe("walkthrough pattern learning", () => {
     const notes = [note(1000), note(750)];
     personalize(history, [{ ...sample, playerId: "p0" }], users, notes, false);
     expect(notes[0].history).toContain("10 times across 10 games");
+    expect(notes[0].pattern).toContain("kept the ball close 10 times in 10 earlier games");
     expect(notes[1].history).toBeUndefined();
+    expect(notes[1].pattern).toBeUndefined();
   });
 
   it("keeps the rule and annotates only matching moments for the selected player", () => {
