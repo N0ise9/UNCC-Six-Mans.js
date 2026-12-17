@@ -171,6 +171,34 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiBuildRows th{font-weight:500}
 #aiBuildRows thead th{color:var(--muted)}
 #aiBuildRows th:first-child{width:40%}
+#aiNeural{background:linear-gradient(112deg,#222337,var(--panel) 58%)}
+#aiNeuralStatus,#aiNeuralTotals .violet{color:var(--violet)}
+#aiNeuralStatus.mint{color:var(--mint)}
+#aiNeuralStatus.amber{color:var(--amber)}
+#aiNeuralBridge{margin:12px 0;gap:7px 10px}
+#aiNeuralBridge p{flex:1 1 295px}
+#aiNeuralBridge .tag{overflow-wrap:anywhere}
+#aiNeuralTotals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+#aiNeuralTotals>div{overflow-wrap:anywhere}
+#aiNeuralTotals dd{font-weight:650;font-size:23px}
+#aiNeuralTotals small{display:block}
+#aiNeuralPrevious{display:block;margin-top:10px}
+#aiNeuralStats{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
+#aiNeuralStats h3{font-size:15px;margin-bottom:6px}
+#aiNeuralStats table{width:100%;border-collapse:collapse;font-size:13px;text-align:right}
+#aiNeuralStats th,#aiNeuralStats td{border-top:1px solid var(--line);padding:5px 2px}
+#aiNeuralStats th{font-weight:500;color:var(--muted)}
+#aiNeuralStats th:first-child{text-align:left}
+#aiNeuralModes .paired tbody tr:nth-child(even){color:var(--muted)}
+#aiNeuralModes .paired tbody tr:nth-child(even)>*{border:0;padding-top:0}
+#aiNeuralModes .paired tbody tr:nth-child(odd) th{color:var(--violet);font-weight:600}
+#aiNeuralMatchNote{display:block;margin-top:6px}
+@media(max-width:840px){
+  #aiNeuralTotals{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #aiNeuralTotals small{font-size:12px}
+  #aiNeuralTotals dd{font-size:20px}
+  #aiNeuralStats{grid-template-columns:minmax(0,1fr)}
+}
 #aiGenScores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:13px 0;gap:12px}
 #aiGenScores>div{background:#0c1722;padding:13px 16px;border-radius:10px}
 #aiGenScores dd{font-weight:650;font-size:26px;line-height:1.4;display:flex;align-items:center;gap:4px 13px;flex-wrap:wrap}
@@ -283,6 +311,8 @@ footer{margin:20px 3px;max-width:1030px}
   #aiTrainingButtons button{flex:1}
 }
 @media(max-width:580px){
+  #aiNeuralModes .paired{font-size:12px}
+  #aiNeuralModes .paired th:first-child{white-space:nowrap}
   #aiBatch .meter .workers{display:block;font-size:12px}
   #aiBatch .workers:before{content:none}
   body{font-size:14px}.intro{font-size:14px}
@@ -331,7 +361,7 @@ footer{margin:20px 3px;max-width:1030px}
     <section id="aiControls" class="block row" aria-label="Local training">
       <div>
         <b id="aiTrainingState" role="status"></b>
-        <p id="aiTrainingScope">Controls simulation, replay learning and local study collection. LAN learning follows these controls once the updated driver spawns.</p>
+        <p id="aiTrainingScope">Start and stop rule-based simulations, replay learning, local study and the optional neural trainer together. LAN learning follows when the updated driver spawns.</p>
         <p id="aiTrainingError" class="amber" role="alert"></p>
       </div>
       <div id="aiTrainingButtons" role="group" aria-label="Training controls" aria-describedby="aiTrainingScope">
@@ -372,9 +402,37 @@ footer{margin:20px 3px;max-width:1030px}
         <p>Norm loads code when a new driver starts. Simulation and replay models can refresh during a match. A dash means no version was reported.</p>
       </details>
     </section>
+    <section class="block" id="aiNeural">
+      <div class="row">
+        <h2>Neural challenger</h2>
+        <div class="inline">
+          <small id="aiNeuralUpdated"></small>
+          <span id="aiNeuralStatus" class="tag" role="status"></span>
+        </div>
+      </div>
+      <div id="aiNeuralBridge" class="inline">
+        <span id="aiNeuralApproved" class="tag"></span>
+        <span id="aiNeuralLive" class="tag"></span>
+        <p id="aiNeuralHandoff"></p>
+      </div>
+      <p id="aiNeuralHelp" hidden></p>
+      <dl id="aiNeuralTotals"></dl>
+      <small id="aiNeuralPrevious" hidden></small>
+      <details id="aiNeuralDetails" hidden>
+        <summary>Practice skills, replay examples and offline tests</summary>
+        <p>Neural control requires match and skill checks in 1v1, 2v2 and 3v3. Norm checks for approved updates between plays. The rule-based driver handles uneven teams, larger modes and unavailable models.</p>
+        <p id="aiNeuralSources"></p>
+        <div id="aiNeuralStats">
+          <div><h3>Practice skills</h3><div id="aiNeuralSkills"></div></div>
+          <div><h3 id="aiNeuralTest"></h3><div id="aiNeuralModes"></div>
+            <small id="aiNeuralMatchNote"></small>
+          </div>
+        </div>
+      </details>
+    </section>
     <section class="block" id="aiGenerations">
       <div class="row">
-        <h2>AI progress by generation</h2>
+        <h2>Rule-based AI progress by generation</h2>
         <div id="aiGenFilters" class="inline">
           <select id="aiGenMode" aria-label="Benchmark game mode">
             <option value="0">All modes</option><option value="1">1v1</option>
@@ -1001,6 +1059,82 @@ footer{margin:20px 3px;max-width:1030px}
     }
     aiTable(list('aiBuildRows'),['Component','Live','Ready','Status'],rows);
   }
+  const neuralRunning=n=>n?.active&&['warming','learning','testing'].includes(n.phase);
+  function showNeuralBridge({neural,neuralLive,versions}){
+    const approved=neural?.champion,active=neuralLive?.generation;
+    const driver=versions?.components?.find(c=>c.key==='driver');
+    const offline=versions?.active===false&&!neuralLive;
+    const spawn=offline||(!neuralLive&&(driver?.status==='spawn'||versions?.legacy));
+    const ready=$('aiNeuralApproved'),live=$('aiNeuralLive');
+    ready.textContent=approved?'Approved · Gen '+fmt(approved):'No approval reported';
+    ready.className='tag'+(approved?' blue':'');
+    live.textContent=active?'Driving · Gen '+fmt(active):offline?'Driver offline':
+      neuralLive?'No active neural model':'Live use unconfirmed';
+    live.className='tag'+(active?' mint':'');
+    $('aiNeuralHandoff').textContent=active&&active===approved?'The latest approved generation is driving.':
+      spawn?'The next driver spawn will check for an approved neural model.':
+      approved&&(!active||active<approved)?'Norm checks for Gen '+fmt(approved)+' at the next kickoff or new play.':
+      active?'The driver confirmed this generation. Waiting for the trainer’s latest approval report.':
+      'Norm uses rule-based controls until a generation passes match and skill checks in all three modes.';
+  }
+  function showNeural(n){
+    const totals=list('aiNeuralTotals'),status=$('aiNeuralStatus');
+    const phases={warming:'Warming up',learning:'Learning',testing:'Testing',paused:'Paused',waiting:'Waiting',error:'Trainer error'};
+    const running=neuralRunning(n);
+    const saved=n&&!n.active&&!['paused','error'].includes(n.phase);
+    const state=!n?'Awaiting first report':(saved?'Trainer offline':phases[n.phase])+' · '+(n.device==='cuda'?'GPU':'CPU');
+    status.className='tag'+(n?.phase==='error'?' amber':running?' mint':'');
+    if(status.textContent!==state)status.textContent=state;
+    $('aiNeuralUpdated').textContent=n?'Last report '+date(n.updated):'';
+    const help=$('aiNeuralHelp');
+    help.hidden=!!n&&n.phase!=='error';
+    help.textContent=help.hidden?'':n?'Check training.log for the neural trainer error.':
+      'Start Norm Practice launches both trainers when installed. If the first neural report never appears, check the neural setup and training.log.';
+    $('aiNeuralDetails').hidden=!n;
+    const previous=$('aiNeuralPrevious');
+    previous.hidden=!n?.previous;
+    previous.textContent=previous.hidden?'':'Last completed assessment · Gen '+fmt(n.previous.generation)+
+      (n.previous.passed?' passed':' did not pass');
+    if(!n)return;
+    const test=n.assessment,pending=test&&(test.completed<test.total||test.skillTrials<test.skillTotal);
+    const drills=pending&&test.skillTotal&&(test.skillTrials>0||test.completed===test.total);
+    const stage=!pending?'Assessment':drills?'Skill trials':'Test matches';
+    const result=!test?'Pending':!pending?(test.passed?'Passed':'Did not pass'):
+      drills?fmt(test.skillTrials)+' / '+fmt(test.skillTotal):fmt(test.completed)+' / '+fmt(test.total);
+    const trials=test?.skillTotal?fmt(test.skillTrials)+' of '+fmt(test.skillTotal)+' skill trials':'';
+    const matches=test?.total?fmt(test.completed)+' of '+fmt(test.total)+' matches':'';
+    const pace=running&&n.rate>0?fmt(n.rate,1)+' per second · ':'';
+    totals.append(
+      desc('PPO generation',fmt(n.generation),fmt(n.updates)+' model updates','violet'),
+      desc('Simulated decisions',fmt(n.steps),pace+fmt(n.episodes)+' episodes'),
+      desc('Input agreement',number(n.validation)?pc(n.validation,1):'—',fmt(n.heldClips)+' clips held back'),
+      desc(stage+(test?' · Gen '+fmt(test.generation):''),result,
+        drills?'Match checks complete':trials||matches||'Match and skill checks',!test||pending?'':test.passed?'mint':'amber'));
+    $('aiNeuralSources').textContent='The challenger learns from simulated outcomes using PPO. It has sampled '+
+      fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' examples from Norm’s driver. '+
+      fmt(n.clips)+' clips are available for training. Input agreement measures how often the challenger matches recorded controller inputs in held-back clips. Unrecorded inputs are excluded.';
+    const skills=list('aiNeuralSkills'),modes=list('aiNeuralModes');
+    const names={ground:'Ground',aerial:'Aerial',wall:'Wall',recovery:'Recovery',defense:'Defense',kickoff:'Kickoff'};
+    if(n.skills.length)aiTable(skills,['Skill','Successes','Attempts','Rate'],
+      n.skills.map(s=>[names[s.name],fmt(s.successes),fmt(s.attempts),pc(s.successes,s.attempts)]));
+    else skills.append(el('small','Waiting for skill attempts.'));
+    $('aiNeuralTest').textContent=['Offline test',test&&'Gen '+fmt(test.generation),
+      drills?'Match checks complete':matches,trials].filter(Boolean).join(' · ');
+    const note=$('aiNeuralMatchNote');
+    note.textContent='';
+    if(test?.modes.length){
+      const paired=!!test.baseline?.length;
+      const score=(m,label)=>[format(m.size)+label,fmt(m.wins),fmt(m.losses),fmt(m.draws),fmt(m.goalsFor)+' / '+fmt(m.goalsAgainst)];
+      aiTable(modes,['Mode','Wins','Losses','Draws','Goals for / against'],
+        test.modes.flatMap(m=>{
+          const baseline=test.baseline?.find(row=>row.size===m.size);
+          return baseline?[score(m,' · Challenger'),score(baseline,' · Baseline')]:[score(m,'')];
+        }));
+      modes.firstChild.classList.toggle('paired',paired);
+      note.textContent=paired?'The challenger and baseline play the same opponents separately. Progress counts both sets of matches.':
+        'Test totals include both controllers. The table shows the challenger’s matches.';
+    }else modes.append(el('small','Approval requires results in 1v1, 2v2 and 3v3.'));
+  }
   function showSkills(skills){
     const into=list('aiSkills');
     if(!skills){empty(into,'Skill totals will appear after the next training update.');return;}
@@ -1187,7 +1321,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
   }
   const trainingLabels={
-    starting:'Starting training…',running:'Training running',stopping:'Stopping at the next checkpoint…',
+    starting:'Starting training…',running:'Rule-based trainer running',stopping:'Stopping at the next checkpoint…',
     stopped:'Training stopped',replays:'Replay learning only · Stop and start to add simulations',idle:'Training idle'
   };
   let trainingRequest=null;
@@ -1198,8 +1332,9 @@ footer{margin:20px 3px;max-width:1030px}
       trainingRequest=null;
     }
     const state=trainingRequest?.state??reported, status=$('aiTrainingState');
-    if(status.textContent!==trainingLabels[state]){
-      status.textContent=trainingLabels[state];
+    const label=state==='running'&&reported==='running'&&neuralRunning(ai?.neural)?'Both trainers running':trainingLabels[state];
+    if(status.textContent!==label){
+      status.textContent=label;
       if(!trainingRequest)$('aiTrainingError').textContent='';
     }
     status.className=state==='running'?'mint':state==='stopping'||state==='starting'?'amber':'';
@@ -1269,6 +1404,8 @@ footer{margin:20px 3px;max-width:1030px}
   $('aiStop').onclick=()=>changeTraining('stop');
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!previous||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions);
+    showNeuralBridge(ai??{});
+    if(!previous||JSON.stringify(ai?.neural)!==JSON.stringify(previous.neural))showNeural(ai?.neural);
     if(!previous||JSON.stringify(ai?.generations)!==JSON.stringify(previous.generations))showGenerations(ai?.generations);
     showSelfPlay(ai??{});
     showSimulation(ai??{});

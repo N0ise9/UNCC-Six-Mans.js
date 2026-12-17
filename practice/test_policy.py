@@ -1,3 +1,4 @@
+import os
 import unittest
 from collections import Counter
 from copy import deepcopy
@@ -72,6 +73,27 @@ class LearningTests(unittest.TestCase):
             with patch("policy.os.replace", side_effect=PermissionError), self.assertRaises(PermissionError):
                 Model().save(path)
             self.assertEqual(Model.load(path), model)
+            self.assertEqual(list(Path(folder).iterdir()), [path])
+
+    def test_checkpoint_retries_short_windows_lock_without_removing_last_good_file(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            Model().save(path)
+            replacement = Model({"state": (1.25, 5)})
+            replace_file = os.replace
+            busy = PermissionError()
+            busy.winerror = 5
+
+            def locked(temp, target):
+                self.assertEqual(Model.load(path), Model())
+                if attempt.call_count < 3:
+                    raise busy
+                replace_file(temp, target)
+
+            with patch("policy.os.replace", side_effect=locked) as attempt:
+                replacement.save(path)
+            self.assertEqual(attempt.call_count, 3)
+            self.assertEqual(Model.load(path), replacement)
             self.assertEqual(list(Path(folder).iterdir()), [path])
 
     def test_real_drills_update_only_training_side_and_evaluation_is_frozen(self):

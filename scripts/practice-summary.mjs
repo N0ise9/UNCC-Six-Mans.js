@@ -179,6 +179,82 @@ function batch({ pid, phase, size, completed, total, workers, activeSizes, repla
   return { pid, metrics };
 }
 
+const neuralSkills = ["ground", "aerial", "wall", "recovery", "defense", "kickoff"];
+const neuralCounters = ["generation", "steps", "episodes", "updates", "imitation", "teacher", "clips", "heldClips"];
+const matchCounters = ["wins", "losses", "draws", "goalsFor", "goalsAgainst"];
+
+function assessmentModes(rows, pending) {
+  if (!Array.isArray(rows) || rows.length > sizes.length || (!pending && !rows.length)) return null;
+  const modes = [];
+  for (const size of sizes) {
+    const row = rows.find((m) => m?.size === size);
+    if (!row) continue;
+    if (!matchCounters.every((key) => valid(row[key])) || (!pending && !(row.wins + row.losses + row.draws))) return null;
+    modes.push({ size, ...counts(row, matchCounters) });
+  }
+  return modes.length === rows.length ? modes : null;
+}
+
+function neuralAssessment(test, generation) {
+  if (!record(test) || !valid(test.generation)) return null;
+  const { completed, total, skillTrials, skillTotal } = test;
+  const progress = completed !== undefined || total !== undefined;
+  if (progress && (!valid(total) || !total || !valid(completed) || completed > total)) return null;
+  const drills = skillTrials !== undefined || skillTotal !== undefined;
+  if (drills && (!valid(skillTotal) || !skillTotal || !valid(skillTrials) || skillTrials > skillTotal)) return null;
+  const pending = (progress && completed < total) || (drills && skillTrials < skillTotal);
+  if (!pending && (test.generation > generation || typeof test.passed !== "boolean")) return null;
+  const modes = assessmentModes(test.modes, pending);
+  if (!modes || (!pending && test.passed && modes.length !== sizes.length)) return null;
+  const result = { generation: test.generation, passed: pending ? null : test.passed, modes };
+  const baseline = assessmentModes(test.baseline, pending);
+  if (baseline?.length && baseline.length === modes.length && baseline.every((row, i) => row.size === modes[i].size))
+    result.baseline = baseline;
+  if (progress) Object.assign(result, { completed, total });
+  if (drills) Object.assign(result, { skillTrials, skillTotal });
+  return result;
+}
+
+function previousAssessment(data) {
+  const result = neuralAssessment(data, data.generation);
+  return typeof result?.passed === "boolean" ? { generation: result.generation, passed: result.passed } : null;
+}
+
+// This receipt belongs to the LAN driver, independently of the trainer.
+// A fresh null generation means the driver checked in without neural input.
+function neuralReceipt({ pid, generation, updated }) {
+  if (!valid(pid) || !pid || !valid(updated) || (generation !== null && (!valid(generation) || !generation))) return null;
+  return { pid, generation, updated };
+}
+
+function neuralLive(receipt, owner, alive) {
+  if (!receipt || (owner && owner.pid !== receipt.pid) || !alive(receipt.pid)) return null;
+  const { updated, generation } = receipt;
+  const age = Date.now() - updated;
+  if (age < -500 || age >= 5000 || (owner?.started && updated < Date.parse(owner.started))) return null;
+  return { generation, updated };
+}
+
+function neural(data) {
+  const { pid, updated, phase, device, rate, validation, champion, generation } = data;
+  if (!valid(pid) || !pid || !valid(updated) || !Number.isFinite(new Date(updated).getTime()) ||
+      !["warming", "learning", "testing", "paused", "waiting", "error"].includes(phase) ||
+      !["cpu", "cuda"].includes(device) || !neuralCounters.every((key) => valid(data[key])) ||
+      !Number.isFinite(rate) || rate < 0 || !Array.isArray(data.skills)) return null;
+  const skills = [];
+  for (const name of neuralSkills) {
+    const row = data.skills.find((item) => item?.name === name);
+    if (valid(row?.attempts) && valid(row.successes) && row.successes <= row.attempts)
+      skills.push({ name, attempts: row.attempts, successes: row.successes });
+  }
+  return { pid, metrics: {
+    updated, phase, device, rate, ...counts(data, neuralCounters), skills,
+    validation: Number.isFinite(validation) && validation >= 0 && validation <= 1 ? validation : null,
+    champion: valid(champion) && champion > 0 && champion <= generation ? champion : null,
+    assessment: neuralAssessment(data.assessment, generation),
+  } };
+}
+
 function comparison({ accepted, before, after }) {
   for (const row of [before, after]) {
     if (!record(row) || !trials.every((key) => valid(row[key]))) return null;
@@ -252,7 +328,9 @@ export function practiceReader(studyRoot, alive) {
       if (cache.get(name)?.stamp === stamp) return cache.get(name).metrics;
       const bytes = fs.readFileSync(file);
       const data = JSON.parse(bytes.toString("utf8"));
-      const metrics = data?.version === 1 ? project(data, stat.mtime.toISOString(), bytes) : null;
+      // The evaluator also archives its unwrapped assessment independently of the trainer.
+      const archived = name === "neural/last-result" && record(data) && data.version === undefined;
+      const metrics = data?.version === 1 || archived ? project(data, stat.mtime.toISOString(), bytes) : null;
       cache.set(name, { stamp, metrics });
       return metrics;
     } catch {
@@ -287,6 +365,12 @@ export function practiceReader(studyRoot, alive) {
     const live = latest(read("matches", matches), read("live", telemetry), runtime ?? loaded, alive);
     const replay = read("replays", replaySnapshot);
     const progress = read("batch", batch);
+    const challenger = read("neural/status", neural);
+    const trainer = challenger && { ...challenger.metrics, active: alive(challenger.pid) };
+    if (trainer?.assessment?.passed === null) {
+      const previous = read("neural/last-result", previousAssessment);
+      if (previous && previous.generation < trainer.assessment.generation) trainer.previous = previous;
+    }
     const pid = readPid("replays.pid");
     const watching = pid !== null && alive(pid);
     return {
@@ -296,6 +380,8 @@ export function practiceReader(studyRoot, alive) {
       paused: fs.existsSync(path.join(folder, "training.paused")),
       stopping: watching && fs.existsSync(path.join(folder, "replays.stop")),
       continuous: watching && readPid("continuous.pid") === pid,
+      neural: trainer,
+      neuralLive: neuralLive(read("neural/live", neuralReceipt), runtime ?? current, alive),
       training: training?.metrics ?? null,
       validated: accepted?.metrics ?? null,
       matches: live?.metrics ?? null,

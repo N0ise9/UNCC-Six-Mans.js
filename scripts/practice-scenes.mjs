@@ -1,5 +1,5 @@
-// Reconstruct only the starting state. Neither future replay decisions nor
-// recorded outcomes are targets or rewards for simulated play.
+// Simulated drills use starting states only. Anonymous sequences for the
+// separate neural learner use the same decoder pass and whole-match split.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,22 +7,30 @@ import { fileURLToPath } from "node:url";
 import { buildReviewReader, readReview } from "./build-replay-reader.mjs";
 import { archiveSampler } from "./practice-archives.mjs";
 import { modes, reader, save, trainingGame } from "./practice-corpus.mjs";
+import { replayClips, replaySeats, sources, updateClips } from "./practice-clips.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
-const sources = ["pro", "ssl", "elite"];
 const vector = (v, n = 3) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
 
-// The importer deduplicates recordings by game. Only the exact recording
-// that belongs to a training game is allowed through, never a validation
-// match or an unclassified file found next to the library.
-export async function trainingFiles(db, buffers) {
+// The importer deduplicates recordings by game. Split by game, not by
+// perspective, file, or frame. Only exact imported recordings qualify.
+export async function splitReplayFiles(db, buffers) {
   const files = new Map(buffers.map(bytes => [createHash("sha256").update(bytes).digest("hex"), bytes]));
   const { rows } = await db.query(`SELECT file_sha256,game_key,team_size,training_source
     FROM norm_stats.pro_replay_training WHERE file_sha256 = ANY($1::text[]) AND model_version IN (1,2)`,
   [[...files.keys()]]);
-  return rows.filter(r => files.has(r.file_sha256) && trainingGame(r.game_key) &&
-    modes.includes(r.team_size) && sources.includes(r.training_source))
-    .map(r => ({ bytes: files.get(r.file_sha256), size: r.team_size, source: r.training_source }));
+  const result = { train: [], check: [] };
+  for (const row of rows) {
+    if (!files.has(row.file_sha256) || typeof row.game_key !== "string" || !/^[0-9a-f]{64}$/.test(row.game_key) ||
+        !modes.includes(row.team_size) || !sources.includes(row.training_source)) continue;
+    const split = trainingGame(row.game_key) ? "train" : "check";
+    result[split].push({ bytes: files.get(row.file_sha256), size: row.team_size, source: row.training_source });
+  }
+  return result;
+}
+
+export async function trainingFiles(db, buffers) {
+  return (await splitReplayFiles(db, buffers)).train;
 }
 
 function extract(frame, seats, source) {
@@ -43,12 +51,8 @@ function extract(frame, seats, source) {
 }
 
 export function replayScenes(game, size, source, random = Math.random) {
-  if (!modes.includes(size) || !sources.includes(source) || game?.size !== size || game.sampleMs !== 125 ||
-      game.players?.length !== 2 * size || !Array.isArray(game.frames)) return [];
-  const teams = [0, 1].map(team => game.players.filter(p => p.team === team).map(p => p.id));
-  if (teams.some(team => team.length !== size)) return [];
-  const seats = teams[0].flatMap((id, i) => [id, teams[1][i]]);
-  if (new Set(seats).size !== 2 * size) return [];
+  const seats = replaySeats(game, size, source);
+  if (!seats) return [];
   // Sample across the match instead of taking ten adjacent frames.
   // Require measured live play around the start, with no cuts or resets.
   const frames = game.frames, buckets = Array.from({ length: 10 }, () => []);
@@ -102,24 +106,32 @@ export function sceneRefresh(home, root) {
     let files;
     try {
       await db.connect();
-      files = await trainingFiles(db, buffers);
+      files = await splitReplayFiles(db, buffers);
     } finally {
       await db.end().catch(() => {});
     }
-    if (!files.length || stopped()) return;
+    if ((!files.train.length && !files.check.length) || stopped()) return;
     exe ??= buildReviewReader(project);
     const additions = { 1: [], 2: [], 3: [] };
-    for (const { bytes, size, source } of files) {
+    const clips = { train: [], check: [] };
+    for (const split of ["train", "check"]) for (const { bytes, size, source } of files[split]) {
       if (stopped()) return;
       try {
-        const game = await readReview(exe, ["--anonymous-stdin"], bytes, 30000);
-        additions[size].push(...replayScenes(game, size, source));
+        const game = await readReview(exe, ["--training-stdin"], bytes, 30000);
+        if (split === "train") additions[size].push(...replayScenes(game, size, source));
+        clips[split].push(...replayClips(game, size, source));
       } catch { /* One incompatible recording must not discard other starts. */ }
     }
     const fresh = Object.values(additions).flat();
-    if (!fresh.length || stopped()) return;
-    const counts = updateScenes(path.join(root, "replay-scenes.json"), additions);
-    console.log(`Sampled ${fresh.length} starts (${fresh.filter(s => s.source === "pro").length} pro). ` +
-      `Cached for 1v1/2v2/3v3: ${counts.join("/")}.`);
+    if (stopped()) return;
+    if (fresh.length) {
+      const counts = updateScenes(path.join(root, "replay-scenes.json"), additions);
+      console.log(`Sampled ${fresh.length} starts (${fresh.filter(s => s.source === "pro").length} pro). ` +
+        `Cached for 1v1/2v2/3v3: ${counts.join("/")}.`);
+    }
+    if (clips.train.length || clips.check.length) {
+      const count = updateClips(path.join(root, "neural-replays.json"), clips);
+      console.log(`Cached ${count.train} neural training clips and ${count.check} held-out clips.`);
+    }
   };
 }

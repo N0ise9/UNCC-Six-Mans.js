@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runLearner } from "../../scripts/practice-replays.mjs";
+import { neuralTrainer, runLearner } from "../../scripts/practice-replays.mjs";
 import { replayScenes, trainingFiles, updateScenes } from "../../scripts/practice-scenes.mjs";
 import { listenForTraining, trainingCommands } from "../../scripts/study-controls.mjs";
 
@@ -46,11 +47,88 @@ test("scan failures do not stop simulations and worker failures back off", async
 
 test("one-off and scan-only commands never accidentally start continuous training", async () => {
   const calls = [];
-  const jobs = { scan: () => calls.push("scan"), simulate: () => calls.push("train"), stopped: () => false };
+  const jobs = {
+    scan: () => calls.push("scan"), simulate: () => calls.push("train"), neural: () => calls.push("neural"),
+    stopped: () => false,
+  };
   await runLearner({ ...jobs, train: true });
   await runLearner(jobs);
   await runLearner({ ...jobs, watch: true, stopped: () => calls.length === 4 });
   assert.deepEqual(calls, ["scan", "train", "scan", "scan"]);
+});
+
+test("only the installed neural environment and trainer launch, hidden and beside the other trainer", async t => {
+  const dir = folder(t), child = new EventEmitter(), calls = [];
+  const python = path.join(dir, ".local", "neural311", "Scripts", "python.exe");
+  const script = path.join(dir, "neural_train.py");
+  const worker = () => neuralTrainer(dir, (...args) => { calls.push(args); return child; });
+  assert.equal(worker(), null);
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.writeFileSync(python, "");
+  assert.equal(worker(), null);
+  fs.writeFileSync(script, "");
+  fs.unlinkSync(python);
+  assert.equal(worker(), null);
+  fs.writeFileSync(python, "");
+  const train = worker();
+  assert.equal(calls.length, 0);
+  const run = train();
+  assert.deepEqual(calls, [[python, ["-u", "neural_train.py", "--watch"],
+    { cwd: dir, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] }]]);
+  child.emit("exit", 0);
+  await run;
+  const failed = train();
+  child.emit("exit", 1);
+  await assert.rejects(failed);
+  const unavailable = train();
+  child.emit("error", Error("missing interpreter"));
+  await assert.rejects(unavailable, /missing interpreter/);
+});
+
+test("the neural worker spans generations and keeps the watcher alive while both trainers save", async () => {
+  const stop = Promise.withResolvers(), simSaved = Promise.withResolvers(), neuralSaved = Promise.withResolvers();
+  let ended = false, stopping = false, generations = 0, neuralRuns = 0;
+  const run = runLearner({
+    watch: true, train: true, stopped: () => stopping, wait: assert.fail, warn: assert.fail,
+    scan: () => stop.promise, collect: () => stop.promise,
+    async simulate() {
+      if (++generations !== 3) return;
+      stopping = true;
+      stop.resolve();
+      await simSaved.promise;
+    },
+    async neural() { neuralRuns++; await neuralSaved.promise; },
+  }).then(() => { ended = true; });
+  await stop.promise;
+  assert.equal(neuralRuns, 1);
+  simSaved.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ended, false);
+  neuralSaved.resolve();
+  await run;
+  assert.equal(generations, 3);
+  assert.equal(neuralRuns, 1);
+});
+
+test("early neural exits and launch errors back off independently without blocking simulation", async () => {
+  let runs = 0, ticks = 0, generations = 0;
+  const ended = Promise.withResolvers(), retries = [], warnings = [];
+  await runLearner({
+    watch: true, train: true, stopped: () => runs === 3,
+    scan: () => ended.promise,
+    async simulate() { if (++generations === 5) await ended.promise; },
+    neural() {
+      retries.push(ticks);
+      if (++runs === 1) throw Error("interrupted");
+      if (runs === 3) ended.resolve();
+    },
+    async wait(ms) { assert.equal(ms, 1000); ticks++; },
+    warn(message) { warnings.push(message); },
+  });
+  assert.deepEqual(retries, [0, 30, 60]);
+  assert.equal(generations, 5);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Neural training/);
 });
 
 test("only exact imported files in the training split go to the reviewer", async () => {

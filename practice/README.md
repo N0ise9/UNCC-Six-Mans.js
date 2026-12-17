@@ -6,6 +6,8 @@ Norm drives its own car through [RLBot v5](https://wiki.rlbot.org/v5/). Use a lo
 
 From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 and Node installed. This creates a private Python environment, installs the pinned packages and verifies the [RLBot server release](https://github.com/RLBot/core/releases/tag/v5.0.1) against its SHA-256 digest. Setup does not start Rocket League. Use `npm run test:practice` to check the simulator, learning, match configuration and packet handling without launching the game.
 
+Run `npm run practice:setup-neural` once to install the neural trainer. The separate Python 3.11 environment contains the simulator and the CUDA 12.8 build of PyTorch. It uses CUDA when available and can train on CPU. Run `npm run test:neural` to check learning, checkpoints and qualification. The car only needs the regular practice environment to drive an approved model.
+
 ### After a restart
 
 Double-click [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) in the project folder. A desktop shortcut can point to that file. The launcher starts or reuses the verified RLBot server, LAN watcher, replay learner with simulation training, and local study watcher. It opens **Practice AI** once the dashboard is ready. Repeating the command reuses running workers. It leaves Windows startup, the Discord bot, Companion and Rocket League alone.
@@ -18,7 +20,7 @@ The launcher remembers the folder containing the bot’s existing configuration 
 
 Use **Practice AI → Stop training** on the local study dashboard. The trainer saves completed work at its next checkpoint, normally within ten drills. A partial generation does not enter the comparison chart or replace the live policy. Replay sampling and local study collection pause too. The dashboard stays open. Cars running the updated driver continue driving with learning and random exploration paused. Older cars need to spawn again to pick up that control.
 
-**Start training** launches the replay learner and simulator and resumes the local study. A new batch begins from the saved model. The study can catch up on available local recordings when it resumes. Neither button changes the match, RLBot host, Discord bot or Companion. The full Windows launcher also resumes continuous training. These controls require the study watcher and use a loopback connection with a per-session token. A standalone copy of the HTML cannot operate the trainer.
+**Start training** launches the replay learner, simulator and installed neural trainer and resumes the local study. The neural evaluator starts with the trainer. **Stop training** also pauses both neural processes. The trainer keeps completed generations and optimizer state. The evaluator keeps the frozen candidate, opponents, starting situations and completed tests. An interrupted match can run again. Neither button changes the match, RLBot host, Discord bot or Companion. The full Windows launcher also resumes continuous training. These controls require the study watcher and use a loopback connection with a per-session token. A standalone copy of the HTML cannot operate the trainer.
 
 | Command | What happens |
 | --- | --- |
@@ -70,6 +72,22 @@ Whole matches are assigned to training or validation by a stable hash, roughly 8
 
 The driver checks for replay and accepted simulation updates on the first playable frame and about every ten seconds of play. It keeps its live decisions, pending rewards and match experience when switching versions. A running simulation freezes its replay snapshot for the entire batch and comparison. If a file is missing or damaged, the driver keeps its last working model. A driver running older code needs a new spawn once.
 
+## Neural driver
+
+The original driver keeps playing and improving while the neural candidate learns. It supplies examples of ground decisions, plays alongside and against the learner, and provides the first benchmark. The neural trainer controls a rotating seat in twelve RocketSim fields spread across 1v1, 2v2 and 3v3. It mixes short drills, recorded starts and five-minute games. Practice covers shooting, aerials, walls, recoveries, defense and kickoffs. Partners and opponents include older neural versions. Individual success counts describe the drills attempted, whose difficulty changes during training.
+
+Each neural generation gathers 1,536 decisions. The network sees two observations including ball motion, nearby pads, car orientation and motion, teams, score and time where available. It chooses five three-position axes and three buttons at 15 Hz. PPO updates the policy and its value estimates from simulated play. A separate training objective forecasts movement a quarter second ahead. The car only sees past and present information.
+
+The sampler also produces short anonymous sequences in `neural-replays.json`. It reads the original archives in place and separates training and held-out games before extracting clips. The cache rotates within a 32 MB limit. Steering, throttle and replicated button states can provide partial examples. Unknown controls are masked, including aerial axes absent from the replay. Replay agreement counts individual known controls, including common actions such as leaving jump released. A high percentage alone says little about match strength. Example totals include repeated sampling of clips.
+
+### Qualifying for LAN play
+
+Starting with generation 2, the evaluator takes a frozen candidate while the trainer continues, publishing candidates every 25 generations thereafter. The evaluator takes the newest available one after each assessment. Both the incumbent and candidate play the same opponents from the same starts on both colors. Each assessment covers 192 simulated games and 1,152 skill trials across three modes. Regulation lasts five minutes with up to one minute of sudden-death overtime. These tests use an approximate arena and fixed opponents. They cannot establish a human rank.
+
+Promotion requires improvement in each mode on an exact paired sign test across starts, with no decline in match points or goal difference against either opponent and no decline in any tested skill. The first incumbent is the existing driver. Later challengers face the previous approved neural version's benchmark. Training, assessment and live generations can all differ.
+
+The local `neural` directory contains the resumable `training.pt`, rotating opponents, assessment progress, the latest completed result and passing models with their test records. After checking the assessment and archived weights, the trainer publishes `approved.npz` atomically. Each updated driver checks at spawn and between plays. All its cars share the selection for that play. The original controller covers missing or invalid models and unsupported lineups. Its learning algorithm never receives credit for actions taken by the neural driver. No training runtime loads in the game process.
+
 ### Checking progress
 
 Open **Practice AI** in the [local study dashboard](../companion/README.md#studying-successive-matches-on-one-windows-pc). It checks a small local report every second by default and remembers an explicit choice. During active play the car sends counters to a background writer about once per second. These updates are independent of full saves and Companion captures. The other tabs use a 30-second interval.
@@ -89,7 +107,7 @@ The score is goals for minus goals against per 100 plays. A move from −4 to +2
 
 The first complete comparison establishes a baseline. Earlier builds retained only the latest promotion test with changing opponents, so historical comparisons cannot be reconstructed. `generations.json` retains summary scores for the latest 1,000 complete comparisons. Interrupted comparisons leave existing history intact.
 
-## What learns
+## How the original driver learns
 
 The controller handles steering, acceleration, braking, boost, slides, jumps, forward dodges and air recovery. It looks for a reachable intercept using RLBot’s ball prediction when available. It can aim around a keeper, take a soft touch and rotate behind a teammate. It cannot yet execute advanced aerials reliably.
 

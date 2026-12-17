@@ -35,6 +35,12 @@ class Frame:
     touched: bool = False  # fresh touch by me on this step
     kickoff: bool = False
     prediction: tuple[tuple[float, Vec], ...] = ()  # seconds ahead, position
+    # Optional richer observations for the offline controller. A recording
+    # doesn't necessarily tell us whether a flip is still available.
+    spin: Vec | None = None
+    flip_available: bool | None = None
+    pads: tuple[tuple[float, float, bool, float], ...] = ()
+    remaining: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

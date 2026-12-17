@@ -10,8 +10,9 @@ from rlbot.interface import RLBOT_SERVER_IP, RLBOT_SERVER_PORT
 from rlbot.managers import Bot
 
 from arena import Car, Controls, Frame, Vec
-from driver import Driver
+from driver import Driver, LiveLearning
 from fleet import Fleet, driving_lock
+from neural_live import NeuralSeat
 from telemetry import dashboard
 
 AGENT_ID = "norm/practice"
@@ -28,6 +29,23 @@ def car(index: int, player: flat.PlayerInfo) -> Car:
     return Car(index, player.team, vector(body.location), vector(body.velocity),
                rot.yaw, player.boost, player.air_state == flat.AirState.OnGround,
                rot.pitch, rot.roll, player.demolished_timeout > 0, vector(body.angular_velocity))
+
+
+def flip(player: flat.PlayerInfo) -> bool:
+    if player.air_state == flat.AirState.OnGround:
+        return True
+    # Falling off a surface or getting a flip reset leaves an untimed dodge.
+    return (not player.has_dodged and not player.has_double_jumped and
+            (player.dodge_timeout > 0 or (player.air_state == flat.AirState.InAir and not player.has_jumped)))
+
+
+def pads(field, packet):
+    if len(field.boost_pads) != len(packet.boost_pads):
+        return ()
+    # RLBot reports elapsed seconds. RocketSim observations use cooldown remaining.
+    return tuple((p.location.x, p.location.y, p.is_full_boost,
+                  0. if s.is_active else max(0., (10. if p.is_full_boost else 4.) - s.timer))
+                 for p, s in zip(field.boost_pads, packet.boost_pads))
 
 
 def prediction(path: flat.BallPrediction, now: float) -> tuple[tuple[float, Vec], ...]:
@@ -56,18 +74,48 @@ class NormBot(Bot):
     def initialize(self):
         with self.fleet.lock if self.fleet else nullcontext():
             self.driver = Driver(fleet=self.fleet) if self.fleet else Driver()
+            live = self.driver.live
+            self.neural = NeuralSeat(live) if isinstance(live, LiveLearning) else None
+        self.drove_neural = False
         self.previous: Frame | None = None
         self.last_touch = None
         self.last_output = flat.ControllerState()
 
-    def stop_play(self):
+    def stop_play(self, boundary=False):
         if self.fleet:
             self.fleet.playing.discard(self.driver)
+        if self.neural:
+            if self.drove_neural:
+                self.neural.approved.report(self.neural, None, self.previous.time)
+            self.neural.reset(boundary)
+        self.drove_neural = False
         if self.previous is not None:
             self.driver.reset()
             self.previous = None
         self.last_touch = None
         return flat.ControllerState()
+
+    def finish_play(self, scores):
+        if not self.drove_neural:
+            self.driver.finish(scores)
+            return
+        # Keep actual goal counts. Never update scripted decisions or their
+        # rewards for actions selected by the separate neural controller.
+        live = self.driver.live
+        live.check_pause()
+        if live.paused:
+            return
+        if scores != self.previous.scores:
+            if self.fleet:
+                self.fleet.goal(scores)
+            else:
+                own = scores[self.team] > self.previous.scores[self.team]
+                live.model.counts["scored" if own else "conceded"] += 1
+            live.dirty = True
+        if self.fleet:
+            self.fleet.finished(self.driver)
+        else:
+            self.driver.save()
 
     def get_output(self, packet: flat.GamePacket) -> flat.ControllerState:
         if not hasattr(self, "driver"):
@@ -102,19 +150,19 @@ class NormBot(Bot):
             delta = scores[0] - previous.scores[0], scores[1] - previous.scores[1]
             if 0 <= elapsed <= 1 and (delta in ((1, 0), (0, 1))
                                       or (phase == Phase.Ended and delta == (0, 0))):
-                self.driver.finish(scores)
-                self.stop_play()
+                self.finish_play(scores)
+                self.stop_play(boundary=True)
             elif phase == Phase.GoalScored and 0 <= elapsed <= 1:
                 return flat.ControllerState()
             elif phase == Phase.Ended:
                 self.driver.save()
             elif (elapsed < 0 or elapsed > 0.5 or delta != (0, 0)
                   or (phase == Phase.Kickoff and not previous.kickoff)):
-                self.stop_play()
+                self.stop_play(boundary=elapsed < 0 or delta != (0, 0) or phase == Phase.Kickoff)
 
         if (phase not in (Phase.Kickoff, Phase.Active) or len(packet.balls) != 1
                 or player.demolished_timeout > 0):
-            return self.stop_play()
+            return self.stop_play(boundary=phase in (Phase.Countdown, Phase.Replay, Phase.Ended))
         if self.previous is not None and self.previous.time == now:
             return self.last_output
         if self.fleet and not self.fleet.confirm(self.driver, players, self.index, now, scores):
@@ -130,17 +178,36 @@ class NormBot(Bot):
             self.last_touch = stamp
 
         ball = packet.balls[0].physics
+        remaining = None if info.is_unlimited_time else 0. if info.is_overtime else info.game_time_remaining
         frame = Frame(now, car(self.index, player),
                       tuple(car(i, p) for i, p in enumerate(players) if i != self.index),
                       vector(ball.location), vector(ball.velocity), scores, touched,
-                      phase == Phase.Kickoff, prediction(self.ball_prediction, now))
-        self.last_output = output(self.driver.step(frame))
+                      phase == Phase.Kickoff, prediction(self.ball_prediction, now),
+                      spin=vector(ball.angular_velocity), flip_available=flip(player),
+                      pads=pads(self.field_info, packet), remaining=remaining)
+        choice = self.neural.step(frame) if self.neural else None
+        if choice is None:
+            choice = self.driver.step(frame)
+            self.drove_neural = False
+        else:
+            live = self.driver.live
+            live.check_pause(now)
+            if not self.drove_neural and live.report_runtime:
+                live.telemetry.runtime(None)
+            live.publish(now, self.fleet.copies() if self.fleet else None)
+            self.drove_neural = True
+        self.last_output = output(choice)
+        if self.neural:
+            generation = self.neural.model[0] if self.drove_neural else None
+            self.neural.approved.report(self.neural, generation, now)
         self.previous = frame
         return self.last_output
 
     def retire(self):
         if hasattr(self, "driver"):
             with self.fleet.lock if self.fleet else nullcontext():
+                if self.drove_neural:
+                    self.neural.approved.report(self.neural, None, self.previous.time)
                 if self.fleet:
                     self.fleet.remove(self.driver)
                 self.driver.save()

@@ -1,4 +1,5 @@
 """Soccar drills using RocketSim and a procedural practice field."""
+from dataclasses import replace
 from functools import cache
 from math import atan2, cos, hypot, pi, sin, sqrt
 from pathlib import Path
@@ -136,6 +137,7 @@ class Simulation:
         self._frames = None
 
     def _begin(self, kickoff):
+        self._pad_tick = None
         self._arena.reset_kickoff(self._random.randrange(2**31))
         self._start = self._arena.tick_count
         self._scores = self._arena.blue_score, self._arena.orange_score
@@ -243,6 +245,18 @@ class Simulation:
         if self._frames is None:
             raise RuntimeError("Reset the drill before requesting a frame")
         return self._frames[slot]
+
+    def neural_frame(self, slot: int, remaining=300.) -> Frame:
+        """Read pad timers once per decision, shared by the entire team."""
+        frame = self.frame(slot)
+        tick = self._arena.tick_count
+        if getattr(self, "_pad_tick", None) != tick:
+            self._pads = tuple((*p.get_pos().as_tuple()[:2], p.is_big, p.get_state().cooldown)
+                               for p in self._arena.get_boost_pads())
+            self._pad_tick = tick
+        return replace(frame, spin=self._arena.ball.get_state().ang_vel.as_tuple(),
+                       flip_available=self._cars[slot].get_state().has_flip_or_jump(),
+                       pads=self._pads, remaining=remaining)
 
     def step(self, blue: Controls, orange: Controls, *extra: Controls) -> bool:
         """Apply all actions together. Stop the drill after a goal."""

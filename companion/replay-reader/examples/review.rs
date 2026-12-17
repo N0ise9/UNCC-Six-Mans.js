@@ -2,6 +2,7 @@
 //! selected player on stdin. Only anonymous, replay-local seats leave the reader.
 //! --study <path> adds aggregate native-frame observations for the selected car.
 //! --anonymous-stdin reads raw replay bytes only, with no selected player.
+//! --training-stdin also returns each anonymous seat's replicated controls.
 //! This example is independent of the Companion and training import policies.
 use boxcars::{Attribute, HeaderProp, RemoteId, Vector3f};
 use serde_json::{Value, json};
@@ -348,6 +349,7 @@ fn decode(
     replay: &boxcars::Replay,
     owner: Option<&str>,
     study: bool,
+    training: bool,
 ) -> Result<Value, &'static str> {
     let anonymous = owner.is_none();
     let owner = owner.unwrap_or_default();
@@ -586,7 +588,7 @@ fn decode(
             .iter()
             .zip(&seats)
             .enumerate()
-            .map(|(j, (p, id))| car(v, p, id, players[j]["linked"] == true))
+            .map(|(j, (p, id))| car(v, p, id, training || players[j]["linked"] == true))
             .collect::<Option<Vec<_>>>()
         else {
             cut = true;
@@ -646,7 +648,8 @@ fn decode(
 fn run() -> Result<(), &'static str> {
     let mut args = env::args_os().skip(1);
     let first = args.next().ok_or("Expected a saved .replay path")?;
-    let anonymous = first == "--anonymous-stdin";
+    let training = first == "--training-stdin";
+    let anonymous = training || first == "--anonymous-stdin";
     let study = first == "--study";
     let path = PathBuf::from(if study {
         args.next().ok_or("Expected a saved .replay path")?
@@ -709,7 +712,12 @@ fn run() -> Result<(), &'static str> {
         }
         previous = frame.time;
     }
-    let summary = decode(&replay, (!anonymous).then_some(owner.as_str()), study)?;
+    let summary = decode(
+        &replay,
+        (!anonymous).then_some(owner.as_str()),
+        study,
+        training,
+    )?;
     serde_json::to_writer(io::stdout().lock(), &summary).map_err(|_| "Output failed")
 }
 

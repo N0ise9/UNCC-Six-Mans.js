@@ -42,6 +42,7 @@ function fixture(before, after, fastRevision) {
     after: {drills:128, scored:15, conceded:6, with_touch:96},
   };
   const legacy = revision < 6;
+  const paused = window.trainingSnapshot?.paused && !window.trainingSnapshot?.stopping;
   const skill = (simulated, live, uses, counts) => ({
     samples: simulated + live, simulated, live, uses,
     accepted: counts.map((count, i) => ({ size: i + 1, count })),
@@ -87,6 +88,31 @@ function fixture(before, after, fastRevision) {
           generations,
           continuous: revision < 6 || revision === 10,
           versions: revision === 1 ? null : versions,
+          neuralLive: [7, 9, 10, 11].includes(revision) ? {
+            generation: revision === 7 ? 4 : revision === 11 ? null : 6, updated: at + revision * 30000,
+          } : null,
+          neural: revision === 1 ? null : {
+            updated: at + revision * 30000, active: !paused && ![7, 8, 10].includes(revision), device: revision === 5 ? "cpu" : "cuda",
+            phase: paused ? "paused" : ({ 2: "warming", 4: "testing", 8: "error", 10: "paused", 11: "waiting" })[revision] ?? "learning",
+            rate: 1025, generation: revision, steps: 5432100, episodes: 972, updates: 838,
+            imitation: 1456300, teacher: 798300, clips: 272, heldClips: 42, validation: revision === 2 ? null : 0.73,
+            champion: revision >= 6 ? 6 : null,
+            ...(revision === 10 && { previous: { generation: 8, passed: false } }),
+            skills: ["ground", "aerial", "wall", "recovery", "defense", "kickoff"].map((name, i) => ({
+              name, attempts: i * 4, successes: i * 3,
+            })),
+            assessment: revision < 4 ? null : {
+              generation: revision === 10 ? 9 : Math.min(revision, 6), passed: [4, 10].includes(revision) ? null : revision > 5,
+              completed: revision === 4 ? 9 : revision === 10 ? 26 : 27, total: 27,
+              skillTrials: revision === 4 ? 0 : revision === 10 ? 16 : 480, skillTotal: 480,
+              ...(revision >= 6 && { baseline: [1, 2, 3].map(size => ({
+                size, wins: 3, losses: 4, draws: 2, goalsFor: 8, goalsAgainst: 9,
+              })) }),
+              modes: (revision === 4 ? [1] : [1, 2, 3]).map(size => ({
+                size, wins: revision === 5 ? 2 : 6, losses: revision === 5 ? 6 : 2, draws: 1, goalsFor: 10, goalsAgainst: 7,
+              })),
+            },
+          },
           library: 225000, local: 12, watching: true, updated: new Date(at).toISOString(),
           ...window.trainingSnapshot,
           modes: [1, 2, 3].map(size => ({
@@ -177,7 +203,9 @@ async function verify(firstVisit) {
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");
     check(!auto.checked && !window.controlLoads, "Training controls should only connect on demand");
-    check(start.disabled && !stop.disabled && state.textContent === "Training running", "Wrong running state");
+    check(start.disabled && !stop.disabled && state.textContent === "Both trainers running", "Wrong running state");
+    check(byId("aiTrainingScope").textContent.includes("optional neural trainer") &&
+      byId("aiTrainingButtons").getAttribute("aria-describedby") === "aiTrainingScope", "Control scope is unclear");
     const calls = [];
     window.fetch = async (url, options) => {
       calls.push({ url, options });
@@ -204,6 +232,10 @@ async function verify(firstVisit) {
     window.trainingSnapshot = { paused: true, stopping: false, continuous: false, watching: false };
     await until(() => !start.disabled, "Stop was not confirmed with auto-refresh disabled");
     check(stop.disabled && state.textContent === "Training stopped", "Wrong stopped state");
+    check(byId("aiNeuralStatus").textContent.startsWith("Paused") && !visible("aiContinuous"),
+      "Stop did not show the neural and simulation trainers paused together");
+    check(byId("aiNeuralApproved").textContent.includes("Approved · Gen 6") &&
+      !byId("aiNeuralTotals").textContent.includes("per second"), "Paused trainer lost its saved metrics or showed live throughput");
     // Watcher restarted with a fresh port and token while this dashboard stayed open.
     const old = window.endpoint;
     window.endpoint = { port: 43211, token: "aa111111-2222-4333-8444-555555555555" };
@@ -212,7 +244,9 @@ async function verify(firstVisit) {
     start.click();
     check(state.textContent.includes("Starting"), "No Start feedback");
     await until(() => !stop.disabled, "Could not resume training after watcher restart");
-    check(!error.textContent && start.disabled && state.textContent === "Training running", "Start was not confirmed");
+    check(!error.textContent && start.disabled && state.textContent === "Both trainers running", "Start was not confirmed");
+    check(byId("aiNeuralStatus").textContent.startsWith("Learning") && !visible("aiNeuralHelp"),
+      "Neural status did not resume with simulation");
     check(byId("enabled").textContent === "Study enabled" && visible("aiContinuous"), "Paused flag stayed stale");
     check(calls.length === 2 && window.controlLoads === 4 && !auto.checked, "Extra requests or changed opt-out");
     for (const [i, descriptor] of [old, window.endpoint].entries()) {
@@ -236,6 +270,10 @@ async function verify(firstVisit) {
       };
       check(visible("practice") && auto.checked === firstVisit, "Wrong direct Practice AI refresh setting");
       check(!visible("aiVersionBody"), "Claimed versions before the first report");
+      check(!visible("aiNeuralDetails") && byId("aiNeuralStatus").textContent.includes("Awaiting"), "Invented trainer data");
+      check(byId("aiTrainingState").textContent === "Rule-based trainer running" &&
+        byId("aiNeuralHelp").textContent.includes("Start Norm Practice") && visible("aiNeuralHelp"),
+        "An unconfirmed neural trainer appeared active or lacked setup guidance");
       check(byId("aiGenResult").querySelector(".quiet"), "Empty history invented results");
       check(byId("refreshLabel").textContent.includes("every second"), "Wrong Practice AI frequency");
       const saved = byId("updated").textContent, node = byId("replays").firstChild;
@@ -247,6 +285,8 @@ async function verify(firstVisit) {
       check(window.fixtureRevision === 1 && byId("replays").firstChild === node, "Reloaded full study for a poll");
       if (firstVisit) {
         check(changes() === "2" && byId("updated").textContent !== saved, "Missing live timestamp or count");
+        check(byId("aiNeuralStatus").textContent === "Warming up · GPU" &&
+          byId("aiNeuralTotals").querySelectorAll("dd")[2].textContent === "—", "Missing warmup or invented input score");
         check(byId("aiBuilds").textContent.includes("Unknown"), "Older driver guessed a version");
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
@@ -273,6 +313,9 @@ async function verify(firstVisit) {
         window.brokenPractice = false;
         await pause(1000);
         check(changes() === "4", "Practice failed to recover after a bad poll");
+        check(byId("aiNeuralStatus").textContent === "Testing · GPU" &&
+          byId("aiNeuralTotals").querySelectorAll("dd")[3].textContent === "9 / 27", "Partial test claimed a result");
+        check(byId("aiNeuralModes").querySelectorAll("tbody tr").length === 1, "Invented unfinished tests");
         check(byId("aiBatch").textContent.includes("Training complete") && !byId("aiBatch").querySelector(".workers"),
           "Finished training claimed a mode or workers were still active");
         check(byId("aiSpawnTitle").textContent.includes("unconfirmed"), "Unknown build marked current");
@@ -341,6 +384,13 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 6;
       await until(() => visible("aiSelfPlay"), "Missing mobile self-play indicator");
+      byId("aiNeuralDetails").open = true;
+      check(byId("aiNeuralApproved").textContent.includes("Approved · Gen 6") &&
+        byId("aiNeuralLive").textContent.includes("unconfirmed") && byId("aiNeuralHandoff").textContent.includes("next driver spawn"),
+        "Older driver claimed approved controller or missed spawn guidance");
+      check(byId("aiNeuralSkills").querySelectorAll("tbody tr").length === 6, "Missing skill results");
+      check(byId("aiNeuralSkills").querySelector("tbody tr td:last-child").textContent === "—",
+        "No attempts must not imply zero success");
       check(!visible("aiContinuous") && !byId("aiReplayDrills"), "Stale replay training indicators");
       check(byId("aiTrainingState").textContent.includes("Replay learning only") && byId("aiStart").disabled &&
         !byId("aiStop").disabled, "Replay-only worker should stop first");
@@ -356,6 +406,14 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 10;
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
+      check(byId("aiNeuralDetails").open && byId("aiNeuralStatus").textContent.includes("Paused"),
+        "Lost mobile trainer details or pause state");
+      check(byId("aiNeuralTotals").textContent.includes("Skill trials · Gen 9") &&
+        byId("aiNeuralTotals").textContent.includes("16 / 480") && byId("aiNeuralTest").textContent.includes("16 of 480 skill trials"),
+        "Skill assessment progress missing on mobile");
+      check(visible("aiNeuralPrevious") && byId("aiNeuralPrevious").textContent.includes("Gen 8 did not pass"),
+        "Last decision disappeared during the next assessment");
+      check(byId("aiNeuralLive").textContent.includes("Driving · Gen 6"), "Pausing training hid the live neural model");
       check(visible("aiContinuous") && byId("aiBatch").textContent.includes("Waiting for next training report"),
         "Continuous mode appeared stopped between generations");
       check(byId("aiSelfGoals").textContent.includes("8 self-play goals total"), "Self-play goals did not refresh");
@@ -363,6 +421,9 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 11;
       await until(() => byId("aiTeams").textContent === "Self-play history", "Mobile team counts stayed active");
+      check(byId("aiNeuralLive").textContent.includes("No active neural model") &&
+        byId("aiNeuralHandoff").textContent.includes("next kickoff"), "Bridge without an active model missed handoff guidance");
+      check(!visible("aiNeuralPrevious"), "Stale preceding assessment");
       check(byId("aiStatus").textContent === "Latest simulation loaded", "Mobile model receipt missing");
       byId("aiBuildDetails").open = true;
       check(byId("aiBuildRows").querySelectorAll("tbody tr").length === 7, "Missing mobile version details");
@@ -420,6 +481,14 @@ async function verify(firstVisit) {
       document.querySelector('a[href="#practice"]').click();
       await until(() => visible("practice") && !visible("readiness"), "No AI training view");
       check(byId("aiEvidence").childElementCount === 3, "Missing practice modes");
+      check(byId("aiNeuralStatus").textContent === "Learning · CPU", "CPU trainer appeared offline");
+      check(byId("aiTrainingState").textContent === "Both trainers running" && !visible("aiNeuralHelp"),
+        "Confirmed CPU trainer missing from controls");
+      check(byId("aiNeural").textContent.includes("approved updates between plays") &&
+        byId("aiGenerations").querySelector("h2").textContent.includes("Rule-based"), "Offline and live evaluations unclear");
+      check(byId("aiNeuralTotals").textContent.includes("73%") &&
+        byId("aiNeuralTotals").textContent.includes("Did not pass"), "Failed assessment or input agreement missing");
+      byId("aiNeuralDetails").open = true;
       check(byId("aiTest").textContent.includes("New tactics accepted"), "Missing simulation test");
       check(byId("aiBatch").textContent.includes("Testing · 2v2") && !byId("aiBatch").querySelector(".workers"),
         "Wrong legacy evaluation progress");
@@ -437,6 +506,14 @@ async function verify(firstVisit) {
       scrollTo(0, 170);
       await pause(1200);
       check(window.polls === 1 && window.fixtureRevision === 5, "Did not use a lightweight one-second poll");
+      const neuralModes = byId("aiNeuralModes").querySelectorAll("tbody tr");
+      check(byId("aiNeuralDetails").open && byId("aiNeuralTotals").textContent.includes("Passed") &&
+        neuralModes.length === 6, "Passing test results failed to refresh");
+      check(neuralModes[2].textContent.includes("2v2 · Challenger") && neuralModes[2].textContent.includes("10 / 7") &&
+        neuralModes[3].textContent.includes("2v2 · Baseline") && neuralModes[3].textContent.includes("8 / 9") &&
+        byId("aiNeuralMatchNote").textContent.includes("same opponents separately"), "Misleading baseline comparison");
+      check(byId("aiNeuralSources").textContent.includes((1456300).toLocaleString()) &&
+        byId("aiNeuralSources").textContent.includes((798300).toLocaleString()), "Missing source counts");
       check(byId("aiTeams").querySelector(".blue").textContent === "Blue 2", "Blue copies missing");
       check(byId("aiTeams").querySelector(".amber").textContent === "Orange 2", "Orange copies missing");
       check(byId("aiSelfGoals").textContent === "7 self-play goals total", "Self-play totals missing");
@@ -479,6 +556,10 @@ async function verify(firstVisit) {
       check(doubles().querySelector("tbody tr:last-child td").textContent === "—", "2v2 marked loaded too early");
       byId("refresh").click();
       await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
+      check(byId("aiNeuralStatus").textContent.includes("offline") &&
+        !byId("aiNeuralTotals").textContent.includes("per second"), "Offline trainer reported live throughput");
+      check(byId("aiNeuralLive").textContent.includes("Driving · Gen 4") &&
+        byId("aiNeuralHandoff").textContent.includes("Gen 6 at the next kickoff"), "Pending generation was marked active");
       check(byId("aiSpawnList").childElementCount === 2, "Simulation refresh erased pending code updates");
       check(byId("aiModelList").lastChild.textContent.includes("Update ready"), "Pending replay model missing");
       check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Last report · "), "Stale live indicator");
@@ -488,6 +569,10 @@ async function verify(firstVisit) {
       check(doubles().querySelector("tbody tr:last-child td").textContent === "300", "Stale 2v2 drill count");
       byId("refresh").click();
       await until(() => byId("aiVersionStatus").textContent === "Driver offline", "Stale active driver");
+      check(byId("aiNeuralLive").textContent.includes("offline") && byId("aiNeuralHandoff").textContent.includes("next driver spawn"),
+        "Offline driver should check on spawn");
+      check(byId("aiNeuralStatus").textContent.includes("error") && visible("aiNeuralHelp") &&
+        byId("aiNeuralHelp").textContent.includes("training.log"), "Trainer issue was hidden");
       check(!byId("aiSpawnList").childElementCount && byId("aiBuilds").textContent.includes("Offline"),
         "Offline car still comparing builds");
       check(!byId("aiModelList").textContent.includes("Loaded"), "Offline car still using models");
@@ -496,6 +581,8 @@ async function verify(firstVisit) {
       check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Saved · "), "Missing legacy saved status");
       window.fastRevision = 9;
       await until(() => byId("aiVersionStatus").textContent === "Driver running", "Ordinary driver never returned");
+      check(byId("aiNeuralLive").textContent.includes("Driving · Gen 6") &&
+        byId("aiNeuralHandoff").textContent.includes("latest approved"), "Current neural policy not acknowledged");
       check(byId("aiTeams").textContent === "Self-play history", "Ordinary match inherited active copies");
       layout();
     }

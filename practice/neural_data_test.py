@@ -1,0 +1,128 @@
+import json
+from pathlib import Path
+from random import Random
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import numpy as np
+
+from arena import Car, Frame
+from neural_data import ReplayData, held_scenes
+from neural_features import INPUTS, WIDTH, observe
+from scenes import valid_scene
+
+
+def recording(size=1, slot=0, source="pro"):
+    frames = []
+    for i in range(8):
+        cars = [{
+            "p": [500 * (seat + 1), i, 17], "v": [100, i, 0], "q": [0, 0, 0, 1],
+            "omega": [0, 0, 0], "boost": 20 + seat, "controls": {},
+        } for seat in range(2 * size)]
+        frames.append({"ball": [0, 20 * i, 200], "ballVelocity": [0, 160, 0],
+                       "ballSpin": [1, 2, 3], "cars": cars})
+    frames[1]["cars"][slot]["controls"] = {"throttle": 1, "steer": -1, "boost": False, "jump": True}
+    frames[3]["cars"][slot].update(v=[1150, -575, 230], omega=[3, -1.5, 0.6])
+    frames[3]["ballVelocity"] = [3000, -1500, 600]
+    return {"size": size, "source": source, "frames": frames}
+
+
+class ReplayDataTests(TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "neural-replays.json"
+        self.rng = Random(37)
+
+    def write(self, train, check):
+        replacement = self.path.with_suffix(".new")
+        replacement.write_text(json.dumps({"version": 1, "train": train, "check": check}), "utf-8")
+        replacement.replace(self.path)
+
+    def test_team_normalization_current_first_and_masked_labels(self):
+        for slot, direction in [(0, 1), (1, -1)]:
+            self.write([recording(slot=slot)], [])
+            data = ReplayData(self.path)
+            x, y, future = data.sample(4, self.rng)
+            self.assertEqual((x.shape, y.shape, future.shape), ((4, INPUTS), (4, 8), (4, 9)))
+            self.assertEqual((x.dtype, y.dtype, future.dtype), (np.float32, np.int64, np.float32))
+            np.testing.assert_array_equal(y[0], [2, 0, -1, -1, -1, 1, 0, -1])
+            np.testing.assert_allclose(future[0], [0.5 * direction, -0.25 * direction, 0.1] * 3)
+            for tick, values in [(0, x[0, WIDTH:]), (1, x[0, :WIDTH])]:
+                cars = [Car(i, i, (500 * (i + 1), tick, 17), (100, tick, 0), 0, 20 + i) for i in (0, 1)]
+                frame = Frame(tick / 8, cars[slot], (cars[1-slot],), (0, 20 * tick, 200),
+                              (0, 160, 0), spin=(1, 2, 3))
+                np.testing.assert_array_equal(values, observe(frame))
+
+    def test_changing_future_motion_only_changes_the_auxiliary_target(self):
+        clip = recording(3, 5)
+        self.write([clip], [])
+        data = ReplayData(self.path)
+        x, y, future = data.sample(3, self.rng)
+        clip["frames"][3]["cars"][5]["v"] = [0, 0, 0]
+        clip["frames"][3]["ballVelocity"] = [1, 0, 0]
+        self.write([clip], [])
+        self.assertTrue(data.refresh())
+        later_x, later_y, later_future = data.sample(3, self.rng)
+        np.testing.assert_array_equal(x, later_x)
+        np.testing.assert_array_equal(y, later_y)
+        self.assertFalse(np.array_equal(future, later_future))
+
+    def test_held_examples_are_separate_and_starts_contain_no_actions(self):
+        held = [recording(size, 2 * size - 1, "elite") for size in (1, 2, 3)]
+        for clip in held:
+            clip["frames"][1]["cars"][-1]["controls"] = {"throttle": -1}
+        self.write([recording()], held)
+        data = ReplayData(self.path)
+        self.assertEqual((data.clips, data.held_clips), (1, 3))
+        self.assertTrue((data.sample(128, self.rng)[1][:, 0] == 2).all())
+        self.assertTrue((data.sample(128, self.rng, held=True)[1][:, 0] == 0).all())
+        for size, starts in held_scenes(self.path).items():
+            self.assertEqual(len(starts), 1)
+            self.assertTrue(valid_scene(starts[0], size))
+            self.assertEqual(starts[0]["source"], "elite")
+            self.assertNotIn("controls", json.dumps(starts[0]))
+        self.write([], held)
+        data.refresh()
+        self.assertIsNone(data.sample(32, self.rng))
+        self.assertIsNotNone(data.sample(32, self.rng, held=True))
+
+    def test_bad_physics_unknown_inputs_and_insufficient_history(self):
+        invalid = [recording() for _ in range(7)]
+        invalid[0]["frames"][2]["cars"].pop()
+        invalid[1]["frames"][3]["cars"][0]["q"] = [0] * 4
+        invalid[2]["frames"][2]["ball"][0] = float("nan")
+        invalid[3]["frames"][3]["cars"][1]["p"][0] = 3000
+        invalid[4]["size"] = True
+        invalid[5]["frames"][0]["cars"][0]["id"] = "unwanted"
+        invalid[6]["frames"] = invalid[6]["frames"][:4]
+        unobserved = recording()
+        unobserved["frames"][1]["cars"][0]["controls"] = {"steer": True, "jump": 0, "pitch": 2}
+        for i in (0, 6, 7):
+            unobserved["frames"][i]["cars"][0]["controls"] = {"boost": True}
+        self.write([*invalid, unobserved], invalid)
+        data = ReplayData(self.path)
+        self.assertEqual((data.clips, data.held_clips), (0, 0))
+        self.assertIsNone(data.sample(1, self.rng))
+        self.assertIsNone(data.sample(1, self.rng, held=True))
+        self.assertEqual(held_scenes(self.path), {1: [], 2: [], 3: []})
+
+    def test_missing_unchanged_corrupt_and_replaced_snapshots(self):
+        data = ReplayData(self.path)
+        self.assertIsNone(data.sample(1, self.rng))
+        self.write([recording()], [])
+        self.assertTrue(data.refresh())
+        with patch.object(Path, "open", side_effect=AssertionError("unnecessary read")):
+            self.assertFalse(data.refresh())
+        self.path.write_bytes(b"{")
+        self.assertFalse(data.refresh())
+        self.assertEqual(data.clips, 1)
+        self.assertEqual(ReplayData(self.path).clips, 0)
+        self.write([], [None] * 251)
+        self.assertFalse(data.refresh())
+        with self.path.open("wb") as stream:
+            stream.truncate(32_000_001)
+        with patch.object(Path, "open", side_effect=AssertionError("oversized read")):
+            self.assertFalse(data.refresh())
+        self.write([], [])
+        self.assertTrue(data.refresh())
+        self.assertEqual(data.clips, 0)

@@ -1,0 +1,4 @@
+psutil==7.2.2
+rocketsim==2.2.1
+cmeel==0.62.0
+numpy==2.3.5

@@ -64,6 +64,143 @@ test("benchmark progress and complete generation comparisons reach the dashboard
   }]);
 });
 
+const neuralReport = {
+  updated: Date.UTC(2026, 11, 17), phase: "learning", device: "cuda", rate: 1270.5,
+  generation: 11, steps: 88000, episodes: 129, updates: 2100, imitation: 3582, teacher: 2538,
+  clips: 481, heldClips: 50, validation: 0.64, champion: 10,
+  skills: [{ name: "aerial", attempts: 5, successes: 3 }, { name: "wall", attempts: 0, successes: 0 }],
+  assessment: {
+    generation: 10, passed: true,
+    modes: [1, 2, 3].map((size) => ({ size, wins: 3, losses: 2, draws: 1, goalsFor: 6, goalsAgainst: 4 })),
+  },
+};
+
+test("neural reports project only counters and track the trainer independently of the driver and replay watcher", (t) => {
+  const { root, folder, write, read } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  fs.mkdirSync(path.join(folder, "neural"));
+  let running = true;
+  const load = practiceReader(root, (pid) => running && pid === process.pid);
+  assert.equal(load().neural, null);
+  write("neural/status.json", {
+    version: 1, pid: process.pid, ...neuralReport, weights: "secret",
+    skills: [...neuralReport.skills.map((row) => ({ ...row, private: true })),
+      { name: "private", attempts: 1, successes: 0 }, { name: "ground", attempts: 4, successes: 5 }],
+    assessment: {
+      ...neuralReport.assessment, private: "secret",
+      modes: neuralReport.assessment.modes.map((row) => ({ ...row, weights: "secret" })),
+    },
+  });
+  watcher.publish(true);
+  const metrics = { ...neuralReport, active: true };
+  assert.deepEqual(read().neural, metrics);
+  assert.deepEqual(load().neural, metrics);
+  assert.equal(load().watching, false);
+  assert.equal(load().driver, null);
+  running = false;
+  assert.deepEqual(load().neural, { ...metrics, active: false });
+  fs.unlinkSync(path.join(folder, "neural", "status.json"));
+  assert.equal(load().neural, null);
+});
+
+test("a neural generation is driving only with a fresh receipt from the live driver process", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  let now = Date.UTC(2026, 11, 17);
+  t.mock.method(Date, "now", () => now);
+  const running = new Set([37, 38]);
+  const read = practiceReader(root, (pid) => running.has(pid));
+  const receipt = { version: 1, pid: 37, updated: now, generation: 8, weights: "secret" };
+  const live = { updated: now, generation: 8 };
+  write("neural/status.json", { version: 1, pid: 40, ...neuralReport });
+  assert.equal(read().neuralLive, null, "approval does not prove live use");
+  write("neural/live.json", receipt);
+  assert.deepEqual(read().neuralLive, live);
+  assert.equal(read().neural.champion, 10);
+  assert.equal(read().neural.active, false, "the neural trainer is a separate process");
+  now += 4999;
+  assert.deepEqual(read().neuralLive, live);
+  now++;
+  assert.equal(read().neuralLive, null, "cached receipt expired");
+  now = receipt.updated;
+  running.delete(37);
+  assert.equal(read().neuralLive, null, "driver exited before next write");
+  running.add(37);
+  write("runtime.json", { version: 1, pid: 38, started: now - 1000 });
+  assert.equal(read().neuralLive, null, "wrong driver");
+  write("runtime.json", { version: 1, pid: 37, started: now + 1 });
+  assert.equal(read().neuralLive, null, "receipt predates this driver");
+  fs.unlinkSync(path.join(folder, "runtime.json"));
+  write("driver.json", { version: 1, pid: 38, updates: 10, drills: 1 });
+  assert.equal(read().neuralLive, null, "mismatched legacy driver");
+  write("runtime.json", { version: 1, pid: 37, started: now - 500 });
+  assert.deepEqual(read().neuralLive, live);
+  write("neural/live.json", { ...receipt, generation: null });
+  assert.deepEqual(read().neuralLive, { updated: now, generation: null });
+  for (const field of [{ updated: now + 501 }, { generation: 0 }, { generation: "9" }, { updated: null }, { pid: -1 }]) {
+    write("neural/live.json", { ...receipt, ...field });
+    assert.equal(practiceReader(root, () => true)().neuralLive, null);
+  }
+});
+
+test("invalid neural snapshots and incomplete tests cannot claim a passing challenger", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  write("replays.pid", "81");
+  function sample(fields) {
+    write("neural/status.json", { version: 1, pid: 78, ...neuralReport, ...fields });
+    const ai = practiceReader(root, (pid) => pid === 81)();
+    assert.equal(ai.watching, true);
+    return ai.neural;
+  }
+  const { assessment } = neuralReport;
+  const [a, b, c] = assessment.modes;
+  for (const modes of [[a, b], [a, a, c], [a, b, { ...c, wins: -1 }], [{ ...a, size: 4 }, b, c]]) {
+    assert.equal(sample({ assessment: { ...assessment, modes } }).assessment, null);
+  }
+  const failed = { ...assessment, passed: false, modes: [a, b] };
+  assert.deepEqual(sample({ assessment: failed }).assessment, failed);
+  const partial = { ...assessment, completed: 6, total: 18, modes: [a] };
+  assert.deepEqual(sample({ assessment: partial }).assessment, { ...partial, passed: null });
+  const started = { ...partial, completed: 0, modes: [], passed: null };
+  assert.deepEqual(sample({ assessment: started }).assessment, started);
+  const done = { ...assessment, completed: 18, total: 18 };
+  assert.deepEqual(sample({ assessment: done }).assessment, done);
+  const trials = { ...done, skillTrials: 8, skillTotal: 48 };
+  assert.deepEqual(sample({ assessment: trials }).assessment, { ...trials, passed: null });
+  const final = { ...trials, skillTrials: 48 };
+  assert.deepEqual(sample({ assessment: final }).assessment, final);
+  const baseline = [a, b, c].map((row) => ({ ...row, wins: 2, losses: 3 }));
+  assert.deepEqual(sample({ assessment: { ...final, baseline: baseline.map((row) => ({ ...row, private: "secret" })) } }).assessment,
+    { ...final, baseline });
+  assert.deepEqual(sample({ assessment: { ...final, baseline: [a, b, b] } }).assessment, final);
+  assert.deepEqual(sample({ assessment: { ...final, baseline: [a, { ...b, wins: -2 }, c] } }).assessment, final);
+  write("neural/last-result.json", { ...final, generation: 8, checks: ["private"] });
+  assert.deepEqual(sample({ assessment: trials }).previous, { generation: 8, passed: true });
+  assert.equal(sample({ assessment: final }).previous, undefined);
+  write("neural/last-result.json", { ...final, version: 1, generation: 9, passed: false });
+  assert.deepEqual(sample({ assessment: trials }).previous, { generation: 9, passed: false });
+  for (const fields of [{ skillTrials: 1 }, { generation: 10 }, { version: 2 }, { modes: [a] }]) {
+    write("neural/last-result.json", { ...final, generation: 9, ...fields });
+    assert.equal(sample({ assessment: trials }).previous, undefined);
+  }
+  for (const fields of [{ skillTotal: 0 }, { skillTrials: 49 }, { skillTrials: -1 }, { skillTrials: 1.7 }])
+    assert.equal(sample({ assessment: { ...trials, ...fields } }).assessment, null);
+  for (const fields of [{ completed: 19 }, { total: 0 }, { completed: 0.5 }, { completed: -1 }])
+    assert.equal(sample({ assessment: { ...partial, ...fields } }).assessment, null);
+  assert.equal(sample({ validation: 1.01 }).validation, null);
+  assert.equal(sample({ validation: 0 }).validation, 0);
+  assert.equal(sample({ champion: 12 }).champion, null);
+  for (const phase of ["warming", "waiting", "learning", "testing", "paused", "error"]) {
+    const status = sample({ phase, device: "cpu", validation: null, assessment: null, champion: null });
+    assert.equal(status.phase, phase);
+    assert.equal(status.active, false);
+  }
+  for (const invalid of [{ version: 0 }, { pid: -1 }, { rate: -1 }, { episodes: 2.5 }, { phase: "secret" },
+    { device: "secret" }, { updated: Number.MAX_SAFE_INTEGER }, { steps: "5000" }, { skills: null }])
+    assert.equal(sample(invalid), null);
+});
+
 test("continuous training requires both receipts to identify the same active learner", (t) => {
   const { root, folder, write } = setup(t);
   let running = true;

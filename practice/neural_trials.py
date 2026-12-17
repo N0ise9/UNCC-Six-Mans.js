@@ -1,0 +1,291 @@
+"""Mechanics practice and independent, paired tests for frozen team policies."""
+from dataclasses import replace
+from math import atan2, comb, cos, hypot, isfinite, pi, sin
+from random import Random
+from typing import Callable
+
+import RocketSim as rs
+
+from arena import Controls, Frame
+from simulation import Simulation
+
+
+SKILLS = ("ground", "aerial", "wall", "recovery", "defense", "kickoff")
+MIN_SEEDS = 8
+MIN_OPPONENTS = 2
+MIN_SKILL_TRIALS = 32
+TeamPolicy = Callable[[list[Frame], bool], list[Controls]]
+
+
+def _car(x, y, z, yaw, speed, boost, *, pitch=0, roll=0, airborne=False):
+    return rs.CarState(pos=rs.Vec(x, y, z),
+                       vel=rs.Vec(speed * cos(yaw) * cos(pitch), speed * sin(yaw) * cos(pitch),
+                                  speed * sin(pitch)),
+                       rot_mat=rs.Angle(yaw=yaw, pitch=pitch, roll=roll).as_rot_mat(),
+                       boost=boost, is_on_ground=not airborne, wheels_with_contact=(not airborne,) * 4,
+                       has_jumped=airborne, has_double_jumped=airborne)
+
+
+def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, difficulty: float):
+    """Create a real physics start in the learner's half or attacking direction."""
+    if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
+            or type(slot) is not int or not 0 <= slot < size * 2
+            or skill not in SKILLS or not 0 <= difficulty <= 1):
+        raise ValueError("Invalid mechanics drill")
+    d = 1 if slot % 2 == 0 else -1
+    if skill == "kickoff":
+        sim.reset("kickoff")
+        # Assign the nearest spawn (left wins a tie) to the learner. Move
+        # the mirrored opponents too so teams keep matching start positions.
+        def priority(index):
+            x, y, _ = sim.frame(index).me.pos
+            return hypot(x, y), -d * x
+
+        first = min(range(slot % 2, 2 * size, 2), key=priority)
+        if first != slot:
+            for a, b in ((first, slot), (first ^ 1, slot ^ 1)):
+                left, right = sim._cars[a], sim._cars[b]
+                x, y = left.get_state(), right.get_state()
+                left.set_state(y)
+                right.set_state(x)
+            sim._observe()
+        return
+
+    sim._begin(False)
+    level = difficulty
+    side = rng.choice((-1, 1))
+    uniform = rng.uniform
+    x = uniform(-1, 1) * (450 + 1050 * level)
+    y = d * uniform(-650, 900)
+    z = rs.RLConst.BALL_REST_Z
+    vx, vy, vz = uniform(-420, 420) * level, d * uniform(0, 400) * level, 0
+    gap = uniform(550, 800) + 850 * level
+    shift = uniform(-1, 1) * (65 + 650 * level)
+    yaw = atan2(d * gap, -shift) + uniform(-.37, .37) * level
+    boost = uniform(80 - 60 * level, 100)
+    if skill == "aerial":
+        # First learn to steer an existing flight, then launch from the floor.
+        z = uniform(410, 510) + 600 * level
+        vz = uniform(140, 300)
+        airborne = level < .5
+        height = z - 165 - 320 * level if airborne else 17
+        learner = _car(x + shift, y - d * gap, height, yaw, 500 if airborne else 850, 100,
+                       pitch=.25 if airborne else 0, airborne=airborne)
+    elif skill == "wall":
+        x = side * 3990
+        z = uniform(470, 630) + 520 * level
+        vx, vz = -side * uniform(0, 130) * level, uniform(130, 330)
+        learner = _car(side * 4079, y - d * gap, z - 95 - 160 * level,
+                       d * pi / 2, 500, boost, pitch=uniform(.15, .4), roll=side * d * pi / 2)
+    elif skill == "recovery":
+        height = uniform(530, 750) + level * 490
+        learner = _car(x, y - d * 1500, height, yaw, uniform(650, 1100), boost,
+                       roll=side * (2.35 + .7 * level), pitch=uniform(-.45, .45), airborne=True)
+        learner.ang_vel = rs.Vec(*(uniform(-2.3, 2.3) * level for _ in range(3)))
+    elif skill == "defense":
+        # Without a save this shot crosses the goal mouth.
+        x, y = uniform(-850, 850), -d * uniform(1650, 2300)
+        vy = -d * (1375 + 1125 * level)
+        target = side * uniform(100, 650) * level
+        vx = (target - x) * abs(vy) / (5120 - abs(y))
+        vz = uniform(0, 350) * level
+        cx = target + shift
+        learner = _car(cx, -d * 4550, 17, atan2(y + d * 4550, x - cx), 200, boost)
+    else:
+        learner = _car(x + shift, y - d * gap, 17, yaw, uniform(450, 850), boost)
+    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
+    sim._cars[slot].set_state(learner)
+
+    # Reserve the central approach lane while keeping all partners and
+    # opponents in play. Increase the opposing team's initial pressure.
+    lanes = iter((side, -side))
+    rivals = iter((0, side, -side))
+    for i, car in enumerate(sim._cars):
+        if i == slot:
+            continue
+        ally = i % 2 == slot % 2
+        lane = next(lanes if ally else rivals)
+        cx = lane * 2500 + uniform(-250, 250)
+        cy = -d * uniform(3550, 4100) if ally else d * (uniform(3150, 3600) - 1050 * level)
+        car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 300 + 500 * level, uniform(25, 80)))
+    sim._observe()
+
+
+def skill_success(skill: str, start: Frame, end: Frame, touched: bool) -> bool:
+    """Use the learner's touch in this decision interval, not another car's play."""
+    if skill not in SKILLS:
+        raise ValueError("Unknown skill")
+    car = end.me
+    if (car.demolished or car.id != start.me.id or car.team != start.me.team
+            or end.time < start.time or end.scores[1 - car.team] > start.scores[1 - car.team]):
+        return False
+    if skill == "recovery":
+        forward = car.vel[0] * cos(car.yaw) + car.vel[1] * sin(car.yaw)
+        return (end.time - start.time <= 3 and car.grounded and car.pos[2] < 45
+                and abs(car.pitch) < .2 and abs(car.roll) < .2
+                and forward > max(350, .7 * hypot(*car.vel[:2])))
+    if not touched:
+        return False
+    x, y, z = end.ball
+    vx, vy, _ = end.velocity
+    forward = vy * car.direction
+    if skill == "aerial":
+        return not car.grounded and car.pos[2] > 220 and z > 320
+    if skill == "wall":
+        return abs(car.pos[0]) > 3700 and car.pos[2] > 240 and z > 230 and forward > 650
+    if skill == "kickoff":
+        return not end.kickoff and (forward > 300 or y * car.direction > 350)
+    if skill == "defense":
+        goal_time = (5120 + y * car.direction) / max(1, -forward)
+        return forward > 350 or (abs(vx) > 700 and abs(x + vx * min(1, goal_time)) > 1100)
+    # Ground shooting needs a shot on target, not just a forward nudge.
+    return (end.scores[car.team] > start.scores[car.team] or
+            (forward > 700 and z < 560 and abs(x + vx * (5120 - y * car.direction) / forward) < 850))
+
+
+def _check_stop(stop):
+    if stop is not None and stop():
+        raise InterruptedError("Evaluation stopped before completion")
+
+
+def _play(sim, size, teams, stop, steps, elapsed=0, scores=(0, 0), regulation=300):
+    """One live play. Hold each team action for four 60 Hz steps."""
+    touched = [False] * (2 * size)
+    for offset in range(0, steps, 4):
+        _check_stop(stop)
+        actions = [None] * (2 * size)
+        remaining = max(0, regulation - elapsed - offset) / 60
+        for team, policy in enumerate(teams):
+            frames = [replace(sim.neural_frame(i, remaining), time=(elapsed + offset) / 60, scores=scores,
+                              touched=touched[i]) for i in range(team, 2 * size, 2)]
+            controls = policy(frames, offset == 0)
+            if len(controls) != size or any(not isinstance(c, Controls) for c in controls):
+                raise ValueError("Each team policy must supply one Controls per car")
+            actions[team::2] = controls
+        touched = [False] * (2 * size)
+        for _ in range(min(4, steps - offset)):
+            goal = sim.step(*actions)
+            for i in range(2 * size):
+                touched[i] |= sim.frame(i).touched
+            yield goal
+            if goal:
+                return
+
+
+def play_match(size: int, seed: int, blue: TeamPolicy, orange: TeamPolicy, *,
+               stop=None, seconds=300, overtime=60, scene=None) -> tuple[int, int]:
+    """Play opposite teams on a fresh clock. Tied overtime ends in a draw.
+
+    Time counts active simulation including kickoff drives. There is no
+    end-of-clock extension. A held-out scene can replace the first kickoff.
+    """
+    if not (isfinite(seconds) and isfinite(overtime) and seconds >= 1 / 60 and overtime >= 0):
+        raise ValueError("Invalid match clock")
+    _check_stop(stop)
+    sim = Simulation(seed, size, reference=True)
+    elapsed, scores = 0, (0, 0)
+    regulation = round(seconds * 60)
+    for limit in (regulation, regulation + round(overtime * 60)):
+        while elapsed < limit:
+            if elapsed == 0 and scene is not None:
+                sim.reset_scene(scene)
+            else:
+                sim.reset("kickoff")
+            for goal in _play(sim, size, (blue, orange), stop, limit - elapsed, elapsed, scores, regulation):
+                elapsed += 1
+            if goal:
+                blue_goal, orange_goal = sim.frame(0).scores
+                scores = scores[0] + blue_goal, scores[1] + orange_goal
+                if elapsed > regulation:
+                    return scores
+        if scores[0] != scores[1]:
+            break
+    return scores
+
+
+def play_pair(size, seed, challenger, opponent, *, stop=None, scene=None):
+    """Return the challenger's goal differential once on each side."""
+    blue, orange = play_match(size, seed, challenger, opponent, stop=stop, scene=scene)
+    away_blue, away_orange = play_match(size, seed, opponent, challenger, stop=stop, scene=scene)
+    return blue - orange, away_orange - away_blue
+
+
+def run_skill(size, seed, slot, skill, team, opponent, *, stop=None, difficulty=.75):
+    """One held-out five-second start. The measured learner may be on either side."""
+    _check_stop(stop)
+    sim = Simulation(seed, size, reference=True)
+    reset_skill(sim, size, slot, skill, Random(seed), difficulty)
+    start = sim.frame(slot)
+    teams = (opponent, team) if slot % 2 else (team, opponent)
+    # Match the training observation cadence, including brief touches
+    # between consecutive policy calls.
+    touched = False
+    for step, goal in enumerate(_play(sim, size, teams, stop, 5 * 60), 1):
+        frame = sim.frame(slot)
+        touched |= frame.touched
+        if goal or step % 4 == 0:
+            if skill_success(skill, start, frame, touched):
+                return True
+            touched = False
+    return False
+
+
+def _points(pair):
+    if len(pair) != 2 or any(type(d) is not int for d in pair):
+        raise ValueError("Expected two integer goal differences, one per side")
+    return sum(1 if d > 0 else .5 if d == 0 else 0 for d in pair)
+
+
+def promotion_gate(matches, skills):
+    """Judge one mode on a fixed, independently held-out evaluation batch.
+
+    Each opponent maps to [(incumbent_pair, candidate_pair), ...], with
+    play_pair results aligned by fresh seed index across all opponents.
+    Each skill maps to [(incumbent_success, candidate_success), ...] from
+    the same starts. Use one batch per decision, without interim peeking.
+    """
+    reasons, opponents, drills = [], {}, {}
+    if len(matches) < MIN_OPPONENTS:
+        reasons.append("Too few opponents")
+    n = min((len(rows) for rows in matches.values()), default=0)
+    if n < MIN_SEEDS or any(len(rows) != n for rows in matches.values()):
+        reasons.append("Incomplete paired matches")
+    # Collapse correlated side swaps and repeated opponents to one sign
+    # per independent seed. A blowout can't outweigh many narrow losses.
+    deltas = [0] * n
+    for name, rows in matches.items():
+        before = after = before_goals = after_goals = 0
+        for i, (old, new) in enumerate(rows):
+            previous, current = _points(old), _points(new)
+            before += previous
+            after += current
+            before_goals += sum(old)
+            after_goals += sum(new)
+            if i < n:
+                deltas[i] += current - previous
+        opponents[name] = {"pairs": len(rows), "pointsBefore": before, "pointsAfter": after,
+                           "goalDiffBefore": before_goals, "goalDiffAfter": after_goals}
+        if after < before or after_goals < before_goals:
+            reasons.append(f"Regression against {name}")
+    better = sum(d > 0 for d in deltas)
+    worse = sum(d < 0 for d in deltas)
+    differences = better + worse
+    # Exact one-sided paired sign test, excluding tied seed groups.
+    p = sum(comb(differences, i) for i in range(better, differences + 1)) / (1 << differences)
+    if differences < MIN_SEEDS or p > .01 or sum(deltas) <= 0:
+        reasons.append("Insufficient evidence of improvement")
+    for skill in SKILLS:
+        rows = skills.get(skill, ())
+        before = after = 0
+        for old, new in rows:
+            if type(old) is not bool or type(new) is not bool:
+                raise ValueError("Expected two boolean skill outcomes")
+            before += old
+            after += new
+        drills[skill] = {"trials": len(rows), "before": before, "after": after}
+        if len(rows) < MIN_SKILL_TRIALS:
+            reasons.append(f"Too few {skill} trials")
+        elif after < before:
+            reasons.append(f"Regression in {skill}")
+    return {"accepted": not reasons, "reasons": reasons, "better": better, "worse": worse,
+            "tied": n - differences, "p": p, "opponents": opponents, "skills": drills}

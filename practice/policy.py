@@ -7,6 +7,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from math import cos, isfinite, sin
 from pathlib import Path
+from time import sleep
 
 from arena import Car, Frame, distance
 from skills import validate as validate_skills
@@ -157,6 +158,18 @@ class Model:
         return modes
 
 
+def publish_checkpoint(temp: Path, path: Path):
+    """Keep the last complete file in place while a Windows reader closes it."""
+    for delay in (.002, .005, .01, .02, None):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError as error:
+            if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            sleep(delay)
+
+
 def save_snapshot(path: Path, payload: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
@@ -166,7 +179,7 @@ def save_snapshot(path: Path, payload: dict):
             json.dump(payload, file, allow_nan=False, separators=(",", ":"))
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temp, path)
+        publish_checkpoint(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 

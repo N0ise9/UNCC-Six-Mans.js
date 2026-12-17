@@ -122,20 +122,30 @@ async function refresh(home, root, stopped) {
   }
 }
 
-function practice() {
-  const dir = fileURLToPath(new URL("../practice/", import.meta.url));
-  const python = path.join(dir, ".local", "test311", "Scripts", "python.exe");
-  return new Promise((resolve, reject) => {
-    const worker = spawn(python, ["-u", "run.py", "train", "--episodes", "1000", "--background"],
-      { cwd: dir, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
+const practiceDir = fileURLToPath(new URL("../practice/", import.meta.url));
+
+function trainer(dir, env, args, launch, optional = false) {
+  const python = path.join(dir, ".local", env, "Scripts", "python.exe");
+  if (optional) {
+    try {
+      if (![python, path.join(dir, args[0])].every(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile()))
+        return null;
+    } catch { return null; }
+  }
+  return () => new Promise((resolve, reject) => {
+    const worker = launch(python, ["-u", ...args], { cwd: dir, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
     worker.once("error", reject);
-    worker.once("exit", code => code === 0 ? resolve() : reject(Error("Simulation unavailable.")));
+    worker.once("exit", code => code === 0 ? resolve() : reject(Error("Trainer unavailable.")));
   });
+}
+
+export function neuralTrainer(dir = practiceDir, launch = spawn) {
+  return trainer(dir, "neural311", ["neural_train.py", "--watch"], launch, true);
 }
 
 // A replay scan can last longer than a generation. Let the next simulation
 // use the last complete snapshots while the scanner publishes new ones.
-export async function runLearner({ watch, train, scan, collect, simulate, stopped, wait = sleep, warn = console.warn }) {
+export async function runLearner({ watch, train, scan, collect, simulate, neural, stopped, wait = sleep, warn = console.warn }) {
   if (!watch) {
     await scan();
     if (train && collect && !stopped()) {
@@ -161,6 +171,9 @@ export async function runLearner({ watch, train, scan, collect, simulate, stoppe
     repeat(scan, 120, "Replay update"),
     train && repeat(simulate, 0, "Simulation"),
     train && collect && repeat(() => collect(stopped), 120, "Replay sampling"),
+    // This worker runs across generations. Wait for its final save on stop,
+    // and back off even after an unexpected exit with code zero.
+    train && neural && repeat(neural, 30, "Neural training"),
   ]);
 }
 
@@ -198,7 +211,9 @@ async function main() {
     } else fs.rmSync(continuous, { force: true });
     const home = path.resolve(v["bot-home"]);
     const stopped = () => fs.existsSync(stop);
-    await runLearner({ watch: v.watch, train: v.train, stopped, simulate: practice,
+    await runLearner({ watch: v.watch, train: v.train, stopped,
+      simulate: trainer(practiceDir, "test311", ["run.py", "train", "--episodes", "1000", "--background"], spawn),
+      neural: v.watch && v.train && neuralTrainer(),
       scan: () => refresh(home, root, stopped), collect: v.train && sceneRefresh(home, root) });
   } finally {
     fs.rmSync(continuous, { force: true });
