@@ -126,30 +126,78 @@ details[open] .topic:before{transform:rotate(90deg)}
 .scoreRow .modeName{display:none}
 .eligibility{color:var(--mint);font-weight:650}
 #practice .metrics dd{font-size:clamp(20px,2.4vw,29px)}
-.aidata{display:grid;grid-template-columns:1.35fr 1fr;gap:16px}
-.aidata h3{margin:4px 0 9px}
+#aiUse h3{margin:4px 0 9px}
 .airow{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:7px 0;font-size:14px}
 .airow span{color:var(--muted)}
 .airow b{text-align:right}
 .airow .mint{color:var(--mint)}
 #practice .meter{max-width:none;margin:12px 0 6px}
-#practice .meter strong{justify-content:space-between;align-items:center;gap:4px}
+#practice .meter strong{display:flex;justify-content:space-between;align-items:center;gap:4px}
 #practice .meter strong span{font-size:14px}
 #practice .meter .ticks{height:6px}
-#aiTest>small{display:block;margin:0 0 16px}
-#aiTest>p{margin:9px 0 12px}
-#aiTest .bar{margin:3px 0 6px;height:6px;gap:2px}
-#aiTest .tag{display:block;width:fit-content;margin-top:20px}
-#aiTest .airow b{font-weight:600}
-#aiTest .airow span{color:var(--text)}
-#aiTest .airow .mint{color:var(--mint)}
-#aiTest .airow .amber{color:var(--amber)}
+#aiVersions{background:linear-gradient(110deg,#132b32,var(--panel) 58%)}
+#aiVersions .row{gap:7px}
+#aiVersionStatus:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:7px;vertical-align:1px}
+#aiVersionBody{display:grid;grid-template-columns:minmax(225px,1fr) 1.65fr minmax(246px,1fr);gap:18px;margin-top:15px}
+#aiVersionBody>div+div{border-left:1px solid var(--line);padding-left:18px}
+#aiVersionBody h3{font-size:15px;margin-bottom:8px}
+#aiVersionBody .pair{margin:0 0 6px}
+#aiVersionBody dd,#aiBuildRows td:nth-child(2),#aiBuildRows td:nth-child(3){font-family:Consolas,monospace}
+#aiVersionBody dd{font-size:18px}
+#aiSpawnList{display:flex;flex-wrap:wrap;gap:5px;padding:0;margin:0;list-style:none}
+#aiSpawnList li{font-size:13px;padding:3px 8px;background:#322920;border:1px solid #624a32;border-radius:6px;color:#ffce99}
+#aiSpawnList:not(:empty)+p:not(:empty){margin-top:6px}
+#aiModelUpdates .row{font-size:14px;margin-top:4px}
+#aiModelUpdates b{font-size:13px}
+#aiBuildRows table{width:100%;border-collapse:collapse;font-size:13px;text-align:left;table-layout:fixed;margin-top:8px}
+#aiBuildRows th,#aiBuildRows td{padding:5px 3px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#aiBuildRows th{font-weight:500}
+#aiBuildRows thead th{color:var(--muted)}
+#aiBuildRows th:first-child{width:40%}
+@media(max-width:900px){
+  #aiVersionBody{grid-template-columns:1fr;gap:12px}
+  #aiVersionBody>div+div{padding:11px 0 0;border:0;border-top:1px solid var(--line)}
+  #aiVersionBody .pair{max-width:300px}
+}
+@media(max-width:600px){
+  #aiBuildRows th:first-child{width:auto}
+  #aiBuildRows th:not(:first-child){width:61px}
+  #aiBuildRows th:last-child{width:74px}
+  #aiBuildRows table{font-size:12px}
+  #aiBuildRows th,#aiBuildRows td{padding:6px 1px}
+}
+#aiFlow{gap:0;margin:16px 0}
+#aiFlow>div{position:relative;background:none;border:0;padding:0 16px;border-radius:0}
+#aiFlow>div:first-child{padding-left:0}
+#aiFlow>div:nth-child(2):before,#aiFlow>div:nth-child(3):before{position:absolute;left:-20px;top:20px;color:var(--blue);content:'→';font-size:20px}
+#aiFlow>div:last-child{border-left:1px solid var(--line);padding-right:0}
+#aiFlow dd{font-size:clamp(21px,2.1vw,29px)}
+#aiFlow small{display:block}
+#aiBatch .meter{margin:12px 0 0}
+#aiTest .tag{font-size:12px;padding:3px 7px}
+#aiTest .row{padding:0 0 10px}
+#aiTest table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+#aiTest tr{border-top:1px solid var(--line)}
+#aiTest th,#aiTest td{padding:5px 0}
+#aiTest th{font-weight:500;color:var(--muted)}
+#aiTest th:first-child{text-align:left}
+#aiTest thead th{font-size:12px}
+#aiTest small{display:block;margin-top:5px}
+#aiTest .timing{border-top:1px solid var(--line);margin-top:9px;padding-top:8px}
+#aiSkills .inline{gap:4px 12px}
+#aiSkills h3{margin-bottom:10px}
+#aiSkills .row{font-size:13px}
 #practice .mode h3{font-size:17px}
 #practice .pair small{font-size:12px}
 #practice .pair{margin-bottom:12px}
 #practice .metrics>div{overflow-wrap:anywhere}
 #practice .tag{font-weight:600}
-@media(max-width:1050px){.aidata{grid-template-columns:1fr}}
+@media(max-width:990px){
+  #aiFlow{gap:14px}
+  #aiFlow>div{padding:0}
+  #aiFlow>div:last-child{border:0}
+  #aiFlow>div:nth-child(2):before,#aiFlow>div:nth-child(3):before{display:none}
+}
 @media(max-width:490px){.tabs{gap:10px;justify-content:space-between}.tabs a{font-size:13px}}
 footer{margin:20px 3px;max-width:1030px}
 [hidden]{display:none!important}
@@ -206,7 +254,7 @@ footer{margin:20px 3px;max-width:1030px}
   <div class="right">
     <div class="inline">
       <span id="enabled" class="tag"></span>
-      <label class="auto"><input id="autoRefresh" type="checkbox">Auto-refresh every 30 seconds</label>
+      <label class="auto"><input id="autoRefresh" type="checkbox"><span id="refreshLabel">Auto-refresh every 30 seconds</span></label>
       <button id="refresh">Refresh</button>
     </div>
     <small id="updated"></small>
@@ -224,22 +272,65 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="jumps" class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
   </nav>
   <div id="practice" hidden>
+    <section class="block" id="aiVersions">
+      <div class="row">
+        <h2>Live bot versions</h2>
+        <span id="aiVersionStatus" class="tag"></span>
+      </div>
+      <div id="aiVersionBody" hidden>
+        <div>
+          <dl class="pair" id="aiBuilds"></dl>
+          <small id="aiStarted"></small>
+        </div>
+        <div>
+          <h3 id="aiSpawnTitle"></h3>
+          <ul id="aiSpawnList"></ul>
+          <p id="aiSpawnNote"></p>
+        </div>
+        <div id="aiModelUpdates">
+          <h3>Can update during play</h3>
+          <div id="aiModelList"></div>
+        </div>
+      </div>
+      <details id="aiBuildDetails" hidden>
+        <summary>Compare build IDs</summary>
+        <div id="aiBuildRows"></div>
+        <p>Norm loads code when a new driver starts. Simulation and replay models can refresh during a match. A dash means no version was reported.</p>
+      </details>
+    </section>
+    <section class="block">
+      <div class="row">
+        <h2>Simulation and live play</h2>
+        <span id="aiStatus" role="status"></span>
+      </div>
+      <div id="aiBatch"></div>
+      <dl id="aiFlow" class="metrics"></dl>
+      <p id="aiReceipt"></p>
+      <div class="row separate">
+        <h3>Simulation results by mode</h3>
+        <small id="aiTestDate"></small>
+      </div>
+      <p>Norm tests shared timing changes with his current tactics first. Then he tests new tactics. Each comparison uses the same plays for both versions. A change needs a better goal difference to pass.</p>
+      <div id="aiTest" class="modes"></div>
+      <details id="aiSimMethod"><summary>How does simulation affect live play?</summary>
+        <p>Every drill carries over to the next training run. Norm can adopt better timing even when he keeps the previous tactics for that mode.</p>
+        <p>Norm checks for accepted changes about every 10 seconds of play. He blends the tactics with his own match experience, which carries more weight as he plays.</p>
+        <p>To measure the impact, Norm compares the same live decision with and without simulation results, keeping the replay evidence the same. A change means he picked a different tactic. The counts span matches and model versions.</p>
+      </details>
+      <h3 class="separate">Skills shared across modes</h3>
+      <p>Norm uses drills and matches from all team sizes to learn when to meet the ball on the ground and how fast other cars close in. He tests the adjustments separately in each mode. Rotations stay specific to each mode.</p>
+      <div id="aiSkills" class="modes"></div>
+    </section>
     <div class="row block">
-      <h2>What Norm has learned</h2>
+      <h2>Replay learning</h2>
       <div class="inline"><small id="aiUpdated"></small><span class="tag" id="aiWatching"></span></div>
     </div>
     <div id="aiTraining"></div>
-    <div class="aidata block">
-      <section>
-        <h2>How replays influenced play</h2>
-        <p>Norm checks how other cars might move and compares tactics in similar situations. A choice counts as changed only when replay evidence tipped the decision.</p>
-        <div class="modes" id="aiUse"></div>
-      </section>
-      <section>
-        <h2>Latest simulation test</h2>
-        <div id="aiTest"></div>
-      </section>
-    </div>
+    <section class="block">
+      <h2>How replays influenced play</h2>
+      <p>Norm checks how other cars might move and compares tactics in similar situations. A choice counts as changed only when replay evidence tipped the decision.</p>
+      <div class="modes" id="aiUse"></div>
+    </section>
     <section class="block">
       <div class="row"><h2>Replay evidence by mode</h2><div id="aiModes" role="group" class="inline" aria-label="Practice game mode"></div></div>
       <p>Norm sets aside whole matches to check its predictions. Each bar shows the share of tested situations that passed.</p>
@@ -724,24 +815,149 @@ footer{margin:20px 3px;max-width:1030px}
     $('eligible').textContent=n?ready+' of '+total+' predictions eligible':'';
     inventory(games,feeds);
   }
-  let aiMode=0;
+  let aiMode=0,practiceSnapshot=null;
   function aiRow(label,value,css){
     const row=el('div',null,'airow');
     row.append(el('span',label),el('b',value,css));
     return row;
   }
-  function aiRate(label,passed,total){
+  function aiRate(label,passed,total,caption){
     const part=el('div',null,'meter s4');
     const row=el('strong'),track=el('div',null,'ticks'),fill=el('i');
     row.append(el('span',label),el('span',pc(passed,total)));
     fill.style.width=(total>0?Math.min(100,100*passed/total):0)+'%';
     track.append(fill);
-    part.append(row,track,el('small',fmt(passed)+' of '+fmt(total)+' situations passed'));
+    part.append(row,track,el('small',caption??fmt(passed)+' of '+fmt(total)+' situations passed'));
     return part;
   }
-  function showPractice(){
-    const ai=data?.practice;
-    const training=list('aiTraining'),use=list('aiUse'),test=list('aiTest');
+  function aiTable(box,headings,rows){
+    const table=el('table'),head=table.createTHead().insertRow(),body=table.createTBody();
+    for(const title of headings)head.append(el('th',title));
+    for(const [name,...values] of rows){
+      const row=body.insertRow();
+      row.append(el('th',name));
+      for(const v of values)row.append(el('td',v));
+    }
+    box.append(table);
+  }
+  const parts=[
+    ['driver','Decisions and shared skills'],['mechanics','Steering and intercepts'],
+    ['tactics','Positioning and pressure'],['replays','Movement forecasts and replay choices'],
+    ['reporting','Live dashboard and version reporting']
+  ];
+  function showVersions(v){
+    const status=$('aiVersionStatus');
+    $('aiVersionBody').hidden=$('aiBuildDetails').hidden=!v;
+    status.className='tag'+(v?.active?' mint':'');
+    status.textContent=!v?'Awaiting version report':v.active?'Driver running':'Driver offline';
+    if(!v)return;
+    const running=v.active?v.live:null,rows=[],pending=list('aiSpawnList'),models=list('aiModelList');
+    list('aiBuilds').append(desc('Live code',running??(v.active?'Unknown':'Offline'),null,running?'mint':''),
+      desc('Next spawn',v.ready??'Unknown',null,'blue'));
+    $('aiStarted').textContent=!v.active?'Waiting for a new driver':v.started?'Started '+date(v.started):'Start time unavailable';
+    let unknown=false;
+    for(const [key,label] of parts){
+      const part=v.components?.find(c=>c.key===key);
+      const state=!v.active?'offline':part?.status??'unknown';
+      if(state==='spawn')pending.append(el('li',label));
+      else if(state!=='current')unknown=true;
+      const tag={spawn:'Next spawn',current:'Current',offline:'Offline'}[state]??'Unknown';
+      rows.push([label,v.active&&part?.live||'—',part?.ready??'—',tag]);
+    }
+    const n=pending.childElementCount;
+    const current=running&&running===v.ready&&!unknown&&!n;
+    const title=$('aiSpawnTitle');
+    title.className=n?'amber':current?'mint':'';
+    title.textContent=!v.active?'Next spawn':n?fmt(n)+(n===1?' update':' updates')+' at next spawn':
+      current?'Code up to date':'Next spawn changes unconfirmed';
+    $('aiSpawnNote').textContent=!v.active?(v.ready?'The next driver will load the ready build.':'No build is available to compare.'):
+      current?'All five components match the ready build.':
+      v.legacy?'This older driver does not report build IDs. Only confirmed changes are listed.':
+      unknown?'Some running versions could not be verified.':'';
+    for(const [label,model] of [['Simulation',v.simulation],['Replay evidence',v.replays]]){
+      const live=v.active&&model?.live,ready=model?.ready,loaded=live&&live===ready;
+      const state=!ready?'Unavailable':!v.active?'Ready':!live?'Unconfirmed':loaded?'Loaded':'Update ready';
+      const row=el('div',null,'row');
+      row.append(el('span',label),el('b',state,loaded?'mint':live&&ready?'blue':'sub'));
+      models.append(row);
+      rows.push([label,live||'—',ready??'—',state]);
+    }
+    aiTable(list('aiBuildRows'),['Component','Live','Ready','Status'],rows);
+  }
+  function showSkills(skills){
+    const into=list('aiSkills');
+    if(!skills){empty(into,'Skill totals will appear after the next training update.');return;}
+    for(const [key,label] of [['touch','Mechanics · Ground intercept timing'],['read','Awareness · Closing speed']]){
+      const skill=skills[key],box=el('article',null,'mode'),pair=el('dl',null,'pair');
+      const row=el('div',null,'row'),accepted=el('div',null,'inline');
+      pair.append(desc('Observations',fmt(skill.samples),fmt(skill.simulated)+' simulated · '+fmt(skill.live)+' live'),
+        desc('Live decisions',fmt(skill.uses),'Used an adjustment','mint'));
+      for(const mode of skill.accepted)accepted.append(el('b',format(mode.size)+' · '+fmt(mode.count)));
+      row.append(el('span','Accepted adjustments','sub'),accepted);
+      box.append(el('h3',label),pair,row);
+      into.append(box);
+    }
+  }
+  function showSimulation({training,validated,driver,matches,batch,evaluation}){
+    const phase=list('aiBatch'),flow=list('aiFlow'),test=list('aiTest');
+    if(batch){
+      const trainingNow=batch.phase==='training';
+      phase.append(aiRate((trainingNow?'Training':'Testing')+' · '+format(batch.size),batch.completed,batch.total,
+        fmt(batch.completed)+' of '+fmt(batch.total)+(trainingNow?' drills':' test plays')+' across modes · '+date(batch.updated)));
+    }else phase.append(el('small','Simulator idle'+(training?.updated?' · Last training save '+date(training.updated):'')));
+    const latest=driver?.active&&driver.current;
+    $('aiStatus').className='tag '+(latest?'mint':driver?.active?'amber':'');
+    const status=!driver?'Awaiting simulation confirmation':!driver.active?'Last simulation report':
+      latest?'Latest simulation loaded':validated?'Simulation update pending':'No simulation accepted yet';
+    if($('aiStatus').textContent!==status)$('aiStatus').textContent=status;
+    $('aiReceipt').textContent=driver?
+      'Driver last confirmed its model on '+date(driver.updated)+'.'+(driver.active&&!driver.current&&validated?
+        ' Norm checks for updates about every 10 seconds of play.':''):
+      'The loaded count appears once the car reports which simulation model it used in a match.';
+    const stage=(label,m,css)=>desc(label,fmt(m?.updates),m?'Updates across '+fmt(m.drills)+' drills':'Awaiting data',css);
+    const compared=matches?.simComparisons,changed=matches?.simChanges;
+    flow.append(stage('Training',training),stage('Accepted',validated,'blue'),
+      stage(driver?.active?'Loaded by driver':'Last loaded',driver,latest?'mint':''),
+      desc('Live choices changed',fmt(changed),compared?pc(changed,compared)+' of '+fmt(compared)+' comparisons':'No comparisons yet','mint'));
+    const trials=evaluation?.byMode??(evaluation?[{...evaluation,size:1}]:[]);
+    $('aiTestDate').textContent=evaluation?'Last test '+date(evaluation.updated):'';
+    for(const n of [1,2,3]){
+      const box=el('article',null,'mode'),title=el('div',null,'row');
+      const ev=trials.find(t=>t.size===n);
+      // Before team drills were introduced, the simulator only played 1v1.
+      const forMode=model=>model?.byMode?.find(m=>m.size===n)??(!model?.byMode&&n===1?model:null);
+      const decision=!ev?'Awaiting test':ev.accepted?'New tactics accepted':forMode(validated)?.updates?'Previous tactics retained':'Default tactics kept';
+      title.append(el('h3',format(n)),el('span',decision,'tag '+(!ev?'':ev.accepted?'mint':'blue')));
+      box.append(title);
+      const rows=[['Training',training],['Accepted',validated],[driver?.active?'Loaded':'Last loaded',driver]];
+      aiTable(box,['Stage','Drills','Updates'],rows.map(([label,model])=>{
+        const mode=forMode(model);
+        return [label,fmt(mode?.drills),fmt(mode?.updates)];
+      }));
+      if(ev){
+        const difference=r=>{
+          const diff=r.scored-r.conceded;
+          return (diff>0?'+':'')+fmt(diff);
+        };
+        const score=(label,r)=>[label,fmt(r.scored)+' / '+fmt(r.conceded),difference(r)];
+        aiTable(box,[fmt(ev.before.drills)+' plays','For / against','Diff.'],
+          [score('Previous',ev.before),score('New',ev.after)]);
+        box.append(el('small','Plays with a touch · '+fmt(ev.before.with_touch)+' → '+fmt(ev.after.with_touch)));
+        if(ev.skills){
+          const {accepted,before,after}=ev.skills,summary=el('small',null,'timing');
+          summary.append(el('b',accepted?'New timing accepted':'Previous timing retained',accepted?'mint':'blue'),
+            ' · '+fmt(before.drills)+' plays',el('br'),'Goal difference '+difference(before)+' → '+difference(after));
+          box.append(summary);
+        }
+      }
+      test.append(box);
+    }
+  }
+  function showPractice(ai=practiceSnapshot?.practice,previous){
+    if(!previous||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions);
+    showSimulation(ai??{});
+    showSkills(ai?.skills);
+    const training=list('aiTraining'),use=list('aiUse');
     const modes=Array.isArray(ai?.modes)?ai.modes:[];
     $('aiWatching').className='tag '+(ai?.watching?'mint':'');
     $('aiWatching').textContent=ai?.watching?'Replay learner running':'Replay learner stopped';
@@ -760,34 +976,16 @@ footer{margin:20px 3px;max-width:1030px}
       box.append(el('h3',label));
       if(m){
         const pair=el('dl',null,'pair');
+        const status=m.live===true?'Live':m.live===false?'Last report':'Saved';
         pair.append(desc('Updates',fmt(m.updates),m===ai.training?fmt(m.drills)+' drills':'During matches'),
           desc('Choices changed',fmt(m.adjustments),m.comparisons?pc(m.adjustments,m.comparisons)+' of comparisons':'No comparisons yet','mint'));
         box.append(pair,aiRow('Motion estimates',fmt(m.projected)),aiRow('Tactics compared',fmt(m.comparisons)),
           aiRow('Situation and action pairs',fmt(m.situations)),aiRow('Credited goals for / against',fmt(m.scored)+' / '+fmt(m.conceded)),
-          el('small','Saved '+date(m.updated)));
+          el('small',status+' · '+date(m.updated),m.live?'mint':''));
       }else empty(box,label==='Simulation'?'No saved drills yet.':'No saved RLBot decisions yet.');
       use.append(box);
     }
-    const ev=ai?.evaluation;
-    if(ev){
-      test.append(el('p','Both versions faced the same '+fmt(ev.before.drills)+' unseen plays. The new version must improve the goal difference to become the starting model.'));
-      for(const [label,r] of [['Previous version',ev.before],['New version',ev.after]]){
-        const diff=r.scored-r.conceded;
-        const row=el('div',null,'airow'),result=el('b'),bar=el('div',null,'bar');
-        result.append(el('span',fmt(r.scored)+' for','mint'),' · ',el('span',fmt(r.conceded)+' against','amber'));
-        row.append(el('span',label),result);
-        for(const goals of [r.scored,r.conceded]){
-          const segment=el('i');
-          segment.style.width=100*goals/Math.max(1,r.scored+r.conceded)+'%';
-          bar.append(segment);
-        }
-        test.append(row,bar,
-          el('small','Goal difference '+(diff>0?'+':'')+fmt(diff)+' · touched the ball in '+fmt(r.with_touch)+' plays'));
-      }
-      test.append(el('p',ev.accepted?'New version accepted':'Previous version retained','tag '+(ev.accepted?'mint':'blue')));
-    }else empty(test,'The next completed comparison will appear here.');
-    if(ai?.validated)test.append(el('p','Current starting model · '+fmt(ai.validated.updates)+' updates across '+fmt(ai.validated.drills)+' drills.'));
-    if(ev)test.append(el('small','Test saved '+date(ev.updated)));
+    if(previous&&JSON.stringify(previous.modes)===JSON.stringify(modes))return;
     const buttons=list('aiModes'),evidence=list('aiEvidence');
     if(!modes.length){empty(evidence,'No validated replay results are available yet.');return;}
     if(!modes.some(m=>m.size===aiMode))aiMode=0;
@@ -804,6 +1002,7 @@ footer{margin:20px 3px;max-width:1030px}
         el('p',fmt(m.trained)+' for training · '+fmt(m.held)+' held back for checks'),
         aiRow('Decisions',fmt(m.decisions)),aiRow('Later outcomes',fmt(m.followups)),aiRow('Movements',fmt(m.movements)),
         aiRate('Tactical comparisons',m.validated,m.compared),aiRate('Movement forecasts',f.validatedContexts,f.contexts));
+      if(number(f.transferredContexts))box.append(aiRow('Passed using other modes',fmt(f.transferredContexts)+' / '+fmt(f.validatedContexts)));
       if(number(f.rmse)&&number(f.velocityRmse)){
         box.append(aiRow('One-second error',fmt(f.velocityRmse/100,2)+' m → '+fmt(f.rmse/100,2)+' m','mint'),
           el('small',fmt(f.examples)+' checks · constant velocity → replay forecast'));
@@ -832,8 +1031,14 @@ footer{margin:20px 3px;max-width:1030px}
     showReadiness(games,feeds);
     showPractice();
   }
+  function showSavedTime(){
+    const ai=location.hash==='#practice'&&practiceSnapshot;
+    $('updated').textContent=ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
+  }
   function switchView(){
     const ready=location.hash==='#readiness',practice=location.hash==='#practice';
+    $('refreshLabel').textContent=practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
+    showSavedTime();
     $('practice').hidden=!practice;
     $('studyNav').hidden=practice;
     $('readiness').hidden=!ready;
@@ -864,7 +1069,6 @@ footer{margin:20px 3px;max-width:1030px}
     }
     $('enabled').textContent=next.enabled?'Study enabled':'Study paused';
     $('enabled').className='tag '+(next.enabled?'mint':'amber');
-    $('updated').textContent='Data saved '+date(next.updated);
     $('notice').hidden=true;
     if(next.issues>0)notice(issueText(next.issues));
     data=next;
@@ -877,21 +1081,75 @@ footer{margin:20px 3px;max-width:1030px}
   function issueText(n){
     return fmt(n)+(n===1?' replay could':' replays could')+' not be analyzed. Excluded from readiness scores.';
   }
+  function validPractice(ai){
+    return Array.isArray(ai?.modes)&&number(ai.library)&&number(ai.local)&&typeof ai.watching==='boolean'&&
+      ['training','matches','validated'].every(k=>ai[k]===null||(ai[k]&&typeof ai[k]==='object'&&!Array.isArray(ai[k])));
+  }
   function applyData(next){
-    const previous=data;
+    const previous=data,lastPractice=practiceSnapshot;
     try{
       if(!next||![next.live,next.replays,next.models??[]].every(items=>Array.isArray(items)&&
         items.every(r=>r&&typeof r==='object'&&!Array.isArray(r))))throw Error();
+      if(validPractice(next.practice)&&number(Date.parse(next.updated))&&
+          (!practiceSnapshot||Date.parse(next.updated)>Date.parse(practiceSnapshot.updated))){
+        practiceSnapshot={updated:next.updated,practice:next.practice};
+      }
       if(!previous||previous.updated!==next.updated||JSON.stringify(previous)!==JSON.stringify(next))showData(next);
       else if(next.issues>0)notice(issueText(next.issues));
       else $('notice').hidden=true;
       $('checked').textContent='Last checked '+new Date().toLocaleTimeString();
     }catch{
+      practiceSnapshot=lastPractice;
       if(previous&&previous!==data)showData(previous);
       window.STUDY=previous;
       notice(previous?'Could not refresh the study. Showing the last available data.':
         'The local study data could not be opened. Keep this page beside study-data.js and refresh after the next scan.');
     }
+  }
+  // The small practice snapshot may be ahead of the full report. Keep its
+  // time and data together so a manual full refresh cannot roll it back.
+  function applyPractice(next){
+    const previous=practiceSnapshot?.practice,ai=next?.practice;
+    if(!number(Date.parse(next?.updated))||!validPractice(ai))throw Error();
+    if(practiceSnapshot&&Date.parse(next.updated)<=Date.parse(practiceSnapshot.updated))return;
+    if(JSON.stringify(ai)!==JSON.stringify(previous)){
+      const x=scrollX,y=scrollY,focus=document.activeElement,filter=aiMode;
+      const open=[...$('practice').querySelectorAll('details[open][id]')].map(d=>d.id);
+      const summary=focus?.closest('details')?.id,modeButton=focus?.closest('#aiModes button')?.value;
+      try{showPractice(ai,previous);}
+      catch(error){aiMode=filter;showPractice();throw error;}
+      finally{
+        for(const id of open)if($(id))$(id).open=true;
+        if(focus&&!focus.isConnected){
+          const target=summary?$(summary)?.querySelector('summary'):[...$('aiModes').children].find(b=>b.value===modeButton);
+          target?.focus({preventScroll:true});
+        }
+        if(scrollX!==x||scrollY!==y)scrollTo(x,y);
+      }
+    }
+    practiceSnapshot=next;
+    showSavedTime();
+  }
+  let polling=false;
+  function refreshPractice(manual=false){
+    if(polling||$('refresh').disabled)return;
+    if(!data){if(!manual)refresh();return;}
+    polling=true;
+    const file=document.createElement('script');
+    file.src='practice-data.js?check='+Date.now();
+    window.PRACTICE=null;
+    file.onload=file.onerror=()=>{
+      file.remove();
+      polling=false;
+      if(location.hash!=='#practice'||(!manual&&!auto.checked))return;
+      try{
+        applyPractice(window.PRACTICE);
+        $('checked').textContent='Last checked '+new Date().toLocaleTimeString();
+      }catch{
+        $('checked').textContent='Practice update unavailable · showing last data';
+      }
+    };
+    document.head.append(file);
   }
   // Script loading works beside a file:// report where fetch can be blocked.
   // A failed refresh keeps the last good report on screen.
@@ -905,18 +1163,27 @@ footer{margin:20px 3px;max-width:1030px}
       file.remove();
       $('refresh').disabled=false;
       applyData(window.STUDY);
+      if(location.hash==='#practice')refreshPractice(true);
     };
     document.head.append(file);
   }
   const auto=$('autoRefresh'),preference='norm.study.autoRefresh';
-  let timer;
+  let timer,autoChoice=null;
   function schedule(){
     clearInterval(timer);
-    if(auto.checked)timer=setInterval(refresh,30000);
+    if(auto.checked)timer=location.hash==='#practice'?setInterval(refreshPractice,1000):setInterval(refresh,30000);
   }
-  try{auto.checked=localStorage.getItem(preference)==='on';}catch{/* File storage can be disabled. */}
+  try{
+    const choice=localStorage.getItem(preference);
+    if(choice==='on'||choice==='off')autoChoice=choice;
+  }catch{/* File storage can be disabled. */}
+  function refreshPreference(){
+    auto.checked=autoChoice===null?location.hash==='#practice':autoChoice==='on';
+    schedule();
+  }
   auto.onchange=()=>{
-    try{localStorage.setItem(preference,auto.checked?'on':'off');}catch{/* Keep this tab's choice. */}
+    autoChoice=auto.checked?'on':'off';
+    try{localStorage.setItem(preference,autoChoice);}catch{/* Keep this tab's choice. */}
     schedule();
   };
   $('refresh').onclick=refresh;
@@ -924,11 +1191,12 @@ footer{margin:20px 3px;max-width:1030px}
   $('source').onchange=()=>{pages.live=0;showLive();};
   window.addEventListener('hashchange',()=>{
     switchView();
+    refreshPreference();
     if(['#readiness','#overview','#practice'].includes(location.hash))scrollTo(0,0);
     else if(['#feeds','#learning','#patterns','#matches'].includes(location.hash))$(location.hash.slice(1)).scrollIntoView();
   });
   applyData(window.STUDY);
-  schedule();
+  refreshPreference();
 })();
 </script>
 </body>

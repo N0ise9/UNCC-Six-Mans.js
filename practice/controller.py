@@ -2,15 +2,11 @@
 from math import atan2, cos, hypot, pi, sin
 
 from arena import Car, Controls, Frame, Vec, distance
+from skills import bearing as _bearing, reach
 
 
 def _clip(value: float, cap: float = 1.0) -> float:
     return max(-cap, min(cap, value))
-
-
-def _bearing(car: Car, point: Vec) -> float:
-    angle = atan2(point[1] - car.pos[1], point[0] - car.pos[0]) - car.yaw
-    return atan2(sin(angle), cos(angle))
 
 
 def _flight(frame: Frame):
@@ -36,7 +32,7 @@ def _flight(frame: Frame):
         yield i * dt, (x, y, z)
 
 
-def _intercept(frame: Frame, fast: bool) -> tuple[float, Vec]:
+def _intercept(frame: Frame, fast: bool, reach_bias=0) -> tuple[float, Vec]:
     car = frame.me
     speed = hypot(*car.vel[:2])
     best = 0.0, frame.ball
@@ -46,13 +42,10 @@ def _intercept(frame: Frame, fast: bool) -> tuple[float, Vec]:
             continue
         best = t, p
         heading = abs(_bearing(car, p))
-        run = max(0.0, t - heading * (0.25 + speed / 7500))
-        initial = max(0.0, speed * cos(heading))
-        boost = min(run, car.boost / 33.3) if fast else 0.0
-        # Approximate throttle acceleration up to its cap, then add boost.
-        pace = initial + min(max(0.0, 1400 - initial), 660 * run)
-        pace += 990 * boost * (1 - boost / (2 * run)) if run else 0.0
-        if run * min(2300, pace) + 145 >= distance(car.pos, p):
+        travel = reach(speed, heading, car.boost if fast else 0, t)
+        # Do not extrapolate a short-window correction over the whole flight.
+        adjusted = min(2300 * t, travel + _clip(reach_bias * min(1, t / 0.36), 0.25 * travel))
+        if adjusted + 145 >= distance(car.pos, p):
             break
     return best
 
@@ -158,7 +151,7 @@ class Controller:
         self._released = False
         self._dodge = False
 
-    def drive(self, frame: Frame, action: str) -> Controls:
+    def drive(self, frame: Frame, action: str, reach_bias=0) -> Controls:
         car = frame.me
         if car.demolished:
             self.reset()
@@ -181,7 +174,7 @@ class Controller:
             p = next((p for t, p in _flight(frame) if t >= 0.32), frame.ball)
             return _ground(car, _lane(frame, action, p), action, 1950)
 
-        t, point = _intercept(frame, action != "control")
+        t, point = _intercept(frame, action != "control", reach_bias)
         target = _approach(frame, action, point)
         gap = distance(car.pos, point)
         if action == "control":

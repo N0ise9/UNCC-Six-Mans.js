@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { addGame, modes, pairs, reader, save, syncLibrary } from "./practice-corpus.mjs";
-import { fitReplayMotion } from "./practice-motion.mjs";
+import { fitReplayMotion, poolReplayMotion } from "./practice-motion.mjs";
 
 const action = { release: "strike", keepClose: "control", closeDown: "challenge", hold: "shadow",
   push: "support", cover: "cover" };
@@ -63,10 +63,11 @@ export function fitReplays(snapshot, games = [], duplicates = new Set()) {
   // Study data can roll off. Re-merge it from scratch on a private copy.
   const corpus = structuredClone(snapshot.corpus);
   const local = includeStudy(corpus, games, duplicates);
+  const sharedMotion = poolReplayMotion(modes.map(size => corpus[size].train.motion));
   const models = {};
   for (const size of modes) {
     const { train, check } = corpus[size];
-    const moves = fitReplayMotion(train.motion, check.motion);
+    const moves = fitReplayMotion(train.motion, check.motion, sharedMotion);
     const choices = fitChoices(train.actions, check.actions);
     models[size] = {
       tactics: choices.values, motion: moves.values,
@@ -110,7 +111,8 @@ async function refresh(home, root) {
     console.log(`Updated from ${model.library} library games and ${model.local} local games.`);
     for (const [size, m] of Object.entries(model.models))
       console.log(`${size}v${size}: ${m.metrics.decisions} decisions, ${m.metrics.movements} movements, ` +
-        `${m.metrics.validated} tactical and ${m.metrics.forecast.validatedContexts} movement contexts passed`);
+        `${m.metrics.validated} tactical and ${m.metrics.forecast.validatedContexts} movement contexts passed ` +
+        `(${m.metrics.forecast.transferredContexts} learned across modes)`);
     return true;
   } finally {
     await db.end().catch(() => {});

@@ -38,6 +38,19 @@ def status():
         if c["projected"] or c["comparisons"]:
             print(f"  Replay use | {c['projected']:,} motion estimates | "
                   f"{c['comparisons']:,} tactical comparisons | {c['adjustments']:,} choices changed")
+        if file == MATCH:
+            print(f"  Simulation use | {c['sim_comparisons']:,} comparisons | {c['sim_changes']:,} choices changed")
+            print(f"  Timing use | {c['touch_uses']:,} ground intercepts | {c['read_uses']:,} closing estimates")
+        else:
+            for size, row in model.simulation_modes().items():
+                if row["drills"]:
+                    print(f"  {size}v{size} | {row['drills']:,} drills | {row['updates']:,} updates | "
+                          f"{len(model.tuning.get(size, {}))} timing adjustments")
+        if model.skills:
+            def observations(prefix):
+                return sum(row[0] + row[3] for k, row in model.skills.items() if k.startswith(prefix))
+            print(f"  Shared samples | {observations('touch/'):,} ground approaches | "
+                  f"{observations('read/'):,} other cars")
     print(f"Saved locally in {HOME}")
 
 
@@ -46,7 +59,7 @@ def main():
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("play", help="Watch Norm play a local 1v1 against All-Star.").add_argument(
         "--epic", action="store_true")
-    commands.add_parser("host", help="Wait for your own LAN matches and join Blue.")
+    commands.add_parser("host", help="Wait for your own LAN matches and join an open team slot.")
     commands.add_parser("stop-host", help="Stop waiting for LAN matches without closing the game.")
     commands.add_parser("setup", help="Install the verified RLBot server locally.")
     commands.add_parser("status", help="Show saved training progress.")

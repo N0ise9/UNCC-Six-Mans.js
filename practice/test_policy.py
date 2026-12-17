@@ -1,5 +1,6 @@
 import unittest
 from collections import Counter
+from copy import deepcopy
 from dataclasses import replace
 from math import pi
 from pathlib import Path
@@ -77,7 +78,7 @@ class LearningTests(unittest.TestCase):
         candidate, original = Model(), Model()
         run_drills(candidate, original, 3, 455, train=True)
         self.assertGreater(candidate.counts["updates"], 0)
-        snapshot = Model(candidate.values.copy(), candidate.counts.copy())
+        snapshot = deepcopy(candidate)
         run_drills(candidate, original, 2, 99, train=False)
         self.assertEqual(candidate, snapshot)
         self.assertEqual(original, Model())

@@ -1,4 +1,4 @@
-"""Two-car drills using RocketSim and a procedural practice field."""
+"""Soccar drills using RocketSim and a procedural practice field."""
 from functools import cache
 from math import atan2, cos, pi, sin, sqrt
 from pathlib import Path
@@ -84,13 +84,19 @@ def _observe(car: rs.Car, state: rs.CarState) -> Car:
 
 
 class Simulation:
-    """Observe both perspectives at 60 Hz while physics runs at 120 Hz."""
+    """Observe every car at 60 Hz while physics runs at 120 Hz.
 
-    def __init__(self, seed: int):
+    Slots alternate Blue, Orange for each pair of players. Both observations
+    and controls use this same order, independent of RocketSim's car IDs.
+    """
+
+    def __init__(self, seed: int, size: int = 1):
+        if type(size) is not int or size not in (1, 2, 3):
+            raise ValueError("Team size must be 1, 2 or 3")
         _init_field()
         self._random = Random(seed)
         self._arena = rs.Arena(rs.GameMode.SOCCAR)
-        self._cars = [self._arena.add_car(t) for t in (rs.Team.BLUE, rs.Team.ORANGE)]
+        self._cars = [self._arena.add_car(t) for t in (rs.Team.BLUE, rs.Team.ORANGE) * size]
         self._frames = None
 
     def reset(self, drill: str):
@@ -99,10 +105,21 @@ class Simulation:
         self._arena.reset_kickoff(self._random.randrange(2**31))
         self._start = self._arena.tick_count
         self._scores = self._arena.blue_score, self._arena.orange_score
-        self._last_contact = [-3, -3]
+        self._last_contact = [-3] * len(self._cars)
         self._kickoff = drill == "kickoff"
         if not self._kickoff:
             self._set_drill(drill)
+        elif len(self._cars) > 2:
+            # RocketSim seeds the set of spawns, but can assign them to
+            # different car IDs across arenas. Give the same slots the
+            # same mirrored starts in both versions of an evaluation.
+            order = list(range(len(self._cars) // 2))
+            self._random.shuffle(order)
+            for team in (0, 1):
+                cars = self._cars[team::2]
+                spawns = sorted((c.get_state() for c in cars), key=lambda s: s.pos.x, reverse=bool(team))
+                for car, index in zip(cars, order):
+                    car.set_state(spawns[index])
         self._observe()
 
     def _set_drill(self, drill: str):
@@ -114,14 +131,32 @@ class Simulation:
                           else uniform(-900, 900), uniform(0, 420))
         self._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, rs.RLConst.BALL_REST_Z),
                                                 vel=velocity))
-        for car in self._cars:
+        wing = 1 if x >= 0 else -1
+        for slot, car in enumerate(self._cars):
             direction = 1 if car.team == rs.Team.BLUE else -1
-            if direction == -side:
+            defending = direction == -side
+            target_x, target_y = x, y
+            if slot >= 4 and defending:
+                # Rotate toward the far post while one teammate pressures
+                # the ball and the other protects the net.
+                cx, cy = -wing * uniform(1700, 2650), side * uniform(2700, 3650)
+                target_x, target_y = -wing * 650, side * 4650
+            elif slot >= 4:
+                # Leave a deeper player in the center to cover a turnover.
+                gap = uniform(3600, 4600) if side else uniform(3200, 3650)
+                cx, cy = uniform(-1000, 1000), y - direction * gap
+            elif slot >= 2 and defending:
+                # Close from the ball side, clear of the keeper's lane.
+                cx, cy = x + wing * uniform(600, 1400), y + side * uniform(350, 950)
+            elif slot >= 2:
+                # Support the play from the opposite wing.
+                cx, cy = -wing * uniform(1900, 2800), y - direction * uniform(1500, 2600)
+            elif defending:
                 cx, cy = uniform(-1000, 1000), side * uniform(3850, 4650)
             else:
                 cx = x + uniform(-1300, 1300)
                 cy = y - direction * uniform(750, 2100)
-            yaw = atan2(y - cy, x - cx) + uniform(-0.6, 0.6)
+            yaw = atan2(target_y - cy, target_x - cx) + uniform(-0.6, 0.6)
             speed = uniform(300, 1250)
             car.set_state(rs.CarState(pos=rs.Vec(cx, cy, 17),
                                       vel=rs.Vec(speed * cos(yaw), speed * sin(yaw), 0),
@@ -132,12 +167,12 @@ class Simulation:
         arena = self._arena
         ball = arena.ball.get_state()
         states = [car.get_state() for car in self._cars]
-        cars = [_observe(car, state) for car, state in zip(self._cars, states)]
+        cars = tuple(_observe(car, state) for car, state in zip(self._cars, states))
         scores = arena.blue_score - self._scores[0], arena.orange_score - self._scores[1]
         ticks = arena.tick_count - self._start
         # A single impact can register on consecutive physics ticks, including
         # either side of a decision boundary. Reward just the start of contact.
-        touches = [False, False]
+        touches = [False] * len(cars)
         for i, state in enumerate(states):
             hit = state.ball_hit_info
             if hit.is_valid:
@@ -147,20 +182,23 @@ class Simulation:
         if any(touches):
             self._kickoff = False
         pos, vel = ball.pos.as_tuple(), ball.vel.as_tuple()
-        self._frames = tuple(Frame(ticks / 120, cars[i], (cars[1 - i],), pos, vel,
-                                   scores, touches[i], self._kickoff) for i in (0, 1))
+        self._frames = tuple(Frame(ticks / 120, car, cars[:i] + cars[i + 1:], pos, vel,
+                                   scores, touches[i], self._kickoff) for i, car in enumerate(cars))
 
-    def frame(self, team: int) -> Frame:
+    def frame(self, slot: int) -> Frame:
         if self._frames is None:
             raise RuntimeError("Reset the drill before requesting a frame")
-        return self._frames[team]
+        return self._frames[slot]
 
-    def step(self, blue: Controls, orange: Controls) -> bool:
-        """Apply both actions together. Stop the drill after a goal."""
+    def step(self, blue: Controls, orange: Controls, *extra: Controls) -> bool:
+        """Apply all actions together. Stop the drill after a goal."""
         if any(self.frame(0).scores):
             raise RuntimeError("Reset the drill after a goal")
-        self._cars[0].set_controls(_controls(blue))
-        self._cars[1].set_controls(_controls(orange))
+        controls = (blue, orange, *extra)
+        if len(controls) != len(self._cars):
+            raise ValueError("Supply one action per car in slot order")
+        for car, action in zip(self._cars, controls):
+            car.set_controls(_controls(action))
         self._arena.step(2)
         self._observe()
         return any(self._frames[0].scores)

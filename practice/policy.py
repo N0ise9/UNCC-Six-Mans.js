@@ -9,6 +9,7 @@ from math import cos, isfinite, sin
 from pathlib import Path
 
 from arena import Car, Frame, distance
+from skills import validate as validate_skills
 
 HOME = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Norm Practice"
 MATCH = HOME / "matches.json"
@@ -19,7 +20,7 @@ DISCOUNT = 0.91
 HORIZON = 8  # about three seconds, with a bootstrap for longer plays
 
 
-def arrival(car: Car, frame: Frame) -> float:
+def arrival(car: Car, frame: Frame, closure=0) -> float:
     """Approximate time to the ball, including turning and current closing speed."""
     gap = distance(car.pos, frame.ball)
     x = (frame.ball[0] - car.pos[0]) / max(1, gap)
@@ -27,10 +28,10 @@ def arrival(car: Car, frame: Frame) -> float:
     facing = x * cos(car.yaw) + y * sin(car.yaw)
     closing = x * car.vel[0] + y * car.vel[1]
     pace = min(2200, max(750, 1200 + 0.38 * closing + min(300, car.boost * 10)))
-    return gap / pace + 0.32 * (1 - facing)
+    return gap / pace + 0.32 * (1 - facing) - closure / max(1200, pace)
 
 
-def options(f: Frame) -> tuple[str, tuple[str, ...]]:
+def options(f: Frame, closure=None) -> tuple[str, tuple[str, ...]]:
     """A state in team coordinates and its legal tactics, default first."""
     me, d = f.me, f.me.direction
     teammates = [p for p in f.others if p.team == me.team and not p.demolished]
@@ -41,8 +42,10 @@ def options(f: Frame) -> tuple[str, tuple[str, ...]]:
         return mode + "/kickoff", ("challenge",) if first.id == me.id else ("cover",)
 
     my_eta = arrival(me, f)
-    rival_eta = min((arrival(p, f) for p in f.others if p.team != me.team and not p.demolished), default=10)
-    ahead = sum(arrival(p, f) + 0.22 < my_eta for p in teammates)
+    closure = closure or {}
+    rival_eta = min((arrival(p, f, closure.get(p.id, 0)) for p in f.others
+                     if p.team != me.team and not p.demolished), default=10)
+    ahead = sum(arrival(p, f, closure.get(p.id, 0)) + 0.22 < my_eta for p in teammates)
     x, y, z = f.ball
     vx, vy, _ = f.velocity
     y *= d
@@ -90,6 +93,10 @@ class Model:
     # Each row is a running return estimate and number of completed updates.
     values: dict[str, tuple[float, int]] = field(default_factory=dict)
     counts: Counter = field(default_factory=Counter)
+    by_mode: dict[str, Counter] = field(default_factory=dict)
+    revision: str = "legacy"
+    skills: dict[str, list[int]] = field(default_factory=dict)
+    tuning: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path):
@@ -97,17 +104,54 @@ class Model:
             data = json.loads(path.read_text("utf-8"))
         except FileNotFoundError:
             return cls()
-        if data.get("version") != 1:
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("values"), dict):
             raise ValueError(f"Unsupported practice model at {path}")
+        def counters(row):
+            if not isinstance(row, dict) or any(type(n) is not int or n < 0 for n in row.values()):
+                raise ValueError(f"Invalid practice counts at {path}")
+            return Counter(row)
+
+        counts = counters(data["counts"])
+        modes = data.get("by_mode", {})
+        revision = data.get("revision", "legacy")
+        if (not isinstance(modes, dict) or modes.keys() - {"1", "2", "3"} or
+                not isinstance(revision, str) or (revision != "legacy" and
+                (len(revision) != 32 or any(c not in "0123456789abcdef" for c in revision)))):
+            raise ValueError(f"Invalid practice metadata at {path}")
+        by_mode = {size: counters(row) for size, row in modes.items()}
+        if by_mode and sum(by_mode.values(), Counter()) != counts:
+            raise ValueError(f"Inconsistent practice counts at {path}")
         values = {}
         for key, (q, n) in data["values"].items():
-            if not isfinite(q) or abs(q) > 6 or type(n) is not int or n < 1:
+            if type(q) not in (float, int) or not isfinite(q) or abs(q) > 6 or type(n) is not int or n < 1:
                 raise ValueError(f"Invalid practice model at {path}")
             values[key] = (q, n)
-        return cls(values, Counter(data["counts"]))
+        skills, tuning = data.get("skills", {}), data.get("tuning", {})
+        validate_skills(skills, tuning)
+        return cls(values, counts, by_mode, revision, skills, tuning)
 
     def save(self, path: Path):
-        save_snapshot(path, {"version": 1, "counts": self.counts, "values": self.values})
+        data = {"version": 1, "counts": self.counts, "values": self.values}
+        if self.by_mode:
+            data.update(by_mode=self.by_mode, revision=self.revision)
+        if self.skills:
+            data["skills"] = self.skills
+        if self.tuning:
+            data["tuning"] = self.tuning
+        save_snapshot(path, data)
+
+    def simulation_modes(self):
+        """Recover independent simulator checkpoints, including the original solo-only format."""
+        modes = self.by_mode or {"1": self.counts}
+        totals = Counter()
+        for key, (_, n) in self.values.items():
+            size, sep, _ = key.partition("/")
+            if size not in modes or not sep or key.rsplit("/", 1)[-1] not in ACTIONS:
+                raise ValueError("Unexpected situation in simulation checkpoint")
+            totals[size] += n
+        if any(totals[size] != counts["updates"] for size, counts in modes.items()):
+            raise ValueError("Incomplete simulation checkpoint")
+        return modes
 
 
 def save_snapshot(path: Path, payload: dict):
@@ -134,10 +178,10 @@ class Policy:
         self.explore = explore
         self.history = deque()
 
-    def value(self, key: str) -> float:
+    def value(self, key: str, *, simulation=True) -> float:
         # Real matches gradually supersede a capped number of simulation samples.
         q, n = self.model.values.get(key, (0, 0))
-        base, samples = self.prior.values.get(key, (0, 0))
+        base, samples = self.prior.values.get(key, (0, 0)) if simulation else (0, 0)
         if not samples:
             return n * q / (n + 3)
         # Start with exactly the value used in the head-to-head check.
@@ -147,19 +191,30 @@ class Policy:
 
     def choose(self, state: str, choices: tuple[str, ...], advice=None) -> str:
         self.used_advice = self.changed_choice = False
+        self.used_simulation = self.simulation_changed = False
         if len(choices) > 1 and self.explore and self.rng.random() < self.explore:
             return self.rng.choice(choices)
-        scores = {a: self.value(state + "/" + a) + (0.035 if a == choices[0] else 0) for a in choices}
-        original = max(scores, key=scores.get)
+        bonuses = dict.fromkeys(choices, 0.0)
+        bonuses[choices[0]] = 0.035
+
+        def best(simulation=True):
+            return max(choices, key=lambda a: self.value(state + "/" + a, simulation=simulation) + bonuses[a])
+
+        original = best()
         if advice and advice[0] in choices and advice[1] in choices:
             winner, other, bonus = advice
             # A replay preference only compares two available tactics. As the
             # car gains direct evidence it can outgrow this initial bias.
             n = sum(self.model.values.get(state + "/" + a, (0, 0))[1] for a in (winner, other))
-            scores[winner] += bonus * 40 / (40 + n)
+            bonuses[winner] += bonus * 40 / (40 + n)
             self.used_advice = True
-        choice = max(scores, key=scores.get)
+        choice = best() if self.used_advice else original
         self.changed_choice = choice != original
+        if self.prior.values and len(choices) > 1 and any(state + "/" + a in self.prior.values for a in choices):
+            # Keep the same live experience, forecast, replay preference and
+            # tie order. Only remove simulation evidence for this comparison.
+            self.used_simulation = True
+            self.simulation_changed = choice != best(simulation=False)
         return choice
 
     def observe(self, key: str, reward: float, following: str | None):

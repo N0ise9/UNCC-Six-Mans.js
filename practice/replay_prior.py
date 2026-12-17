@@ -1,7 +1,8 @@
 """Optional, bounded replay evidence. Only the background learner reads the database."""
 from collections import deque
+from hashlib import sha256
 import json
-from math import isfinite
+from math import hypot, isfinite
 
 from arena import Frame
 from decisions import context
@@ -19,16 +20,20 @@ class ReplayBook:
     def __init__(self, path=REPLAYS):
         self.path = path
         self.stamp = None
+        self.digest = None
         self.data = {}
         self.refresh()
 
     def refresh(self):
         try:
             info = self.path.stat()
-            stamp = (info.st_mtime_ns, info.st_size)
+            stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
             if self.stamp == stamp or info.st_size > 2_000_000:
                 return
-            data = json.loads(self.path.read_text("utf-8"))
+            raw = self.path.read_bytes()
+            if len(raw) > 2_000_000:
+                return
+            data = json.loads(raw.decode("utf-8"))
             if (not isinstance(data, dict) or data.get("version") != 1 or
                     not isinstance(data.get("models"), dict)):
                 return
@@ -36,13 +41,19 @@ class ReplayBook:
                 mode = data["models"][size]
                 if not all(isinstance(mode[k], dict) for k in ("motion", "tactics", "metrics")):
                     return
+                for key, delta in mode["motion"].items():
+                    if (not key.isdecimal() or not isinstance(delta, list) or len(delta) != 2
+                            or any(type(v) is not int for v in delta) or hypot(*delta) > 400):
+                        return
                 for key, row in mode["tactics"].items():
                     win, other, bonus = row
                     if (len(key.split("/")) != 8 or PAIRS[key.split("/")[1]] != {win, other} or
                             not isfinite(bonus) or not 0 < bonus <= 0.14):
                         return
-            self.data, self.stamp = data, stamp
-        except (OSError, KeyError, ValueError, TypeError, OverflowError):
+            # Fingerprint exactly the bytes that passed validation, even if the
+            # learner replaces the file while we're reading it.
+            self.data, self.stamp, self.digest = data, stamp, sha256(raw).hexdigest()
+        except (OSError, KeyError, ValueError, TypeError, OverflowError, RecursionError):
             # A missing or broken optional snapshot must never stop driving.
             return
 

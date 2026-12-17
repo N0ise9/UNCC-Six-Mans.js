@@ -64,8 +64,10 @@ class ReplayTests(unittest.TestCase):
     @patch("driver.Model.save", autospec=True)
     def test_hot_refresh_does_not_discard_real_match_updates(self, save):
         book = ReplayBook(self.file)
-        with patch("driver.ReplayBook", return_value=book), patch("driver.Model.load", side_effect=lambda _: Model()):
-            driver = Driver()
+        path = self.file.with_name("matches.json")
+        with patch("driver.MATCH", path), patch("driver.ReplayBook", return_value=book), \
+                patch("driver.PROMOTED", path.with_name("validated.json")):
+            driver = Driver(path=path)
         driver.policy.explore = 0
         driver.policy.model.counts["scored"] = 4
         driver.step(frame(0))

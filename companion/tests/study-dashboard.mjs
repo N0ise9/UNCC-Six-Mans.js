@@ -30,10 +30,37 @@ const games = Array.from({ length: 12 }, (_, i) => ({
 
 // The file is actually reloaded by the dashboard. Vary each response within
 // one document so a full page navigation cannot accidentally pass this test.
-function fixture(before, after) {
-  const revision = (window.fixtureRevision = (window.fixtureRevision || 0) + 1);
+function fixture(before, after, fastRevision) {
+  const revision = fastRevision ?? (window.fixtureRevision = (window.fixtureRevision || 0) + 1);
   const at = Date.UTC(2026, 0, 1);
-  window.STUDY = window.badFixture
+  const updated = new Date(at + revision * 30000).toISOString();
+  const oldModel = { updates: 32000, drills: 1300, updated };
+  const team = { size: 2, updates: 7261, drills: 300 };
+  const newModel = { updates: 39261, drills: 1600, updated, byMode: [{ size: 1, ...oldModel }, team] };
+  const result = {
+    accepted: true, before: {drills:128, scored:10, conceded:14, with_touch:97},
+    after: {drills:128, scored:15, conceded:6, with_touch:96},
+  };
+  const legacy = revision < 6;
+  const skill = (simulated, live, uses, counts) => ({
+    samples: simulated + live, simulated, live, uses,
+    accepted: counts.map((count, i) => ({ size: i + 1, count })),
+  });
+  const active = revision !== 8, older = revision < 5;
+  const ready = "abcd1234", prior = "5678ef01";
+  const changed = (key) => revision === 2 ? key === "reporting" : revision >= 6 && ["driver","mechanics"].includes(key);
+  const versions = {
+    active, legacy: older, started: active ? new Date(at).toISOString() : null,
+    live: !active || older ? null : revision === 5 ? ready : prior,
+    ready,
+    components: ["driver","mechanics","tactics","replays","reporting"].map((key) => ({
+      key, ready, live: !active || older ? null : changed(key) ? prior : ready,
+      status: !active ? "offline" : changed(key) ? "spawn" : older ? "unknown" : "current",
+    })),
+    simulation: { live: !active || older ? null : revision === 6 ? prior : ready, ready },
+    replays: { live: !active || older ? null : revision === 7 ? prior : ready, ready },
+  };
+  const resultData = window.badFixture
     ? {}
     : {
         since: new Date(at).toISOString(),
@@ -41,17 +68,40 @@ function fixture(before, after) {
         enabled: true,
         models: revision < 5 ? before : after,
         practice: {
+          versions: revision === 1 ? null : versions,
           library: 225000, local: 12, watching: true, updated: new Date(at).toISOString(),
           modes: [1, 2, 3].map(size => ({
-            size, trained: 60000, held: 15004, decisions: 1800000, movements: 19670000, followups: 1100000,
+            size, trained: 60000, held: 15004, decisions: 1800000 + revision, movements: 19670000, followups: 1100000,
             compared: 90, validated: 60, forecast: {
-              contexts: 120, validatedContexts: 80, rmse: 749, velocityRmse: 824, examples: 2700000,
+              contexts: 120, validatedContexts: 80, transferredContexts: 10 + size,
+              rmse: 749, velocityRmse: 824, examples: 2700000,
             }, actions: { control: 13, strike: 9, support: 4, cover: 2, challenge: 6, shadow: 7 },
           })),
-          training: { updates: 32000, comparisons: 41, adjustments: revision, projected: 277, drills: 1300 },
-          matches: null, validated: { updates: 32000, drills: 1300 },
-          evaluation: { accepted: true, before: {drills:128, scored:10, conceded:14, with_touch:97},
-            after: {drills:128, scored:15, conceded:6, with_touch:96} },
+          training: {
+            ...newModel, comparisons: 41, adjustments: revision, projected: 277,
+            ...(!legacy && {
+              drills: 1900, updates: 46841, byMode: [...newModel.byMode, { size: 3, drills: 300, updates: 7580 }],
+            }),
+          },
+          matches: legacy ? null : { simComparisons: 50, simChanges: 13, live: [true,false][revision-6], updated },
+          skills: legacy ? null : {
+            touch: skill(127000, 358, 26, [5, 4, 0]),
+            read: skill(1632000, 3490, 100 + revision, [2, 6, 0]),
+          },
+          validated: legacy ? oldModel : newModel,
+          driver: legacy ? null : {
+            ...(revision === 6 ? oldModel : newModel), active: revision !== 8, current: revision > 6,
+          },
+          batch: revision > 5 ? null : {
+            phase: revision === 5 ? "evaluating" : "training", size: 2, completed: 150, total: 300, updated,
+          },
+          evaluation: legacy ? { ...result, updated } : {
+            updated, byMode: [
+              { size: 1, ...result, accepted: false, after: result.before, skills: result },
+              { size: 2, ...result, skills: { accepted: false, before: result.after, after: result.before } },
+              { size: 3, accepted: false, before: result.after, after: result.before },
+            ],
+          },
         },
         live: [{ source: "history", size: 2, start: new Date(at).toISOString() }],
         replays: Array.from({ length: 12 + revision }, (_, i) => ({
@@ -62,11 +112,13 @@ function fixture(before, after) {
           tactics: [{ role: "first", scenario: "onBall", choice: "keepClose", outcome: "positive", t: 1000 }],
         })),
       };
+  if (fastRevision == null) window.STUDY = resultData;
+  else window.PRACTICE = { updated, practice: window.brokenPractice ? {} : resultData.practice };
 }
 
 // Executed by Chrome next to the real dashboard script. A virtual clock
 // exercises the real timer interval without a wall-clock wait in CI.
-async function verify() {
+async function verify(firstVisit) {
   const byId = (id) => document.getElementById(id);
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   function check(ok, reason) {
@@ -93,7 +145,72 @@ async function verify() {
   const visible = (id) => byId(id).getClientRects().length > 0;
   const scores = () => ["motionScores", "tacticScores"].every((id) => byId(id).querySelector(".meter"));
   try {
-    if (location.hash === "#readiness") {
+    if (location.hash === "#practice") {
+      const visit = async (id) => {
+        document.querySelector('a[href="#' + id + '"]').click();
+        await until(() => visible(id), "Did not switch to " + id);
+      };
+      check(visible("practice") && auto.checked === firstVisit, "Wrong direct Practice AI refresh setting");
+      check(!visible("aiVersionBody"), "Claimed versions before the first report");
+      check(byId("refreshLabel").textContent.includes("every second"), "Wrong Practice AI frequency");
+      const saved = byId("updated").textContent, node = byId("replays").firstChild;
+      const changes = () => byId("aiUse").querySelector("dd.mint").textContent;
+      await pause(900);
+      check(!window.polls, "Practice polled before one second");
+      await pause(300);
+      check((window.polls || 0) === (firstVisit ? 1 : 0), "Unexpected direct Practice AI refresh");
+      check(window.fixtureRevision === 1 && byId("replays").firstChild === node, "Reloaded full study for a poll");
+      if (firstVisit) {
+        check(changes() === "2" && byId("updated").textContent !== saved, "Missing live timestamp or count");
+        check(byId("aiBuilds").textContent.includes("Unknown"), "Older driver guessed a version");
+        check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
+        check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
+        check(byId("aiModelList").textContent.includes("Unconfirmed"), "No legacy model warning");
+        const training = byId("aiFlow").firstChild;
+        await pause(1000);
+        check(window.polls === 2 && byId("aiFlow").firstChild === training, "Unchanged practice rendered twice");
+        window.fastRevision = 1;
+        await pause(1000);
+        check(changes() === "2", "Stale poll replaced newer training");
+        window.fastRevision = 4;
+        window.brokenPractice = true;
+        await pause(1000);
+        check(changes() === "2" && byId("checked").textContent.includes("unavailable"), "Bad poll wiped training");
+        window.brokenPractice = false;
+        await pause(1000);
+        check(changes() === "4", "Practice failed to recover after a bad poll");
+        check(byId("aiSpawnTitle").textContent.includes("unconfirmed"), "Unknown build marked current");
+        check(!byId("aiSpawnList").childElementCount, "Unexpected changes with no evidence");
+      } else {
+        window.fastRevision = 4;
+        byId("refresh").click();
+        await until(() => changes() === "4", "Manual refresh missed latest practice data");
+        check(window.fixtureRevision === 2, "Manual refresh skipped full study");
+        window.fastRevision = 2;
+        byId("refresh").click();
+        await until(() => window.polls === 2, "Manual refresh failed");
+        check(changes() === "4", "Older full study rolled back the new practice data");
+      }
+      const polls = window.polls;
+      await visit("overview");
+      check(byId("refreshLabel").textContent.includes("30 seconds"), "Missing overview interval");
+      check(!auto.checked, "Implicit Practice AI refresh affected Overview");
+      await pause(1200);
+      check(window.polls === polls, "Practice timer continued in Overview");
+      await visit("practice");
+      check(auto.checked === firstVisit, "Wrong refresh setting after entering Practice AI");
+      if (firstVisit) {
+        await pause(1200);
+        check(window.polls === polls + 1, "No default refresh on tab entry");
+        auto.click();
+        await visit("readiness");
+        await visit("practice");
+        check(!auto.checked, "Returning to Practice AI overrode an explicit opt-out");
+        await pause(1200);
+        check(window.polls === polls + 1, "Refresh continued despite opt-out");
+      }
+      layout();
+    } else if (location.hash === "#readiness") {
       check(innerWidth === 360, "Incorrect mobile viewport");
       check(auto.checked, "The auto-refresh preference was lost after reopening the file");
       check(visible("readiness") && scores(), "A direct readiness link did not render scores");
@@ -102,6 +219,18 @@ async function verify() {
       document.querySelector('a[href="#practice"]').click();
       await until(() => visible("practice") && !visible("studyNav"), "No mobile AI training view");
       byId("aiActions-2").open = true;
+      byId("aiSimMethod").open = true;
+      check(byId("aiBatch").textContent.includes("Training · 2v2"), "Missing running drill progress");
+      check(byId("aiBatch").textContent.includes("50%"), "Missing batch progress");
+      check(byId("aiTest").children[0].textContent.includes("New tactics accepted"), "Lost legacy 1v1 test");
+      check(!byId("aiTest").querySelector(".timing"), "Invented timing comparison for legacy tests");
+      check(byId("aiTest").children[1].textContent.includes("Awaiting test"), "False 2v2 promotion");
+      layout();
+      window.fastRevision = 7;
+      await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Mobile model receipt missing");
+      byId("aiBuildDetails").open = true;
+      check(byId("aiBuildRows").querySelectorAll("tbody tr").length === 7, "Missing mobile version details");
+      check(byId("aiActions-2").open && byId("aiSimMethod").open, "Mobile practice refresh closed details");
       layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();
@@ -151,15 +280,74 @@ async function verify() {
         "Validated movement did not update"
       );
       check(!byId("tacticScores").querySelector(".s4"), "Movement progress inflated tactic scores");
+      check(!window.polls, "Practice update leaked to another tab");
       document.querySelector('a[href="#practice"]').click();
       await until(() => visible("practice") && !visible("readiness"), "No AI training view");
       check(byId("aiEvidence").childElementCount === 3, "Missing practice modes");
-      check(byId("aiTest").textContent.includes("New version accepted"), "Missing simulation test");
+      check(byId("aiTest").textContent.includes("New tactics accepted"), "Missing simulation test");
+      check(byId("aiBatch").textContent.includes("Testing · 2v2"), "Missing evaluation progress");
+      check(byId("aiStatus").textContent === "Awaiting simulation confirmation", "Unconfirmed model marked loaded");
+      check(byId("aiSpawnTitle").textContent === "Code up to date", "Identical builds marked pending");
+      check(byId("aiSkills").querySelector(".quiet"), "Legacy dashboard claimed shared skills");
+      const driverUpdates = () => byId("aiFlow").querySelectorAll("dd")[2].textContent;
+      check(driverUpdates() === "—", "Missing receipt inherited the accepted model");
       document.querySelector('#aiModes button[value="2"]').click();
       byId("aiActions-2").open = true;
-      await pause(30500);
+      byId("aiSimMethod").open = true;
+      byId("aiBuildDetails").open = true;
+      byId("aiActions-2").querySelector("summary").focus({ preventScroll: true });
+      scrollTo(0, 170);
+      await pause(1200);
+      check(window.polls === 1 && window.fixtureRevision === 5, "Did not use a lightweight one-second poll");
+      check(document.activeElement === byId("aiActions-2").querySelector("summary"), "Lost detail focus");
+      check(scrollY === 170, "Practice refresh moved the viewport");
       check(byId("aiEvidence").childElementCount === 1 && byId("aiActions-2").open, "AI refresh lost the filter");
       check(byId("aiUse").querySelector("dd.mint").textContent === "6", "AI comparisons did not update");
+      check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Live · "), "No live indicator");
+      check(byId("aiSimMethod").open, "Refresh closed simulation details");
+      check(byId("aiBatch").textContent.includes("Simulator idle"), "Stale batch progress");
+      const duel = byId("aiTest").children[0];
+      check(duel.textContent.includes("Previous tactics retained"), "Lost 1v1 retention");
+      check(duel.querySelector(".timing").textContent.includes("New timing accepted"), "Lost timing acceptance");
+      check(duel.querySelector(".timing").textContent.includes("-4 → +9"), "Incorrect timing score");
+      check(byId("aiTest").children[2].textContent.includes("Default tactics kept"), "3v3 falsely had a past model");
+      const doubles = () => byId("aiTest").children[1];
+      check(doubles().textContent.includes("New tactics accepted"), "Lost 2v2 acceptance");
+      check(doubles().querySelector(".timing").textContent.includes("Previous timing retained"), "Lost timing result");
+      check(doubles().querySelector(".timing").textContent.includes("+9 → -4"), "Stale timing score");
+      check(byId("aiStatus").textContent === "Simulation update pending", "Older model marked current");
+      check(byId("aiBuildDetails").open, "Refresh collapsed build comparison");
+      check(byId("aiSpawnTitle").textContent === "2 updates at next spawn", "Wrong next-spawn count");
+      check(byId("aiSpawnList").textContent.includes("Steering") && byId("aiSpawnList").textContent.includes("Decisions"),
+        "Missing changed components");
+      check(byId("aiBuilds").textContent.includes("5678ef01") && byId("aiBuilds").textContent.includes("abcd1234"),
+        "Live and ready builds missing");
+      check(byId("aiModelList").firstChild.textContent.includes("Update ready"), "Simulation marked loaded too early");
+      check(byId("aiModelList").lastChild.textContent.includes("Loaded"), "Current replay evidence unconfirmed");
+      check(driverUpdates() === (32000).toLocaleString(), "Incorrect pending update count");
+      check(byId("aiFlow").lastChild.querySelector("dd").textContent === "13", "Missing live simulation changes");
+      check(byId("aiFlow").lastChild.textContent.includes("26% of 50"), "Incorrect simulation choice rate");
+      check(byId("aiSkills").childElementCount === 2, "Shared skills missing");
+      const mechanics = byId("aiSkills").firstChild;
+      check(mechanics.querySelector("dd").textContent === (127358).toLocaleString(), "Wrong observation total");
+      check(mechanics.textContent.includes("2v2 · 4"), "Missing accepted mechanics adjustments");
+      check(byId("aiSkills").lastChild.querySelector("dd.mint").textContent === "106", "Wrong live skill uses");
+      check(byId("aiEvidence").textContent.includes("12 / 80"), "Missing transferred forecasts for doubles");
+      check(doubles().querySelector("tbody tr:last-child td").textContent === "—", "2v2 marked loaded too early");
+      byId("refresh").click();
+      await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
+      check(byId("aiSpawnList").childElementCount === 2, "Simulation refresh erased pending code updates");
+      check(byId("aiModelList").lastChild.textContent.includes("Update ready"), "Pending replay model missing");
+      check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Last report · "), "Stale live indicator");
+      check(byId("aiSkills").lastChild.querySelector("dd.mint").textContent === "107", "Awareness did not refresh");
+      check(driverUpdates() === (39261).toLocaleString(), "Stale loaded model");
+      check(doubles().querySelector("tbody tr:last-child td").textContent === "300", "Stale 2v2 drill count");
+      byId("refresh").click();
+      await until(() => byId("aiVersionStatus").textContent === "Driver offline", "Stale active driver");
+      check(!byId("aiSpawnList").childElementCount && byId("aiBuilds").textContent.includes("Offline"),
+        "Offline car still comparing builds");
+      check(!byId("aiModelList").textContent.includes("Loaded"), "Offline car still using models");
+      check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Saved · "), "Missing legacy saved status");
       layout();
     }
     document.body.dataset.result = "pass";
@@ -170,7 +358,7 @@ async function verify() {
 }
 
 test(
-  "the local study refreshes in place every 30 seconds and keeps the selected view and filters",
+  "the study refreshes Practice AI every second and other views every 30 seconds, preserving filters and focus",
   { skip: browser ? false : "Set CHROME_BIN to Chromium or Chrome" },
   async (t) => {
     const dir = await mkdtemp(path.join(tmpdir(), "norm-study-browser-"));
@@ -178,10 +366,6 @@ test(
     const page = path.join(dir, "Study.html");
     const mobile = path.join(dir, "Mobile.html");
     const source = await readFile(new URL("../../scripts/study-report.html", import.meta.url), "utf8");
-    await writeFile(
-      page,
-      source.replace("</body>", () => "<script>(" + verify + ")()</script></body>")
-    );
     // Desktop Chrome imposes a minimum outer width. Use a child viewport
     // so the mobile layout is tested at precisely 360 CSS pixels.
     await writeFile(
@@ -191,7 +375,14 @@ test(
     );
     const snapshots = [games.slice(0, 2), games].map((history) => modelReport(history, fitStudy));
     await writeFile(path.join(dir, "study-data.js"), "(" + fixture + ")(..." + JSON.stringify(snapshots) + ");");
-    for (const width of [1440, 360]) {
+    await writeFile(path.join(dir, "practice-data.js"),
+      "window.polls=(window.polls||0)+1;(" + fixture + ")(null,null,window.fastRevision??window.fixtureRevision+1);");
+    // Start with no preference and then reopen the same link after an opt-out.
+    for (const [width, hash, firstVisit] of [[1200, "#practice", true], [1160, "#practice", false], [1440, ""], [360, ""]]) {
+      await writeFile(
+        page,
+        source.replace("</body>", () => "<script>(" + verify + ")(" + firstVisit + ")</script></body>")
+      );
       const { stdout } = await promisify(execFile)(
         browser,
         [
@@ -205,7 +396,7 @@ test(
           "--window-size=" + width + ",800",
           "--virtual-time-budget=185000",
           "--dump-dom",
-          pathToFileURL(width === 360 ? mobile : page).href,
+          pathToFileURL(width === 360 ? mobile : page).href + hash,
         ],
         { windowsHide: true, timeout: 45000, maxBuffer: 2 << 20 }
       );

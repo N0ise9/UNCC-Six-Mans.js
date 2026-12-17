@@ -1,6 +1,6 @@
 # Norm practice car
 
-Norm drives its own Blue car through [RLBot v5](https://wiki.rlbot.org/v5/). Use a local Soccar exhibition or a compatible LAN match hosted on this PC. The launcher leaves an existing game or server alone. It does not control a human slot or change game or anti-cheat settings.
+Norm drives its own car through [RLBot v5](https://wiki.rlbot.org/v5/). Use a local Soccar exhibition or a compatible LAN match hosted on this PC. The launcher leaves an existing game or server alone. It does not control a human slot or change game or anti-cheat settings.
 
 ## Windows setup
 
@@ -13,7 +13,7 @@ From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 a
 | `npm run practice:replays -- --status` | Check the replay learner. Use `--stop` to stop after its current work. |
 | `npm run practice -- train --episodes 1000` | Practice in RocketSim, then compare with the current version. |
 | `npm run practice -- play` | Start a five-minute 1v1 against a built-in All-Star bot. |
-| `npm run practice -- host` | Wait for your hosted LAN Soccar games and add Norm to Blue. |
+| `npm run practice -- host` | Wait for your hosted LAN Soccar games and add Norm to an open slot. |
 | `npm run practice -- stop-host` | Stop automatic joins and leave the current game open. |
 
 Only `play` launches an exhibition. It uses Steam by default. Append `--epic` to `play` for the Epic launcher.
@@ -21,8 +21,9 @@ Only `play` launches an exhibition. It uses Steam by default. Append `--epic` to
 ## Playing on a LAN
 
 1. Run the host command once for the session. It waits for an existing local RLBot server connected to Rocket League. It does not open the game, load a map or navigate menus. A normal game session without an RLBot connection cannot accept Norm.
-2. Host LAN Soccar on this PC, turn off stock bots, leave a free Blue slot and join a team. The watcher checks the latest map and match type in the local game log, verifies the game's LAN socket and waits for advancing frames. It only requests **Continue and Spawn** while the hosted match is active. The single local player keeps their team. If several humans have already joined, RLBot may move the host to spectator and the host can rejoin a team.
-3. Norm joins Blue automatically. The watcher checks the roster and waits for the next match. No input is needed between games. A goal, replay, pause or missing car cannot by itself trigger another request. If the Blue slot is unavailable, the watcher waits for another game.
+2. Host LAN Soccar on this PC with stock bots off and join a team. The watcher checks the local login, map, team capacity and LAN socket, then waits for the same lineup on advancing frames. It includes the local host on their existing team in the [RLBot spawn request](https://github.com/RLBot/core/blob/v5.0.1/RLBotCS/ManagerTools/MatchStarter.cs#L431-L452). Other LAN players keep their existing connections.
+3. Norm chooses the less populated side, with Blue preferred on a tie. A full room, an unverified host, unknown capacity or an existing bot prevents a request. The watcher rechecks the room and all occupied slots immediately before asking for **Continue and Spawn**. It waits if the roster changes. The check and RLBot spawn are separate operations, so a simultaneous join is still possible.
+4. The watcher confirms Norm on either team and waits for the next game. A goal, replay, pause or missing car cannot by itself trigger another request.
 
 Use `stop-host` to stop watching without changing the match. The [RLBot LAN guide](https://wiki.rlbot.org/v5/miscellaneous/lan-setup/) explains host requirements. Follow [Rocket League’s mod rules](https://www.rocketleague.com/code-of-conduct).
 
@@ -34,11 +35,16 @@ Every two minutes the watcher checks for new imports and merges the local study 
 
 Whole matches are assigned to training or validation by a stable hash, roughly 80% and 20%. The driver considers a preference only when both options have enough evidence, the outcome advantage holds up in validation, and both are available in the current play. Where follow-up is known, the first three seconds contribute 70% and the later result contributes 30%. A separate test checks one-second movement estimates against continuing at the current velocity. These forecasts are used to estimate arrivals. The car uses actual observations when computing rewards.
 
-An updated driver checks for a new replay snapshot about every ten seconds of play. A running simulation freezes its snapshot for the entire batch and comparison. The previous working model remains available during interrupted writes. An already running driver from before this feature needs a new spawn to load the code.
+The driver checks for replay and accepted simulation updates on the first playable frame and about every ten seconds of play. It keeps its live decisions, pending rewards and match experience when switching versions. A running simulation freezes its replay snapshot for the entire batch and comparison. If a file is missing or damaged, the driver keeps its last working model. A driver running older code needs a new spawn once.
 
 ### Checking progress
 
-Open **Practice AI** in the [local study dashboard](../companion/README.md#studying-successive-matches-on-one-windows-pc). It shows replay coverage, validation by mode, the latest simulation comparison and saved replay usage separately for the simulator and live car. A changed choice means a replay preference changed the winning tactic after the arrival estimates were calculated. The movement count records decision points where at least one other car's estimated velocity changed. Updates from older builds can predate these counters. The dashboard publishes totals only. Its optional 30-second refresh picks up new snapshots even without a new Companion capture.
+Open **Practice AI** in the [local study dashboard](../companion/README.md#studying-successive-matches-on-one-windows-pc). It checks a small local report every second by default and remembers an explicit choice. During active play the car sends counters to a background writer about once per second. These updates are independent of full saves and Companion captures. The other tabs use a 30-second interval.
+
+* **Live bot versions** compares the five groups of source files the driver loaded at startup with what a new car would load. Expand **Compare build IDs** for each part. Unknown or offline versions have no confirmed match. Replay and accepted simulation models can refresh in play. The dashboard uses short identifiers for these versions and excludes paths and process IDs.
+* **Training** includes all saved practice. **Accepted** shows the versions that passed testing in each mode. **Loaded** requires confirmation from a driving process on a playable frame. A timing update can change the version without increasing its drill count.
+* **Live choices changed** compares the chosen tactic with the choice from the same live experience and replay evidence after removing the simulation values. Only decisions with multiple legal options and relevant simulation data count. Forced moves and random exploration are excluded. Timing corrections are tracked separately. These counters measure influence, not wins.
+* **Skills shared across modes** shows observations, live uses and the number of approved timing adjustments per mode. **Replay evidence** reports changed tactical choices and movement estimates separately for the simulator and live car. Older builds predate some counters.
 
 ## What learns
 
@@ -46,6 +52,12 @@ The controller handles steering, acceleration, braking, boost, slides, jumps, fo
 
 The policy selects among shooting, challenging, controlling, shadowing, supporting and covering. It uses teammates, opponent arrival times, ball movement, field position and boost to narrow the choices. It revisits the decision roughly every 0.36 seconds. Eight-step SARSA updates the value of previous choices during play. Scoring or conceding ends the sequence. Smaller signals reward progress and useful touches. Interruptions discard incomplete sequences. Goals missed during an interruption are excluded from credited totals.
 
-Simulation runs 1v1 drills of up to ten seconds on an approximate, procedurally built field. Both teams practice against a fixed challenger and the previously accepted policy. Each training run compares both versions without exploration on the same 128 fresh starts. A better goal difference promotes the new version as a starting point for future matches. This check measures simulator performance only. RLBot match experience gradually outweighs the simulation prior for matching situations. Team modes learn separately from 1v1.
+Simulation divides each batch across 1v1, 2v2 and 3v3. Each drill lasts up to ten seconds on an approximate, procedurally built field. The learner rotates through the positions on both teams. Other cars use the frozen policy, with a dedicated challenger in half the drills. Roles, kickoff decisions and tactic values are specific to team size. Live experience gradually outweighs simulation values for matching situations.
 
-Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. Training resumes from `training.json`, exhibitions read `validated.json` and match updates persist in `matches.json`. The car loads the latest simulation prior when initialized. It saves after goals, periodically during play and on normal retirement. No model weights are uploaded or used to change Discord coaching.
+### Skills shared across modes
+
+Norm measures how far the car actually travels toward a ground intercept and how quickly other cars close on the ball. It groups similar approaches by speed, angle and distance across team sizes. A hit that changes the target, a reset or a demolition can invalidate a measurement. Whole drills or uninterrupted live plays supply separate checks. A correction needs at least 48 training observations, 16 check observations and a reduction in mean squared error of more than 5%. The adjustment is limited to 80 game units. Live evidence can refine these estimates during play.
+
+For each mode with an existing policy, the simulator first tests changed timing on the current tactics. It then compares new tactics with the current ones using the winning timing. Each comparison uses the same 128 fresh starts, sides and opponents without random exploration. Each change requires a better goal difference in that mode. A new mode tests its first complete policy against the default behavior. These results measure simulator performance. A rejected version still contributes to future training. Separately, a replay movement estimate can draw on other modes only when the local estimate lacks support or fails validation and the shared estimate passes that mode's held-out checks.
+
+Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. Training resumes from `training.json`, accepted results are in `validated.json` and live updates persist in `matches.json`. The car saves after goals, periodically during play and on normal retirement. The dashboard reads progress from `batch.json`, test results from `evaluation.json`, counters from `live.json` and confirmations from `driver.json` and `runtime.json`. No model weights are uploaded or used to change Discord coaching.

@@ -1,0 +1,7 @@
+{
+  "driver": ["arena.py", "bot.py", "driver.py"],
+  "mechanics": ["controller.py", "skills.py"],
+  "tactics": ["policy.py"],
+  "replays": ["decisions.py", "movement.py", "replay_prior.py"],
+  "reporting": ["telemetry.py", "runtime_version.py"]
+}

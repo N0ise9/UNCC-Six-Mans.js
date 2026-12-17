@@ -249,6 +249,7 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
   const readPractice = practiceReader(root, alive);
   let dirty = true,
     modelDirty = true,
+      fastRevision,
     publishedPractice,
     models;
   const add = (row) => {
@@ -342,7 +343,18 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
     }
   }
 
-  function publish(enabled, force = false) {
+  // The local car changes much faster than the study. Keep the short feed
+  // independent of replay parsing, the study fit and the full history file.
+  function publishPractice(practice = readPractice(), updated = new Date().toISOString()) {
+    const revision = JSON.stringify(practice);
+    if (revision === fastRevision) return false;
+    save(path.join(root, "practice-data.js"), script("PRACTICE", { updated, practice }));
+    fastRevision = revision;
+    return true;
+  }
+
+  function publish(enabled, force = false, studyOnly = false) {
+    if (studyOnly && !dirty && !force) return;
     const practice = readPractice();
     const revision = JSON.stringify(practice);
     if (!dirty && !force && revision === publishedPractice) return;
@@ -364,13 +376,14 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
       live: live.map(({ id, ...rest }) => rest),
     };
     if (dirty || force) save(index, JSON.stringify(state));
+    publishPractice(practice, summary.updated);
     save(path.join(root, "study-data.js"), script("STUDY", summary));
     if (dirty || force) save(path.join(root, "Study.html"), template("study-report.html"));
     publishedPractice = revision;
     dirty = false;
     return { replays: replays.length, live: live.length, issues: summary.issues, models };
   }
-  return { add, scanLive, scanReplays, publish, since: state.since };
+  return { add, scanLive, scanReplays, publish, publishPractice, since: state.since };
 }
 
 function alive(pid) {
@@ -453,17 +466,22 @@ async function main() {
       exit = true;
     });
     try {
-      let next = 0;
+      let next = 0, nextCapture = Date.now() + 2500, nextFull = Date.now() + 30000;
       while (!exit) {
-        await wait(2500);
+        await wait(500);
         if (!samePlayer() || (fs.existsSync(stop) && fs.readFileSync(stop, "utf8") === token)) break;
         try {
+          scan.publishPractice();
+          if (Date.now() < nextCapture) continue;
+          nextCapture = Date.now() + 2500;
           await scan.scanLive();
           if (Date.now() >= next) {
             scan.scanReplays();
             next = Date.now() + 20000;
           }
-          scan.publish(true);
+          const studyOnly = Date.now() < nextFull;
+          scan.publish(true, false, studyOnly);
+          if (!studyOnly) nextFull = Date.now() + 30000;
         } catch {
           // Sharing violations and transient locks must not lose the next match.
           save(path.join(root, "last-issue.txt"), new Date().toISOString() + "  Could not finish scan. Retrying.");

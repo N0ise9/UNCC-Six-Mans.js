@@ -1,8 +1,11 @@
 // Only publish counters. The policy keys, weights and replay corpus stay in Norm Practice.
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
+import { builds, runtimeReceipt } from "./practice-versions.mjs";
 
 const actions = ["strike", "control", "challenge", "shadow", "support", "cover"];
+const sizes = [1, 2, 3];
 const trials = ["drills", "scored", "conceded", "with_touch"];
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const valid = (n) => Number.isSafeInteger(n) && n >= 0;
@@ -12,7 +15,7 @@ const counts = (row, keys) => Object.fromEntries(keys.map((key) => [key, count(r
 function replays(data, updated) {
   if (!record(data.models) || !valid(data.library) || !valid(data.local)) return null;
   const modes = [];
-  for (const size of [1, 2, 3]) {
+  for (const size of sizes) {
     const model = data.models[size];
     if (!record(model?.metrics) || !record(model.tactics)) continue;
     const { forecast } = model.metrics;
@@ -27,7 +30,7 @@ function replays(data, updated) {
       size,
       ...counts(model.metrics, ["trained", "held", "decisions", "followups", "movements", "compared", "validated"]),
       forecast: {
-        ...counts(forecast, ["examples", "contexts", "validatedContexts"]),
+        ...counts(forecast, ["examples", "contexts", "validatedContexts", "transferredContexts"]),
         rmse: valid(forecast?.rmse) ? forecast.rmse : null,
         velocityRmse: valid(forecast?.velocityRmse) ? forecast.velocityRmse : null,
       },
@@ -46,13 +49,142 @@ function checkpoint(data, updated) {
   };
 }
 
-function evaluation({ accepted, before, after }, updated) {
+function byMode(rows, totals) {
+  // Before team drills the entire simulation checkpoint came from 1v1.
+  if (rows === undefined) rows = { 1: totals };
+  return sizes
+    .filter((size) => record(rows?.[size]))
+    .map((size) => ({ size, ...counts(rows[size], ["drills", "updates"]) }));
+}
+
+function revision(value = "legacy") {
+  return typeof value === "string" && /^(?:legacy|[a-f0-9]{32})$/.test(value) ? value : null;
+}
+
+function skillTotals(rows, measure) {
+  const totals = { touch: 0, read: 0 };
+  if (!record(rows)) return totals;
+  for (const [key, row] of Object.entries(rows)) {
+    const skill = /^(touch|read)\/.+/.exec(key)?.[1];
+    if (!skill || key.length > 32 || totals[skill] === null) continue;
+    const n = totals[skill] + measure(row);
+    totals[skill] = valid(n) ? n : null;
+  }
+  return totals;
+}
+
+// Each row contains training and held-out counts, sums and squared sums.
+function samples(row) {
+  if (!Array.isArray(row) || row.length !== 6 || !row.every(Number.isSafeInteger)) return 0;
+  for (const i of [0, 3]) {
+    const n = row[i], sum = row[i + 1], squares = row[i + 2];
+    if (n < 0 || squares < 0 || squares > n * 350 ** 2 || sum ** 2 > n * squares) return 0;
+  }
+  return row[0] + row[3];
+}
+
+function skillReport(training, matches, accepted) {
+  function report(skill) {
+    const simulated = training ? training.samples[skill] : 0;
+    const live = matches ? matches.samples[skill] : 0;
+    const total = valid(simulated) && valid(live) ? simulated + live : null;
+    return {
+      simulated,
+      live,
+      samples: valid(total) ? total : null,
+      uses: matches?.uses[skill] ?? 0,
+      accepted: sizes.map((size) => ({ size, count: accepted?.tuning[size][skill] ?? 0 })),
+    };
+  }
+  return { touch: report("touch"), read: report("read") };
+}
+
+function simulation(data, updated) {
+  const metrics = checkpoint(data, updated);
+  if (!metrics) return null;
+  metrics.byMode = byMode(data.by_mode, metrics);
+  const tuning = {};
+  for (const size of sizes) {
+    tuning[size] = skillTotals(data.tuning?.[size], (bias) => Number.isSafeInteger(bias) && Math.abs(bias) <= 80 ? 1 : 0);
+  }
+  return { revision: revision(data.revision), metrics, samples: skillTotals(data.skills, samples), tuning };
+}
+
+function matches(data, updated) {
+  const metrics = checkpoint(data, updated);
+  if (!metrics) return null;
+  metrics.simComparisons = count(data.counts.sim_comparisons);
+  metrics.simChanges = count(data.counts.sim_changes);
+  return {
+    metrics,
+    samples: skillTotals(data.skills, samples),
+    uses: { touch: count(data.counts.touch_uses), read: count(data.counts.read_uses) },
+  };
+}
+
+function telemetry({ pid, counts: totals, situations, samples }, updated) {
+  if (!valid(pid) || !pid || !valid(situations) || !valid(samples?.touch) || !valid(samples?.read) ||
+      !record(totals) || !Object.values(totals).every(valid)) return null;
+  const view = matches({ counts: totals, values: {} }, updated);
+  view.metrics.situations = situations;
+  view.samples = { touch: samples.touch, read: samples.read };
+  return { pid, view };
+}
+
+function latest(saved, pulse, loaded, alive) {
+  if (!pulse || (loaded && pulse.pid !== loaded.pid) || !alive(pulse.pid)) return saved;
+  const { view } = pulse;
+  const current = view.metrics;
+  // A delayed writer must never roll back a completed goal or match save.
+  if (saved && (current.updated <= saved.metrics.updated ||
+      ["updates", "scored", "conceded", "simComparisons", "simChanges", "comparisons", "adjustments"]
+        .some((k) => current[k] < saved.metrics[k]))) return saved;
+  const age = Date.now() - Date.parse(current.updated);
+  // NTFS can timestamp a write slightly ahead of Date.now() on the same PC.
+  return { ...view, metrics: { ...current, live: age >= -500 && age < 5000 } };
+}
+
+function driver(data, updated) {
+  const id = revision(data.revision);
+  if (!id || !valid(data.pid) || !data.pid || !valid(data.drills) || !valid(data.updates)) return null;
+  return {
+    pid: data.pid,
+    revision: id,
+    metrics: { updated, drills: data.drills, updates: data.updates, byMode: byMode(data.by_mode, data) },
+  };
+}
+
+function batch({ pid, phase, size, completed, total }, updated) {
+  if (!valid(pid) || !pid || !["training", "evaluating"].includes(phase) || !sizes.includes(size)) return null;
+  if (!valid(total) || !total || !valid(completed) || completed > total) return null;
+  return { pid, metrics: { updated, phase, size, completed, total } };
+}
+
+function comparison({ accepted, before, after }) {
   for (const row of [before, after]) {
     if (!record(row) || !trials.every((key) => valid(row[key]))) return null;
     if (!row.drills || row.scored + row.conceded > row.drills || row.with_touch > row.drills) return null;
   }
   if (typeof accepted !== "boolean" || before.drills !== after.drills) return null;
-  return { updated, accepted, before: counts(before, trials), after: counts(after, trials) };
+  return { accepted, before: counts(before, trials), after: counts(after, trials) };
+}
+
+function evaluation(data, updated) {
+  if (data.by_mode === undefined) {
+    const result = comparison(data);
+    return result && { updated, ...result };
+  }
+  if (!record(data.by_mode)) return null;
+  const byMode = [];
+  for (const size of sizes) {
+    const row = data.by_mode[size];
+    const result = record(row) && comparison(row);
+    if (!result) continue;
+    const skills = record(row.skills) && comparison(row.skills);
+    if (skills) result.skills = skills;
+    byMode.push({ size, ...result });
+  }
+  return byMode.length ? { updated, byMode } : null;
 }
 
 // Check new snapshots every scan, including scans with no Companion activity.
@@ -60,6 +192,7 @@ function evaluation({ accepted, before, after }, updated) {
 export function practiceReader(studyRoot, alive) {
   const folder = path.join(path.dirname(studyRoot), "Norm Practice");
   const cache = new Map();
+  const versions = builds();
   function read(name, project) {
     try {
       const file = path.join(folder, name + ".json");
@@ -67,8 +200,9 @@ export function practiceReader(studyRoot, alive) {
       if (!stat?.isFile() || !stat.size || stat.size > 2_000_000) return null;
       const stamp = [stat.ino, stat.mtimeMs, stat.size].join("/");
       if (cache.get(name)?.stamp === stamp) return cache.get(name).metrics;
-      const data = JSON.parse(fs.readFileSync(file, "utf8"));
-      const metrics = data?.version === 1 ? project(data, stat.mtime.toISOString()) : null;
+      const bytes = fs.readFileSync(file);
+      const data = JSON.parse(bytes.toString("utf8"));
+      const metrics = data?.version === 1 ? project(data, stat.mtime.toISOString(), bytes) : null;
       cache.set(name, { stamp, metrics });
       return metrics;
     } catch {
@@ -88,12 +222,39 @@ export function practiceReader(studyRoot, alive) {
     }
   }
 
-  return () => ({
-    ...(read("replays", replays) ?? { library: 0, local: 0, updated: null, modes: [] }),
-    watching: watching(),
-    training: read("training", checkpoint),
-    validated: read("validated", checkpoint),
-    matches: read("matches", checkpoint),
-    evaluation: read("evaluation", evaluation),
-  });
+  function replaySnapshot(data, updated, bytes) {
+    const metrics = replays(data, updated);
+    return metrics && { metrics, hash: createHash("sha256").update(bytes).digest("hex") };
+  }
+  return () => {
+    // A promotion or a process exit can change status without another driver write.
+    const accepted = read("validated", simulation);
+    const training = read("training", simulation);
+    const loaded = read("driver", driver);
+    const receipt = read("runtime", runtimeReceipt);
+    const runtime = receipt && alive(receipt.pid) ? receipt : null;
+    const current = loaded && (!runtime || loaded.pid === runtime.pid) && alive(loaded.pid) ? loaded : null;
+    const live = latest(read("matches", matches), read("live", telemetry), runtime ?? loaded, alive);
+    const replay = read("replays", replaySnapshot);
+    const progress = read("batch", batch);
+    return {
+      ...(replay?.metrics ?? { library: 0, local: 0, updated: null, modes: [] }),
+      versions: versions(runtime, current, accepted, replay?.hash),
+      watching: watching(),
+      training: training?.metrics ?? null,
+      validated: accepted?.metrics ?? null,
+      matches: live?.metrics ?? null,
+      skills: skillReport(training, live, accepted),
+      evaluation: read("evaluation", evaluation),
+      driver: loaded && {
+        ...loaded.metrics,
+        active: !!current,
+        current:
+          loaded.revision === accepted?.revision &&
+          loaded.metrics.drills === accepted.metrics.drills &&
+          loaded.metrics.updates === accepted.metrics.updates,
+      },
+      batch: progress && alive(progress.pid) ? progress.metrics : null,
+    };
+  };
 }

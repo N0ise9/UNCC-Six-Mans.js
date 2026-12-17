@@ -19,7 +19,7 @@ function setup(t) {
   }
   function read() {
     const text = fs.readFileSync(path.join(root, "study-data.js"), "utf8");
-    assert.doesNotMatch(text, /private|secret|weights|replay-totals/);
+    assert.doesNotMatch(text, /private|secret|weights|replay-totals|"(pid|revision)"/);
     return JSON.parse(text.trim().slice("window.STUDY=".length, -1)).practice;
   }
   return { root, folder, write, read };
@@ -28,9 +28,65 @@ function setup(t) {
 const trials = { drills: 128, scored: 12, conceded: 3, with_touch: 94 };
 const summary = { version: 1, values: { private_state: [0.5, 6] }, counts: { updates: 6, weights: "secret" } };
 
+test("practice-only updates reach the small feed without publishing match history", (t) => {
+  const { root, write } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  watcher.publish(true);
+  const full = () => fs.readFileSync(path.join(root, "study-data.js"), "utf8");
+  const before = full();
+  const fast = () => {
+    const source = fs.readFileSync(path.join(root, "practice-data.js"), "utf8");
+    assert.doesNotMatch(source, /secret|private|weights|"(pid|values|revision|counts)"|"replays":\[/);
+    const data = JSON.parse(source.trim().slice("window.PRACTICE=".length, -1));
+    assert.ok(Date.parse(data.updated));
+    return data.practice;
+  };
+  assert.equal(watcher.publishPractice(), false);
+  write("live.json", {
+    version: 1, pid: process.pid, situations: 25, counts: { updates: 31, sim_comparisons: 16, sim_changes: 3 },
+    samples: { touch: 8, read: 77, private: 4 }, weights: "secret",
+  });
+  assert.equal(watcher.publishPractice(), true);
+  assert.equal(watcher.publishPractice(), false);
+  assert.equal(fast().matches.live, true);
+  assert.equal(fast().matches.simChanges, 3);
+  assert.equal(fast().matches.situations, 25);
+  assert.equal(fast().skills.touch.live, 8);
+  assert.equal(fast().skills.read.live, 77);
+  watcher.publish(true, false, true);
+  assert.equal(full(), before);
+  watcher.publish(true);
+  assert.deepEqual(JSON.parse(full().trim().slice("window.STUDY=".length, -1)).practice, fast());
+});
+
+test("a late, mismatched or exited car cannot override newer saved experience", (t) => {
+  const { root, folder, write } = setup(t);
+  let active = true;
+  const read = practiceReader(root, (pid) => active && pid === 33);
+  write("matches.json", { ...summary, counts: { updates: 12, scored: 4 } });
+  const file = path.join(folder, "matches.json");
+  fs.utimesSync(file, new Date(0), new Date(0));
+  const pulse = { version: 1, pid: 33, situations: 5, samples: { touch: 4, read: 4 },
+    counts: { updates: 16, scored: 3 } };
+  write("live.json", pulse);
+  assert.equal(read().matches.updates, 12);
+  pulse.counts.scored = 4;
+  write("live.json", pulse);
+  fs.utimesSync(path.join(folder, "live.json"), new Date(60000), new Date(60000));
+  assert.equal(read().matches.updates, 16);
+  assert.equal(read().matches.live, false);
+  active = false;
+  assert.equal(read().matches.updates, 12);
+  active = true;
+  write("driver.json", { version: 1, pid: 72, updates: 12, drills: 6 });
+  assert.equal(read().matches.updates, 12);
+  write("live.json", "{");
+  assert.equal(read().matches.scored, 4);
+});
+
 test("publish practice metrics without identifiers, weights or replay contents", (t) => {
   const { root, write, read } = setup(t);
-  const forecast = { examples: 100, contexts: 5, validatedContexts: 3, rmse: 230, velocityRmse: 321 };
+  const forecast = { examples: 100, contexts: 5, validatedContexts: 3, transferredContexts: 2, rmse: 230, velocityRmse: 321 };
   const metrics = { trained: 70, held: 20, decisions: 600, followups: 310, movements: 980, compared: 8, validated: 3 };
   const updated = write("replays.json", {
     version: 1,
@@ -85,9 +141,14 @@ test("publish practice metrics without identifiers, weights or replay contents",
     adjustments: 0,
     comparisons: 0,
     projected: 0,
+    byMode: [{ size: 1, drills: 0, updates: 6 }],
   });
   assert.equal(practice.validated.drills, 9);
   assert.equal(practice.matches.projected, 4);
+  assert.equal(practice.matches.simComparisons, 0);
+  assert.equal(practice.matches.simChanges, 0);
+  assert.equal(practice.driver, null);
+  assert.equal(practice.batch, null);
   assert.deepEqual(practice.evaluation, { updated: testedAt, accepted: false, before: trials, after: trials });
 });
 
@@ -114,6 +175,43 @@ test("updates without a new match and leaves unchanged study files alone", (t) =
   assert.equal(fits, 3);
 });
 
+test("pool transferable skills without exposing situations, biases or counting accepted samples twice", (t) => {
+  const { root, write, read } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  const skills = {
+    "touch/private1": [9, -1, 3, 4, -2, 2],
+    "touch/private2": [4, 1, 3, 2, 0, 0],
+    "read/private": [6, 2, 9, 3, -1, 1],
+    "touch/broken": [-1, 0, 0, 2, 0, 0],
+    "read/broken": [1, "secret", 0, 0, 0, 0],
+    "read/short": [5],
+    unrelated: [10, 0, 0, 0, 0, 0],
+  };
+  const tuning = {
+    1: { "read/private": -36, "touch/private": 14, "touch/other": 28 },
+    2: { "read/private": 76, "touch/private": "secret", "read/invalid": 86 },
+    3: { "touch/private": -25 },
+    4: { "touch/private": -50 },
+  };
+  write("training.json", { ...summary, skills });
+  write("validated.json", { ...summary, skills, tuning });
+  write("matches.json", {
+    ...summary,
+    skills: { "touch/private": [4, 0, 0, 2, 0, 0], "read/private": [2, 0, 0, 1, 0, 0] },
+    counts: { touch_uses: 12, read_uses: 9 },
+  });
+  watcher.publish(true);
+  const byMode = (...values) => values.map((count, i) => ({ size: i + 1, count }));
+  assert.deepEqual(read().skills, {
+    touch: { simulated: 19, live: 6, samples: 25, uses: 12, accepted: byMode(2, 0, 1) },
+    read: { simulated: 9, live: 3, samples: 12, uses: 9, accepted: byMode(1, 1, 0) },
+  });
+  write("training.json", { ...summary, skills: { "touch/private": [Number.MAX_SAFE_INTEGER, 0, 0, 0, 0, 0] } });
+  assert.ok(watcher.publish(true));
+  assert.equal(read().skills.touch.samples, null);
+  assert.equal(read().skills.read.samples, 3);
+});
+
 test("liveness is checked on each scan even when the PID file stays unchanged", (t) => {
   const { root, write } = setup(t);
   write("replays.pid", "123");
@@ -124,6 +222,97 @@ test("liveness is checked on each scan even when the PID file stays unchanged", 
   assert.equal(get().watching, false);
 });
 
+test("publish simulation progress, per-mode results and actual live use independently of new matches", (t) => {
+  const { root, write, read } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  const pid = process.pid;
+  const revision = "a".repeat(32);
+  const by_mode = {
+    1: { drills: 200, updates: 5000 },
+    2: { drills: 100, updates: 2500, weights: "secret" },
+    3: { drills: 50, updates: 1200 },
+  };
+  const byMode = [
+    { size: 1, drills: 200, updates: 5000 },
+    { size: 2, drills: 100, updates: 2500 },
+    { size: 3, drills: 50, updates: 1200 },
+  ];
+  const totals = { drills: 350, updates: 8700 };
+  const progress = { phase: "training", size: 3, completed: 50, total: 1000 };
+  const batchAt = write("batch.json", { version: 1, pid, ...progress, private: "secret" });
+  const model = { ...summary, counts: totals, by_mode, revision };
+  write("training.json", model);
+  watcher.publish(true);
+  assert.deepEqual(read().training.byMode, byMode);
+  assert.deepEqual(read().batch, { updated: batchAt, ...progress });
+  assert.equal(read().validated, null);
+  assert.equal(read().driver, null);
+  const check = { accepted: true, before: trials, after: { ...trials, scored: 15 } };
+  const timing = { accepted: false, before: trials, after: { ...trials, scored: 10 } };
+  const time = write("evaluation.json", {
+    version: 1,
+    by_mode: {
+      1: { ...check, weights: "secret", skills: { ...timing, private: "secret" } },
+      2: { accepted: false, before: trials, after: trials, skills: { ...check, before: { ...trials, drills: 1 } } },
+      3: { ...check, before: { ...trials, scored: "secret" } },
+      4: check,
+    },
+  });
+  write("validated.json", model);
+  assert.ok(watcher.publish(true));
+  assert.deepEqual(read().evaluation, {
+    updated: time,
+    byMode: [
+      { size: 1, ...check, skills: timing },
+      { size: 2, accepted: false, before: trials, after: trials },
+    ],
+  });
+  assert.deepEqual(read().validated.byMode, byMode);
+  assert.equal(read().driver, null);
+  const updated = write("driver.json", { version: 1, pid, revision, by_mode, ...totals });
+  write("matches.json", { ...summary, counts: { sim_comparisons: 73, sim_changes: 9 } });
+  assert.ok(watcher.publish(true));
+  assert.deepEqual(read().driver, { updated, active: true, current: true, ...totals, byMode });
+  assert.equal(read().matches.simComparisons, 73);
+  assert.equal(read().matches.simChanges, 9);
+  assert.equal(watcher.publish(true), undefined);
+  const promoted = "b".repeat(32);
+  write("validated.json", { ...model, revision: promoted, private: "secret" });
+  assert.ok(watcher.publish(true));
+  assert.equal(read().driver.current, false);
+  assert.equal(read().driver.active, true);
+  write("driver.json", { version: 1, pid, revision: promoted, by_mode, ...totals, private: "secret" });
+  assert.ok(watcher.publish(true));
+  assert.equal(read().driver.current, true);
+  write("batch.json", { version: 1, pid, ...progress, completed: 300 });
+  assert.ok(watcher.publish(true));
+  assert.equal(read().batch.completed, 300);
+});
+
+test("legacy driver reports, model changes and process exits do not require another driver write", (t) => {
+  const { root, write } = setup(t);
+  const pid = 45;
+  const progress = { phase: "evaluating", size: 2, completed: 256, total: 768 };
+  const updated = write("batch.json", { version: 1, pid, ...progress });
+  const totals = { updates: 6, drills: 2 };
+  write("driver.json", { version: 1, pid, ...totals, revision: "legacy" });
+  let active = true;
+  const get = practiceReader(root, (id) => id === pid && active);
+  assert.equal(get().driver.current, false);
+  assert.deepEqual(get().batch, { updated, ...progress });
+  write("validated.json", { ...summary, counts: totals });
+  assert.equal(get().driver.current, true);
+  assert.equal(get().driver.active, true);
+  assert.deepEqual(get().driver.byMode, [{ size: 1, ...totals }]);
+  write("validated.json", { ...summary, counts: { ...totals, drills: 10 } });
+  assert.equal(get().driver.current, false);
+  write("validated.json", { ...summary, counts: { ...totals, updates: 100 } });
+  assert.equal(get().driver.current, false);
+  active = false;
+  assert.equal(get().driver.active, false);
+  assert.equal(get().batch, null);
+});
+
 test("malformed practice files do not block other panels or publish arbitrary data", (t) => {
   const { root, write, read } = setup(t);
   write("replays.json", "{");
@@ -131,6 +320,8 @@ test("malformed practice files do not block other panels or publish arbitrary da
   write("validated.json", { ...summary, values: "secret" });
   write("matches.json", { ...summary, counts: { drills: -1, updates: "secret", scored: 1 } });
   write("evaluation.json", { version: 1, accepted: true, before: trials, after: { ...trials, scored: "secret" } });
+  write("driver.json", { version: 1, pid: process.pid, revision: "secret", drills: 2, updates: 6 });
+  write("batch.json", { version: 1, pid: process.pid, phase: "training", size: 1, completed: 5, total: 3 });
   const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
   watcher.publish(true);
   const practice = read();
@@ -138,6 +329,8 @@ test("malformed practice files do not block other panels or publish arbitrary da
   assert.equal(practice.training, null);
   assert.equal(practice.validated, null);
   assert.equal(practice.evaluation, null);
+  assert.equal(practice.driver, null);
+  assert.equal(practice.batch, null);
   assert.equal(practice.matches.updates, 0);
   assert.equal(practice.matches.drills, 0);
   assert.equal(practice.matches.scored, 1);
