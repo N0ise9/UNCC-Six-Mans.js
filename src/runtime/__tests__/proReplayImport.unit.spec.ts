@@ -1,4 +1,4 @@
-import { prepareProReplay } from "../proReplayImport";
+import { isTrainingRejection, prepareProReplay } from "../proReplayImport";
 
 const digest = "a".repeat(64);
 const guid = "6ABCDEF0-9ABC-1234-1111-222233334444";
@@ -52,10 +52,59 @@ describe("manual training preparation", () => {
     expect(() => prepareProReplay({ ...old, startedAt: Date.now() + 100000 }, digest)).toThrow(/date/);
   });
 
+  it("uses both tracked sections of an unfinished match without assigning a goal from a gap", () => {
+    const game = match();
+    const frames = game.frames.filter(f => f.t <= 30000 || f.t >= 37000)
+      .map(f => f.t === 37000 ? { ...f, cut: true } : f);
+    const partial = { ...game, frames, partial: true };
+    const withGap = prepareProReplay({ ...partial, events: [
+      ...game.events, { label: "Blue goal", t: 30500 }, { label: "Orange goal", t: 64500 },
+    ] }, digest);
+    expect(withGap.duration).toBe(64500);
+    expect(withGap.gameKey).toBe(prepareProReplay(game, "b".repeat(64)).gameKey);
+    expect(withGap.observations).toEqual(prepareProReplay(partial, digest).observations);
+    expect(withGap.observations.some(o => o.t <= 27000)).toBe(true);
+    expect(withGap.observations.some(o => o.t > 37000)).toBe(true);
+    expect(withGap.observations.every(o => o.t <= 27000 || o.t > 37000)).toBe(true);
+    expect(withGap.observations.some(o => o.t > 15000 && o.t < 30000 && !o.followUp)).toBe(true);
+    const tracked = prepareProReplay({ ...game, partial: true, events: [{ label: "Blue goal", t: 30500 }] }, digest);
+    expect(tracked.observations.some(o => o.followUp?.kind === "goal")).toBe(true);
+  });
+
+  it("requires real movement and never uses a frozen or missing tail as a consequence", () => {
+    const game = match();
+    const frozen = (end: number) => game.frames.map((f, i) => i <= end ? f : { ...game.frames[end], t: f.t });
+    const partial = { ...game, partial: true };
+    expect(() => prepareProReplay({ ...partial, frames: frozen(29) }, digest)).toThrow(/continuous/);
+    const cutoff = prepareProReplay({ ...partial, frames: game.frames.slice(0, 38) }, digest);
+    expect(cutoff.observations.length).toBeGreaterThan(0);
+    expect(cutoff.observations.every(o => o.t <= 34000 && (!o.followUp || o.t <= 22000))).toBe(true);
+    for (const flag of [true, false]) {
+      const row = prepareProReplay({ ...game, partial: flag, frames: frozen(37) }, digest);
+      expect(row.observations).toEqual(cutoff.observations);
+      expect(row.motion).toEqual(cutoff.motion);
+    }
+  });
+
+  it("checks total motion coverage across usable runs and emits a stable rejection code", () => {
+    const game = match();
+    const frames = game.frames.filter(f => f.t <= 15000 || f.t >= 50000);
+    const partial = { ...game, frames, partial: true };
+    const both = game.frames.filter(f => f.t <= 15000 || f.t >= 49000);
+    const row = prepareProReplay({ ...partial, frames: both }, digest);
+    expect(row.duration).toBe(64000);
+    let reason;
+    try { prepareProReplay(partial, digest); } catch (error) { reason = error; }
+    expect(isTrainingRejection(reason)).toBe(true);
+    expect(reason).toMatchObject({ code: "continuity" });
+    const isolated = game.frames.map((f, i) => ({ ...f, t: f.t + Math.floor(i / 2) * 2000 }));
+    expect(() => prepareProReplay({ ...partial, frames: isolated }, digest)).toThrow(/continuous/);
+  });
+
   it("rejects invalid rosters, nonstandard modes, interrupted tracks and unknown actors", () => {
     const game = match();
     for (const change of [
-      { size: 2 }, { arena: "hoops" }, { version: 2 },
+      { size: 2 }, { arena: "hoops" }, { version: 2 }, { partial: "yes" },
       { players: game.players.map(p => ({ ...p, id: "same" })) },
       { players: game.players.map(p => ({ ...p, team: 1 })) },
       { events: [{ t: 10000, label: "Shot", playerId: "unknown" }] },

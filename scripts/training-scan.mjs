@@ -7,6 +7,10 @@ const identity = file => process.platform === "win32" ? file.toLowerCase() : fil
 const auditMs = 6 * 60 * 60 * 1000;
 const child = e => e.isDirectory() || /\.zip$/i.test(e.name);
 
+// The roster-recovery decoder changes which replays qualify, without
+// changing what the server already acknowledged for these Windows imports.
+export const priorWindowsVersion = "5a5faf4405fdf21639f377868af009697719b9288c3d0483c745aa748364deb6";
+
 // Before scan receipts the key covered the whole worker. Only this exact
 // combination of compiled analysis and Windows reader is compatible with
 // the prior release. All other builds use their own distinct key.
@@ -14,7 +18,7 @@ export function checkpointVersion(reader, model) {
   if (!reader || !model) throw new Error("Missing training version.");
   const current = createHash("sha256").update(JSON.stringify([reader, model])).digest("hex");
   return current === "6bdce9fc76596b785154c29d5c255fa14b856fa453250a7bb375c7752953a0f2"
-    ? "5a5faf4405fdf21639f377868af009697719b9288c3d0483c745aa748364deb6"
+    ? priorWindowsVersion
     : current;
 }
 

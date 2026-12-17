@@ -5,12 +5,13 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
 import { importProReplays } from "../../scripts/import-pro-replays.mjs";
 import { importProReplays as importTraining, openCheckpoint } from "../../scripts/training-import.mjs";
-import { checkpointVersion, trainingScan } from "../../scripts/training-scan.mjs";
+import { checkpointVersion, priorWindowsVersion, trainingScan } from "../../scripts/training-scan.mjs";
 
 // Exercise discovery, hashing, child-process settings and the database boundary
 // without decoding a personal recording or connecting to any database.
@@ -103,6 +104,17 @@ test("explicit paths retain their order and safely skip games already in storage
   assert.match(log(), /resumed 1/);
 });
 
+test("the unverified finish count excludes duplicates and rejected recordings", async t => {
+  const { write, tools, log } = fixture(t);
+  const files = ["new", "existing", "invalid"].map(id => write(id + ".replay", id));
+  tools.run = (_, [file]) => ({ status: 0, stdout: Buffer.from(JSON.stringify({
+    id: fs.readFileSync(file, "utf8"), partial: true,
+  })) });
+  assert.equal(await importProReplays(files, tools), 0);
+  assert.match(log(), /Imported or upgraded 1 · duplicates 1 · skipped 1/);
+  assert.match(log(), /accepted without verified finish 1/);
+});
+
 test("a checkpoint skips bytes and decoding, is scoped to the active database, and stores no raw paths or IDs", async t => {
   const { write, calls, runtime, tools, log } = fixture(t);
   const file = write("sensitive-name.replay", "private-identifier");
@@ -140,6 +152,9 @@ test("a dry run feeds anonymous reader output to the real training preparation s
   tools.run = () => ({ status: 0, stdout: Buffer.from(JSON.stringify(decoded)) });
   assert.equal(await importProReplays(["--dry-run", root], tools), 0, log());
   assert.match(log(), /Ready 1 .*movement samples [1-9]\d* · 1v1 games 1/);
+  decoded.startedAt = null;
+  assert.equal(await importProReplays(["--dry-run", root], tools), 1);
+  assert.match(log(), /rejected \(unreliable date 1\)/);
 });
 
 test("help, missing files, and links in selected paths never start the build or database", async t => {
@@ -185,7 +200,7 @@ test("empty, oversized, changing, unreadable and unsupported matches stay out of
   assert.equal(calls.decoded.length, 7);
   assert.equal(calls.prepared.length, 1);
   assert.equal(calls.saved.length, 0);
-  assert.match(log(), /skipped 9/);
+  assert.match(log(), /skipped 5 · deferred 4/);
   for (const detail of ["32 MiB", "16 MiB", "90 seconds", "File changed", "Could not verify the match"]) assert.ok(log().includes(detail));
   assert.doesNotMatch(log(), /private/);
 });
@@ -493,7 +508,7 @@ function inbox(t) {
   };
   let previous = new Map();
   async function poll({ target = "test-target", version = "reader", dirty = [], now, expected = 0 } = {}) {
-    const cache = openCheckpoint(tools.checkpoint, target, version);
+    const cache = openCheckpoint(tools.checkpoint, target, version, priorWindowsVersion);
     try {
       const state = { previous, dirty: new Set(dirty), settling: new Map(), visited: new Set() };
       const scan = trainingScan(cache, dropRoot, state, now);
@@ -625,6 +640,146 @@ test("only the matching Windows analysis and decoder carry forward pre-upgrade c
   await poll({ version });
   assert.deepEqual(calls.saved, ["first", "second"]);
   assert.equal(scans.archives, 2, "only one initial index pass on top of the legacy import");
+});
+
+function syntheticArchive({ tools, scans, write }, values) {
+  write("Training/private.zip", "fixture");
+  const reads = [];
+  tools.zip = async function* () {
+    scans.archives++;
+    for (const [i, value] of values.entries()) {
+      const data = Buffer.from(String(value));
+      yield { name: "private-" + i + ".replay", size: data.length, crc: i,
+        read: async () => { reads.push(value); return data; } };
+    }
+  };
+  return reads;
+}
+
+test("the Windows recovery pass keeps confirmed imports and duplicates but retries old skips and missing entries once", async t => {
+  const box = inbox(t);
+  const { write, poll, restart, calls, scans, tools } = box;
+  const members = ["accepted", "existing", "recover", "invalid"];
+  const reads = syntheticArchive(box, members);
+  write("Training/loose.replay", "loose");
+  write("Training/missing.replay", "missing");
+  const run = tools.run;
+  tools.run = (exe, args, opts) => {
+    if (opts.input.toString() === "recover") return { status: 7 };
+    if (args[0].endsWith("missing.replay")) return { status: 9 }; // previously uncheckpointed
+    return run(exe, args, opts);
+  };
+  const old = { version: priorWindowsVersion };
+  await poll(old);
+  await poll(old);
+  assert.deepEqual(calls.saved, ["loose", "accepted", "existing"]);
+  assert.deepEqual(reads, members);
+  // Simulate the exact three-column local database from the prior release,
+  // including a completed ZIP receipt that must be reopened once.
+  const db = new DatabaseSync(tools.checkpoint);
+  try {
+    db.exec("ALTER TABLE replay_checks DROP COLUMN reason");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM training_scans").get().n, 1);
+  } finally { db.close(); }
+  tools.run = run;
+  reads.length = 0;
+  restart();
+  await poll();
+  await poll();
+  assert.deepEqual(reads, ["recover", "invalid"]);
+  assert.deepEqual(calls.saved, ["loose", "accepted", "existing", "missing", "recover"]);
+  restart();
+  await poll();
+  await poll();
+  assert.equal(scans.archives, 2, "new completion persisted across restarts");
+  assert.deepEqual(reads, ["recover", "invalid"]);
+  const next = { version: "later unrelated model" };
+  await poll(next);
+  await poll(next);
+  assert.deepEqual(reads.slice(2), members, "legacy compatibility does not override the next model revision");
+  assert.deepEqual(calls.saved.slice(5), ["loose", "missing", "accepted", "existing", "recover"]);
+});
+
+test("an older success requires the original target, member, file attributes, source and metadata", t => {
+  const { write, tools } = fixture(t);
+  const file = write("games.zip", "fixture"), info = fs.lstatSync(file, { bigint: true });
+  const meta = { source: "ssl", size: 3, ranked: true, matchId: "id" };
+  const member = { name: "entry.replay", size: 120, crc: 9 };
+  const old = openCheckpoint(tools.checkpoint, "db", priorWindowsVersion);
+  try { old.mark(old.entry(file, info, "auto", meta, member), true); }
+  finally { old.close(); }
+  for (const target of ["different db", "db"]) {
+    const cache = openCheckpoint(tools.checkpoint, target, "new", priorWindowsVersion);
+    try {
+      const check = (stats = info, source = "auto", labels = meta, entry = member) =>
+        cache.lookup(cache.entry(file, stats, source, labels, entry));
+      assert.equal(check({ ...info, size: 20n }), undefined);
+      assert.equal(check(info, "pro"), undefined);
+      assert.equal(check(info, "auto", { ...meta, ranked: false }), undefined);
+      assert.equal(check(info, "auto", meta, { ...member, crc: 10 }), undefined);
+      assert.equal(check(info, "auto", meta, { ...member, name: "other.replay" }), undefined);
+      assert.equal(check()?.saved, target === "db" ? 1 : undefined);
+    } finally { cache.close(); }
+  }
+});
+
+test("permanent decoder and validation rejections finish a ZIP and report only safe reason counts", async t => {
+  const box = inbox(t);
+  const { poll, restart, scans, tools, calls, runtime, log } = box;
+  const statuses = [4, 5, 7, 21, 22, 23, 24, 27, 28, 29, 30, 31, 33];
+  const members = [...Array(101).fill(6), ...statuses, "continuity", "private-code"];
+  const reads = syntheticArchive(box, members);
+  tools.run = (_, args, { input }) => Number(input)
+    ? { status: Number(input), stderr: Buffer.from("private decoder output") }
+    : { status: 0, stdout: Buffer.from(JSON.stringify(input.toString())) };
+  runtime.prepareProReplay = code => { throw Object.assign(Error("private error"), { code }); };
+  runtime.isTrainingRejection = () => true;
+  await poll();
+  await poll();
+  restart();
+  await poll();
+  await poll();
+  assert.equal(scans.archives, 1);
+  assert.deepEqual(reads, members);
+  assert.deepEqual(calls.saved, []);
+  assert.match(log(), /checked 100 .*rejected \(missing metadata 100\)/);
+  const summary = calls.messages.at(-1);
+  for (const reason of ["missing metadata 101", "invalid lineup 1", "missing roster 1", "short play 1",
+    "score mismatch 1", "insufficient continuity 1", "verification 1"]) assert.ok(summary.includes(reason), reason);
+  assert.doesNotMatch(log(), /private|\.replay|\.zip/);
+  const db = new DatabaseSync(tools.checkpoint, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT reason FROM replay_checks WHERE saved=0").all();
+    assert.equal(rows.length, members.length);
+    assert.equal(rows.filter(row => row.reason === "missing_metadata").length, 101);
+    assert.ok(rows.some(row => row.reason === "insufficient_continuity"));
+    assert.ok(rows.every(row => row.reason && !row.reason.includes("private")));
+  } finally { db.close(); }
+});
+
+test("unknown decoder and preparation failures retry without reopening rejected members after a restart", async t => {
+  const box = inbox(t);
+  const { poll, restart, scans, tools, calls, runtime, log } = box;
+  const reads = syntheticArchive(box, [6, 25, 40, "prep"]);
+  const run = tools.run, prepare = runtime.prepareProReplay;
+  tools.run = (exe, args, opts) => Number(opts.input) ? { status: Number(opts.input) } : run(exe, args, opts);
+  runtime.prepareProReplay = () => { throw Object.assign(Error("private error"), { code: "date" }); };
+  await poll();
+  await poll();
+  assert.match(log(), /retryable \(reader failed 2, verification 1\)/);
+  assert.doesNotMatch(log(), /private/);
+  tools.run = run;
+  runtime.prepareProReplay = prepare;
+  restart();
+  await poll();
+  await poll();
+  assert.match(log(), /previous rejections \(missing metadata 1\)/);
+  restart();
+  await poll();
+  await poll();
+  assert.equal(scans.archives, 2);
+  assert.deepEqual(reads, [6, 25, 40, "prep", 25, 40, "prep"]);
+  assert.deepEqual(calls.saved, ["25", "40", "prep"]);
 });
 
 test("transient reads back off without blocking new files or marking a folder complete", async t => {

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { parentPort, workerData } from "node:worker_threads";
 import { importProReplays, openCheckpoint, trainingDirectoryAvailable } from "./training-import.mjs";
-import { checkpointVersion, trainingScan, watchTrainingFolder } from "./training-scan.mjs";
+import { checkpointVersion, priorWindowsVersion, trainingScan, watchTrainingFolder } from "./training-scan.mjs";
 import { isTrainingRejection, prepareProReplay } from "../src/runtime/prepareTrainingReplay.ts";
 
 // The host authorizes each write and owns the connection. Replay bytes,
@@ -86,7 +86,7 @@ async function poll() {
       // that can skip the entire library. Keep idle polls local.
       if (!cache) {
         target = await request("open");
-        cache = openCheckpoint(checkpoint, target, version);
+        cache = openCheckpoint(checkpoint, target, version, priorWindowsVersion);
         verified = true;
       }
       const pass = trainingScan(cache, root, reconnected ? { ...state, dirty: new Set(["*"]) } : state);

@@ -11,7 +11,67 @@ import { zipReplays } from "./training-zip.mjs";
 const maxReplay = 32 * 1024 * 1024;
 const maxOutput = 16 * 1024 * 1024;
 
-class ReplayProblem extends Error {}
+// Never persist decoder output, a replay name, or a thrown error's text.
+// Only these fixed reason codes reach the checkpoint or the operator log.
+const reasons = {
+  link: "Symbolic links and junctions are skipped.",
+  file_type: "Choose a folder, ZIP archive or .replay file.",
+  unreadable: "File or folder missing or unreadable.",
+  zip_read: "Could not read this ZIP archive. Check that the download is complete and readable.",
+  member_read: "Could not read this replay from the ZIP archive.",
+  file_changed: "File changed while reading. Retry after the download finishes.",
+  incomplete_file: "Incomplete replay. Retry after the download finishes.",
+  empty_file: "Empty file.",
+  oversized_file: "File exceeds the 32 MiB replay limit.",
+  reader_timeout: "Reader timed out after 90 seconds.",
+  reader_overflow: "Reader output exceeds 16 MiB.",
+  reader_failed: "The replay reader did not finish.",
+  reader_output: "Invalid replay reader output.",
+  unsupported_replay: "Damaged or unsupported replay.",
+  recording_limit: "Replay exceeds the reader’s recording limits.",
+  missing_metadata: "Required replay metadata is missing.",
+  unusable_match: "No usable match data for training.",
+  invalid_lineup: "Invalid or unbalanced lineup.",
+  missing_roster: "Could not reconstruct the roster.",
+  missing_arena: "Missing or invalid arena metadata.",
+  bot_or_split_screen: "Bot or split-screen player detected.",
+  conflicting_players: "Conflicting player identities or teams.",
+  no_clock_progress: "Match clock did not advance.",
+  unsupported_mode: "Unsupported playlist or mode.",
+  short_play: "Too little tracked play.",
+  event_limit: "Replay exceeds the training event limit.",
+  score_mismatch: "Recorded scoring evidence disagrees.",
+  source_mismatch: "The replay’s ranked status conflicts with the selected training source.",
+  unreliable_date: "Replay has no reliable match date.",
+  nonstandard_arena: "Expected a standard Soccar match.",
+  incomplete_lineup: "Incomplete training lineup.",
+  invalid_positions: "Invalid or insufficient positions.",
+  invalid_events: "Invalid training events.",
+  invalid_match_id: "Invalid match identifier.",
+  invalid_digest: "Invalid replay digest.",
+  insufficient_continuity: "Insufficient continuous match data.",
+  no_examples: "No usable training examples.",
+  verification: "Could not verify the match, timing or movement needed for training.",
+};
+const preparationRejections = new Map([
+  ["date", "unreliable_date"], ["arena", "nonstandard_arena"], ["lineup", "incomplete_lineup"],
+  ["positions", "invalid_positions"], ["events", "invalid_events"], ["match_id", "invalid_match_id"],
+  ["digest", "invalid_digest"], ["continuity", "insufficient_continuity"], ["examples", "no_examples"],
+]);
+// Only known reader exits represent a permanent problem with the input.
+// Keep these in sync with main.rs and the training-only reader in training.rs.
+const readerRejections = new Map([
+  [4, "unsupported_replay"], [5, "recording_limit"], [6, "missing_metadata"], [7, "unusable_match"],
+  [21, "invalid_lineup"], [22, "missing_roster"], [23, "missing_arena"], [24, "bot_or_split_screen"],
+  [27, "conflicting_players"], [28, "no_clock_progress"], [29, "unsupported_mode"], [30, "short_play"],
+  [31, "event_limit"], [33, "score_mismatch"],
+]);
+class ReplayProblem extends Error {
+  constructor(code) {
+    super(reasons[code]);
+    this.code = code;
+  }
+}
 class RejectedReplay extends ReplayProblem {}
 
 // An explicitly selected file may sit below a junction or symbolic link.
@@ -21,7 +81,7 @@ function inspect(file) {
   for (const part of file.slice(root.length).split(path.sep)) {
     current = path.join(current, part);
     info = fs.lstatSync(current, { bigint: true });
-    if (info.isSymbolicLink()) throw new ReplayProblem("Symbolic links and junctions are skipped.");
+    if (info.isSymbolicLink()) throw new ReplayProblem("link");
   }
   return info;
 }
@@ -46,7 +106,7 @@ function* discover(roots, skip, scan) {
     let info, entries;
     try {
       info = regular ? fs.lstatSync(file, { bigint: true }) : inspect(file);
-      if (info.isSymbolicLink()) throw new ReplayProblem("Symbolic links and junctions are skipped.");
+      if (info.isSymbolicLink()) throw new ReplayProblem("link");
       if (info.isDirectory()) {
         const prior = scan?.folder(file, info);
         if (prior?.leaf) return;
@@ -70,7 +130,7 @@ function* discover(roots, skip, scan) {
     } else if (info.isFile() && supported.test(file)) {
       yield { file, info };
     } else {
-      skip(file, new ReplayProblem("Choose a folder, ZIP archive or .replay file."));
+      skip(file, new ReplayProblem("file_type"));
     }
   }
   for (const root of explicit) yield* visit(root);
@@ -111,7 +171,7 @@ async function* inputs(opts, skip, zip, stopped, log) {
         if (stopped()) return;
       }
     } catch {
-      if (!stopped()) skip(file, new ReplayProblem("Could not read this ZIP archive. Check that the download is complete and readable."));
+      if (!stopped()) skip(file, new ReplayProblem("zip_read"));
       continue;
     }
     if (opts.scan && !stopped()) yield { file, archiveEnd: true };
@@ -122,13 +182,13 @@ export const attributes = info => [info.dev, info.ino, info.size, info.mtimeNs, 
 
 function unchanged(before, after) {
   if (!after.isFile() || attributes(before) !== attributes(after)) {
-    throw new ReplayProblem("File changed while reading. Retry after the download finishes.");
+    throw new ReplayProblem("file_changed");
   }
 }
 
 function validateSize(size) {
-  if (!size) throw new RejectedReplay("Empty file.");
-  if (size > maxReplay) throw new RejectedReplay("File exceeds the 32 MiB replay limit.");
+  if (!size) throw new RejectedReplay("empty_file");
+  if (size > maxReplay) throw new RejectedReplay("oversized_file");
 }
 
 async function readMember(member) {
@@ -139,7 +199,7 @@ async function readMember(member) {
   } catch {
     // A partial download or a temporary read error should be retried.
   }
-  throw new ReplayProblem("Could not read this replay from the ZIP archive.");
+  throw new ReplayProblem("member_read");
 }
 
 function fingerprint(file, info) {
@@ -150,7 +210,7 @@ function fingerprint(file, info) {
     const hash = createHash("sha256"), block = Buffer.allocUnsafe(64 * 1024);
     for (let left = Number(info.size); left > 0;) {
       const n = fs.readSync(fd, block, 0, Math.min(left, block.length));
-      if (!n) throw new ReplayProblem("Incomplete replay. Retry after the download finishes.");
+      if (!n) throw new ReplayProblem("incomplete_file");
       hash.update(block.subarray(0, n));
       left -= n;
     }
@@ -186,23 +246,22 @@ async function decode(reader, file, run, data) {
     cwd: path.dirname(reader), windowsHide: true, env, stdio: ["pipe", "pipe", "ignore"],
     input: data ?? '{"training":true}\n', timeout: 90_000, killSignal: "SIGKILL", maxBuffer: maxOutput,
   });
-  if (result.error?.code === "ETIMEDOUT") throw new ReplayProblem("Reader timed out after 90 seconds.");
+  if (result.error?.code === "ETIMEDOUT") throw new ReplayProblem("reader_timeout");
   if (result.error?.code === "ENOBUFS" || result.stdout?.length > maxOutput)
-    throw new ReplayProblem("Reader output exceeds 16 MiB.");
-  if (result.error) throw new ReplayProblem("Could not start the replay reader.");
-  if (result.status === 5) throw new RejectedReplay("Replay exceeds the reader’s recording limits.");
-  if (result.status === 7) throw new RejectedReplay("No usable match data for training.");
-  if (result.status === 4) throw new RejectedReplay("Damaged or unsupported replay.");
-  if (result.status !== 0) throw new ReplayProblem("Damaged or unsupported replay.");
+    throw new ReplayProblem("reader_overflow");
+  if (result.error) throw new ReplayProblem("reader_failed");
+  const code = readerRejections.get(result.status);
+  if (code) throw new RejectedReplay(code);
+  if (result.status !== 0) throw new ReplayProblem("reader_failed");
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout));
   } catch {
-    throw new ReplayProblem("Invalid replay reader output.");
+    throw new ReplayProblem("reader_output");
   }
 }
 
 const digest = value => createHash("sha256").update(value).digest();
-export function openCheckpoint(file, target, version) {
+export function openCheckpoint(file, target, version, previousAcceptedVersion) {
   if (!target || !version) throw new Error("Missing target or reader identity.");
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -213,11 +272,16 @@ export function openCheckpoint(file, target, version) {
   }
   const db = new DatabaseSync(file, { timeout: 15000 });
   try {
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS replay_checks " +
-      "(id BLOB PRIMARY KEY, stamp BLOB NOT NULL, saved INTEGER NOT NULL) WITHOUT ROWID");
-    const lookup = db.prepare("SELECT saved FROM replay_checks WHERE id=? AND stamp=?");
-    const write = db.prepare("INSERT INTO replay_checks VALUES(?,?,?) ON CONFLICT(id) DO UPDATE " +
-      "SET stamp=excluded.stamp, saved=excluded.saved WHERE stamp<>excluded.stamp OR saved<excluded.saved");
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS replay_checks " +
+      "(id BLOB PRIMARY KEY, stamp BLOB NOT NULL, saved INTEGER NOT NULL, reason TEXT) WITHOUT ROWID");
+    if (!db.prepare("PRAGMA table_info(replay_checks)").all().some(col => col.name === "reason"))
+      db.exec("ALTER TABLE replay_checks ADD COLUMN reason TEXT");
+    db.exec("COMMIT");
+    const lookup = db.prepare("SELECT stamp,saved,reason FROM replay_checks WHERE id=?");
+    const migrate = db.prepare("UPDATE replay_checks SET stamp=? WHERE id=? AND stamp=? AND saved=1");
+    const write = db.prepare("INSERT INTO replay_checks(id,stamp,saved,reason) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE " +
+      "SET stamp=excluded.stamp, saved=excluded.saved, reason=excluded.reason " +
+      "WHERE stamp<>excluded.stamp OR saved<excluded.saved OR (saved=0 AND reason IS NOT excluded.reason)");
     // These receipts summarize complete ZIPs or a folder's direct loose files.
     // No source paths, replay bytes or roster details go into the index.
     db.exec("CREATE TABLE IF NOT EXISTS training_scans " +
@@ -234,12 +298,22 @@ export function openCheckpoint(file, target, version) {
       complete: ({ id, stamp }, leaf) => finish.run(id, stamp, Number(leaf), Date.now()),
       entry(file, info, source, meta, member) {
         const id = digest(JSON.stringify([target, file, member?.name]));
-        const stamp = digest(JSON.stringify([version, attributes(info), member?.size, member?.crc, source,
-          meta?.source, meta?.size, meta?.ranked, meta?.matchId]));
-        return { id, stamp };
+        const fingerprint = [attributes(info), member?.size, member?.crc, source,
+          meta?.source, meta?.size, meta?.ranked, meta?.matchId];
+        const stamp = revision => digest(JSON.stringify([revision, ...fingerprint]));
+        return { id, stamp: stamp(version), previous: previousAcceptedVersion && stamp(previousAcceptedVersion) };
       },
-      lookup: ({ id, stamp }) => lookup.get(id, stamp)?.saved,
-      mark: ({ id, stamp }, saved) => write.run(id, stamp, Number(saved)),
+      lookup({ id, stamp, previous }) {
+        const row = lookup.get(id);
+        if (!row || stamp.equals(row.stamp)) return row;
+        // Only migrate an acknowledged insert/duplicate for the same target,
+        // path, ZIP member, file attributes and labels. Never reuse a skip or
+        // a whole scan across revisions. Promote the stamp once so future
+        // analysis or reader changes invalidate it normally.
+        if (row.saved === 1 && previous?.equals(row.stamp) && migrate.run(stamp, id, previous).changes)
+          return { saved: 1, stamp, reason: null };
+      },
+      mark: ({ id, stamp }, saved, reason = null) => write.run(id, stamp, Number(saved), reason),
       close: () => db.close(),
     };
   } catch (error) {
@@ -252,7 +326,7 @@ function classify(source, meta, game) {
   const matchesMode = label => label === "ssl" ? game.ranked === true :
     label === "pro" ? game.ranked === false : label === "elite";
   if (source !== "auto") {
-    if (!matchesMode(source)) throw new RejectedReplay("The replay’s ranked status conflicts with the selected training source.");
+    if (!matchesMode(source)) throw new RejectedReplay("source_mismatch");
     return source;
   }
   const guid = id => typeof id === "string" ? id.replaceAll("-", "").toLowerCase() : "";
@@ -276,28 +350,40 @@ export async function importProReplays(roots, {
   // deduplicate across chunks, without loading an entire library of hashes.
   const seen = new Map(), games = new Map();
   let reader, runtime, pool, cache, directory, labels;
-  let accepted = 0, duplicates = 0, skipped = 0, observations = 0, movement = 0;
-  let checked = 0, resumed = 0, previousSkips = 0, scanned = 0;
+  let accepted = 0, partials = 0, duplicates = 0, skipped = 0, observations = 0, movement = 0;
+  let checked = 0, resumed = 0, previousSkips = 0, scanned = 0, retryable = 0;
   let stopped = false, failed = false, pending = [], writing;
   const done = () => stopped || failed || checked >= limit;
   const stop = () => { stopped = true; };
   const fail = () => { failed = true; };
+  const rejected = new Map(), deferred = new Map(), previous = new Map();
+  const tally = (counts, code) => counts.set(code, (counts.get(code) ?? 0) + 1);
+  const breakdown = (label, counts) => counts.size ? [label + " (" + [...counts]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([code, count]) => code.replaceAll("_", " ") + " " + count).join(", ") + ")"] : [];
   const skip = (file, error) => {
-    if (!(error instanceof RejectedReplay)) scan?.defer(file);
-    skipped++;
-    if (skipped > 20) return;
-    const reason = error instanceof ReplayProblem ? error.message : "File or folder missing or unreadable.";
-    const name = dropRoot ? "training input" : path.basename(file).replace(/[\x00-\x1f\x7f]/g, "?");
-    log("Skipped " + name + " — " + reason);
-    if (skipped === 20) log("Further skips will be counted in the summary.");
+    const permanent = error instanceof RejectedReplay;
+    const code = error instanceof ReplayProblem ? error.code : "unreadable";
+    if (!permanent) scan?.defer(file);
+    tally(permanent ? rejected : deferred, code);
+    if (permanent) skipped++;
+    else retryable++;
+    if (skipped + retryable > 20) return;
+    log((permanent ? "Skipped" : "Deferred") + " training input — " + reasons[code]);
+    if (skipped + retryable === 20) log("Further issues will be counted in the summary.");
   };
   const report = () => log([(dry ? "Ready " : "Imported or upgraded ") + accepted,
-    "duplicates " + duplicates, "skipped " + skipped, "decisions " + observations, "movement samples " + movement,
+    "duplicates " + duplicates, "skipped " + skipped, ...(retryable ? ["deferred " + retryable] : []),
+    "decisions " + observations, "movement samples " + movement,
     ...[...formats].sort().map(([name, count]) => name + " games " + count),
     "Pro " + sources.pro, "SSL " + sources.ssl, "Elite " + sources.elite,
-    "checked " + checked, "resumed " + resumed, "previously skipped " + previousSkips].join(" · "));
-  function count(record) {
+    "checked " + checked, "resumed " + resumed, "previously skipped " + previousSkips,
+    ...(partials ? ["accepted without verified finish " + partials] : []),
+    ...breakdown("rejected", rejected), ...breakdown("retryable", deferred),
+    ...breakdown("previous rejections", previous)].join(" · "));
+  function count(record, partial) {
     accepted++;
+    if (partial) partials++;
     sources[record.source]++;
     observations += record.observations.length;
     for (const [, n] of record.motion?.rows ?? []) movement += n;
@@ -318,9 +404,9 @@ export async function importProReplays(roots, {
     const results = await runtime.saveProReplayBatch(pool, batch.map(item => item.record));
     if (!Array.isArray(results) || results.length !== batch.length || batch.some((_, i) => typeof results[i] !== "boolean"))
       throw new Error("Invalid training acknowledgement.");
-    for (const [i, { record, entry }] of batch.entries()) {
+    for (const [i, { record, entry, partial }] of batch.entries()) {
       cache.mark(entry, true);
-      if (results[i]) count(record);
+      if (results[i]) count(record, partial);
       else duplicates++;
     }
   }
@@ -371,12 +457,17 @@ export async function importProReplays(roots, {
       if (done()) break;
       const meta = member ? member.meta : labels?.get(path.basename(file).toLowerCase());
       const entry = cache?.entry(file, info, source, meta, member);
-      const saved = cache && !rescan ? cache.lookup(entry) : undefined;
-      if (saved === 1) { resumed++; continue; }
-      if (saved === 0 && !retry) { previousSkips++; continue; }
+      const priorCheck = cache && !rescan ? cache.lookup(entry) : undefined;
+      if (priorCheck?.saved === 1) { resumed++; continue; }
+      if (priorCheck?.saved === 0 && !retry) {
+        previousSkips++;
+        const { reason } = priorCheck;
+        tally(previous, typeof reason === "string" && Object.hasOwn(reasons, reason) ? reason : "unknown");
+        continue;
+      }
       if (checked && checked % 100 === 0) report();
       checked++;
-      let record, hash;
+      let record, hash, partial;
       try {
         unchanged(info, inspect(file));
         const data = member && await readMember(member);
@@ -385,24 +476,26 @@ export async function importProReplays(roots, {
         if (prior) { duplicate(prior.gameKey, classify(source, meta, prior)); continue; }
         const decoded = await decode(reader, file, run, data).finally(() => unchanged(info, inspect(file)));
         const label = classify(source, meta, decoded);
+        partial = decoded.partial === true;
         try {
           record = { ...runtime.prepareProReplay(decoded, hash), source: label };
         } catch (error) {
-          const Problem = runtime.isTrainingRejection?.(error) ? RejectedReplay : ReplayProblem;
-          throw new Problem("Could not verify the match, timing or movement needed for training.");
+          if (runtime.isTrainingRejection?.(error))
+            throw new RejectedReplay(preparationRejections.get(error?.code) ?? "verification");
+          throw new ReplayProblem("verification");
         }
         if (dry) seen.set(hash, { gameKey: record.gameKey, size: decoded.size, ranked: decoded.ranked, matchId: decoded.matchId });
       } catch (error) {
-        skip(dropRoot ? file : member?.name ?? file, error);
-        if (cache && error instanceof RejectedReplay && !stopped) cache.mark(entry, false);
+        skip(file, error);
+        if (cache && error instanceof RejectedReplay && !stopped) cache.mark(entry, false, error.code);
         continue;
       }
       if (dry) {
         if (games.has(record.gameKey)) { duplicate(record.gameKey, record.source); continue; }
         games.set(record.gameKey, record.source);
-        count(record);
+        count(record, partial);
       } else {
-        pending.push({ record, entry });
+        pending.push({ record, entry, partial });
         if (pending.length >= 32) await flush();
       }
     }
@@ -415,7 +508,7 @@ export async function importProReplays(roots, {
     if (!scan) cache?.close();
     await pool?.end?.();
     pool?.off?.("error", fail);
-    if (!dropRoot || checked || skipped) report();
+    if (!dropRoot || checked || skipped || retryable) report();
   }
   if (failed) {
     log("Import stopped. Check the local checkpoint, metadata and training database. You can safely retry.");

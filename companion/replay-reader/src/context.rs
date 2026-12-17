@@ -368,7 +368,7 @@ impl<'a> WalkthroughRoster<'a> {
     }
 }
 
-fn header_key(row: &[(String, HeaderProp)]) -> Option<String> {
+pub(super) fn header_key(row: &[(String, HeaderProp)]) -> Option<String> {
     let Some(HeaderProp::Byte { value: Some(p), .. }) = prop(row, "Platform") else {
         return None;
     };
