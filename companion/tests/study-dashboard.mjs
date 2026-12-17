@@ -83,7 +83,11 @@ function fixture(before, after, fastRevision) {
               drills: 1900, updates: 46841, byMode: [...newModel.byMode, { size: 3, drills: 300, updates: 7580 }],
             }),
           },
-          matches: legacy ? null : { simComparisons: 50, simChanges: 13, live: [true,false][revision-6], updated },
+          matches: legacy ? null : {
+            simComparisons: 50, simChanges: 13, live: revision === 8 ? undefined : revision !== 7, updated,
+            scored: 11, conceded: 9, selfGoals: revision === 6 ? 7 : 8,
+            copies: revision === 6 ? { blue: 2, orange: 2 } : revision === 10 ? { blue: 3, orange: 3 } : undefined,
+          },
           skills: legacy ? null : {
             touch: skill(127000, 358, 26, [5, 4, 0]),
             read: skill(1632000, 3490, 100 + revision, [2, 6, 0]),
@@ -225,9 +229,19 @@ async function verify(firstVisit) {
       check(byId("aiTest").children[0].textContent.includes("New tactics accepted"), "Lost legacy 1v1 test");
       check(!byId("aiTest").querySelector(".timing"), "Invented timing comparison for legacy tests");
       check(byId("aiTest").children[1].textContent.includes("Awaiting test"), "False 2v2 promotion");
+      check(!visible("aiSelfPlay"), "Missing live data showed active copies");
       layout();
-      window.fastRevision = 7;
-      await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Mobile model receipt missing");
+      window.fastRevision = 6;
+      await until(() => visible("aiSelfPlay"), "Missing mobile self-play indicator");
+      check(byId("aiTeams").textContent.includes("4 active cars"), "Wrong mobile active car count");
+      layout();
+      window.fastRevision = 10;
+      await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
+      check(byId("aiSelfGoals").textContent.includes("8 self-play goals total"), "Self-play goals did not refresh");
+      layout();
+      window.fastRevision = 11;
+      await until(() => byId("aiTeams").textContent === "Self-play history", "Mobile team counts stayed active");
+      check(byId("aiStatus").textContent === "Latest simulation loaded", "Mobile model receipt missing");
       byId("aiBuildDetails").open = true;
       check(byId("aiBuildRows").querySelectorAll("tbody tr").length === 7, "Missing mobile version details");
       check(byId("aiActions-2").open && byId("aiSimMethod").open, "Mobile practice refresh closed details");
@@ -299,6 +313,11 @@ async function verify(firstVisit) {
       scrollTo(0, 170);
       await pause(1200);
       check(window.polls === 1 && window.fixtureRevision === 5, "Did not use a lightweight one-second poll");
+      check(byId("aiTeams").querySelector(".blue").textContent === "Blue 2", "Blue copies missing");
+      check(byId("aiTeams").querySelector(".amber").textContent === "Orange 2", "Orange copies missing");
+      check(byId("aiSelfGoals").textContent === "7 self-play goals total", "Self-play totals missing");
+      check(byId("aiUse").lastChild.textContent.includes("Other matches · goals for / against11 / 9"),
+        "Mixed self-play and other scores");
       check(document.activeElement === byId("aiActions-2").querySelector("summary"), "Lost detail focus");
       check(scrollY === 170, "Practice refresh moved the viewport");
       check(byId("aiEvidence").childElementCount === 1 && byId("aiActions-2").open, "AI refresh lost the filter");
@@ -339,6 +358,7 @@ async function verify(firstVisit) {
       check(byId("aiSpawnList").childElementCount === 2, "Simulation refresh erased pending code updates");
       check(byId("aiModelList").lastChild.textContent.includes("Update ready"), "Pending replay model missing");
       check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Last report · "), "Stale live indicator");
+      check(!byId("aiTeams").querySelector(".tag"), "Stale team counts remained live");
       check(byId("aiSkills").lastChild.querySelector("dd.mint").textContent === "107", "Awareness did not refresh");
       check(driverUpdates() === (39261).toLocaleString(), "Stale loaded model");
       check(doubles().querySelector("tbody tr:last-child td").textContent === "300", "Stale 2v2 drill count");
@@ -347,7 +367,12 @@ async function verify(firstVisit) {
       check(!byId("aiSpawnList").childElementCount && byId("aiBuilds").textContent.includes("Offline"),
         "Offline car still comparing builds");
       check(!byId("aiModelList").textContent.includes("Loaded"), "Offline car still using models");
+      check(byId("aiTeams").textContent === "Self-play history", "Offline driver showed live self-play");
+      check(byId("aiSelfGoals").textContent === "8 self-play goals total", "Lost self-play history");
       check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Saved · "), "Missing legacy saved status");
+      window.fastRevision = 9;
+      await until(() => byId("aiVersionStatus").textContent === "Driver running", "Ordinary driver never returned");
+      check(byId("aiTeams").textContent === "Self-play history", "Ordinary match inherited active copies");
       layout();
     }
     document.body.dataset.result = "pass";

@@ -137,6 +137,12 @@ details[open] .topic:before{transform:rotate(90deg)}
 #practice .meter .ticks{height:6px}
 #aiVersions{background:linear-gradient(110deg,#132b32,var(--panel) 58%)}
 #aiVersions .row{gap:7px}
+#aiSelfPlay{margin-top:12px;padding:10px 13px;background:#0c1722;border-radius:9px;font-size:14px}
+#aiSelfPlay small{display:block;margin-top:4px}
+#aiSelfPlay .inline{gap:5px 9px}
+#aiSelfPlay .tag{padding:2px 9px}
+#aiSelfPlay .blue{background:#102b43;border-color:#275377}
+#aiSelfPlay .amber{background:#34271e;border-color:#62442b}
 #aiVersionStatus:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:7px;vertical-align:1px}
 #aiVersionBody{display:grid;grid-template-columns:minmax(225px,1fr) 1.65fr minmax(246px,1fr);gap:18px;margin-top:15px}
 #aiVersionBody>div+div{border-left:1px solid var(--line);padding-left:18px}
@@ -277,6 +283,13 @@ footer{margin:20px 3px;max-width:1030px}
         <h2>Live bot versions</h2>
         <span id="aiVersionStatus" class="tag"></span>
       </div>
+        <div id="aiSelfPlay" hidden>
+          <div class="row">
+            <div id="aiTeams" class="inline"></div>
+            <b id="aiSelfGoals"></b>
+          </div>
+          <small>All cars share what they learn. Self-play goals count separately from other matches.</small>
+        </div>
       <div id="aiVersionBody" hidden>
         <div>
           <dl class="pair" id="aiBuilds"></dl>
@@ -845,6 +858,20 @@ footer{margin:20px 3px;max-width:1030px}
     ['tactics','Positioning and pressure'],['replays','Movement forecasts and replay choices'],
     ['reporting','Live dashboard and version reporting']
   ];
+  function showSelfPlay({matches,versions}){
+    const {blue,orange}=matches?.copies??{},goals=matches?.selfGoals;
+    const count=n=>Number.isSafeInteger(n)&&n>=0;
+    const active=versions?.active!==false&&matches?.live!==false&&count(blue)&&count(orange)&&blue+orange>0;
+    const box=$('aiSelfPlay'),teams=list('aiTeams');
+    box.hidden=!active&&!count(goals);
+    if(box.hidden)return;
+    if(active){
+      const total=blue+orange,sides=el('span',null,'inline');
+      sides.append(el('b','Blue '+fmt(blue),'tag blue'),el('b','Orange '+fmt(orange),'tag amber'));
+      teams.append(el('b','Self-play · '+fmt(total)+(total===1?' active car':' active cars'),'mint'),sides);
+    }else teams.append(el('b','Self-play history'));
+    $('aiSelfGoals').textContent=count(goals)?fmt(goals)+(goals===1?' self-play goal':' self-play goals')+' total':'';
+  }
   function showVersions(v){
     const status=$('aiVersionStatus');
     $('aiVersionBody').hidden=$('aiBuildDetails').hidden=!v;
@@ -955,6 +982,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!previous||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions);
+    showSelfPlay(ai??{});
     showSimulation(ai??{});
     showSkills(ai?.skills);
     const training=list('aiTraining'),use=list('aiUse');
@@ -977,10 +1005,11 @@ footer{margin:20px 3px;max-width:1030px}
       if(m){
         const pair=el('dl',null,'pair');
         const status=m.live===true?'Live':m.live===false?'Last report':'Saved';
+          const goals=m===ai.matches&&number(m.selfGoals)?'Other matches · goals for / against':'Credited goals for / against';
         pair.append(desc('Updates',fmt(m.updates),m===ai.training?fmt(m.drills)+' drills':'During matches'),
           desc('Choices changed',fmt(m.adjustments),m.comparisons?pc(m.adjustments,m.comparisons)+' of comparisons':'No comparisons yet','mint'));
         box.append(pair,aiRow('Motion estimates',fmt(m.projected)),aiRow('Tactics compared',fmt(m.comparisons)),
-          aiRow('Situation and action pairs',fmt(m.situations)),aiRow('Credited goals for / against',fmt(m.scored)+' / '+fmt(m.conceded)),
+            aiRow('Situation and action pairs',fmt(m.situations)),aiRow(goals,fmt(m.scored)+' / '+fmt(m.conceded)),
           el('small',status+' · '+date(m.updated),m.live?'mint':''));
       }else empty(box,label==='Simulation'?'No saved drills yet.':'No saved RLBot decisions yet.');
       use.append(box);

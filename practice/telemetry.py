@@ -16,13 +16,15 @@ class LiveCounters:
         self.worker = Thread(target=self._write, name="Norm dashboard", daemon=True)
         self.worker.start()
 
-    def publish(self, model):
+    def publish(self, model, *, copies=None):
         # Never hand the worker mutable training state or any game observations.
         samples = {"touch": 0, "read": 0}
         for key, row in model.skills.items():
             samples[key.partition("/")[0]] += row[0] + row[3]
         payload = {"version": 1, "pid": os.getpid(), "counts": dict(model.counts),
                    "situations": len(model.values), "samples": samples}
+        if copies is not None:
+            payload["copies"] = {"blue": copies[0], "orange": copies[1]}
         self._queue(self.path, payload)
 
     def runtime(self, replays):

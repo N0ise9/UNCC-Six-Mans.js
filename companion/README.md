@@ -149,6 +149,8 @@ Use the mechanics list to jump to a flight, recovery, carry, wall play or turn. 
 
 ### Studying successive matches on one Windows PC
 
+After [setting up practice](../practice/README.md#after-a-restart), double-click **Start Norm Practice.cmd** in the project folder to resume the study, replay training, simulations and LAN watcher together. **Practice AI** opens when the report is ready. During self-play it shows how many copies are active on each team. They share one live model. Self-play goals count once across both teams.
+
 The **Practice AI** tab shows how the [local driving bot](../practice/README.md#learning-from-replays) uses replays, simulation and live experience. It shows training progress, timing and tactics tests by mode, the live and next-spawn builds, and how often simulation evidence changed a live choice. It checks `practice-data.js` every second by default and respects an explicit opt-out. The local study can run independently of the practice car.
 
 From the same source checkout, run `npm run review:study -- --watch` while playing to study the selected Companion account. The study reads Companion files and saved replays on this PC. It runs separately from the game and Companion. It cannot tell who is driving or read another program's internal predictions. Normal recordings, stats, sync and personal learning keep working. The study adds no Windows startup entry.

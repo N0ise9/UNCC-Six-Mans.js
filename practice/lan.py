@@ -14,6 +14,8 @@ _PRIMARY = re.compile(
 _LOGIN = re.compile(
     rb"^(?:\[[\d.]+\]\s*)?ListenServer:\s+(?:ListenServer_TA_\d+\s+)?"
     rb"AllowPlayerLogin\s+PlayerID=(\S+)\s+Options=(\?[^\r\n]+)", re.I)
+_STATS = re.compile(rb"^(?:\[[\d.]+\]\s*)?statsapi:\s+packetsendrate=\([\d.]+\)\s+"
+                    rb"port=\(\d+\)\s+webport=\((\d+)\)")
 
 
 def _team_size(flags):
@@ -46,12 +48,16 @@ class LanLog:
         self._identity = None
         self._offset = 0
         self._primary = None
+        self.webport = None
         self._clear_room()
 
     def _clear_room(self):
         self._map = self._active = None
         self._team_size = self._host_name = None
         self._ambiguous = False
+        self.arena = None
+        self.bots_off = False
+        self.guest_joins = 0
         self.port = 7777
 
     @property
@@ -70,6 +76,7 @@ class LanLog:
                 self._identity = identity
                 self._offset = 0
                 self._primary = None
+                self.webport = None
                 self._clear_room()
             if stat.st_size > self._offset:
                 with self.path.open("rb") as file:
@@ -87,7 +94,9 @@ class LanLog:
 
     def _parse(self, raw):
         line = raw.lower()
-        if b"party:" in line and (primary := _PRIMARY.match(raw)):
+        if b"statsapi:" in line and (stats := _STATS.match(line)):
+            self.webport = int(stats[1])
+        elif b"party:" in line and (primary := _PRIMARY.match(raw)):
             name, player_id, status = primary.groups()
             local = (player_id, name) if status.lower() == b"ls_loggedin" and name.strip() else None
             if local != self._primary:
@@ -95,10 +104,12 @@ class LanLog:
                 self._host_name = None
         elif b"loadmap:" in line:
             self._clear_room()
-            flags = line.partition(b"loadmap:")[2].strip().split(b"?")[1:]
+            arena, *flags = line.partition(b"loadmap:")[2].strip().split(b"?")
             if {b"game=tagame.gameinfo_soccar_ta", b"lan", b"listen"} <= set(flags):
                 self._map = self._identity, self._offset
+                self.arena = arena.split(b"/")[-1].decode("ascii", "replace")
                 self._team_size = _team_size(flags)
+                self.bots_off = any(b"botsnone" in f[9:].split(b",") for f in flags if f.startswith(b"gametags="))
         elif self._map and self._primary and b"allowplayerlogin" in line and (login := _LOGIN.match(raw)):
             # Remote clients can also include Game, but their options start
             # with Name. Verify the primary account for this map independently.
@@ -108,6 +119,7 @@ class LanLog:
             try:
                 name = self._primary[1].decode("utf-8")
                 if player_id != self._primary[0]:
+                    self.guest_joins += 1
                     # The packet may suffix a duplicate name or show only the
                     # visitor's car while the host is still picking a team.
                     if any(_same_name(value, name) for value in names):

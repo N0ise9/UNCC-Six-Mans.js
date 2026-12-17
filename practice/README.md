@@ -6,6 +6,14 @@ Norm drives its own car through [RLBot v5](https://wiki.rlbot.org/v5/). Use a lo
 
 From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 and Node installed. This creates a private Python environment, installs the pinned packages and verifies the [RLBot server release](https://github.com/RLBot/core/releases/tag/v5.0.1) against its SHA-256 digest. Setup does not start Rocket League. Use `npm run test:practice` to check the simulator, learning, match configuration and packet handling without launching the game.
 
+### After a restart
+
+Double-click [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) in the project folder. A desktop shortcut can point to that file. The launcher starts or reuses the verified RLBot server, LAN watcher, replay learner with simulation training, and local study watcher. It opens **Practice AI** once the dashboard is ready. Repeating the command reuses running workers. It leaves Windows startup, the Discord bot, Companion and Rocket League alone.
+
+Open Rocket League in RLBot mode with the local controller on port 23233, then host the LAN game yourself. A regular game launch without an RLBot connection cannot accept a bot. Replay and simulation training can continue while the game is closed.
+
+The launcher remembers the folder containing the bot’s existing configuration in `%LOCALAPPDATA%\Norm Practice\bot-home.txt`. It saves only the folder path. If the installation moves, put the new folder on one line in that file or set `NORM_HOME`. See `%LOCALAPPDATA%\Norm Practice\logs` for worker logs.
+
 | Command | What happens |
 | --- | --- |
 | `npm run practice -- status` | Read the saved training and match totals. |
@@ -13,6 +21,7 @@ From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 a
 | `npm run practice:replays -- --status` | Check the replay learner. Use `--stop` to stop after its current work. |
 | `npm run practice -- train --episodes 1000` | Practice in RocketSim, then compare with the current version. |
 | `npm run practice -- play` | Start a five-minute 1v1 against a built-in All-Star bot. |
+| `npm run practice -- server` | Start or verify the local RLBot server without launching a game. |
 | `npm run practice -- host` | Wait for your hosted LAN Soccar games and add Norm to an open slot. |
 | `npm run practice -- stop-host` | Stop automatic joins and leave the current game open. |
 
@@ -23,7 +32,10 @@ Only `play` launches an exhibition. It uses Steam by default. Append `--epic` to
 1. Run the host command once for the session. It waits for an existing local RLBot server connected to Rocket League. It does not open the game, load a map or navigate menus. A normal game session without an RLBot connection cannot accept Norm.
 2. Host LAN Soccar on this PC with stock bots off and join a team. The watcher checks the local login, map, team capacity and LAN socket, then waits for the same lineup on advancing frames. It includes the local host on their existing team in the [RLBot spawn request](https://github.com/RLBot/core/blob/v5.0.1/RLBotCS/ManagerTools/MatchStarter.cs#L431-L452). Other LAN players keep their existing connections.
 3. Norm chooses the less populated side, with Blue preferred on a tie. A full room, an unverified host, unknown capacity or an existing bot prevents a request. The watcher rechecks the room and all occupied slots immediately before asking for **Continue and Spawn**. It waits if the roster changes. The check and RLBot spawn are separate operations, so a simultaneous join is still possible.
-4. The watcher confirms Norm on either team and waits for the next game. A goal, replay, pause or missing car cannot by itself trigger another request.
+4. To watch self-play, spectate and leave both teams free of human players for **30 continuous seconds**. Staying on the team picker that long has the same effect. The watcher fills both sides to the configured size, from 1v1 to 4v4. A lone verified Norm can stay on its original side. The local Stats API must be available. A missing packet, replay or disconnected feed cannot establish that a room is empty.
+5. A player joining either team ends self-play. Norm keeps one car on the less populated side if there is room. When the LAN host reports a guest connecting before team selection, Norm can clear its slots first so the guest can pick either side. After the last person leaves the teams, another 30-second wait applies. This depends on the game reporting a login or roster change. The watcher cannot admit a connection that the game itself rejects.
+
+Each car has its own controls, tactical history and rewards. All drivers update one shared live model in turn, so other cars can use the results during the match. A movement observation shared by several cars is sampled once per decision interval. Each scored goal counts once in **Self-play**, separate from goals for and against in ordinary play. The dashboard lists active drivers on Blue and Orange when it has a fresh report.
 
 Use `stop-host` to stop watching without changing the match. The [RLBot LAN guide](https://wiki.rlbot.org/v5/miscellaneous/lan-setup/) explains host requirements. Follow [Rocket League’s mod rules](https://www.rocketleague.com/code-of-conduct).
 

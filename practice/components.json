@@ -1,5 +1,5 @@
 {
-  "driver": ["arena.py", "bot.py", "driver.py"],
+  "driver": ["arena.py", "bot.py", "driver.py", "fleet.py"],
   "mechanics": ["controller.py", "skills.py"],
   "tactics": ["policy.py"],
   "replays": ["decisions.py", "movement.py", "replay_prior.py"],

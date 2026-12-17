@@ -1,13 +1,18 @@
-"""Run Norm in the car assigned by a local RLBot v5 exhibition."""
+"""Run one independent driver per car assigned by the local RLBot v5 server."""
 import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from ipaddress import ip_address
 from math import isfinite
 
 from rlbot import flat
+from rlbot.interface import RLBOT_SERVER_IP, RLBOT_SERVER_PORT
 from rlbot.managers import Bot
 
 from arena import Car, Controls, Frame, Vec
 from driver import Driver
+from fleet import Fleet, driving_lock
+from telemetry import dashboard
 
 AGENT_ID = "norm/practice"
 Phase = flat.MatchPhase
@@ -44,13 +49,20 @@ def output(controls: Controls) -> flat.ControllerState:
 
 
 class NormBot(Bot):
+    def __init__(self, agent_id, fleet=None):
+        super().__init__(agent_id)
+        self.fleet = fleet
+
     def initialize(self):
-        self.driver = Driver()
+        with self.fleet.lock if self.fleet else nullcontext():
+            self.driver = Driver(fleet=self.fleet) if self.fleet else Driver()
         self.previous: Frame | None = None
         self.last_touch = None
         self.last_output = flat.ControllerState()
 
     def stop_play(self):
+        if self.fleet:
+            self.fleet.playing.discard(self.driver)
         if self.previous is not None:
             self.driver.reset()
             self.previous = None
@@ -58,15 +70,27 @@ class NormBot(Bot):
         return flat.ControllerState()
 
     def get_output(self, packet: flat.GamePacket) -> flat.ControllerState:
+        if not hasattr(self, "driver"):
+            return flat.ControllerState()
+        # Socket reads, packet decoding and sending controls stay independent.
+        with self.fleet.lock if self.fleet else nullcontext():
+            return self._drive(packet)
+
+    def _drive(self, packet: flat.GamePacket) -> flat.ControllerState:
         info = packet.match_info
         now, phase = info.seconds_elapsed, info.match_phase
         players = packet.players
         teams = {team.team_index: team.score for team in packet.teams}
         if (not isfinite(now) or self.match_config.game_mode != flat.GameMode.Soccar
-                or not 0 <= self.index < len(players) or teams.keys() != {0, 1}):
+                or not 0 <= self.index < len(players) or self.team not in (0, 1)
+                or len(packet.teams) != 2 or teams.keys() != {0, 1}):
+            if self.fleet:
+                self.fleet.remove(self.driver)
             return self.stop_play()
         player = players[self.index]
         if not player.is_bot or player.player_id != self.player_id or player.team != self.team:
+            if self.fleet:
+                self.fleet.remove(self.driver)
             return self.stop_play()
 
         scores = (teams[0], teams[1])
@@ -93,6 +117,8 @@ class NormBot(Bot):
             return self.stop_play()
         if self.previous is not None and self.previous.time == now:
             return self.last_output
+        if self.fleet and not self.fleet.confirm(self.driver, players, self.index, now, scores):
+            return self.stop_play()
 
         # latest_touch persists across packets and can predate kickoff.
         touch = player.latest_touch
@@ -114,10 +140,50 @@ class NormBot(Bot):
 
     def retire(self):
         if hasattr(self, "driver"):
-            self.driver.save()
+            with self.fleet.lock if self.fleet else nullcontext():
+                if self.fleet:
+                    self.fleet.remove(self.driver)
+                self.driver.save()
+
+
+def main():
+    try:
+        local = ip_address(os.getenv("RLBOT_SERVER_IP", RLBOT_SERVER_IP)).is_loopback
+        port = int(os.getenv("RLBOT_SERVER_PORT", RLBOT_SERVER_PORT))
+    except ValueError:
+        raise SystemExit("Invalid local RLBot server address.") from None
+    if not local or not 1 <= port <= 65535:
+        raise SystemExit("Practice requires a local RLBot server.")
+    if os.getenv("RLBOT_AGENT_ID", AGENT_ID) != AGENT_ID:
+        raise SystemExit("Unexpected RLBot agent ID.")
+    requested = os.getenv("NORM_CARS", "1")
+    if len(requested) != 1 or requested not in "12345678":
+        raise SystemExit("NORM_CARS must be between 1 and 8.")
+    count = int(requested)
+    with driving_lock():
+        fleet = Fleet() if count > 1 else None
+        bots = [NormBot(AGENT_ID, fleet) for _ in range(count)]
+        try:
+            # RLBot assigns each connection its own index, team and player ID.
+            # Never infer those assignments from the thread order.
+            if count == 1:
+                bots[0].run(wants_match_communications=False, wants_ball_predictions=True)
+            else:
+                with ThreadPoolExecutor(max_workers=count, thread_name_prefix="Norm") as pool:
+                    futures = [pool.submit(bot.run, wants_match_communications=False,
+                                           wants_ball_predictions=True) for bot in bots]
+                    for future in futures:
+                        future.result()
+        finally:
+            # Retire normally saves on disconnect. Also flush after every
+            # worker exits before a new process can acquire the model lock.
+            live = fleet.live if fleet else getattr(getattr(bots[0], "driver", None), "live", None)
+            if live:
+                live.save()
+                if live.telemetry:
+                    live.telemetry.close()
+                    dashboard.cache_clear()
 
 
 if __name__ == "__main__":
-    if not ip_address(os.getenv("RLBOT_SERVER_IP", "127.0.0.1")).is_loopback:
-        raise SystemExit("Practice requires a local RLBot server.")
-    NormBot(AGENT_ID).run(wants_match_communications=False, wants_ball_predictions=True)
+    main()

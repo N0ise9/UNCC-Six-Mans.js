@@ -84,6 +84,84 @@ test("a late, mismatched or exited car cannot override newer saved experience", 
   assert.equal(read().matches.scored, 4);
 });
 
+test("the fast feed expires active teams after five seconds without losing self-play or ordinary scores", (t) => {
+  const { root, write } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  const fast = () => {
+    const source = fs.readFileSync(path.join(root, "practice-data.js"), "utf8");
+    assert.doesNotMatch(source, /private|secret|"(pid|counts|self_play_goals)"/);
+    return JSON.parse(source.trim().slice("window.PRACTICE=".length, -1)).practice.matches;
+  };
+  const counts = { updates: 80, self_play_goals: 12, scored: 7, conceded: 5 };
+  const pulse = { version: 1, pid: process.pid, situations: 5, samples: { touch: 3, read: 4 }, counts };
+  write("driver.json", { version: 1, pid: process.pid, updates: 80, drills: 20 });
+  const start = Date.parse(write("live.json", { ...pulse, copies: { blue: 2, orange: 2, private: "secret" } }));
+  let now = start + 4999;
+  t.mock.method(Date, "now", () => now);
+  assert.equal(watcher.publishPractice(), true);
+  const { copies, ...fresh } = fast();
+  assert.deepEqual(copies, { blue: 2, orange: 2 });
+  assert.equal(fresh.live, true);
+  assert.equal(fresh.selfGoals, 12);
+  assert.equal(fresh.scored, 7);
+  assert.equal(fresh.conceded, 5);
+  now++;
+  assert.equal(watcher.publishPractice(), true, "expire a cached heartbeat without another file write");
+  assert.deepEqual(fast(), { ...fresh, live: false });
+  assert.equal(watcher.publishPractice(), false);
+  now = Date.parse(write("live.json", { ...pulse, counts: { ...counts, self_play_goals: 13 } }));
+  assert.equal(watcher.publishPractice(), true);
+  const ordinary = fast();
+  assert.equal(ordinary.live, true);
+  assert.equal(ordinary.copies, undefined);
+  assert.equal(ordinary.selfGoals, 13);
+});
+
+test("fresh team counts never roll back a saved goal or carry over from another driver", (t) => {
+  const { root, folder, write } = setup(t);
+  let active = true;
+  const read = practiceReader(root, (pid) => pid === 37 || (active && pid === 36));
+  const counts = { updates: 250, scored: 6, conceded: 2, self_play_goals: 8 };
+  write("driver.json", { version: 1, pid: 36, updates: 250, drills: 6 });
+  write("matches.json", { ...summary, counts });
+  fs.utimesSync(path.join(folder, "matches.json"), new Date(0), new Date(0));
+  const copies = { blue: 3, orange: 3 };
+  const pulse = { version: 1, pid: 36, situations: 8, samples: { touch: 7, read: 9 }, copies,
+    counts: { ...counts, updates: 251, self_play_goals: 7 } };
+  const now = Date.parse(write("live.json", pulse));
+  t.mock.method(Date, "now", () => now);
+  const saved = read().matches;
+  assert.equal(saved.selfGoals, 8);
+  assert.equal(saved.updates, 250);
+  assert.deepEqual(saved.copies, copies);
+  active = false;
+  assert.equal(read().matches.copies, undefined);
+  active = true;
+  write("runtime.json", { version: 1, pid: 37, started: now });
+  assert.equal(read().matches.copies, undefined);
+  assert.equal(read().matches.selfGoals, 8);
+});
+
+test("only bounded team sizes on a recent report can identify active self-play copies", (t) => {
+  const { root, write } = setup(t);
+  const read = practiceReader(root, (pid) => pid === 78);
+  const pulse = { version: 1, pid: 78, situations: 5, samples: { touch: 4, read: 7 }, counts: { self_play_goals: 0 } };
+  let now;
+  t.mock.method(Date, "now", () => now);
+  for (const [blue, orange] of [[0, 0], [5, 1], [1, 5], [-1, 1], [1.5, 2], ["1", 1], [1, undefined]]) {
+    now = Date.parse(write("live.json", { ...pulse, copies: { blue, orange } }));
+    const report = read().matches;
+    assert.equal(report.live, true);
+    assert.equal(report.selfGoals, 0);
+    assert.equal(report.copies, undefined);
+  }
+  const copies = { blue: 4, orange: 4 };
+  now = Date.parse(write("live.json", { ...pulse, copies })) - 500;
+  assert.deepEqual(read().matches.copies, copies);
+  now--;
+  assert.equal(read().matches.copies, undefined);
+});
+
 test("publish practice metrics without identifiers, weights or replay contents", (t) => {
   const { root, write, read } = setup(t);
   const forecast = { examples: 100, contexts: 5, validatedContexts: 3, transferredContexts: 2, rmse: 230, velocityRmse: 321 };

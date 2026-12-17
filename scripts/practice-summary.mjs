@@ -115,6 +115,7 @@ function matches(data, updated) {
   if (!metrics) return null;
   metrics.simComparisons = count(data.counts.sim_comparisons);
   metrics.simChanges = count(data.counts.sim_changes);
+  if (valid(data.counts.self_play_goals)) metrics.selfGoals = data.counts.self_play_goals;
   return {
     metrics,
     samples: skillTotals(data.skills, samples),
@@ -122,26 +123,31 @@ function matches(data, updated) {
   };
 }
 
-function telemetry({ pid, counts: totals, situations, samples }, updated) {
+function telemetry({ pid, counts: totals, situations, samples, copies }, updated) {
   if (!valid(pid) || !pid || !valid(situations) || !valid(samples?.touch) || !valid(samples?.read) ||
       !record(totals) || !Object.values(totals).every(valid)) return null;
   const view = matches({ counts: totals, values: {} }, updated);
   view.metrics.situations = situations;
   view.samples = { touch: samples.touch, read: samples.read };
-  return { pid, view };
+  const verified = valid(copies?.blue) && valid(copies?.orange) && copies.blue <= 4 && copies.orange <= 4 &&
+    copies.blue + copies.orange > 0 ? { blue: copies.blue, orange: copies.orange } : null;
+  return { pid, view, verified };
 }
 
 function latest(saved, pulse, loaded, alive) {
   if (!pulse || (loaded && pulse.pid !== loaded.pid) || !alive(pulse.pid)) return saved;
-  const { view } = pulse;
+  const { view, verified } = pulse;
   const current = view.metrics;
-  // A delayed writer must never roll back a completed goal or match save.
-  if (saved && (current.updated <= saved.metrics.updated ||
-      ["updates", "scored", "conceded", "simComparisons", "simChanges", "comparisons", "adjustments"]
-        .some((k) => current[k] < saved.metrics[k]))) return saved;
   const age = Date.now() - Date.parse(current.updated);
   // NTFS can timestamp a write slightly ahead of Date.now() on the same PC.
-  return { ...view, metrics: { ...current, live: age >= -500 && age < 5000 } };
+  const fresh = age >= -500 && age < 5000;
+  // A delayed writer must never roll back a completed goal or match save.
+  const newerSave = saved && (current.updated <= saved.metrics.updated ||
+      ["updates", "scored", "conceded", "simComparisons", "simChanges", "comparisons", "adjustments", "selfGoals"]
+        .some((k) => count(current[k]) < count(saved.metrics[k])));
+  const result = newerSave ? saved : { ...view, metrics: { ...current, live: fresh } };
+  if (!fresh || !verified) return result;
+  return { ...result, metrics: { ...result.metrics, copies: verified } };
 }
 
 function driver(data, updated) {

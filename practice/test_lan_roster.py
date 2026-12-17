@@ -28,6 +28,18 @@ class RoomRosterTests(TestCase):
                 file.write(line + "\n")
         return self.log.current()
 
+    def test_occupancy_source_and_guest_activity_follow_game_and_room_lifetimes(self):
+        start = "[0007.40] StatsAPI: PacketSendRate=(120.0000) Port=(49125) WebPort=(49126)"
+        self.append(start, self.PARTY, self.MAP, self.LAN, self.LOCAL)
+        self.assertEqual((self.log.webport, self.log.arena, self.log.guest_joins), (49126, "arena_p", 0))
+        self.append(self.GUEST)
+        self.assertEqual(self.log.guest_joins, 1)
+        self.append(self.MAP, self.LAN)
+        self.assertEqual((self.log.webport, self.log.guest_joins), (49126, 0))
+        self.path.write_text(self.MAP + "\n")
+        self.log.current()
+        self.assertIsNone(self.log.webport)
+
     def test_only_the_primary_players_room_login_identifies_the_host(self):
         self.assertIsNone(self.append(self.PARTY, self.MAP))
         self.assertIsNone(self.log.team_size)

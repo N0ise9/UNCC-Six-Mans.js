@@ -39,6 +39,7 @@ def status():
             print(f"  Replay use | {c['projected']:,} motion estimates | "
                   f"{c['comparisons']:,} tactical comparisons | {c['adjustments']:,} choices changed")
         if file == MATCH:
+            print(f"  Self-play | {c['self_play_goals']:,} goals across both teams")
             print(f"  Simulation use | {c['sim_comparisons']:,} comparisons | {c['sim_changes']:,} choices changed")
             print(f"  Timing use | {c['touch_uses']:,} ground intercepts | {c['read_uses']:,} closing estimates")
         else:
@@ -60,6 +61,7 @@ def main():
     commands.add_parser("play", help="Watch Norm play a local 1v1 against All-Star.").add_argument(
         "--epic", action="store_true")
     commands.add_parser("host", help="Wait for your own LAN matches and join an open team slot.")
+    commands.add_parser("server", help="Start or reuse the local RLBot server without opening a game.")
     commands.add_parser("stop-host", help="Stop waiting for LAN matches without closing the game.")
     commands.add_parser("setup", help="Install the verified RLBot server locally.")
     commands.add_parser("status", help="Show saved training progress.")
@@ -78,6 +80,13 @@ def main():
         from exhibition import verify_server
         verify_server(install=True)
         print("RLBot server verified. No game or server was launched.")
+    elif args.command == "server":
+        from local_server import ensure_local_server
+        with exclusive("server"):
+            server = ensure_local_server()
+        print(f"RLBot server {'started' if server.started else 'ready'} on port {server.port}.")
+        if not server.connected:
+            print(f"Waiting for an RLBot-enabled game on controller port {server.game_port}.")
     elif args.command == "stop-host":
         from exhibition import STOP
         HOME.mkdir(parents=True, exist_ok=True)
