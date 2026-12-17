@@ -1,3 +1,5 @@
+import {flightTime} from "./walkthrough-flight.mjs";
+
 // Standard Soccar geometry in Unreal units. https://wiki.rlbot.org/v5/botmaking/useful-game-values/
 const halfWidth = 4096, halfLength = 5120, corner = 1152, ceiling = 2044;
 const goalHalfWidth = 892.755, goalHeight = 642.775, goalDepth = 880;
@@ -58,7 +60,8 @@ function projectedFrame(path,time) {
   if (!a || time>path.at(-1).t) return null;
   if (!b || a.t===time) return a;
   const ms=b.t-a.t, f=(time-a.t)/ms;
-  return {car:mixPosition(a.car,b.car,f,ms,Infinity),ball:mixPosition(a.ball,b.ball,f,ms,Infinity)};
+  return {car:valid(b.car) ? mixPosition(a.car,b.car,f,ms,Infinity) : null,
+    ball:mixPosition(a.ball,b.ball,f,ms,Infinity)};
 }
 
 // The solid trails end at the playhead, even when the projected route extends
@@ -149,7 +152,7 @@ export function frameCamera(preview,frame) {
   const camera=defaultCamera(),option=preview?.option;
   if (!option) return camera;
   const points=(option.path ?? []).flatMap(s=>[s.car,s.ball]).filter(valid);
-  if (!points.length && frame) {
+  if ((!points.length || option.flight) && frame) {
     const car=frame.cars.find(c=>c.id===preview.point?.playerId);
     if (valid(car?.p)) points.push(car.p);
     if (valid(frame.ball)) points.push(frame.ball);
@@ -166,7 +169,7 @@ export function frameCamera(preview,frame) {
     const [x,y]=project(point);
     extent=Math.max(extent,Math.abs(x/aspect-.5),Math.abs(y-.5));
   }
-  camera.zoom=clamp(.34/Math.max(.01,extent),1,option.contactAt!=null ? 5 : 2.5);
+  camera.zoom=clamp(.34/Math.max(.01,extent),1,option.flight || option.contactAt!=null ? 5 : 2.5);
   return camera;
 }
 
@@ -252,7 +255,10 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
       ctx.strokeStyle=ink;ctx.lineWidth=2;ctx.stroke();ctx.fillStyle=color;ctx.fill();return;
     }
   }
-  const option=preview?.option,steps=option?.path ?? [];
+  const option=preview?.option,steps=option?.path ?? [],flight=option?.flight;
+  // A forecast keeps the real cars and ball at the decision. The animated
+  // outlines run on a separate clock, including during single-frame scrubs.
+  const projectedTime=preview?.clock ?? time;
   const target=valid(option?.target?.p) && project(option.target.p);
   const touch=Number.isFinite(option?.contactAt) && projectedFrame(steps,option.contactAt)?.ball;
   const hit=valid(touch) && project(touch);
@@ -273,7 +279,30 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
       finish();
     }
   }
-  const radius=10*marker;
+  const radius=10*marker,landmarks=[];
+  for (const mark of flight?.marks ?? []) {
+    const [x,y]=project(mark.p),bounce=mark.kind==="bounce";
+    const color=bounce ? modelBall : model,r=bounce ? radius*.44 : radius;
+    if (camera && mark.p[2]>180) {
+      ctx.setLineDash([3,4]);
+      path([mark.p,[mark.p[0],mark.p[1],0]],color+"99",1.4);
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    if (mark.kind==="launch") {
+      ctx.moveTo(x-r,y);ctx.lineTo(x,y-r);ctx.lineTo(x+r,y);
+      ctx.moveTo(x-r,y+r*.6);ctx.lineTo(x,y-r*.4);ctx.lineTo(x+r,y+r*.6);
+    } else ctx.arc(x,y,r,0,2*Math.PI);
+    if (bounce) {ctx.fillStyle=ink;ctx.fill();}
+    ctx.strokeStyle=ink;ctx.lineWidth=4;ctx.stroke();
+    ctx.strokeStyle=color;ctx.lineWidth=2;ctx.stroke();
+    if (bounce) {
+      ctx.beginPath();ctx.arc(x,y,2,0,2*Math.PI);ctx.fillStyle=color;ctx.fill();
+    }
+    const label={x,y,name:mark.label+" "+flightTime(mark.t),color,marker:true};
+    if (bounce) labels.push(label);else labels.unshift(label);
+    landmarks.push([x,y]);
+  }
   if (target && (!hit || Math.hypot(hit[0]-target[0],hit[1]-target[1])>1.8*radius)) {
     const [x,y]=target;
     ctx.beginPath();ctx.arc(x,y,radius,0,2*Math.PI);
@@ -289,7 +318,7 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
     ctx.beginPath();ctx.moveTo(x,y-radius);ctx.lineTo(x+radius,y);ctx.lineTo(x,y+radius);ctx.lineTo(x-radius,y);ctx.closePath();
     ctx.strokeStyle=ink;ctx.lineWidth=4;ctx.stroke();
     ctx.strokeStyle=modelBall;ctx.lineWidth=2;ctx.stroke();
-    labels.unshift({x,y,name:"Touch +"+((option.contactAt-steps[0].t)/1000).toFixed(1)+" s",color:modelBall,marker:true});
+    labels.unshift({x,y,name:"Touch "+flightTime(option.contactAt-steps[0].t),color:modelBall,marker:true});
   }
   for (const car of frame?.cars ?? []) {
     if (!valid(car.p)) continue;
@@ -298,7 +327,7 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
       linked:player?.linked,focus:car.id===focusId && player?.linked});
   }
   if (valid(frame?.ball)) items.push({p:frame.ball,color:ballColor,ball:true});
-  const predicted=steps.length && projectedFrame(steps,time);
+  const predicted=steps.length && projectedFrame(steps,projectedTime);
   if (valid(predicted?.car)) items.push({p:predicted.car,color:model,modeled:true});
   if (valid(predicted?.ball)) items.push({p:predicted.ball,color:modelBall,modeled:true,ball:true});
   items.forEach(item=>{item.screen=project(item.p);});
@@ -323,9 +352,10 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
   }
   ctx.font="600 "+font+"px Inter, sans-serif";ctx.textAlign="start";ctx.textBaseline="middle";
   if (steps.length>=2) {
-    const span=steps.at(-1).t-steps[0].t,elapsed=clamp(time-steps[0].t,0,span);
+    const span=steps.at(-1).t-steps[0].t,elapsed=clamp(projectedTime-steps[0].t,0,span);
     if (span>0) {
-      const clock="Preview  "+(elapsed/1000).toFixed(1)+" / "+(span/1000).toFixed(1)+" s";
+      const clock=flight ? (flight.untouched ? "No touch  " : "Simulation  ")+flightTime(elapsed)
+        : "Preview  "+(elapsed/1000).toFixed(1)+" / "+(span/1000).toFixed(1)+" s";
       const width=ctx.measureText(clock).width+16;
       ctx.fillStyle=ink+"e8";ctx.fillRect(6,6,width,21);
       ctx.fillStyle=model;ctx.fillText(clock,14,16);
@@ -333,7 +363,7 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
       occupied.push({left:6,right:6+width,y:17,gap:20});
     }
   }
-  for (const mark of [target,hit]) if (mark)
+  for (const mark of [target,hit,...landmarks]) if (mark)
     occupied.push({left:mark[0]-radius-4,right:mark[0]+radius+4,y:mark[1],gap:radius+halfLabel+1});
   for (const label of labels) {
     if (label.x<0 || label.y<0 || label.x>w || label.y>h) continue;

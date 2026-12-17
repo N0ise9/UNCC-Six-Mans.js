@@ -23,7 +23,7 @@ type Choice =
 type Outcome = "teamGoal" | "opponentGoal" | "teamShot" | "opponentShot" |
   "ballAdvanced" | "ballRetreated" | "similarTerritory" | "unobserved";
 export type ReviewableClip = {
-  review?: Pick<WalkthroughSuggestion, "coach" | "options" | "sequence">;
+  review?: Pick<WalkthroughSuggestion, "coach" | "options" | "sequence" | "forecast">;
   t: number;
   evidence: Situation["evidence"];
 };

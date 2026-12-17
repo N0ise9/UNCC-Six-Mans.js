@@ -140,16 +140,34 @@ function coachedMatch() {
       outcome:i ? "Check who can reach the longer touch." : "Stay within reach of the ball."};
   });
   carry.insight={alternatives:carry.options.map(o=>({action:o.label,detail:o.outcome})),forecast:"An opponent may turn back."};
-  return {...recordings[6],frames,sampleMs:1000,standardPitch:true,pads:[],events:[{t:51000,label:"Shot",playerId:"one"}],
+  function forecast(i) {
+    const jump=i===24,start=frames[i],arrival={t:500,p:[120,start.ball[1]+400,jump ? 190 : 105]},
+      bounce={t:1200,p:[500,start.ball[1]+1200,93]};
+    const path=[{t:0,p:start.ball},arrival,bounce,{t:1800,p:[840,start.ball[1]+1500,120]}];
+    return {source:"estimated",cue:"Arrive before it bounces.",path,meet:{...arrival,who:"you"},
+      bounces:[{...bounce,surface:"ground"}],
+      play:{label:"Push it wide",launchAt:jump ? 250 : undefined,contactAt:500,
+        path:[...path.slice(0,2),{t:1800,p:[1600,start.ball[1]+1450,260]}],
+        car:[{t:0,p:start.cars[0].p},{t:250,p:[40,arrival.p[1]-400,17]},
+          {t:500,p:[80,arrival.p[1]-130,jump ? 115 : 17]},{t:1800,p:[1300,start.ball[1]+1290,17]}]}};
+  }
+  return {...recordings[6],frames,sampleMs:1000,standardPitch:true,pads:[],
+    events:[{t:23400,label:"Touch",playerId:"near"},{t:51000,label:"Shot",playerId:"one"}],
+    liveReads:[{playerId:"one",moments:[
+      {t:22000,title:"Take the space",action:"Carry it upfield.",why:"The nearest opponent turned away.",
+        watch:"Watch for the second challenger.",forecast:forecast(22)},
+      {t:23000,title:"Get wide",action:"Steer toward the wall.",why:"Your teammate came across.",watch:"Look behind."},
+      {t:24000,title:"Shield the ball",action:"Keep the ball close.",why:"Pressure is coming.",watch:"Check the gap.",forecast:forecast(24)},
+    ]}],
     training:{sampled:72,comparisons:3,fitted:48,heldOut:24,decisions:145},
     proExamples:[{t:22000,playerId:"one",role:"first",scenario:"onBall",choice:"release",common:"keepClose",count:14,total:17},
       {t:36000,playerId:"one",role:"first",scenario:"onBall",choice:"keepClose",common:"keepClose",count:18,total:22}],
     players:[{id:"one",name:"Finisher",team:0,linked:true},{id:"two",name:"Keeper",team:0,linked:true},
       {id:"near",team:1,linked:false},{id:"far",team:1,linked:false}],
-    suggestions:[marker(22000,"Turn upfield"),carry],
+    suggestions:[{...marker(22000,"Turn upfield"),forecast:forecast(22)},carry],
     roleAnalysis:[{playerId:"one",groups:[{role:"first",scenario:"onBall",opportunities:1,choices:{advancedWithBall:1},
       examples:[{t:27000,roleWorkup,choice:"advancedWithBall",outcome:"ballAdvanced",outcomeMs:1800,
-        review:{coach:marker(27000,"Use the inside lane").coach,options:[]}}]}]}]};
+        review:{coach:marker(27000,"Use the inside lane").coach,forecast:{...forecast(27),play:undefined},options:[]}}]}]}]};
 }
 
 function walkthroughFixture(item) {
@@ -664,8 +682,61 @@ async function check(expectedTeams) {
       document.documentElement.scrollWidth<=innerWidth,"maps and coaching share the desktop view and stack on smaller screens");
     verify(walk("prev").disabled && !walk("next").disabled && walk("seek").value==="22000" &&
       walk("coaching-title").textContent==="Turn upfield","open on the selected player's first coached decision");
+    verify(!walk("flight").hidden && walk("flight-cue").textContent.includes("Arrive before") &&
+      walk("flight-cue").textContent.includes("estimated") && walk("play").textContent==="Play simulation" &&
+      walk("flight-marks").innerText.includes("Touch +0.5 s") && walk("read-title").innerText==="Turn upfield" &&
+      walk("notebook").innerText.split("Take one touch up the right side.").length===2 && walk("read-show").hidden,
+      "the decision shows a timed forecast and one recommendation shared with the current read");
+    const beforeFlight=[walk("top").toDataURL(),walk("3d").toDataURL()];
+    walk("flight-marks").querySelector("button").click();
+    verify(walk("flight-clock").textContent==="0.50 / 1.80 s" && walk("seek").value==="22000" &&
+      walk("flight-cue").textContent.includes("sideways") &&
+      beforeFlight[0]!==walk("top").toDataURL() && beforeFlight[1]!==walk("3d").toDataURL(),
+      "jump to a simulated touch on both maps without revealing later recorded frames");
+    change(walk("speed"),"0.5");
+    withPlayback(step=>{
+      step(1000);
+      verify(walk("flight-seek").value==="1000" && walk("seek").value==="22000","simulation follows playback speed");
+      step(3500);
+      verify(walk("play").textContent==="Replay simulation" && walk("flight-seek").value==="1800",
+        "simulation stops at the end of its forecast");
+    });
+    change(walk("speed"),"1");
+    withPlayback(step=>{
+      step(1250);
+      verify(walk("legend").textContent.includes("Ball if untouched") && walk("flight-marks").textContent.includes("Ground +1.2 s") &&
+        walk("flight-marks").textContent.includes("You +0.5 s") && !walk("legend").textContent.includes("Projected car") &&
+        document.documentElement.scrollWidth<=innerWidth,"untouched path shows a possible arrival and bounce on narrow and wide screens");
+    },walk("options").querySelectorAll("button")[1]);
+    walk("flight-seek").value="300";walk("flight-seek").dispatchEvent(new Event("input"));
+    verify(walk("flight-clock").textContent==="0.30 / 1.80 s" && walk("seek").value==="22000","scrub just the forecast");
+    withPlayback(step=>{
+      step(990);
+      verify(walk("flight").hidden && walk("read-title").innerText==="Turn upfield","the next read never appears early");
+      step(1010);
+      verify(walk("read-title").innerText==="Get wide" && walk("read-show").hidden,"playback follows the selected player's current situation");
+      step(1400);
+      verify(!walk("read-title").innerText && walk("read-action").innerText.includes("enough information"),
+        "a recorded touch ends a read even before the next sample");
+    },walk("original"));
+    walk("seek").value="24500";walk("seek").dispatchEvent(new Event("input"));
+    verify(walk("read-title").innerText==="Shield the ball" && !walk("read-show").hidden && !walk("moment").value,
+      "a player can review play between selected highlights");
+    walk("read-show").click();
+    verify(!walk("flight").hidden && walk("seek").value==="24000" && walk("preview-option").options.length===2 &&
+      walk("read-show").getAttribute("aria-pressed")==="true","inspect a read from its exact sample time");
+    walk("flight-marks").querySelector("button").click();
+    verify(walk("flight-marks").querySelector('[aria-current="true"]').textContent==="Jump +0.25 s" &&
+      walk("flight-seek").value==="250","a jump marker locates takeoff on the same timeline as the touch");
+    withPlayback(step=>{
+      step(1100);
+      verify(walk("flight").hidden && walk("seek").value==="25100" && !walk("read-title").innerText,
+        "return from a live simulation to the recording, expiring stale advice");
+    },walk("original"));
+    change(walk("moment"),"c0");
     walk("next").click();
-    verify(walk("seek").value==="27000" && walk("coaching-title").textContent==="Use the inside lane",
+    verify(walk("seek").value==="27000" && walk("coaching-title").textContent==="Use the inside lane" &&
+      !walk("flight").hidden && walk("legend").textContent.includes("Ball if untouched"),
       "measured examples are included in the same chronological navigation");
     walk("next").click();
     const atCarry=()=>walk("moment").value==="c1" && walk("coaching-title").textContent==="Use the space on the right";
@@ -674,7 +745,7 @@ async function check(expectedTeams) {
       walk("observed").innerText.split("You kept the ball close.").length===2 && !walk("role-tip").textContent &&
       !walk("analysis").open && walk("history-note").textContent.includes("5 earlier plays") &&
       !walk("insight").querySelector("dl"),"one cue, observation and replay check with evidence available on demand");
-    verify(walk("play").textContent==="Play" && walk("legend").textContent.includes("Projected car") &&
+    verify(walk("flight").hidden && walk("play").textContent==="Play" && walk("legend").textContent.includes("Projected car") &&
       walk("legend").textContent.includes("Projected ball") && walk("legend").textContent.includes("Possible touch"),
       "the first illustrated route is visible on selection without starting playback");
     const views=()=>[walk("top").toDataURL(),walk("3d").toDataURL()];
@@ -711,6 +782,7 @@ async function check(expectedTeams) {
       walk("map-preview").hidden && walk("coaching-title").textContent.includes("Protect the center"),
       "an alternate role does not inherit the personalized plan or preview");
     change(walk("role-choice"),"");change(walk("report-player"),"two");
+    verify(walk("read").hidden && walk("flight").hidden,"no prediction or live coaching leaks to the next player");
     verify(!walk("action").textContent && !walk("observed").textContent && !walk("history-note").textContent &&
       !walk("options").childElementCount && !walk("coach-marks").childElementCount && walk("film").hidden,
       "switching player clears personalized text and map actions together");

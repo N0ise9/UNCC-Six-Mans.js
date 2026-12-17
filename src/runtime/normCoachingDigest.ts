@@ -101,6 +101,16 @@ function inspectMoment(report: Report, frames: WalkthroughCoachFrame[], events: 
   const frame = frames[index];
   const roster = new Map(report.players.map(p => [p.id, p]));
   const context = reviewContext(frame, roster, player.id, player.team, teamSize);
+  const instant = report.liveReads?.find(r => r.playerId === player.id)?.moments.find(m => m.t === frame.t);
+  if (instant && !events.some(e => e.t > frame.t && e.t <= target && /touch|shot/i.test(e.label)) &&
+    !report.touchQuality.some(row => row.touches.some(h => h.t > frame.t && h.t <= target))) {
+    const { action, why, title, watch, forecast } = instant;
+    return {
+      coach: { action, checkpoint: watch, title, why }, context, detail: why,
+      ...(forecast && { insight: { forecast: forecast.cue } }),
+      kind: "decision", options: [], playerId: player.id, t: frame.t, title,
+    };
+  }
   const role = context?.role;
   if (!role) return;
   const play = measuredPlay(frames, events, roster, teamSize, sampleMs);

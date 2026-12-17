@@ -262,6 +262,17 @@
                 <canvas id="walk-3d" role="img" tabindex="0" aria-label="Interactive 3D field at the playhead" aria-describedby="walk-camera-hint"></canvas></figure>
               <p id="walk-camera-hint" class="caption">Drag the 3D map or use the arrow keys to orbit or pan. Use + and − to zoom.</p>
             </div>
+            <section id="walk-flight" aria-label="Ball prediction" hidden>
+              <div class="walk-flight-time">
+                <label for="walk-flight-seek" id="walk-flight-title">Simulation</label>
+                <input type="range" id="walk-flight-seek" min="0" step="1" value="0" aria-describedby="walk-flight-cue">
+                <output for="walk-flight-seek" id="walk-flight-clock" aria-live="off"></output>
+              </div>
+              <div class="walk-flight-read">
+                <p id="walk-flight-cue"></p>
+                <div id="walk-flight-marks" role="group" aria-label="Jump to a predicted moment"></div>
+              </div>
+            </section>
             <div id="walk-legend" class="walk-legend" aria-label="Map legend"></div>
             <p id="walk-coverage" class="caption"></p>
             <p id="walk-gap" class="caption"></p>
@@ -291,6 +302,20 @@
                 <label for="walk-report-player">Coaching for<select id="walk-report-player"></select></label>
                 <output id="walk-role-now" for="walk-report-player walk-seek" aria-label="Detected role at playhead" aria-live="off"></output>
               </div>
+              <section id="walk-read" aria-label="What I’d do now" aria-live="off" hidden>
+                <div class="walk-read-head">
+                  <h4>What I’d do now</h4>
+                  <span id="walk-read-time"></span>
+                  <button type="button" id="walk-read-show" aria-controls="walk-top walk-3d" hidden>Show on maps</button>
+                </div>
+                <h3 id="walk-read-title" tabindex="-1"></h3>
+                <p id="walk-read-action"></p>
+                <details id="walk-read-detail">
+                  <summary>Why and what to watch</summary>
+                  <p id="walk-read-why"></p>
+                  <p id="walk-read-watch"></p>
+                </details>
+              </section>
               <div class="walk-navigator" id="walk-navigator">
                 <button type="button" id="walk-prev" aria-label="Previous coaching point">‹</button>
                 <label for="walk-moment"><span id="walk-moment-label">Jump to a moment</span><select id="walk-moment"></select></label>

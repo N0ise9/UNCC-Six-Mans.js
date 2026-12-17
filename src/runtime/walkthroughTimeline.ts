@@ -1,5 +1,5 @@
 import { object, type PlayerContext } from "../services/companionProtocol";
-import { type CoachEvent, type CoachFrame, isSide, type Side } from "./analyticsCoachIndex";
+import { ballMotion, type CoachEvent, type CoachFrame, isSide, type Side } from "./analyticsCoachIndex";
 import { standardArenas } from "./analyticsField";
 import { analyzeWalkthrough, type WalkthroughCoachFrame } from "./walkthroughCoaching";
 import { WalkthroughTouches } from "./walkthroughTouches";
@@ -17,11 +17,14 @@ import { attachDecisionStates } from "./walkthroughOutcomes";
 type Point = [number, number, number | null];
 type Car = WalkthroughCoachFrame["cars"][number];
 type Player = { id: string; name: string; team: Side | null; linked: boolean; tracked: boolean };
-type Frame = { t: number; ball: Point | null; cars: Car[]; cut?: true };
+type Motion = Pick<WalkthroughCoachFrame, "ballVelocity" | "ballSpin" | "ballLeadIn">;
+type Frame = Motion & { t: number; ball: Point | null; cars: Car[]; cut?: true };
 type Marker = { t: number; label: string; playerId?: string };
 type Pad = { x: number; y: number; large: boolean };
 type Context = Omit<PlayerContext, "gameKey" | "source">;
-type Bucket = {
+type Bucket = Motion & {
+  personalAt?: number;
+  readings?: (Motion & { t: number; ball: Point; scope: string })[];
   cars: Map<string, Car>;
   ball: Point | null;
   cut: boolean;
@@ -185,7 +188,25 @@ export class WalkthroughTimeline {
     if (segmentChange) frame.cut = true;
     if (f.segment !== undefined) this.segment.set(scope, f.segment);
     if (f.car && !(secondary && frame.cars.has(id))) frame.cars.set(id, carAt(id, [...f.car, f.carZ ?? null], f.boost));
-    if (f.ball && !(secondary && frame.ball)) frame.ball = [...f.ball, f.ballZ ?? null];
+    const tick = Math.round(t / this.sampleMs) * this.sampleMs;
+    if (f.ball && !(secondary && frame.ball)) {
+      const point: Point = [...f.ball, f.ballZ ?? null];
+      if (!(frame.context && frame.ball) && (frame.personalAt == null ||
+          (frame.personalAt > tick ? t < frame.personalAt : t <= tick && t >= frame.personalAt))) {
+        frame.personalAt = t;
+        frame.ball = point;
+        frame.ballVelocity = t <= tick ? f.ballVelocity : undefined;
+        frame.ballSpin = t <= tick ? f.ballSpin : undefined;
+      }
+      // The whole-field context is often sampled at 1 Hz. Retain earlier
+      // ball measurements in this bucket even if the last sample is later
+      // than the context tick. These observations never leave the bot.
+      if (!secondary && f.source === "replay" && this.sampleMs === 1000 && f.ballZ != null &&
+        t <= tick) {
+        (frame.readings ??= []).push({ ball: point, ballSpin: f.ballSpin, ballVelocity: f.ballVelocity,
+          scope, t });
+      }
+    }
   }
   coachEvent(t: number, e: CoachEvent, id: string, scope = id, hideMarker = false, secondary = false) {
     if (t >= 0 && t <= this.durationMs) this.touches.event(Math.round(t), e, id, scope);
@@ -261,7 +282,19 @@ export class WalkthroughTimeline {
       frame.cars.set(id, carAt(id, own, f.self.car?.Boost, f.self.car));
     if (f.self.car) this.counters(t, scope + "/self", f.self.car, f.selfTeam, id, scope, secondary);
     const ball = position(f.ball);
-    if (ball && !(secondary && frame.ball)) frame.ball = ball;
+    if (ball && !(secondary && frame.ball)) {
+      // Position-only context can be sampled at another instant. Never
+      // attach a velocity from a different ball position to that instant.
+      const tick = Math.round(t / this.sampleMs) * this.sampleMs;
+      const past = frame.readings?.filter(r => r.scope === scope && r.t <= tick) ?? [];
+      const same = past.findLast(r => tick - r.t <= 80 && ball.every((v, axis) => v === r.ball[axis]));
+      frame.ballVelocity = same?.ballVelocity;
+      frame.ballSpin = same?.ballSpin;
+      const lead = past.filter(r => tick - r.t >= 140 && tick - r.t <= 500)
+        .map(r => ({ ball: r.ball, t: r.t }));
+      frame.ballLeadIn = lead.length ? lead : undefined;
+      frame.ball = ball;
+    }
     let friendly = 1, opposing = 0;
     for (const [side, cars] of [
       [f.selfTeam, f.teammates],
@@ -317,7 +350,10 @@ export class WalkthroughTimeline {
     const p = position(data.Location) ?? position(data.Position);
     if (p && data.bDemolished !== true && data.bHasCar !== false) frame.cars.set(id, carAt(id, p, data.Boost, data));
     const ball = position(game.BallLocation);
-    if (ball) frame.ball = ball;
+    if (ball) {
+      frame.ball = ball;
+      Object.assign(frame, ballMotion(game));
+    }
     this.counters(t, scope + "/" + id, data, team, linked ? id : undefined, scope, false, id);
     for (const [key, side] of [
       ["blueScore", 0],
@@ -370,6 +406,9 @@ export class WalkthroughTimeline {
       }
       frames.push({
         ball: b.ball,
+        ...(b.ballVelocity && { ballVelocity: b.ballVelocity }),
+        ...(b.ballSpin && { ballSpin: b.ballSpin }),
+        ...(b.ballLeadIn && { ballLeadIn: b.ballLeadIn }),
         cars,
         t,
         ...(b.cut || (frames.length && t - last > this.sampleMs * 2) ? { cut: true as const } : {}),
@@ -454,7 +493,8 @@ export class WalkthroughTimeline {
       events,
       // Full motion is needed only while analysing the recording. Keep the
       // original compact playback format for the relay and older clients.
-      frames: frames.map(f => ({ ...f, cars: f.cars.map(({ id, p, boost }) =>
+      frames: frames.map(f => ({ ball: f.ball, t: f.t, ...(f.cut && { cut: f.cut }),
+        cars: f.cars.map(({ id, p, boost }) =>
         boost === undefined ? { id, p } : { boost, id, p }) })),
       lastBack,
       pads: standard ? standardPads : [...this.observedPads.values()],

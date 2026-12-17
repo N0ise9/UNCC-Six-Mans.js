@@ -16,6 +16,8 @@ export type CoachFrame = {
   ball?: XY;
   carZ?: number;
   ballZ?: number;
+  ballVelocity?: [number, number, number];
+  ballSpin?: [number, number, number];
   boost?: number;
   clock?: number;
   ot?: boolean;
@@ -65,13 +67,27 @@ function xy(v: unknown): XY | undefined {
     return;
   return [Math.round(v.X), Math.round(v.Y)];
 }
+export function ballMotion(game: Record<string, unknown>) {
+  function vector(v: unknown, limit: number, scale: number): [number, number, number] | undefined {
+    if (!object(v)) return;
+    const { X: x, Y: y, Z: z } = v;
+    if (typeof x !== "number" || typeof y !== "number" || typeof z !== "number" ||
+      !(Math.hypot(x, y, z) <= limit)) return;
+    return [Math.round(x * scale) / scale, Math.round(y * scale) / scale, Math.round(z * scale) / scale];
+  }
+  const ballVelocity = vector(game.BallVelocity, 6010, 1);
+  const ballSpin = vector(game.BallAngularVelocity, 6.1, 100);
+  return { ballSpin, ballVelocity };
+}
+
 function putFrame(target: Observations, slot: number, frame: CoachFrame) {
   const old = target.frames[slot];
   const enriched =
     old &&
     old.seq === frame.seq &&
     old.at === frame.at &&
-    ((old.carZ === undefined && frame.carZ !== undefined) || (old.ballZ === undefined && frame.ballZ !== undefined));
+    ((old.carZ === undefined && frame.carZ !== undefined) || (old.ballZ === undefined && frame.ballZ !== undefined) ||
+      (!old.ballVelocity && frame.ballVelocity));
   const newest = !old || old.seq < frame.seq || enriched ? frame : old;
   if (old && (old.barrier || frame.barrier || frame.side !== old.side || frame.segment !== old.segment))
     newest.barrier = true;
@@ -127,6 +143,7 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       const ball = game.BallLocation;
       frame.ball = xy(ball);
       if (frame.ball && object(ball) && typeof ball.Z === "number") frame.ballZ = Math.round(ball.Z);
+      if (frame.ball && frame.ballZ !== undefined) Object.assign(frame, ballMotion(game));
     }
     if (
       !arena ||

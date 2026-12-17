@@ -10,6 +10,7 @@ import { illustrateDecisions } from "./walkthroughIllustrations";
 import { reviewSequences } from "./walkthroughSequences";
 import type { Situation } from "./walkthroughSituation";
 import type { TouchReview } from "./walkthroughTouches";
+import type { LiveRead } from "./walkthroughPlayForecast";
 
 export type DecisionCoach = {
   title: string;
@@ -216,7 +217,7 @@ function touchCheck(note: Note, coach: DecisionCoach, after: Field | undefined, 
 }
 
 export function coachDecisions(players: Player[], frames: Frame[], events: Event[], size: number | null,
-  sampleMs: number, notes: Note[], touches: TouchReview[] = []) {
+  sampleMs: number, notes: Note[], touches: TouchReview[] = [], reads: LiveRead[] = []) {
   if (!validRoleSize(size) || sampleMs <= 0 || sampleMs > 1000) return;
   const roster = new Map(players.map(p => [p.id, p]));
   const play = measuredPlay(frames, events, roster, size, sampleMs);
@@ -234,10 +235,23 @@ export function coachDecisions(players: Player[], frames: Frame[], events: Event
     if (!prior || !now) continue;
     const scene = play.at(i, id, side, touches.find(r => r.playerId === id)?.touches, true);
     const sign = side ? -1 : 1;
-    const coach = plan(note, prior, now, sign, dt, scene);
-    if (!coach) continue;
+    const moment = reads.find(r => r.playerId === id)?.moments.find(m => m.t === note.t);
+    let coach = plan(note, prior, now, sign, dt, scene);
     const role = note.context?.role;
     const topic = note.tactic ?? note.decision ?? (role && note.roleWorkup?.[role]?.decision);
+    // An execution review measures an already chosen manoeuvre. Keep its
+    // recorded comparison separate from the live decision at the same time.
+    if (moment && note.kind === "decision" && (moment.forecast || !coach)) {
+      coach = { action: moment.action, checkpoint: moment.watch, title: moment.title, why: moment.why };
+      note.title = moment.title;
+      if (moment.forecast) {
+        note.forecast = moment.forecast;
+        // Only compare the older soft and hard touch previews when the
+        // moving-ball read still recommends keeping possession.
+        if (topic !== "control" || moment.approach !== "carry" || moment.forecast.play) note.options = [];
+      }
+    }
+    if (!coach) continue;
     if (topic) {
       const key = JSON.stringify([id, role, topic]);
       const last = previous.get(key);
@@ -250,14 +264,15 @@ export function coachDecisions(players: Player[], frames: Frame[], events: Event
     if (next && frames[k].t - note.t >= 450) {
       coach.observed = response(now, next, sign, frames[k].t - note.t, note, scene);
     }
-    if (scene.space && topic === "control") touchCheck(note, coach, next, frames[k].t);
+    if (scene.space && topic === "control" && !note.forecast) touchCheck(note, coach, next, frames[k].t);
     note.coach = coach;
   }
 }
 
 // Reuse the main review for an exact marker. Additional role and last-back
 // examples get the same checks without becoming extra learning observations.
-export function illustrateReview(report: ReturnType<WalkthroughTimeline["finish"]>, frames: Frame[], events: Event[]) {
+export function illustrateReview(report: ReturnType<WalkthroughTimeline["finish"]>, frames: Frame[], events: Event[],
+  reads: LiveRead[] = []) {
   const { players, teamSize, sampleMs, suggestions, touchQuality, roleAnalysis, lastBack } = report;
   if (!validRoleSize(teamSize) || sampleMs <= 0 || sampleMs > 1000) return;
   const roster = new Map(players.map(p => [p.id, p]));
@@ -283,8 +298,8 @@ export function illustrateReview(report: ReturnType<WalkthroughTimeline["finish"
   const extras = [...clips.values()];
   if (extras.length) reviewSequences(players, frames, events, teamSize, sampleMs, [], extras, false);
   illustrateDecisions(players, frames, events, teamSize, sampleMs, [...suggestions, ...extras]);
-  coachDecisions(players, frames, events, teamSize, sampleMs, suggestions, touchQuality);
-  if (extras.length) coachDecisions(players, frames, events, teamSize, sampleMs, extras, touchQuality);
-  for (const [clip, { coach, options, sequence }] of clips)
-    if (coach || options.length) clip.review = { coach, options, sequence };
+  coachDecisions(players, frames, events, teamSize, sampleMs, suggestions, touchQuality, reads);
+  if (extras.length) coachDecisions(players, frames, events, teamSize, sampleMs, extras, touchQuality, reads);
+  for (const [clip, { coach, forecast, options, sequence }] of clips)
+    if (coach || options.length) clip.review = { coach, forecast, options, sequence };
 }

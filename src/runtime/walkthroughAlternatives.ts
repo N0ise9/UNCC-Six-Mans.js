@@ -212,7 +212,8 @@ const actions = {
 
 export function reviewAlternatives(history: LearnedGame[], report: Report, frames: Frame[], current: MatchSample[],
   reference?: Pick<ReturnType<typeof proReference>, "compare" | "forecast">,
-  audience: "analytics" | "chat" = "analytics", onBenchmark?: () => void) {
+  audience: "analytics" | "chat" = "analytics", onBenchmark?: () => void,
+  useMotion?: (predict: ReturnType<typeof fitMotion>["predict"]) => void) {
   const groupLabel = audience === "chat" ? "high-level matches" : undefined;
   const { teamSize: size, players, sampleMs, events, suggestions } = report;
   const validation = new Map<string, string>();
@@ -224,6 +225,7 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
     const sample = g.samples.find(s => s.motion?.size === size);
     return sample?.motion ? [sample.motion] : [];
   }));
+  if (motion.metrics.validatedContexts) useMotion?.(motion.predict);
   const short = fitOutcomes(games, false), long = fitOutcomes(games, true);
   const { at, linked } = measuredPlay(frames, events, roster, size, sampleMs);
   const indexes = new Map(frames.map((f, i) => [f.t, i]));

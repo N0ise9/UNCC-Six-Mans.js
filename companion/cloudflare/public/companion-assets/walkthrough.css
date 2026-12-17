@@ -57,6 +57,19 @@
 .walk-perspective label {flex:1 1 12rem}
 .walk-perspective label select {flex:1}
 .walk-notebook #walk-role-now {font-size:.76rem}
+#walk-read {margin-top:.7rem;padding:.65rem .75rem .72rem;background:#11231f;border:1px solid #34524a;border-radius:.45rem}
+.walk-read-head {display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .5rem;min-height:2rem}
+.walk-read-head h4 {font-size:.82rem;color:var(--sky);margin:0}
+#walk-read-time {font-size:.77rem;font-variant-numeric:tabular-nums;color:var(--muted)}
+#walk-read-show {margin-left:auto;font-size:.76rem;min-height:2rem;padding:.24rem .48rem;color:var(--sky);border-color:#486760;background:transparent}
+#walk-read-show:is([aria-pressed=true],:hover) {border-color:var(--sky);background:#213a35}
+#walk-read-title {margin:.3rem 0 .1rem;font-size:1.45rem;line-height:1.12}
+#walk-read p {font-size:.88rem;line-height:1.45}
+#walk-read-detail {margin-top:.48rem;border:0}
+#walk-read-detail summary {color:var(--sky);font-size:.77rem;font-weight:600;padding:0;cursor:pointer}
+#walk-read-detail p {font-size:.81rem;margin-top:.38rem;color:var(--muted)}
+.walk-shared-read #walk-coaching-title,.walk-shared-read #walk-instruction {display:none}
+.walk-shared-read #walk-coach-note {margin-bottom:.75rem}
 .walk-navigator {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:end;gap:.45rem;margin-top:.68rem}
 .walk-navigator button {padding:0;min-width:2.35rem;font-size:1.45rem}
 .walk-navigator button:disabled,#walk-film button:disabled {opacity:.45;cursor:default}
@@ -102,6 +115,24 @@
 .walk-studio .walk-legend {gap:.3rem .85rem}
 .walk-studio .walk-legend .ball-route {border:2px dashed #d7aeff;background:none}
 .walk-studio .walk-legend .contact {background:#d7aeff;border-radius:0;transform:rotate(45deg);width:.5rem;height:.5rem}
+#walk-flight {margin-top:.5rem;background:#201e29;border:1px solid #484052;border-radius:.45rem;padding:.48rem .75rem}
+.walk-flight-time,.walk-flight-read,#walk-flight-marks {display:flex;align-items:center;gap:.38rem .65rem}
+.walk-flight-time {color:#e1c4ff;font-size:.8rem;font-weight:650}
+#walk-flight-clock {white-space:nowrap;font-variant-numeric:tabular-nums}
+#walk-flight-seek {appearance:auto;flex:1;min-width:3rem;height:1.45rem;accent-color:#d7aeff;margin:0;cursor:pointer}
+.walk-flight-read,#walk-flight-marks {flex-wrap:wrap}
+#walk-flight-cue {color:#e4dfea;font-size:.81rem;flex:1 1 16rem;overflow-wrap:anywhere}
+#walk-flight-marks:empty {display:none}
+#walk-flight-marks {gap:.32rem}
+#walk-flight-marks button {background:#2a2635;border-color:#584d69;color:#ebdcfa;min-height:2rem;padding:.23rem .5rem;font-size:.77rem;font-variant-numeric:tabular-nums}
+#walk-flight-marks button:hover {border-color:#d7aeff}
+#walk-flight-marks [aria-current=true] {border-color:#d7aeff;background:#443259}
+.walk-studio .walk-legend .bounce {background:#15131a;border:2px solid #d7aeff}
+@media (max-width:480px) {
+  .walk-flight-time {display:grid;grid-template-columns:1fr auto;gap:0}
+  #walk-flight-seek {grid-row:2;grid-column:1/-1;width:100%;height:2rem}
+  #walk-flight-marks button {min-height:2.35rem}
+}
 .walk-notebook #walk-insight dl {grid-template-columns:repeat(2,minmax(0,1fr))}
 .walk-notebook #walk-observations {gap:.75rem}
 .walk-notebook #walk-steps button {font-size:.82rem;padding:.5rem .55rem}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultCamera, frameCamera, observedFrame, paintField, rotateCamera }
   from "../cloudflare/public/companion-assets/walkthrough-field.mjs";
+import { forecastOptions } from "../cloudflare/public/companion-assets/walkthrough-flight.mjs";
 
 const players=new Map([
   ["me",{team:0,name:"Finisher",linked:true}],
@@ -95,6 +96,81 @@ test("static references keep the car and target in the orbit view without fabric
   const {dashes,labels}=draw({overlay,camera,width:310});
   assert.equal(dashes.size,0);
   assert.deepEqual(labels,["Finisher","Cover"]);
+});
+
+const flight={
+  source:"estimated",cue:"Get there before the bounce.",
+  path:[{t:0,p:[0,-1100,93]},{t:500,p:[1000,0,250]},{t:1000,p:[2000,1100,93]},{t:1600,p:[3200,2410,180]}],
+  bounces:[{t:1000,p:[2000,1100,93],surface:"ground"}],
+  meet:{t:500,p:[1000,0,250],who:"you"},
+  play:{label:"Cut wide",contactAt:500,
+    path:[{t:500,p:[1000,0,250]},{t:1600,p:[-600,1800,630]}],
+    car:[{t:0,p:[0,-1450,17]},{t:500,p:[850,-90,150]},{t:1200,p:[900,600,17]}]},
+};
+test("the projected ball keeps its approach, branches exactly at contact and outlasts a shorter car path",()=>{
+  const [play,free]=forecastOptions({t:1000,forecast:flight});
+  assert.equal(play.flight.estimated,true);
+  assert.equal(play.contactAt,1500);
+  assert.deepEqual(play.path.map(s=>s.t),[1000,1500,2200,2600]);
+  assert.deepEqual(play.path[0].ball,free.path[0].ball);
+  assert.deepEqual(play.path[1].ball,free.path[1].ball);
+  assert.equal(play.path.at(-1).car,null);
+  assert.notDeepEqual(play.path.at(-1).ball,free.path.at(-1).ball);
+  assert.deepEqual(free.flight.marks.map(m=>[m.t,m.label]),[[500,"You"],[1000,"Ground"]]);
+  assert.deepEqual(play.flight.marks,[]);
+  const [blue]=forecastOptions({t:1000,forecast:flight},0);
+  assert.match(blue.outcome,/18 m upfield/);
+  const reversed={...flight,play:{...flight.play,path:flight.play.path.map(({p:[x,y,z],t})=>({t,p:[x,-y,z]}))}};
+  assert.equal(forecastOptions({t:1000,forecast:reversed},1)[0].outcome,blue.outcome);
+  const withGoal={...flight,goal:{t:1590,p:[0,5213,95],side:1}};
+  assert.equal(forecastOptions({t:0,forecast:withGoal})[1].flight.marks.at(-1).label,"Possible goal");
+});
+
+test("the same model clock drives both views with the recording held at the moment of the decision",()=>{
+  const point={playerId:"me",t:1000,forecast:flight};
+  const [play,free]=forecastOptions(point);
+  for (const option of [play,free]) for (const camera of [null,frameCamera({point,option},game.frames[1])]) {
+    const initial=draw({overlay:{point,option,clock:1000},camera,width:750});
+    const later=draw({overlay:{point,option,clock:1500},camera,width:750});
+    assert.deepEqual(initial.cars.slice(0,2),later.cars.slice(0,2),"recorded cars remain still");
+    assert.notDeepEqual(initial.dots.at(-1),later.dots.at(-1),"projected ball moved");
+    assert.ok(later.labels.includes(option===play ? "Simulation  +0.5 s" : "No touch  +0.5 s"));
+    assert.ok(later.labels.includes(option===play ? "Touch +0.5 s" : "You +0.5 s"));
+    assert.equal(later.dashes.has("#c8f363"),option===play);
+    assert.equal(later.labels.includes("Ground +1 s"),option===free);
+    assert.ok(!later.labels.includes("Private guest"));
+  }
+});
+
+test("timed jumps follow the car on both maps and never appear on the untouched line",()=>{
+  for (const launchAt of [0,250,750,undefined]) {
+    const point={playerId:"me",t:1000,forecast:{...flight,play:{...flight.play,launchAt}}};
+    const [option,free]=forecastOptions(point);
+    assert.ok(!free.flight.marks.some(m=>m.kind==="launch"));
+    const launch=option.flight.marks.find(m=>m.kind==="launch");
+    if (launchAt!==0 && launchAt!==250) {assert.equal(launch,undefined);continue;}
+    assert.equal(launch.t,launchAt);
+    const step=option.path.find(s=>s.t===1000+launchAt);
+    assert.deepEqual(launch.p,step.car);
+    assert.notDeepEqual(launch.p,step.ball);
+    for (const camera of [null,frameCamera({point,option})]) {
+      const map=draw({overlay:{point,option,clock:step.t},camera,width:780});
+      assert.ok(map.labels.includes("Jump +"+launchAt/1000+" s"));
+    }
+  }
+});
+
+test("malformed forecasts and older walkthroughs cannot introduce a bad overlay",()=>{
+  assert.deepEqual(forecastOptions(null),[]);
+  assert.deepEqual(forecastOptions({t:0}),[]);
+  for (const path of [null,[],[null,null],flight.path.slice(1),flight.path.toReversed(),
+    [...flight.path,{t:3001,p:[0,4000,100]}],[flight.path[0],{t:900,p:[100,600,null]}]])
+    assert.deepEqual(forecastOptions({t:20,forecast:{...flight,path}}),[]);
+  for (const play of [null,{...flight.play,car:[]},{...flight.play,contactAt:1400},{...flight.play,contactAt:320}]) {
+    const options=forecastOptions({t:20,forecast:{...flight,play}});
+    assert.equal(options.length,1);
+    assert.ok(options[0].flight.untouched);
+  }
 });
 
 test("recorded motion trails end at the playhead and stop at gaps, resets or loss of identity",()=>{

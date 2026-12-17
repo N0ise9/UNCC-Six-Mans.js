@@ -7,6 +7,7 @@ import { readSituation, type Situation } from "./walkthroughSituation";
 import { measuredPlay, phaseBoundary } from "./walkthroughMeasuredPlay";
 import type { Sequence } from "./walkthroughSequences";
 import type { DecisionCoach } from "./walkthroughDecisionCoach";
+import type { PlayForecast } from "./walkthroughPlayForecast";
 
 export { reviewContext } from "./walkthroughRoles";
 
@@ -17,6 +18,9 @@ export type WalkthroughCoachPlayer = { id: string; team: 0 | 1 | null; linked: b
 export type WalkthroughCoachFrame = {
   t: number;
   ball: WalkthroughCoachPoint | null;
+  ballVelocity?: [number, number, number];
+  ballSpin?: [number, number, number];
+  ballLeadIn?: { t: number; ball: Point }[];
   cars: { id: string; p: Point; boost?: number; v?: [number, number, number]; facing?: [number, number] }[];
   cut?: boolean;
 };
@@ -37,6 +41,7 @@ export type WalkthroughSuggestion = {
   history?: string;
   pattern?: string;
   coach?: DecisionCoach;
+  forecast?: PlayForecast;
   sequence?: Sequence;
   insight?: {
     forecast?: string;

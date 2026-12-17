@@ -1,4 +1,5 @@
 import {defaultCamera,frameCamera,observedFrame,paintField,panCamera,rotateCamera,zoomCamera} from "./walkthrough-field.mjs";
+import {flightTime,forecastOptions} from "./walkthrough-flight.mjs";
 import {dayLabel,sourceLabel,matchFinder} from "./walkthrough-library.mjs";
 
 const $=id=>document.getElementById("walk-"+id);
@@ -44,8 +45,13 @@ export function walkthroughView({loadPage,loadMatch}) {
   let filters={},profiles=[];
   const finder=matchFinder({loadPage,select:usePage,pause,matchClock,format:walkthroughFormat});
 
+  function playLabel() {
+    const flight=preview?.option.flight;
+    $("play").textContent=playing ? "Pause" : !flight ? "Play" :
+      preview.clock>=preview.point.t+flight.end ? "Replay simulation" : "Play simulation";
+  }
   function pause() {
-    playing=false;lastTick=null;cancelAnimationFrame(animation);$("play").textContent="Play";
+    playing=false;lastTick=null;cancelAnimationFrame(animation);playLabel();
   }
   function draw() {
     if (!game || !active) return;
@@ -67,7 +73,7 @@ export function walkthroughView({loadPage,loadMatch}) {
     const event=latest(game.events,t);
     const callout=event && t-event.t<2000 ? [players.get(event.playerId)?.name,event.label].filter(Boolean).join(" · ") : "";
     if ($("live-event").textContent!==callout) {$("live-event").textContent=callout;$("live-event").hidden=!callout;}
-    showLiveRole();highlightStep();
+    showLiveRole();showRead(frame);highlightStep();updateFlightTime();
     if (firstPosition) {
       const focus=$("report-player").value;
       paintField(top,null,game,players,frame,t,preview,focus);
@@ -86,22 +92,28 @@ export function walkthroughView({loadPage,loadMatch}) {
     if (!playing || !active || !game) return;
     const end=filmEnd ?? preview?.option.path.at(-1)?.t ?? game.durationMs;
     const from=t;
-    if (lastTick!==null) t=Math.min(end,t+(now-lastTick)*Number($("speed").value));
+    const delta=lastTick===null ? 0 : (now-lastTick)*Number($("speed").value);
+    if (preview?.option.flight) preview.clock=Math.min(end,preview.clock+delta);
+    else t=Math.min(end,t+delta);
     const moment=latest(coaching,t);
     const watchingPlay=currentPlay && $("sequence").open && t<=currentPlay.end;
     if (filmEnd===null && !preview && !watchingPlay && moment && moment.t>=from && moment.row!==selectedPoint) {
       selectedPoint=moment.row;selectedMoment=null;jump.value=moment.key;review();
     }
     lastTick=now;draw();
-    if (t>=end) {pause();filmEnd=null;} else animation=requestAnimationFrame(tick);
+    if ((preview?.clock ?? t)>=end) {pause();filmEnd=null;} else animation=requestAnimationFrame(tick);
   }
   function start() {
     if (!active || !game || !game.durationMs) return;
     if (playing) pause();
-    if (preview && (preview.still || !preview.option.path.length)) clearPreview();
-    if (preview && t>=preview.option.path.at(-1).t) t=preview.option.path[0].t;
-    else if (t>=game.durationMs) scrub(0);
-    playing=true;lastTick=null;$("play").textContent="Pause";
+    if (preview?.option.flight) {
+      if (preview.clock>=preview.option.path.at(-1).t) preview.clock=preview.point.t;
+    } else {
+      if (preview && (preview.still || !preview.option.path.length)) clearPreview();
+      if (preview && t>=preview.option.path.at(-1).t) t=preview.option.path[0].t;
+      else if (t>=game.durationMs) scrub(0);
+    }
+    playing=true;lastTick=null;playLabel();
     draw();animation=requestAnimationFrame(tick);
   }
   function seekTo(ms) {
@@ -113,9 +125,15 @@ export function walkthroughView({loadPage,loadMatch}) {
     const container=$("legend");container.replaceChildren();
     const entries=[["blue","Blue team"],["orange","Orange team"],["ball","Ball"]];
     if (game.pads.length) entries.push(["pad","Boost pad"]);
-    if (preview?.option.path.length) entries.push(["projected","Projected car"],["ball-route","Projected ball"]);
+    const flight=preview?.option.flight;
+    if (preview?.option.path.length) {
+      if (!flight?.untouched) entries.push(["projected","Projected car"]);
+      entries.push(["ball-route",flight?.untouched ? "Ball if untouched" : "Projected ball"]);
+    }
     if (preview?.option.contactAt!=null) entries.push(["contact","Possible touch"]);
     if (preview?.option.target) entries.push(["target",preview.option.target.label]);
+    if (flight?.marks.some(m=>m.kind==="bounce")) entries.push(["bounce","Bounce"]);
+    if (flight?.marks.some(m=>m.kind==="meet")) entries.push(["target","Possible arrival"]);
     for (const [color,name] of entries) {
       const item=document.createElement("span"),swatch=document.createElement("i");
       swatch.className=color;swatch.setAttribute("aria-hidden","true");item.append(swatch,name);container.append(item);
@@ -128,8 +146,9 @@ export function walkthroughView({loadPage,loadMatch}) {
   function clearPreview() {
     filmEnd=null;
     if (!preview) return;
+    if (preview.option.flight && playing) pause();
     if (camera.center) camera=defaultCamera();
-    preview=null;legend();review();
+    preview=null;playLabel();legend();review();
   }
   let practiceLog=null,preferredName,roleNames={};
   const corrections=new Map();
@@ -185,9 +204,50 @@ export function walkthroughView({loadPage,loadMatch}) {
     const label=roleNames.solo ?? roleName(role);
     if ($("role-now").textContent!==label) $("role-now").textContent=label;
   }
+  let livePoint=null,readStops=[];
+  function showRead(frame) {
+    const id=$("report-player").value,player=players.get(id);
+    const moments=game.standardPitch===true && player?.linked && player.tracked!==false &&
+      game.liveReads?.find(row=>row.playerId===id)?.moments;
+    const panel=$("read"),button=$("read-show");
+    const hidden=!firstPosition || !moments?.length;
+    if (panel.hidden!==hidden) panel.hidden=hidden;
+    if (hidden) {
+      if (livePoint) $("notebook").classList.remove("walk-shared-read");
+      livePoint=null;return;
+    }
+    // No nearest-neighbor lookahead. The last sample stops applying at the
+    // next tick or as soon as a touch, interruption or missing car intervenes.
+    let row=latest(moments,t);
+    if (row && (t-row.t>=(game.sampleMs ?? 1000) || !frame?.ball || frame.cut ||
+        !frame.cars.some(car=>car.id===id) || (selectedPoint?.t===row.t &&
+          effectiveRole(selectedPoint)!==autoRole(selectedPoint)))) row=null;
+    if (row && latest(readStops,t)?.t>row.t) row=null;
+    const inspecting=!!preview?.point.live;
+    if (button.getAttribute("aria-pressed")!==String(inspecting)) button.setAttribute("aria-pressed",String(inspecting));
+    // When a highlight is also the current read, show its specific coaching
+    // once. The evidence and review controls stay with the selected decision.
+    const shared=row && selectedPoint?.playerId===id && selectedPoint.t===row.t &&
+      selectedPoint.kind==="decision" && coachFor(selectedPoint);
+    if (livePoint && livePoint.row===row && livePoint.playerId===id && livePoint.shared===shared) return;
+    $("notebook").classList.toggle("walk-shared-read",!!shared);
+    livePoint={row,shared,playerId:id,t:row?.t,title:row?.title,live:true,options:shared ? [] : forecastOptions(row,player.team)};
+    button.hidden=!livePoint.options.length;
+    $("read-time").textContent=row ? matchClock(row.t)+(row.t%1000 ? "."+String(row.t%1000).padStart(3,"0").replace(/0+$/,"") : "") : "";
+    $("read-title").textContent=shared?.title ?? row?.title ?? "";
+    $("read-action").textContent=shared?.action ?? row?.action ?? "There isn’t enough information to suggest a move here.";
+    $("read-detail").hidden=!!shared || (!row?.why && !row?.watch);
+    $("read-why").textContent=row?.why ?? "";
+    $("read-watch").textContent=row?.watch ?? "";
+  }
+  $("read-show").addEventListener("click",()=>{
+    if (!livePoint?.options.length) return;
+    showAlternative(livePoint.options[0],true,livePoint);
+    onMaps();
+  });
   function focusDecision() {
-    $("decision-panel").scrollIntoView({block:"nearest"});
-    $("coaching-title").focus({preventScroll:true});
+    $(livePoint?.shared ? "read" : "decision-panel").scrollIntoView({block:"nearest"});
+    $(livePoint?.shared ? "read-title" : "coaching-title").focus({preventScroll:true});
   }
   function openRoleMoment(point) {
     const moment=moments.find(m=>m.type==="coach" && m.row===point);
@@ -254,7 +314,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   function roleMoment(clip,group,id,recorded) {
     const tip=clip.roleWorkup?.[group.role];
-    return {t:clip.t,playerId:id,title:tip?.title ?? scenarioNames[group.scenario] ?? "Observed situation",
+    return {t:clip.t,playerId:id,kind:"decision",title:tip?.title ?? scenarioNames[group.scenario] ?? "Observed situation",
       context:{role:group.role},recordedChoice:recorded,evidence:clip.evidence,roleWorkup:clip.roleWorkup,
       options:[],...clip.review};
   }
@@ -608,40 +668,101 @@ export function walkthroughView({loadPage,loadMatch}) {
     practiceProgress(row);
   });
   let alternatives=[];
+  const mapChoices=()=>preview?.point.live ? preview.point.options : alternatives;
+  // Scrubbing the prediction should never seek the recording, cross a goal,
+  // change player roles or reveal later movement as part of the forecast.
+  function scrubFlight(ms) {
+    const flight=preview?.option.flight;
+    if (!flight || !Number.isFinite(ms)) return;
+    preview.clock=preview.point.t+Math.max(0,Math.min(flight.end,ms));
+    pause();draw();
+  }
+  const flightSeek=$("flight-seek");
+  flightSeek.addEventListener("input",()=>scrubFlight(Number(flightSeek.value)));
+  flightSeek.addEventListener("keydown",event=>{
+    const offsets={ArrowLeft:-50,ArrowDown:-50,ArrowRight:50,ArrowUp:50,PageDown:-500,PageUp:500};
+    if (event.key in offsets) {event.preventDefault();scrubFlight(Number(flightSeek.value)+offsets[event.key]);}
+  });
+  function updateFlightTime() {
+    const flight=preview?.option.flight;
+    if (!flight) return;
+    const elapsed=preview.clock-preview.point.t;
+    flightSeek.value=String(elapsed);
+    const afterTouch=preview.option.contactAt!=null && preview.clock>=preview.option.contactAt;
+    const cue=[afterTouch ? preview.option.outcome : flight.cue,flight.estimated && "Starting speed is estimated."].filter(Boolean).join(" ");
+    if ($("flight-cue").textContent!==cue) $("flight-cue").textContent=cue;
+    const time=(elapsed/1000).toFixed(2)+" / "+(flight.end/1000).toFixed(2)+" s";
+    if ($("flight-clock").textContent===time) return;
+    $("flight-clock").textContent=time;
+    flightSeek.setAttribute("aria-valuetext",flightTime(elapsed)+" after the decision");
+    for (const button of $("flight-marks").children)
+      button.setAttribute("aria-current",String(Math.abs(Number(button.dataset.time)-elapsed)<20));
+  }
+  function configureFlight() {
+    const flight=preview?.option.flight;
+    $("flight").hidden=!flight;
+    $("flight-clock").textContent="";
+    const marks=$("flight-marks");
+    marks.replaceChildren();
+    if (!flight) {
+      $("flight-cue").textContent="";
+      return;
+    }
+    flightSeek.max=String(flight.end);
+    $("flight-title").textContent=flight.untouched ? "If untouched" : "Simulated play";
+    const stops=[...flight.marks];
+    if (preview.option.contactAt!=null)
+      stops.push({label:"Touch",t:preview.option.contactAt-preview.point.t});
+    for (const mark of stops.sort((a,b)=>a.t-b.t)) {
+      const button=text("button",mark.label+" "+flightTime(mark.t));
+      button.type="button";button.dataset.time=String(mark.t);
+      button.setAttribute("aria-label","Show "+mark.label.toLowerCase()+" at "+flightTime(mark.t)+" on both maps");
+      button.addEventListener("click",()=>scrubFlight(mark.t));
+      marks.append(button);
+    }
+    updateFlightTime();
+  }
   function updateMapControls(point) {
     const button=$("map-preview"),select=$("preview-option"),picker=$("preview-pick"),advice=$("map-advice");
+    const choices=mapChoices();
     select.replaceChildren();
-    alternatives.forEach((option,index)=>select.add(new Option(option.label,String(index))));
-    const current=alternatives.findIndex(option=>option.label===preview?.option.label);
+    choices.forEach((option,index)=>select.add(new Option(option.label,String(index))));
+    const current=choices.findIndex(option=>option.label===preview?.option.label);
     select.selectedIndex=Math.max(0,current);
-    picker.hidden=alternatives.length<2;
-    select.disabled=alternatives.length<2;
-    button.hidden=!alternatives.length;
+    picker.hidden=choices.length<2;
+    select.disabled=choices.length<2;
+    button.hidden=!choices.length || !!preview?.option.flight;
     button.setAttribute("aria-pressed",String(!!preview && !preview.still));
-    const chosen=alternatives[select.selectedIndex];
-    button.textContent=chosen?.path?.length>=2 ? (preview && !preview.still ? "Replay alternative" : "Play alternative") : "Show position";
+    const chosen=choices[select.selectedIndex];
+    button.textContent=chosen?.flight ? "Show simulation" : chosen?.path?.length>=2 ?
+      (preview && !preview.still ? "Replay alternative" : "Play alternative") : "Show position";
     $("original").hidden=!preview;
     advice.textContent=point ? [matchClock(point.t),heading(point),preview?.option.label].filter(Boolean).join(" · ") : "";
     advice.hidden=!advice.textContent;
+    configureFlight();
   }
-  function showAlternative(option,still=false) {
-    if (!selectedPoint || !option) return;
-    pause();filmEnd=null;preview={point:selectedPoint,option,still};
-    t=option.path[0]?.t ?? selectedPoint.t;
-    if (!still || option.contactAt!=null) camera=frameCamera(preview,observedFrame(game.frames,t,players,game.sampleMs));
+  function showAlternative(option,still=false,point=selectedPoint) {
+    if (!point || !option) return;
+    pause();filmEnd=null;preview={point,option,still};
+    t=option.path[0]?.t ?? point.t;
+    if (option.flight) preview.clock=t;
+    if (!still || option.flight || option.contactAt!=null)
+      camera=frameCamera(preview,observedFrame(game.frames,t,players,game.sampleMs));
+    playLabel();
     legend();
-    updateMapControls(selectedPoint);
+    updateMapControls(point);
     for (const button of $("options").querySelectorAll("button")) {
-      button.setAttribute("aria-pressed",String(button.dataset.alternative===option.label));
+      button.setAttribute("aria-pressed",String(!point.live && button.dataset.alternative===option.label));
     }
     if (option.path.length>=2 && !still) start();
     else draw();
   }
   $("map-preview").addEventListener("click",()=>showAlternative(alternatives[$("preview-option").selectedIndex]));
   $("preview-option").addEventListener("change",()=>{
-    const option=alternatives[$("preview-option").selectedIndex];
-    if (preview) showAlternative(option);
-    else $("map-preview").textContent=option?.path?.length>=2 ? "Play alternative" : "Show position";
+    const option=mapChoices()[$("preview-option").selectedIndex];
+    if (preview) showAlternative(option,false,preview.point);
+    else $("map-preview").textContent=option?.flight ? "Show simulation" :
+      option?.path?.length>=2 ? "Play alternative" : "Show position";
   });
   function renderEvidence(point,role,advice) {
     const section=$("evidence"),list=$("observations"),recorded=$("recorded-choice");
@@ -849,8 +970,12 @@ export function walkthroughView({loadPage,loadMatch}) {
     $("coach-note").textContent=coach?.why ?? [advice.detail!==advice.cue && advice.detail,recorded].filter(Boolean).join(" ");
     $("advanced").hidden=!advice.advanced;
     if (advice.advanced) $("advanced-notes").append(text("p",advice.advanced));
-    const ordered=original?.options?.length ? original.options : advice.options ?? (advice.guide ? [{label:advice.guide.label,target:advice.guide,path:[],
+    const predictions=firstPosition && game.standardPitch===true ? forecastOptions(original,players.get(point.playerId)?.team) : [];
+    const legacy=original?.forecast || original?.options?.length ? original.options ?? [] : advice.options ?? (advice.guide ? [{label:advice.guide.label,target:advice.guide,path:[],
       outcome:"A reference position for the next touch."}] : []);
+    // The physical simulation supersedes the old touch illustration. If we
+    // only know the free flight, keep any separate coaching route available.
+    const ordered=predictions.length>1 ? predictions : [...predictions,...legacy];
     alternatives=ordered.filter(option=>option.path?.length>=2 || option.target?.p);
     updateMapControls(point);
     for (const option of ordered) {
@@ -867,7 +992,9 @@ export function walkthroughView({loadPage,loadMatch}) {
       options.append(card);
     }
     if (ordered.some(option=>option.path?.length>=2)) {
-      const note=text("p","Dashed paths are simulations. Other cars follow the recording.");
+      const note=text("p",predictions.length
+        ? "The simulation holds the recording at this decision. Choose Play recorded to see what really happened."
+        : "Dashed paths are simulations. Other cars follow the recording.");
       note.className="caption";options.append(note);
     }
   }
@@ -875,7 +1002,8 @@ export function walkthroughView({loadPage,loadMatch}) {
     pause();clearPreview();selectedPoint=moment.type==="coach" ? moment.row : null;
     selectedMoment=moment.type==="coach" ? null : moment;
     jump.value=moment.key;review();seekTo(moment.row.t);
-    if (coachFor(selectedPoint) && alternatives.length) showAlternative(alternatives[0],true);
+    if (alternatives[0]?.flight || (coachFor(selectedPoint) && alternatives.length))
+      showAlternative(alternatives[0],true);
   }
   function timeline() {
     // Merge additional measured role examples into this same selector and
@@ -975,7 +1103,11 @@ export function walkthroughView({loadPage,loadMatch}) {
   });
   $("first").addEventListener("click",()=>{if (firstPosition) scrub(firstPosition.t);});
   $("play").addEventListener("click",()=>playing ? pause() : start());
-  $("original").addEventListener("click",()=>{pause();clearPreview();seekTo(selectedPoint.t);start();});
+  $("original").addEventListener("click",()=>{
+    if (!preview) return;
+    const at=preview.point.t;
+    pause();clearPreview();seekTo(at);start();
+  });
   jump.addEventListener("change",()=>{
     const moment=moments.find(m=>m.key===jump.value);
     if (moment) chooseMoment(moment);else scrub(t);
@@ -996,6 +1128,8 @@ export function walkthroughView({loadPage,loadMatch}) {
 
   function clearDetail() {
     pause();game=null;players.clear();moments=[];coaching=[];selectedPoint=null;selectedMoment=null;preview=null;drag=null;firstPosition=null;
+    playLabel();configureFlight();livePoint=null;readStops=[];$("read").hidden=true;$("read-detail").open=false;
+    $("notebook").classList.remove("walk-shared-read");
     filmEnd=null;currentPlay=null;currentStep=null;related=null;previousPoint=null;alternatives=[];
     $("coach-report").open=false;
     $("game").hidden=true;$("clock").textContent="";$("gap").textContent="";
@@ -1017,6 +1151,8 @@ export function walkthroughView({loadPage,loadMatch}) {
       const detail=await loadMatch(guild,id,req.signal);
       if (req.signal.aborted) return;
       game=detail;players=new Map(game.players.map(player=>[player.id,player]));t=0;
+      readStops=[...game.events.filter(e=>/touch|shot|goal|kickoff|demo|countdown|pause|respawn|round start|play resumed/i.test(e.label)),
+        ...(game.touchQuality??[]).flatMap(row=>row.touches??[])].sort((a,b)=>a.t-b.t);
       firstPosition=game.frames.find(f=>f.cars.length || f.ball);
       configureFormat();
       camera=defaultCamera();setCameraMode("orbit");

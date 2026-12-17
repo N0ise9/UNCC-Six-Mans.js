@@ -10,6 +10,7 @@ import type { MatchSample } from "./walkthroughLearningSamples";
 import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
 import { reviewAlternatives } from "./walkthroughAlternatives";
 import { coachDecisions, illustrateReview } from "./walkthroughDecisionCoach";
+import { livePlayReads, type MotionPredictor } from "./walkthroughPlayForecast";
 import { readProReference } from "./proReplayLibrary";
 import { coachingDigest } from "./normCoachingDigest";
 import type { WalkthroughCoachEvent, WalkthroughCoachFrame } from "./walkthroughCoaching";
@@ -557,20 +558,25 @@ async function reviewMatch(pool: Database, guild: string, id: string, audience: 
   const tracked = report.standardPitch && data.measured.length && identities.size;
   const reference = tracked ? await readProReference(pool, report.teamSize, +entry.started_at) : undefined;
   let comparisons = 0;
+  let movement: MotionPredictor | undefined;
   const checks = tracked ? reviewAlternatives(history, { ...report, events: data.evidence },
-    data.measured, data.samples, reference, audience, () => { comparisons++; }) : undefined;
+    data.measured, data.samples, reference, audience, () => { comparisons++; },
+    predict => { movement = predict; }) : undefined;
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);
-  if (tracked && audience === "analytics") illustrateReview(report, data.measured, data.evidence);
+  const liveReads = tracked ? livePlayReads(report.players, data.measured, data.evidence, report.teamSize,
+    report.sampleMs, report.touchQuality, movement, { history, identities }) : [];
+  if (tracked && audience === "analytics") illustrateReview(report, data.measured, data.evidence, liveReads);
   else if (tracked) coachDecisions(report.players, data.measured, data.evidence, report.teamSize,
-    report.sampleMs, report.suggestions, report.touchQuality);
+    report.sampleMs, report.suggestions, report.touchQuality, liveReads);
   const training = audience === "analytics" && reference ? { ...reference.usage, comparisons } : undefined;
   const proExamples = audience === "analytics" && reference ? reference.proExamples(report.players, data.samples) : [];
   return {
     evidence: data.evidence, identities, measured: data.measured,
     report: {
-      ...report, learning, ...(training && { training }), ...(proExamples.length > 0 && { proExamples }),
+      ...report, learning, ...(liveReads.length && { liveReads }),
+      ...(training && { training }), ...(proExamples.length > 0 && { proExamples }),
     },
   };
 }
