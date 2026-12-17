@@ -172,8 +172,15 @@ class SimulationFeedTests(unittest.TestCase):
             progress(episodes)
             return Counter(drills=episodes, scored=scored, conceded=4, with_touch=2)
 
-        with patch("train.run_drills", side_effect=drills), patch("builtins.print"):
+        with patch("train.run_drills", side_effect=drills), patch("train.benchmark") as benchmark, patch("builtins.print"):
             train.train_batch(7, 91)
+        benchmark.assert_called_once()
+        current, challenger, experience, book, decisions = benchmark.call_args.args
+        self.assertEqual(current, incumbent)
+        self.assertEqual(experience, Model())
+        self.assertIs(book, self.book)
+        self.assertFalse(decisions["3"]["accepted"])
+        self.assertEqual(challenger[3].values, candidates[3].values)
         saved = Model.load(self.candidate)
         promoted = Model.load(self.accepted)
         self.assertEqual(saved.counts["drills"], 10)
@@ -201,3 +208,4 @@ class SimulationFeedTests(unittest.TestCase):
                 self.assertEqual(Model.load(self.candidate).counts["drills"], count)
                 self.assertEqual(self.accepted.read_bytes(), accepted)
                 self.assertFalse(train.BATCH.exists())
+                self.assertFalse((self.home / "generations.json").exists())

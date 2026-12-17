@@ -90,13 +90,19 @@ class Simulation:
     and controls use this same order, independent of RocketSim's car IDs.
     """
 
-    def __init__(self, seed: int, size: int = 1):
+    def __init__(self, seed: int, size: int = 1, *, reference=False):
         if type(size) is not int or size not in (1, 2, 3):
             raise ValueError("Team size must be 1, 2 or 3")
         _init_field()
         self._random = Random(seed)
         self._arena = rs.Arena(rs.GameMode.SOCCAR)
         self._cars = [self._arena.add_car(t) for t in (rs.Team.BLUE, rs.Team.ORANGE) * size]
+        if reference:
+            # Random respawn locations would give identical policies different
+            # chances after a demolition. Bumps and ball collisions stay on.
+            mutators = self._arena.get_mutator_config()
+            mutators.demo_mode = rs.DemoMode.DISABLED
+            self._arena.set_mutator_config(mutators)
         self._frames = None
 
     def reset(self, drill: str):

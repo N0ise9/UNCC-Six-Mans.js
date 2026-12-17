@@ -28,6 +28,79 @@ function setup(t) {
 const trials = { drills: 128, scored: 12, conceded: 3, with_touch: 94 };
 const summary = { version: 1, values: { private_state: [0.5, 6] }, counts: { updates: 6, weights: "secret" } };
 
+const baseline = { drills: 96, scored: 12, conceded: 10, with_touch: 63 };
+function generation(id) {
+  const by_mode = {};
+  for (const size of [1, 2, 3]) {
+    by_mode[size] = {
+      current: { ...baseline }, next: { ...baseline, scored: 12 + size }, accepted: size === 1, timing: size === 2,
+      better: size + 2, worse: 2,
+    };
+  }
+  return { generation: id, at: Date.UTC(2026, 11, 17) + id * 1000, by_mode };
+}
+
+test("benchmark progress and complete generation comparisons reach the dashboard without model details", (t) => {
+  const { root, write, read } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  watcher.publish(true);
+  assert.deepEqual(read().generations, []);
+  const progress = { phase: "benchmarking", size: 2, completed: 220, total: 576 };
+  const updated = write("batch.json", { version: 1, pid: process.pid, ...progress });
+  const row = generation(8);
+  row.by_mode[1].current.weights = "secret";
+  row.by_mode[2].next.values = summary.values;
+  row.by_mode[3].private = "secret";
+  row.by_mode[4] = summary;
+  write("generations.json", { version: 1, benchmark: 1, rows: [{ ...row, revision: "secret" }], private: summary });
+  assert.equal(watcher.publishPractice(), true);
+  assert.equal(watcher.publishPractice(), false);
+  watcher.publish(true);
+  const ai = read();
+  assert.deepEqual(ai.batch, { updated, ...progress });
+  assert.deepEqual(ai.generations, [{
+    generation: 8, updated: new Date(row.at).toISOString(),
+    byMode: [1, 2, 3].map((size) => ({ size, ...generation(8).by_mode[size] })),
+  }]);
+});
+
+test("incomplete, malformed and non-increasing generations cannot distort the comparison", (t) => {
+  const { root, write } = setup(t);
+  const read = practiceReader(root, () => false);
+  const rows = Array.from({ length: 10 }, (_, i) => generation(i + 1));
+  delete rows[1].by_mode[1];
+  rows[2].by_mode[2].next.with_touch = 97;
+  rows[3].by_mode[3].current.scored = 88;
+  rows[4].by_mode[2].timing = 1;
+  rows[5].by_mode[1].accepted = "secret";
+  rows[6].by_mode[2].current.drills = rows[6].by_mode[2].next.drills = 128;
+  rows[7].at = Number.MAX_SAFE_INTEGER;
+  rows[8].by_mode[1].next.drills = 95;
+  rows.push(generation(10), generation(9), null, generation(12));
+  write("generations.json", { version: 1, benchmark: 1, rows });
+  assert.deepEqual(read().generations.map((g) => g.generation), [1, 10, 12]);
+  for (const broken of ["{", { version: 1, benchmark: 2, rows }, { version: 1, benchmark: 1, rows: [] }]) {
+    write("generations.json", broken);
+    assert.deepEqual(read().generations, []);
+  }
+});
+
+test("generation history caches only the latest thousand comparisons in ascending order", (t) => {
+  const { root, folder, write } = setup(t);
+  const read = practiceReader(root, () => false);
+  const rows = Array.from({ length: 1003 }, (_, i) => generation(i + 1));
+  write("generations.json", { version: 1, benchmark: 1, rows });
+  const history = read().generations;
+  assert.equal(history.length, 1000);
+  assert.equal(history[0].generation, 4);
+  assert.equal(history.at(-1).generation, 1003);
+  assert.equal(read().generations, history);
+  write("generations.json", { version: 1, benchmark: 1, rows: [generation(1004)] });
+  assert.equal(read().generations[0].generation, 1004);
+  fs.unlinkSync(path.join(folder, "generations.json"));
+  assert.deepEqual(read().generations, []);
+});
+
 test("practice-only updates reach the small feed without publishing match history", (t) => {
   const { root, write } = setup(t);
   const watcher = observer({ root, companion: root, owner: "local", fit: () => null });

@@ -160,6 +160,35 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiBuildRows th{font-weight:500}
 #aiBuildRows thead th{color:var(--muted)}
 #aiBuildRows th:first-child{width:40%}
+#aiGenScores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:13px 0;gap:12px}
+#aiGenScores>div{background:#0c1722;padding:13px 16px;border-radius:10px}
+#aiGenScores dd{font-weight:650;font-size:26px;line-height:1.4;display:flex;align-items:center;gap:4px 13px;flex-wrap:wrap}
+#aiGenScores dd span{font-size:13px;font-weight:600}
+#aiGenScores small{display:block}
+#aiGenScores dt{display:flex;align-items:center;gap:7px}
+#aiGenScores dt:before{content:'';width:19px;border-top:3px solid var(--mint)}
+#aiGenScores>div:nth-child(2) dt:before{border-top:3px dashed var(--violet)}
+#aiGenScores>div:last-child dt:before{display:none}
+#aiGenScores .next{color:var(--violet)}
+#aiGenSummary{font-size:15px;font-weight:600}
+#aiGenPlot{position:relative;margin:19px 8px 16px 52px}
+#aiGenPlot svg{width:100%;height:132px;display:block;overflow:visible}
+#aiGenPlot text{fill:var(--muted);font-size:12px}
+#aiGenPlot .row{margin-top:8px;color:var(--muted);font-size:12px}
+#aiGenDecisions{font-size:13px;margin-top:12px}
+#aiGenCoverage{display:block;margin-top:5px}
+@media(max-width:720px){
+  #aiGenScores{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #aiGenScores>div{padding:10px}
+  #aiGenScores small{font-size:12px}
+  #aiGenScores dd{font-size:21px;gap:0 8px}
+  #aiGenScores dd span{font-size:12px}
+  #aiGenScores>div:last-child{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:2px 12px}
+  #aiGenScores>div:last-child dd{font-size:17px}
+  #aiGenScores>div:last-child small{margin-left:auto}
+  #aiGenPlot svg{height:108px}
+  #aiGenFilters{width:100%;display:grid;grid-template-columns:1fr 1fr}
+}
 @media(max-width:900px){
   #aiVersionBody{grid-template-columns:1fr;gap:12px}
   #aiVersionBody>div+div{padding:11px 0 0;border:0;border-top:1px solid var(--line)}
@@ -309,6 +338,31 @@ footer{margin:20px 3px;max-width:1030px}
         <summary>Compare build IDs</summary>
         <div id="aiBuildRows"></div>
         <p>Norm loads code when a new driver starts. Simulation and replay models can refresh during a match. A dash means no version was reported.</p>
+      </details>
+    </section>
+    <section class="block" id="aiGenerations">
+      <div class="row">
+        <h2>AI progress by generation</h2>
+        <div id="aiGenFilters" class="inline">
+          <select id="aiGenMode" aria-label="Benchmark game mode">
+            <option value="0">All modes</option><option value="1">1v1</option>
+            <option value="2">2v2</option><option value="3">3v3</option>
+          </select>
+          <select id="aiGenWindow" aria-label="Generations to compare">
+            <option value="5">Last 5</option><option value="10" selected>Last 10</option>
+            <option value="25">Last 25</option><option value="0">All recorded</option>
+          </select>
+        </div>
+      </div>
+      <p>Net goals per 100 simulated plays. Higher is better. Current AI uses the approved tactics entering each generation. Next AI tries the new tactics.</p>
+      <div id="aiGenResult"></div>
+      <details id="aiGenMethod"><summary>How are the two AIs compared?</summary>
+        <p>Both AIs face the same opponents and starting positions every generation. They share the same saved match experience and replay evidence within each test. The score is goals scored minus goals conceded, scaled to 100 plays.</p>
+        <p>One generation is a completed training and evaluation cycle. Each mode uses 96 plays per AI. The combined score weights 1v1, 2v2 and 3v3 equally. Each play ends after one goal or ten seconds. A win beats a draw, and a draw beats a loss.</p>
+        <p>Demolitions are off for these tests. Small differences in collisions can change the outcome of a play. Look for a pattern across generations before drawing conclusions. These scores cannot predict a competitive rank.</p>
+        <p>Separate tests decide which tactics and timing changes to adopt for each mode. Next AI can lead here and still need more training.</p>
+        <p id="aiGenRaw"></p>
+        <p id="aiGenDates"></p>
       </details>
     </section>
     <section class="block">
@@ -925,11 +979,103 @@ footer{margin:20px 3px;max-width:1030px}
       into.append(box);
     }
   }
+  const signed=n=>(n>0?'+':'')+fmt(n,1);
+  function generationPlot(rows){
+    const plot=el('figure'),first=rows[0],last=rows.at(-1);
+    plot.id='aiGenPlot';
+    function svg(tag,attrs,parent){
+      const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+      for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+      parent.append(node);
+      return node;
+    }
+    const canvas=svg('svg',{role:'img','aria-label':'Net goals per 100 plays by generation. Current AI is solid. Next AI is dashed.'},plot);
+    const scores=rows.flatMap(r=>[r.current,r.next]);
+    const low=Math.floor(Math.min(...scores)-0.5),high=Math.ceil(Math.max(...scores)+0.5);
+    const x=r=>100*(r.generation-first.generation)/(last.generation-first.generation);
+    const y=v=>100*(high-v)/(high-low);
+    for(const tick of [high,(high+low)/2,low]){
+      const top=y(tick)+'%';
+      svg('line',{x2:'100%',y1:top,y2:top,stroke:'var(--line)'},canvas);
+      svg('text',{x:-9,y:top,'text-anchor':'end','dominant-baseline':'central'},canvas).textContent=signed(tick);
+    }
+    if(low<0&&high>0)svg('line',{x2:'100%',y1:y(0)+'%',y2:y(0)+'%',stroke:'#647789'},canvas);
+    const lines=svg('svg',{viewBox:'0 0 100 100',preserveAspectRatio:'none',overflow:'visible'},canvas);
+    for(const [key,color] of [['current','var(--mint)'],['next','var(--violet)']]){
+      const points=rows.map(r=>x(r)+','+y(r[key])).join(' ');
+      svg('polyline',{points,stroke:color,fill:'none','stroke-width':2.5,'stroke-linejoin':'round',
+        'stroke-dasharray':key==='next'?'7 5':'none','vector-effect':'non-scaling-stroke'},lines);
+      for(const r of rows.length<=25?rows:[first,last]){
+        const dot=svg('circle',{cx:x(r)+'%',cy:y(r[key])+'%',r:key==='next'?3:4,fill:color},canvas);
+        svg('title',{},dot).textContent='Gen '+fmt(r.generation)+' · Current AI '+signed(r.current)+' · Next AI '+signed(r.next);
+      }
+    }
+    const axis=el('figcaption',null,'row');
+    for(const r of [first,last])axis.append(el('span','Gen '+fmt(r.generation)));
+    plot.append(axis);
+    return plot;
+  }
+  function showGenerations(history){
+    const into=list('aiGenResult'),limit=Number($('aiGenWindow').value),mode=Number($('aiGenMode').value);
+    const rows=[],sizes=mode?[mode]:[1,2,3];
+    const all=Array.isArray(history)?history:[];
+    for(const entry of all.slice(-limit)){
+      if(!Array.isArray(entry?.byMode))continue;
+      const modes=sizes.map(n=>entry.byMode.find(m=>m.size===n));
+      // Never compare a partial set of modes against a complete generation.
+      if(modes.some(m=>!m||!m.current?.drills||m.current.drills!==m.next?.drills))continue;
+      const plays=sum(modes,m=>m.current.drills);
+      const rate=key=>100*sum(modes,m=>m[key].scored-m[key].conceded)/plays;
+      rows.push({generation:entry.generation,updated:entry.updated,modes,plays,current:rate('current'),next:rate('next')});
+    }
+    $('aiGenDates').textContent=$('aiGenRaw').textContent='';
+    if(!rows.length){
+      empty(into,'Waiting for a complete benchmark. The first generation will establish a baseline for both AIs.');
+      return;
+    }
+    const first=rows[0],last=rows.at(-1),trend=rows.length>1,gap=last.next-last.current;
+    const scores=el('dl');
+    scores.id='aiGenScores';
+    for(const [key,title,css] of [['current','Current AI','mint'],['next','Next AI','next']]){
+      const delta=last[key]-first[key];
+      const stat=desc(title,signed(last[key]),trend?signed(first[key])+' in Gen '+fmt(first.generation):'First result',css);
+      if(trend)stat.querySelector('dd').append(el('span',delta?'Change '+signed(delta):'No change',delta>0?'mint':delta<0?'amber':'sub'));
+      scores.append(stat);
+    }
+    scores.append(desc('Latest gap',signed(gap),'Next AI minus Current AI'));
+    const takeaway=el('div','Gen '+fmt(last.generation)+' · '+(gap?
+      'Next AI '+(gap>0?'leads':'trails')+' by '+fmt(Math.abs(gap),1)+' net goals per 100 plays.':'Both AIs finished with the same goal difference.'));
+    takeaway.id='aiGenSummary';
+    into.append(scores,takeaway);
+    if(last.modes.every(m=>Number.isInteger(m.better)&&Number.isInteger(m.worse))){
+      const better=sum(last.modes,m=>m.better),worse=sum(last.modes,m=>m.worse);
+      into.append(el('small','Across the same starts, Next AI did better in '+fmt(better)+
+        ' plays, worse in '+fmt(worse)+' and tied in '+fmt(last.plays-better-worse)+'.'));
+    }
+    if(trend)into.append(generationPlot(rows));
+    else into.append(el('small','One generation sets a baseline. Change will appear after the second benchmark.'));
+    const coverage=el('small',fmt(rows.length)+(trend?' generations':' generation')+' · '+fmt(last.plays)+' plays per AI per generation'+
+      (!limit&&all.length===1000?' · Latest 1,000 recorded generations':''));
+    coverage.id='aiGenCoverage';
+    into.append(coverage);
+    const tally=key=>fmt(sum(last.modes,m=>m[key].scored))+' scored, '+fmt(sum(last.modes,m=>m[key].conceded))+' conceded';
+    $('aiGenRaw').textContent='Gen '+fmt(last.generation)+' · Current AI '+tally('current')+' · Next AI '+tally('next');
+    $('aiGenDates').textContent=(trend?'First test '+date(first.updated)+' · Latest test ':'Tested ')+date(last.updated);
+    const decisions=el('div',null,'inline');
+    decisions.id='aiGenDecisions';
+    decisions.append(el('b','Adopted in Gen '+fmt(last.generation)));
+    for(const m of last.modes){
+      const outcome=m.accepted?(m.timing?'Tactics and timing':'Tactics'):m.timing?'Timing':'No changes';
+      decisions.append(el('span',format(m.size)+' · '+outcome,'tag '+(m.accepted||m.timing?'mint':'')));
+    }
+    into.append(decisions);
+  }
+  $('aiGenMode').onchange=$('aiGenWindow').onchange=()=>showGenerations(practiceSnapshot?.practice?.generations);
   function showSimulation({training,validated,driver,matches,batch,evaluation}){
     const phase=list('aiBatch'),flow=list('aiFlow'),test=list('aiTest');
     if(batch){
-      const trainingNow=batch.phase==='training';
-      phase.append(aiRate((trainingNow?'Training':'Testing')+' · '+format(batch.size),batch.completed,batch.total,
+      const trainingNow=batch.phase==='training',label=trainingNow?'Training':batch.phase==='benchmarking'?'Benchmarking':'Testing';
+      phase.append(aiRate(label+' · '+format(batch.size),batch.completed,batch.total,
         fmt(batch.completed)+' of '+fmt(batch.total)+(trainingNow?' drills':' test plays')+' across modes · '+date(batch.updated)));
     }else phase.append(el('small','Simulator idle'+(training?.updated?' · Last training save '+date(training.updated):'')));
     const latest=driver?.active&&driver.current;
@@ -982,6 +1128,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!previous||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions);
+    if(!previous||JSON.stringify(ai?.generations)!==JSON.stringify(previous.generations))showGenerations(ai?.generations);
     showSelfPlay(ai??{});
     showSimulation(ai??{});
     showSkills(ai?.skills);

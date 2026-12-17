@@ -58,6 +58,16 @@ Open **Practice AI** in the [local study dashboard](../companion/README.md#study
 * **Live choices changed** compares the chosen tactic with the choice from the same live experience and replay evidence after removing the simulation values. Only decisions with multiple legal options and relevant simulation data count. Forced moves and random exploration are excluded. Timing corrections are tracked separately. These counters measure influence, not wins.
 * **Skills shared across modes** shows observations, live uses and the number of approved timing adjustments per mode. **Replay evidence** reports changed tactical choices and movement estimates separately for the simulator and live car. Older builds predate some counters.
 
+### Comparing generations
+
+**AI progress by generation** compares the latest 5, 10, 25 or all recorded generations. One generation is a completed training cycle with evaluations in all three modes. **Current AI** uses the approved tactics and timing that entered the cycle. **Next AI** uses the challenger tested in that cycle. The adoption labels show which of its tactics or timing changes passed the separate promotion tests. An improvement on the chart alone cannot promote a model.
+
+Both sides use the same snapshot of live experience and replay evidence, with exploration off. Each plays 96 reference drills per mode. The starts, untrained reference cars and challenging opponent follow the same schedule across generations. Each drill starts in a fresh arena and stops at the first goal or ten seconds. Demolitions are disabled for these measurements. Car contact can still introduce small differences. Training and promotion trials keep their usual physics.
+
+The score is goals for minus goals against per 100 plays. A move from −4 to +2 means six extra net goals per 100 plays on that test. The dashboard also counts matched starts where Next AI did better, worse or the same. Combined results give each mode equal weight. Look for gains over several generations, since a small change can come from a single goal. The score measures drill performance and cannot establish a competitive rank.
+
+The first complete comparison establishes a baseline. Earlier builds retained only the latest promotion test with changing opponents, so historical comparisons cannot be reconstructed. `generations.json` retains summary scores for the latest 1,000 complete comparisons. Interrupted comparisons leave existing history intact.
+
 ## What learns
 
 The controller handles steering, acceleration, braking, boost, slides, jumps, forward dodges and air recovery. It looks for a reachable intercept using RLBot’s ball prediction when available. It can aim around a keeper, take a soft touch and rotate behind a teammate. It cannot yet execute advanced aerials reliably.
@@ -72,4 +82,6 @@ Norm measures how far the car actually travels toward a ground intercept and how
 
 For each mode with an existing policy, the simulator first tests changed timing on the current tactics. It then compares new tactics with the current ones using the winning timing. Each comparison uses the same 128 fresh starts, sides and opponents without random exploration. Each change requires a better goal difference in that mode. A new mode tests its first complete policy against the default behavior. These results measure simulator performance. A rejected version still contributes to future training. Separately, a replay movement estimate can draw on other modes only when the local estimate lacks support or fails validation and the shared estimate passes that mode's held-out checks.
 
-Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. Training resumes from `training.json`, accepted results are in `validated.json` and live updates persist in `matches.json`. The car saves after goals, periodically during play and on normal retirement. The dashboard reads progress from `batch.json`, test results from `evaluation.json`, counters from `live.json` and confirmations from `driver.json` and `runtime.json`. No model weights are uploaded or used to change Discord coaching.
+Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. If this folder is a Windows directory junction, practice writes to its physical target. Run `npm run practice -- status` to see the storage location. The study dashboard and its separate replay study stay under `%LOCALAPPDATA%\Norm Replay Study`.
+
+Training resumes from `training.json`, accepted results are in `validated.json` and live updates persist in `matches.json`. The car saves after goals, periodically during play and on normal retirement. Many observations update existing values. File size can level off even as the update count grows. The dashboard reads progress from `batch.json`, test results from `evaluation.json`, counters from `live.json` and confirmations from `driver.json` and `runtime.json`. No model weights are uploaded or used to change Discord coaching.

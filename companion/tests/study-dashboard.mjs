@@ -60,6 +60,22 @@ function fixture(before, after, fastRevision) {
     simulation: { live: !active || older ? null : revision === 6 ? prior : ready, ready },
     replays: { live: !active || older ? null : revision === 7 ? prior : ready, ready },
   };
+  const testScore = diff => ({
+    drills: 96, scored: 12 + Math.max(0, diff), conceded: 12 + Math.max(0, -diff), with_touch: 71,
+  });
+  const generations = Array.from({ length: revision < 3 ? revision - 1 : revision + 28 }, (_, i) => {
+    const g = i + 1;
+    return {
+      generation: g, updated: new Date(at - (50 - g) * 1800000).toISOString(),
+      byMode: [1, 2, 3].map(size => ({
+        size,
+        current: testScore([5 + g % 3, g - 21, -2 + g % 2][size - 1]),
+        next: testScore([8 + g % 6, 31 - g, g % 2][size - 1]),
+          better: 8, worse: 15,
+        accepted: size === 1, timing: size === 2,
+      })),
+    };
+  });
   const resultData = window.badFixture
     ? {}
     : {
@@ -68,6 +84,7 @@ function fixture(before, after, fastRevision) {
         enabled: true,
         models: revision < 5 ? before : after,
         practice: {
+          generations,
           versions: revision === 1 ? null : versions,
           library: 225000, local: 12, watching: true, updated: new Date(at).toISOString(),
           modes: [1, 2, 3].map(size => ({
@@ -96,7 +113,9 @@ function fixture(before, after, fastRevision) {
           driver: legacy ? null : {
             ...(revision === 6 ? oldModel : newModel), active: revision !== 8, current: revision > 6,
           },
-          batch: revision > 5 ? null : {
+          batch: revision === 2 ? {
+            phase: "benchmarking", size: 3, completed: 432, total: 576, updated,
+          } : revision > 5 ? null : {
             phase: revision === 5 ? "evaluating" : "training", size: 2, completed: 150, total: 300, updated,
           },
           evaluation: legacy ? { ...result, updated } : {
@@ -156,6 +175,7 @@ async function verify(firstVisit) {
       };
       check(visible("practice") && auto.checked === firstVisit, "Wrong direct Practice AI refresh setting");
       check(!visible("aiVersionBody"), "Claimed versions before the first report");
+      check(byId("aiGenResult").querySelector(".quiet"), "Empty history invented results");
       check(byId("refreshLabel").textContent.includes("every second"), "Wrong Practice AI frequency");
       const saved = byId("updated").textContent, node = byId("replays").firstChild;
       const changes = () => byId("aiUse").querySelector("dd.mint").textContent;
@@ -170,6 +190,11 @@ async function verify(firstVisit) {
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
         check(byId("aiModelList").textContent.includes("Unconfirmed"), "No legacy model warning");
+        check(byId("aiBatch").textContent.includes("Benchmarking · 3v3"), "Missing active benchmark phase");
+        check(byId("aiGenCoverage").textContent.includes("1 generation · 288 plays"), "Wrong pooled play count");
+        check(!byId("aiGenPlot") && !byId("aiGenScores").querySelector("dd span"), "Invented baseline trend");
+        check(byId("aiGenSummary").textContent.includes("leads by 19.1"), "Wrong goal rate for the baseline");
+        check(byId("aiGenDecisions").textContent.includes("3v3 · No changes"), "Benchmark implied promotion");
         const training = byId("aiFlow").firstChild;
         await pause(1000);
         check(window.polls === 2 && byId("aiFlow").firstChild === training, "Unchanged practice rendered twice");
@@ -185,6 +210,12 @@ async function verify(firstVisit) {
         check(changes() === "4", "Practice failed to recover after a bad poll");
         check(byId("aiSpawnTitle").textContent.includes("unconfirmed"), "Unknown build marked current");
         check(!byId("aiSpawnList").childElementCount, "Unexpected changes with no evidence");
+        check(byId("aiGenPlot").querySelectorAll("polyline").length === 2, "Missing generation trend lines");
+        check(byId("aiGenCoverage").textContent.includes("10 generations"), "Unexpected default window");
+        change("aiGenWindow", "25");
+        check(byId("aiGenPlot").querySelector("figcaption").firstChild.textContent === "Gen 8", "Wrong 25-gen span");
+        change("aiGenWindow", "0");
+        check(byId("aiGenCoverage").textContent.includes("32 generations"), "All generations omitted results");
       } else {
         window.fastRevision = 4;
         byId("refresh").click();
@@ -230,14 +261,27 @@ async function verify(firstVisit) {
       check(!byId("aiTest").querySelector(".timing"), "Invented timing comparison for legacy tests");
       check(byId("aiTest").children[1].textContent.includes("Awaiting test"), "False 2v2 promotion");
       check(!visible("aiSelfPlay"), "Missing live data showed active copies");
+      change("aiGenWindow", "5");
+      change("aiGenMode", "2");
+      byId("aiGenMode").focus({ preventScroll: true });
+      byId("aiGenMethod").open = true;
       layout();
       window.fastRevision = 6;
       await until(() => visible("aiSelfPlay"), "Missing mobile self-play indicator");
       check(byId("aiTeams").textContent.includes("4 active cars"), "Wrong mobile active car count");
+      check(document.activeElement === byId("aiGenMode") && byId("aiGenMethod").open, "Lost benchmark focus or details");
+      check(byId("aiGenWindow").value === "5" && byId("aiGenMode").value === "2", "Lost generation filters");
+      check(byId("aiGenCoverage").textContent.includes("5 generations · 96 plays"), "Wrong 2v2 drill count");
+      check(byId("aiGenResult").textContent.includes("better in 8 plays, worse in 15 and tied in 73"), "Wrong matched outcomes");
+      const shifts = byId("aiGenScores").querySelectorAll("dd span");
+      check(shifts[0].textContent.includes("+4.2") && shifts[1].textContent.includes("-4.2"), "Wrong signed changes");
+      check(byId("aiGenSummary").textContent.includes("Gen 34 · Next AI trails by 16.7"), "Wrong signed gap");
+      check(byId("aiGenDecisions").textContent.includes("2v2 · Timing"), "Lost timing-only promotion");
       layout();
       window.fastRevision = 10;
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
       check(byId("aiSelfGoals").textContent.includes("8 self-play goals total"), "Self-play goals did not refresh");
+      check(byId("aiGenPlot").querySelector("figcaption").firstChild.textContent === "Gen 34", "Window did not roll");
       layout();
       window.fastRevision = 11;
       await until(() => byId("aiTeams").textContent === "Self-play history", "Mobile team counts stayed active");

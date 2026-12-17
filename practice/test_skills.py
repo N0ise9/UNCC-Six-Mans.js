@@ -102,7 +102,7 @@ class SharedSkillsTests(unittest.TestCase):
                 return Counter(drills=n, scored=int(size != 2 and model is not opponent))
 
             with patch.multiple(train, HOME=home, TRAINING=path, PROMOTED=promoted, BATCH=home / "batch.json",
-                                run_drills=run, ReplayBook=lambda: book), patch("builtins.print"):
+                                run_drills=run, ReplayBook=lambda: book), patch("train.benchmark"), patch("builtins.print"):
                 train.train(30, 17)
             self.assertEqual(seen, {s: fit(samples()) for s in train.SIZES})
             self.assertEqual(Model.load(path).skills, samples())
@@ -142,7 +142,7 @@ class SharedSkillsTests(unittest.TestCase):
 
             with patch.multiple(train, HOME=home, TRAINING=path, PROMOTED=approved, BATCH=home / "batch.json",
                                 run_drills=run, ReplayBook=lambda: ReplayBook(home / "replays.json")), \
-                    patch("builtins.print"):
+                    patch("train.benchmark"), patch("builtins.print"):
                 train.train(30, 21)
             saved = Model.load(approved)
             self.assertEqual(saved.tuning, {"2": fit(samples())})

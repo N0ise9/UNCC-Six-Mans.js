@@ -1,8 +1,10 @@
 """Train in short simulated plays and compare on a fresh set of starts."""
+import json
 import os
 from collections import Counter
 from dataclasses import replace
 from random import Random
+from time import time_ns
 from uuid import uuid4
 
 from controller import Controller
@@ -15,13 +17,27 @@ from skills import fit
 DRILLS = ("attack", "defend", "midfield", "kickoff")
 SIZES = (1, 2, 3)
 CHECKS = 128
+# 96 balances every drill, car slot, team and opponent type for each mode.
+# Change the benchmark version when the reference setup or scoring changes.
+BENCHMARK = 1
+REFERENCE_PLAYS = 96
+REFERENCE_SEEDS = {1: 259237639713, 2: 146638279277, 3: 779025615439}
 BATCH = HOME / "batch.json"
 
 
 def run_drills(model: Model, opponent: Model, episodes: int, seed: int, *, train: bool, book=None,
-               size=1, progress=None) -> Counter:
-    sim = Simulation(seed, size)
-    player = Driver(Policy(model, explore=0.17 if train else 0, seed=seed), learning=train, book=book)
+               size=1, progress=None, experience=None, outcomes=None) -> Counter:
+    sim = Simulation(seed, size) if experience is None else None
+    if experience is None:
+        policy = Policy(model, explore=0.17 if train else 0, seed=seed)
+    else:
+        if train:
+            raise ValueError("A reference run cannot train on live experience.")
+        # Reproduce the live driver's blend with one frozen match snapshot.
+        # Read-only drivers look up timing on policy.model.
+        timing = model.tuning.get(str(size), {}) | fit(experience.skills)
+        policy = Policy(replace(experience, tuning={str(size): timing}), prior=model, explore=0, seed=seed)
+    player = Driver(policy, learning=train, book=book)
     others = [Driver(Policy(opponent, explore=0), learning=False) for _ in range(2 * size)]
     chase = Controller()
     results = Counter()
@@ -34,6 +50,10 @@ def run_drills(model: Model, opponent: Model, episodes: int, seed: int, *, train
         slot = (i // len(DRILLS)) % len(others)
         team = slot % 2
         chaser = slot ^ 1 if (i // (len(others) * len(DRILLS))) % 2 else None
+        if experience is not None:
+            # A fresh arena isolates each test from earlier contacts, scores,
+            # boost availability and differences in how long the last play ran.
+            sim = Simulation(seed + i, size, reference=True)
         sim.reset(drill)
         drivers = others.copy()
         drivers[slot] = player
@@ -49,6 +69,8 @@ def run_drills(model: Model, opponent: Model, episodes: int, seed: int, *, train
             if goal:
                 break
         scores = sim.frame(slot).scores
+        if outcomes is not None:
+            outcomes.append(scores[team] - scores[1 - team])
         player.finish(scores)
         results["scored"] += scores[team]
         results["conceded"] += scores[1 - team]
@@ -98,6 +120,46 @@ def report(phase, size, completed, total):
                           "completed": completed, "total": total})
 
 
+def benchmark(previous, candidates, experience, book, results):
+    """Measure a complete generation separately from its promotion trials."""
+    path = HOME / "generations.json"
+    rows = []
+    if path.is_file():
+        history = json.loads(path.read_bytes())
+        if (not isinstance(history, dict) or history.get("version") != 1
+                or history.get("benchmark") != BENCHMARK or not isinstance(history.get("rows"), list)):
+            raise ValueError("Invalid generation history")
+        rows = history["rows"]
+    generation = rows[-1]["generation"] + 1 if rows else 1
+    modes = {}
+    completed, total = 0, REFERENCE_PLAYS * 2 * len(SIZES)
+    for size in SIZES:
+        decision = results[str(size)]
+        row = {"accepted": decision["accepted"], "timing": decision.get("skills", {}).get("accepted", False)}
+        outcomes = {"current": [], "next": []}
+        for role, model in (("current", previous[size]), ("next", candidates[size])):
+            def progress(done):
+                report("benchmarking", size, completed + done, total)
+            progress(0)
+            # Both face the same untrained reference cars. The independent
+            # fixed starts never affect training or the promotion decision.
+            outcome = run_drills(model, Model(), REFERENCE_PLAYS, REFERENCE_SEEDS[size],
+                                 train=False, book=book, size=size, progress=progress, experience=experience,
+                                 outcomes=outcomes[role])
+            if (outcome["drills"] != REFERENCE_PLAYS or len(outcomes[role]) != REFERENCE_PLAYS
+                    or outcomes[role].count(1) != outcome["scored"]
+                    or outcomes[role].count(-1) != outcome["conceded"]):
+                raise ValueError("Incomplete generation measurement")
+            row[role] = {key: outcome[key] for key in ("drills", "scored", "conceded", "with_touch")}
+            completed += REFERENCE_PLAYS
+        row["better"] = sum(b > a for a, b in zip(outcomes["current"], outcomes["next"]))
+        row["worse"] = sum(b < a for a, b in zip(outcomes["current"], outcomes["next"]))
+        modes[str(size)] = row
+    rows.append({"generation": generation, "at": time_ns() // 1_000_000, "by_mode": modes})
+    save_snapshot(path, {"version": 1, "benchmark": BENCHMARK, "rows": rows[-1000:]})
+    print(f"Generation {generation} measured over {completed} fixed reference drills.", flush=True)
+
+
 def train(episodes: int, seed: int):
     try:
         train_batch(episodes, seed)
@@ -139,9 +201,10 @@ def train_batch(episodes: int, seed: int):
     # observations back into training or add live samples twice on resume.
     tuning = fit(model.skills)
     try:
-        tuning.update(fit(Model.load(HOME / "matches.json").skills))
+        experience = Model.load(HOME / "matches.json")
+        tuning.update(fit(experience.skills))
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
-        pass
+        experience = None
     results = {}
     selected = previous.copy()
     # Compare shared timing independently so a weaker tactical candidate
@@ -191,3 +254,8 @@ def train_batch(episodes: int, seed: int):
         combine(selected, uuid4().hex).save(PROMOTED)
         print("Published improved tactics for the live driver's next check.")
     save_snapshot(HOME / "evaluation.json", {"version": 1, "by_mode": results})
+    if experience is not None and sizes == SIZES:
+        try:
+            benchmark(previous, candidates, experience, book, results)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
+            print(f"Could not record this generation ({type(error).__name__}). Kept previous history.", flush=True)

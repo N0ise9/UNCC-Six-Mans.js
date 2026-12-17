@@ -161,7 +161,8 @@ function driver(data, updated) {
 }
 
 function batch({ pid, phase, size, completed, total }, updated) {
-  if (!valid(pid) || !pid || !["training", "evaluating"].includes(phase) || !sizes.includes(size)) return null;
+  if (!valid(pid) || !pid || !["training", "evaluating", "benchmarking"].includes(phase) || !sizes.includes(size))
+    return null;
   if (!valid(total) || !total || !valid(completed) || completed > total) return null;
   return { pid, metrics: { updated, phase, size, completed, total } };
 }
@@ -173,6 +174,34 @@ function comparison({ accepted, before, after }) {
   }
   if (typeof accepted !== "boolean" || before.drills !== after.drills) return null;
   return { accepted, before: counts(before, trials), after: counts(after, trials) };
+}
+
+function generations({ benchmark, rows }) {
+  if (benchmark !== 1 || !Array.isArray(rows)) return [];
+  const history = [];
+  for (const row of rows) {
+    if (!record(row?.by_mode) || !valid(row.at) || !valid(row.generation) ||
+        row.generation <= (history.at(-1)?.generation ?? 0)) continue;
+    const date = new Date(row.at);
+    if (!Number.isFinite(date.getTime())) continue;
+    const byMode = [];
+    for (const size of sizes) {
+      const mode = row.by_mode[size];
+      if (!record(mode) || typeof mode.timing !== "boolean") break;
+      const result = comparison({ accepted: mode.accepted, before: mode.current, after: mode.next });
+      if (!result || result.before.drills !== 96) break;
+      const pair = { size, current: result.before, next: result.after, accepted: result.accepted, timing: mode.timing };
+      if (valid(mode.better) && valid(mode.worse) && mode.better + mode.worse <= result.before.drills) {
+        pair.better = mode.better;
+        pair.worse = mode.worse;
+      }
+      byMode.push(pair);
+    }
+    // Omitting a mode would change the mix of plays in the combined benchmark.
+    if (byMode.length === sizes.length)
+      history.push({ generation: row.generation, updated: date.toISOString(), byMode });
+  }
+  return history.slice(-1000);
 }
 
 function evaluation(data, updated) {
@@ -252,6 +281,7 @@ export function practiceReader(studyRoot, alive) {
       matches: live?.metrics ?? null,
       skills: skillReport(training, live, accepted),
       evaluation: read("evaluation", evaluation),
+      generations: read("generations", generations) ?? [],
       driver: loaded && {
         ...loaded.metrics,
         active: !!current,
