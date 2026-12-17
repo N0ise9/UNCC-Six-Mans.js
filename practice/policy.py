@@ -11,7 +11,10 @@ from pathlib import Path
 from arena import Car, Frame, distance
 from skills import validate as validate_skills
 
-HOME = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Norm Practice"
+# Keep temporary checkpoints and their atomic replacements on the physical
+# volume, including when the user relocates practice with a directory junction.
+LOCAL = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+HOME = (LOCAL / "Norm Practice").resolve()
 MATCH = HOME / "matches.json"
 TRAINING = HOME / "training.json"
 PROMOTED = HOME / "validated.json"

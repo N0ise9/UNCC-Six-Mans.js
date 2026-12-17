@@ -99,7 +99,7 @@ async function refresh(home, root) {
   try {
     await db.connect();
     const state = await syncLibrary(db, path.join(root, "replay-totals.json"));
-    const file = path.join(path.dirname(root), "Norm Replay Study", "model.json");
+    const file = path.join(process.env.LOCALAPPDATA, "Norm Replay Study", "model.json");
     const study = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, games: [] };
     if (study.version !== 1 || !Array.isArray(study.games) || study.games.length > 720)
       throw Error("Invalid local study.");
@@ -135,7 +135,8 @@ async function main() {
     "bot-home": { type: "string" }, watch: { type: "boolean" }, train: { type: "boolean" },
     stop: { type: "boolean" }, status: { type: "boolean" },
   } });
-  const root = path.join(process.env.LOCALAPPDATA, "Norm Practice");
+  const local = path.join(process.env.LOCALAPPDATA, "Norm Practice");
+  const root = fs.existsSync(local) ? fs.realpathSync.native(local) : local;
   const lock = path.join(root, "replays.pid"), stop = path.join(root, "replays.stop");
   let running = false;
   if (fs.existsSync(lock)) {

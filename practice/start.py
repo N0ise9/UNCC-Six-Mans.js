@@ -10,11 +10,12 @@ from time import monotonic, sleep
 import psutil
 
 from local_server import ensure_local_server
+from policy import LOCAL
 from run import HOME, exclusive
 
 PRACTICE = Path(__file__).resolve().parent
 ROOT = PRACTICE.parent
-STUDY = HOME.with_name("Norm Replay Study")
+STUDY = LOCAL / "Norm Replay Study"
 LOGS = HOME / "logs"
 BOT_FOLDER = HOME / "bot-home.txt"
 STUDY_LOCK = STUDY / "running.json"
