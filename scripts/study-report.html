@@ -14,7 +14,7 @@ main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
 header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}
 header>div:first-child{flex:1 1 445px}
-#overview,#readiness{scroll-margin-top:100vh}
+#overview,#readiness,#practice{scroll-margin-top:100vh}
 h1,h2,h3,dl,dd,p,figure{margin:0}
 h1{font-size:clamp(28px,3.5vw,43px);line-height:1.22;letter-spacing:-.04em;margin:6px 0}
 h2{font-size:20px;letter-spacing:-.015em;line-height:1.25}
@@ -125,6 +125,32 @@ details[open] .topic:before{transform:rotate(90deg)}
 .inventory .row strong{font-weight:600}
 .scoreRow .modeName{display:none}
 .eligibility{color:var(--mint);font-weight:650}
+#practice .metrics dd{font-size:clamp(20px,2.4vw,29px)}
+.aidata{display:grid;grid-template-columns:1.35fr 1fr;gap:16px}
+.aidata h3{margin:4px 0 9px}
+.airow{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:7px 0;font-size:14px}
+.airow span{color:var(--muted)}
+.airow b{text-align:right}
+.airow .mint{color:var(--mint)}
+#practice .meter{max-width:none;margin:12px 0 6px}
+#practice .meter strong{justify-content:space-between;align-items:center;gap:4px}
+#practice .meter strong span{font-size:14px}
+#practice .meter .ticks{height:6px}
+#aiTest>small{display:block;margin:0 0 16px}
+#aiTest>p{margin:9px 0 12px}
+#aiTest .bar{margin:3px 0 6px;height:6px;gap:2px}
+#aiTest .tag{display:block;width:fit-content;margin-top:20px}
+#aiTest .airow b{font-weight:600}
+#aiTest .airow span{color:var(--text)}
+#aiTest .airow .mint{color:var(--mint)}
+#aiTest .airow .amber{color:var(--amber)}
+#practice .mode h3{font-size:17px}
+#practice .pair small{font-size:12px}
+#practice .pair{margin-bottom:12px}
+#practice .metrics>div{overflow-wrap:anywhere}
+#practice .tag{font-weight:600}
+@media(max-width:1050px){.aidata{grid-template-columns:1fr}}
+@media(max-width:490px){.tabs{gap:10px;justify-content:space-between}.tabs a{font-size:13px}}
 footer{margin:20px 3px;max-width:1030px}
 [hidden]{display:none!important}
 @media(max-width:810px){
@@ -144,7 +170,7 @@ footer{margin:20px 3px;max-width:1030px}
   .meter strong{display:block}
   .windows .meter strong{display:flex}
   .meter strong span:first-child{display:block}
-  .tabs{gap:16px}.tabs a{font-size:15px}
+  .tabs{gap:10px}.tabs a{font-size:clamp(12px,3.6vw,15px)}
 }
 @media(max-width:990px){
   .grid{grid-template-columns:minmax(0,1fr)}
@@ -191,12 +217,39 @@ footer{margin:20px 3px;max-width:1030px}
 <p id="notice" role="status" hidden></p>
 <div id="report" hidden>
   <div class="tabs" role="navigation" aria-label="Study pages">
-    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a>
+    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a><a href="#practice">Practice AI</a>
   </div>
-  <nav aria-label="Study views">
+  <nav id="studyNav" aria-label="Study views">
     <div id="modes" class="inline" role="group" aria-label="Filter by game mode"></div>
     <div id="jumps" class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
   </nav>
+  <div id="practice" hidden>
+    <div class="row block">
+      <h2>What Norm has learned</h2>
+      <div class="inline"><small id="aiUpdated"></small><span class="tag" id="aiWatching"></span></div>
+    </div>
+    <div id="aiTraining"></div>
+    <div class="aidata block">
+      <section>
+        <h2>How replays influenced play</h2>
+        <p>Norm checks how other cars might move and compares tactics in similar situations. A choice counts as changed only when replay evidence tipped the decision.</p>
+        <div class="modes" id="aiUse"></div>
+      </section>
+      <section>
+        <h2>Latest simulation test</h2>
+        <div id="aiTest"></div>
+      </section>
+    </div>
+    <section class="block">
+      <div class="row"><h2>Replay evidence by mode</h2><div id="aiModes" role="group" class="inline" aria-label="Practice game mode"></div></div>
+      <p>Norm sets aside whole matches to check its predictions. Each bar shows the share of tested situations that passed.</p>
+      <div id="aiEvidence" class="modes"></div>
+      <details id="aiMethod"><summary>How to read these results</summary>
+        <p>Norm compares two tactics in the same role, with similar pressure, boost, field position and cover. It weighs the first three seconds and, when recorded, what followed through 15 seconds. Each match gets one vote per tactic and situation.</p>
+        <p>Motion tests compare one-second forecasts with continuing at the car’s current velocity. Lower error is better. Scores describe patterns in the replay sample and cannot establish that a choice caused a goal.</p>
+      </details>
+    </section>
+  </div>
   <div id="readiness" hidden>
     <section>
       <div class="row"><h2>What can shape coaching?</h2><span id="eligible" class="eligibility"></span></div>
@@ -671,6 +724,99 @@ footer{margin:20px 3px;max-width:1030px}
     $('eligible').textContent=n?ready+' of '+total+' predictions eligible':'';
     inventory(games,feeds);
   }
+  let aiMode=0;
+  function aiRow(label,value,css){
+    const row=el('div',null,'airow');
+    row.append(el('span',label),el('b',value,css));
+    return row;
+  }
+  function aiRate(label,passed,total){
+    const part=el('div',null,'meter s4');
+    const row=el('strong'),track=el('div',null,'ticks'),fill=el('i');
+    row.append(el('span',label),el('span',pc(passed,total)));
+    fill.style.width=(total>0?Math.min(100,100*passed/total):0)+'%';
+    track.append(fill);
+    part.append(row,track,el('small',fmt(passed)+' of '+fmt(total)+' situations passed'));
+    return part;
+  }
+  function showPractice(){
+    const ai=data?.practice;
+    const training=list('aiTraining'),use=list('aiUse'),test=list('aiTest');
+    const modes=Array.isArray(ai?.modes)?ai.modes:[];
+    $('aiWatching').className='tag '+(ai?.watching?'mint':'');
+    $('aiWatching').textContent=ai?.watching?'Replay learner running':'Replay learner stopped';
+    $('aiUpdated').textContent=ai?.updated?'Replay model saved '+date(ai.updated):'';
+    if(modes.length){
+      const totals=el('dl',null,'metrics block');
+      totals.append(desc('Replays used',fmt(ai.library+ai.local),fmt(ai.library)+' library · '+fmt(ai.local)+' local','mint'),
+        desc('Decisions',fmt(sum(modes,m=>m.decisions)),fmt(sum(modes,m=>m.followups))+' with later outcomes'),
+        desc('Car movements',fmt(sum(modes,m=>m.movements)),'One-second observations'),
+        desc('Validated situations',fmt(sum(modes,m=>m.validated+m.forecast.validatedContexts)),
+          fmt(sum(modes,m=>m.validated))+' tactical · '+fmt(sum(modes,m=>m.forecast.validatedContexts))+' movement'));
+      training.append(totals);
+    }else empty(training,'Replay totals will appear after the first library scan.');
+    for(const [label,m] of [['Simulation',ai?.training],['Live RLBot',ai?.matches]]){
+      const box=el('article',null,'mode');
+      box.append(el('h3',label));
+      if(m){
+        const pair=el('dl',null,'pair');
+        pair.append(desc('Updates',fmt(m.updates),m===ai.training?fmt(m.drills)+' drills':'During matches'),
+          desc('Choices changed',fmt(m.adjustments),m.comparisons?pc(m.adjustments,m.comparisons)+' of comparisons':'No comparisons yet','mint'));
+        box.append(pair,aiRow('Motion estimates',fmt(m.projected)),aiRow('Tactics compared',fmt(m.comparisons)),
+          aiRow('Situation and action pairs',fmt(m.situations)),aiRow('Credited goals for / against',fmt(m.scored)+' / '+fmt(m.conceded)),
+          el('small','Saved '+date(m.updated)));
+      }else empty(box,label==='Simulation'?'No saved drills yet.':'No saved RLBot decisions yet.');
+      use.append(box);
+    }
+    const ev=ai?.evaluation;
+    if(ev){
+      test.append(el('p','Both versions faced the same '+fmt(ev.before.drills)+' unseen plays. The new version must improve the goal difference to become the starting model.'));
+      for(const [label,r] of [['Previous version',ev.before],['New version',ev.after]]){
+        const diff=r.scored-r.conceded;
+        const row=el('div',null,'airow'),result=el('b'),bar=el('div',null,'bar');
+        result.append(el('span',fmt(r.scored)+' for','mint'),' · ',el('span',fmt(r.conceded)+' against','amber'));
+        row.append(el('span',label),result);
+        for(const goals of [r.scored,r.conceded]){
+          const segment=el('i');
+          segment.style.width=100*goals/Math.max(1,r.scored+r.conceded)+'%';
+          bar.append(segment);
+        }
+        test.append(row,bar,
+          el('small','Goal difference '+(diff>0?'+':'')+fmt(diff)+' · touched the ball in '+fmt(r.with_touch)+' plays'));
+      }
+      test.append(el('p',ev.accepted?'New version accepted':'Previous version retained','tag '+(ev.accepted?'mint':'blue')));
+    }else empty(test,'The next completed comparison will appear here.');
+    if(ai?.validated)test.append(el('p','Current starting model · '+fmt(ai.validated.updates)+' updates across '+fmt(ai.validated.drills)+' drills.'));
+    if(ev)test.append(el('small','Test saved '+date(ev.updated)));
+    const buttons=list('aiModes'),evidence=list('aiEvidence');
+    if(!modes.length){empty(evidence,'No validated replay results are available yet.');return;}
+    if(!modes.some(m=>m.size===aiMode))aiMode=0;
+    for(const n of [0,...modes.map(m=>m.size)]){
+      const button=el('button',n?format(n):'All modes');
+      button.value=String(n);
+      button.setAttribute('aria-pressed',String(n===aiMode));
+      button.onclick=()=>{aiMode=n;showPractice();};
+      buttons.append(button);
+    }
+    for(const m of modes.filter(m=>!aiMode||aiMode===m.size)){
+      const box=el('article',null,'mode'),f=m.forecast;
+      box.append(el('h3',format(m.size)+' · '+fmt(m.trained+m.held)+' replays'),
+        el('p',fmt(m.trained)+' for training · '+fmt(m.held)+' held back for checks'),
+        aiRow('Decisions',fmt(m.decisions)),aiRow('Later outcomes',fmt(m.followups)),aiRow('Movements',fmt(m.movements)),
+        aiRate('Tactical comparisons',m.validated,m.compared),aiRate('Movement forecasts',f.validatedContexts,f.contexts));
+      if(number(f.rmse)&&number(f.velocityRmse)){
+        box.append(aiRow('One-second error',fmt(f.velocityRmse/100,2)+' m → '+fmt(f.rmse/100,2)+' m','mint'),
+          el('small',fmt(f.examples)+' checks · constant velocity → replay forecast'));
+      }
+      const details=el('details');
+      details.id='aiActions-'+m.size;
+      details.append(el('summary','Which tactics were favored?'),el('p','Number of validated situations favoring each choice. A zero means no preference passed the checks.'));
+      for(const [k,name] of [['control','Keep possession'],['strike','Play the ball ahead'],['challenge','Challenge'],['shadow','Stay goal-side'],['support','Move up to help'],['cover','Stay back to cover']]){
+        if(m.size>1||!['support','cover'].includes(k))details.append(aiRow(name,fmt(m.actions[k])));
+      }
+      box.append(details);evidence.append(box);
+    }
+  }
   function render(){
     for(const button of $('modes').children)button.setAttribute('aria-pressed',String(button.value===String(mode)));
     const games=rows.filter(included),feeds=live.filter(included);
@@ -684,14 +830,17 @@ footer{margin:20px 3px;max-width:1030px}
     page('replay',games,10,replayRow,'No saved replays in this selection.');
     showLive();
     showReadiness(games,feeds);
+    showPractice();
   }
   function switchView(){
-    const ready=location.hash==='#readiness';
+    const ready=location.hash==='#readiness',practice=location.hash==='#practice';
+    $('practice').hidden=!practice;
+    $('studyNav').hidden=practice;
     $('readiness').hidden=!ready;
-    $('overview').hidden=ready;
+    $('overview').hidden=ready||practice;
     $('jumps').hidden=ready;
     for(const a of document.querySelectorAll('.tabs a')){
-      if(a.hash===(ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
+      if(a.hash===(practice?'#practice':ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
       else a.removeAttribute('aria-current');
     }
   }
@@ -775,7 +924,7 @@ footer{margin:20px 3px;max-width:1030px}
   $('source').onchange=()=>{pages.live=0;showLive();};
   window.addEventListener('hashchange',()=>{
     switchView();
-    if(location.hash==='#readiness'||location.hash==='#overview')scrollTo(0,0);
+    if(['#readiness','#overview','#practice'].includes(location.hash))scrollTo(0,0);
     else if(['#feeds','#learning','#patterns','#matches'].includes(location.hash))$(location.hash.slice(1)).scrollIntoView();
   });
   applyData(window.STUDY);

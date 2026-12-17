@@ -107,18 +107,21 @@ class Model:
         return cls(values, Counter(data["counts"]))
 
     def save(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": 1, "counts": self.counts, "values": self.values}
-        file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
-        temp = Path(file.name)
-        try:
-            with file:
-                json.dump(payload, file, allow_nan=False, separators=(",", ":"))
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
+        save_snapshot(path, {"version": 1, "counts": self.counts, "values": self.values})
+
+
+def save_snapshot(path: Path, payload: dict):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temp = Path(file.name)
+    try:
+        with file:
+            json.dump(payload, file, allow_nan=False, separators=(",", ":"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 class Policy:
@@ -142,10 +145,22 @@ class Policy:
         weight = min(samples, 8) + 3
         return (n * q + weight * samples * base / (samples + 3)) / (n + weight)
 
-    def choose(self, state: str, choices: tuple[str, ...]) -> str:
+    def choose(self, state: str, choices: tuple[str, ...], advice=None) -> str:
+        self.used_advice = self.changed_choice = False
         if len(choices) > 1 and self.explore and self.rng.random() < self.explore:
             return self.rng.choice(choices)
-        return max(choices, key=lambda a: self.value(state + "/" + a) + (0.035 if a == choices[0] else 0))
+        scores = {a: self.value(state + "/" + a) + (0.035 if a == choices[0] else 0) for a in choices}
+        original = max(scores, key=scores.get)
+        if advice and advice[0] in choices and advice[1] in choices:
+            winner, other, bonus = advice
+            # A replay preference only compares two available tactics. As the
+            # car gains direct evidence it can outgrow this initial bias.
+            n = sum(self.model.values.get(state + "/" + a, (0, 0))[1] for a in (winner, other))
+            scores[winner] += bonus * 40 / (40 + n)
+            self.used_advice = True
+        choice = max(scores, key=scores.get)
+        self.changed_choice = choice != original
+        return choice
 
     def observe(self, key: str, reward: float, following: str | None):
         self.history.append((key, reward))

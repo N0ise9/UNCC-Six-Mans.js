@@ -2,19 +2,25 @@
 from arena import Controls, Frame
 from controller import Controller
 from policy import DISCOUNT, MATCH, PROMOTED, Model, Policy, options, potential
+from replay_prior import ReplayBook, ReplayReader
 
 
 class Driver:
-    def __init__(self, policy: Policy | None = None, *, learning=True, path=MATCH):
+    def __init__(self, policy: Policy | None = None, *, learning=True, path=MATCH, book=None):
         # An injected policy is managed by the simulator or a test.
         self.path = path if policy is None and learning else None
         self.policy = policy or Policy(Model.load(path), prior=Model.load(PROMOTED), explore=0.06)
         self.learning = learning
+        self.live_book = self.path == MATCH and book is None
+        self.reader = ReplayReader(book or ReplayBook()) if book is not None or self.live_book else None
         self.controls = Controller()
         self.saved = self.policy.model.counts["updates"]
         self.reset()
 
     def reset(self):
+        if self.reader:
+            self.reader.recent.clear()
+        self.refresh_at = 0
         self.policy.history.clear()
         self.controls.reset()
         self.start = self.last = None
@@ -31,10 +37,21 @@ class Driver:
                     or (frame.kickoff and not self.last.kickoff)):
                 self.reset()
         self.touched |= frame.touched
+        if self.reader:
+            self.reader.track(frame)
         if (self.start is None or frame.time - self.start.time >= 0.36
                 or self.start.kickoff != frame.kickoff):
-            state, choices = options(frame)
-            action = self.policy.choose(state, choices)
+            if self.live_book and frame.time >= self.refresh_at:
+                self.reader.book.refresh()
+                self.refresh_at = frame.time + 10
+            estimate, advice = self.reader.read(frame) if self.reader else (frame, None)
+            state, choices = options(estimate)
+            action = self.policy.choose(state, choices, advice)
+            if self.learning and self.reader:
+                counts = self.policy.model.counts
+                counts["projected"] += int(estimate is not frame)
+                counts["comparisons"] += int(self.policy.used_advice)
+                counts["adjustments"] += int(self.policy.changed_choice)
             key = state + "/" + action
             if self.start and self.learning:
                 # Progress is a difference of potentials, so circling and

@@ -149,6 +149,8 @@ Use the mechanics list to jump to a flight, recovery, carry, wall play or turn. 
 
 ### Studying successive matches on one Windows PC
 
+The **Practice AI** tab shows how the [local driving bot](../practice/README.md#learning-from-replays) uses replay evidence. It lists validated patterns by mode, simulator comparisons and saved live learning activity. The local study can run independently of the practice car.
+
 From the same source checkout, run `npm run review:study -- --watch` while playing to study the selected Companion account. The study reads Companion files and saved replays on this PC. It runs separately from the game and Companion. It cannot tell who is driving or read another program's internal predictions. Normal recordings, stats, sync and personal learning keep working. The study adds no Windows startup entry.
 
 Open `%LOCALAPPDATA%\Norm Replay Study\Study.html` and choose **Refresh** or turn on **Auto-refresh every 30 seconds**. The dashboard remembers this choice when the browser allows local storage. Refreshing reads the latest saved results and keeps your tab, filters and expanded rows. Use `npm run review:study -- --status` to check the process and `npm run review:study -- --stop` to stop it. Run the watch command again after signing out or rebooting. The study starts at local midnight on its first day, remembers that date and stops if you change the selected account. Keep the folder private.

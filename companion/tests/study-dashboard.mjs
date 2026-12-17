@@ -40,6 +40,19 @@ function fixture(before, after) {
         updated: new Date(at + revision * 30000).toISOString(),
         enabled: true,
         models: revision < 5 ? before : after,
+        practice: {
+          library: 225000, local: 12, watching: true, updated: new Date(at).toISOString(),
+          modes: [1, 2, 3].map(size => ({
+            size, trained: 60000, held: 15004, decisions: 1800000, movements: 19670000, followups: 1100000,
+            compared: 90, validated: 60, forecast: {
+              contexts: 120, validatedContexts: 80, rmse: 749, velocityRmse: 824, examples: 2700000,
+            }, actions: { control: 13, strike: 9, support: 4, cover: 2, challenge: 6, shadow: 7 },
+          })),
+          training: { updates: 32000, comparisons: 41, adjustments: revision, projected: 277, drills: 1300 },
+          matches: null, validated: { updates: 32000, drills: 1300 },
+          evaluation: { accepted: true, before: {drills:128, scored:10, conceded:14, with_touch:97},
+            after: {drills:128, scored:15, conceded:6, with_touch:96} },
+        },
         live: [{ source: "history", size: 2, start: new Date(at).toISOString() }],
         replays: Array.from({ length: 12 + revision }, (_, i) => ({
           size: i === 0 ? 3 : 2,
@@ -85,6 +98,10 @@ async function verify() {
       check(auto.checked, "The auto-refresh preference was lost after reopening the file");
       check(visible("readiness") && scores(), "A direct readiness link did not render scores");
       byId("motionScores-0").open = true;
+      layout();
+      document.querySelector('a[href="#practice"]').click();
+      await until(() => visible("practice") && !visible("studyNav"), "No mobile AI training view");
+      byId("aiActions-2").open = true;
       layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();
@@ -134,6 +151,16 @@ async function verify() {
         "Validated movement did not update"
       );
       check(!byId("tacticScores").querySelector(".s4"), "Movement progress inflated tactic scores");
+      document.querySelector('a[href="#practice"]').click();
+      await until(() => visible("practice") && !visible("readiness"), "No AI training view");
+      check(byId("aiEvidence").childElementCount === 3, "Missing practice modes");
+      check(byId("aiTest").textContent.includes("New version accepted"), "Missing simulation test");
+      document.querySelector('#aiModes button[value="2"]').click();
+      byId("aiActions-2").open = true;
+      await pause(30500);
+      check(byId("aiEvidence").childElementCount === 1 && byId("aiActions-2").open, "AI refresh lost the filter");
+      check(byId("aiUse").querySelector("dd.mint").textContent === "6", "AI comparisons did not update");
+      layout();
     }
     document.body.dataset.result = "pass";
   } catch (error) {
@@ -176,7 +203,7 @@ test(
           "--hide-scrollbars",
           "--user-data-dir=" + path.join(dir, "profile"),
           "--window-size=" + width + ",800",
-          "--virtual-time-budget=150000",
+          "--virtual-time-budget=185000",
           "--dump-dom",
           pathToFileURL(width === 360 ? mobile : page).href,
         ],

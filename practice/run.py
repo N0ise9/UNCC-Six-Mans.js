@@ -21,12 +21,23 @@ def exclusive(task):
 
 
 def status():
+    from replay_prior import ReplayBook
+    book = ReplayBook().data
+    if book:
+        print(f"Replay evidence | {book['library']:,} library games | {book['local']:,} study games")
+        for size, mode in book["models"].items():
+            m = mode["metrics"]
+            print(f"  {size}v{size} | {m['decisions']:,} decisions, {m['movements']:,} movements | "
+                  f"{len(mode['tactics'])} tactical and {len(mode['motion'])} movement contexts passed")
     for name, file in [("Simulation", TRAINING), ("Accepted simulation", PROMOTED), ("RLBot", MATCH)]:
         model = Model.load(file)
         c = model.counts
         print(f"{name} | {c['updates']:,} updates | {len(model.values)} situation/action pairs | "
               f"credited goals {c['scored']} for, {c['conceded']} against"
               + (f" | {c['drills']:,} drills" if file != MATCH else ""))
+        if c["projected"] or c["comparisons"]:
+            print(f"  Replay use | {c['projected']:,} motion estimates | "
+                  f"{c['comparisons']:,} tactical comparisons | {c['adjustments']:,} choices changed")
     print(f"Saved locally in {HOME}")
 
 

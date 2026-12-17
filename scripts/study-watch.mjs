@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { parse as dotenv } from "dotenv";
 import { buildReviewReader } from "./build-replay-reader.mjs";
 import { compareReplay } from "./compare-replay.mjs";
+import { practiceReader } from "./practice-summary.mjs";
 import { loadHistory } from "./study-history.mjs";
 import { readLive } from "./study-live.mjs";
 
@@ -245,8 +246,10 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
   const cutoff = Date.parse(state.since),
     revisions = new Map();
   const matches = path.join(companion, "captures", "matches");
+  const readPractice = practiceReader(root, alive);
   let dirty = true,
     modelDirty = true,
+    publishedPractice,
     models;
   const add = (row) => {
     if (mergeLive(state, row)) dirty = true;
@@ -340,7 +343,9 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
   }
 
   function publish(enabled, force = false) {
-    if (!dirty && !force) return;
+    const practice = readPractice();
+    const revision = JSON.stringify(practice);
+    if (!dirty && !force && revision === publishedPractice) return;
     if (modelDirty) {
       models = modelReport(games, fit);
       save(model, JSON.stringify({ version: 1, games }));
@@ -354,12 +359,14 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
       enabled,
       issues: Object.values(state.seen).filter((f) => f.issue).length,
       models,
+      practice,
       replays,
       live: live.map(({ id, ...rest }) => rest),
     };
-    save(index, JSON.stringify(state));
+    if (dirty || force) save(index, JSON.stringify(state));
     save(path.join(root, "study-data.js"), script("STUDY", summary));
-    save(path.join(root, "Study.html"), template("study-report.html"));
+    if (dirty || force) save(path.join(root, "Study.html"), template("study-report.html"));
+    publishedPractice = revision;
     dirty = false;
     return { replays: replays.length, live: live.length, issues: summary.issues, models };
   }
