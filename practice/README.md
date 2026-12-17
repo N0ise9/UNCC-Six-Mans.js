@@ -11,17 +11,18 @@ From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 a
 | `npm run practice -- status` | Read the saved training and match totals. |
 | `npm run practice -- train --episodes 1000` | Practice in RocketSim, then compare with the current version. |
 | `npm run practice -- play` | Start a five-minute 1v1 against a built-in All-Star bot. |
-| `npm run practice -- host` | Start the host session and wait for you to add Norm to Blue. |
+| `npm run practice -- host` | Wait for your hosted LAN Soccar games and add Norm to Blue. |
+| `npm run practice -- stop-host` | Stop automatic joins and leave the current game open. |
 
-Steam is the default. Append `--epic` to `play` or `host` for the Epic launcher.
+Only `play` launches an exhibition. It uses Steam by default. Append `--epic` to `play` for the Epic launcher.
 
 ## Playing on a LAN
 
-1. When ready, close the previous Rocket League session normally. Run the host command and leave its terminal open. The first match uses two stock bots to initialize RLBot.
-2. Return to the main menu. Host a compatible LAN Soccar game on this PC with a free Blue slot and no other bots. Join a team. The [RLBot LAN guide](https://wiki.rlbot.org/v5/miscellaneous/lan-setup/) describes hosting with Rocket Plugin. Setup only installs the practice runtime, so any separate LAN hosting tools must already be available. Follow [Rocket League’s mod rules](https://www.rocketleague.com/code-of-conduct).
-3. While play is active, press Enter in the terminal. The host checks for advancing game frames with human players, requests **Continue and Spawn** and checks the roster for Norm on Blue. Enter Q at the prompt to cancel. The game stays open.
+1. Run the host command once for the session. It waits for an existing local RLBot server connected to Rocket League. It does not open the game, load a map or navigate menus. A normal game session without an RLBot connection cannot accept Norm.
+2. Host LAN Soccar on this PC, turn off stock bots, leave a free Blue slot and join a team. The watcher checks the latest map and match type in the local game log, verifies the game's LAN socket and waits for advancing frames. It only requests **Continue and Spawn** while the hosted match is active. The single local player keeps their team. If several humans have already joined, RLBot may move the host to spectator and the host can rejoin a team.
+3. Norm joins Blue automatically. The watcher checks the roster and waits for the next match. No input is needed between games. A goal, replay, pause or missing car cannot by itself trigger another request. If the Blue slot is unavailable, the watcher waits for another game.
 
-If the host does not report the expected players, check that this PC is hosting, the game is active and there is space on Blue. The launcher cannot add bots to a session started outside RLBot. The `play` command is a separate local option that needs no LAN host.
+Use `stop-host` to stop watching without changing the match. The [RLBot LAN guide](https://wiki.rlbot.org/v5/miscellaneous/lan-setup/) explains host requirements. Follow [Rocket League’s mod rules](https://www.rocketleague.com/code-of-conduct).
 
 ## What learns
 

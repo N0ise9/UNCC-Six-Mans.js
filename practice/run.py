@@ -7,16 +7,16 @@ from policy import HOME, MATCH, PROMOTED, TRAINING, Model
 
 
 @contextmanager
-def training_lock():
+def exclusive(task):
     import msvcrt
 
     HOME.mkdir(parents=True, exist_ok=True)
-    with (HOME / "training.lock").open("a+b") as lock:
+    with (HOME / (task + ".lock")).open("a+b") as lock:
         lock.seek(0)
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as error:
-            raise RuntimeError("Another simulation is already training this model.") from error
+            raise RuntimeError(f"Norm {task} is already running.") from error
         yield
 
 
@@ -33,9 +33,10 @@ def status():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
-    for name, help_text in [("play", "Watch Norm play a local 1v1 against All-Star."),
-                            ("host", "Prepare the host, then add Norm to Blue in your LAN game.")]:
-        commands.add_parser(name, help=help_text).add_argument("--epic", action="store_true")
+    commands.add_parser("play", help="Watch Norm play a local 1v1 against All-Star.").add_argument(
+        "--epic", action="store_true")
+    commands.add_parser("host", help="Wait for your own LAN matches and join Blue.")
+    commands.add_parser("stop-host", help="Stop waiting for LAN matches without closing the game.")
     commands.add_parser("setup", help="Install the verified RLBot server locally.")
     commands.add_parser("status", help="Show saved training progress.")
     training = commands.add_parser("train", help="Run simulated plays with no game or login.")
@@ -46,16 +47,25 @@ def main():
         if args.episodes <= 0:
             parser.error("--episodes must be positive")
         from train import train
-        with training_lock():
+        with exclusive("training"):
             train(args.episodes, args.seed if args.seed is not None else randbits(63))
         status()
     elif args.command == "setup":
         from exhibition import verify_server
         verify_server(install=True)
         print("RLBot server verified. No game or server was launched.")
-    elif args.command in ("play", "host"):
+    elif args.command == "stop-host":
+        from exhibition import STOP
+        HOME.mkdir(parents=True, exist_ok=True)
+        STOP.touch()
+        print("Asked the LAN watcher to stop.")
+    elif args.command == "host":
         from exhibition import launch
-        launch(host=args.command == "host", epic=args.epic)
+        with exclusive("host"):
+            launch(host=True, epic=False)
+    elif args.command == "play":
+        from exhibition import launch
+        launch(host=False, epic=args.epic)
     else:
         status()
 

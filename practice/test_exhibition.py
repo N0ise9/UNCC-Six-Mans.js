@@ -1,3 +1,5 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -5,13 +7,14 @@ from unittest.mock import Mock, patch
 from rlbot import flat
 
 import exhibition
+from lan import LanLog, hosting
 
 
-def packet(tick, *, bot=False, phase=flat.MatchPhase.Active):
+def packet(tick, *, bot=False, phase=flat.MatchPhase.Active, score=0, team=0):
     return flat.GamePacket(
-        match_info=flat.MatchInfo(frame_num=tick, match_phase=phase),
-        players=[flat.PlayerInfo(is_bot=bot, team=0, name="Norm" if bot else "Player")],
-        teams=[flat.TeamInfo(0), flat.TeamInfo(1)],
+        match_info=flat.MatchInfo(frame_num=tick, seconds_elapsed=tick / 120, match_phase=phase),
+        players=[flat.PlayerInfo(is_bot=bot, team=team, name="Norm" if bot else "Player")],
+        teams=[flat.TeamInfo(0, score), flat.TeamInfo(1)],
         balls=[flat.BallInfo()],
     )
 
@@ -21,36 +24,152 @@ class LauncherTests(TestCase):
         for name in ("RocketLeague.exe", "RLBotServer.exe"):
             with patch("exhibition.psutil.process_iter", return_value=[SimpleNamespace(info={"name": name})]), \
                     patch("exhibition.MatchManager") as manager, self.assertRaises(RuntimeError):
-                exhibition.launch(host=True, epic=False)
+                exhibition.launch(host=False, epic=False)
             manager.assert_not_called()
 
-    def test_host_warm_up_does_not_load_norm(self):
-        config = exhibition.match(epic=True, warmup=True)
-        self.assertEqual(config.launcher, flat.Launcher.Epic)
-        self.assertTrue(all(isinstance(p.variety, flat.PsyonixBot) for p in config.player_configurations))
+    def test_host_only_waits_for_lan_without_launching_a_game_or_server(self):
+        for epic in (True, False):
+            with self.subTest(epic=epic), patch("exhibition.follow_lan") as follow, \
+                    patch("exhibition.MatchManager") as manager, patch("exhibition.match") as make_game:
+                exhibition.launch(host=True, epic=epic)
+                follow.assert_called_once_with()
+                manager.assert_not_called()
+                make_game.assert_not_called()
 
-    def test_only_add_norm_on_blue_after_explicit_host_signal_and_new_packets(self):
-        manager = Mock(packet=packet(1))
-        with patch("builtins.input", return_value=""), \
-                patch("exhibition.sleep", side_effect=lambda _: setattr(manager, "packet", packet(4))), \
-                patch("builtins.print"):
-            self.assertTrue(exhibition.add_blue(manager))
+    def sequence(self, *packets):
+        manager = Mock()
+        session = exhibition.BlueSession()
+        with patch("builtins.print"):
+            for i, frame in enumerate(packets):
+                session.update(manager, frame, i * 0.25)
+        return manager
+
+    def test_only_add_one_norm_on_blue_and_keep_solo_host_team(self):
+        manager = self.sequence(*(packet(t, team=1) for t in range(0, 200, 30)))
         manager.start_match.assert_called_once()
         args, kwargs = manager.start_match.call_args
         game = flat.MatchConfiguration.unpack(args[0].pack())
         self.assertEqual(game.existing_match_behavior, flat.ExistingMatchBehavior.ContinueAndSpawn)
         self.assertEqual(game.launcher, flat.Launcher.NoLaunch)
         self.assertFalse(kwargs["ensure_server_started"])
-        car, = game.player_configurations
+        car, human = game.player_configurations
         self.assertEqual((car.team, car.variety.agent_id), (0, "norm/practice"))
+        self.assertIsInstance(human.variety, flat.Human)
+        self.assertEqual(human.team, 1)
         self.assertTrue(exhibition.has_norm(packet(5, bot=True)))
+        self.assertFalse(exhibition.has_norm(packet(5, bot=True, team=1)))
         self.assertFalse(exhibition.has_norm(packet(5)))
 
     def test_never_spawn_into_a_stale_or_inactive_game_or_replace_a_bot(self):
         for before, after in [(packet(1), packet(1)), (packet(1), None),
                               (packet(1), packet(2, bot=True)), (packet(1), packet(2, phase=flat.MatchPhase.Ended))]:
-            manager = Mock(packet=before)
-            with patch("builtins.input", side_effect=["", "q"]), patch("builtins.print"), \
-                    patch("exhibition.sleep", side_effect=lambda _: setattr(manager, "packet", after)):
-                self.assertFalse(exhibition.add_blue(manager))
+            manager = self.sequence(before, after, after, after, after)
             manager.start_match.assert_not_called()
+
+    def test_repeat_on_three_matches_including_missing_scoreboard(self):
+        start = [packet(i) for i in range(10, 200, 30)]
+        manager = self.sequence(*start, packet(700, bot=True), packet(900, phase=flat.MatchPhase.Ended),
+                                *start, packet(800, bot=True), *start, packet(900, bot=True))
+        self.assertEqual(manager.start_match.call_count, 3)
+        for call in manager.start_match.call_args_list:
+            self.assertEqual(call.args[0].player_configurations[0].team, 0)
+
+    def test_no_duplicate_across_goal_kickoff_pause_or_reconnect(self):
+        manager = self.sequence(packet(40, bot=True), packet(300, phase=flat.MatchPhase.GoalScored),
+                                packet(350, phase=flat.MatchPhase.Replay), packet(360, phase=flat.MatchPhase.Paused),
+                                packet(400, phase=flat.MatchPhase.Kickoff), None,
+                                *(packet(t, score=1) for t in range(410, 700, 30)))
+        manager.start_match.assert_not_called()
+
+    def test_no_duplicate_if_roster_confirmation_is_late(self):
+        manager = self.sequence(*(packet(i * 30) for i in range(150)), packet(4600, bot=True))
+        manager.start_match.assert_called_once()
+
+    def test_watcher_joins_once_per_verified_map_even_if_the_clock_keeps_advancing(self):
+        manager = Mock()
+        # An exhibition, a stale log after leaving the room, two hosted maps.
+        maps = [None] * 10 + [1] * 20 + [2] * 10
+        log = Mock(port=7777)
+        log.current.side_effect = maps
+        requests = []
+        manager.start_match.side_effect = lambda *a, **kw: requests.append(manager.packet.match_info.frame_num)
+
+        def poll(i):
+            manager.packet = packet(i)
+            return i >= len(maps)
+
+        with patch("exhibition.STOP") as stop, patch("exhibition.hosting") as active, \
+                patch("exhibition.sleep"), patch("builtins.print"), patch("exhibition.monotonic") as now:
+            indexes = iter(range(len(maps) + 1))
+            stop.exists.side_effect = lambda: poll(next(indexes))
+            active.side_effect = lambda game, port: port == 7777 and manager.packet.match_info.frame_num >= 20
+            now.side_effect = lambda: manager.packet.match_info.frame_num * 0.2
+            exhibition.watch_room(manager, Mock(), log)
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(20 <= requests[0] < 30 <= requests[1] < 40)
+
+
+class LanLogTests(TestCase):
+    LOAD = "Log: LoadMap: Park_Night_P?Game=TAGame.GameInfo_Soccar_TA?Playtest?Lan?Listen?GameTags=PlayerCount4"
+    LAN = "ScriptLog: MatchTypeClass=(MatchType_Lan_TA)"
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "Launch.log"
+        self.log = LanLog(self.path)
+
+    def append(self, *lines):
+        with self.path.open("a", encoding="utf-8") as file:
+            for line in lines:
+                file.write(line + "\n")
+        return self.log.current()
+
+    def test_wait_for_host_confirmation_and_distinguish_repeat_map(self):
+        self.assertIsNone(self.log.current())
+        self.assertIsNone(self.append("[0010.12] " + self.LOAD))
+        first = self.append("[0010.78] " + self.LAN)
+        self.assertTrue(first)
+        self.assertEqual(self.log.current(), first)
+        self.assertEqual(self.append("[0020.00] Log: unrelated line"), first)
+        self.assertIsNone(self.append("[0321.45] " + self.LOAD))
+        second = self.append("[0321.98] " + self.LAN)
+        self.assertTrue(second)
+        self.assertNotEqual(first, second)
+        self.assertIsNone(self.append("[0325.88] Log: LoadMap: MENU_Main_p?closed"))
+
+    def test_reject_lan_client_exhibition_and_non_soccar_games(self):
+        for i, invalid in enumerate((
+            self.LOAD.replace("?Listen", ""),
+            self.LOAD.replace("?Lan", ""),
+            self.LOAD.replace("GameInfo_Soccar_TA", "GameInfo_Hoops_TA"),
+        )):
+            with self.subTest(load=invalid):
+                self.assertIsNone(self.append(f"[00{i}0.00] " + invalid, f"[00{i}0.51] " + self.LAN))
+        self.assertIsNone(self.append("[0120.10] " + self.LOAD,
+                                      "[0120.84] ScriptLog: MatchTypeClass=(MatchType_Offline_TA)"))
+
+    def test_replaced_log_does_not_inherit_an_earlier_host(self):
+        self.assertTrue(self.append("[0050.10] " + self.LOAD, "[0050.73] " + self.LAN))
+        self.path.write_text("[0000.51] Log: LoadMap: MENU_Main_p\n", encoding="utf-8")
+        self.assertIsNone(self.log.current())
+
+    def test_fragmented_log_and_browse_to_menu_on_custom_port(self):
+        self.assertIsNone(self.append("[0007.10] " + self.LOAD,
+                                     "[0007.51] DevNet: TcpNetDriver_1 TcpNetDriver listening on port 7788"))
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write("[0007.66] " + self.LAN[:20])
+        self.assertIsNone(self.log.current())
+        self.assertTrue(self.append(self.LAN[20:]))
+        self.assertEqual(self.log.port, 7788)
+        self.assertIsNone(self.append("[0012.40] DevNet: Browse: MENU_Main_p"))
+
+    def test_closed_or_unverifiable_host_socket_blocks_stale_log(self):
+        game = Mock()
+        game.net_connections.return_value = [SimpleNamespace(laddr=SimpleNamespace(port=7788))]
+        self.assertTrue(hosting(game, 7788))
+        self.assertFalse(hosting(game, 7777))
+        game.net_connections.return_value = []
+        self.assertFalse(hosting(game, 7788))
+        game.net_connections.side_effect = PermissionError
+        self.assertFalse(hosting(game, 7788))
