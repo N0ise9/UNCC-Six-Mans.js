@@ -11,6 +11,7 @@ from controller import Controller
 from driver import Driver
 from policy import HOME, Model, Policy, TRAINING, PROMOTED, save_snapshot
 from replay_prior import ReplayBook
+from scenes import load_scenes
 from simulation import Simulation
 from skills import fit
 
@@ -25,8 +26,37 @@ REFERENCE_SEEDS = {1: 259237639713, 2: 146638279277, 3: 779025615439}
 BATCH = HOME / "batch.json"
 
 
+class StopTraining(Exception):
+    """Cooperative stop between complete drills. Never promote a partial trial."""
+
+
+class ReplayPractice:
+    """Freeze one generation of starts. Only count plays that actually finish."""
+
+    def __init__(self, scenes, stop=None):
+        self.scenes = scenes
+        self.stop = stop
+        self.stats = {"replayScenes": sum(map(len, scenes.values())), "replayDrills": 0, "proDrills": 0}
+
+    def pairs(self, size, seed):
+        # Give professional starts twice the weight without letting one
+        # rare recording crowd out the rest of a mode's situations.
+        rng = Random(seed)
+        deck = self.scenes[size].copy()
+        deck += [s for s in deck if s["source"] == "pro"]
+        while deck:
+            rng.shuffle(deck)
+            for scene in deck:
+                yield scene
+                yield scene
+
+    def record(self, scene):
+        self.stats["replayDrills"] += 1
+        self.stats["proDrills"] += int(scene["source"] == "pro")
+
+
 def run_drills(model: Model, opponent: Model, episodes: int, seed: int, *, train: bool, book=None,
-               size=1, progress=None, experience=None, outcomes=None) -> Counter:
+               size=1, progress=None, experience=None, outcomes=None, replay=None) -> Counter:
     sim = Simulation(seed, size) if experience is None else None
     if experience is None:
         policy = Policy(model, explore=0.17 if train else 0, seed=seed)
@@ -41,20 +71,34 @@ def run_drills(model: Model, opponent: Model, episodes: int, seed: int, *, train
     others = [Driver(Policy(opponent, explore=0), learning=False) for _ in range(2 * size)]
     chase = Controller()
     results = Counter()
+    mixed = train and replay is not None and bool(replay.scenes[size])
+    if mixed:
+        pairs = replay.pairs(size, seed)
     for i in range(episodes):
         # Face both a constant challenger and a frozen copy of the last
         # accepted policy. Attack and defend alternate between both sides.
-        drill = DRILLS[i % len(DRILLS)]
+        # Keep each four-drill rotation intact. Between rotations, play
+        # two recorded starts twice each, with the same car under control
+        # but a different opponent response and fresh exploratory choices.
+        turn, index = divmod(i, len(DRILLS))
+        scene = next(pairs) if mixed and turn % 2 else None
+        if mixed:
+            turn //= 2
+        drill = DRILLS[index]
         # Rotate through the lead, wing and deep slots on both teams. Only the
         # learner changes. The other cars use the same frozen policy in both tests.
-        slot = (i // len(DRILLS)) % len(others)
+        slot = turn % len(others)
         team = slot % 2
-        chaser = slot ^ 1 if (i // (len(others) * len(DRILLS))) % 2 else None
+        challenge = index % 2 if scene else (turn // len(others)) % 2
+        chaser = slot ^ 1 if challenge else None
         if experience is not None:
             # A fresh arena isolates each test from earlier contacts, scores,
             # boost availability and differences in how long the last play ran.
             sim = Simulation(seed + i, size, reference=True)
-        sim.reset(drill)
+        if scene:
+            sim.reset_scene(scene)
+        else:
+            sim.reset(drill)
         drivers = others.copy()
         drivers[slot] = player
         for driver in drivers:
@@ -78,6 +122,8 @@ def run_drills(model: Model, opponent: Model, episodes: int, seed: int, *, train
         results["drills"] += 1
         if train:
             model.counts["drills"] += 1
+            if scene:
+                replay.record(scene)
         if progress and ((i + 1) % 10 == 0 or i + 1 == episodes):
             progress(i + 1)
     return results
@@ -115,12 +161,14 @@ def combine(parts: dict[int, Model], revision="legacy") -> Model:
     return result
 
 
-def report(phase, size, completed, total):
+def report(phase, size, completed, total, replay=None):
+    if replay and replay.stop and replay.stop.exists():
+        raise StopTraining
     save_snapshot(BATCH, {"version": 1, "pid": os.getpid(), "phase": phase, "size": size,
-                          "completed": completed, "total": total})
+                          "completed": completed, "total": total, **(replay.stats if replay else {})})
 
 
-def benchmark(previous, candidates, experience, book, results):
+def benchmark(previous, candidates, experience, book, results, *, replay=None):
     """Measure a complete generation separately from its promotion trials."""
     path = HOME / "generations.json"
     rows = []
@@ -139,7 +187,7 @@ def benchmark(previous, candidates, experience, book, results):
         outcomes = {"current": [], "next": []}
         for role, model in (("current", previous[size]), ("next", candidates[size])):
             def progress(done):
-                report("benchmarking", size, completed + done, total)
+                report("benchmarking", size, completed + done, total, replay)
             progress(0)
             # Both face the same untrained reference cars. The independent
             # fixed starts never affect training or the promotion decision.
@@ -160,14 +208,16 @@ def benchmark(previous, candidates, experience, book, results):
     print(f"Generation {generation} measured over {completed} fixed reference drills.", flush=True)
 
 
-def train(episodes: int, seed: int):
+def train(episodes: int, seed: int, *, stop=None):
     try:
-        train_batch(episodes, seed)
+        train_batch(episodes, seed, stop=stop)
+    except StopTraining:
+        print("Training stopped at a checkpoint.", flush=True)
     finally:
         BATCH.unlink(missing_ok=True)
 
 
-def train_batch(episodes: int, seed: int):
+def train_batch(episodes: int, seed: int, *, stop=None):
     incumbent = Model.load(PROMOTED)
     model = Model.load(TRAINING) if TRAINING.exists() else incumbent
     candidates, previous = split(model), split(incumbent)
@@ -177,6 +227,7 @@ def train_batch(episodes: int, seed: int):
     if book.data:
         print(f"Using {book.data['library']:,} library and {book.data['local']} study matches.")
     print(f"Training seed {seed}. Starting from {model.counts['updates']} updates.", flush=True)
+    replay = ReplayPractice(load_scenes(HOME / "replay-scenes.json"), stop)
     rng = Random(seed)
     sizes = SIZES[:episodes]
     completed = 0
@@ -186,15 +237,17 @@ def train_batch(episodes: int, seed: int):
 
             def checkpoint(done):
                 combine(candidates).save(TRAINING)
-                report("training", size, completed + done, episodes)
+                report("training", size, completed + done, episodes, replay)
 
-            report("training", size, completed, episodes)
+            report("training", size, completed, episodes, replay)
             result = run_drills(candidates[size], previous[size], count, rng.getrandbits(63),
-                                train=True, book=book, size=size, progress=checkpoint)
+                                train=True, book=book, size=size, progress=checkpoint, replay=replay)
             completed += count
             print(f"{size}v{size} practice complete. {summary(result)}", flush=True)
     finally:
         combine(candidates).save(TRAINING)
+    print(f"Replay starts: {replay.stats['replayDrills']}/{episodes} drills, "
+          f"{replay.stats['proDrills']} from pro matches.", flush=True)
 
     # A gain in one mode must never promote a worse result in another.
     # Freeze pooled corrections for all comparisons. Never feed evaluation
@@ -220,7 +273,7 @@ def train_batch(episodes: int, seed: int):
             nonlocal completed
 
             def progress(done):
-                report("evaluating", size, completed + done, total)
+                report("evaluating", size, completed + done, total, replay)
             progress(0)
             result = run_drills(model, previous[size], CHECKS, check_seed, train=False, book=book,
                                 size=size, progress=progress)
@@ -250,12 +303,12 @@ def train_batch(episodes: int, seed: int):
               flush=True)
         if accepted:
             selected[size] = candidates[size]
+    if experience is not None and sizes == SIZES:
+        try:
+            benchmark(previous, candidates, experience, book, results, replay=replay)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
+            print(f"Could not record this generation ({type(error).__name__}). Kept previous history.", flush=True)
     if any(selected[s] is not previous[s] for s in sizes):
         combine(selected, uuid4().hex).save(PROMOTED)
         print("Published improved tactics for the live driver's next check.")
     save_snapshot(HOME / "evaluation.json", {"version": 1, "by_mode": results})
-    if experience is not None and sizes == SIZES:
-        try:
-            benchmark(previous, candidates, experience, book, results)
-        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
-            print(f"Could not record this generation ({type(error).__name__}). Kept previous history.", flush=True)

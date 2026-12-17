@@ -135,7 +135,7 @@ test("only the selected player's same-day replays enter the study, with 4v4 kept
   assert.ok(standard.model.motion.rows.length);
 });
 
-test("skip incomplete writes, duplicate perspectives and earlier files across restarts", (t) => {
+test("skip incomplete writes, duplicate perspectives and earlier files across restarts", async (t) => {
   let reads = 0;
   const { startWatch, addFile, root, state } = setup(t, () => {
     reads++;
@@ -144,16 +144,16 @@ test("skip incomplete writes, duplicate perspectives and earlier files across re
   addFile("prior", start - 86400000);
   addFile("private_path", start + 10000);
   const watcher = startWatch();
-  watcher.scanReplays(start + 11000);
+  await watcher.scanReplays(start + 11000);
   assert.equal(reads, 0);
-  watcher.scanReplays(start + 16000);
+  await watcher.scanReplays(start + 16000);
   watcher.publish(false, true);
   assert.equal(reads, 1);
   const second = startWatch();
-  second.scanReplays();
+  await second.scanReplays();
   assert.equal(reads, 1);
   addFile("copy", start + 50000);
-  second.scanReplays();
+  await second.scanReplays();
   const result = second.publish(true, true);
   assert.equal(result.replays, 1);
   assert.equal(result.models[0].games, 1);
@@ -166,7 +166,23 @@ test("skip incomplete writes, duplicate perspectives and earlier files across re
   assert.throws(() => startWatch("other"), /different selection/);
 });
 
-test("six rolling maps remain matched by date, broken replays do not block later games", (t) => {
+test("stopping during decode leaves the recording available when study collection resumes", async (t) => {
+  let paused = false, reads = 0;
+  const { startWatch, addFile } = setup(t, async () => {
+    if (++reads === 1) paused = true;
+    return match();
+  });
+  addFile("example", start + 10000);
+  const watcher = startWatch();
+  await watcher.scanReplays(start + 16000, () => paused);
+  assert.equal(watcher.publish(true, true).replays, 0);
+  paused = false;
+  await watcher.scanReplays(start + 17000, () => paused);
+  assert.equal(reads, 2);
+  assert.equal(watcher.publish(true, true).replays, 1);
+});
+
+test("six rolling maps remain matched by date, broken replays do not block later games", async (t) => {
   const { startWatch, addFile, root, state } = setup(t, (file) => {
     const i = Number.parseInt(path.basename(file), 10);
     if (i === 0) throw Error("no decode");
@@ -174,7 +190,7 @@ test("six rolling maps remain matched by date, broken replays do not block later
   });
   for (let i = 0; i <= 7; i++) addFile(String(i), start + i * 20000 + 6000);
   const watcher = startWatch();
-  watcher.scanReplays();
+  await watcher.scanReplays();
   const report = watcher.publish(true);
   assert.equal(report.issues, 1);
   assert.equal(report.replays, 7);

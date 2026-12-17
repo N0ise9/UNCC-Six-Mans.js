@@ -9,11 +9,12 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { parse as dotenv } from "dotenv";
-import { buildReviewReader } from "./build-replay-reader.mjs";
+import { buildReviewReader, readReview } from "./build-replay-reader.mjs";
 import { compareReplay } from "./compare-replay.mjs";
 import { practiceReader } from "./practice-summary.mjs";
 import { loadHistory } from "./study-history.mjs";
 import { readLive } from "./study-live.mjs";
+import { listenForTraining, trainingCommands } from "./study-controls.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -256,7 +257,7 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
     if (mergeLive(state, row)) dirty = true;
   };
 
-  async function scanLive() {
+  async function scanLive(paused = () => false) {
     if (!fs.existsSync(matches)) return;
     for (const entry of fs.readdirSync(matches, { withFileTypes: true })) {
       if (!entry.isFile() || !/\.jsonl\.gz$/i.test(entry.name)) continue;
@@ -268,7 +269,9 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
       // Check for a sealed gzip shortly after the writer stops. Incomplete
       // captures stay provisional and never become replay training trials.
       if (prior && Date.now() - prior.read < 15000 && Date.now() - stat.mtimeMs < 1800) continue;
+      if (paused()) return;
       const row = await readLive(file, { allowPartial: true });
+      if (paused()) return;
       if (row) {
         add(row);
         revisions.set(file, { size: stat.size, time: stat.mtimeMs, read: Date.now() });
@@ -298,10 +301,11 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
     dirty = modelDirty = true;
   }
 
-  function scanReplays(time = Date.now()) {
+  async function scanReplays(time = Date.now(), paused = () => false) {
     for (const f of replayFiles(folders, cutoff, time)) {
       const prior = state.seen[f.key];
       if (prior && (!prior.retry || prior.retry > time)) continue;
+      if (paused()) return;
       if (f.size > 32 * 1024 * 1024) {
         state.seen[f.key] = { issue: true };
         dirty = true;
@@ -309,17 +313,8 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
       }
       let decoded;
       try {
-        decoded = decode
-          ? decode(f.file)
-          : JSON.parse(
-              execFileSync(reader, ["--study", f.file], {
-                input: owner,
-                timeout: 90000,
-                windowsHide: true,
-                stdio: "pipe",
-                maxBuffer: 64 * 1024 * 1024,
-              })
-            );
+        decoded = decode ? await decode(f.file) : await readReview(reader, ["--study", f.file], owner);
+        if (paused()) return;
       } catch {
         const attempts = (prior?.attempts ?? 0) + 1;
         state.seen[f.key] = { attempts, issue: true, retry: attempts < 3 ? time + attempts * 30000 : null };
@@ -383,7 +378,7 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
     dirty = false;
     return { replays: replays.length, live: live.length, issues: summary.issues, models };
   }
-  return { add, scanLive, scanReplays, publish, publishPractice, since: state.since };
+  return { add, scanLive, scanReplays, publish, publishPractice, readPractice, since: state.since };
 }
 
 function alive(pid) {
@@ -430,6 +425,8 @@ async function main() {
   if (running) fs.unlinkSync(lock);
   const token = randomUUID();
   fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token }), { flag: "wx" });
+  const controlsFile = path.join(root, "training-controls.js");
+  let controls;
   try {
     const owner = fs.readFileSync(player, "utf8").trim();
     if (!owner) throw Error("Select a player in Companion.");
@@ -454,8 +451,21 @@ async function main() {
     }
     const samePlayer = () => fs.readFileSync(player, "utf8").trim() === owner;
     if (!samePlayer()) throw Error("Player changed.");
-    await scan.scanLive();
-    scan.scanReplays();
+    const local = path.join(process.env.LOCALAPPDATA, "Norm Practice");
+    const folder = fs.existsSync(local) ? fs.realpathSync.native(local) : local;
+    const paused = () => fs.existsSync(path.join(folder, "training.paused"));
+    if (v.watch) {
+      try {
+        controls = await listenForTraining(trainingCommands(folder, scan.readPractice));
+      } catch {
+        console.warn("Training controls unavailable. The study will continue.");
+      }
+    }
+    save(controlsFile, script("NORM_TRAINING", controls?.config ?? null));
+    if (!v.watch || !paused()) {
+      await scan.scanLive(v.watch ? paused : undefined);
+      await scan.scanReplays(Date.now(), v.watch ? paused : undefined);
+    }
     console.log(scan.publish(!!v.watch, true));
     if (!v.watch) return;
     let exit = false;
@@ -474,10 +484,12 @@ async function main() {
           scan.publishPractice();
           if (Date.now() < nextCapture) continue;
           nextCapture = Date.now() + 2500;
-          await scan.scanLive();
-          if (Date.now() >= next) {
-            scan.scanReplays();
-            next = Date.now() + 20000;
+          if (!paused()) {
+            await scan.scanLive(paused);
+            if (!paused() && Date.now() >= next) {
+              await scan.scanReplays(Date.now(), paused);
+              next = Date.now() + 20000;
+            }
           }
           const studyOnly = Date.now() < nextFull;
           scan.publish(true, false, studyOnly);
@@ -492,6 +504,8 @@ async function main() {
       scan.publish(false, true);
     }
   } finally {
+    controls?.close();
+    if (controls) save(controlsFile, script("NORM_TRAINING", null));
     if (json(lock, null)?.token === token) fs.unlinkSync(lock);
     if (fs.existsSync(stop) && fs.readFileSync(stop, "utf8") === token) fs.unlinkSync(stop);
   }

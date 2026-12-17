@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
 <title>Gameplay study · Norm</title>
 <style>
 *{box-sizing:border-box}
@@ -135,6 +135,17 @@ details[open] .topic:before{transform:rotate(90deg)}
 #practice .meter strong{display:flex;justify-content:space-between;align-items:center;gap:4px}
 #practice .meter strong span{font-size:14px}
 #practice .meter .ticks{height:6px}
+#aiControls{padding-block:13px}
+#aiControls>div:first-child{flex:1 1 395px}
+#aiTrainingState{display:flex;align-items:center;gap:8px}
+#aiTrainingState:before{content:"";flex:0 0 8px;height:8px;border-radius:50%;background:currentColor}
+#aiTrainingButtons{display:flex;gap:9px}
+#aiTrainingButtons button{display:inline-flex;justify-content:center;align-items:center;gap:8px;min-height:42px}
+#aiTrainingButtons button:before{content:"";background:currentColor;width:10px;height:10px;border-radius:1px}
+#aiStart:before{clip-path:polygon(0 0,100% 50%,0 100%)}
+#aiStart:enabled{background:#194339;border-color:#36856d;color:var(--mint)}
+#aiStop:enabled{background:#322a26;border-color:#75553b;color:var(--amber)}
+#aiTrainingButtons button:enabled:hover{border-color:currentColor}
 #aiVersions{background:linear-gradient(110deg,#132b32,var(--panel) 58%)}
 #aiVersions .row{gap:7px}
 #aiSelfPlay{margin-top:12px;padding:10px 13px;background:#0c1722;border-radius:9px;font-size:14px}
@@ -209,6 +220,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiFlow dd{font-size:clamp(21px,2.1vw,29px)}
 #aiFlow small{display:block}
 #aiBatch .meter{margin:12px 0 0}
+#aiReplayDrills{margin-top:8px;gap:4px 15px;font-size:13px}
 #aiTest .tag{font-size:12px;padding:3px 7px}
 #aiTest .row{padding:0 0 10px}
 #aiTest table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
@@ -263,6 +275,10 @@ footer{margin:20px 3px;max-width:1030px}
   .log>div:first-child{grid-column:span 2}
 }
 @media(max-width:925px){header>div:first-child{flex-basis:100%}}
+@media(max-width:775px){
+  #aiTrainingButtons{width:100%}
+  #aiTrainingButtons button{flex:1}
+}
 @media(max-width:580px){
   body{font-size:14px}.intro{font-size:14px}
   main{width:93%;padding:17px 0 30px}
@@ -307,6 +323,17 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="jumps" class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
   </nav>
   <div id="practice" hidden>
+    <section id="aiControls" class="block row" aria-label="Local training">
+      <div>
+        <b id="aiTrainingState" role="status"></b>
+        <p id="aiTrainingScope">Controls simulation, replay learning and local study collection. LAN learning follows these controls once the updated driver spawns.</p>
+        <p id="aiTrainingError" class="amber" role="alert"></p>
+      </div>
+      <div id="aiTrainingButtons" role="group" aria-label="Training controls" aria-describedby="aiTrainingScope">
+        <button id="aiStart" type="button" disabled>Start training</button>
+        <button id="aiStop" type="button" disabled>Stop training</button>
+      </div>
+    </section>
     <section class="block" id="aiVersions">
       <div class="row">
         <h2>Live bot versions</h2>
@@ -368,7 +395,10 @@ footer{margin:20px 3px;max-width:1030px}
     <section class="block">
       <div class="row">
         <h2>Simulation and live play</h2>
-        <span id="aiStatus" role="status"></span>
+        <div class="inline">
+          <span id="aiContinuous" class="tag mint" hidden>Continuous training on</span>
+          <span id="aiStatus" role="status"></span>
+        </div>
       </div>
       <div id="aiBatch"></div>
       <dl id="aiFlow" class="metrics"></dl>
@@ -380,6 +410,7 @@ footer{margin:20px 3px;max-width:1030px}
       <p>Norm tests shared timing changes with his current tactics first. Then he tests new tactics. Each comparison uses the same plays for both versions. A change needs a better goal difference to pass.</p>
       <div id="aiTest" class="modes"></div>
       <details id="aiSimMethod"><summary>How does simulation affect live play?</summary>
+        <p>Start Norm Practice runs one generation after another. In replay drills, Norm tries alternative moves from positions recorded in high-level matches. The pro count includes only drills from replays labeled professional. The cache holds positions available for practice.</p>
         <p>Every drill carries over to the next training run. Norm can adopt better timing even when he keeps the previous tactics for that mode.</p>
         <p>Norm checks for accepted changes about every 10 seconds of play. He blends the tactics with his own match experience, which carries more weight as he plays.</p>
         <p>To measure the impact, Norm compares the same live decision with and without simulation results, keeping the replay evidence the same. A change means he picked a different tactic. The counts span matches and model versions.</p>
@@ -1071,13 +1102,26 @@ footer{margin:20px 3px;max-width:1030px}
     into.append(decisions);
   }
   $('aiGenMode').onchange=$('aiGenWindow').onchange=()=>showGenerations(practiceSnapshot?.practice?.generations);
-  function showSimulation({training,validated,driver,matches,batch,evaluation}){
+  function showSimulation({training,validated,driver,matches,batch,evaluation,continuous,stopping,paused}){
     const phase=list('aiBatch'),flow=list('aiFlow'),test=list('aiTest');
+    $('aiContinuous').hidden=!continuous||stopping||paused;
     if(batch){
       const trainingNow=batch.phase==='training',label=trainingNow?'Training':batch.phase==='benchmarking'?'Benchmarking':'Testing';
       phase.append(aiRate(label+' · '+format(batch.size),batch.completed,batch.total,
         fmt(batch.completed)+' of '+fmt(batch.total)+(trainingNow?' drills':' test plays')+' across modes · '+date(batch.updated)));
-    }else phase.append(el('small','Simulator idle'+(training?.updated?' · Last training save '+date(training.updated):'')));
+      if(number(batch.replayDrills)||number(batch.replayScenes)){
+        const info=el('div',null,'inline');
+        info.id='aiReplayDrills';
+        if(number(batch.replayDrills)){
+          const completed=trainingNow?' of '+fmt(batch.completed)+' completed drills from replays':' replay drills this generation';
+          info.append(el('b',fmt(batch.replayDrills)+completed,'blue'));
+          if(number(batch.proDrills))info.append(el('span',fmt(batch.proDrills)+' from replays labeled pro'));
+        }
+        if(number(batch.replayScenes))info.append(el('small',fmt(batch.replayScenes)+' replay positions cached'));
+        phase.append(info);
+      }
+    }else phase.append(el('small',(continuous?'Waiting for next training report':'Simulator idle')+
+      (training?.updated?' · Last training save '+date(training.updated):'')));
     const latest=driver?.active&&driver.current;
     $('aiStatus').className='tag '+(latest?'mint':driver?.active?'amber':'');
     const status=!driver?'Awaiting simulation confirmation':!driver.active?'Last simulation report':
@@ -1126,6 +1170,87 @@ footer{margin:20px 3px;max-width:1030px}
       test.append(box);
     }
   }
+  const trainingLabels={
+    starting:'Starting training…',running:'Training running',stopping:'Stopping at the next checkpoint…',
+    stopped:'Training stopped',replays:'Replay learning only · Stop and start to add simulations',idle:'Training idle'
+  };
+  let trainingRequest=null;
+  function showTrainingControls(ai=practiceSnapshot?.practice){
+    const reported=ai?.stopping?'stopping':ai?.paused?'stopped':ai?.continuous?'running':ai?.watching?'replays':'idle';
+    if(trainingRequest?.target===reported){
+      clearTimeout(trainingRequest.timer);
+      trainingRequest=null;
+    }
+    const state=trainingRequest?.state??reported, status=$('aiTrainingState');
+    if(status.textContent!==trainingLabels[state]){
+      status.textContent=trainingLabels[state];
+      if(!trainingRequest)$('aiTrainingError').textContent='';
+    }
+    status.className=state==='running'?'mint':state==='stopping'||state==='starting'?'amber':'';
+    $('aiStart').disabled=!!trainingRequest||!['idle','stopped'].includes(state);
+    $('aiStop').disabled=!!trainingRequest||state==='stopped'||state==='stopping'||(state==='idle'&&!data?.enabled);
+    const collecting=data?.enabled&&!ai?.paused;
+    $('enabled').textContent=collecting?'Study enabled':'Study paused';
+    $('enabled').className='tag '+(collecting?'mint':'amber');
+  }
+  // A restarted watcher gets a new port and token. Only load them on a
+  // button press, and never follow a redirect with the local credential.
+  function trainingEndpoint(){
+    return new Promise((resolve,reject)=>{
+      const file=document.createElement('script');
+      window.NORM_TRAINING=null;
+      file.src='training-controls.js?check='+Date.now();
+      file.onload=file.onerror=()=>{
+        file.remove();
+        const endpoint=window.NORM_TRAINING;
+        window.NORM_TRAINING=null;
+        if(Number.isInteger(endpoint?.port)&&endpoint.port>0&&endpoint.port<=65535&&
+           typeof endpoint.token==='string'&&/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(endpoint.token))resolve(endpoint);
+        else reject(Error());
+      };
+      document.head.append(file);
+    });
+  }
+  async function changeTraining(action){
+    if(trainingRequest)return;
+    $('aiTrainingError').textContent='';
+    trainingRequest={state:action==='start'?'starting':'stopping'};
+    showTrainingControls();
+    let failure='Training controls unavailable. Run Start Norm Practice on this PC, then try again.';
+    try{
+      if(location.protocol!=='file:')throw Error();
+      const {port,token}=await trainingEndpoint();
+      const response=await fetch('http://127.0.0.1:'+port+'/'+action,{
+        method:'POST',headers:{'X-Norm-Token':token},credentials:'omit',redirect:'error',
+        referrerPolicy:'no-referrer',signal:AbortSignal.timeout(40000)
+      });
+      failure='Could not '+action+' training. Check the local practice logs and try again.';
+      if(!response.ok)throw Error();
+      const {state}=await response.json();
+      if(!['starting','running','stopping','stopped'].includes(state))throw Error();
+      trainingRequest={state,target:['starting','running'].includes(state)?'running':'stopped'};
+      // Also check a manual command when automatic updates are switched off.
+      const confirm=(remaining)=>{
+        showTrainingControls();
+        if(!trainingRequest)return;
+        if(!remaining){
+          trainingRequest=null;
+          showTrainingControls();
+          $('aiTrainingError').textContent='Waiting for confirmation. Refresh to check the latest training status.';
+          return;
+        }
+        if(remaining===15||!auto.checked)refreshPractice(true);
+        trainingRequest.timer=setTimeout(()=>confirm(remaining-1),1000);
+      };
+      confirm(15);
+    }catch{
+      trainingRequest=null;
+      showTrainingControls();
+      $('aiTrainingError').textContent=failure;
+    }
+  }
+  $('aiStart').onclick=()=>changeTraining('start');
+  $('aiStop').onclick=()=>changeTraining('stop');
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!previous||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions);
     if(!previous||JSON.stringify(ai?.generations)!==JSON.stringify(previous.generations))showGenerations(ai?.generations);
@@ -1134,8 +1259,9 @@ footer{margin:20px 3px;max-width:1030px}
     showSkills(ai?.skills);
     const training=list('aiTraining'),use=list('aiUse');
     const modes=Array.isArray(ai?.modes)?ai.modes:[];
-    $('aiWatching').className='tag '+(ai?.watching?'mint':'');
-    $('aiWatching').textContent=ai?.watching?'Replay learner running':'Replay learner stopped';
+    showTrainingControls(ai);
+    $('aiWatching').className='tag '+(ai?.watching&&!ai.stopping?'mint':'');
+    $('aiWatching').textContent=ai?.stopping?'Replay learner stopping':ai?.watching?'Replay learner running':'Replay learner stopped';
     $('aiUpdated').textContent=ai?.updated?'Replay model saved '+date(ai.updated):'';
     if(modes.length){
       const totals=el('dl',null,'metrics block');
@@ -1243,8 +1369,6 @@ footer{margin:20px 3px;max-width:1030px}
         into.append(button);
       }
     }
-    $('enabled').textContent=next.enabled?'Study enabled':'Study paused';
-    $('enabled').className='tag '+(next.enabled?'mint':'amber');
     $('notice').hidden=true;
     if(next.issues>0)notice(issueText(next.issues));
     data=next;

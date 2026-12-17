@@ -75,6 +75,14 @@ class PracticeStartTests(TestCase):
         for name in ("study-data.js", "practice-data.js", "Study.html"):
             (start.STUDY / name).write_text("ready")
 
+    def test_training_control_only_launches_the_learner(self):
+        with patch("start.start_watcher", return_value=None) as watcher:
+            start.start(training_only=True)
+        watcher.assert_called_once_with("training", start.REPLAY_LOCK, "practice-replays.mjs", train=True)
+        self.server.assert_not_called()
+        self.host.assert_not_called()
+        self.open.assert_not_called()
+
     def test_after_reboot_launch_the_server_and_three_workers_then_open_a_fresh_dashboard(self):
         self.host.side_effect = [False, True]
         self.server.return_value.connected = False

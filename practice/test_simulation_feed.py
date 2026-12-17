@@ -155,7 +155,8 @@ class SimulationFeedTests(unittest.TestCase):
         train.combine(candidates).save(self.candidate)
         comparisons = {}
 
-        def drills(model, opponent, episodes, seed, *, train, size, book, progress):
+        def drills(model, opponent, episodes, seed, *, train, size, book, progress, replay=None):
+            self.assertEqual(replay is not None, train)
             self.assertIs(book, self.book)
             self.assertEqual(opponent, incumbent[size])
             scored = 5
@@ -209,3 +210,22 @@ class SimulationFeedTests(unittest.TestCase):
                 self.assertEqual(self.accepted.read_bytes(), accepted)
                 self.assertFalse(train.BATCH.exists())
                 self.assertFalse((self.home / "generations.json").exists())
+
+    def test_dashboard_stop_preserves_partial_learning_without_evaluating_or_publishing(self):
+        checkpoint(1).save(self.accepted)
+        accepted = self.accepted.read_bytes()
+        stop = self.home / "replays.stop"
+
+        def drills(model, *args, **kwargs):
+            self.assertTrue(kwargs["train"])
+            model.counts["drills"] += 10
+            stop.touch()
+            kwargs["progress"](10)
+            self.fail("Training did not stop at a checkpoint")
+
+        with patch("train.run_drills", side_effect=drills), patch("builtins.print"):
+            train.train(1000, 49, stop=stop)
+        self.assertEqual(Model.load(self.candidate).counts["drills"], 11)
+        self.assertEqual(self.accepted.read_bytes(), accepted)
+        for file in ("generations.json", "batch.json", "evaluation.json"):
+            self.assertFalse((self.home / file).exists())

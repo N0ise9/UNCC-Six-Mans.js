@@ -91,7 +91,7 @@ class SharedSkillsTests(unittest.TestCase):
             book = ReplayBook(home / "replays.json")
             seen = {}
 
-            def run(model, opponent, n, seed, *, train, size, book, progress):
+            def run(model, opponent, n, seed, *, train, size, book, progress, replay=None):
                 if train:
                     if size == 1:
                         model.skills.update(samples())
@@ -125,7 +125,7 @@ class SharedSkillsTests(unittest.TestCase):
             training.save(path)
             starts = {}
 
-            def run(model, opponent, n, seed, *, train, size, book, progress):
+            def run(model, opponent, n, seed, *, train, size, book, progress, replay=None):
                 if train:
                     model.counts["drills"] += n
                     return Counter(drills=n)

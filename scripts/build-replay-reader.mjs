@@ -1,7 +1,21 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+
+// Keep the study controls responsive while the separate decoder works.
+export function readReview(exe, args, input, timeout = 90000) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(exe, args, {
+      windowsHide: true, timeout, maxBuffer: 64 * 1024 ** 2,
+    }, (err, stdout) => {
+      if (err) return reject(err);
+      try { resolve(JSON.parse(stdout)); } catch (error) { reject(error); }
+    });
+    child.stdin.on("error", reject);
+    child.stdin.end(input);
+  });
+}
 
 function compileReader(project, training, review = false) {
   const root = path.join(project, "companion", "replay-reader");

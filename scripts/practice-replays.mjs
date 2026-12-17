@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { addGame, modes, pairs, reader, save, syncLibrary } from "./practice-corpus.mjs";
 import { fitReplayMotion, poolReplayMotion } from "./practice-motion.mjs";
+import { sceneRefresh } from "./practice-scenes.mjs";
 
 const action = { release: "strike", keepClose: "control", closeDown: "challenge", hold: "shadow",
   push: "support", cover: "cover" };
@@ -93,17 +94,19 @@ async function overlap(db, games, latest) {
   return new Set(rows.map(row => row.n + "/" + row.ms));
 }
 
-async function refresh(home, root) {
+async function refresh(home, root, stopped) {
   const db = reader(home);
   db.on("error", () => {});
   try {
     await db.connect();
-    const state = await syncLibrary(db, path.join(root, "replay-totals.json"));
+    const state = await syncLibrary(db, path.join(root, "replay-totals.json"), console.log, stopped);
+    if (!state || stopped()) return;
     const file = path.join(process.env.LOCALAPPDATA, "Norm Replay Study", "model.json");
     const study = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, games: [] };
     if (study.version !== 1 || !Array.isArray(study.games) || study.games.length > 720)
       throw Error("Invalid local study.");
     const duplicates = await overlap(db, study.games, state.latest);
+    if (stopped()) return;
     const model = fitReplays(state, study.games, duplicates);
     const output = path.join(root, "replays.json");
     if (fs.existsSync(output) && fs.readFileSync(output, "utf8") === JSON.stringify(model)) return false;
@@ -123,11 +126,42 @@ function practice() {
   const dir = fileURLToPath(new URL("../practice/", import.meta.url));
   const python = path.join(dir, ".local", "test311", "Scripts", "python.exe");
   return new Promise((resolve, reject) => {
-    const worker = spawn(python, ["-u", "run.py", "train", "--episodes", "1000"],
+    const worker = spawn(python, ["-u", "run.py", "train", "--episodes", "1000", "--background"],
       { cwd: dir, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
     worker.once("error", reject);
     worker.once("exit", code => code === 0 ? resolve() : reject(Error("Simulation unavailable.")));
   });
+}
+
+// A replay scan can last longer than a generation. Let the next simulation
+// use the last complete snapshots while the scanner publishes new ones.
+export async function runLearner({ watch, train, scan, collect, simulate, stopped, wait = sleep, warn = console.warn }) {
+  if (!watch) {
+    await scan();
+    if (train && collect && !stopped()) {
+      try { await collect(stopped); }
+      catch (err) { warn("Replay starts unavailable. Keeping previous starts.", err.code ?? ""); }
+    }
+    if (train && !stopped()) await simulate();
+    return;
+  }
+  async function repeat(work, pause, label) {
+    while (!stopped()) {
+      let seconds = pause;
+      try {
+        await work();
+      } catch (error) {
+        warn(label + " interrupted. Keeping saved progress and retrying.", error.code ?? "");
+        seconds = pause || 30;
+      }
+      for (let i = 0; i < seconds && !stopped(); i++) await wait(1000);
+    }
+  }
+  await Promise.all([
+    repeat(scan, 120, "Replay update"),
+    train && repeat(simulate, 0, "Simulation"),
+    train && collect && repeat(() => collect(stopped), 120, "Replay sampling"),
+  ]);
 }
 
 async function main() {
@@ -139,7 +173,8 @@ async function main() {
   const root = fs.existsSync(local) ? fs.realpathSync.native(local) : local;
   const lock = path.join(root, "replays.pid"), stop = path.join(root, "replays.stop");
   let running = false;
-  if (fs.existsSync(lock)) {
+  const previous = fs.existsSync(lock);
+  if (previous) {
     const pid = Number(fs.readFileSync(lock, "utf8"));
     if (Number.isSafeInteger(pid) && pid > 0) {
       try { process.kill(pid, 0); running = true; } catch { /* previous session ended */ }
@@ -152,26 +187,21 @@ async function main() {
   }
   if (!v["bot-home"]) throw Error("Missing bot folder.");
   fs.mkdirSync(root, { recursive: true });
-  fs.rmSync(stop, { force: true });
-  fs.rmSync(lock, { force: true });
+  if (previous) fs.rmSync(lock);
   fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
+  const continuous = path.join(root, "continuous.pid");
   try {
-    let due = 0, pending = false;
-    do {
-      try {
-        pending = await refresh(path.resolve(v["bot-home"]), root) || pending;
-        if (v.train && (pending || !due) && Date.now() >= due && !fs.existsSync(stop)) {
-          await practice();
-          due = Date.now() + 30 * 60_000;
-          pending = false;
-        }
-      } catch (err) {
-        if (!v.watch) throw err;
-        console.warn("Update interrupted. Retaining the last good model and retrying next scan.", err.code ?? "");
-      }
-      if (v.watch) for (let i = 0; i < 120 && !fs.existsSync(stop); i++) await sleep(1000);
-    } while (v.watch && !fs.existsSync(stop));
+    fs.rmSync(stop, { force: true });
+    if (v.watch && v.train) {
+      fs.rmSync(path.join(root, "training.paused"), { force: true });
+      save(continuous, process.pid);
+    } else fs.rmSync(continuous, { force: true });
+    const home = path.resolve(v["bot-home"]);
+    const stopped = () => fs.existsSync(stop);
+    await runLearner({ watch: v.watch, train: v.train, stopped, simulate: practice,
+      scan: () => refresh(home, root, stopped), collect: v.train && sceneRefresh(home, root) });
   } finally {
+    fs.rmSync(continuous, { force: true });
     fs.rmSync(lock, { force: true });
   }
 }

@@ -85,8 +85,10 @@ function fixture(before, after, fastRevision) {
         models: revision < 5 ? before : after,
         practice: {
           generations,
+          continuous: revision < 6 || revision === 10,
           versions: revision === 1 ? null : versions,
           library: 225000, local: 12, watching: true, updated: new Date(at).toISOString(),
+          ...window.trainingSnapshot,
           modes: [1, 2, 3].map(size => ({
             size, trained: 60000, held: 15004, decisions: 1800000 + revision, movements: 19670000, followups: 1100000,
             compared: 90, validated: 60, forecast: {
@@ -115,8 +117,10 @@ function fixture(before, after, fastRevision) {
           },
           batch: revision === 2 ? {
             phase: "benchmarking", size: 3, completed: 432, total: 576, updated,
+            replayDrills: 612, proDrills: 54, replayScenes: 940,
           } : revision > 5 ? null : {
             phase: revision === 5 ? "evaluating" : "training", size: 2, completed: 150, total: 300, updated,
+            replayDrills: revision === 5 ? 271 : 120, proDrills: 15, replayScenes: 950,
           },
           evaluation: legacy ? { ...result, updated } : {
             updated, byMode: [
@@ -167,6 +171,60 @@ async function verify(firstVisit) {
   const auto = byId("autoRefresh");
   const visible = (id) => byId(id).getClientRects().length > 0;
   const scores = () => ["motionScores", "tacticScores"].every((id) => byId(id).querySelector(".meter"));
+  async function trainingControls() {
+    const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");
+    check(!auto.checked && !window.controlLoads, "Training controls should only connect on demand");
+    check(start.disabled && !stop.disabled && state.textContent === "Training running", "Wrong running state");
+    const calls = [];
+    window.fetch = async (url, options) => {
+      calls.push({ url, options });
+      if (calls.length > 2) return { ok: false, json: () => ({ error: "private text" }) };
+      return { ok: true, json: () => ({ state: calls.length === 1 ? "stopping" : "starting" }) };
+    };
+    // No controller running. A missing or malformed descriptor cannot trigger a POST.
+    stop.click();
+    await until(() => error.textContent.includes("Start Norm Practice"), "Missing offline control instructions");
+    window.endpoint = { port: "1234/other", token: "11111111-2222-4333-8444-555555555555" };
+    stop.click();
+    await until(() => error.textContent.includes("Start Norm Practice"), "Did not reject invalid local port");
+    check(!calls.length && !window.NORM_TRAINING && !stop.disabled, "Offline action leaked credentials or stayed busy");
+    window.endpoint.port = 43210;
+    window.fastRevision = 20;
+    window.trainingSnapshot = { paused: true, stopping: true };
+    stop.click();
+    stop.click();
+    check(stop.disabled && start.disabled, "Allowed concurrent commands");
+    await until(() => byId("aiWatching").textContent.includes("stopping"), "Did not refresh after Stop");
+    check(byId("enabled").textContent === "Study paused" && !visible("aiContinuous"), "Paused study still marked active");
+    check(state.textContent.includes("checkpoint") && start.disabled && stop.disabled, "Stop did not wait for checkpoint");
+    window.fastRevision++;
+    window.trainingSnapshot = { paused: true, stopping: false, continuous: false, watching: false };
+    await until(() => !start.disabled, "Stop was not confirmed with auto-refresh disabled");
+    check(stop.disabled && state.textContent === "Training stopped", "Wrong stopped state");
+    // Watcher restarted with a fresh port and token while this dashboard stayed open.
+    const old = window.endpoint;
+    window.endpoint = { port: 43211, token: "aa111111-2222-4333-8444-555555555555" };
+    window.fastRevision++;
+    window.trainingSnapshot = { paused: false, stopping: false, continuous: true, watching: true };
+    start.click();
+    check(state.textContent.includes("Starting"), "No Start feedback");
+    await until(() => !stop.disabled, "Could not resume training after watcher restart");
+    check(!error.textContent && start.disabled && state.textContent === "Training running", "Start was not confirmed");
+    check(byId("enabled").textContent === "Study enabled" && visible("aiContinuous"), "Paused flag stayed stale");
+    check(calls.length === 2 && window.controlLoads === 4 && !auto.checked, "Extra requests or changed opt-out");
+    for (const [i, descriptor] of [old, window.endpoint].entries()) {
+      const { url, options } = calls[i];
+      check(url === "http://127.0.0.1:" + descriptor.port + (i ? "/start" : "/stop"), "Wrong control URL");
+      check(options.method === "POST" && options.headers["X-Norm-Token"] === descriptor.token && !options.body &&
+        options.redirect === "error" && options.credentials === "omit", "Unsafe control request");
+    }
+    stop.click();
+    await until(() => error.textContent.includes("practice logs"), "Missing action failure");
+    check(!error.textContent.includes("private text") && !stop.disabled && !window.NORM_TRAINING, "Unsafe error handling");
+    const polls = window.polls;
+    await pause(2500);
+    check(polls === window.polls && window.controlLoads === 5, "Controls kept polling after confirmation");
+  }
   try {
     if (location.hash === "#practice") {
       const visit = async (id) => {
@@ -191,6 +249,8 @@ async function verify(firstVisit) {
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
         check(byId("aiModelList").textContent.includes("Unconfirmed"), "No legacy model warning");
         check(byId("aiBatch").textContent.includes("Benchmarking · 3v3"), "Missing active benchmark phase");
+        check(byId("aiReplayDrills").textContent.includes("612 replay drills this generation"), "Wrong replay count");
+        check(!byId("aiReplayDrills").textContent.includes("576"), "Benchmark plays counted as training drills");
         check(byId("aiGenCoverage").textContent.includes("1 generation · 288 plays"), "Wrong pooled play count");
         check(!byId("aiGenPlot") && !byId("aiGenScores").querySelector("dd span"), "Invented baseline trend");
         check(byId("aiGenSummary").textContent.includes("leads by 19.1"), "Wrong goal rate for the baseline");
@@ -243,7 +303,7 @@ async function verify(firstVisit) {
         check(!auto.checked, "Returning to Practice AI overrode an explicit opt-out");
         await pause(1200);
         check(window.polls === polls + 1, "Refresh continued despite opt-out");
-      }
+      } else await trainingControls();
       layout();
     } else if (location.hash === "#readiness") {
       check(innerWidth === 360, "Incorrect mobile viewport");
@@ -257,6 +317,12 @@ async function verify(firstVisit) {
       byId("aiSimMethod").open = true;
       check(byId("aiBatch").textContent.includes("Training · 2v2"), "Missing running drill progress");
       check(byId("aiBatch").textContent.includes("50%"), "Missing batch progress");
+      check(visible("aiContinuous"), "Missing continuous training indicator");
+      check(visible("aiStart") && visible("aiStop") && byId("aiStart").offsetTop === byId("aiStop").offsetTop,
+        "Mobile controls are missing or split across rows");
+      check(byId("aiReplayDrills").textContent.includes("120 of 150 completed drills from replays"), "Wrong drill share");
+      check(byId("aiReplayDrills").textContent.includes("15 from replays labeled pro"), "Missing pro subset");
+      check(byId("aiReplayDrills").textContent.includes("950 replay positions cached"), "Missing cached positions");
       check(byId("aiTest").children[0].textContent.includes("New tactics accepted"), "Lost legacy 1v1 test");
       check(!byId("aiTest").querySelector(".timing"), "Invented timing comparison for legacy tests");
       check(byId("aiTest").children[1].textContent.includes("Awaiting test"), "False 2v2 promotion");
@@ -268,6 +334,9 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 6;
       await until(() => visible("aiSelfPlay"), "Missing mobile self-play indicator");
+      check(!visible("aiContinuous") && !byId("aiReplayDrills"), "Stale replay training indicators");
+      check(byId("aiTrainingState").textContent.includes("Replay learning only") && byId("aiStart").disabled &&
+        !byId("aiStop").disabled, "Replay-only worker should stop first");
       check(byId("aiTeams").textContent.includes("4 active cars"), "Wrong mobile active car count");
       check(document.activeElement === byId("aiGenMode") && byId("aiGenMethod").open, "Lost benchmark focus or details");
       check(byId("aiGenWindow").value === "5" && byId("aiGenMode").value === "2", "Lost generation filters");
@@ -280,6 +349,8 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 10;
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
+      check(visible("aiContinuous") && byId("aiBatch").textContent.includes("Waiting for next training report"),
+        "Continuous mode appeared stopped between generations");
       check(byId("aiSelfGoals").textContent.includes("8 self-play goals total"), "Self-play goals did not refresh");
       check(byId("aiGenPlot").querySelector("figcaption").firstChild.textContent === "Gen 34", "Window did not roll");
       layout();
@@ -344,6 +415,7 @@ async function verify(firstVisit) {
       check(byId("aiEvidence").childElementCount === 3, "Missing practice modes");
       check(byId("aiTest").textContent.includes("New tactics accepted"), "Missing simulation test");
       check(byId("aiBatch").textContent.includes("Testing · 2v2"), "Missing evaluation progress");
+      check(byId("aiReplayDrills").textContent.includes("271 replay drills this generation"), "Wrong test denominator");
       check(byId("aiStatus").textContent === "Awaiting simulation confirmation", "Unconfirmed model marked loaded");
       check(byId("aiSpawnTitle").textContent === "Code up to date", "Identical builds marked pending");
       check(byId("aiSkills").querySelector(".quiet"), "Legacy dashboard claimed shared skills");
@@ -446,6 +518,8 @@ test(
     await writeFile(path.join(dir, "study-data.js"), "(" + fixture + ")(..." + JSON.stringify(snapshots) + ");");
     await writeFile(path.join(dir, "practice-data.js"),
       "window.polls=(window.polls||0)+1;(" + fixture + ")(null,null,window.fastRevision??window.fixtureRevision+1);");
+    await writeFile(path.join(dir, "training-controls.js"),
+      "window.controlLoads=(window.controlLoads||0)+1;window.NORM_TRAINING=window.endpoint||null;");
     // Start with no preference and then reopen the same link after an opt-out.
     for (const [width, hash, firstVisit] of [[1200, "#practice", true], [1160, "#practice", false], [1440, ""], [360, ""]]) {
       await writeFile(

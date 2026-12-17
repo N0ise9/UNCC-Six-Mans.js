@@ -19,6 +19,8 @@ export const pairs = {
 };
 const results = { negative: -1, neutral: 0, positive: 1 };
 export const modes = [1, 2, 3];
+// The same whole-match split applies to the replay prior and physical starts.
+export const trainingGame = digest => /^[a-f0-9]{64}$/.test(digest) && parseInt(digest.slice(0, 8), 16) % 5 !== 0;
 const split = () => ({ games: 0, decisions: 0, followups: 0, movements: 0, actions: {}, motion: {} });
 export const emptyCorpus = () => Object.fromEntries(modes.map(n => [n, { train: split(), check: split() }]));
 
@@ -55,7 +57,7 @@ export function addGame(corpus, digest, size, duration, observations, motion) {
       !/^[a-f0-9]{64}$/.test(digest)) return false;
   // A permanent whole-match split keeps teammates, both time horizons and
   // all perspectives on the same side as imports and source labels change.
-  const bucket = corpus[size][parseInt(digest.slice(0, 8), 16) % 5 === 0 ? "check" : "train"];
+  const bucket = corpus[size][trainingGame(digest) ? "train" : "check"];
   const votes = new Map();
   if (Array.isArray(observations)) for (const o of observations) {
     const state = stateKey(o, size, duration);
@@ -117,8 +119,9 @@ export function reader(home) {
   });
 }
 
-export async function syncLibrary(db, file, report = console.log) {
+export async function syncLibrary(db, file, report = console.log, stopped = () => false) {
   const id = await trainingCheckpointKey(db);
+  if (stopped()) return;
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
   let state = saved?.version === 1 && saved.id === id ? saved : null;
   const prior = state?.since ?? "-infinity";
@@ -140,6 +143,10 @@ export async function syncLibrary(db, file, report = console.log) {
   report(`Replay library: ${state.scanned}/${state.target} scanned`);
   // A keyset cursor keeps reads bounded and avoids a long-running transaction.
   for (let i = 0; state.scanned < state.target; i++) {
+    if (stopped()) {
+      save(file, state);
+      return;
+    }
     const { rows } = await db.query({
       text: `SELECT game_key,team_size,duration_ms,observations,motion ${where}
         AND game_key > $1 AND imported_at > $2::timestamptz AND imported_at <= $3::timestamptz

@@ -29,6 +29,33 @@ class LiveLearning:
         self.dirty = False
         self.saved = self.model.counts["updates"]
         self.refresh_at = 0
+        self.pause_file = self.path.with_name("training.paused")
+        self.pause_checked_at = None
+        self.paused = False
+        self.pause_revision = 0
+
+    def check_pause(self, now=None):
+        # Share a single poll across cars. Check again before a terminal
+        # reward, even if the game clock has stopped since the last packet.
+        if (now is not None and self.pause_checked_at is not None
+                and -0.5 <= now - self.pause_checked_at < 1):
+            return
+        self.pause_checked_at = now
+        try:
+            self.pause_file.stat()
+            paused = True
+        except FileNotFoundError:
+            paused = False
+        except OSError:
+            paused = True  # Keep driving without learning until readable.
+        if self.paused != paused:
+            self.paused = paused
+            self.pause_revision += 1
+            if paused:
+                try:
+                    self.save()
+                except OSError:
+                    pass  # Keep the dirty checkpoint for a later retry.
 
     def refresh_simulation(self):
         # Read only accepted results. Keep the current policy, pending returns,
@@ -85,18 +112,23 @@ class Driver:
             book = self.live.book
         self.policy = policy or Policy(Model.load(MATCH if path is None else path), explore=0.06)
         self.learning = learning
+        self.pause_revision = 0
         self.reader = ReplayReader(book) if book is not None else None
         self.controls = Controller()
         self.reset()
 
     def reset(self):
-        if self.reader:
-            self.reader.recent.clear()
         if self.live and not self.fleet:
             self.live.refresh_at = 0
-        self.policy.history.clear()
         self.controls.reset()
-        self.start = self.last = None
+        self.last = None
+        self._reset_credit()
+
+    def _reset_credit(self):
+        if self.reader:
+            self.reader.recent.clear()
+        self.policy.history.clear()
+        self.start = None
         self.forecast = None
         self.touch = 0
         # Set aside whole drills or uninterrupted live plays for accuracy checks.
@@ -104,11 +136,27 @@ class Driver:
         self.key = self.action = ""
         self.touched = False
 
+    def _sync_training(self, now=None):
+        live = self.live
+        live.check_pause(now)
+        if self.pause_revision == live.pause_revision:
+            return
+        # Each car can miss a whole pause while another keeps playing.
+        # Drop forecasts and pending rewards but preserve an ongoing maneuver.
+        self.pause_revision = live.pause_revision
+        self._reset_credit()
+        if self.learning:
+            self._explore = self.policy.explore
+        self.learning = not live.paused
+        self.policy.explore = self._explore if self.learning else 0
+
     def step(self, frame: Frame) -> Controls:
         if frame.me.demolished:
             self.reset()
             return Controls()
         live = self.live
+        if live:
+            self._sync_training(frame.time)
         checked = False
         if self.last:
             if (frame.time < self.last.time or frame.time > self.last.time + 0.5
@@ -150,7 +198,7 @@ class Driver:
             state, choices = options(estimate, closure)
             action = self.policy.choose(state, choices, advice)
             self.touch = tuning.get(touch_key(frame, action), 0) if tuning else 0
-            if live:
+            if live and self.learning:
                 live.dirty = True
                 model.counts["touch_uses"] += int(bool(self.touch))
                 model.counts["read_uses"] += int(bool(closure))
@@ -186,6 +234,8 @@ class Driver:
         return controls
 
     def finish(self, scores: tuple[int, int]):
+        if self.live and self.start:
+            self._sync_training()
         if self.start and self.learning:
             team = self.start.me.team
             own = scores[team] - self.start.scores[team]

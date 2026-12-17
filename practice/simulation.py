@@ -1,6 +1,6 @@
 """Soccar drills using RocketSim and a procedural practice field."""
 from functools import cache
-from math import atan2, cos, pi, sin, sqrt
+from math import atan2, cos, hypot, pi, sin, sqrt
 from pathlib import Path
 from random import Random
 from struct import pack
@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import RocketSim as rs
 
 from arena import Car, Controls, Frame
+from scenes import valid_scene
 
 
 @cache
@@ -83,6 +84,40 @@ def _observe(car: rs.Car, state: rs.CarState) -> Car:
                angle.roll, state.is_demoed, state.ang_vel.as_tuple())
 
 
+def _rotation(q):
+    # review.rs emits (x,y,z,w). Give RocketSim the three world-space
+    # axes directly so even a vertical aerial keeps its full attitude.
+    x, y, z, w = q
+    scale = 2 / sum(v * v for v in q)
+    return rs.RotMat(
+        rs.Vec(1 - scale * (y*y + z*z), scale * (x*y + w*z), scale * (x*z - w*y)),
+        rs.Vec(scale * (x*y - w*z), 1 - scale * (x*x + z*z), scale * (y*z + w*x)),
+        rs.Vec(scale * (x*z + w*y), scale * (y*z - w*x), 1 - scale * (x*x + y*y)))
+
+
+def _replay_car(row):
+    rotation = _rotation(row["q"])
+    x, y, z = row["p"]
+    up = rotation.up
+    # The first observation lacks wheel contacts. Estimate support from
+    # the nearby surface and car orientation. Physics takes over next tick.
+    side, back, roof = (893, 6000, 643) if abs(y) > 5120 else (4096, 5120, 2048)
+    grounded = ((z <= 32 and up.z > .7)
+                or (z >= roof - 32 and up.z < -.7)
+                or (abs(x) >= side - 32 and x * up.x < -.7 * side)
+                or (abs(y) >= back - 32 and y * up.y < -.7 * back
+                    and (back == 6000 or abs(x) >= 893 or z >= 643)))
+    if abs(sum(a * b for a, b in zip(row["v"], up.as_tuple()))) > 200:
+        grounded = False
+    # A single replay sample cannot prove a spare jump or flip. Wait for
+    # wheel contact before granting either to a car that starts in the air.
+    return rs.CarState(pos=rs.Vec(*row["p"]), vel=rs.Vec(*row["v"]),
+                       rot_mat=rotation, ang_vel=rs.Vec(*row["omega"]), boost=row["boost"],
+                       is_supersonic=hypot(*row["v"]) >= rs.RLConst.SUPERSONIC_START_SPEED,
+                       is_on_ground=grounded, wheels_with_contact=(grounded,) * 4,
+                       has_jumped=not grounded, has_double_jumped=not grounded)
+
+
 class Simulation:
     """Observe every car at 60 Hz while physics runs at 120 Hz.
 
@@ -105,14 +140,29 @@ class Simulation:
             self._arena.set_mutator_config(mutators)
         self._frames = None
 
-    def reset(self, drill: str):
-        if drill not in ("kickoff", "attack", "defend", "midfield"):
-            raise ValueError(f"Unknown drill {drill!r}")
+    def _begin(self, kickoff):
         self._arena.reset_kickoff(self._random.randrange(2**31))
         self._start = self._arena.tick_count
         self._scores = self._arena.blue_score, self._arena.orange_score
         self._last_contact = [-3] * len(self._cars)
-        self._kickoff = drill == "kickoff"
+        self._kickoff = kickoff
+
+    def reset_scene(self, frame):
+        """Start a fresh play from an anonymous replay observation."""
+        if not valid_scene(frame, len(self._cars) // 2):
+            raise ValueError("Invalid replay scene for this team size")
+        self._begin(False)
+        self._arena.ball.set_state(rs.BallState(pos=rs.Vec(*frame["ball"]),
+                                                vel=rs.Vec(*frame["ballVelocity"]),
+                                                ang_vel=rs.Vec(*frame["ballSpin"])))
+        for car, row in zip(self._cars, frame["cars"]):
+            car.set_state(_replay_car(row))
+        self._observe()
+
+    def reset(self, drill: str):
+        if drill not in ("kickoff", "attack", "defend", "midfield"):
+            raise ValueError(f"Unknown drill {drill!r}")
+        self._begin(drill == "kickoff")
         if not self._kickoff:
             self._set_drill(drill)
         elif len(self._cars) > 2:

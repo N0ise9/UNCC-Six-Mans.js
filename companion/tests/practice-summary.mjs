@@ -64,6 +64,55 @@ test("benchmark progress and complete generation comparisons reach the dashboard
   }]);
 });
 
+test("continuous training requires both receipts to identify the same active learner", (t) => {
+  const { root, folder, write } = setup(t);
+  let running = true;
+  const read = practiceReader(root, (pid) => running && pid === 71);
+  write("replays.pid", "71");
+  assert.equal(read().watching, true);
+  assert.equal(read().continuous, false);
+  for (const pid of ["71x", "72", "-71"]) {
+    write("continuous.pid", pid);
+    assert.equal(read().continuous, false);
+  }
+  write("continuous.pid", "71\n");
+  assert.equal(read().continuous, true);
+  running = false;
+  assert.equal(read().continuous, false);
+  running = true;
+  fs.unlinkSync(path.join(folder, "replays.pid"));
+  assert.equal(read().continuous, false);
+});
+
+test("publish actual replay drills, the pro subset and cached positions independently of the test phase", (t) => {
+  const { root, write, read } = setup(t);
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  const pid = process.pid;
+  write("replays.pid", String(pid));
+  write("continuous.pid", String(pid));
+  function batch(fields) {
+    const updated = write("batch.json", { ...fields, version: 1, pid, private: "secret" });
+    watcher.publish(true);
+    const ai = read();
+    assert.equal(ai.continuous, true);
+    const { updated: stamp, ...metrics } = ai.batch;
+    assert.equal(stamp, updated);
+    return metrics;
+  }
+  const training = { phase: "training", size: 2, completed: 60, total: 1000 };
+  const fresh = { ...training, replayDrills: 16, proDrills: 3, replayScenes: 1536 };
+  assert.deepEqual(batch(fresh), fresh);
+  const empty = { ...training, replayDrills: 0, proDrills: 0, replayScenes: 0 };
+  assert.deepEqual(batch(empty), empty);
+  assert.deepEqual(batch({ ...training, replayDrills: 61, proDrills: 5, replayScenes: 1537 }), training);
+  assert.deepEqual(batch({ ...training, replayDrills: 8, proDrills: 9, replayScenes: -1 }),
+    { ...training, replayDrills: 8 });
+  for (const phase of ["evaluating", "benchmarking"]) {
+    const checking = { ...fresh, phase, completed: 12, total: 576, replayDrills: 700, proDrills: 82 };
+    assert.deepEqual(batch(checking), checking);
+  }
+});
+
 test("incomplete, malformed and non-increasing generations cannot distort the comparison", (t) => {
   const { root, write } = setup(t);
   const read = practiceReader(root, () => false);

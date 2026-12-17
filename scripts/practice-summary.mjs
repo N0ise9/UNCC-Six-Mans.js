@@ -160,11 +160,18 @@ function driver(data, updated) {
   };
 }
 
-function batch({ pid, phase, size, completed, total }, updated) {
+function batch({ pid, phase, size, completed, total, replayDrills, proDrills, replayScenes }, updated) {
   if (!valid(pid) || !pid || !["training", "evaluating", "benchmarking"].includes(phase) || !sizes.includes(size))
     return null;
   if (!valid(total) || !total || !valid(completed) || completed > total) return null;
-  return { pid, metrics: { updated, phase, size, completed, total } };
+  const metrics = { updated, phase, size, completed, total };
+  // Evaluation and benchmark totals count test plays, not training drills.
+  if (valid(replayDrills) && (phase !== "training" || replayDrills <= completed)) {
+    metrics.replayDrills = replayDrills;
+    if (valid(proDrills) && proDrills <= replayDrills) metrics.proDrills = proDrills;
+  }
+  if (valid(replayScenes) && replayScenes <= 1536) metrics.replayScenes = replayScenes;
+  return { pid, metrics };
 }
 
 function comparison({ accepted, before, after }) {
@@ -245,15 +252,15 @@ export function practiceReader(studyRoot, alive) {
     }
   }
 
-  function watching() {
+  function readPid(file) {
     try {
-      const lock = path.join(folder, "replays.pid");
+      const lock = path.join(folder, file);
       const stat = fs.statSync(lock, { throwIfNoEntry: false });
-      if (!stat?.isFile() || stat.size > 32) return false;
+      if (!stat?.isFile() || stat.size > 32) return null;
       const pid = fs.readFileSync(lock, "utf8").trim();
-      return /^\d+$/.test(pid) && alive(Number(pid));
+      return /^[1-9]\d*$/.test(pid) && valid(Number(pid)) ? Number(pid) : null;
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -272,10 +279,15 @@ export function practiceReader(studyRoot, alive) {
     const live = latest(read("matches", matches), read("live", telemetry), runtime ?? loaded, alive);
     const replay = read("replays", replaySnapshot);
     const progress = read("batch", batch);
+    const pid = readPid("replays.pid");
+    const watching = pid !== null && alive(pid);
     return {
       ...(replay?.metrics ?? { library: 0, local: 0, updated: null, modes: [] }),
       versions: versions(runtime, current, accepted, replay?.hash),
-      watching: watching(),
+      watching,
+      paused: fs.existsSync(path.join(folder, "training.paused")),
+      stopping: watching && fs.existsSync(path.join(folder, "replays.stop")),
+      continuous: watching && readPid("continuous.pid") === pid,
       training: training?.metrics ?? null,
       validated: accepted?.metrics ?? null,
       matches: live?.metrics ?? null,

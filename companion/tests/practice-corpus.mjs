@@ -73,7 +73,7 @@ test("checkpoint advances only when there are new games and never needs a databa
     reads++;
     return { rows: [[reads === 1 ? game : held, 1, 4000, [o], motion]] };
   }};
-  const sync = () => syncLibrary(db, file, () => {});
+  const sync = stopped => syncLibrary(db, file, () => {}, stopped);
   assert.equal((await sync()).scanned, 1);
   assert.equal((await sync()).scanned, 1);
   assert.equal(reads, 1);
@@ -83,4 +83,11 @@ test("checkpoint advances only when there are new games and never needs a databa
   assert.equal(state.corpus[1].check.games, 1);
   assert.equal(state.corpus[1].train.games, 1);
   assert.equal(JSON.stringify(state).includes("observations"), false);
+  count += 2;
+  assert.equal(await sync(() => reads === 3), undefined);
+  const partial = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(partial.scanned, 3);
+  assert.throws(() => fitReplays(partial));
+  assert.equal((await sync()).scanned, 4);
+  assert.equal(reads, 4);
 });

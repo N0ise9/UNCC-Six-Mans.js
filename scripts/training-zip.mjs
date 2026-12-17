@@ -4,11 +4,11 @@ import { crc32 } from "node:zlib";
 import yauzl from "yauzl";
 import { readTrainingMetadataStream } from "./training-metadata.mjs";
 
-const maxReplay = 32 * 1024 ** 2;
+export const maxReplay = 32 * 1024 ** 2;
 const maxMetadata = 12 * 1024 ** 3;
-const maxEntries = 500_000;
+export const maxEntries = 500_000;
 
-function checkArchive(fd, info) {
+export function checkArchive(fd, info) {
   const now = fs.fstatSync(fd, { bigint: true });
   if (!now.isFile() || ["dev", "ino", "size", "mtimeNs", "ctimeNs"].some(key => now[key] !== info[key]))
     throw new Error("The ZIP changed while importing.");
@@ -16,7 +16,7 @@ function checkArchive(fd, info) {
 
 // Read only regular ZIP members. No member name ever becomes an output path.
 // Verify the CRC in addition to the decoder's size and structure checks.
-async function* content(zip, entry, limit, stopped) {
+export async function* content(zip, entry, limit, stopped) {
   if (entry.isEncrypted() || !Number.isSafeInteger(entry.uncompressedSize) ||
       entry.uncompressedSize < 1 || entry.uncompressedSize > limit ||
       !Number.isSafeInteger(entry.compressedSize) || entry.compressedSize > limit + 1024 ** 2)

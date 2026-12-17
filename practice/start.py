@@ -152,15 +152,18 @@ def open_dashboard():
         os.startfile(str(page))
 
 
-def start():
+def start(*, training_only=False):
     LOGS.mkdir(parents=True, exist_ok=True)
     errors = []
     pending = {}
-    for name, task in [
+    tasks = [
         ("host", start_lan),
         ("study", lambda: start_watcher("study", STUDY_LOCK, "study-watch.mjs")),
         ("training", lambda: start_watcher("training", REPLAY_LOCK, "practice-replays.mjs", train=True)),
-    ]:
+    ]
+    for name, task in tasks:
+        if training_only and name != "training":
+            continue
         try:
             child = task()
             if child or name == "study":
@@ -180,6 +183,10 @@ def start():
             elif name == "training":
                 if not REPLAY_LOCK.is_file() or REPLAY_LOCK.read_text("utf-8").strip() != str(child.pid):
                     continue
+                if training_only:
+                    marker = REPLAY_LOCK.with_name("continuous.pid")
+                    if not marker.is_file() or marker.read_text("utf-8").strip() != str(child.pid):
+                        continue
             elif not host_running():
                 continue
             del pending[name]
@@ -192,8 +199,13 @@ def start():
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--training-only", action="store_true")
+    options = parser.parse_args()
     try:
         with exclusive("launcher"):
-            start()
+            start(training_only=options.training_only)
     except (RuntimeError, OSError) as error:
         raise SystemExit(f"{error}\nLogs are in {LOGS}.")

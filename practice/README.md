@@ -14,6 +14,12 @@ Open Rocket League in RLBot mode with the local controller on port 23233, then h
 
 The launcher remembers the folder containing the bot’s existing configuration in `%LOCALAPPDATA%\Norm Practice\bot-home.txt`. It saves only the folder path. If the installation moves, put the new folder on one line in that file or set `NORM_HOME`. See `%LOCALAPPDATA%\Norm Practice\logs` for worker logs.
 
+### Start and stop training
+
+Use **Practice AI → Stop training** on the local study dashboard. The trainer saves completed work at its next checkpoint, normally within ten drills. A partial generation does not enter the comparison chart or replace the live policy. Replay sampling and local study collection pause too. The dashboard stays open. Cars running the updated driver continue driving with learning and random exploration paused. Older cars need to spawn again to pick up that control.
+
+**Start training** launches the replay learner and simulator and resumes the local study. A new batch begins from the saved model. The study can catch up on available local recordings when it resumes. Neither button changes the match, RLBot host, Discord bot or Companion. The full Windows launcher also resumes continuous training. These controls require the study watcher and use a loopback connection with a per-session token. A standalone copy of the HTML cannot operate the trainer.
+
 | Command | What happens |
 | --- | --- |
 | `npm run practice -- status` | Read the saved training and match totals. |
@@ -43,7 +49,15 @@ Use `stop-host` to stop watching without changing the match. The [RLBot LAN guid
 
 Run the replay command on the bot host. It reads the existing stats connection from the bot folder, with PostgreSQL restricted to read-only access. The first run streams all supported 1v1, 2v2 and 3v3 summaries from the anonymous training library in small batches. The learner keeps aggregate statistics and a resumable checkpoint in `replay-totals.json`. It does not copy the replay archives or read private Discord player histories.
 
-Every two minutes the watcher checks for new imports and merges the local study snapshot afresh. It checks for duplicate starts in the same mode when the date ranges overlap. The learner publishes a compact `replays.json` atomically. Omit `--watch` for a single pass. The optional `--train` runs 1,000 simulator drills at startup and again after changes, with at least 30 minutes between batches. This worker runs for the current session and adds no Windows startup item.
+Every two minutes the watcher checks for new imports and merges the local study snapshot afresh. It checks for duplicate starts in the same mode when the date ranges overlap. The learner publishes a compact `replays.json` atomically. Omit `--watch` for a single pass. With `--watch --train`, the simulator runs successive 1,000-drill generations at below-normal priority, including validation and reference tests. It starts the next generation even when no new replays arrive. Scans run independently and the simulator can use saved snapshots during a database outage. A failed simulation waits 30 seconds before retrying. This worker runs for the current session and adds no Windows startup item.
+
+### Practice from recorded positions
+
+The trainer samples up to 16 recordings per pass from **Replay Training** and the directories in **Sources.txt**. It reads ZIP members in place, caches a small selection of archive offsets in memory and checks each file digest against the imported library. Only recordings from the training split qualify. The library supplies the professional, SSL or elite label. The reader takes up to ten separated live-play positions per recording, excluding incomplete rosters, stationary play, contacts and discontinuities. The local `replay-scenes.json` retains up to 512 anonymous starts per mode. The file contains physics measurements and source category. It omits identities, replay files, timestamps and future actions.
+
+When a mode has usable positions, about half of its training drills come from them. Norm plays the same car from a position twice, facing a frozen opponent policy and then a dedicated challenger. Professional positions get double weight in the shuffle. The simulator restores the ball’s motion and spin, plus each car’s position, orientation, velocity, rotation rate and boost. Initial wheel contact is estimated. Airborne cars wait for landing to regain jumps. The following ten seconds are simulated, so the play can diverge from the recording. This does not recreate a full match or teach exact professional inputs.
+
+Each generation freezes the available starts for all three modes. If the archives are offline, it reuses cached positions. A mode without valid starts keeps all its usual generated drills. The dashboard counts only completed replay drills and shows the professional subset. Promotion tests and the fixed reference comparison always use separate generated positions.
 
 Whole matches are assigned to training or validation by a stable hash, roughly 80% and 20%. The driver considers a preference only when both options have enough evidence, the outcome advantage holds up in validation, and both are available in the current play. Where follow-up is known, the first three seconds contribute 70% and the later result contributes 30%. A separate test checks one-second movement estimates against continuing at the current velocity. These forecasts are used to estimate arrivals. The car uses actual observations when computing rewards.
 
