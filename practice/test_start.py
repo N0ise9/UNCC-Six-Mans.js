@@ -1,12 +1,48 @@
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 import start
+
+
+@skipUnless(sys.platform == "win32", "Windows directory junction")
+class RelocatedStorageTests(TestCase):
+    def test_checkpoints_use_physical_volume_and_dashboard_stays_in_profile(self):
+        import _winapi
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            local, data = root / "profile", root / "training data"
+            local.mkdir()
+            data.mkdir()
+            entry = local / "Norm Practice"
+            _winapi.CreateJunction(str(data), str(entry))
+            try:
+                # Import as a new driver would after a reboot. A path through
+                # the junction can stall Windows temporary file creation.
+                subprocess.run([sys.executable, "-c", """
+from pathlib import Path
+import sys
+import start
+from policy import HOME, MATCH, Model
+assert HOME == Path(sys.argv[1]).resolve()
+assert start.STUDY == Path(sys.argv[2]) / "Norm Replay Study"
+model = Model()
+for count in (1, 2):
+    model.counts["updates"] = count
+    model.save(MATCH)
+assert Model.load(MATCH).counts["updates"] == 2
+""", str(data), str(local)], cwd=start.PRACTICE, env={**os.environ, "LOCALAPPDATA": str(local)},
+                               check=True, timeout=15)
+                self.assertTrue((entry / "matches.json").samefile(data / "matches.json"))
+            finally:
+                entry.rmdir()
 
 
 class PracticeStartTests(TestCase):
