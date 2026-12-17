@@ -71,12 +71,6 @@ def _init_field():
         rs.init(root)
 
 
-def _controls(c: Controls) -> rs.CarControls:
-    return rs.CarControls(throttle=c.throttle, steer=c.steer, pitch=c.pitch,
-                          yaw=c.yaw, roll=c.roll, jump=c.jump, boost=c.boost,
-                          handbrake=c.handbrake)
-
-
 def _observe(car: rs.Car, state: rs.CarState) -> Car:
     angle = state.rot_mat.as_angle()
     return Car(car.id, car.team, state.pos.as_tuple(), state.vel.as_tuple(),
@@ -132,6 +126,7 @@ class Simulation:
         self._random = Random(seed)
         self._arena = rs.Arena(rs.GameMode.SOCCAR)
         self._cars = [self._arena.add_car(t) for t in (rs.Team.BLUE, rs.Team.ORANGE) * size]
+        self._inputs = [rs.CarControls() for _ in self._cars]
         if reference:
             # Random respawn locations would give identical policies different
             # chances after a demolition. Bumps and ball collisions stay on.
@@ -222,24 +217,27 @@ class Simulation:
     def _observe(self):
         arena = self._arena
         ball = arena.ball.get_state()
-        states = [car.get_state() for car in self._cars]
-        cars = tuple(_observe(car, state) for car, state in zip(self._cars, states))
         scores = arena.blue_score - self._scores[0], arena.orange_score - self._scores[1]
-        ticks = arena.tick_count - self._start
-        # A single impact can register on consecutive physics ticks, including
-        # either side of a decision boundary. Reward just the start of contact.
-        touches = [False] * len(cars)
-        for i, state in enumerate(states):
+        tick = arena.tick_count
+        elapsed = (tick - self._start) / 120
+        touches = [False] * len(self._cars)
+        observed = []
+        for i, car in enumerate(self._cars):
+            state = car.get_state()
+            observed.append(_observe(car, state))
+            # A single impact can register on consecutive physics ticks,
+            # including either side of a decision boundary. Reward it once.
             hit = state.ball_hit_info
             if hit.is_valid:
-                tick = hit.tick_count_when_hit
-                touches[i] = tick >= arena.tick_count - 2 and tick > self._last_contact[i] + 2
-                self._last_contact[i] = tick
-        if any(touches):
-            self._kickoff = False
+                contact = hit.tick_count_when_hit
+                if contact >= tick - 2 and contact > self._last_contact[i] + 2:
+                    touches[i] = True
+                    self._kickoff = False
+                self._last_contact[i] = contact
+        cars = tuple(observed)
         pos, vel = ball.pos.as_tuple(), ball.vel.as_tuple()
-        self._frames = tuple(Frame(ticks / 120, car, cars[:i] + cars[i + 1:], pos, vel,
-                                   scores, touches[i], self._kickoff) for i, car in enumerate(cars))
+        self._frames = [Frame(elapsed, car, cars[:i] + cars[i + 1:], pos, vel,
+                              scores, touches[i], self._kickoff) for i, car in enumerate(cars)]
 
     def frame(self, slot: int) -> Frame:
         if self._frames is None:
@@ -253,8 +251,13 @@ class Simulation:
         controls = (blue, orange, *extra)
         if len(controls) != len(self._cars):
             raise ValueError("Supply one action per car in slot order")
-        for car, action in zip(self._cars, controls):
-            car.set_controls(_controls(action))
+        # Reuse only the native input buffers. Every car gets all eight
+        # channels on every step, including released buttons after a reset.
+        for car, action, inputs in zip(self._cars, controls, self._inputs):
+            inputs.throttle, inputs.steer = action.throttle, action.steer
+            inputs.pitch, inputs.yaw, inputs.roll = action.pitch, action.yaw, action.roll
+            inputs.jump, inputs.boost, inputs.handbrake = action.jump, action.boost, action.handbrake
+            car.set_controls(inputs)
         self._arena.step(2)
         self._observe()
         return any(self._frames[0].scores)

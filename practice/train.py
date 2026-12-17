@@ -2,9 +2,10 @@
 import json
 import os
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from pathlib import Path
 from random import Random
-from time import time_ns
+from time import monotonic_ns, time_ns
 from uuid import uuid4
 
 from controller import Controller
@@ -14,6 +15,7 @@ from replay_prior import ReplayBook
 from scenes import load_scenes
 from simulation import Simulation
 from skills import fit
+from workers import Workers, pool
 
 DRILLS = ("attack", "defend", "midfield", "kickoff")
 SIZES = (1, 2, 3)
@@ -161,14 +163,92 @@ def combine(parts: dict[int, Model], revision="legacy") -> Model:
     return result
 
 
-def report(phase, size, completed, total, replay=None):
-    if replay and replay.stop and replay.stop.exists():
-        raise StopTraining
-    save_snapshot(BATCH, {"version": 1, "pid": os.getpid(), "phase": phase, "size": size,
-                          "completed": completed, "total": total, **(replay.stats if replay else {})})
+@dataclass
+class Trial:
+    size: int
+    model: Model
+    opponent: Model
+    count: int
+    seed: int
+    book: ReplayBook
+    replay: ReplayPractice | None = None
+    experience: Model | None = None
+    stop: Path | None = None
 
 
-def benchmark(previous, candidates, experience, book, results, *, replay=None):
+def play_trial(job, publish):
+    """Keep one complete sequence of decisions and physics in one process."""
+    training = job.replay is not None
+    options = {}
+    outcomes = []
+    if training:
+        options["replay"] = job.replay
+    if job.experience is not None:
+        options.update(experience=job.experience, outcomes=outcomes)
+    done = 0
+
+    def snapshot():
+        return (job.model, job.replay.stats) if training else None
+
+    def progress(n):
+        nonlocal done
+        done = n
+        if (job.stop and job.stop.exists()) or (n < job.count and publish(n, snapshot())):
+            raise StopTraining
+
+    try:
+        if job.stop and job.stop.exists():
+            raise StopTraining
+        result = run_drills(job.model, job.opponent, job.count, job.seed, train=training,
+                            size=job.size, book=job.book, progress=progress, **options)
+    except StopTraining:
+        return done, snapshot(), None
+    if result["drills"] != job.count:
+        raise ValueError("Incomplete simulation trial")
+    return job.count, snapshot(), (result, outcomes)
+
+
+class Phase:
+    """Track cumulative per-trial progress. Only the coordinator writes to disk."""
+
+    def __init__(self, name, totals, replay, workers, checkpoint=None):
+        self.name, self.totals = name, totals
+        self.replay, self.workers = replay, workers
+        self.stop = replay.stop if replay else None
+        self.checkpoint = checkpoint
+        self.completed = Counter()
+        self.latest = Counter()
+        self.report(next(iter(totals)))
+
+    def report(self, size):
+        active = [s for s, n in self.totals.items() if self.completed[s] < n]
+        save_snapshot(BATCH, {"version": 1, "pid": os.getpid(), "phase": self.name, "size": size,
+                              "completed": sum(self.completed.values()), "total": sum(self.totals.values()),
+                              "workers": min(self.workers.limit, len(self.totals) * (1 if self.checkpoint else 2)),
+                              "activeSizes": active, **(self.replay.stats if self.replay else {})})
+
+    def progress(self, key, done, snapshot):
+        size = key[0]
+        if done <= self.latest[key]:
+            return
+        self.completed[size] += done - self.latest[key]
+        self.latest[key] = done
+        if self.checkpoint:
+            self.checkpoint(size, *snapshot)
+        self.report(size)
+
+    def run(self, jobs):
+        if self.stop and self.stop.exists():
+            raise StopTraining
+        for job in jobs.values():
+            job.stop = self.stop
+        results = self.workers.run(jobs, play_trial, self.progress)
+        if any(result is None for result in results.values()) or (self.stop and self.stop.exists()):
+            raise StopTraining
+        return results
+
+
+def benchmark(previous, candidates, experience, book, results, *, replay=None, workers=None, started=None):
     """Measure a complete generation separately from its promotion trials."""
     path = HOME / "generations.json"
     rows = []
@@ -180,44 +260,61 @@ def benchmark(previous, candidates, experience, book, results, *, replay=None):
         rows = history["rows"]
     generation = rows[-1]["generation"] + 1 if rows else 1
     modes = {}
-    completed, total = 0, REFERENCE_PLAYS * 2 * len(SIZES)
+    phase = Phase("benchmarking", {s: REFERENCE_PLAYS * 2 for s in SIZES}, replay, workers or Workers(1))
+    # Both face the same untrained reference cars. The independent fixed
+    # starts never affect training or the promotion decision.
+    trials = phase.run({
+        (s, role): Trial(s, models[s], Model(), REFERENCE_PLAYS, REFERENCE_SEEDS[s], book, experience=experience)
+        for s in SIZES for role, models in (("current", previous), ("next", candidates))
+    })
     for size in SIZES:
         decision = results[str(size)]
         row = {"accepted": decision["accepted"], "timing": decision.get("skills", {}).get("accepted", False)}
-        outcomes = {"current": [], "next": []}
-        for role, model in (("current", previous[size]), ("next", candidates[size])):
-            def progress(done):
-                report("benchmarking", size, completed + done, total, replay)
-            progress(0)
-            # Both face the same untrained reference cars. The independent
-            # fixed starts never affect training or the promotion decision.
-            outcome = run_drills(model, Model(), REFERENCE_PLAYS, REFERENCE_SEEDS[size],
-                                 train=False, book=book, size=size, progress=progress, experience=experience,
-                                 outcomes=outcomes[role])
-            if (outcome["drills"] != REFERENCE_PLAYS or len(outcomes[role]) != REFERENCE_PLAYS
+        outcomes = {}
+        for role in ("current", "next"):
+            outcome, outcomes[role] = trials[size, role]
+            if (len(outcomes[role]) != REFERENCE_PLAYS
                     or outcomes[role].count(1) != outcome["scored"]
                     or outcomes[role].count(-1) != outcome["conceded"]):
                 raise ValueError("Incomplete generation measurement")
             row[role] = {key: outcome[key] for key in ("drills", "scored", "conceded", "with_touch")}
-            completed += REFERENCE_PLAYS
         row["better"] = sum(b > a for a, b in zip(outcomes["current"], outcomes["next"]))
         row["worse"] = sum(b < a for a, b in zip(outcomes["current"], outcomes["next"]))
         modes[str(size)] = row
-    rows.append({"generation": generation, "at": time_ns() // 1_000_000, "by_mode": modes})
+    entry = {"generation": generation, "at": time_ns() // 1_000_000, "by_mode": modes}
+    if started is not None:
+        entry["elapsedMs"] = (monotonic_ns() - started) // 1_000_000
+        print(f"Training and tests took {entry['elapsedMs'] / 1000:.1f} seconds.", flush=True)
+    rows.append(entry)
     save_snapshot(path, {"version": 1, "benchmark": BENCHMARK, "rows": rows[-1000:]})
-    print(f"Generation {generation} measured over {completed} fixed reference drills.", flush=True)
+    print(f"Generation {generation} measured over {sum(phase.totals.values())} fixed reference drills.", flush=True)
 
 
-def train(episodes: int, seed: int, *, stop=None):
+def train(episodes: int, seed: int, *, stop=None, workers=1, background=False):
     try:
-        train_batch(episodes, seed, stop=stop)
+        with pool(workers, background) as group:
+            train_batch(episodes, seed, stop=stop, workers=group)
     except StopTraining:
         print("Training stopped at a checkpoint.", flush=True)
     finally:
         BATCH.unlink(missing_ok=True)
 
 
-def train_batch(episodes: int, seed: int, *, stop=None):
+def pooled_skills(base, additions):
+    # Skill rows hold counts, signed sums and squared errors. Keep every
+    # existing observation exactly once, then add each mode's latest delta.
+    pooled = {key: row.copy() for key, row in base.items()}
+    for skills in additions:
+        for key, row in skills.items():
+            total = pooled.setdefault(key, [0] * 6)
+            for i, value in enumerate(row):
+                total[i] += value
+    return pooled
+
+
+def train_batch(episodes: int, seed: int, *, stop=None, workers=None):
+    started = monotonic_ns()
+    workers = workers or Workers(1)
     incumbent = Model.load(PROMOTED)
     model = Model.load(TRAINING) if TRAINING.exists() else incumbent
     candidates, previous = split(model), split(incumbent)
@@ -226,33 +323,44 @@ def train_batch(episodes: int, seed: int, *, stop=None):
     book = ReplayBook()
     if book.data:
         print(f"Using {book.data['library']:,} library and {book.data['local']} study matches.")
-    print(f"Training seed {seed}. Starting from {model.counts['updates']} updates.", flush=True)
+    print(f"Training seed {seed}. Starting from {model.counts['updates']} updates. "
+          f"Up to {workers.limit} workers.", flush=True)
     replay = ReplayPractice(load_scenes(HOME / "replay-scenes.json"), stop)
     rng = Random(seed)
     sizes = SIZES[:episodes]
-    completed = 0
+    counts = {s: (episodes + len(SIZES) - s) // len(SIZES) for s in sizes}
+    additions, usage = {}, {}
+
+    def checkpoint(size, updated, stats):
+        additions[size] = updated.skills
+        usage[size] = stats
+        for key in ("replayDrills", "proDrills"):
+            replay.stats[key] = sum(row[key] for row in usage.values())
+        candidates[size] = replace(updated)
+        shared = pooled_skills(model.skills, additions.values())
+        for part in candidates.values():
+            part.skills = shared
+        combine(candidates).save(TRAINING)
+
+    # Assign seeds before dispatch. Preserve the order of updates within
+    # each mode and use only the last approved timing during training.
+    phase = Phase("training", counts, replay, workers, checkpoint)
     try:
-        for size in sizes:
-            count = (episodes + len(SIZES) - size) // len(SIZES)
-
-            def checkpoint(done):
-                combine(candidates).save(TRAINING)
-                report("training", size, completed + done, episodes, replay)
-
-            report("training", size, completed, episodes, replay)
-            result = run_drills(candidates[size], previous[size], count, rng.getrandbits(63),
-                                train=True, book=book, size=size, progress=checkpoint, replay=replay)
-            completed += count
-            print(f"{size}v{size} practice complete. {summary(result)}", flush=True)
+        trained = phase.run({
+            (s, "training"): Trial(s, replace(candidates[s], skills={}), previous[s], counts[s],
+                                    rng.getrandbits(63), book, replay=ReplayPractice({s: replay.scenes[s]}))
+            for s in sizes
+        })
     finally:
         combine(candidates).save(TRAINING)
+    for size in sizes:
+        print(f"{size}v{size} practice complete. {summary(trained[size, 'training'][0])}", flush=True)
     print(f"Replay starts: {replay.stats['replayDrills']}/{episodes} drills, "
           f"{replay.stats['proDrills']} from pro matches.", flush=True)
 
-    # A gain in one mode must never promote a worse result in another.
     # Freeze pooled corrections for all comparisons. Never feed evaluation
     # observations back into training or add live samples twice on resume.
-    tuning = fit(model.skills)
+    tuning = fit(candidates[1].skills)
     try:
         experience = Model.load(HOME / "matches.json")
         tuning.update(fit(experience.skills))
@@ -260,44 +368,42 @@ def train_batch(episodes: int, seed: int, *, stop=None):
         experience = None
     results = {}
     selected = previous.copy()
-    # Compare shared timing independently so a weaker tactical candidate
-    # cannot block a useful mechanical change (or ride along with one).
     changes = {s for s in sizes if previous[s].values and tuning and
                previous[s].tuning.get(str(s)) != tuning}
-    total = CHECKS * (2 * len(sizes) + len(changes))
-    completed = 0
+    phase = Phase("evaluating", {s: CHECKS * (2 + (s in changes)) for s in sizes}, replay, workers)
+    seeds = {s: rng.getrandbits(63) for s in sizes}
+
+    def check(s, policy):
+        return Trial(s, policy, previous[s], CHECKS, seeds[s], book)
+
+    # First compare timing only. Candidate tactics must use the winner
+    # from the same mode and face the same opponent at the same starts.
+    adjusted = {s: replace(previous[s], tuning={str(s): tuning}) for s in changes}
+    baselines = {(s, "before"): check(s, previous[s]) for s in sizes}
+    baselines.update({(s, "timing"): check(s, adjusted[s]) for s in changes})
+    measured = phase.run(baselines)
     for size in sizes:
-        check_seed = rng.getrandbits(63)
-
-        def check(model):
-            nonlocal completed
-
-            def progress(done):
-                report("evaluating", size, completed + done, total, replay)
-            progress(0)
-            result = run_drills(model, previous[size], CHECKS, check_seed, train=False, book=book,
-                                size=size, progress=progress)
-            completed += CHECKS
-            return result
-
-        before = check(previous[size])
+        before = measured[size, "before"][0]
         test = {}
         if size in changes:
-            adjusted = replace(previous[size], tuning={str(size): tuning})
-            timing = check(adjusted)
+            timing = measured[size, "timing"][0]
             passed = improved(timing, before)
             test["skills"] = {"accepted": passed, "before": before, "after": timing}
             print(f"{size}v{size} timing. {summary(timing)} {'Accepted.' if passed else 'Kept current timing.'}",
                   flush=True)
             if passed:
-                selected[size], before = adjusted, timing
+                selected[size], before = adjusted[size], timing
         if previous[size].values:
             candidates[size].tuning = selected[size].tuning
         elif tuning:
             candidates[size].tuning = {str(size): tuning}
-        after = check(candidates[size])
+        results[str(size)] = {**test, "before": before}
+    challengers = phase.run({(s, "after"): check(s, candidates[s]) for s in sizes})
+    for size in sizes:
+        before = results[str(size)]["before"]
+        after = challengers[size, "after"][0]
         accepted = improved(after, before)
-        results[str(size)] = {**test, "accepted": accepted, "before": before, "after": after}
+        results[str(size)].update(accepted=accepted, after=after)
         print(f"{size}v{size} current. {summary(before)}")
         print(f"{size}v{size} candidate. {summary(after)} {'Accepted.' if accepted else 'Kept current tactics.'}",
               flush=True)
@@ -305,7 +411,7 @@ def train_batch(episodes: int, seed: int, *, stop=None):
             selected[size] = candidates[size]
     if experience is not None and sizes == SIZES:
         try:
-            benchmark(previous, candidates, experience, book, results, replay=replay)
+            benchmark(previous, candidates, experience, book, results, replay=replay, workers=workers, started=started)
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
             print(f"Could not record this generation ({type(error).__name__}). Kept previous history.", flush=True)
     if any(selected[s] is not previous[s] for s in sizes):

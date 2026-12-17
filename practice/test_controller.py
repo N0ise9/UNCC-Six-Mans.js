@@ -1,9 +1,12 @@
 from dataclasses import replace
-from math import pi
+from math import hypot, inf, nextafter, pi
+from random import Random
 import unittest
+from unittest.mock import patch
 
-from arena import Car, Controls, Frame
-from controller import Controller
+from arena import Car, Controls, Frame, distance
+from controller import Controller, _flight, _intercept
+from skills import bearing, reach
 
 
 class ControllerTest(unittest.TestCase):
@@ -91,6 +94,43 @@ class ControllerTest(unittest.TestCase):
         moving = replace(self.car, vel=(0, 1450, 0))
         frame = replace(self.frame, me=moving, prediction=((0.1, (0, 0, 93)),))
         self.assertFalse(self.driver.drive(frame, "strike").jump)
+
+    def test_intercept_preserves_speed_and_height_boundaries_and_last_fallback(self):
+        car = replace(self.car, pos=(0, 0, 17), vel=(2300, 0, 0), yaw=0)
+        t = 0.36
+        gap, height = 2300 * t + 145, 140 + 390 * t
+        fallback = (0.9, (5000, 0, 93))
+        high = (1.2, (500, 0, nextafter(340, inf)))
+
+        def intercept(x, z, bias):
+            forecast = ((t, (x, 0, z)), fallback, high)
+            return _intercept(replace(self.frame, me=car, prediction=forecast), True, bias)
+
+        for bias in (0, 80):
+            self.assertEqual(intercept(gap, height, bias), (t, (gap, 0, height)))
+        self.assertEqual(intercept(gap, height, -80), fallback)
+        with patch("controller.reach", side_effect=AssertionError("unreachable point")):
+            self.assertEqual(intercept(nextafter(gap, inf), height, 80), fallback)
+            self.assertEqual(intercept(gap, nextafter(height, inf), 0), fallback)
+
+    def test_intercept_matches_full_clamped_reach_across_varied_flights(self):
+        rng = Random(778)
+        uniform = rng.uniform
+        for i in range(256):
+            car = replace(self.car, yaw=uniform(-pi, pi), vel=(uniform(-2200, 2200), 0, 0), boost=uniform(0, 100))
+            frame = replace(self.frame, me=car, ball=(uniform(-3800, 3800), uniform(-4800, 4800), uniform(93, 750)),
+                            velocity=(uniform(-2000, 2000), uniform(-2000, 2000), uniform(-900, 900)))
+            fast, bias = bool(i % 2), rng.choice((0, 80, -80, 5, -13))
+            expected = 0.0, frame.ball
+            for t, p in _flight(frame):
+                if t <= 0 or p[2] > min(340, 140 + 390 * t):
+                    continue
+                expected = t, p
+                travel = reach(hypot(*car.vel[:2]), abs(bearing(car, p)), car.boost if fast else 0, t)
+                delta = max(-0.25 * travel, min(0.25 * travel, bias * min(1, t / 0.36)))
+                if min(2300 * t, travel + delta) + 145 >= distance(car.pos, p):
+                    break
+            self.assertEqual(_intercept(frame, fast, bias), expected)
 
     def test_air_recovery_and_demolition(self):
         tilted = replace(self.car, grounded=False, pitch=0.5, roll=-0.8)

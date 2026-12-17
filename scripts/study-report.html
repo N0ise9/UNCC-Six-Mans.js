@@ -220,6 +220,9 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiFlow dd{font-size:clamp(21px,2.1vw,29px)}
 #aiFlow small{display:block}
 #aiBatch .meter{margin:12px 0 0}
+#aiBatch .meter strong{flex-wrap:nowrap}
+#aiBatch .meter .workers{white-space:nowrap;color:var(--muted);font-weight:500}
+#aiBatch .workers:before{content:"· "}
 #aiReplayDrills{margin-top:8px;gap:4px 15px;font-size:13px}
 #aiTest .tag{font-size:12px;padding:3px 7px}
 #aiTest .row{padding:0 0 10px}
@@ -280,6 +283,8 @@ footer{margin:20px 3px;max-width:1030px}
   #aiTrainingButtons button{flex:1}
 }
 @media(max-width:580px){
+  #aiBatch .meter .workers{display:block;font-size:12px}
+  #aiBatch .workers:before{content:none}
   body{font-size:14px}.intro{font-size:14px}
   main{width:93%;padding:17px 0 30px}
   section,.mode,.metrics>div{padding:13px}
@@ -1057,7 +1062,8 @@ footer{margin:20px 3px;max-width:1030px}
       if(modes.some(m=>!m||!m.current?.drills||m.current.drills!==m.next?.drills))continue;
       const plays=sum(modes,m=>m.current.drills);
       const rate=key=>100*sum(modes,m=>m[key].scored-m[key].conceded)/plays;
-      rows.push({generation:entry.generation,updated:entry.updated,modes,plays,current:rate('current'),next:rate('next')});
+      rows.push({generation:entry.generation,updated:entry.updated,elapsedMs:entry.elapsedMs,
+        modes,plays,current:rate('current'),next:rate('next')});
     }
     $('aiGenDates').textContent=$('aiGenRaw').textContent='';
     if(!rows.length){
@@ -1092,6 +1098,10 @@ footer{margin:20px 3px;max-width:1030px}
     const tally=key=>fmt(sum(last.modes,m=>m[key].scored))+' scored, '+fmt(sum(last.modes,m=>m[key].conceded))+' conceded';
     $('aiGenRaw').textContent='Gen '+fmt(last.generation)+' · Current AI '+tally('current')+' · Next AI '+tally('next');
     $('aiGenDates').textContent=(trend?'First test '+date(first.updated)+' · Latest test ':'Tested ')+date(last.updated);
+    if(number(last.elapsedMs)&&last.elapsedMs>0){
+      const seconds=Math.max(1,Math.round(last.elapsedMs/1000));
+      $('aiGenDates').textContent+=' · Full generation took '+(seconds>=60?Math.floor(seconds/60)+'m ':'')+seconds%60+'s';
+    }
     const decisions=el('div',null,'inline');
     decisions.id='aiGenDecisions';
     decisions.append(el('b','Adopted in Gen '+fmt(last.generation)));
@@ -1107,8 +1117,14 @@ footer{margin:20px 3px;max-width:1030px}
     $('aiContinuous').hidden=!continuous||stopping||paused;
     if(batch){
       const trainingNow=batch.phase==='training',label=trainingNow?'Training':batch.phase==='benchmarking'?'Benchmarking':'Testing';
-      phase.append(aiRate(label+' · '+format(batch.size),batch.completed,batch.total,
-        fmt(batch.completed)+' of '+fmt(batch.total)+(trainingNow?' drills':' test plays')+' across modes · '+date(batch.updated)));
+      const modes=(batch.activeSizes??[batch.size]).map(format).join(', ');
+      const progress=aiRate(label+(modes?' · '+modes:batch.completed===batch.total?' complete':''),batch.completed,batch.total,
+        fmt(batch.completed)+' of '+fmt(batch.total)+(trainingNow?' drills':' test plays')+' across modes · '+date(batch.updated));
+      if(batch.workers&&modes){
+        const cap=batch.workers===1?'1 worker':'up to '+batch.workers+' workers';
+        progress.querySelector('strong span').append(' ',el('span',cap,'workers'));
+      }
+      phase.append(progress);
       if(number(batch.replayDrills)||number(batch.replayScenes)){
         const info=el('div',null,'inline');
         info.id='aiReplayDrills';

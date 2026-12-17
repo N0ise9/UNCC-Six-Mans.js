@@ -45,7 +45,7 @@ test("benchmark progress and complete generation comparisons reach the dashboard
   const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
   watcher.publish(true);
   assert.deepEqual(read().generations, []);
-  const progress = { phase: "benchmarking", size: 2, completed: 220, total: 576 };
+  const progress = { phase: "benchmarking", size: 2, completed: 220, total: 576, workers: 6, activeSizes: [1, 2, 3] };
   const updated = write("batch.json", { version: 1, pid: process.pid, ...progress });
   const row = generation(8);
   row.by_mode[1].current.weights = "secret";
@@ -82,6 +82,25 @@ test("continuous training requires both receipts to identify the same active lea
   running = true;
   fs.unlinkSync(path.join(folder, "replays.pid"));
   assert.equal(read().continuous, false);
+});
+
+test("parallel progress exposes only valid worker limits and unique unfinished modes", (t) => {
+  const { root, write } = setup(t);
+  const base = { phase: "training", size: 1, completed: 300, total: 1000 };
+  function report(fields) {
+    write("batch.json", { version: 1, pid: 91, ...base, ...fields });
+    const { updated, ...metrics } = practiceReader(root, (pid) => pid === 91)().batch;
+    return metrics;
+  }
+  assert.deepEqual(report({ workers: 3, activeSizes: [3, 2] }), { ...base, workers: 3, activeSizes: [2, 3] });
+  const done = { ...base, phase: "evaluating", completed: 1000, workers: 1, activeSizes: [] };
+  assert.deepEqual(report(done), done);
+  for (const workers of [0, 7, 2.5, "3", null]) {
+    assert.deepEqual(report({ workers, activeSizes: [2] }), { ...base, activeSizes: [2] });
+  }
+  for (const activeSizes of [[1, 1], [4], [1, "2"], [1, 2, 3, 4], "secret", null]) {
+    assert.deepEqual(report({ workers: 2, activeSizes }), { ...base, workers: 2 });
+  }
 });
 
 test("publish actual replay drills, the pro subset and cached positions independently of the test phase", (t) => {
@@ -138,11 +157,15 @@ test("generation history caches only the latest thousand comparisons in ascendin
   const { root, folder, write } = setup(t);
   const read = practiceReader(root, () => false);
   const rows = Array.from({ length: 1003 }, (_, i) => generation(i + 1));
+  rows.at(-1).elapsedMs = 78102;
+  rows.at(-2).elapsedMs = -1;
   write("generations.json", { version: 1, benchmark: 1, rows });
   const history = read().generations;
   assert.equal(history.length, 1000);
   assert.equal(history[0].generation, 4);
   assert.equal(history.at(-1).generation, 1003);
+  assert.equal(history.at(-1).elapsedMs, 78102);
+  assert.equal(history.at(-2).elapsedMs, undefined);
   assert.equal(read().generations, history);
   write("generations.json", { version: 1, benchmark: 1, rows: [generation(1004)] });
   assert.equal(read().generations[0].generation, 1004);

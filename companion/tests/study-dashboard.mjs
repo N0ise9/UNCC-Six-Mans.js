@@ -66,7 +66,7 @@ function fixture(before, after, fastRevision) {
   const generations = Array.from({ length: revision < 3 ? revision - 1 : revision + 28 }, (_, i) => {
     const g = i + 1;
     return {
-      generation: g, updated: new Date(at - (50 - g) * 1800000).toISOString(),
+      generation: g, updated: new Date(at - (50 - g) * 1800000).toISOString(), elapsedMs: 74500,
       byMode: [1, 2, 3].map(size => ({
         size,
         current: testScore([5 + g % 3, g - 21, -2 + g % 2][size - 1]),
@@ -117,9 +117,12 @@ function fixture(before, after, fastRevision) {
           },
           batch: revision === 2 ? {
             phase: "benchmarking", size: 3, completed: 432, total: 576, updated,
+            workers: 6, activeSizes: [2, 3],
             replayDrills: 612, proDrills: 54, replayScenes: 940,
           } : revision > 5 ? null : {
-            phase: revision === 5 ? "evaluating" : "training", size: 2, completed: 150, total: 300, updated,
+            phase: revision === 5 ? "evaluating" : "training", size: 2, completed: revision === 4 ? 300 : 150, total: 300, updated,
+            ...(revision === 1 && { workers: 3, activeSizes: [1, 2, 3] }),
+            ...(revision === 4 && { workers: 3, activeSizes: [] }),
             replayDrills: revision === 5 ? 271 : 120, proDrills: 15, replayScenes: 950,
           },
           evaluation: legacy ? { ...result, updated } : {
@@ -248,10 +251,12 @@ async function verify(firstVisit) {
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
         check(byId("aiModelList").textContent.includes("Unconfirmed"), "No legacy model warning");
-        check(byId("aiBatch").textContent.includes("Benchmarking · 3v3"), "Missing active benchmark phase");
+        check(byId("aiBatch").textContent.includes("Benchmarking · 2v2, 3v3 up to 6 workers"), "Wrong remaining benchmark modes");
+        check(byId("aiBatch").textContent.includes("432 of 576 test plays across modes"), "Wrong parallel test progress");
         check(byId("aiReplayDrills").textContent.includes("612 replay drills this generation"), "Wrong replay count");
         check(!byId("aiReplayDrills").textContent.includes("576"), "Benchmark plays counted as training drills");
         check(byId("aiGenCoverage").textContent.includes("1 generation · 288 plays"), "Wrong pooled play count");
+        check(byId("aiGenDates").textContent.includes("Full generation took 1m 15s"), "Missing cycle duration");
         check(!byId("aiGenPlot") && !byId("aiGenScores").querySelector("dd span"), "Invented baseline trend");
         check(byId("aiGenSummary").textContent.includes("leads by 19.1"), "Wrong goal rate for the baseline");
         check(byId("aiGenDecisions").textContent.includes("3v3 · No changes"), "Benchmark implied promotion");
@@ -268,6 +273,8 @@ async function verify(firstVisit) {
         window.brokenPractice = false;
         await pause(1000);
         check(changes() === "4", "Practice failed to recover after a bad poll");
+        check(byId("aiBatch").textContent.includes("Training complete") && !byId("aiBatch").querySelector(".workers"),
+          "Finished training claimed a mode or workers were still active");
         check(byId("aiSpawnTitle").textContent.includes("unconfirmed"), "Unknown build marked current");
         check(!byId("aiSpawnList").childElementCount, "Unexpected changes with no evidence");
         check(byId("aiGenPlot").querySelectorAll("polyline").length === 2, "Missing generation trend lines");
@@ -315,7 +322,7 @@ async function verify(firstVisit) {
       await until(() => visible("practice") && !visible("studyNav"), "No mobile AI training view");
       byId("aiActions-2").open = true;
       byId("aiSimMethod").open = true;
-      check(byId("aiBatch").textContent.includes("Training · 2v2"), "Missing running drill progress");
+      check(byId("aiBatch").textContent.includes("Training · 1v1, 2v2, 3v3 up to 3 workers"), "Missing parallel training progress");
       check(byId("aiBatch").textContent.includes("50%"), "Missing batch progress");
       check(visible("aiContinuous"), "Missing continuous training indicator");
       check(visible("aiStart") && visible("aiStop") && byId("aiStart").offsetTop === byId("aiStop").offsetTop,
@@ -414,7 +421,8 @@ async function verify(firstVisit) {
       await until(() => visible("practice") && !visible("readiness"), "No AI training view");
       check(byId("aiEvidence").childElementCount === 3, "Missing practice modes");
       check(byId("aiTest").textContent.includes("New tactics accepted"), "Missing simulation test");
-      check(byId("aiBatch").textContent.includes("Testing · 2v2"), "Missing evaluation progress");
+      check(byId("aiBatch").textContent.includes("Testing · 2v2") && !byId("aiBatch").querySelector(".workers"),
+        "Wrong legacy evaluation progress");
       check(byId("aiReplayDrills").textContent.includes("271 replay drills this generation"), "Wrong test denominator");
       check(byId("aiStatus").textContent === "Awaiting simulation confirmation", "Unconfirmed model marked loaded");
       check(byId("aiSpawnTitle").textContent === "Code up to date", "Identical builds marked pending");

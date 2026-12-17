@@ -55,6 +55,22 @@ class SimulationTests(unittest.TestCase):
         self.assertGreater(sum(abs(v) for v in frame.me.angular), 1)
         self.assertTrue(frame.others[0].grounded)
 
+    def test_all_control_channels_are_replaced_every_two_ticks(self):
+        sim = Simulation(53, 3)
+        actions = [Controls(.5, -.25, .75, -.5, .25, True, False, True),
+                   Controls(-.5, .25, -.75, .5, -.25, False, True, False), IDLE] * 2
+        for drill in ("kickoff", "attack"):
+            sim.reset(drill)
+            start = sim._arena.tick_count
+            for step in range(1, 4):
+                sim.step(*actions)
+                self.assertEqual(sim._arena.tick_count, start + 2 * step)
+                for car, expected in zip(sim._cars, actions):
+                    actual = car.get_controls()
+                    for name in Controls.__slots__:
+                        self.assertEqual(getattr(actual, name), getattr(expected, name))
+                actions = actions[1:] + actions[:1]
+
     def test_team_drills_are_repeatable_and_show_every_car(self):
         for size in (2, 3):
             sim = Simulation(345, size)

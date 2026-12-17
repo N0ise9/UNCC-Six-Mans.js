@@ -68,6 +68,7 @@ def main():
     training = commands.add_parser("train", help="Run simulated plays with no game or login.")
     training.add_argument("--episodes", type=int, default=1000)
     training.add_argument("--seed", type=int)
+    training.add_argument("--workers", type=int, choices=range(1, 7), help="Simulation process limit (default automatic).")
     training.add_argument("--background", action="store_true", help="Yield CPU time to interactive apps on Windows.")
     args = parser.parse_args()
     if args.command == "train":
@@ -78,9 +79,11 @@ def main():
             if psutil.WINDOWS:
                 psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
         from train import train
+        from workers import worker_limit
         with exclusive("training"):
             train(args.episodes, args.seed if args.seed is not None else randbits(63),
-                  stop=HOME / "replays.stop" if args.background else None)
+                  stop=HOME / "replays.stop" if args.background else None, background=args.background,
+                  workers=args.workers or worker_limit())
         status()
     elif args.command == "setup":
         from exhibition import verify_server

@@ -34,18 +34,24 @@ def _flight(frame: Frame):
 
 def _intercept(frame: Frame, fast: bool, reach_bias=0) -> tuple[float, Vec]:
     car = frame.me
-    speed = hypot(*car.vel[:2])
+    speed = hypot(car.vel[0], car.vel[1])
+    boost = car.boost if fast else 0
     best = 0.0, frame.ball
     for t, p in _flight(frame):
         # Reject a high ball until it is low enough for a single jump.
-        if t <= 0 or p[2] > min(340, 140 + 390 * t):
+        if t <= 0 or p[2] > 340 or p[2] > 140 + 390 * t:
             continue
         best = t, p
-        heading = abs(_bearing(car, p))
-        travel = reach(speed, heading, car.boost if fast else 0, t)
-        # Do not extrapolate a short-window correction over the whole flight.
-        adjusted = min(2300 * t, travel + _clip(reach_bias * min(1, t / 0.36), 0.25 * travel))
-        if adjusted + 145 >= distance(car.pos, p):
+        # Even a perfect approach cannot beat the speed cap. Keep this
+        # point as a fallback if the prediction ends before we arrive.
+        gap = distance(car.pos, p)
+        if gap > 2300 * t + 145:
+            continue
+        travel = reach(speed, abs(_bearing(car, p)), boost, t)
+        if reach_bias:
+            travel += _clip(reach_bias * min(1, t / 0.36), 0.25 * travel)
+        # The speed cap was checked above, including for positive bias.
+        if travel + 145 >= gap:
             break
     return best
 

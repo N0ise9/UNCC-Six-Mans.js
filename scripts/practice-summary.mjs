@@ -160,11 +160,16 @@ function driver(data, updated) {
   };
 }
 
-function batch({ pid, phase, size, completed, total, replayDrills, proDrills, replayScenes }, updated) {
+function batch({ pid, phase, size, completed, total, workers, activeSizes, replayDrills, proDrills, replayScenes }, updated) {
   if (!valid(pid) || !pid || !["training", "evaluating", "benchmarking"].includes(phase) || !sizes.includes(size))
     return null;
   if (!valid(total) || !total || !valid(completed) || completed > total) return null;
   const metrics = { updated, phase, size, completed, total };
+  if (valid(workers) && workers >= 1 && workers <= 6) metrics.workers = workers;
+  if (Array.isArray(activeSizes) && activeSizes.length <= sizes.length) {
+    const modes = sizes.filter((n) => activeSizes.includes(n));
+    if (modes.length === activeSizes.length) metrics.activeSizes = modes;
+  }
   // Evaluation and benchmark totals count test plays, not training drills.
   if (valid(replayDrills) && (phase !== "training" || replayDrills <= completed)) {
     metrics.replayDrills = replayDrills;
@@ -205,8 +210,11 @@ function generations({ benchmark, rows }) {
       byMode.push(pair);
     }
     // Omitting a mode would change the mix of plays in the combined benchmark.
-    if (byMode.length === sizes.length)
-      history.push({ generation: row.generation, updated: date.toISOString(), byMode });
+    if (byMode.length === sizes.length) {
+      const entry = { generation: row.generation, updated: date.toISOString(), byMode };
+      if (valid(row.elapsedMs) && row.elapsedMs > 0) entry.elapsedMs = row.elapsedMs;
+      history.push(entry);
+    }
   }
   return history.slice(-1000);
 }

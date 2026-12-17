@@ -26,6 +26,7 @@ Use **Practice AI → Stop training** on the local study dashboard. The trainer 
 | `npm run practice:replays -- --bot-home "<running bot folder>" --watch --train` | Read accepted replay summaries, keep up with new matches and run simulation batches alongside the driver. |
 | `npm run practice:replays -- --status` | Check the replay learner. Use `--stop` to stop after its current work. |
 | `npm run practice -- train --episodes 1000` | Practice in RocketSim, then compare with the current version. |
+| `npm run practice -- train --episodes 1000 --workers 1` | Run one generation on a single worker. The optional manual limit accepts 1 to 6. |
 | `npm run practice -- play` | Start a five-minute 1v1 against a built-in All-Star bot. |
 | `npm run practice -- server` | Start or verify the local RLBot server without launching a game. |
 | `npm run practice -- host` | Wait for your hosted LAN Soccar games and add Norm to an open slot. |
@@ -50,6 +51,12 @@ Use `stop-host` to stop watching without changing the match. The [RLBot LAN guid
 Run the replay command on the bot host. It reads the existing stats connection from the bot folder, with PostgreSQL restricted to read-only access. The first run streams all supported 1v1, 2v2 and 3v3 summaries from the anonymous training library in small batches. The learner keeps aggregate statistics and a resumable checkpoint in `replay-totals.json`. It does not copy the replay archives or read private Discord player histories.
 
 Every two minutes the watcher checks for new imports and merges the local study snapshot afresh. It checks for duplicate starts in the same mode when the date ranges overlap. The learner publishes a compact `replays.json` atomically. Omit `--watch` for a single pass. With `--watch --train`, the simulator runs successive 1,000-drill generations at below-normal priority, including validation and reference tests. It starts the next generation even when no new replays arrive. Scans run independently and the simulator can use saved snapshots during a database outage. A failed simulation waits 30 seconds before retrying. This worker runs for the current session and adds no Windows startup item.
+
+### Parallel simulations
+
+Norm automatically uses up to half the physical cores, with a minimum of one worker and a maximum of four. The three modes can train simultaneously. Each mode keeps its own decision history, drill sequence and random seed. The coordinator combines new skill observations with the saved totals and writes one checkpoint. Workers never write their own models. On a stop request the coordinator collects each worker’s last checkpoint before releasing the training lock.
+
+During testing, independent trials can run together. Each mode still compares the current timing and candidate timing before testing new tactics with the winner. Physics runs at 120 Hz and each car chooses controls at 60 Hz. The dashboard shows the remaining modes and worker limit. The latest generation time covers training, promotion tests and the reference comparison. It varies with PC load, goals that end drills early and the number of timing changes to test. Older generations without a measured duration keep their original scores.
 
 ### Practice from recorded positions
 
