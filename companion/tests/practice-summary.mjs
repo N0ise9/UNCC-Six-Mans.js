@@ -122,6 +122,28 @@ test("neural generation timing accepts fractional milliseconds and omits invalid
   assert.equal(sample(null), undefined);
 });
 
+test("supplemental GPU drills publish only recorded counts without changing full simulation steps", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(gpuPractice) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, gpuPractice });
+    const result = practiceReader(root, (pid) => pid === 37)().neural;
+    assert.equal(result.steps, neuralReport.steps);
+    assert.deepEqual(result.assessment, neuralReport.assessment);
+    return result.gpuPractice;
+  }
+  const totals = { active: true, branches: 12582912, used: 4712, batches: 48, batchSize: 262144,
+    elapsedMs: 261.7, horizonMs: 1450 };
+  assert.deepEqual(sample({ ...totals, private: "secret", weights: [1, 2] }), totals);
+  const empty = { active: true, branches: 0, used: 0, batches: 0, elapsedMs: 0 };
+  assert.deepEqual(sample(empty), empty);
+  assert.deepEqual(sample({ active: false, used: 4 }), { active: false, used: 4 });
+  assert.deepEqual(sample({ active: true, branches: -1, used: "77", batches: 2.2, batchSize: -4,
+    horizonMs: null, elapsedMs: -1 }), { active: true });
+  assert.equal(sample({ active: "false" }), undefined);
+  assert.equal(sample(null), undefined);
+});
+
 test("a neural generation is driving only with a fresh receipt from the live driver process", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

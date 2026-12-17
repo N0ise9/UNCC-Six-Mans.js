@@ -100,6 +100,9 @@ function fixture(before, after, fastRevision) {
             ...(revision === 5 && { timing: { rolloutMs: 310, updateMs: 545, totalMs: 900, workers: 1 } }),
             ...(revision === 6 && { timing: { rolloutMs: 1700, updateMs: 230, totalMs: 2000, workers: 8 } }),
             ...(revision === 10 && { timing: { rolloutMs: 70, updateMs: 100, totalMs: 580, workers: 12 } }),
+            ...([6, 10].includes(revision) && { gpuPractice: { active: true, branches: 12582912, used: 4712,
+              batches: 48, batchSize: 262144, horizonMs: 1450, elapsedMs: 261.7 } }),
+            ...(revision === 9 && { gpuPractice: { active: true, branches: 0, batches: 0, elapsedMs: 0 } }),
             ...(revision === 10 && { previous: { generation: 8, passed: false } }),
             skills: ["ground", "aerial", "wall", "recovery", "defense", "kickoff"].map((name, i) => ({
               name, attempts: i * 4, successes: i * 3,
@@ -291,6 +294,7 @@ async function verify(firstVisit) {
         check(byId("aiNeuralStatus").textContent === "Warming up · GPU" &&
           byId("aiNeuralTotals").querySelectorAll("dd")[2].textContent === "—", "Missing warmup or invented input score");
         check(byId("aiNeuralTiming").hidden, "Legacy neural report invented timings");
+        check(byId("aiGPUPractice").hidden, "Legacy neural report invented GPU practice");
         check(byId("aiBuilds").textContent.includes("Unknown"), "Older driver guessed a version");
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
@@ -391,6 +395,8 @@ async function verify(firstVisit) {
       byId("aiNeuralDetails").open = true;
       check(visible("aiNeuralTiming") && byId("aiNeuralTiming").textContent.includes("8 simulation workers"),
         "Missing mobile worker breakdown");
+      check(visible("aiGPUPractice") && byId("aiGPUPractice").textContent.includes((262144).toLocaleString() + " paths per batch"),
+        "Missing mobile GPU batch size");
       check(byId("aiNeuralApproved").textContent.includes("Approved · Gen 6") &&
         byId("aiNeuralLive").textContent.includes("unconfirmed") && byId("aiNeuralHandoff").textContent.includes("next driver spawn"),
         "Older driver claimed approved controller or missed spawn guidance");
@@ -414,8 +420,10 @@ async function verify(firstVisit) {
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
       check(byId("aiNeuralDetails").open && byId("aiNeuralStatus").textContent.includes("Paused"),
         "Lost mobile trainer details or pause state");
-      check(byId("aiNeuralTiming").textContent.includes("Setup and saving took the most time") &&
+      check(byId("aiNeuralTiming").textContent.includes("Setup, checks and saving took the most time") &&
         byId("aiNeuralTiming").textContent.includes("Gen 10 took 580 ms"), "Stale mobile timing sample");
+      check(byId("aiGPUPractice").textContent.includes("Inactive") && byId("aiGPUPractice").textContent.includes("48 batches"),
+        "Paused GPU practice claimed live activity or lost its totals");
       check(byId("aiNeuralTotals").textContent.includes("Skill trials · Gen 9") &&
         byId("aiNeuralTotals").textContent.includes("16 / 480") && byId("aiNeuralTest").textContent.includes("16 of 480 skill trials"),
         "Skill assessment progress missing on mobile");
@@ -524,6 +532,14 @@ async function verify(firstVisit) {
         "Incorrect elapsed time breakdown");
       check(!timing.textContent.includes("%") && timing.textContent.includes("doesn’t measure GPU utilization") &&
         timing.querySelectorAll(".track i").length === 3, "Update duration implied GPU utilization");
+      const gpu = byId("aiGPUPractice");
+      check(visible("aiGPUPractice") && gpu.textContent.includes("Active") &&
+        gpu.textContent.includes((12582912).toLocaleString() + " paths tested") &&
+        gpu.textContent.includes((4712).toLocaleString() + " training targets used") &&
+        gpu.textContent.includes("1.45 s ahead") && gpu.textContent.includes("261.7 ms"), "Incorrect GPU practice counts");
+      check(!gpu.textContent.includes("%") && gpu.textContent.includes("separate tests") &&
+        !timing.textContent.includes("261.7 ms") && byId("aiNeuralTotals").textContent.includes((5432100).toLocaleString()),
+        "Supplemental paths inflated full steps, qualification or generation timing");
       check(byId("aiNeuralDetails").open && byId("aiNeuralTotals").textContent.includes("Passed") &&
         neuralModes.length === 6, "Passing test results failed to refresh");
       check(neuralModes[2].textContent.includes("2v2 · Challenger") && neuralModes[2].textContent.includes("10 / 7") &&
@@ -574,6 +590,7 @@ async function verify(firstVisit) {
       byId("refresh").click();
       await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
       check(byId("aiNeuralTiming").hidden, "Missing timing sample retained stale generation");
+      check(gpu.hidden, "Missing GPU report retained stale activity");
       check(byId("aiNeuralStatus").textContent.includes("offline") &&
         !byId("aiNeuralTotals").textContent.includes("per second"), "Offline trainer reported live throughput");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 4") &&
@@ -599,6 +616,8 @@ async function verify(firstVisit) {
       check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Saved · "), "Missing legacy saved status");
       window.fastRevision = 9;
       await until(() => byId("aiVersionStatus").textContent === "Driver running", "Ordinary driver never returned");
+      check(gpu.textContent.includes("0 paths tested") && !gpu.textContent.includes("Average batch") &&
+        !gpu.textContent.includes("targets used"), "Empty or partial GPU counts invented targets or timing");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 6") &&
         byId("aiNeuralHandoff").textContent.includes("latest approved"), "Current neural policy not acknowledged");
       check(byId("aiTeams").textContent === "Self-play history", "Ordinary match inherited active copies");

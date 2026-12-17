@@ -244,6 +244,17 @@ function neuralTiming(timing) {
   return { rolloutMs, updateMs, totalMs, workers };
 }
 
+function gpuPractice(sample) {
+  if (!record(sample) || typeof sample.active !== "boolean") return null;
+  const metrics = { active: sample.active };
+  for (const key of ["branches", "used", "batches", "batchSize", "horizonMs"]) {
+    if (valid(sample[key])) metrics[key] = sample[key];
+  }
+  if (Number.isFinite(sample.elapsedMs) && sample.elapsedMs >= 0 && sample.elapsedMs <= Number.MAX_SAFE_INTEGER)
+    metrics.elapsedMs = sample.elapsedMs;
+  return metrics;
+}
+
 function neural(data) {
   const { pid, updated, phase, device, rate, validation, champion, generation } = data;
   if (!valid(pid) || !pid || !valid(updated) || !Number.isFinite(new Date(updated).getTime()) ||
@@ -256,10 +267,11 @@ function neural(data) {
     if (valid(row?.attempts) && valid(row.successes) && row.successes <= row.attempts)
       skills.push({ name, attempts: row.attempts, successes: row.successes });
   }
-  const timing = neuralTiming(data.timing);
+  const timing = neuralTiming(data.timing), gpu = gpuPractice(data.gpuPractice);
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
     ...(timing && { timing }),
+    ...(gpu && { gpuPractice: gpu }),
     validation: Number.isFinite(validation) && validation >= 0 && validation <= 1 ? validation : null,
     champion: valid(champion) && champion > 0 && champion <= generation ? champion : null,
     assessment: neuralAssessment(data.assessment, generation),

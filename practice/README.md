@@ -82,6 +82,16 @@ On a CUDA system the trainer divides the twelve fields among up to four CPU work
 
 Open the neural details in **Practice AI** to compare simulation time, model update and validation time, and overhead for the last generation. The GPU updates weights in bursts between CPU simulations. These timings show elapsed time, including data transfers. Use simulated decisions per second across several warmed-up generations to compare training speed. Startup, replay refreshes and saving candidate models add occasional delays.
 
+### GPU ground interception practice
+
+While the CPU simulates full plays, a separate CUDA stream searches for better steering and boost choices in short ground approaches. It samples the preceding training rollout, training clips and newly generated ground drills. It skips crowded approaches, jumps, kickoffs and other situations outside its simplified model. It leaves held-out recordings and evaluation starts alone.
+
+Each batch tests 96 starts with six initial choices, 256 follow-up plans and 16 variations in movement and traction. Each path looks ahead up to 1.2 seconds. Repeated batches vary the plans and conditions. The trainer adapts the number of batches to the time available during CPU simulation. The first generation takes longer to prepare the CUDA graph. CPU-only trainers skip this search.
+
+The search proposes a short list of actions. RocketSim runs up to 16 paired checks per generation, using the proposal and current model's choice from the same start with the same follow-up controller. Both start at full throttle without jumping or sliding. Only clear improvements teach the changed steering or boost controls through a small additional loss. The original actions and rewards remain intact. Practice AI counts these possible paths, verified training examples and full simulation decisions separately. The batch time overlaps CPU simulation and is an average for the latest generation. Qualification still uses the full match and mechanics tests.
+
+For regular batches the trainer reuses a CUDA graph to calculate gradients. Each update still checks the loss, gradient norm and policy change before stepping the optimizer. Variable-sized batches with verified examples and CPU runs use the ordinary update path.
+
 The sampler also produces short anonymous sequences in `neural-replays.json`. It reads the original archives in place and separates training and held-out games before extracting clips. The cache rotates within a 32 MB limit. Steering, throttle and replicated button states can provide partial examples. Unknown controls are masked, including aerial axes absent from the replay. Replay agreement counts individual known controls, including common actions such as leaving jump released. A high percentage alone says little about match strength. Example totals include repeated sampling of clips.
 
 ### Qualifying for LAN play

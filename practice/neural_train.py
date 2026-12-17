@@ -21,8 +21,10 @@ from neural_features import VERSION
 from neural_live import load_approved
 from neural_model import Agent, load_tensors, save_tensors
 from neural_play import frozen_teacher
-from neural_ppo import agreement, learn, warm_start
+from neural_practice import Practice, metrics
+from neural_ppo import CudaGradients, agreement, learn, warm_start
 from neural_rollouts import Rollouts, arrays, worker_limit
+from neural_search import PATHS
 from neural_trials import SKILLS
 from policy import HOME, publish_checkpoint, save_snapshot
 from run import exclusive
@@ -103,12 +105,15 @@ class Trainer:
         self.counts = Counter()
         self.rate = 0.
         self.timing = None
+        self.practice = None
+        self.search_enabled = device == "cuda"
         self.validation = self.champion = self.exported = None
         self.last_report = 0
         self.data = None
         self.stamp = None
         self.publish("warming")
         self.agent = Agent().to(device)
+        self.gradients = CudaGradients(self.agent) if device == "cuda" else None
         self.actor = Agent().eval()
         self.optimizer = torch.optim.Adam(self.agent.parameters(), lr=2e-4, eps=1e-5, fused=device == "cuda")
         self.checkpoint = self.root / "training.pt"
@@ -131,7 +136,7 @@ class Trainer:
         assessment = report_file(self.root / "assessment.json")
         status = {k: c[k] for k in ("generation", "steps", "episodes", "updates", "imitation", "teacher")}
         status.update(version=1, pid=os.getpid(), updated=time_ns() // 1_000_000,
-                      timing=self.timing,
+                      timing=self.timing, gpuPractice=metrics(c, self.practice),
                       phase=phase, device=self.device, rate=self.rate, validation=self.validation,
                       champion=self.champion, assessment=assessment or None,
                       skills=[{"name": s, "attempts": c[s], "successes": c[s + "_won"]} for s in SKILLS],
@@ -144,6 +149,13 @@ class Trainer:
             raise InterruptedError("Neural training paused")
         if monotonic() - self.last_report >= 2:
             self.publish("learning" if self.counts["generation"] else "warming")
+
+    def disable_search(self, error):
+        # Optional planning must not invalidate PPO progress. Outside a
+        # search call, errors in the optimizer still stop the generation.
+        self.search_enabled = False
+        self.practice = None
+        print(f"Extra GPU practice unavailable ({type(error).__name__}). Continuing PPO.", flush=True)
 
     def save(self):
         gen = self.counts["generation"]
@@ -181,26 +193,45 @@ class Trainer:
             if approved:
                 self.champion, self.exported = approved, revision
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
-        start = perf_counter()
         self.actor.load_state_dict(self.agent.state_dict())
+        if self.search_enabled:
+            try:
+                if self.practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
+                    self.practice = Practice()
+                if self.practice:
+                    self.practice.begin(self.actor, self.data)
+            except (RuntimeError, MemoryError) as error:
+                self.disable_search(error)
+        self.check()
+        start = perf_counter()
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes, self.check)
         collected = perf_counter()
+        examples, searches = None, 0
+        if self.practice:
+            try:
+                examples, searches = self.practice.finish(rollout, (collected - start) * 1000)
+            except (RuntimeError, MemoryError) as error:
+                self.disable_search(error)
+        self.check()
+        train_start = perf_counter()
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
-                                   gen, self.device, lambda: None)
+                                   gen, self.device, lambda: None, practice=examples, gradients=self.gradients)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
         updated = perf_counter()
         self.counts.update(stats)
+        self.counts.update(paths=searches * PATHS, searches=searches,
+                           verified=len(examples[0]) if examples is not None and updates else 0)
         self.counts.update(generation=1, steps=len(rollout.actions), updates=updates, imitation=imitation,
                            teacher=int((rollout.teacher >= 0).any(axis=1).sum()))
         self.save()
         elapsed = perf_counter() - started
         self.rate = round(len(rollout.actions) / max(.001, elapsed), 1)
         self.timing = dict(rolloutMs=round((collected - start) * 1000, 2),
-                           updateMs=round((updated - collected) * 1000, 2),
+                           updateMs=round((updated - train_start) * 1000, 2),
                            totalMs=round(elapsed * 1000, 2), workers=len(self.rollouts.groups))
         self.publish("learning")
         if gen % 25 == 0:

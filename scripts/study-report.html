@@ -183,12 +183,14 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralTotals dd{font-weight:650;font-size:23px}
 #aiNeuralTotals small{display:block}
 #aiNeuralPrevious{display:block;margin-top:10px}
-#aiNeuralTiming{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
-#aiNeuralTiming .row{gap:3px 14px;font-size:14px}
+#aiNeuralTiming,#aiGPUPractice{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
+#aiNeuralTiming .row,#aiGPUPractice .row{gap:3px 14px;font-size:14px}
 #aiNeuralTiming .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
 #aiNeuralTiming .inline{font-size:13px;gap:4px 16px}
 #aiNeuralTiming .inline span:before{content:"";display:inline-block;background:currentColor;width:8px;height:8px;margin-right:6px;border-radius:2px}
 #aiNeuralTiming small{display:block;margin-top:6px}
+#aiGPUPractice .inline{gap:3px 16px;font-size:13px;margin:5px 0}
+#aiGPUPractice small{display:block}
 #aiNeuralStats{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
 #aiNeuralStats h3{font-size:15px;margin-bottom:6px}
 #aiNeuralStats table{width:100%;border-collapse:collapse;font-size:13px;text-align:right}
@@ -427,6 +429,7 @@ footer{margin:20px 3px;max-width:1030px}
       <details id="aiNeuralDetails" hidden>
         <summary>Training time, skills, replay examples and offline tests</summary>
         <div id="aiNeuralTiming" hidden></div>
+        <div id="aiGPUPractice" hidden></div>
         <p>Neural control requires match and skill checks in 1v1, 2v2 and 3v3. Norm checks for approved updates between plays. The rule-based driver handles uneven teams, larger modes and unavailable models.</p>
         <p id="aiNeuralSources"></p>
         <div id="aiNeuralStats">
@@ -1084,16 +1087,32 @@ footer{margin:20px 3px;max-width:1030px}
       active?'The driver confirmed this generation. Waiting for the trainer’s latest approval report.':
       'Norm uses rule-based controls until a generation passes match and skill checks in all three modes.';
   }
+  const duration=ms=>ms>=1000?fmt(ms/1000,2)+' s':ms>0&&ms<0.1?'<0.1 ms':fmt(ms,1)+' ms';
+  function showGPUPractice(n){
+    const box=list('aiGPUPractice'),gpu=n?.gpuPractice;
+    box.hidden=!gpu;
+    if(!gpu)return;
+    const active=gpu.active&&n.device==='cuda'&&neuralRunning(n);
+    const title=el('div',null,'row'),summary=el('div',null,'inline');
+    const scale=[active?'Active':'Inactive'];
+    if(gpu.horizonMs)scale.push(duration(gpu.horizonMs)+' ahead');
+    if(gpu.batchSize)scale.push(fmt(gpu.batchSize)+' paths per batch');
+    title.append(el('b','GPU ground intercept practice'),el('span',scale.join(' · '),active?'mint':'sub'));
+    if(number(gpu.branches))summary.append(el('b',fmt(gpu.branches)+' paths tested','blue'));
+    if(number(gpu.used))summary.append(el('b',fmt(gpu.used)+' training targets used'));
+    if(number(gpu.batches))summary.append(el('span',fmt(gpu.batches)+(gpu.batches===1?' batch':' batches')));
+    if(gpu.elapsedMs>0&&gpu.batches!==0)summary.append(el('span','Average batch this generation · '+duration(gpu.elapsedMs)));
+    box.append(title,summary,el('small','The GPU explores short paths from training clips and drills while the CPU simulates play. RocketSim checks the best choices against Norm’s own steering and boost. Only clear improvements become training targets. Qualification uses separate tests.'));
+  }
   function showNeuralTiming(n){
     const box=list('aiNeuralTiming');
     box.hidden=!n?.timing;
     if(box.hidden)return;
     const {rolloutMs,updateMs,totalMs,workers}=n.timing;
-    const duration=ms=>ms>=1000?fmt(ms/1000,2)+' s':ms>0&&ms<0.1?'<0.1 ms':fmt(ms,1)+' ms';
     const stages=[
       ['CPU simulation and decisions',rolloutMs,'--blue'],
       ['Model update and validation',updateMs,'--violet'],
-      ['Setup and saving',Math.max(0,totalMs-rolloutMs-updateMs),'--muted']
+      [n.gpuPractice?.active?'Setup, checks and saving':'Setup and saving',Math.max(0,totalMs-rolloutMs-updateMs),'--muted']
     ];
     const title=el('div',null,'row'),bar=el('div',null,'track'),legend=el('div',null,'inline');
     const longest=Math.max(...stages.map(([,ms])=>ms));
@@ -1128,6 +1147,7 @@ footer{margin:20px 3px;max-width:1030px}
       'Start Norm Practice launches both trainers when installed. If the first neural report never appears, check the neural setup and training.log.';
     $('aiNeuralDetails').hidden=!n;
     showNeuralTiming(n);
+    showGPUPractice(n);
     const previous=$('aiNeuralPrevious');
     previous.hidden=!n?.previous;
     previous.textContent=previous.hidden?'':'Last completed assessment · Gen '+fmt(n.previous.generation)+

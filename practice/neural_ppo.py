@@ -1,5 +1,6 @@
 """On-policy RocketSim rollouts, clipped actor/critic updates and replay supervision."""
 from dataclasses import dataclass, fields
+from math import isfinite
 
 import numpy as np
 import torch
@@ -105,7 +106,83 @@ def warm_start(agent, optimizer, data, rng, device, check, batches=48):
     return count
 
 
-def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4):
+def objective(agent, inputs, action, old, returns, adv, teacher, targets, future, weights, verified=None):
+    policy, values, forecasts = agent(inputs)
+    count = len(action)
+    logits = policy[:count]
+    logp, entropy = log_probs(logits, action)
+    change = logp - old
+    ratio = change.exp()
+    drift = ((ratio - 1) - change).mean()
+    surrogate = torch.minimum(ratio * adv, ratio.clamp(.8, 1.2) * adv).mean()
+    actor = -surrogate - .003 * entropy.mean()
+    critic = .5 * F.mse_loss(values[:count], returns)
+    loss = actor + critic + weights[0] * imitation_loss(logits, teacher)
+    if targets is not None:
+        block = slice(count, count + len(targets))
+        expert = replay_loss(policy[block], targets, forecasts[block], future)
+        loss = loss + weights[1] * expert
+    if verified is not None:
+        # A bounded auxiliary loss only. Never replace on-policy actions,
+        # old probabilities, returns or advantages.
+        weight = .04 * min(1., len(verified) / 12)
+        loss = loss + weight * imitation_loss(policy[-len(verified):], verified)
+    return loss, drift
+
+
+class CudaGradients:
+    """Capture repeated fixed-size gradient work. Keep optimizer decisions outside."""
+    def __init__(self, agent):
+        self.agent = agent
+        self.graph = None
+        self.disabled = False
+
+    def _backward(self):
+        self.agent.zero_grad(set_to_none=True)
+        loss, drift = objective(self.agent, *self.inputs)
+        loss.backward()
+        norm = nn.utils.clip_grad_norm_(self.agent.parameters(), .5)
+        return torch.stack((loss.detach(), drift.detach(), norm))
+
+    def capture(self, inputs):
+        self.inputs = tuple(t.clone() for t in inputs)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):
+                self._backward()
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            self.diagnostics = self._backward()
+        self.grads = [p.grad for p in self.agent.parameters()]
+        self.graph = graph
+
+    def run(self, inputs):
+        if self.graph is None:
+            try:
+                self.capture(inputs)
+            except RuntimeError as error:
+                self.disabled = True
+                self.agent.zero_grad(set_to_none=True)
+                print(f"CUDA gradient capture unavailable ({type(error).__name__}). Using regular updates.", flush=True)
+                return None
+        else:
+            for dst, src in zip(self.inputs, inputs, strict=True):
+                dst.copy_(src)
+            # Variable-sized supervision may have used eager backward since
+            # the previous replay. Restore the captured output buffers.
+            for param, grad in zip(self.agent.parameters(), self.grads, strict=True):
+                param.grad = grad
+        self.graph.replay()
+        loss, drift, norm = self.diagnostics.tolist()
+        if not all(map(isfinite, (loss, drift, norm))):
+            raise ValueError("Nonfinite CUDA gradient update")
+        return drift
+
+
+def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
+          practice=None, gradients=None):
     x, action, old, returns, adv, teacher = (torch.as_tensor(a, device=device) for a in
                                             (rollout.states, rollout.actions, rollout.old_logp,
                                              rollout.returns, rollout.advantage, rollout.teacher))
@@ -115,33 +192,44 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     samples = data.sample(128 * epochs * ((len(x) + minibatch - 1) // minibatch), rng)
     if samples is not None:
         replay, targets, future = (torch.as_tensor(a, device=device) for a in samples)
+    if practice is not None:
+        approaches, verified = (torch.as_tensor(a, device=device) for a in practice)
     # Gradually let the policy depart from both human inputs and its scripted teacher.
     teacher_weight = .22 / (1 + generation / 150)
     replay_weight = .18 / (1 + generation / 500)
+    weights = torch.tensor((teacher_weight, replay_weight), device=device)
     for _ in range(epochs):
-        for ids in torch.randperm(len(x), device=device).split(minibatch):
+        for index, ids in enumerate(torch.randperm(len(x), device=device).split(minibatch)):
             check()
             inputs = x[ids]
+            labels = prediction = None
             if samples is not None:
                 rows = slice(imitated, imitated + 128)
                 inputs = torch.cat((inputs, replay[rows]))
-            policy, values, forecasts = agent(inputs)
-            logits, value = policy[:len(ids)], values[:len(ids)]
-            logp, entropy = log_probs(logits, action[ids])
-            change = logp - old[ids]
-            ratio = change.exp()
+                labels, prediction = targets[rows], future[rows]
+            teach = practice is not None and index == 0
+            if teach:
+                inputs = torch.cat((inputs, approaches))
+            batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teacher[ids], labels, prediction, weights)
+            drift = None
+            if (gradients is not None and not gradients.disabled and not teach
+                    and len(ids) == 256 and labels is not None and len(labels) == 128):
+                drift = gradients.run(batch)
+            captured = drift is not None
+            if not captured:
+                loss, drift = objective(agent, *batch, verified if teach else None)
             # Stop the update if this rollout has become too stale.
-            if steps and ((ratio - 1) - change).mean().item() > .045:
+            if steps and drift > .045:
                 return steps, imitated
-            objective = torch.minimum(ratio * adv[ids], ratio.clamp(.8, 1.2) * adv[ids]).mean()
-            actor = -objective - .003 * entropy.mean()
-            critic = .5 * F.mse_loss(value, returns[ids])
-            loss = actor + critic + teacher_weight * imitation_loss(logits, teacher[ids])
-            if samples is not None:
-                expert = replay_loss(policy[len(ids):], targets[rows], forecasts[len(ids):], future[rows])
-                loss = loss + replay_weight * expert
-                imitated += len(targets[rows])
-            optimize(agent, optimizer, loss)
+            if captured:
+                optimizer.step()
+            else:
+                optimize(agent, optimizer, loss)
+                # Do not retain default-stream autograd nodes when the next
+                # batch records a backward pass on the CUDA capture stream.
+                del loss, drift
+            if labels is not None:
+                imitated += len(labels)
             steps += 1
     return steps, imitated
 
