@@ -133,8 +133,9 @@ function index(rows: Example[]) {
 // A local classifier for three distinct outcomes. Compare the same role,
 // read and action. One game gets at most one vote. Shrink toward the
 // matching action's base rates, especially near the edge of support.
+const minimumGames = 10;
 function estimate(rows: Example[], { state, buildup }: Position) {
-  if (rows.length < 10 || !valid(state)) return;
+  if (rows.length < minimumGames || !valid(state)) return;
   const prior = [1, 1, 1];
   const best = new Map<number, { d: number; label: number }>();
   for (const row of rows) {
@@ -144,7 +145,7 @@ function estimate(rows: Example[], { state, buildup }: Position) {
     if (d > 8 || Math.abs(state[0] - row.state[0]) > 1.4 || Math.abs(state[3] - row.state[3]) > 1.5) continue;
     if (d < (best.get(row.game)?.d ?? Infinity)) best.set(row.game, { d, label: row.label });
   }
-  if (best.size < 10) return;
+  if (best.size < minimumGames) return;
   const base = prior.map(n => n / (rows.length + 3));
   const nearby = [...best.values()].sort((a, b) => a.d - b.d).slice(0, 40);
   const counts = base.map(x => 5 * x);
@@ -193,14 +194,40 @@ export function fitOutcomes(games: LearnedGame[], long: boolean) {
     metrics.brier /= metrics.examples;
     metrics.base /= metrics.examples;
   }
-  const passed = metrics.games >= 8 && metrics.examples >= 30 && metrics.brier < metrics.base * 0.98;
+  const overall = Math.min(1, metrics.games / 8, metrics.examples / 30);
+  const enough = overall === 1;
+  const passed = enough && metrics.brier < metrics.base * 0.98;
   const final = passed ? index(examples(usable, long)) : undefined;
+  const testCoverage = (key: string) => {
+    const tested = groups.get(key);
+    return tested ? Math.min(1, tested.count / 8, tested.games.size / 5) : 0;
+  };
+  const ready = (key: string) => passed && testCoverage(key) === 1 && groups.get(key)!.loss < 0;
   function predict(position: Position, choice: Choice): Prediction | undefined {
     const key = group(position, choice);
-    const tested = groups.get(key);
-    if (!final || !tested || tested.count < 8 || tested.games.size < 5 || tested.loss >= 0) return;
+    if (!final || !ready(key)) return;
     const result = estimate(final.get(key) ?? [], position);
     if (result) return { games: result.games, probabilities: result.probabilities };
   }
-  return { metrics, passed, predict };
+  // Report all observed actions, including those too sparse to score.
+  // Holdout counts include unmatched examples. Only matched tests count
+  // toward validation, and future predictions still need a nearby position.
+  function readiness() {
+    const available = final ?? index(examples(usable, long));
+    const held = index(examples(usable.slice(0, split), long));
+    const distinct = (rows: Example[]) => new Set(rows.map(row => row.game)).size;
+    const rows = Array.from(available, ([key, all]) => {
+      const { role, scenario, choice } = all[0];
+      const train = model.get(key) ?? [], test = held.get(key) ?? [], scored = groups.get(key);
+      return {
+        choice, enough: testCoverage(key) === 1, games: distinct(all), held: test.length, heldGames: distinct(test),
+        loss: scored ? scored.loss / scored.count : null, observed: all.length, ready: ready(key), role, scenario,
+        test: Math.min(overall, testCoverage(key)), testGames: scored?.games.size ?? 0, tests: scored?.count ?? 0,
+        train: Math.min(1, distinct(train) / minimumGames),
+        training: train.length, trainingGames: distinct(train),
+      };
+    });
+    return { enough, games: usable.length, heldGames: split, passed, rows, trainingGames: training.length };
+  }
+  return { metrics, passed, predict, readiness };
 }

@@ -145,6 +145,44 @@ export function keepModel(games) {
   return [1, 2, 3].flatMap((size) => all.filter((g) => g.size === size).slice(0, 240));
 }
 
+// Each step is an existing model check, never a share of a target number
+// of matches. The score belongs to the dashboard and cannot enable advice.
+export function readinessReport(learned) {
+  function describe(model, movement) {
+    const result = model?.readiness?.();
+    const rows = (result?.rows ?? []).map((row) => {
+      // Norm compares two actions in the same role, situation and time
+      // window. An accepted action on its own cannot supply that comparison.
+      const paired =
+        movement ||
+        result.rows.some(
+          (other) =>
+            other.role === row.role && other.scenario === row.scenario && other.choice !== row.choice && other.ready
+        );
+      // Up to 40 points for training coverage, 40 for the limiting
+      // validation sample, then quality and (for tactics) a usable pair.
+      // Rounding can never promote a row through a model check.
+      let percent = 0;
+      if (row.observed) percent = 5 + Math.floor(35 * row.train);
+      if (row.tests) percent = 40 + Math.floor(40 * row.test);
+      if (row.ready) percent = paired ? 100 : 90;
+      return { ...row, paired, percent };
+    });
+    return {
+      rows,
+      enough: result?.enough ?? false,
+      passed: result?.passed ?? false,
+      tests: model?.metrics?.examples ?? 0,
+      testGames: (movement ? model?.metrics?.validationGames : model?.metrics?.games) ?? 0,
+    };
+  }
+  return {
+    motion: describe(learned?.motion, true),
+    short: describe(learned?.short, false),
+    long: describe(learned?.long, false),
+  };
+}
+
 export function modelReport(games, fit) {
   const before = Date.now();
   return [1, 2, 3].map((size) => {
@@ -157,6 +195,7 @@ export function modelReport(games, fit) {
       validatedContexts: learned?.motion.metrics.validatedContexts ?? 0,
       short: learned?.short.passed ?? false,
       long: learned?.long.passed ?? false,
+      readiness: readinessReport(learned),
     };
   });
 }

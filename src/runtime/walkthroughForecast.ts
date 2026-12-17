@@ -155,10 +155,12 @@ function add(table: Table, key: number, row: number[], game: number) {
   table.set(key, bucket);
 }
 
+const trainingCoverage = (local: Group, family: Group) =>
+  Math.min(1, local.total.n / 3, local.games / 2, family.total.n / 16, family.games / 3);
 // A detailed team situation borrows ten observations from its broader
 // speed, heading and ball-bearing group. Sparse cases still abstain.
 function estimate(local: Group, family: Group) {
-  if (local.total.n < 3 || local.games < 2 || family.total.n < 16 || family.games < 3) return;
+  if (trainingCoverage(local, family) < 1) return;
   const probabilities = local.actions.map((a, i) => (a.n + 0.5 + 10 * (family.actions[i].n + 1) /
     (family.total.n + 4)) / (local.total.n + 12));
   const [first, second] = [0, 1, 2, 3].sort((a, b) => probabilities[b] - probabilities[a]);
@@ -245,18 +247,23 @@ export function fitMotion(games: MotionSample[]) {
     velocityRmse: rms(total.velocity, n),
   };
   const passes = (s: Score) => s.error < s.velocity * 0.96 && rms(s.error, s.n) <= 1100;
+  const overall = Math.min(1, held / 2, total.n / 24);
+  const enough = overall === 1;
+  const passed = enough && passes(total) && metrics.accuracy >= 0.5 && metrics.calibrationError <= 0.15 &&
+    metrics.rmse + unit < metrics.velocityRmse;
+  const testCoverage = (family: Score, sample: Group) =>
+    Math.min(1, family.n / 10, sample.games / 2, sample.total.n / 3);
   const accepted = new Map<number, Estimate & { uncertainty: number; alternative?: string }>();
   // Report the original test population, including failed contexts. Do not
   // inflate displayed accuracy by rescoring only the entries that passed.
-  if (held >= 2 && total.n >= 24 && passes(total) && metrics.accuracy >= 0.5 && metrics.calibrationError <= 0.15 &&
-    metrics.rmse + unit < metrics.velocityRmse) {
+  if (passed) {
     for (const [key, model] of fitted) {
       const family = groups.get(key >> 4)!, sample = validation.get(key)!;
-      if (family.n < 10 || !passes(family) || Math.abs(family.correct - family.expected) / family.n > 0.19 ||
-        family.correct / family.n < 0.45 || sample.games < 2) continue;
+      if (testCoverage(family, sample) < 1 || !passes(family) ||
+        Math.abs(family.correct - family.expected) / family.n > 0.19 || family.correct / family.n < 0.45) continue;
       const local = score();
       check(local, sample, model);
-      if (local.n < 3 || !passes(local) || Math.abs(local.correct - local.expected) / local.n > 0.25) continue;
+      if (!passes(local) || Math.abs(local.correct - local.expected) / local.n > 0.25) continue;
       const alternative = model.probabilities[model.second] >= 0.18 && sample.actions[model.second].n >= 2
         ? actions[model.second] : undefined;
       const uncertainty = Math.max(unit, rms(family.error, family.n), rms(local.error, local.n));
@@ -292,5 +299,35 @@ export function fitMotion(games: MotionSample[]) {
       probability: model.probabilities[model.first], uncertainty: model.uncertainty, x, y,
     };
   }
-  return { metrics, predict, validation: validationText };
+  // Count what happened by observed action. Attribute tests and accepted
+  // contexts to the move predicted before the held-out result was known.
+  function readiness() {
+    const rows = actions.map((action, i) => {
+      let training = 0, held = 0, train = 0;
+      for (const [key, g] of detail) {
+        training += g.actions[i].n;
+        if (g.actions[i].n) train = Math.max(train, trainingCoverage(g, families.get(key >> 4)!));
+      }
+      for (const g of validation.values()) held += g.actions[i].n;
+      return {
+        action, correct: 0, held, observed: training + held, ready: false, sufficientContexts: 0,
+        test: 0, testedContexts: 0, tests: 0, train, training, validatedContexts: 0,
+      };
+    });
+    for (const [key, model] of fitted) {
+      const row = rows[model.first], sample = validation.get(key)!;
+      row.tests += sample.total.n;
+      row.correct += sample.actions[model.first].n;
+      row.testedContexts++;
+      const fraction = testCoverage(groups.get(key >> 4)!, sample);
+      row.test = Math.max(row.test, Math.min(overall, fraction));
+      if (fraction === 1) row.sufficientContexts++;
+      if (accepted.has(key)) {
+        row.validatedContexts++;
+        row.ready = true;
+      }
+    }
+    return { enough, passed, rows };
+  }
+  return { metrics, predict, readiness, validation: validationText };
 }

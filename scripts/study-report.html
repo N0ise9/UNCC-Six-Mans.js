@@ -13,6 +13,8 @@ body{margin:0;background:radial-gradient(ellipse 58rem 31rem at 74% -13rem,#1944
 main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
 header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}
+header>div:first-child{flex:1 1 445px}
+#overview,#readiness{scroll-margin-top:100vh}
 h1,h2,h3,dl,dd,p,figure{margin:0}
 h1{font-size:clamp(28px,3.5vw,43px);line-height:1.22;letter-spacing:-.04em;margin:6px 0}
 h2{font-size:20px;letter-spacing:-.015em;line-height:1.25}
@@ -25,6 +27,15 @@ p,small,footer,.sub{font-size:13px;color:var(--muted)}
 .right{text-align:right}
 .inline{gap:7px 14px}
 .right .inline{justify-content:flex-end}
+.auto{display:inline-flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
+.auto input{width:17px;height:17px;accent-color:var(--mint);margin:0}
+#updated,#checked{display:block}
+#checked{font-size:12px}
+.tabs{display:flex;gap:22px;margin-top:24px;border-bottom:1px solid var(--line)}
+.tabs a{color:var(--muted);text-decoration:none;font-weight:650;font-size:16px;padding:8px 0 12px;border-bottom:3px solid transparent}
+.tabs a[aria-current]{color:var(--mint);border-color:var(--mint)}
+.tabs a:hover{color:white}
+.tabs+nav{margin-top:16px}
 .mint,.pass{color:var(--mint)}.amber{color:var(--amber)}.blue{color:var(--blue)}
 a{color:var(--mint);text-underline-offset:3px;text-decoration-thickness:1px}
 a:hover{color:white}
@@ -32,7 +43,7 @@ button,select,.button{font:inherit;font-size:14px;font-weight:600;color:var(--te
 button:disabled{opacity:.45;cursor:default}
 button:enabled:hover,select:hover,.button:hover{border-color:var(--mint)}
 button[aria-pressed=true]{background:#1c413b;color:var(--mint);border-color:var(--mint)}
-button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
+button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
 .tag{font-size:13px;font-weight:650;display:inline-block;padding:4px 10px;border:1px solid var(--line);background:#0e1721;border-radius:7px}
 nav{margin:24px 0 16px;justify-content:space-between}
 nav a{font-size:14px;color:var(--muted)}
@@ -79,8 +90,62 @@ section>p,summary+p,details>p{margin:8px 0 12px}
 details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
 summary{cursor:pointer;font-weight:600;font-size:14px}
 #notice{padding:10px 13px;margin:14px 0;color:var(--amber);background:#2e251f;border-radius:8px}
+.guide{display:flex;gap:6px 16px;flex-wrap:wrap;padding:11px 0 0;border-top:1px solid var(--line);font-size:13px}
+.guide span{display:flex;align-items:center;gap:6px}
+.guide b{background:#0b151e;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:13px}
+.s0{color:var(--muted)}.s1{color:#abbed1}.s2{color:var(--blue)}.s3{color:var(--amber)}.s4{color:var(--mint)}
+.scoreGrid{display:grid;align-items:center;gap:10px 22px;grid-template-columns:minmax(205px,1.6fr) repeat(var(--cols),minmax(0,1fr))}
+.scoreHeader{padding:8px 0;color:var(--muted);font-weight:650}
+.scoreRow{margin:0;padding:0}
+.scoreRow>summary{list-style:none;padding:13px 0;line-height:1.35}
+.scoreRow>summary::-webkit-details-marker{display:none}
+.topic{position:relative;padding-left:21px;display:block;font-size:15px}
+.topic:before{content:'›';font-size:23px;color:var(--muted);position:absolute;left:2px;top:-6px;font-weight:400}
+details[open] .topic:before{transform:rotate(90deg)}
+.topic small,.meter small{display:block;color:var(--muted);margin-top:3px;font-weight:400;font-size:12px}
+.scoreRow>summary:hover .topic{color:var(--mint)}
+.meter{display:block;max-width:260px}
+.meter strong{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;font-weight:500;font-size:12px}
+.meter strong span{font-weight:700;font-size:17px}
+.ticks{display:block;background:#304052;border-radius:3px;margin-top:4px;overflow:hidden}
+.ticks i{display:block;height:5px;background:currentColor;border-radius:3px}
+.windows{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.windows .meter strong{justify-content:space-between;gap:2px}
+.windows .meter strong:first-child{font-size:11px}
+.window{color:var(--muted);white-space:nowrap}
+.breakdown{border-radius:10px;padding:4px 15px;background:#0b151e;margin-bottom:14px}
+.breakdown p{padding:10px 0;margin:0;font-size:14px}
+.breakdown b{color:var(--text)}
+.breakdown p+p{border-top:1px solid var(--line)}
+.inventory{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:14px}
+.inventory article{padding:14px;border-radius:9px;background:#0d1620}
+.inventory h3{margin-bottom:6px}
+.inventory .row{border-top:1px solid var(--line);padding:7px 0;font-size:13px;gap:4px}
+.inventory .row span{color:var(--muted)}
+.inventory .row strong{font-weight:600}
+.scoreRow .modeName{display:none}
+.eligibility{color:var(--mint);font-weight:650}
 footer{margin:20px 3px;max-width:1030px}
 [hidden]{display:none!important}
+@media(max-width:810px){
+  .scoreGrid{grid-template-columns:repeat(var(--cols),minmax(0,1fr));column-gap:12px}
+  .scoreHeader{display:none}
+  .topic{grid-column:1/-1}
+  .scoreRow .modeName{display:block;color:var(--muted);font-size:12px;margin-bottom:3px}
+  .meter{font-size:13px}
+  .windows{grid-template-columns:1fr;gap:5px}
+  .windows .meter .modeName{display:none}
+  .meter strong{gap:2px 6px}
+}
+@media(max-width:480px){
+  .scoreGrid{column-gap:9px}
+  .meter strong,.meter small{font-size:11px}
+  .meter strong span{font-size:14px}
+  .meter strong{display:block}
+  .windows .meter strong{display:flex}
+  .meter strong span:first-child{display:block}
+  .tabs{gap:16px}.tabs a{font-size:15px}
+}
 @media(max-width:990px){
   .grid{grid-template-columns:minmax(0,1fr)}
   .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -88,6 +153,7 @@ footer{margin:20px 3px;max-width:1030px}
   section{padding:16px}.log,.log.live{grid-template-columns:repeat(3,minmax(0,1fr))}
   .log>div:first-child{grid-column:span 2}
 }
+@media(max-width:925px){header>div:first-child{flex-basis:100%}}
 @media(max-width:580px){
   body{font-size:14px}.intro{font-size:14px}
   main{width:93%;padding:17px 0 30px}
@@ -109,20 +175,60 @@ footer{margin:20px 3px;max-width:1030px}
   <div>
     <div class="brand">Norm &nbsp; / &nbsp; Match lab</div>
     <h1>Gameplay study</h1>
-    <p class="intro">Watch how the selected car handled repeated situations. Compare its decisions with what followed, then see what held up in other matches.</p>
+    <p class="intro">Compare the car’s decisions with what followed and see which patterns held up in other matches.</p>
   </div>
   <div class="right">
-    <div class="inline"><span id="enabled" class="tag"></span><button id="refresh">Refresh</button></div>
+    <div class="inline">
+      <span id="enabled" class="tag"></span>
+      <label class="auto"><input id="autoRefresh" type="checkbox">Auto-refresh every 30 seconds</label>
+      <button id="refresh">Refresh</button>
+    </div>
     <small id="updated"></small>
+    <small id="checked"></small>
   </div>
 </header>
 <noscript>Enable JavaScript to open this local report.</noscript>
 <p id="notice" role="status" hidden></p>
 <div id="report" hidden>
+  <div class="tabs" role="navigation" aria-label="Study pages">
+    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a>
+  </div>
   <nav aria-label="Study views">
     <div id="modes" class="inline" role="group" aria-label="Filter by game mode"></div>
-    <div class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
+    <div id="jumps" class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
   </nav>
+  <div id="readiness" hidden>
+    <section>
+      <div class="row"><h2>What can shape coaching?</h2><span id="eligible" class="eligibility"></span></div>
+      <p id="scope"></p>
+      <div class="guide" aria-label="Score guide">
+        <span><b class="s0">0%</b> No examples</span><span><b class="s1">5–40%</b> Collecting</span>
+        <span><b class="s2">41–79%</b> Testing</span>
+        <span><b class="s3">80–90%</b> Checks remaining</span><span><b class="s4">100%</b> Eligible</span>
+      </div>
+      <details><summary>How to read the scores</summary>
+        <p>Readiness measures progress through the study’s checks. It does not measure player skill or prediction accuracy. New examples can raise or lower a score.</p>
+        <p>The first observation earns 5 points. Coverage of the training requirements adds up to 35 more. Checks on newer games add up to 40, limited by the requirement with the least data. At 80%, the sample requirements are met but the prediction still needs to pass quality checks. At 90%, a tactical choice has passed but its alternative has not.</p>
+        <p>At 100%, the study can help with matching plays when the server’s own games do not supply a prediction. Movement needs at least one validated situation. Tactical comparisons need both choices to pass for the same role and time window. Only matches that ended before the reviewed game can contribute.</p>
+      </details>
+    </section>
+    <section class="block" id="movementReadiness">
+      <h2>Predicting car movement</h2>
+      <p>Norm predicts the next second for every car using speed, facing, direction of travel, distance to the ball, boost, teammate position and pressure. Open a row to see where the prediction held up.</p>
+      <div id="motionScores"></div>
+    </section>
+    <section class="block" id="tacticReadiness">
+      <h2>Choosing a play</h2>
+      <p>Each choice has two scores. One covers the first three seconds and the other covers the next twelve. Each shows the strongest result for one role. Norm matches plays by buildup, position, pressure, cover and boost. Open a row to compare roles.</p>
+      <div id="tacticScores"></div>
+    </section>
+    <section class="block">
+      <h2>Measurements for review</h2>
+      <p>These counts help us check the replay and investigate coaching mistakes. This study does not train a separate prediction for each of them, so they have no readiness score. Replay and Companion measurements can describe the same game.</p>
+      <div class="inventory" id="measurements"></div>
+    </section>
+  </div>
+  <div id="overview">
   <dl class="metrics" id="totals" aria-live="polite"></dl>
   <p id="coverage" style="margin-top:8px"></p>
   <section id="learning" class="block">
@@ -165,7 +271,8 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="follow" hidden></div>
     <div id="feedsList"></div><div class="row page" id="livePage"></div>
   </section>
-  <footer>All times use this PC’s local time. The study follows the selected account and cannot identify who drove. Keep this folder private. Refresh to read the latest saved report.</footer>
+  </div>
+  <footer>All times use this PC’s local time. The study follows the selected account and cannot identify who drove. Keep this folder private. Refresh reads the latest saved report.</footer>
 </div>
 </main>
 <script src="study-data.js"></script>
@@ -173,13 +280,8 @@ footer{margin:20px 3px;max-width:1030px}
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
-  const data=window.STUDY;
-  $('refresh').onclick=()=>location.reload();
+  let data=null, rows=[],live=[],models=[],sizes=[],mode=null,pages={};
   function notice(text){$('notice').textContent=text;$('notice').hidden=false;}
-  if(!data||!Array.isArray(data.replays)||!Array.isArray(data.live)){
-    notice('The local study data could not be opened. Keep this page beside study-data.js and refresh after the next scan.');
-    return;
-  }
   const number=Number.isFinite;
   const fmt=(n,places=0)=>number(n)?n.toLocaleString(undefined,{maximumFractionDigits:places}):'—';
   const pc=(x,n)=>n>0&&number(x)?fmt(100*x/n,1)+'%':'—';
@@ -209,19 +311,11 @@ footer{margin:20px 3px;max-width:1030px}
     a.href=r.detail+'?match='+String(r.at)+(t==null?'':'#t='+t);
     return a;
   };
-  const rows=[...data.replays].sort((a,b)=>b.at-a.at);
-  const live=[...data.live].filter(r=>['live','history'].includes(r.source)).sort((a,b)=>Date.parse(b.start)-Date.parse(a.start));
-  const models=Array.isArray(data.models)?data.models:[];
-  const sizes=[...new Set([...rows,...live,...models].map(size))].sort((a,b)=>(a||99)-(b||99));
-  $('enabled').textContent=data.enabled?'Study enabled':'Study paused';
-  $('enabled').classList.add(data.enabled?'mint':'amber');
-  $('updated').textContent='Updated '+date(data.updated);
-  if(data.issues>0)notice('Items that need attention in the latest scan · '+fmt(data.issues));
-  let mode=null;
   const included=r=>mode==null||size(r)===mode;
   function page(section,items,limit,render,zero){
     const into=$(section==='live'?'feedsList':section+'s'),bar=$(section+'Page');
-    const draw=i=>{
+    const draw=offset=>{
+      const i=pages[section]=Math.min(offset,Math.max(0,Math.floor((items.length-1)/limit)*limit));
       into.replaceChildren();bar.replaceChildren();
       bar.hidden=items.length<=limit;
       if(!items.length){empty(into,zero);return;}
@@ -234,7 +328,7 @@ footer{margin:20px 3px;max-width:1030px}
         bar.append(prev,el('span',fmt(i+1)+'–'+fmt(end)+' of '+fmt(items.length),'sub'),next);
       }
     };
-    draw(0);
+    draw(pages[section]||0);
   }
   function showModels(){
     const into=list('models');
@@ -325,6 +419,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
     into.append(pairs);
     const notes=el('details');
+    notes.id='motionNotes';
     notes.append(el('summary','How the car measurements work'),el('p','The study uses each usable replay frame. Norm’s field map samples about eight times per second. A control change counts an interval once, even if several properties changed. Boost must be active at both ends. Missing controls and gaps can hide short inputs.'),
       el('p','Body roll requires at least one radian per second around the car’s nose axis in the same direction at both ends. Only clear flight 3–18.5 m high away from walls counts. A hit can also rotate the car. Jump timings use consecutive observed flag changes and can include replay delay.'));
     into.append(notes);
@@ -404,6 +499,178 @@ footer{margin:20px 3px;max-width:1030px}
     }
     page('live',visible,10,feedRow,'No Companion observations in this selection.');
   }
+  const grades=['No data','Collecting','Testing','Checks remaining','Eligible'];
+  const moves=[
+    ['Continue straight','Stay on the current line'],
+    ['Slow down or turn back','Reduce speed or reverse direction'],
+    ['Turn toward the ball','Move toward the ball’s side of the field'],
+    ['Turn away from the ball','Move away from the ball’s side of the field']
+  ];
+  const plays=[
+    ['onBall','keepClose','Keep the ball close'],['onBall','release','Play the ball ahead'],
+    ['pressure','closeDown','Close the gap'],['pressure','hold','Stay goal-side'],
+    ['support','push','Move up to receive'],['support','cover','Stay back to cover'],
+    ['teammatePush','push','Join the attack'],['teammatePush','cover','Cover the challenge']
+  ];
+  function meter(s,percent,caption,windowLabel){
+    const stage=percent===100?4:percent>=80?3:percent>40?2:percent>0?1:0;
+    const cell=el('span','', 'meter s'+stage);
+    const name=el('strong');
+    if(windowLabel)name.append(el('small',windowLabel,'window'));
+    name.append(el('span',percent+'%'));
+    if(!windowLabel)name.append(' '+grades[stage]);
+    const bar=el('span',null,'ticks');
+    bar.setAttribute('aria-hidden','true');
+    const fill=el('i');fill.style.width=percent+'%';bar.append(fill);
+    cell.setAttribute('aria-label',[format(s),windowLabel,percent+'% ready',grades[stage],caption].filter(Boolean).join(', '));
+    if(!windowLabel)cell.append(el('span',format(s),'modeName'));
+    cell.append(name,bar);
+    if(caption)cell.append(el('small',caption));
+    return cell;
+  }
+  function explanation(into,label,body){
+    const p=el('p');
+    p.append(el('b',label+'  '),body);
+    into.append(p);
+  }
+  function motionCell(m,i,notes){
+    const group=m.readiness.motion;
+    const row=group.rows[i];
+    const s=m.size,n=row?.observed||0;
+    const caption=row?.percent===100?fmt(row.validatedContexts)+' eligible situations':
+      row?.tests?fmt(row.tests)+' predictions checked':fmt(n)+' observations';
+    const check=!row?.tests?'Norm needs repeated examples in similar situations and a matching prediction in a newer game.':
+      !group.enough?'The mode needs at least 24 predictions tested across a set of at least two newer matches.':
+      !row.sufficientContexts?'Too few comparable tests. A situation needs three checks across two matches, and its broader group needs ten.':
+      !group.passed?'The movement model for this mode hasn’t passed its accuracy and reliability checks.':
+      !row.ready?'No specific situation has passed the error and reliability checks for this move.':
+      fmt(row.validatedContexts)+' situations passed. Other positions still require a matching pattern.';
+    const evidence=row?.tests?' Of '+fmt(row.tests)+' predictions of this move, '+fmt(row.correct)+' were correct. ':' ';
+    explanation(notes,format(s),fmt(n)+' observations.'+evidence+check);
+    return meter(s,row?.percent||0,caption);
+  }
+  function tacticCell(m,scenario,choice,notes){
+    const s=m.size;
+    if(s===1&&(scenario==='support'||scenario==='teammatePush')){
+      const cell=el('span',null,'meter sub');
+      cell.append(el('span',format(s),'modeName'),'No teammate');
+      return cell;
+    }
+    const rowsFor=group=>group.rows.filter(r=>r.scenario===scenario&&r.choice===choice);
+    const early=rowsFor(m.readiness.short),later=rowsFor(m.readiness.long);
+    const cell=el('span');
+    const pair=el('span',null,'windows');
+    cell.append(el('span',format(s),'modeName'),pair);
+    if(!early.length&&!later.length)explanation(notes,format(s),'No comparable decisions yet.');
+    for(const [windowLabel,group,rows] of [['0–3 s',m.readiness.short,early],['3–15 s',m.readiness.long,later]]){
+      pair.append(meter(s,Math.max(0,...rows.map(r=>r.percent)),null,windowLabel));
+      if(!rows.length&&early.length)explanation(notes,format(s)+' · '+windowLabel,'No follow-up with enough recorded play yet.');
+      for(const r of rows){
+        const title=[format(s),roles[r.role],windowLabel,r.percent+'%'].join(' · ');
+        let reason;
+        if(!r.tests)reason=r.trainingGames<10?
+          'The training set has '+fmt(r.trainingGames)+' of at least 10 games needed for this role and choice.':
+          'Norm needs a similar position in a newer game to check this choice.';
+        else if(!r.enough)reason='This choice needs eight checks across five newer games for the same role.';
+        else if(!group.enough)reason='Across this mode and time window, Norm has '+fmt(group.tests)+' of 30 checks in '+
+          fmt(group.testGames)+' of eight required games.';
+        else if(!group.passed)reason='Predictions for this mode and time window have not improved enough on usual outcomes.';
+        else if(!r.ready)reason='This action has not beaten its usual outcome estimate in newer games.';
+        else if(!r.paired)reason='This action passed. Its alternative still needs to pass for this role and time window.';
+        else reason='Both options passed. Norm can compare them when the position matches and the estimates differ by at least 15 percentage points.';
+        explanation(notes,title,fmt(r.observed)+' examples from '+fmt(r.games)+' games. '+
+          (r.tests?fmt(r.tests)+' checks in '+fmt(r.testGames)+' newer games. ':'')+reason);
+      }
+    }
+    return cell;
+  }
+  function inventory(games,feeds){
+    const into=list('measurements');
+    const complete=feeds.filter(r=>r.finished&&!r.partial);
+    const count=(get,items=games)=>{
+      const values=items.map(get).filter(number);
+      return values.length?fmt(values.reduce((a,b)=>a+b,0)):'—';
+    };
+    function card(title,metrics){
+      const box=el('article');
+      box.append(el('h3',title));
+      for(const [name,value] of metrics){
+        const item=el('div',null,'row');
+        item.append(el('span',name),el('strong',value));
+        box.append(item);
+      }
+      into.append(box);
+    }
+    const time=key=>{
+      const values=games.map(r=>r.study?.[key]).filter(number);
+      return values.length?fmt(sum(values,n=>n)/1000,1)+' s':'—';
+    };
+    card('Car mechanics',[
+      ['Flights',count(r=>r.mechanics?.flight)],['Flights with a touch',count(r=>r.flightsHit)],
+      ['Upright landings',count(r=>r.mechanics?.landing)],['Ground turns',count(r=>r.mechanics?.turn)],
+      ['Powerslides',count(r=>r.mechanics?.powerslide)],['Dodges',count(r=>r.mechanics?.dodge)],
+      ['Carries',count(r=>r.mechanics?.carry)],['Wall segments',count(r=>r.mechanics?.wall)],
+      ['Time in high flight',time('airMs')],['Body roll in flight',time('rollMs')]
+    ]);
+    card('Controls and timing',[
+      ['Replay frames',count(r=>r.study?.frames)],['Control changes',count(r=>r.study?.intervalsChanged)],
+      ['Steering changes',count(r=>r.study?.controls?.Steer?.changes)],['Throttle changes',count(r=>r.study?.controls?.Throttle?.changes)],
+      ['Boost starts',count(r=>r.study?.controls?.Boosting?.starts)],['Jump starts',count(r=>r.study?.controls?.Jump?.starts)],
+      ['Second jumps',count(r=>r.study?.controls?.DoubleJump?.starts)],
+      ['Jump to dodge timings',count(r=>r.study?.jumpToDodge?.count)],
+      ['Second jump timings',count(r=>r.study?.jumpToDoubleJump?.count)]
+    ]);
+    card('Forecasts and positions',[
+      ['Field snapshots',count(r=>r.frames)],['Role changes',count(r=>r.roles)],
+      ['Player touches',count(r=>r.mechanics?.touch)],['Next-touch checks',count(r=>r.contacts?.samples)],
+      ['Correct next-touch reads',count(r=>r.contacts?.correct)],['Ball paths checked at 1 s',count(r=>r.ball?.samples)],
+      ['Routes compared',count(r=>r.choices?.windows)],['Similar routes',count(r=>r.choices?.near)],
+      ['Different routes',count(r=>r.choices?.different)],['Unclear routes',count(r=>r.choices?.unclear)]
+    ]);
+    card('Completed Companion games',[
+      ['Games',fmt(complete.length)],['Player hit events',count(r=>r.ballHits,complete)],
+      ['Hits at least 3 m high',count(r=>r.highBallHits,complete)],['Speed samples',count(r=>r.speedSamples,complete)],
+      ['Boost samples',count(r=>r.boostSamples,complete)],['Last-touch team changes',count(r=>r.teamSwitches,complete)],
+      ['Slower ball trials',count(r=>r.slowerTrials,complete)],['Repeat hits after slowing',count(r=>r.slowerRepeat,complete)],
+      ['Faster ball trials',count(r=>r.fasterTrials,complete)],['Repeat hits after speeding up',count(r=>r.fasterRepeat,complete)]
+    ]);
+  }
+  function showReadiness(games,feeds){
+    const supported=models.filter(included).filter(m=>[1,2,3].includes(m.size)&&m.readiness).sort((a,b)=>a.size-b.size);
+    const n=supported.length;
+    $('movementReadiness').hidden=$('tacticReadiness').hidden=!n;
+    $('scope').textContent=n?
+      'Only results at 100% can influence a walkthrough. Each percentage shows how close Norm is to using that specific prediction.':
+      mode===4||mode===0?'This mode supplies measurements for review. Norm only trains on 1v1, 2v2 and 3v3.':
+      'Readiness scores will appear after the updated study runs its next analysis.';
+    let ready=0,total=0;
+    function table(id,label,items,make){
+      const into=list(id),head=el('div',null,'scoreGrid scoreHeader');
+      into.style.setProperty('--cols',String(n));
+      head.append(el('span',label),...supported.map(m=>el('span',format(m.size))));
+      into.append(head);
+      items.forEach((item,i)=>{
+        const detail=el('details',null,'scoreRow'),title=el('summary',null,'scoreGrid'),notes=el('div',null,'breakdown');
+        detail.id=id+'-'+i;
+        const text=el('span',id==='motionScores'?item[0]:item[2],'topic');
+        text.append(el('small',id==='motionScores'?item[1]:scenarios[item[0]]));
+        title.append(text);
+        for(const m of supported){
+          const cell=make(m,item,i,notes);
+          const scores=cell.classList.contains('meter')&&!cell.classList.contains('sub')?[cell]:cell.querySelectorAll('.meter');
+          for(const score of scores){total++;if(score.classList.contains('s4'))ready++;}
+          title.append(cell);
+        }
+        detail.append(title,notes);into.append(detail);
+      });
+    }
+    if(n){
+      table('motionScores','Movement',moves,(m,item,i,notes)=>motionCell(m,i,notes));
+      table('tacticScores','Choice and situation',plays,(m,item,i,notes)=>tacticCell(m,item[0],item[1],notes));
+    }
+    $('eligible').textContent=n?ready+' of '+total+' predictions eligible':'';
+    inventory(games,feeds);
+  }
   function render(){
     for(const button of $('modes').children)button.setAttribute('aria-pressed',String(button.value===String(mode)));
     const games=rows.filter(included),feeds=live.filter(included);
@@ -416,17 +683,103 @@ footer{margin:20px 3px;max-width:1030px}
     showModels();showPatterns();motion(games);
     page('replay',games,10,replayRow,'No saved replays in this selection.');
     showLive();
+    showReadiness(games,feeds);
   }
-  for(const s of [null,...sizes]){
-    const button=el('button',s===null?'All modes':format(s));
-    button.value=String(s);
-    button.onclick=()=>{mode=s;render();};
-    $('modes').append(button);
+  function switchView(){
+    const ready=location.hash==='#readiness';
+    $('readiness').hidden=!ready;
+    $('overview').hidden=ready;
+    $('jumps').hidden=ready;
+    for(const a of document.querySelectorAll('.tabs a')){
+      if(a.hash===(ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
+      else a.removeAttribute('aria-current');
+    }
   }
-  $('situation').onchange=showPatterns;
-  $('source').onchange=showLive;
-  render();
-  $('report').hidden=false;
+  function showData(next){
+    const open=[...document.querySelectorAll('details[open][id]')].map(d=>d.id);
+    const x=scrollX,y=scrollY;
+    rows=[...next.replays].sort((a,b)=>b.at-a.at);
+    live=next.live.filter(r=>['live','history'].includes(r.source)).sort((a,b)=>Date.parse(b.start)-Date.parse(a.start));
+    models=Array.isArray(next.models)?next.models:[];
+    const formats=[...new Set([...rows,...live,...models].map(size))].sort((a,b)=>(a||99)-(b||99));
+    if(!$('modes').childElementCount||formats.join()!==sizes.join()){
+      sizes=formats;
+      if(!sizes.includes(mode))mode=null;
+      const into=list('modes');
+      for(const s of [null,...sizes]){
+        const button=el('button',s===null?'All modes':format(s));
+        button.value=String(s);
+        button.onclick=()=>{mode=s;pages={};render();};
+        into.append(button);
+      }
+    }
+    $('enabled').textContent=next.enabled?'Study enabled':'Study paused';
+    $('enabled').className='tag '+(next.enabled?'mint':'amber');
+    $('updated').textContent='Data saved '+date(next.updated);
+    $('notice').hidden=true;
+    if(next.issues>0)notice(issueText(next.issues));
+    data=next;
+    switchView();
+    render();
+    $('report').hidden=false;
+    for(const id of open)if($(id))$(id).open=true;
+    if(y||x)scrollTo(x,y);
+  }
+  function issueText(n){
+    return fmt(n)+(n===1?' replay could':' replays could')+' not be analyzed. Excluded from readiness scores.';
+  }
+  function applyData(next){
+    const previous=data;
+    try{
+      if(!next||![next.live,next.replays,next.models??[]].every(items=>Array.isArray(items)&&
+        items.every(r=>r&&typeof r==='object'&&!Array.isArray(r))))throw Error();
+      if(!previous||previous.updated!==next.updated||JSON.stringify(previous)!==JSON.stringify(next))showData(next);
+      else if(next.issues>0)notice(issueText(next.issues));
+      else $('notice').hidden=true;
+      $('checked').textContent='Last checked '+new Date().toLocaleTimeString();
+    }catch{
+      if(previous&&previous!==data)showData(previous);
+      window.STUDY=previous;
+      notice(previous?'Could not refresh the study. Showing the last available data.':
+        'The local study data could not be opened. Keep this page beside study-data.js and refresh after the next scan.');
+    }
+  }
+  // Script loading works beside a file:// report where fetch can be blocked.
+  // A failed refresh keeps the last good report on screen.
+  function refresh(){
+    if($('refresh').disabled)return;
+    $('refresh').disabled=true;
+    const file=document.createElement('script');
+    file.src='study-data.js?check='+Date.now();
+    window.STUDY=null;
+    file.onload=file.onerror=()=>{
+      file.remove();
+      $('refresh').disabled=false;
+      applyData(window.STUDY);
+    };
+    document.head.append(file);
+  }
+  const auto=$('autoRefresh'),preference='norm.study.autoRefresh';
+  let timer;
+  function schedule(){
+    clearInterval(timer);
+    if(auto.checked)timer=setInterval(refresh,30000);
+  }
+  try{auto.checked=localStorage.getItem(preference)==='on';}catch{/* File storage can be disabled. */}
+  auto.onchange=()=>{
+    try{localStorage.setItem(preference,auto.checked?'on':'off');}catch{/* Keep this tab's choice. */}
+    schedule();
+  };
+  $('refresh').onclick=refresh;
+  $('situation').onchange=()=>{pages.decision=0;showPatterns();};
+  $('source').onchange=()=>{pages.live=0;showLive();};
+  window.addEventListener('hashchange',()=>{
+    switchView();
+    if(location.hash==='#readiness'||location.hash==='#overview')scrollTo(0,0);
+    else if(['#feeds','#learning','#patterns','#matches'].includes(location.hash))$(location.hash.slice(1)).scrollIntoView();
+  });
+  applyData(window.STUDY);
+  schedule();
 })();
 </script>
 </body>

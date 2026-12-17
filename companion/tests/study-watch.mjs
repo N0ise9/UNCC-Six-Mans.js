@@ -4,7 +4,57 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { createRequire } from "node:module";
-import { analyze, observer, keepModel, mergeLive } from "../../scripts/study-watch.mjs";
+import { analyze, observer, keepModel, mergeLive, readinessReport } from "../../scripts/study-watch.mjs";
+
+test("only a validated same-role pair in one outcome window reaches 100 percent", () => {
+  const choice = {
+    role: "first",
+    scenario: "onBall",
+    choice: "keepClose",
+    ready: true,
+    observed: 40,
+    tests: 12,
+    train: 1,
+    test: 1,
+  };
+  const other = { ...choice, choice: "release" };
+  const model = (...rows) => ({ readiness: () => ({ enough: true, passed: true, rows }) });
+  const separate = readinessReport({
+    short: model(choice, { ...other, role: "last" }, { ...other, scenario: "support" }),
+    long: model(other),
+  });
+  assert.equal(separate.short.rows[0].percent, 90);
+  assert.equal(separate.long.rows[0].percent, 90);
+  const paired = readinessReport({ short: model(choice, other) });
+  assert.deepEqual(
+    paired.short.rows.map((r) => r.percent),
+    [100, 100]
+  );
+  const waiting = readinessReport({ short: model(choice, { ...other, ready: false }) });
+  assert.deepEqual(
+    waiting.short.rows.map((r) => r.percent),
+    [90, 80]
+  );
+});
+
+test("scores track the least complete data requirement without promoting a failed prediction", () => {
+  const motion = {
+    readiness: () => ({
+      rows: [
+        { observed: 0, train: 0, test: 0, tests: 0 },
+        { observed: 9, train: 0.4, test: 0, tests: 0 },
+        { observed: 42, train: 1, test: 0.5, tests: 8 },
+        { observed: 600, train: 1, test: 1, tests: 280, ready: false },
+        { observed: 100, train: 1, test: 1, tests: 60, ready: true },
+      ],
+    }),
+  };
+  assert.deepEqual(
+    readinessReport({ motion }).motion.rows.map((r) => r.percent),
+    [0, 19, 60, 80, 100]
+  );
+  assert.deepEqual(readinessReport(undefined).short.rows, []);
+});
 
 const require = createRequire(import.meta.url);
 const { fitStudy } = require("../../src/runtime/walkthroughStudy.ts");
