@@ -36,12 +36,13 @@ class LauncherTests(TestCase):
                 manager.assert_not_called()
                 make_game.assert_not_called()
 
-    def sequence(self, *packets):
+    def sequence(self, *packets, team_size=2, host_name="Player", final=None):
         manager = Mock()
-        session = exhibition.BlueSession()
+        session = exhibition.LanSession()
         with patch("builtins.print"):
             for i, frame in enumerate(packets):
-                session.update(manager, frame, i * 0.25)
+                session.update(manager, frame, i * 0.25, team_size=team_size, host_name=host_name,
+                               confirm=lambda: exhibition.roster(final or frame, team_size, host_name))
         return manager
 
     def test_only_add_one_norm_on_blue_and_keep_solo_host_team(self):
@@ -57,7 +58,8 @@ class LauncherTests(TestCase):
         self.assertIsInstance(human.variety, flat.Human)
         self.assertEqual(human.team, 1)
         self.assertTrue(exhibition.has_norm(packet(5, bot=True)))
-        self.assertFalse(exhibition.has_norm(packet(5, bot=True, team=1)))
+        self.assertTrue(exhibition.has_norm(packet(5, bot=True, team=1)))
+        self.assertFalse(exhibition.has_norm(packet(5, bot=True, team=1), 0))
         self.assertFalse(exhibition.has_norm(packet(5)))
 
     def test_never_spawn_into_a_stale_or_inactive_game_or_replace_a_bot(self):
@@ -66,13 +68,69 @@ class LauncherTests(TestCase):
             manager = self.sequence(before, after, after, after, after)
             manager.start_match.assert_not_called()
 
+    def players(self, tick, *names):
+        game = packet(tick)
+        players = [flat.PlayerInfo(team=team, name=name, player_id=i + 10)
+                   for i, (name, team) in enumerate(names)]
+        return flat.GamePacket(match_info=game.match_info, players=players, teams=game.teams, balls=game.balls)
+
+    def test_preserve_host_on_either_side_with_guests_in_different_packet_slots(self):
+        for side in (0, 1):
+            frames = [self.players(i, ("guest", 1 - side), ("Player", side), ("guest2", 1)) for i in range(7)]
+            manager = self.sequence(*frames)
+            manager.start_match.assert_called_once()
+            cfg = flat.MatchConfiguration.unpack(manager.start_match.call_args.args[0].pack())
+            car, host = cfg.player_configurations
+            self.assertEqual(car.team, 0)
+            self.assertIsInstance(host.variety, flat.Human)
+            self.assertEqual(host.team, side)
+
+    def test_never_displace_a_player_or_guess_the_local_team(self):
+        with self.assertRaises(ValueError):
+            exhibition.match(spawn=True)
+        for players in ((("Player", 0), ("guest", 0), ("a", 1), ("b", 1)), (("Guest", 1),),
+                        (("Player", 0), ("PLAYER", 1)), (("Player", 3),)):
+            self.sequence(*(self.players(i, *players) for i in range(7))).start_match.assert_not_called()
+        for settings in ({"team_size": None}, {"host_name": None}, {"team_size": 0}):
+            self.sequence(*(packet(i) for i in range(7)), **settings).start_match.assert_not_called()
+
+    def test_wait_again_if_any_slot_changes_or_fills_during_dispatch(self):
+        frames = [packet(i) for i in range(7)]
+        changed = [packet(i, team=i % 2) for i in range(7)]
+        self.sequence(*changed).start_match.assert_not_called()
+        final = self.players(8, ("Player", 0), ("guest", 0))
+        self.sequence(*frames, final=final).start_match.assert_not_called()
+        full = [self.players(i, ("Player", 0), ("guest", 0), ("a", 1), ("b", 1)) for i in range(5)]
+        self.sequence(*full, *[packet(i) for i in range(5, 11)]).start_match.assert_called_once()
+
+    def test_every_possible_room_occupancy_only_uses_a_free_slot(self):
+        for capacity in range(1, 5):
+            for blue in range(capacity + 1):
+                for orange in range(capacity + 1):
+                    seats = [0] * blue + [1] * orange
+                    players = [("Player" if n == 0 else f"peer{n}", team) for n, team in enumerate(seats)]
+                    frames = [self.players(i, *players) for i in range(6)]
+                    manager = self.sequence(*frames, team_size=capacity)
+                    if not seats or min(blue, orange) == capacity:
+                        manager.start_match.assert_not_called()
+                        continue
+                    manager.start_match.assert_called_once()
+                    game = flat.MatchConfiguration.unpack(manager.start_match.call_args.args[0].pack())
+                    norm, host = game.player_configurations
+                    self.assertEqual(norm.team, 0 if blue <= orange else 1)
+                    self.assertLess(seats.count(norm.team), capacity)
+                    self.assertEqual(host.team, seats[0])
+
+    def test_orange_confirmation_also_prevents_duplicate_spawn(self):
+        self.sequence(packet(1, bot=True, team=1), *(packet(i) for i in range(2, 12))).start_match.assert_not_called()
+
     def test_repeat_on_three_matches_including_missing_scoreboard(self):
         start = [packet(i) for i in range(10, 200, 30)]
         manager = self.sequence(*start, packet(700, bot=True), packet(900, phase=flat.MatchPhase.Ended),
                                 *start, packet(800, bot=True), *start, packet(900, bot=True))
         self.assertEqual(manager.start_match.call_count, 3)
         for call in manager.start_match.call_args_list:
-            self.assertEqual(call.args[0].player_configurations[0].team, 0)
+            self.assertEqual(call.args[0].player_configurations[0].team, 1)
 
     def test_no_duplicate_across_goal_kickoff_pause_or_reconnect(self):
         manager = self.sequence(packet(40, bot=True), packet(300, phase=flat.MatchPhase.GoalScored),
@@ -89,8 +147,7 @@ class LauncherTests(TestCase):
         manager = Mock()
         # An exhibition, a stale log after leaving the room, two hosted maps.
         maps = [None] * 10 + [1] * 20 + [2] * 10
-        log = Mock(port=7777)
-        log.current.side_effect = maps
+        log = Mock(port=7777, team_size=2, host_name="Player")
         requests = []
         manager.start_match.side_effect = lambda *a, **kw: requests.append(manager.packet.match_info.frame_num)
 
@@ -100,8 +157,11 @@ class LauncherTests(TestCase):
 
         with patch("exhibition.STOP") as stop, patch("exhibition.hosting") as active, \
                 patch("exhibition.sleep"), patch("builtins.print"), patch("exhibition.monotonic") as now:
-            indexes = iter(range(len(maps) + 1))
-            stop.exists.side_effect = lambda: poll(next(indexes))
+            indexes = iter(range(1, len(maps) + 1))
+            poll(0)
+            log.current.side_effect = lambda: maps[manager.packet.match_info.frame_num]
+            stop.exists.side_effect = lambda: manager.packet.match_info.frame_num >= len(maps)
+            exhibition.sleep.side_effect = lambda _: poll(next(indexes))
             active.side_effect = lambda game, port: port == 7777 and manager.packet.match_info.frame_num >= 20
             now.side_effect = lambda: manager.packet.match_info.frame_num * 0.2
             exhibition.watch_room(manager, Mock(), log)

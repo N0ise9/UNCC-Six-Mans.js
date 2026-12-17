@@ -1,0 +1,83 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from lan import LanLog
+
+
+class RoomRosterTests(TestCase):
+    PARTY = ("[0007.41] Party: HandleLocalPlayerLoginStatusChanged PlayerName=Home Team "
+             "PlayerID=Local|1 LoginStatus=LS_LoggedIn IsPrimary=True IsInParty=False")
+    MAP = ("Log: LoadMap: Arena_P?Game=TAGame.GameInfo_Soccar_TA?Lan?Listen"
+           "?GameTags=BotsNone,PlayerCount4")
+    LAN = "ScriptLog: MatchTypeClass=(MatchType_Lan_TA)"
+    LOCAL = ("[0010.52] ListenServer: ListenServer_TA_0 AllowPlayerLogin PlayerID=Local|1 "
+             "Options=?Game=TAGame.GameInfo_Soccar_TA?GameTags=BotsNone,PlayerCount4?Name=Home%20Team")
+    GUEST = ("[0011.12] ListenServer: ListenServer_TA_0 AllowPlayerLogin PlayerID=Guest|2 "
+             "Options=?Name=Visitor?NumPlayers=1?Game=TAGame.GameInfo_Soccar_TA?GameTags=PlayerCount8")
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "Launch.log"
+        self.log = LanLog(self.path)
+
+    def append(self, *lines):
+        with self.path.open("a", encoding="utf-8") as file:
+            for line in lines:
+                file.write(line + "\n")
+        return self.log.current()
+
+    def test_only_the_primary_players_room_login_identifies_the_host(self):
+        self.assertIsNone(self.append(self.PARTY, self.MAP))
+        self.assertIsNone(self.log.team_size)
+        self.assertTrue(self.append(self.LAN, self.GUEST))
+        self.assertEqual(self.log.team_size, 2)
+        self.assertIsNone(self.log.host_name)
+        self.append(self.LOCAL.replace("Local|1", "Guest|2").replace("Home%20Team", "Visitor"))
+        self.assertIsNone(self.log.host_name)
+        self.append(self.LOCAL, self.GUEST)
+        self.assertEqual(self.log.host_name, "Home Team")
+        self.assertEqual(self.log.team_size, 2)
+        self.append(self.PARTY.replace("LS_LoggedIn", "LS_NotLoggedIn"))
+        self.assertIsNone(self.log.host_name)
+
+    def test_new_map_requires_its_own_local_login_and_a_fresh_capacity(self):
+        self.append(self.PARTY, self.MAP, self.LAN, self.LOCAL)
+        self.append(self.MAP.replace("Count4", "Count6"), self.LAN)
+        self.assertEqual(self.log.team_size, 3)
+        self.assertIsNone(self.log.host_name)
+        self.append(self.LOCAL.replace("Count4", "Count6"))
+        self.assertEqual(self.log.host_name, "Home Team")
+        self.append("DevNet: Browse: MENU_Main_p")
+        self.assertIsNone(self.log.host_name)
+        self.assertIsNone(self.log.team_size)
+        self.path.write_text(self.MAP + "\n" + self.LAN + "\n" + self.LOCAL + "\n", encoding="utf-8")
+        self.log.current()
+        self.assertIsNone(self.log.host_name)
+
+    def test_reject_ambiguous_or_unsupported_team_capacity(self):
+        for tag in ("", "PlayerCount0", "PlayerCount3", "PlayerCount10", "PlayerCount4,PlayerCount6",
+                    "PlayerCount4?GameTags=PlayerCount4", "PlayerCount4extra"):
+            with self.subTest(tag=tag):
+                self.append(self.MAP.replace("PlayerCount4", tag), self.LAN, self.GUEST)
+                self.assertIsNone(self.log.team_size)
+        for size in range(1, 5):
+            self.append(self.MAP.replace("Count4", "Count" + str(size * 2)), self.LAN)
+            self.assertEqual(self.log.team_size, size)
+
+    def test_ambiguous_names_or_unverified_identity_never_select_a_team(self):
+        self.append(self.PARTY.replace("IsPrimary=True", "IsPrimary=False"), self.MAP, self.LAN, self.LOCAL)
+        self.assertIsNone(self.log.host_name)
+        self.append(self.PARTY, self.LOCAL.replace("Home%20Team", "Visitor"))
+        self.assertIsNone(self.log.host_name)
+        self.append(self.LOCAL.replace("Home%20Team", "%FF"))
+        self.assertIsNone(self.log.host_name)
+        self.append(self.LOCAL.replace("Home%20Team", "HOME%20TEAM"))
+        self.assertEqual(self.log.host_name, "Home Team")
+        self.append(self.GUEST.replace("Visitor", "home%20team"))
+        self.assertIsNone(self.log.host_name)
+        self.append(self.LOCAL)
+        self.assertIsNone(self.log.host_name)
+        self.append(self.MAP, self.LAN, self.LOCAL)
+        self.assertEqual(self.log.host_name, "Home Team")

@@ -2,8 +2,33 @@
 import ctypes
 import re
 from pathlib import Path
+from unicodedata import normalize
+from urllib.parse import unquote_to_bytes
 
 import psutil
+
+
+_PRIMARY = re.compile(
+    rb"^(?:\[[\d.]+\]\s*)?Party:\s+(?:HandleLocalPlayerLoginStatusChanged\s+)?"
+    rb"PlayerName=(.*?)\s+PlayerID=(\S+)\s+LoginStatus=(\S+)\s+IsPrimary=(?:True|1)\s+IsInParty=\S+\s*$", re.I)
+_LOGIN = re.compile(
+    rb"^(?:\[[\d.]+\]\s*)?ListenServer:\s+(?:ListenServer_TA_\d+\s+)?"
+    rb"AllowPlayerLogin\s+PlayerID=(\S+)\s+Options=(\?[^\r\n]+)", re.I)
+
+
+def _team_size(flags):
+    tags = [flag[9:] for flag in flags if flag.startswith(b"gametags=")]
+    if len(tags) != 1:
+        return None
+    counts = [tag for tag in tags[0].split(b",") if tag.startswith(b"playercount")]
+    if len(counts) == 1 and re.fullmatch(rb"playercount[2468]", counts[0]):
+        return int(counts[0][-1:]) // 2
+    return None
+
+
+def _same_name(encoded, name):
+    decoded = unquote_to_bytes(encoded).decode("utf-8")
+    return normalize("NFC", decoded.strip()).casefold() == normalize("NFC", name.strip()).casefold()
 
 
 def game_log() -> Path:
@@ -20,8 +45,22 @@ class LanLog:
         self.path = path
         self._identity = None
         self._offset = 0
+        self._primary = None
+        self._clear_room()
+
+    def _clear_room(self):
         self._map = self._active = None
+        self._team_size = self._host_name = None
+        self._ambiguous = False
         self.port = 7777
+
+    @property
+    def team_size(self) -> int | None:
+        return self._team_size if self._active else None
+
+    @property
+    def host_name(self) -> str | None:
+        return self._host_name if self._active and not self._ambiguous else None
 
     def current(self):
         try:
@@ -30,7 +69,8 @@ class LanLog:
             if identity != self._identity or stat.st_size < self._offset:
                 self._identity = identity
                 self._offset = 0
-                self._map = self._active = None
+                self._primary = None
+                self._clear_room()
             if stat.st_size > self._offset:
                 with self.path.open("rb") as file:
                     file.seek(self._offset)
@@ -38,18 +78,48 @@ class LanLog:
                         if not raw.endswith(b"\n"):
                             break  # finish the line on the next poll
                         self._offset += len(raw)
-                        self._parse(raw.lower())
+                        self._parse(raw)
         except OSError:
+            self._identity = None
+            self._clear_room()
             return None
         return self._active
 
-    def _parse(self, line):
-        if b"loadmap:" in line:
-            self._map = self._active = None
-            self.port = 7777
-            flags = set(line.partition(b"loadmap:")[2].strip().split(b"?")[1:])
-            if {b"game=tagame.gameinfo_soccar_ta", b"lan", b"listen"} <= flags:
+    def _parse(self, raw):
+        line = raw.lower()
+        if b"party:" in line and (primary := _PRIMARY.match(raw)):
+            name, player_id, status = primary.groups()
+            local = (player_id, name) if status.lower() == b"ls_loggedin" and name.strip() else None
+            if local != self._primary:
+                self._primary = local
+                self._host_name = None
+        elif b"loadmap:" in line:
+            self._clear_room()
+            flags = line.partition(b"loadmap:")[2].strip().split(b"?")[1:]
+            if {b"game=tagame.gameinfo_soccar_ta", b"lan", b"listen"} <= set(flags):
                 self._map = self._identity, self._offset
+                self._team_size = _team_size(flags)
+        elif self._map and self._primary and b"allowplayerlogin" in line and (login := _LOGIN.match(raw)):
+            # Remote clients can also include Game, but their options start
+            # with Name. Verify the primary account for this map independently.
+            player_id, options = login.groups()
+            args = options.split(b"?")[1:]
+            names = [arg[5:] for arg in args if arg.lower().startswith(b"name=")]
+            try:
+                name = self._primary[1].decode("utf-8")
+                if player_id != self._primary[0]:
+                    # The packet may suffix a duplicate name or show only the
+                    # visitor's car while the host is still picking a team.
+                    if any(_same_name(value, name) for value in names):
+                        self._ambiguous = True
+                    return
+                if args[0].lower() != b"game=tagame.gameinfo_soccar_ta":
+                    return
+                self._host_name = None
+                if not names or (len(names) == 1 and _same_name(names[0], name)):
+                    self._host_name = name
+            except UnicodeDecodeError:
+                return
         elif b"matchtypeclass=" in line:
             self._active = self._map if b"matchtypeclass=(matchtype_lan_ta)" in line else None
         elif b"tcpnetdriver listening on port" in line:
@@ -57,7 +127,7 @@ class LanLog:
             if port:
                 self.port = int(port[1])
         elif b"devnet: browse:" in line:
-            self._map = self._active = None
+            self._clear_room()
 
 
 def hosting(game, port):
