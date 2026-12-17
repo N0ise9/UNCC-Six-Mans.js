@@ -11,8 +11,9 @@ import torch
 from neural_evaluation import DRILLS, GAMES, _finish
 from neural_features import INPUTS, labels
 from neural_live import load_approved, logits
-from neural_model import Agent, imitation_loss, save_tensors
-from neural_ppo import advantages
+from neural_model import Agent, imitation_loss, log_probs, save_tensors
+from neural_ppo import Rollout, advantages, combine, learn, replay_loss
+from neural_rollouts import partition, worker_limit
 from neural_train import Trainer, export_champion
 from policy import save_snapshot
 
@@ -39,7 +40,7 @@ class TrainingTests(TestCase):
         original = trainer.agent.actor.weight.detach().clone()
         trainer.generation()
         trainer.generation()
-        self.assertEqual([a.size for a in trainer.arenas], [1, 2, 3])
+        self.assertEqual([a.size for a in trainer.rollouts.local.arenas], [1, 2, 3])
         self.assertFalse(torch.equal(original, trainer.agent.actor.weight))
         self.assertEqual(trainer.counts["steps"], 72)
         self.assertGreater(trainer.counts["updates"], 0)
@@ -58,6 +59,80 @@ class TrainingTests(TestCase):
             self.assertTrue(torch.equal(old["exp_avg"], new["exp_avg"]))
         resumed.generation()
         self.assertEqual(resumed.counts["steps"], 108)
+
+    def test_persistent_workers_resume_and_keep_one_optimizer(self):
+        trainer = Trainer(self.home, "cpu", lambda: False, fields=6, horizon=10, workers=2)
+        self.addCleanup(trainer.rollouts.close)
+        trainer.generation()
+        child = trainer.rollouts.children[0][0]
+        self.assertTrue(child.is_alive())
+        trainer.generation()
+        self.assertIs(child, trainer.rollouts.children[0][0])
+        self.assertEqual(trainer.counts["steps"], 120)
+        self.assertEqual(trainer.counts["generation"], 2)
+        self.assertEqual(trainer.counts["updates"], int(next(iter(trainer.optimizer.state.values()))["step"]))
+        timing = json.loads((self.root / "status.json").read_bytes())["timing"]
+        self.assertEqual(timing["workers"], 2)
+        self.assertGreaterEqual(timing["totalMs"] + .01, timing["rolloutMs"] + timing["updateMs"])
+        # No partial optimizer step or checkpoint on a failed shard.
+        saved = trainer.checkpoint.read_bytes()
+        child.terminate()
+        child.join(5)
+        with self.assertRaises((OSError, EOFError, RuntimeError)):
+            trainer.generation()
+        self.assertEqual(trainer.checkpoint.read_bytes(), saved)
+
+    def test_balances_cars_and_bounds_memory_and_parallelism(self):
+        self.assertEqual(partition(12, 4), [[1, 2, 3]] * 4)
+        self.assertEqual(partition(3, 1), [[1, 2, 3]])
+        for n in (2, 3, 4):
+            groups = partition(12, n)
+            self.assertEqual(sorted(sum(groups, [])), [1]*4 + [2]*4 + [3]*4)
+            self.assertEqual(len(set(map(sum, groups))), 1)
+        with patch("neural_rollouts.psutil.cpu_count", return_value=16), \
+                patch("neural_rollouts.psutil.virtual_memory") as memory:
+            memory.return_value.available = 32 << 30
+            self.assertEqual(worker_limit("cuda"), 4)
+            self.assertEqual(worker_limit("cpu"), 1)
+            memory.return_value.available = 2 << 30
+            self.assertEqual(worker_limit("cuda"), 1)
+
+    def test_advantages_are_normalized_across_all_fields_in_time_order(self):
+        def batch(values):
+            v = np.array(values, dtype=np.float32)
+            return Rollout(v[:, None], v[:, None], v, v, v, v[:, None])
+
+        joined = combine([batch([0, 1, 3, 4]), batch([2, 5])], 2)
+        order = np.arange(6)
+        np.testing.assert_array_equal(joined.states[:, 0], order)
+        np.testing.assert_array_equal(joined.returns, order)
+        np.testing.assert_allclose(joined.advantage, (order - order.mean()) / order.std(), atol=1e-6)
+
+    def test_batched_supervision_matches_separate_forwards_and_counts_only_used_rows(self):
+        from random import Random
+        from unittest.mock import Mock
+        agent = Agent()
+        x, replay = torch.randn(5, INPUTS), torch.randn(128, INPUTS)
+        actions = torch.zeros(5, 8, dtype=torch.int64)
+        targets = torch.zeros(128, 8, dtype=torch.int64)
+        future = torch.randn(128, 9)
+        with torch.no_grad():
+            logits, values, forecasts = agent(torch.cat([x, replay]))
+            policy, state, _ = agent(x)
+            expert, _, prediction = agent(replay)
+            torch.testing.assert_close(logits[:5], policy)
+            torch.testing.assert_close(values[:5], state)
+            torch.testing.assert_close(replay_loss(logits[5:], targets, forecasts[5:], future),
+                                       replay_loss(expert, targets, prediction, future))
+            logp, _ = log_probs(policy, actions)
+        data = Mock()
+        data.sample.return_value = tuple(v.repeat(4, 1).numpy() for v in (replay, targets, future))
+        rollout = Rollout(x.numpy(), actions.numpy(), logp.numpy(), state.numpy(), np.ones(5, np.float32),
+                          actions.numpy())
+        updates, used = learn(agent, torch.optim.Adam(agent.parameters(), lr=0.), rollout,
+                              data, Random(), 10, "cpu", lambda: None, minibatch=3, epochs=2)
+        data.sample.assert_called_once()
+        self.assertEqual((updates, used), (4, 512))
 
     def test_terminal_state_cuts_bootstrap_and_previous_play(self):
         reward = np.array([[1.], [3.], [50.]])

@@ -97,6 +97,9 @@ function fixture(before, after, fastRevision) {
             rate: 1025, generation: revision, steps: 5432100, episodes: 972, updates: 838,
             imitation: 1456300, teacher: 798300, clips: 272, heldClips: 42, validation: revision === 2 ? null : 0.73,
             champion: revision >= 6 ? 6 : null,
+            ...(revision === 5 && { timing: { rolloutMs: 310, updateMs: 545, totalMs: 900, workers: 1 } }),
+            ...(revision === 6 && { timing: { rolloutMs: 1700, updateMs: 230, totalMs: 2000, workers: 8 } }),
+            ...(revision === 10 && { timing: { rolloutMs: 70, updateMs: 100, totalMs: 580, workers: 12 } }),
             ...(revision === 10 && { previous: { generation: 8, passed: false } }),
             skills: ["ground", "aerial", "wall", "recovery", "defense", "kickoff"].map((name, i) => ({
               name, attempts: i * 4, successes: i * 3,
@@ -287,6 +290,7 @@ async function verify(firstVisit) {
         check(changes() === "2" && byId("updated").textContent !== saved, "Missing live timestamp or count");
         check(byId("aiNeuralStatus").textContent === "Warming up · GPU" &&
           byId("aiNeuralTotals").querySelectorAll("dd")[2].textContent === "—", "Missing warmup or invented input score");
+        check(byId("aiNeuralTiming").hidden, "Legacy neural report invented timings");
         check(byId("aiBuilds").textContent.includes("Unknown"), "Older driver guessed a version");
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
@@ -385,6 +389,8 @@ async function verify(firstVisit) {
       window.fastRevision = 6;
       await until(() => visible("aiSelfPlay"), "Missing mobile self-play indicator");
       byId("aiNeuralDetails").open = true;
+      check(visible("aiNeuralTiming") && byId("aiNeuralTiming").textContent.includes("8 simulation workers"),
+        "Missing mobile worker breakdown");
       check(byId("aiNeuralApproved").textContent.includes("Approved · Gen 6") &&
         byId("aiNeuralLive").textContent.includes("unconfirmed") && byId("aiNeuralHandoff").textContent.includes("next driver spawn"),
         "Older driver claimed approved controller or missed spawn guidance");
@@ -408,6 +414,8 @@ async function verify(firstVisit) {
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
       check(byId("aiNeuralDetails").open && byId("aiNeuralStatus").textContent.includes("Paused"),
         "Lost mobile trainer details or pause state");
+      check(byId("aiNeuralTiming").textContent.includes("Setup and saving took the most time") &&
+        byId("aiNeuralTiming").textContent.includes("Gen 10 took 580 ms"), "Stale mobile timing sample");
       check(byId("aiNeuralTotals").textContent.includes("Skill trials · Gen 9") &&
         byId("aiNeuralTotals").textContent.includes("16 / 480") && byId("aiNeuralTest").textContent.includes("16 of 480 skill trials"),
         "Skill assessment progress missing on mobile");
@@ -489,6 +497,9 @@ async function verify(firstVisit) {
       check(byId("aiNeuralTotals").textContent.includes("73%") &&
         byId("aiNeuralTotals").textContent.includes("Did not pass"), "Failed assessment or input agreement missing");
       byId("aiNeuralDetails").open = true;
+      check(byId("aiNeuralTiming").textContent.includes("1 simulation worker") &&
+        byId("aiNeuralTiming").textContent.includes("Model update and validation took the most time") &&
+        !byId("aiNeuralTiming").textContent.includes("GPU"), "CPU duration reported GPU training");
       check(byId("aiTest").textContent.includes("New tactics accepted"), "Missing simulation test");
       check(byId("aiBatch").textContent.includes("Testing · 2v2") && !byId("aiBatch").querySelector(".workers"),
         "Wrong legacy evaluation progress");
@@ -507,6 +518,12 @@ async function verify(firstVisit) {
       await pause(1200);
       check(window.polls === 1 && window.fixtureRevision === 5, "Did not use a lightweight one-second poll");
       const neuralModes = byId("aiNeuralModes").querySelectorAll("tbody tr");
+      const timing = byId("aiNeuralTiming");
+      check(timing.textContent.includes("Gen 6 took 2 s") && timing.textContent.includes("230 ms") &&
+        timing.textContent.includes("70 ms") && timing.textContent.includes("CPU simulation and decisions took the most time"),
+        "Incorrect elapsed time breakdown");
+      check(!timing.textContent.includes("%") && timing.textContent.includes("doesn’t measure GPU utilization") &&
+        timing.querySelectorAll(".track i").length === 3, "Update duration implied GPU utilization");
       check(byId("aiNeuralDetails").open && byId("aiNeuralTotals").textContent.includes("Passed") &&
         neuralModes.length === 6, "Passing test results failed to refresh");
       check(neuralModes[2].textContent.includes("2v2 · Challenger") && neuralModes[2].textContent.includes("10 / 7") &&
@@ -556,6 +573,7 @@ async function verify(firstVisit) {
       check(doubles().querySelector("tbody tr:last-child td").textContent === "—", "2v2 marked loaded too early");
       byId("refresh").click();
       await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
+      check(byId("aiNeuralTiming").hidden, "Missing timing sample retained stale generation");
       check(byId("aiNeuralStatus").textContent.includes("offline") &&
         !byId("aiNeuralTotals").textContent.includes("per second"), "Offline trainer reported live throughput");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 4") &&

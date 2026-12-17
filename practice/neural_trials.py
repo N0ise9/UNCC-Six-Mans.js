@@ -162,14 +162,24 @@ def _play(sim, size, teams, stop, steps, elapsed=0, scores=(0, 0), regulation=30
             if len(controls) != size or any(not isinstance(c, Controls) for c in controls):
                 raise ValueError("Each team policy must supply one Controls per car")
             actions[team::2] = controls
-        touched = [False] * (2 * size)
-        for _ in range(min(4, steps - offset)):
-            goal = sim.step(*actions)
-            for i in range(2 * size):
-                touched[i] |= sim.frame(i).touched
-            yield goal
-            if goal:
-                return
+        left = steps - offset
+        if left >= 4:
+            before = sim.frame(0).time
+            goal = sim.step_neural(*actions)
+            count = round(60 * (sim.frame(0).time - before)) if goal else 4
+            touched = [sim.frame(i).touched for i in range(2 * size)]
+        else:
+            # The regulation or overtime clock may end between decisions.
+            touched = [False] * (2 * size)
+            for count in range(1, left + 1):
+                goal = sim.step(*actions)
+                for i in range(2 * size):
+                    touched[i] |= sim.frame(i).touched
+                if goal:
+                    break
+        yield count, goal, touched
+        if goal:
+            return
 
 
 def play_match(size: int, seed: int, blue: TeamPolicy, orange: TeamPolicy, *,
@@ -191,8 +201,8 @@ def play_match(size: int, seed: int, blue: TeamPolicy, orange: TeamPolicy, *,
                 sim.reset_scene(scene)
             else:
                 sim.reset("kickoff")
-            for goal in _play(sim, size, (blue, orange), stop, limit - elapsed, elapsed, scores, regulation):
-                elapsed += 1
+            for count, goal, _ in _play(sim, size, (blue, orange), stop, limit - elapsed, elapsed, scores, regulation):
+                elapsed += count
             if goal:
                 blue_goal, orange_goal = sim.frame(0).scores
                 scores = scores[0] + blue_goal, scores[1] + orange_goal
@@ -219,14 +229,9 @@ def run_skill(size, seed, slot, skill, team, opponent, *, stop=None, difficulty=
     teams = (opponent, team) if slot % 2 else (team, opponent)
     # Match the training observation cadence, including brief touches
     # between consecutive policy calls.
-    touched = False
-    for step, goal in enumerate(_play(sim, size, teams, stop, 5 * 60), 1):
-        frame = sim.frame(slot)
-        touched |= frame.touched
-        if goal or step % 4 == 0:
-            if skill_success(skill, start, frame, touched):
-                return True
-            touched = False
+    for _, _, touched in _play(sim, size, teams, stop, 5 * 60):
+        if skill_success(skill, start, sim.frame(slot), touched[slot]):
+            return True
     return False
 
 

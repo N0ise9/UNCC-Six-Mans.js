@@ -103,6 +103,25 @@ test("neural reports project only counters and track the trainer independently o
   assert.equal(load().neural, null);
 });
 
+test("neural generation timing accepts fractional milliseconds and omits invalid samples without losing the report", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(timing) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, timing });
+    const result = practiceReader(root, (pid) => pid === 37)().neural;
+    assert.equal(result.generation, neuralReport.generation);
+    return result.timing;
+  }
+  const timing = { rolloutMs: 1845.6, updateMs: 234.8, totalMs: 2170.3, workers: 12 };
+  assert.deepEqual(sample({ ...timing, private: "secret" }), timing);
+  const rounded = { rolloutMs: 845, updateMs: 94, totalMs: 938, workers: 1 };
+  assert.deepEqual(sample(rounded), rounded);
+  for (const fields of [{ workers: 0 }, { workers: 13 }, { workers: 1.5 }, { totalMs: 0 }, { totalMs: 900 },
+    { rolloutMs: -1 }, { updateMs: 0 }, { rolloutMs: "1000" }, { updateMs: undefined }])
+    assert.equal(sample({ ...timing, ...fields }), undefined);
+  assert.equal(sample(null), undefined);
+});
+
 test("a neural generation is driving only with a fresh receipt from the live driver process", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

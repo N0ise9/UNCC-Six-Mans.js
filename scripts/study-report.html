@@ -183,6 +183,12 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralTotals dd{font-weight:650;font-size:23px}
 #aiNeuralTotals small{display:block}
 #aiNeuralPrevious{display:block;margin-top:10px}
+#aiNeuralTiming{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
+#aiNeuralTiming .row{gap:3px 14px;font-size:14px}
+#aiNeuralTiming .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
+#aiNeuralTiming .inline{font-size:13px;gap:4px 16px}
+#aiNeuralTiming .inline span:before{content:"";display:inline-block;background:currentColor;width:8px;height:8px;margin-right:6px;border-radius:2px}
+#aiNeuralTiming small{display:block;margin-top:6px}
 #aiNeuralStats{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
 #aiNeuralStats h3{font-size:15px;margin-bottom:6px}
 #aiNeuralStats table{width:100%;border-collapse:collapse;font-size:13px;text-align:right}
@@ -419,7 +425,8 @@ footer{margin:20px 3px;max-width:1030px}
       <dl id="aiNeuralTotals"></dl>
       <small id="aiNeuralPrevious" hidden></small>
       <details id="aiNeuralDetails" hidden>
-        <summary>Practice skills, replay examples and offline tests</summary>
+        <summary>Training time, skills, replay examples and offline tests</summary>
+        <div id="aiNeuralTiming" hidden></div>
         <p>Neural control requires match and skill checks in 1v1, 2v2 and 3v3. Norm checks for approved updates between plays. The rule-based driver handles uneven teams, larger modes and unavailable models.</p>
         <p id="aiNeuralSources"></p>
         <div id="aiNeuralStats">
@@ -1077,6 +1084,35 @@ footer{margin:20px 3px;max-width:1030px}
       active?'The driver confirmed this generation. Waiting for the trainer’s latest approval report.':
       'Norm uses rule-based controls until a generation passes match and skill checks in all three modes.';
   }
+  function showNeuralTiming(n){
+    const box=list('aiNeuralTiming');
+    box.hidden=!n?.timing;
+    if(box.hidden)return;
+    const {rolloutMs,updateMs,totalMs,workers}=n.timing;
+    const duration=ms=>ms>=1000?fmt(ms/1000,2)+' s':ms>0&&ms<0.1?'<0.1 ms':fmt(ms,1)+' ms';
+    const stages=[
+      ['CPU simulation and decisions',rolloutMs,'--blue'],
+      ['Model update and validation',updateMs,'--violet'],
+      ['Setup and saving',Math.max(0,totalMs-rolloutMs-updateMs),'--muted']
+    ];
+    const title=el('div',null,'row'),bar=el('div',null,'track'),legend=el('div',null,'inline');
+    const longest=Math.max(...stages.map(([,ms])=>ms));
+    const winners=stages.filter(([,ms])=>ms===longest);
+    title.append(el('b','Gen '+fmt(n.generation)+' took '+duration(totalMs)),
+      el('span',fmt(workers)+(workers===1?' simulation worker':' simulation workers'),'sub'));
+    bar.setAttribute('aria-hidden','true');
+    for(const [label,ms,color] of stages){
+      const segment=el('i'),key=el('span',label+' · '+duration(ms));
+      segment.style.flex=String(ms);
+      segment.style.background=key.style.color='var('+color+')';
+      bar.append(segment);
+      legend.append(key);
+    }
+    const summary=winners.length===1?winners[0][0]+' took the most time. ':'Several stages took the same time. ';
+    const device=n.device==='cuda'?'Update time includes GPU training, data transfers and validation. It doesn’t measure GPU utilization.':
+      'This trainer runs on the CPU.';
+    box.append(title,bar,legend,el('small',summary+device));
+  }
   function showNeural(n){
     const totals=list('aiNeuralTotals'),status=$('aiNeuralStatus');
     const phases={warming:'Warming up',learning:'Learning',testing:'Testing',paused:'Paused',waiting:'Waiting',error:'Trainer error'};
@@ -1091,6 +1127,7 @@ footer{margin:20px 3px;max-width:1030px}
     help.textContent=help.hidden?'':n?'Check training.log for the neural trainer error.':
       'Start Norm Practice launches both trainers when installed. If the first neural report never appears, check the neural setup and training.log.';
     $('aiNeuralDetails').hidden=!n;
+    showNeuralTiming(n);
     const previous=$('aiNeuralPrevious');
     previous.hidden=!n?.previous;
     previous.textContent=previous.hidden?'':'Last completed assessment · Gen '+fmt(n.previous.generation)+

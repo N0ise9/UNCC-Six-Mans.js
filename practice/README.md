@@ -78,6 +78,10 @@ The original driver keeps playing and improving while the neural candidate learn
 
 Each neural generation gathers 1,536 decisions. The network sees two observations including ball motion, nearby pads, car orientation and motion, teams, score and time where available. It chooses five three-position axes and three buttons at 15 Hz. PPO updates the policy and its value estimates from simulated play. A separate training objective forecasts movement a quarter second ahead. The car only sees past and present information.
 
+On a CUDA system the trainer divides the twelve fields among up to four CPU workers, including the trainer itself. The limit depends on physical cores and free memory at launch. CPU-only training keeps one worker. All workers use the same frozen policy for a generation. The trainer combines their results before updating a single model. A worker failure leaves the last complete checkpoint intact.
+
+Open the neural details in **Practice AI** to compare simulation time, model update and validation time, and overhead for the last generation. The GPU updates weights in bursts between CPU simulations. These timings show elapsed time, including data transfers. Use simulated decisions per second across several warmed-up generations to compare training speed. Startup, replay refreshes and saving candidate models add occasional delays.
+
 The sampler also produces short anonymous sequences in `neural-replays.json`. It reads the original archives in place and separates training and held-out games before extracting clips. The cache rotates within a 32 MB limit. Steering, throttle and replicated button states can provide partial examples. Unknown controls are masked, including aerial axes absent from the replay. Replay agreement counts individual known controls, including common actions such as leaving jump released. A high percentage alone says little about match strength. Example totals include repeated sampling of clips.
 
 ### Qualifying for LAN play

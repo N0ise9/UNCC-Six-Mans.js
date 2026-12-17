@@ -16,7 +16,6 @@ from simulation import Simulation
 from skills import fit
 
 GAMMA = .995
-REPEAT = 4  # 8 physics ticks, 15 controller decisions per simulated second
 STYLES = ("current", "aggressive", "defensive", "control")
 
 
@@ -145,12 +144,13 @@ class Arena:
         return np.concatenate((self.now, self.previous))
 
     def act(self, command):
-        target = self.teacher([self.frame], self.first)[0]
-        teacher = labels({k: getattr(target, k) for k in CHANNELS})
         # The fixed controller recovers when airborne. Never make that
         # behavior the target for an airborne interception.
-        if self.skill in ("aerial", "wall") or not self.frame.me.grounded:
-            teacher = [-1] * len(CHANNELS)
+        teacher = [-1] * len(CHANNELS)
+        if self.skill not in ("aerial", "wall"):
+            target = self.teacher([self.frame], self.first)[0]
+            if self.frame.me.grounded:
+                teacher = labels({k: getattr(target, k) for k in CHANNELS})
         controls = [None] * (2 * self.size)
         controls[self.slot] = command
         for team, policy in ((self.team, self.allies), (1-self.team, self.rivals)):
@@ -159,14 +159,10 @@ class Arena:
                 for i, c in zip(seats, policy([self.read(s) for s in seats], self.first), strict=True):
                     controls[i] = c
         self.first = False
-        touched = False
-        for _ in range(REPEAT):
-            goal = self.sim.step(*controls)
-            touched |= self.sim.frame(self.slot).touched
-            if goal:
-                break
+        goal = self.sim.step_neural(*controls)
         self.ticks += 1
-        self.frame = replace(self.read(self.slot), touched=touched)
+        self.frame = self.read(self.slot)
+        touched = self.frame.touched
         self.previous, self.last = self.last, self.now
         self.now = observe(self.frame)
         done = self.ticks >= self.length or (goal and not self.match)

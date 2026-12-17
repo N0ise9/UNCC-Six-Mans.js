@@ -138,6 +138,7 @@ class Simulation:
 
     def _begin(self, kickoff):
         self._pad_tick = None
+        self._pad_layout = None
         self._arena.reset_kickoff(self._random.randrange(2**31))
         self._start = self._arena.tick_count
         self._scores = self._arena.blue_score, self._arena.orange_score
@@ -216,17 +217,16 @@ class Simulation:
                                       rot_mat=rs.Angle(yaw=yaw).as_rot_mat(),
                                       boost=uniform(10, 90)))
 
-    def _observe(self):
+    def _observe(self, touches=None, *, contacts_only=False):
         arena = self._arena
-        ball = arena.ball.get_state()
-        scores = arena.blue_score - self._scores[0], arena.orange_score - self._scores[1]
         tick = arena.tick_count
-        elapsed = (tick - self._start) / 120
-        touches = [False] * len(self._cars)
+        if touches is None:
+            touches = [False] * len(self._cars)
         observed = []
         for i, car in enumerate(self._cars):
             state = car.get_state()
-            observed.append(_observe(car, state))
+            if not contacts_only:
+                observed.append(_observe(car, state))
             # A single impact can register on consecutive physics ticks,
             # including either side of a decision boundary. Reward it once.
             hit = state.ball_hit_info
@@ -236,6 +236,13 @@ class Simulation:
                     touches[i] = True
                     self._kickoff = False
                 self._last_contact[i] = contact
+        if contacts_only:
+            return
+        # A replay or skill reset can replace the state without advancing time.
+        self._pad_tick = None
+        ball = arena.ball.get_state()
+        scores = arena.blue_score - self._scores[0], arena.orange_score - self._scores[1]
+        elapsed = (tick - self._start) / 120
         cars = tuple(observed)
         pos, vel = ball.pos.as_tuple(), ball.vel.as_tuple()
         self._frames = [Frame(elapsed, car, cars[:i] + cars[i + 1:], pos, vel,
@@ -247,22 +254,23 @@ class Simulation:
         return self._frames[slot]
 
     def neural_frame(self, slot: int, remaining=300.) -> Frame:
-        """Read pad timers once per decision, shared by the entire team."""
+        """Share pad geometry for this play and dynamic measurements for one tick."""
         frame = self.frame(slot)
         tick = self._arena.tick_count
-        if getattr(self, "_pad_tick", None) != tick:
-            self._pads = tuple((*p.get_pos().as_tuple()[:2], p.is_big, p.get_state().cooldown)
-                               for p in self._arena.get_boost_pads())
+        if self._pad_tick != tick:
+            if self._pad_layout is None:
+                self._pad_layout = tuple((p, *p.get_pos().as_tuple()[:2], p.is_big)
+                                         for p in self._arena.get_boost_pads())
+            self._pads = tuple((x, y, big, p.get_state().cooldown) for p, x, y, big in self._pad_layout)
+            self._spin = self._arena.ball.get_state().ang_vel.as_tuple()
             self._pad_tick = tick
-        return replace(frame, spin=self._arena.ball.get_state().ang_vel.as_tuple(),
+        return replace(frame, spin=self._spin,
                        flip_available=self._cars[slot].get_state().has_flip_or_jump(),
                        pads=self._pads, remaining=remaining)
 
-    def step(self, blue: Controls, orange: Controls, *extra: Controls) -> bool:
-        """Apply all actions together. Stop the drill after a goal."""
+    def _apply(self, controls):
         if any(self.frame(0).scores):
             raise RuntimeError("Reset the drill after a goal")
-        controls = (blue, orange, *extra)
         if len(controls) != len(self._cars):
             raise ValueError("Supply one action per car in slot order")
         # Reuse only the native input buffers. Every car gets all eight
@@ -272,6 +280,25 @@ class Simulation:
             inputs.pitch, inputs.yaw, inputs.roll = action.pitch, action.yaw, action.roll
             inputs.jump, inputs.boost, inputs.handbrake = action.jump, action.boost, action.handbrake
             car.set_controls(inputs)
+
+    def step(self, blue: Controls, orange: Controls, *extra: Controls) -> bool:
+        """Apply all actions together. Stop the drill after a goal."""
+        self._apply((blue, orange, *extra))
         self._arena.step(2)
         self._observe()
+        return any(self._frames[0].scores)
+
+    def step_neural(self, *controls: Controls) -> bool:
+        """Hold one decision for four 60 Hz steps, or through the first goal."""
+        self._apply(controls)
+        arena = self._arena
+        touches = [False] * len(self._cars)
+        for step in range(4):
+            arena.step(2)
+            if step == 3 or arena.blue_score != self._scores[0] or arena.orange_score != self._scores[1]:
+                break
+            # Keep the same contact boundaries as step(). An early hit can
+            # otherwise disappear or be masked by a later one before tick 8.
+            self._observe(touches, contacts_only=True)
+        self._observe(touches)
         return any(self._frames[0].scores)

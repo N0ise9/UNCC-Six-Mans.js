@@ -1,0 +1,154 @@
+"""Persistent CPU fields. One trainer owns the GPU, optimizer and snapshots."""
+from collections import Counter
+from functools import partial
+import multiprocessing
+from random import Random
+from time import monotonic
+
+import psutil
+import torch
+
+from neural_model import Agent, NeuralTeam
+from neural_play import Arena
+from neural_ppo import collect, combine
+
+
+def worker_limit(device):
+    if device != "cuda":
+        return 1
+    cores = psutil.cpu_count(logical=False) or 1
+    # Also leave capacity for the live game, evaluator and tactic simulations.
+    free = psutil.virtual_memory().available // (1024 ** 3)
+    return max(1, min(4, cores // 2, free // 3))
+
+
+def partition(fields, workers):
+    if not 1 <= workers <= min(fields, 12):
+        raise ValueError("Choose one worker per field at most, up to twelve")
+    # Distribute cars as evenly as possible. A 3v3 costs more than a duel.
+    groups = [[] for _ in range(workers)]
+    for size in sorted((i % 3 + 1 for i in range(fields)), reverse=True):
+        min(groups, key=lambda group: (sum(group), len(group))).append(size)
+    return [sorted(group) for group in groups]
+
+
+def arrays(weights):
+    return {key: t.detach().cpu().numpy() for key, t in weights.items()}
+
+
+def restore(agent, weights):
+    agent.load_state_dict({key: torch.from_numpy(a) for key, a in weights.items()})
+    return agent.eval()
+
+
+class Fields:
+    def __init__(self, sizes):
+        self.arenas = [Arena(size, Random()) for size in sizes]
+
+    def run(self, actor, horizon, levels, context, scenes, check):
+        if context is not None:
+            self.teacher, pool = context
+            self.opponents = [partial(NeuralTeam, restore(Agent(), weights)) for weights in pool]
+        if scenes is not None:
+            self.scenes = scenes
+
+        def reset(arena):
+            arena.reset(self.teacher, self.scenes[arena.size], self.opponents, levels)
+
+        for arena in self.arenas:
+            if arena.frame is None:
+                reset(arena)
+        batch = collect(actor, self.arenas, horizon, reset, check)
+        counts = Counter()
+        for arena in self.arenas:
+            counts.update(arena.stats)
+            arena.stats.clear()
+        return batch, counts
+
+
+def _worker(channel, sizes, cancelled):
+    if psutil.WINDOWS:
+        psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+    torch.set_num_threads(1)
+    torch.set_num_interop_threads(1)
+    fields, actor = Fields(sizes), Agent()
+
+    def check():
+        if cancelled.is_set():
+            raise InterruptedError
+
+    try:
+        channel.send(None)
+        while not cancelled.is_set():
+            weights, options = channel.recv()
+            check()
+            result = fields.run(restore(actor, weights), *options, check)
+            channel.send(result)
+    except (EOFError, BrokenPipeError, InterruptedError):
+        pass
+    finally:
+        channel.close()
+
+
+class Rollouts:
+    """Each pipe owns a fixed group of fields, including in-progress games."""
+    def __init__(self, fields, workers):
+        self.groups = partition(fields, workers)
+        self.local = Fields(self.groups[0])
+        self.children = []
+        self.context = self.scenes = None
+        self.process = multiprocessing.get_context("spawn")
+        self.cancelled = self.process.Event() if workers > 1 else None
+
+    def start(self, check):
+        for group in self.groups[1:]:
+            channel, remote = self.process.Pipe()
+            child = self.process.Process(target=_worker, args=(remote, group, self.cancelled), daemon=True)
+            child.start()
+            remote.close()
+            self.children.append((child, channel))
+        for child, channel in self.children:
+            self.receive(child, channel, check)
+
+    @staticmethod
+    def receive(child, channel, check):
+        deadline = monotonic() + 60
+        while not channel.poll(.05):
+            check()
+            if not child.is_alive() or monotonic() > deadline:
+                raise RuntimeError("Neural simulation worker stopped responding")
+        return channel.recv()
+
+    def run(self, actor, horizon, levels, context, scenes, check):
+        if len(self.groups) > 1 and not self.children:
+            self.start(check)
+        # Reuse the last teacher, opponent pool and scene bank until they
+        # change. Send a fresh immutable policy for every generation.
+        options = (horizon, levels, context if context is not self.context else None,
+                   scenes if scenes is not self.scenes else None)
+        if self.children:
+            weights = arrays(actor.state_dict())
+            for _, channel in self.children:
+                channel.send((weights, options))
+        batch, stats = self.local.run(actor, *options, check)
+        batches = [batch]
+        for child, channel in self.children:
+            extra, counts = self.receive(child, channel, check)
+            batches.append(extra)
+            stats.update(counts)
+        check()
+        self.context, self.scenes = context, scenes
+        return combine(batches, horizon), stats
+
+    def close(self):
+        if self.cancelled is not None:
+            self.cancelled.set()
+        for _, channel in self.children:
+            channel.close()
+        for child, _ in self.children:
+            child.join(timeout=2)
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=2)
+            child.close()
+        self.children.clear()

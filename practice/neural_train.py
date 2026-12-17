@@ -1,7 +1,6 @@
 """Independent local control learner. Only a fully evaluated winner can reach RLBot."""
 import argparse
 from collections import Counter
-from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -10,7 +9,7 @@ from random import Random
 import subprocess
 import sys
 import tempfile
-from time import monotonic, time_ns
+from time import monotonic, perf_counter, time_ns
 
 import numpy as np
 import psutil
@@ -20,9 +19,10 @@ from neural_data import ReplayData
 from neural_evaluation import DRILLS, GAMES, MODES
 from neural_features import VERSION
 from neural_live import load_approved
-from neural_model import Agent, NeuralTeam, load_tensors, save_tensors
-from neural_play import Arena, frozen_teacher
-from neural_ppo import agreement, collect, learn, warm_start
+from neural_model import Agent, load_tensors, save_tensors
+from neural_play import frozen_teacher
+from neural_ppo import agreement, learn, warm_start
+from neural_rollouts import Rollouts, arrays, worker_limit
 from neural_trials import SKILLS
 from policy import HOME, publish_checkpoint, save_snapshot
 from run import exclusive
@@ -87,14 +87,14 @@ def historical(root, rng):
         try:
             agent = Agent()
             agent.load_state_dict(load_tensors(path)["agent"])
-            opponents.append(partial(NeuralTeam, agent.eval()))
+            opponents.append(arrays(agent.state_dict()))
         except Exception as error:
             print(f"Skipping unavailable sparring partner ({type(error).__name__}).", flush=True)
     return opponents
 
 
 class Trainer:
-    def __init__(self, home, device, stop, fields=12, horizon=128):
+    def __init__(self, home, device, stop, fields=12, horizon=128, workers=1):
         self.home = home
         self.root = home / "neural"
         self.device, self.stop, self.horizon = device, stop, horizon
@@ -102,6 +102,7 @@ class Trainer:
         self.valid_rng = Random(7418)
         self.counts = Counter()
         self.rate = 0.
+        self.timing = None
         self.validation = self.champion = self.exported = None
         self.last_report = 0
         self.data = None
@@ -109,19 +110,20 @@ class Trainer:
         self.publish("warming")
         self.agent = Agent().to(device)
         self.actor = Agent().eval()
-        self.optimizer = torch.optim.Adam(self.agent.parameters(), lr=2e-4, eps=1e-5)
+        self.optimizer = torch.optim.Adam(self.agent.parameters(), lr=2e-4, eps=1e-5, fused=device == "cuda")
         self.checkpoint = self.root / "training.pt"
         if self.checkpoint.exists():
             saved = load_tensors(self.checkpoint)
             self.agent.load_state_dict(saved["agent"])
+            for group in saved["optimizer"]["param_groups"]:
+                group.update(fused=device == "cuda", foreach=None)
             self.optimizer.load_state_dict(saved["optimizer"])
             self.counts.update(saved["counts"])
             if self.counts["generation"] != saved["generation"]:
                 raise ValueError("Invalid neural training checkpoint")
         self.data = ReplayData(home / "neural-replays.json")
-        self.teacher = frozen_teacher()
-        self.opponents = historical(self.root, self.rng)
-        self.arenas = [Arena(i % 3 + 1, Random(self.rng.getrandbits(63))) for i in range(fields)]
+        self.context = None
+        self.rollouts = Rollouts(fields, workers)
         self.publish("warming")
 
     def publish(self, phase):
@@ -129,6 +131,7 @@ class Trainer:
         assessment = report_file(self.root / "assessment.json")
         status = {k: c[k] for k in ("generation", "steps", "episodes", "updates", "imitation", "teacher")}
         status.update(version=1, pid=os.getpid(), updated=time_ns() // 1_000_000,
+                      timing=self.timing,
                       phase=phase, device=self.device, rate=self.rate, validation=self.validation,
                       champion=self.champion, assessment=assessment or None,
                       skills=[{"name": s, "attempts": c[s], "successes": c[s + "_won"]} for s in SKILLS],
@@ -142,9 +145,6 @@ class Trainer:
         if monotonic() - self.last_report >= 2:
             self.publish("learning" if self.counts["generation"] else "warming")
 
-    def reset(self, arena):
-        arena.reset(self.teacher, self.scenes[arena.size], self.opponents, self.levels)
-
     def save(self):
         gen = self.counts["generation"]
         state = {"generation": gen, "agent": self.agent.state_dict()}
@@ -156,15 +156,15 @@ class Trainer:
 
     def generation(self):
         self.check()
+        started = perf_counter()
         self.data.refresh()
         gen = self.counts["generation"]
         if self.data.clips and not self.counts["warmed"]:
             self.counts["imitation"] += warm_start(self.agent, self.optimizer, self.data, self.rng,
                                                    self.device, self.check)
             self.counts["warmed"] = 1
-        if gen % 10 == 0:
-            self.teacher = frozen_teacher()
-            self.opponents = historical(self.root, self.rng)
+        if self.context is None or gen % 10 == 0:
+            self.context = frozen_teacher(), historical(self.root, self.rng)
         file = self.home / "replay-scenes.json"
         stamp = file.stat().st_mtime_ns if file.exists() else 0
         if self.stamp != stamp:
@@ -180,27 +180,28 @@ class Trainer:
                 approved = None
             if approved:
                 self.champion, self.exported = approved, revision
-        self.levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
-        for arena in self.arenas:
-            if arena.frame is None:
-                self.reset(arena)
-        start = monotonic()
+        levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
+        start = perf_counter()
         self.actor.load_state_dict(self.agent.state_dict())
-        rollout = collect(self.actor, self.arenas, self.horizon, self.reset, self.check)
+        rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes, self.check)
+        collected = perf_counter()
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None)
-        if not all(torch.isfinite(p).all() for p in self.agent.parameters()):
+        if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
-        for arena in self.arenas:
-            self.counts.update(arena.stats)
-            arena.stats.clear()
+        updated = perf_counter()
+        self.counts.update(stats)
         self.counts.update(generation=1, steps=len(rollout.actions), updates=updates, imitation=imitation,
                            teacher=int((rollout.teacher >= 0).any(axis=1).sum()))
-        self.rate = round(len(rollout.actions) / max(.001, monotonic() - start), 1)
         self.save()
+        elapsed = perf_counter() - started
+        self.rate = round(len(rollout.actions) / max(.001, elapsed), 1)
+        self.timing = dict(rolloutMs=round((collected - start) * 1000, 2),
+                           updateMs=round((updated - collected) * 1000, 2),
+                           totalMs=round(elapsed * 1000, 2), workers=len(self.rollouts.groups))
         self.publish("learning")
         if gen % 25 == 0:
             print(f"Neural generation {gen + 1}, {self.device}, {self.counts['steps']} decisions, "
@@ -226,7 +227,7 @@ def main():
     with exclusive("neural"):
         if stopped():
             return
-        trainer = Trainer(HOME, device, stopped)
+        trainer = Trainer(HOME, device, stopped, workers=worker_limit(device))
         evaluator, retry = None, 0
         try:
             while not stopped():
@@ -245,6 +246,7 @@ def main():
             trainer.publish("error")
             raise
         finally:
+            trainer.rollouts.close()
             if evaluator and evaluator.poll() is None and stopped():
                 try:
                     evaluator.wait(timeout=12)

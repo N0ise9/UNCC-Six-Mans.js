@@ -1,5 +1,5 @@
 """On-policy RocketSim rollouts, clipped actor/critic updates and replay supervision."""
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 import numpy as np
 import torch
@@ -57,7 +57,22 @@ def collect(agent, arenas, horizon, reset, check):
     shape = (horizon, len(arenas))
     adv = advantages(rewards.astype(np.float32).reshape(shape), values.reshape(shape),
                      done.astype(np.float32).reshape(shape), bootstrap.numpy()).flatten()
-    return Rollout(states, actions, logp, adv + values, (adv - adv.mean()) / (adv.std() + 1e-6), teacher)
+    return Rollout(states, actions, logp, adv + values, adv, teacher)
+
+
+def combine(batches, horizon):
+    """Rejoin independent fields in time-major order. Normalize only once."""
+    def join(name):
+        rows = [getattr(batch, name) for batch in batches]
+        if len(rows) == 1:
+            return rows[0]
+        grid = [row.reshape(horizon, -1, *row.shape[1:]) for row in rows]
+        return np.concatenate(grid, axis=1).reshape(-1, *rows[0].shape[1:])
+
+    result = Rollout(*(join(field.name) for field in fields(Rollout)))
+    adv = result.advantage
+    result.advantage = (adv - adv.mean()) / (adv.std() + 1e-6)
+    return result
 
 
 def optimize(agent, optimizer, loss):
@@ -69,26 +84,24 @@ def optimize(agent, optimizer, loss):
     optimizer.step()
 
 
-def replay_loss(agent, data, rng, size, device):
-    sample = data.sample(size, rng)
-    if sample is None:
-        return 0., 0
-    x, targets, future = (torch.as_tensor(a, device=device) for a in sample)
-    logits, _, forecast = agent(x)
+def replay_loss(logits, targets, forecast, future):
     # Forecasting uses only past/current observations at inference. The
     # next quarter second is a training target, never a policy input.
-    return imitation_loss(logits, targets) + .4 * F.smooth_l1_loss(forecast, future), len(x)
+    return imitation_loss(logits, targets) + .4 * F.smooth_l1_loss(forecast, future)
 
 
 def warm_start(agent, optimizer, data, rng, device, check, batches=48):
     count = 0
     for _ in range(batches):
         check()
-        loss, rows = replay_loss(agent, data, rng, 256, device)
-        if not rows:
+        samples = data.sample(256, rng)
+        if samples is None:
             break
+        x, targets, future = (torch.as_tensor(a, device=device) for a in samples)
+        logits, _, forecast = agent(x)
+        loss = replay_loss(logits, targets, forecast, future)
         optimize(agent, optimizer, loss)
-        count += rows
+        count += len(x)
     return count
 
 
@@ -97,13 +110,23 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
                                             (rollout.states, rollout.actions, rollout.old_logp,
                                              rollout.returns, rollout.advantage, rollout.teacher))
     steps = imitated = 0
+    # Upload replay rows in one batch. LayerNorm acts per example, so
+    # simulated and recorded observations can share one forward pass.
+    samples = data.sample(128 * epochs * ((len(x) + minibatch - 1) // minibatch), rng)
+    if samples is not None:
+        replay, targets, future = (torch.as_tensor(a, device=device) for a in samples)
     # Gradually let the policy depart from both human inputs and its scripted teacher.
     teacher_weight = .22 / (1 + generation / 150)
     replay_weight = .18 / (1 + generation / 500)
     for _ in range(epochs):
         for ids in torch.randperm(len(x), device=device).split(minibatch):
             check()
-            logits, value, _ = agent(x[ids])
+            inputs = x[ids]
+            if samples is not None:
+                rows = slice(imitated, imitated + 128)
+                inputs = torch.cat((inputs, replay[rows]))
+            policy, values, forecasts = agent(inputs)
+            logits, value = policy[:len(ids)], values[:len(ids)]
             logp, entropy = log_probs(logits, action[ids])
             change = logp - old[ids]
             ratio = change.exp()
@@ -113,10 +136,12 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
             objective = torch.minimum(ratio * adv[ids], ratio.clamp(.8, 1.2) * adv[ids]).mean()
             actor = -objective - .003 * entropy.mean()
             critic = .5 * F.mse_loss(value, returns[ids])
-            expert, rows = replay_loss(agent, data, rng, 128, device)
-            loss = actor + critic + teacher_weight * imitation_loss(logits, teacher[ids]) + replay_weight * expert
+            loss = actor + critic + teacher_weight * imitation_loss(logits, teacher[ids])
+            if samples is not None:
+                expert = replay_loss(policy[len(ids):], targets[rows], forecasts[len(ids):], future[rows])
+                loss = loss + replay_weight * expert
+                imitated += len(targets[rows])
             optimize(agent, optimizer, loss)
-            imitated += rows
             steps += 1
     return steps, imitated
 

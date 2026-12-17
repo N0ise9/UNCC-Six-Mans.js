@@ -235,6 +235,15 @@ function neuralLive(receipt, owner, alive) {
   return { generation, updated };
 }
 
+function neuralTiming(timing) {
+  if (!record(timing)) return null;
+  const { rolloutMs, updateMs, totalMs, workers } = timing;
+  if (!valid(workers) || workers < 1 || workers > 12 ||
+      ![rolloutMs, updateMs, totalMs].every((ms) => Number.isFinite(ms) && ms > 0 && ms <= Number.MAX_SAFE_INTEGER) ||
+      rolloutMs + updateMs > totalMs + 1) return null; // Allow one millisecond of rounding.
+  return { rolloutMs, updateMs, totalMs, workers };
+}
+
 function neural(data) {
   const { pid, updated, phase, device, rate, validation, champion, generation } = data;
   if (!valid(pid) || !pid || !valid(updated) || !Number.isFinite(new Date(updated).getTime()) ||
@@ -247,8 +256,10 @@ function neural(data) {
     if (valid(row?.attempts) && valid(row.successes) && row.successes <= row.attempts)
       skills.push({ name, attempts: row.attempts, successes: row.successes });
   }
+  const timing = neuralTiming(data.timing);
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
+    ...(timing && { timing }),
     validation: Number.isFinite(validation) && validation >= 0 && validation <= 1 ? validation : null,
     champion: valid(champion) && champion > 0 && champion <= generation ? champion : null,
     assessment: neuralAssessment(data.assessment, generation),
