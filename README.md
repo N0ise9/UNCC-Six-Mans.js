@@ -262,6 +262,7 @@ Current command behavior:
 - Ask `/norm` “What should I practice?” or “What could I have done at 0:36 in my last 2v2?” Norm can use Match Walkthrough coaching, earlier patterns in that format and examples from similar high-level plays. It can also review a recorded Six Mans game. Use elapsed walkthrough time for a specific play. The server’s OpenAI conversation receives a short coaching summary. Raw replay files, position tracks and individual training records stay out of the conversation.
 - In **Match Walkthrough**, pause on a tracked play to see **What I’d do now**. Choose **Show on maps** to compare estimated ball flight with a possible move. Reads use the play leading up to the selected time, earlier eligible matches and the current positions of both teams. Later events are used to review the outcome. See the [walkthrough controls](companion/README.md) for details.
 - To evaluate one saved replay locally with a higher sampling rate, see [offline replay comparison](companion/README.md#offline-replay-comparison).
+- To follow new captures and evaluate patterns across games on the bot PC, see [studying successive matches](companion/README.md#studying-successive-matches-on-one-windows-pc).
 - `/norm` is an optional feature and only works when a `chat_channel` is configured
 - `/norm` uses `gpt-6.2-astra` through the Responses API for text, attachment analysis, and web search
 - image generation and editing use `gpt-image-2.6-sunburst` through the Responses image generation tool

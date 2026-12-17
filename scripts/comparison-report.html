@@ -258,9 +258,19 @@ footer{margin:18px 3px;max-width:1060px}
   const $=id=>document.getElementById(id), put=(id,s)=>{$(id).textContent=s;};
   const item=(type,text,style='')=>{const e=document.createElement(type);e.textContent=text;e.className=style;return e;};
   const D=window.COMPARISON;
-  if(!D?.frames?.length){
+  // Study pages reuse a small set of map slots. A saved link may now
+  // point to a different game, even if the replay time still exists.
+  const requested=new URLSearchParams(location.search).get('match');
+  const stale=requested!==null&&(!Number.isSafeInteger(D?.studyAt)||String(D.studyAt)!==requested);
+  if(requested!==null&&Number.isSafeInteger(D?.studyAt)){
+    const back=item('a','← Gameplay study','tag mint');
+    back.href='../Study.html';
+    document.querySelector('header').append(back);
+  }
+  if(stale||!D?.frames?.length){
     $('error').hidden=false;
-    put('error',D?'No measured field positions were available.':'Keep comparison-data.js beside this file and reopen it.');
+    put('error',stale?'This map no longer matches the requested replay. Refresh the study to see the maps still available.':
+      D?'No measured field positions were available.':'Keep comparison-data.js beside this file and reopen it.');
     document.querySelectorAll('.grid,.metrics,footer').forEach(e=>e.hidden=true);
     return;
   }

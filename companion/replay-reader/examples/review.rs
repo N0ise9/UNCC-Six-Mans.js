@@ -1,5 +1,6 @@
 //! Local, post-match diagnostic. Takes one saved .replay path and an optional
 //! selected player on stdin. Only anonymous, replay-local seats leave the reader.
+//! --study <path> adds aggregate native-frame observations for the selected car.
 //! --anonymous-stdin reads raw replay bytes only, with no selected player.
 //! This example is independent of the Companion and training import policies.
 use boxcars::{Attribute, HeaderProp, RemoteId, Vector3f};
@@ -67,6 +68,201 @@ fn angular_rate(v: &Vector3f) -> Option<[f64; 3]> {
     vector(v, 600.).map(|a| a.map(|x| x / 100.))
 }
 
+const CHANNELS: [&str; 7] = [
+    "Steer",
+    "Throttle",
+    "Jump",
+    "DoubleJump",
+    "Dodge",
+    "Boosting",
+    "Powerslide",
+];
+const JUMP: usize = 2;
+const DOUBLE: usize = 3;
+const DODGE: usize = 4;
+type Inputs = [Option<u8>; CHANNELS.len()];
+
+// Replicated properties can lag contact and are not raw hardware commands.
+fn controls(view: &dyn ProcessorView, player: &RemoteId) -> Inputs {
+    [
+        view.get_steer(player).ok(),
+        view.get_throttle(player).ok(),
+        view.get_jump_active(player).ok().map(|n| n & 1),
+        view.get_double_jump_active(player).ok().map(|n| n & 1),
+        view.get_dodge_active(player).ok().map(|n| n & 1),
+        view.get_boost_active(player).ok().map(|n| n & 1),
+        view.get_powerslide_active(player).ok().map(u8::from),
+    ]
+}
+
+// Project world angular velocity onto the car's forward axis. A spin can
+// come from contact, so this measures body roll, not an air-roll input.
+fn airborne_roll(p: [f64; 3], q: [f64; 4], omega: [f64; 3]) -> Option<f64> {
+    let [x, y, z] = p;
+    if !(300.0..=1850.0).contains(&z)
+        || x.abs() >= 3650.
+        || y.abs() >= 4650.
+        || x.abs() + y.abs() >= 7420.
+    {
+        return None;
+    }
+    let [x, y, z, w] = q;
+    Some(
+        (1. - 2. * (y * y + z * z)) * omega[0]
+            + 2. * (x * y + w * z) * omega[1]
+            + 2. * (x * z - w * y) * omega[2],
+    )
+}
+
+struct Observation {
+    at: i64,
+    p: [f64; 3],
+    values: Inputs,
+    roll: Option<f64>,
+}
+
+impl Observation {
+    fn read(view: &dyn ProcessorView, player: &RemoteId, at: i64) -> Option<Self> {
+        let body = view.get_normalized_player_rigid_body(player).ok()?;
+        let p = vector(&body.location, 10_000.)?;
+        let q = body.rotation;
+        let roll = attitude([q.x, q.y, q.z, q.w])
+            .zip(body.angular_velocity.as_ref().and_then(angular_rate))
+            .and_then(|(q, omega)| airborne_roll(p, q, omega));
+        Some(Self {
+            at,
+            p,
+            values: controls(view, player),
+            roll,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Channel {
+    observed: usize,
+    known_ms: i64,
+    changes: usize,
+    starts: usize,
+    held_ms: i64,
+}
+
+#[derive(Default)]
+struct Study {
+    previous: Option<Observation>,
+    frames: usize,
+    intervals: usize,
+    active_ms: i64,
+    changed: usize,
+    channels: [Channel; CHANNELS.len()],
+    air_ms: i64,
+    roll_ms: i64,
+    jump_at: Option<i64>,
+    dodge_lags: Vec<i64>,
+    double_lags: Vec<i64>,
+}
+
+impl Study {
+    fn cut(&mut self) {
+        self.previous = None;
+        self.jump_at = None;
+    }
+
+    fn observe(&mut self, frame: Option<Observation>) {
+        let Some(b) = frame else {
+            self.cut();
+            return;
+        };
+        self.frames += 1;
+        let a = self.previous.take();
+        if let Some(a) = a {
+            let dt = b.at - a.at;
+            let displacement = (a.p[0] - b.p[0])
+                .hypot(a.p[1] - b.p[1])
+                .hypot(a.p[2] - b.p[2]);
+            // No interpolation across sparse samples, duplicate ticks or respawns.
+            if (1..=85).contains(&dt) && displacement <= 80. + 2.6 * dt as f64 {
+                self.pair(&a, &b, dt);
+            } else {
+                self.cut();
+            }
+        }
+        self.previous = Some(b);
+    }
+
+    fn pair(&mut self, a: &Observation, b: &Observation, dt: i64) {
+        self.intervals += 1;
+        self.active_ms += dt;
+        let mut any = false;
+        let mut starts = [false; CHANNELS.len()];
+        let mut timing_known = true;
+        for (i, c) in self.channels.iter_mut().enumerate() {
+            let (Some(from), Some(to)) = (a.values[i], b.values[i]) else {
+                if (JUMP..=DODGE).contains(&i) {
+                    timing_known = false;
+                }
+                continue;
+            };
+            c.observed += 1;
+            c.known_ms += dt;
+            if from != to {
+                any = true;
+                c.changes += 1;
+            }
+            if i >= JUMP && to == 1 {
+                if from == 1 {
+                    c.held_ms += dt;
+                } else {
+                    starts[i] = true;
+                    c.starts += 1;
+                }
+            }
+        }
+        self.changed += usize::from(any);
+        if let (Some(r), Some(s)) = (a.roll, b.roll) {
+            self.air_ms += dt;
+            if r.abs() >= 1. && s.abs() >= 1. && r.signum() == s.signum() {
+                self.roll_ms += dt;
+            }
+        }
+        // Pair only clearly ordered rising edges in the same observed run.
+        // A landing, missing property or simultaneous follow-ups break the pair.
+        if !timing_known || (a.p[2] > 50. && b.p[2] <= 50.) || starts[DOUBLE] && starts[DODGE] {
+            self.jump_at = None;
+        } else if starts[JUMP] {
+            self.jump_at =
+                (b.values[DODGE] == Some(0) && b.values[DOUBLE] == Some(0)).then_some(b.at);
+        } else if (starts[DOUBLE] || starts[DODGE])
+            && let Some(at) = self.jump_at.take()
+            && b.at - at <= 1500
+        {
+            if starts[DOUBLE] {
+                self.double_lags.push(b.at - at);
+            } else {
+                self.dodge_lags.push(b.at - at);
+            }
+        }
+    }
+
+    fn summary(mut self) -> Value {
+        fn timing(values: &mut [i64]) -> Value {
+            values.sort_unstable();
+            let n = values.len();
+            let median = (n != 0).then(|| (values[(n - 1) / 2] + values[n / 2] + 1) / 2);
+            json!({"count":n,"totalMs":values.iter().sum::<i64>(),"medianMs":median})
+        }
+        let mut channels = json!({});
+        for (key, c) in CHANNELS.into_iter().zip(self.channels) {
+            channels[key] = json!({"observed":c.observed,"knownMs":c.known_ms,
+                "changes":c.changes,"starts":c.starts,"heldMs":c.held_ms});
+        }
+        json!({"frames":self.frames,"intervals":self.intervals,"activeMs":self.active_ms,
+            "intervalsChanged":self.changed,"controls":channels,"airMs":self.air_ms,
+            "rollMs":self.roll_ms,"jumpToDodge":timing(&mut self.dodge_lags),
+            "jumpToDoubleJump":timing(&mut self.double_lags)})
+    }
+}
+
 // For synthetic offline players, subtr-actor 3.1.0 encodes MAX - actor as
 // a SplitScreen ID. A synthetic ID alone cannot distinguish a local player
 // from a built-in bot. Require the game's explicit bBot flag on a single
@@ -132,29 +328,14 @@ fn car(view: &dyn ProcessorView, player: &RemoteId, seat: &str, selected: bool) 
         item["facing"] = json!([dx, dy].map(|x| (f64::from(x / length) * 10000.).round() / 10000.));
     }
     if selected {
-        // Replay properties, not raw hardware commands. Missing values are
-        // unknown, and replicated actions can lag contact.
         let mut inputs = serde_json::Map::new();
-        for (key, result) in [
-            ("Throttle", view.get_throttle(player)),
-            ("Steer", view.get_steer(player)),
-        ] {
-            if let Ok(n) = result {
-                inputs.insert(key.to_owned(), json!(n));
+        for (i, value) in controls(view, player).into_iter().enumerate() {
+            if let Some(n) = value {
+                inputs.insert(
+                    CHANNELS[i].to_owned(),
+                    if i < JUMP { json!(n) } else { json!(n != 0) },
+                );
             }
-        }
-        for (key, result) in [
-            ("Jump", view.get_jump_active(player)),
-            ("DoubleJump", view.get_double_jump_active(player)),
-            ("Dodge", view.get_dodge_active(player)),
-            ("Boosting", view.get_boost_active(player)),
-        ] {
-            if let Ok(n) = result {
-                inputs.insert(key.to_owned(), json!(n & 1 != 0));
-            }
-        }
-        if let Ok(active) = view.get_powerslide_active(player) {
-            inputs.insert("Powerslide".to_owned(), json!(active));
         }
         if !inputs.is_empty() {
             item["controls"] = Value::Object(inputs);
@@ -163,7 +344,11 @@ fn car(view: &dyn ProcessorView, player: &RemoteId, seat: &str, selected: bool) 
     Some(item)
 }
 
-fn decode(replay: &boxcars::Replay, owner: Option<&str>) -> Result<Value, &'static str> {
+fn decode(
+    replay: &boxcars::Replay,
+    owner: Option<&str>,
+    study: bool,
+) -> Result<Value, &'static str> {
     let anonymous = owner.is_none();
     let owner = owner.unwrap_or_default();
     let frames = &replay
@@ -228,6 +413,15 @@ fn decode(replay: &boxcars::Replay, owner: Option<&str>) -> Result<Value, &'stat
         && confirmed
         && !ambiguous
         && roster.iter().filter(|p| matches_owner(owner, p)).count() == 1;
+    let mut native = if study {
+        let id = roster
+            .iter()
+            .find(|p| link && matches_owner(owner, p))
+            .ok_or("Could not uniquely match the selected player")?;
+        Some((id, Study::default()))
+    } else {
+        None
+    };
     let seats: Vec<_> = (0..2 * size)
         .map(|i| format!("{}{}", if i < size { "b" } else { "o" }, i % size))
         .collect();
@@ -315,6 +509,9 @@ fn decode(replay: &boxcars::Replay, owner: Option<&str>) -> Result<Value, &'stat
             }
         }
         if !active || !scored.is_empty() {
+            if let Some((_, study)) = &mut native {
+                study.cut();
+            }
             cut = true;
             return next;
         }
@@ -360,8 +557,16 @@ fn decode(replay: &boxcars::Replay, owner: Option<&str>) -> Result<Value, &'stat
                 .enumerate()
                 .any(|(j, p)| v.get_player_is_team_0(p).ok() != Some(j < size))
         {
+            if let Some((_, study)) = &mut native {
+                study.cut();
+            }
             cut = true;
             return next;
+        }
+        // This stream concerns the selected car alone. It is independent of
+        // ball and other car samples and never changes the coaching grid.
+        if let Some((player, study)) = &mut native {
+            study.observe(Observation::read(v, player, now));
         }
         // Save the most recent actual observation at or before each grid tick.
         // Never interpolate through a goal, inactive state or missing body.
@@ -429,13 +634,25 @@ fn decode(replay: &boxcars::Replay, owner: Option<&str>) -> Result<Value, &'stat
     } else {
         report["startedAt"] = json!(epoch);
     }
+    if let Some((_, study)) = native {
+        report["study"] = study.summary();
+        // Many saves finish without the terminal state. False means
+        // unconfirmed, not proof that the player left early.
+        report["study"]["ended"] = json!(ended);
+    }
     Ok(report)
 }
 
 fn run() -> Result<(), &'static str> {
     let mut args = env::args_os().skip(1);
-    let path = PathBuf::from(args.next().ok_or("Expected a saved .replay path")?);
-    let anonymous = path.as_os_str() == "--anonymous-stdin";
+    let first = args.next().ok_or("Expected a saved .replay path")?;
+    let anonymous = first == "--anonymous-stdin";
+    let study = first == "--study";
+    let path = PathBuf::from(if study {
+        args.next().ok_or("Expected a saved .replay path")?
+    } else {
+        first
+    });
     if args.next().is_some()
         || (!anonymous
             && !path
@@ -492,7 +709,7 @@ fn run() -> Result<(), &'static str> {
         }
         previous = frame.time;
     }
-    let summary = decode(&replay, (!anonymous).then_some(owner.as_str()))?;
+    let summary = decode(&replay, (!anonymous).then_some(owner.as_str()), study)?;
     serde_json::to_writer(io::stdout().lock(), &summary).map_err(|_| "Output failed")
 }
 
@@ -511,6 +728,123 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(at: i64, values: Inputs) -> Option<Observation> {
+        Some(Observation {
+            at,
+            p: [0., 0., 17.],
+            values,
+            roll: None,
+        })
+    }
+
+    #[test]
+    fn sample_edges_require_both_ends_and_count_one_interval_for_multiple_changes() {
+        let mut s = Study::default();
+        let mut values = [Some(0); 7];
+        s.observe(sample(0, values));
+        values[0] = Some(128);
+        values[5] = Some(1);
+        s.observe(sample(33, values));
+        s.observe(sample(67, values));
+        values[5] = None;
+        s.observe(sample(100, values));
+        values[5] = Some(0);
+        s.observe(sample(134, values));
+        let report = s.summary();
+        assert_eq!(report["frames"], 5);
+        assert_eq!(report["activeMs"], 134);
+        assert_eq!(report["intervalsChanged"], 1);
+        assert_eq!(
+            report["controls"]["Steer"],
+            json!({
+                "observed":4,"changes":1,"starts":0,"heldMs":0,"knownMs":134
+            })
+        );
+        assert_eq!(
+            report["controls"]["Boosting"],
+            json!({
+                "observed":2,"changes":1,"starts":1,"heldMs":34,"knownMs":67
+            })
+        );
+        assert_eq!(report["jumpToDodge"]["medianMs"], Value::Null);
+    }
+
+    #[test]
+    fn no_edges_across_inactive_missing_displaced_or_sparse_state() {
+        let mut s = Study::default();
+        s.observe(sample(0, [Some(0); 7]));
+        s.cut();
+        s.observe(sample(33, [Some(1); 7]));
+        s.observe(None);
+        s.observe(sample(66, [Some(0); 7]));
+        s.observe(sample(166, [Some(1); 7]));
+        s.observe(sample(166, [Some(0); 7]));
+        let mut moved = sample(199, [Some(1); 7]).unwrap();
+        moved.p[0] = 1700.;
+        s.observe(Some(moved));
+        assert_eq!(s.frames, 6);
+        assert_eq!(s.intervals, 0);
+        assert_eq!(s.changed, 0);
+    }
+
+    #[test]
+    fn only_pairs_an_unambiguous_jump_followed_by_one_known_action() {
+        let mut s = Study::default();
+        for (i, next) in [DODGE, DOUBLE, DODGE, DOUBLE, DODGE]
+            .into_iter()
+            .enumerate()
+        {
+            s.cut();
+            let mut values = [Some(0); 7];
+            s.observe(sample(0, values));
+            values[JUMP] = Some(1);
+            s.observe(sample(33, values));
+            values[JUMP] = Some(0);
+            if i == 2 {
+                values[DOUBLE] = None;
+            }
+            s.observe(sample(66, values));
+            if i == 3 {
+                s.cut();
+            }
+            values[next] = Some(1);
+            if i == 4 {
+                values[DOUBLE] = Some(1);
+            }
+            s.observe(sample(100, values));
+            values[DOUBLE] = Some(1);
+            s.observe(sample(133, values));
+        }
+        let report = s.summary();
+        for key in ["jumpToDoubleJump", "jumpToDodge"] {
+            assert_eq!(report[key], json!({"count":1,"totalMs":67,"medianMs":67}));
+        }
+    }
+
+    #[test]
+    fn body_roll_uses_the_nose_axis_only_above_the_pitch_and_excludes_reversals() {
+        let high = [0., 0., 500.];
+        let q = attitude([0., 0., 0.707, 0.707]).unwrap();
+        assert!(airborne_roll(high, q, [0., 2., 0.]).unwrap() > 1.99);
+        assert!(airborne_roll(high, q, [2., 0., 0.]).unwrap().abs() < 0.001);
+        assert_eq!(airborne_roll([0., 0., 17.], q, [0., 2., 0.]), None);
+        assert_eq!(airborne_roll([4000., 0., 500.], q, [0., 2., 0.]), None);
+        let mut s = Study::default();
+        for (n, roll) in [Some(2.), Some(1.5), Some(-2.), None, Some(-3.)]
+            .into_iter()
+            .enumerate()
+        {
+            s.observe(Some(Observation {
+                at: n as i64 * 33,
+                p: high,
+                values: [None; 7],
+                roll,
+            }));
+        }
+        assert_eq!(s.air_ms, 66);
+        assert_eq!(s.roll_ms, 33);
+    }
 
     #[test]
     fn vertical_attitude_is_normalized_without_guessing_missing_components() {

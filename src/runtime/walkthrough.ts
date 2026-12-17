@@ -9,6 +9,7 @@ import { replayPositionOffset } from "./walkthroughReplayClock";
 import type { MatchSample } from "./walkthroughLearningSamples";
 import { combineSamples, personalize, type LearnedGame } from "./walkthroughLearning";
 import { reviewAlternatives } from "./walkthroughAlternatives";
+import { readStudy } from "./walkthroughStudy";
 import { coachDecisions, illustrateReview } from "./walkthroughDecisionCoach";
 import { livePlayReads, type MotionPredictor } from "./walkthroughPlayForecast";
 import { readProReference } from "./proReplayLibrary";
@@ -557,11 +558,12 @@ async function reviewMatch(pool: Database, guild: string, id: string, audience: 
   // profiles, peer cohorts, validation checks or match totals.
   const tracked = report.standardPitch && data.measured.length && identities.size;
   const reference = tracked ? await readProReference(pool, report.teamSize, +entry.started_at) : undefined;
+  const study = tracked ? await readStudy(report.teamSize, +entry.started_at) : undefined;
   let comparisons = 0;
   let movement: MotionPredictor | undefined;
   const checks = tracked ? reviewAlternatives(history, { ...report, events: data.evidence },
     data.measured, data.samples, reference, audience, () => { comparisons++; },
-    predict => { movement = predict; }) : undefined;
+    predict => { movement = predict; }, study) : undefined;
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);

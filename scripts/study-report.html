@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Gameplay study · Norm</title>
+<style>
+*{box-sizing:border-box}
+:root{--base:#0a1017;--panel:#121d28;--line:#2a394a;--text:#edf4fb;--muted:#acbecf;--mint:#7be8c1;--blue:#83c8ff;--amber:#ffbb76;--violet:#c8b0ff}
+body{margin:0;background:radial-gradient(ellipse 58rem 31rem at 74% -13rem,#19443d,transparent),var(--base);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
+header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+h1,h2,h3,dl,dd,p,figure{margin:0}
+h1{font-size:clamp(28px,3.5vw,43px);line-height:1.22;letter-spacing:-.04em;margin:6px 0}
+h2{font-size:20px;letter-spacing:-.015em;line-height:1.25}
+h3{font-size:16px;line-height:1.3}
+.brand,.label,dt{font-size:11px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.brand{color:var(--mint);display:flex;align-items:center;gap:8px}
+.brand:before{content:"";width:21px;height:13px;background:currentColor;clip-path:polygon(0 100%,20% 0,43% 0,60% 55%,73% 0,100% 0,78% 100%,57% 100%,39% 46%,27% 100%)}
+p,small,footer,.sub{font-size:13px;color:var(--muted)}
+.intro{max-width:785px;font-size:15px}
+.right{text-align:right}
+.inline{gap:7px 14px}
+.right .inline{justify-content:flex-end}
+.mint,.pass{color:var(--mint)}.amber{color:var(--amber)}.blue{color:var(--blue)}
+a{color:var(--mint);text-underline-offset:3px;text-decoration-thickness:1px}
+a:hover{color:white}
+button,select,.button{font:inherit;font-size:14px;font-weight:600;color:var(--text);background:#1b2937;padding:7px 13px;border:1px solid #354b61;border-radius:9px;cursor:pointer;max-width:100%;min-height:38px;text-decoration:none}
+button:disabled{opacity:.45;cursor:default}
+button:enabled:hover,select:hover,.button:hover{border-color:var(--mint)}
+button[aria-pressed=true]{background:#1c413b;color:var(--mint);border-color:var(--mint)}
+button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid var(--mint);outline-offset:3px}
+.tag{font-size:13px;font-weight:650;display:inline-block;padding:4px 10px;border:1px solid var(--line);background:#0e1721;border-radius:7px}
+nav{margin:24px 0 16px;justify-content:space-between}
+nav a{font-size:14px;color:var(--muted)}
+.metrics,.grid,.modes,.pair{display:grid;gap:15px}
+.metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.grid{grid-template-columns:minmax(0,1.65fr) minmax(345px,1fr);margin-top:16px;align-items:start}
+section,.metrics>div,.mode{border:1px solid var(--line);border-radius:15px;background:var(--panel);min-width:0;padding:19px}
+.metrics>div{padding:15px 18px}
+.metrics dd{font-size:28px;font-weight:680;letter-spacing:-.035em}
+.metrics>div:first-child{background:linear-gradient(118deg,#163935,#132530);border-color:#295350}
+section>p,summary+p,details>p{margin:8px 0 12px}
+.block{margin-top:16px;scroll-margin-top:12px}
+.modes{grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr))}
+.mode{padding:15px 16px;background:#0d1620;border-radius:11px}
+.mode h3{font-size:19px}
+.mode p{margin:5px 0 10px}
+.mode .row{gap:5px 10px;padding-top:4px}
+.mode .row:not(:first-child){font-size:14px}
+.mode strong:not(.pass){color:var(--muted);font-size:13px;font-weight:500}
+.pair{grid-template-columns:1fr 1fr;gap:13px 16px}
+.pair dd{font-weight:650;font-size:20px}
+.pair small{display:block}
+.separate{border-top:1px solid var(--line);margin-top:14px;padding-top:13px}
+.separate h3{margin-bottom:10px}
+.bar{height:8px;border-radius:6px;background:#37495b;overflow:hidden;display:flex;margin:10px 0 5px}
+.bar i{background:var(--mint)}.bar i:last-child{background:var(--amber)}
+.quiet{padding:14px;border:1px dashed #3b5269;border-radius:10px;font-size:14px;color:var(--muted)}
+.pattern{padding:14px 0;border-top:1px solid var(--line)}
+.pattern h3{margin:4px 0 5px}
+.pattern .inline{margin-top:8px;font-size:14px}
+.pattern p{font-size:14px}
+.examples{display:flex;flex-wrap:wrap;align-items:center;gap:6px 15px;margin-top:9px}
+.examples a{font-size:14px;font-weight:600}
+.hint{border-left:2px solid var(--blue);padding:6px 11px;margin-top:10px;background:#112433;color:#dcebf7;font-size:14px}
+.log{display:grid;grid-template-columns:1.15fr 1fr 1.05fr 1fr .95fr;gap:10px;align-items:center;border-top:1px solid var(--line);padding:13px 0}
+.log.live{grid-template-columns:1.1fr .9fr 1.2fr 1fr .92fr}
+.log>div{min-width:0}
+.log .sub,.log small{display:block;margin-top:3px}
+.log .button{display:inline-block;text-align:center}
+.log small{font-size:12px}
+.log dt{margin-bottom:3px;letter-spacing:.055em}
+.score{font-weight:650}
+.page{border-top:1px solid var(--line);padding-top:13px}
+details{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600;font-size:14px}
+#notice{padding:10px 13px;margin:14px 0;color:var(--amber);background:#2e251f;border-radius:8px}
+footer{margin:20px 3px;max-width:1030px}
+[hidden]{display:none!important}
+@media(max-width:990px){
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .right{text-align:left}.right .inline{justify-content:flex-start}
+  section{padding:16px}.log,.log.live{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .log>div:first-child{grid-column:span 2}
+}
+@media(max-width:580px){
+  body{font-size:14px}.intro{font-size:14px}
+  main{width:93%;padding:17px 0 30px}
+  section,.mode,.metrics>div{padding:13px}
+  .metrics,.grid,.modes{gap:10px}
+  .metrics dd{font-size:24px}.metrics small{font-size:12px}
+  dt{font-size:10px}.log,.log.live{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:10px}
+  .log .button{font-size:13px;padding:7px 9px}
+  .pair dd{font-size:18px}
+  button,select,.button{padding:7px 10px;font-size:13px}
+  nav{margin:16px 0 12px}
+  .inline{gap:7px 10px}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <div class="brand">Norm &nbsp; / &nbsp; Match lab</div>
+    <h1>Gameplay study</h1>
+    <p class="intro">Watch how the selected car handled repeated situations. Compare its decisions with what followed, then see what held up in other matches.</p>
+  </div>
+  <div class="right">
+    <div class="inline"><span id="enabled" class="tag"></span><button id="refresh">Refresh</button></div>
+    <small id="updated"></small>
+  </div>
+</header>
+<noscript>Enable JavaScript to open this local report.</noscript>
+<p id="notice" role="status" hidden></p>
+<div id="report" hidden>
+  <nav aria-label="Study views">
+    <div id="modes" class="inline" role="group" aria-label="Filter by game mode"></div>
+    <div class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
+  </nav>
+  <dl class="metrics" id="totals" aria-live="polite"></dl>
+  <p id="coverage" style="margin-top:8px"></p>
+  <section id="learning" class="block">
+    <h2>What has passed the tests?</h2>
+    <p>Norm checks each mode on games kept out of training. Movement examples include all cars. Tactical decisions come from the selected car. A passing result can help future walkthroughs on this PC when the updated bot is running and its usual evidence is insufficient.</p>
+    <div id="models" class="modes"></div>
+  </section>
+  <div class="grid">
+    <section id="patterns">
+      <div class="row"><h2>Decisions worth revisiting</h2>
+        <select id="situation" aria-label="Filter decisions by situation">
+          <option value="">Every situation</option><option value="onBall">Room on the ball</option>
+          <option value="pressure">Under pressure</option><option value="teammatePush">Teammate moves up</option>
+          <option value="support">Supporting a teammate</option>
+        </select>
+      </div>
+      <p>Each row groups the same mode, role and action. The first result covers up to three seconds. The longer check follows the same play for up to 15 seconds when available.</p>
+      <div id="decisions"></div>
+      <div class="page row" id="decisionPage"></div>
+      <details><summary>How to read these outcomes</summary><p>The result describes the team’s next opportunities, pressure or scoring. It cannot establish that the selected car caused the result. A neutral outcome has no clear advantage. One game can supply several examples.</p><p>Example times are elapsed replay times. Links appear where a local map is available.</p></details>
+    </section>
+    <section>
+      <h2>Movement and contact</h2>
+      <p>Recorded replay properties show how the car moved. The controller’s calculations and physical button presses are unavailable.</p>
+      <div id="motion"></div>
+    </section>
+  </div>
+  <section id="matches" class="block">
+    <h2>Replay comparisons</h2>
+    <p>Open a map to compare Norm’s forecast with the recorded play. The study keeps six recent maps and retains older summaries. Contact checks distinguish the selected car, a teammate and an opponent. Contested or ambiguous races stay unscored.</p>
+    <div id="replays"></div><div class="row page" id="replayPage"></div>
+  </section>
+  <section id="feeds" class="block">
+    <div class="row"><h2>Companion observations</h2>
+      <select id="source" aria-label="Filter observations by source">
+        <option value="">Every source</option><option value="live">Local live</option><option value="history">Synced history</option>
+      </select>
+    </div>
+    <p>Each row shows the available score and pace for the selected car. A dash means the source did not provide that measurement. Live or historical summaries alone cannot reconstruct a route.</p>
+    <div id="follow" hidden></div>
+    <div id="feedsList"></div><div class="row page" id="livePage"></div>
+  </section>
+  <footer>All times use this PC’s local time. The study follows the selected account and cannot identify who drove. Keep this folder private. Refresh to read the latest saved report.</footer>
+</div>
+</main>
+<script src="study-data.js"></script>
+<script>
+(() => {
+  'use strict';
+  const $=id=>document.getElementById(id);
+  const data=window.STUDY;
+  $('refresh').onclick=()=>location.reload();
+  function notice(text){$('notice').textContent=text;$('notice').hidden=false;}
+  if(!data||!Array.isArray(data.replays)||!Array.isArray(data.live)){
+    notice('The local study data could not be opened. Keep this page beside study-data.js and refresh after the next scan.');
+    return;
+  }
+  const number=Number.isFinite;
+  const fmt=(n,places=0)=>number(n)?n.toLocaleString(undefined,{maximumFractionDigits:places}):'—';
+  const pc=(x,n)=>n>0&&number(x)?fmt(100*x/n,1)+'%':'—';
+  const num=(x,unit,p=0)=>number(x)?fmt(x,p)+unit:'—';
+  const date=v=>v!=null&&number(new Date(v).getTime())?new Date(v).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'medium'}):'Time unknown';
+  const elapsed=t=>Math.floor(t/60000)+':'+String(Math.floor(t/1000)%60).padStart(2,'0');
+  const sum=(list,get)=>list.reduce((n,r)=>{const v=get(r);return n+(number(v)?v:0);},0);
+  const size=r=>Number.isInteger(r.size)&&r.size>=1&&r.size<=8?r.size:0;
+  const format=s=>s?s+'v'+s:'Unknown mode';
+  const el=(tag,text,css)=>{
+    const node=document.createElement(tag);
+    if(text!=null)node.textContent=text;
+    if(css)node.className=css;
+    return node;
+  };
+  const empty=(into,copy)=>into.append(el('p',copy,'quiet'));
+  const list=(id,cls)=>{const n=$(id);n.replaceChildren();if(cls)n.className=cls;return n;};
+  const desc=(name,value,extra,css)=>{
+    const block=el('div');
+    block.append(el('dt',name),el('dd',value,css));
+    if(extra)block.append(el('small',extra));
+    return block;
+  };
+  const detail=r=>Number.isSafeInteger(r.at)&&typeof r.detail==='string'&&/^match-[1-9]\d*\/Comparison\.html$/.test(r.detail);
+  const link=(r,label,t,css)=>{
+    const a=el('a',label,css);
+    a.href=r.detail+'?match='+String(r.at)+(t==null?'':'#t='+t);
+    return a;
+  };
+  const rows=[...data.replays].sort((a,b)=>b.at-a.at);
+  const live=[...data.live].filter(r=>['live','history'].includes(r.source)).sort((a,b)=>Date.parse(b.start)-Date.parse(a.start));
+  const models=Array.isArray(data.models)?data.models:[];
+  const sizes=[...new Set([...rows,...live,...models].map(size))].sort((a,b)=>(a||99)-(b||99));
+  $('enabled').textContent=data.enabled?'Study enabled':'Study paused';
+  $('enabled').classList.add(data.enabled?'mint':'amber');
+  $('updated').textContent='Updated '+date(data.updated);
+  if(data.issues>0)notice('Items that need attention in the latest scan · '+fmt(data.issues));
+  let mode=null;
+  const included=r=>mode==null||size(r)===mode;
+  function page(section,items,limit,render,zero){
+    const into=$(section==='live'?'feedsList':section+'s'),bar=$(section+'Page');
+    const draw=i=>{
+      into.replaceChildren();bar.replaceChildren();
+      bar.hidden=items.length<=limit;
+      if(!items.length){empty(into,zero);return;}
+      const end=Math.min(i+limit,items.length);
+      for(const item of items.slice(i,end))into.append(render(item));
+      if(!bar.hidden){
+        const prev=el('button','Previous'),next=el('button','Next');
+        prev.disabled=i===0;next.disabled=end===items.length;
+        prev.onclick=()=>draw(i-limit);next.onclick=()=>draw(end);
+        bar.append(prev,el('span',fmt(i+1)+'–'+fmt(end)+' of '+fmt(items.length),'sub'),next);
+      }
+    };
+    draw(0);
+  }
+  function showModels(){
+    const into=list('models');
+    for(const m of models.filter(included).sort((a,b)=>size(a)-size(b))){
+      const box=el('article',null,'mode');
+      box.append(el('h3',format(size(m))+' · '+fmt(m.games)+(m.games===1?' game':' games')));
+      box.append(el('p',fmt(m.observations)+' decisions · '+fmt(m.movement)+' movement samples'));
+      for(const [label,ok,pass] of [
+        ['Next few seconds',m.short,'Passed'],['Longer sequence',m.long,'Passed'],
+        ['Movement',m.validatedContexts>0,fmt(m.validatedContexts)+' situations passed']
+      ]){
+        const line=el('div',null,'row');
+        line.append(el('span',label),el('strong',ok?pass:'Pending',ok?'pass':''));
+        box.append(line);
+      }
+      into.append(box);
+    }
+    if(!into.childElementCount)empty(into,mode===4?'4v4 supports car measurements only.':'No eligible learning results in this selection yet.');
+  }
+  const roles={first:'First player',support:'Middle support',last:'Last defender',solo:'Solo'};
+  const scenarios={onBall:'Room on the ball',pressure:'Under pressure',teammatePush:'Teammate moves up',support:'Supporting a teammate'};
+  const actions={keepClose:'Kept the ball close',release:'Played the ball ahead',closeDown:'Closed the gap',hold:'Held the goal side',push:'Moved forward',cover:'Stayed back to cover'};
+  const cues={
+    onBall:'Watch the nearest defender’s turn. Could the car reach its own next touch before the challenge?',
+    pressure:'Watch for a heavy touch. Did the car close the gap while keeping the path to goal covered?',
+    teammatePush:'Pause as the teammate moves up. Who can still get back if the challenge is lost?',
+    support:'Find the passing lane. Could the car turn back in time if the pass was blocked?'
+  };
+  const results=['positive','neutral','negative'];
+  function pattern(g){
+    const {role,scenario,choice}=g;
+    const box=el('article',null,'pattern'),head=el('div',null,'row');
+    head.append(el('span',format(g.size)+' · '+roles[role]+' · '+scenarios[scenario],'label'),
+      el('span',fmt(g.games.size)+(g.games.size===1?' replay':' replays'),'sub'));
+    box.append(head,el('h3',actions[choice]));
+    for(const [key,label] of [['outcome','Early'],['later','Longer']]){
+      const counts=results.map(k=>g.items.filter(x=>x.o[key]===k).length);
+      const total=counts.reduce((a,b)=>a+b,0);
+      if(!total)continue;
+      const line=el('div',null,'inline');
+      line.append(el('strong',label+' · '+fmt(total)));
+      counts.forEach((v,i)=>line.append(el('span',fmt(v)+' '+results[i],['mint','sub','amber'][i])));
+      box.append(line);
+    }
+    box.append(el('p',cues[scenario],'hint'));
+    const links=el('div',null,'examples');
+    for(const key of ['negative','positive','neutral']){
+      const ex=g.items.find(({r,o})=>detail(r)&&o.outcome===key&&Number.isSafeInteger(o.t)&&o.t>=0);
+      if(!ex)continue;
+      const {r,o}=ex;
+      const a=link(r,'View '+key+' · '+elapsed(o.t),o.t,key==='negative'?'amber':'');
+      a.title=date(r.at);links.append(a);
+      if(links.childElementCount===2)break;
+    }
+    if(links.childElementCount)box.append(links);
+    return box;
+  }
+  function showPatterns(){
+    const groups=new Map();
+    for(const r of rows.filter(included)){
+      for(const o of r.tactics||[]){
+        const {choice,scenario,role}=o;
+        if($('situation').value&&scenario!==$('situation').value)continue;
+        if(!Object.hasOwn(actions,choice)||!Object.hasOwn(scenarios,scenario)||!Object.hasOwn(roles,role)||!results.includes(o.outcome))continue;
+        const id=[size(r),scenario,role,choice].join('/');
+        if(!groups.has(id))groups.set(id,{role,scenario,choice,size:size(r),games:new Set(),items:[]});
+        const group=groups.get(id);
+        group.games.add(r);group.items.push({r,o});
+      }
+    }
+    const items=[...groups.values()].sort((a,b)=>b.games.size-a.games.size||b.items.length-a.items.length);
+    page('decision',items,3,pattern,'No decisions with a measurable outcome in this selection.');
+  }
+  function motion(games){
+    const into=list('motion'),native=games.map(g=>g.study).filter(Boolean);
+    if(!native.length){empty(into,'A saved replay is needed to measure motion.');return;}
+    const total=get=>sum(native,get);
+    const boost=total(r=>r.controls?.Boosting?.heldMs),known=total(r=>r.controls?.Boosting?.knownMs);
+    const air=total(r=>r.airMs),roll=total(r=>r.rollMs);
+    const pairs=el('dl',null,'pair');
+    pairs.append(desc('Native frames',fmt(total(r=>r.frames)),fmt(sum(games,r=>r.frames))+' field samples'),
+      desc('Control changes',pc(total(r=>r.intervalsChanged),total(r=>r.intervals)),'of continuous intervals'),
+      desc('Boost held',pc(boost,known),fmt(known/1000,1)+' s observed'),
+      desc('Body roll in flight',pc(roll,air),fmt(air/1000,1)+' s of high flight'));
+    for(const [key,label] of [['jumpToDodge','Jump to dodge'],['jumpToDoubleJump','Jump to second jump']]){
+      const n=total(r=>r[key]?.count);
+      pairs.append(desc(label,n?fmt(total(r=>r[key]?.totalMs)/n)+' ms':'—','Mean of '+fmt(n)+' pairs'));
+    }
+    into.append(pairs);
+    const notes=el('details');
+    notes.append(el('summary','How the car measurements work'),el('p','The study uses each usable replay frame. Norm’s field map samples about eight times per second. A control change counts an interval once, even if several properties changed. Boost must be active at both ends. Missing controls and gaps can hide short inputs.'),
+      el('p','Body roll requires at least one radian per second around the car’s nose axis in the same direction at both ends. Only clear flight 3–18.5 m high away from walls counts. A hit can also rotate the car. Jump timings use consecutive observed flag changes and can include replay delay.'));
+    into.append(notes);
+    const coached=games.filter(r=>r.mechanics);
+    if(!coached.length)return;
+    const cnt=get=>sum(coached,get);
+    const section=el('div',null,'separate'),mechs=el('dl',null,'pair');
+    section.append(el('h3','Mechanics and rotation'));
+    const flight=cnt(r=>r.mechanics.flight),hit=cnt(r=>r.flightsHit);
+    mechs.append(desc('Flights with touch',fmt(hit)+' / '+fmt(flight)),desc('Role changes',fmt(cnt(r=>r.roles))),
+      desc('Carries',fmt(cnt(r=>r.mechanics.carry))),desc('Wall segments',fmt(cnt(r=>r.mechanics.wall))));
+    section.append(mechs);
+    const windows=cnt(r=>r.choices?.windows);
+    if(windows){
+      const near=cnt(r=>r.choices?.near),diff=cnt(r=>r.choices?.different),unclear=cnt(r=>r.choices?.unclear);
+      const line=el('div',null,'bar');
+      for(const n of [near,diff]){
+        const piece=el('i');piece.style.width=(100*n/windows)+'%';line.append(piece);
+      }
+      section.append(el('h3','How the routes compared','separate'),line,
+        el('p',fmt(near)+' similar · '+fmt(diff)+' different · '+fmt(unclear)+' unclear'),
+        el('p','A different route can work. Check the next touch and who covers the goal before judging it.'));
+    }
+    into.append(section);
+  }
+  function field(name,value,extra){
+    const block=el('div');
+    block.append(el('div',name,'label'),el('strong',value));
+    if(extra)block.append(el('small',extra));
+    return block;
+  }
+  function replayRow(r){
+    const row=el('article',null,'log'),c=r.contacts,b=r.ball;
+    row.append(field(format(size(r)),date(r.at),fmt(r.study?.frames)+' native frames'));
+    if(c){
+      row.append(field('Next touch',pc(c.correct,c.samples),fmt(c.correct)+' of '+fmt(c.samples)+' scored races'),
+        field('Timing error',c.samples?num(c.medianErrorMs,' ms'):'—','Median absolute error'),
+        field('Ball error · 1 s',b?.samples?num(b.medianM,' m',3):'—','Median of '+fmt(b?.samples)+' windows'));
+    }else{
+      row.append(field('Changes',fmt(r.study?.intervalsChanged),'Intervals with a change'),
+        field('Boost starts',fmt(r.study?.controls?.Boosting?.starts)),
+        field('Steering changes',fmt(r.study?.controls?.Steer?.changes)));
+    }
+    const action=el('div');
+    action.append(detail(r)?link(r,'Open map ↗',null,'button'):el('small',c?'Summary only':'Car measurements only'));
+    row.append(action);
+    return row;
+  }
+  function feedRow(r){
+    const row=el('article',null,'log live'),partial=r.partial||r.finished===false;
+    const source=r.source==='history'?'Synced history':'Local live';
+    const score=el('div',null,'score');
+    score.append(el('div','Blue · Orange','label'),el('span',fmt(r.blueScore),'blue'),' – ',el('span',fmt(r.orangeScore),'amber'));
+    if(r.scoreSource==='goal-events')score.append(el('small','From goal events'));
+    row.append(field(format(size(r)),date(r.start),source+(partial?' · Partial':'')),score,
+      field('Goals · Shots · Saves',[r.goals,r.shots,r.saves].map(v=>fmt(v)).join(' / '),fmt(r.assists)+' assists · '+fmt(r.touches)+' touches'),
+      field('Mean boost',fmt(r.meanBoost,1),number(r.lowBoostPct)?fmt(r.lowBoostPct,1)+(r.source==='history'?'% of samples below 25':'% of time below 25'):null),
+      field('Mean speed',num(r.meanSpeed,' km/h',1),number(r.ballHits)?fmt(r.ballHits)+' player hit events'+
+        (number(r.highBallHits)?' · '+fmt(r.highBallHits)+' at 3 m or higher':''):null));
+    return row;
+  }
+  function showLive(){
+    const source=$('source').value;
+    const visible=live.filter(r=>included(r)&&(!source||r.source===source));
+    const complete=visible.filter(r=>r.source==='live'&&r.finished&&!r.partial);
+    const follow=list('follow');
+    const repeated=sum(complete,r=>r.slowerTrials)+sum(complete,r=>r.fasterTrials);
+    follow.hidden=!repeated;
+    if(repeated){
+      const measures=el('dl',null,'pair');
+      for(const [kind,label] of [['slower','After taking speed off'],['faster','After adding speed']]){
+        const hits=sum(complete,r=>r[kind+'Repeat']), trials=sum(complete,r=>r[kind+'Trials']);
+        measures.append(desc(label,pc(hits,trials),fmt(hits)+' of '+fmt(trials)+' hits followed by another'));
+      }
+      follow.append(el('h3','Did the player touch the ball again?'),measures,
+        el('p','Completed local captures with at least a 15% change in ball speed and 1.5 seconds of uninterrupted play after the touch. We count another hit by the same player 0.12–1.5 seconds later. Other cars can touch in between. A shot or pass can be the right play even without a second touch.'));
+    }
+    page('live',visible,10,feedRow,'No Companion observations in this selection.');
+  }
+  function render(){
+    for(const button of $('modes').children)button.setAttribute('aria-pressed',String(button.value===String(mode)));
+    const games=rows.filter(included),feeds=live.filter(included);
+    const contacts=sum(games,r=>r.contacts?.samples),correct=sum(games,r=>r.contacts?.correct);
+    list('totals').append(desc('Saved replays',fmt(games.length),'Detailed recording','mint'),
+      desc('Local live',fmt(feeds.filter(r=>r.source==='live').length),'Companion captures'),
+      desc('Synced history',fmt(feeds.filter(r=>r.source==='history').length),'Earlier summaries'),
+      desc('Next touch correct',pc(correct,contacts),fmt(correct)+' of '+fmt(contacts)+' scored races'));
+    $('coverage').textContent='Since '+date(data.since)+' · Sources can cover the same match. Each count stands on its own.';
+    showModels();showPatterns();motion(games);
+    page('replay',games,10,replayRow,'No saved replays in this selection.');
+    showLive();
+  }
+  for(const s of [null,...sizes]){
+    const button=el('button',s===null?'All modes':format(s));
+    button.value=String(s);
+    button.onclick=()=>{mode=s;render();};
+    $('modes').append(button);
+  }
+  $('situation').onchange=showPatterns;
+  $('source').onchange=showLive;
+  render();
+  $('report').hidden=false;
+})();
+</script>
+</body>
+</html>

@@ -147,6 +147,18 @@ This comparison uses the walkthrough rules on a saved standard Soccar replay, wi
 
 Use the mechanics list to jump to a flight, recovery, carry, wall play or turn. The car view shows measured orientation when available. Compare the advice at that instant with the touches and movement that followed. Short inputs between observations can be missed. A dodge signal alone cannot establish which technique the player attempted.
 
+### Studying successive matches on one Windows PC
+
+From the same source checkout, run `npm run review:study -- --watch` while playing to study the selected Companion account. The study reads Companion files and saved replays on this PC. It runs separately from the game and Companion. It cannot tell who is driving or read another program's internal predictions. Normal recordings, stats, sync and personal learning keep working. The study adds no Windows startup entry.
+
+Open `%LOCALAPPDATA%\Norm Replay Study\Study.html` and choose **Refresh** for the latest results. Use `npm run review:study -- --status` to check the process and `npm run review:study -- --stop` to stop it. Run the watch command again after signing out or rebooting. The study starts at local midnight on its first day, remembers that date and stops if you change the selected account. Keep the folder private.
+
+- **Live observations** give a local summary even if Rocket League never saves a replay. The follow-up check compares changes of at least 15% in ball speed with incoming speed at least 10 km/h. It requires 1.5 seconds of uninterrupted observations and counts another hit by this player 0.12–1.5 seconds later. A different car may have touched in between. Unfinished captures remain partial. Companion can remove synced files while the watcher is stopped.
+- **Saved replays** supply the cars, ball and timing for the deeper analysis. Accept any save prompt shown by Rocket League. The reader measures the selected car's control flags and spin on usable replay frames. The map uses about eight observations per second. Only supported Soccar files with a recorded start time and a unique player match can qualify. The study groups repeat saves by start time for the selected account. Six detailed maps rotate as new games arrive. Summaries remain available. Original replays stay in their game folders.
+- **Learning** uses up to 240 recent replay summaries per format for 1v1, 2v2 and 3v3. Movement examples cover the field. Tactical examples track the selected car and separate the next three seconds from the following twelve. The updated bot under the same Windows profile reads `model.json` for walkthroughs. Only games ending before the reviewed game can contribute. Movement and outcome estimates must pass separate tests on newer games and only supplement missing coaching evidence. The study never counts as professional or SSL reference data. 4v4 has car measurements only.
+
+For a single scan, use `npm run review:study -- --once` while the watcher is stopped. On the bot host you can add `--history-home "<bot folder>"` to this one-time command for a read-only lookup of earlier synced live summaries for the selected account using that folder's existing database configuration. The watcher needs no connection to the database. Replay and Companion rows may cover the same game. Only replay evidence enters the separate model.
+
 ## Saved replays and field maps
 
 Live stats record automatically during a match. A full replay also requires Rocket League to save a file. The [Stats API](https://www.rocketleague.com/developer/stats-api) has no command to accept a save prompt. Once the file appears, automatic import can read it without you opening or watching the replay.

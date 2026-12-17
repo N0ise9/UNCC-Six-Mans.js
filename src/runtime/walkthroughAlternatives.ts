@@ -14,6 +14,7 @@ import { reviewSequences } from "./walkthroughSequences";
 import { touchWeights } from "./walkthroughIllustrations";
 import type { TouchReview } from "./walkthroughTouches";
 import type { proReference } from "./walkthroughProReference";
+import type { StudyModel } from "./walkthroughStudy";
 
 type Car = Frame["cars"][number];
 type Scene = NonNullable<ReturnType<typeof roleSituation>>;
@@ -187,15 +188,19 @@ function routes(scene: Scene, before: Frame, sign: number, predictions: Forecast
 }
 
 type OutcomeModel = ReturnType<typeof fitOutcomes>;
-function compareOutcomes(model: OutcomeModel, position: Position, branches: Branch[], long: boolean) {
+function compareOutcomes(model: OutcomeModel, position: Position, branches: Branch[], long: boolean,
+  source = "Across players in this format") {
   const [a, b] = branches.map(branch => branch.choice && model.predict(position, branch.choice));
-  if (!a || !b) return;
+  // Only undefined means neither action has local evidence. A small difference
+  // or an unsupported second action is not a reason to shop for another model.
+  if (!a && !b) return;
+  if (!a || !b) return "";
   const index = Math.abs(a.probabilities[1] - b.probabilities[1]) > Math.abs(a.probabilities[0] - b.probabilities[0])
     ? 1 : 0;
-  if (Math.abs(a.probabilities[index] - b.probabilities[index]) < 0.15) return;
+  if (Math.abs(a.probabilities[index] - b.probabilities[index]) < 0.15) return "";
   const window = long ? "between 3 and 15 seconds" : "in the next three seconds";
   const outcome = index ? "an adverse" : "a favorable";
-  return `Across players in this format, the estimated chance of ${outcome} team outcome ${window} was ` +
+  return `${source}, the estimated chance of ${outcome} team outcome ${window} was ` +
     `${Math.round(100 * a.probabilities[index])}% for “${branches[0].action}” (${a.games} games) and ` +
     `${Math.round(100 * b.probabilities[index])}% for “${branches[1].action}” (${b.games} games). ` +
     "Other differences between those plays could explain the gap.";
@@ -213,7 +218,7 @@ const actions = {
 export function reviewAlternatives(history: LearnedGame[], report: Report, frames: Frame[], current: MatchSample[],
   reference?: Pick<ReturnType<typeof proReference>, "compare" | "forecast">,
   audience: "analytics" | "chat" = "analytics", onBenchmark?: () => void,
-  useMotion?: (predict: ReturnType<typeof fitMotion>["predict"]) => void) {
+  useMotion?: (predict: ReturnType<typeof fitMotion>["predict"]) => void, study?: StudyModel) {
   const groupLabel = audience === "chat" ? "high-level matches" : undefined;
   const { teamSize: size, players, sampleMs, events, suggestions } = report;
   const validation = new Map<string, string>();
@@ -225,7 +230,8 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
     const sample = g.samples.find(s => s.motion?.size === size);
     return sample?.motion ? [sample.motion] : [];
   }));
-  if (motion.metrics.validatedContexts) useMotion?.(motion.predict);
+  if (motion.metrics.validatedContexts || study?.motion.metrics.validatedContexts)
+    useMotion?.((...args) => motion.predict(...args) ?? study?.motion.predict(...args));
   const short = fitOutcomes(games, false), long = fitOutcomes(games, true);
   const { at, linked } = measuredPlay(frames, events, roster, size, sampleMs);
   const indexes = new Map(frames.map((f, i) => [f.t, i]));
@@ -272,8 +278,11 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
       !onField(scene.ball) || !onField(scene.me.p) || !onField(before.ball!) ||
       (note.tactic && ["aerial", "jump", "boostSteal", "demolition"].includes(note.tactic))) continue;
     const predictions: Forecasts = new Map();
+    const fromStudy = new Set<string>();
     for (const car of now.cars) {
-      const forecast = motion.predict(before, now, roster, car.id);
+      const local = motion.predict(before, now, roster, car.id);
+      const forecast = local ?? study?.motion.predict(before, now, roster, car.id);
+      if (!local && forecast) fromStudy.add(car.id);
       if (forecast) predictions.set(car.id, forecast);
     }
     const { ball, team, opponents } = scene;
@@ -289,7 +298,9 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
       insight.forecast = `${subject} may ${estimate.action} over the next second ` +
         `(${Math.min(99, Math.round(estimate.probability * 100))}% estimate).` +
         (estimate.alternative ? ` They could also ${estimate.alternative}.` : "");
-      basis.push("The movement estimate uses earlier matches of this format and the second before this decision.");
+      basis.push(fromStudy.has(focus.id)
+        ? "The movement estimate uses earlier matches of this format from a separate replay study."
+        : "The movement estimate uses earlier matches of this format and the second before this decision.");
       let end = i;
       while (linked[end + 1] && frames[end + 1].t <= note.t + 1000) end++;
       const actual = observedMove(before, now, frames[end], roster, focus.id);
@@ -337,8 +348,14 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
         (scenario === "onBall" ? "They assume two different touch speeds on the same line." :
           "They assume the ball keeps moving on its current line.") +
         " A turn, bounce or new touch can change the result.");
-      const evidence = compareOutcomes(short, position, comparison.branches, false) ??
-        compareOutcomes(long, position, comparison.branches, true);
+      if (fromStudy.size && !fromStudy.has(focus.id))
+        basis.push("The projected paths use some movement estimates from a separate replay study.");
+      const immediate = compareOutcomes(short, position, comparison.branches, false);
+      const later = immediate || compareOutcomes(long, position, comparison.branches, true);
+      const source = "In same-format matches from a separate replay study";
+      const evidence = immediate === undefined && later === undefined && study
+        ? compareOutcomes(study.short, position, comparison.branches, false, source) ||
+          compareOutcomes(study.long, position, comparison.branches, true, source) : later;
       if (evidence) {
         insight.forecast = [insight.forecast, evidence].filter(Boolean).join(" ");
         basis.push("The model compares the same role, situation and action in earlier games of this format. " +
@@ -361,7 +378,9 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
     insight.basis = basis.join(" ");
     note.insight = insight;
     if (extra) additions.push(note);
-    if (predictions.size && motion.validation) validation.set(id, motion.validation);
+    if (fromStudy.has(focus.id) && study?.motion.validation)
+      validation.set(id, "Separate replay study. " + study.motion.validation);
+    else if (predictions.size > fromStudy.size && motion.validation) validation.set(id, motion.validation);
   }
   if (additions.length) {
     reviewSequences(players, frames, events, size, sampleMs, [], additions, false);
