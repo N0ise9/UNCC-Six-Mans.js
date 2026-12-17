@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -32,15 +33,31 @@ function compileReader(project, training) {
 export async function buildTrainingWorker(project) {
   const { build } = await import("esbuild");
   const nodeVersion = fs.readFileSync(path.join(project, ".node-version"), "utf8").trim();
-  const bundle = await build({
+  const options = {
     absWorkingDir: project,
-    entryPoints: ["scripts/training-worker.mjs"],
     bundle: true,
     format: "cjs",
     platform: "node",
     target: "node" + nodeVersion,
     legalComments: "inline",
     write: false,
+  };
+  // Fingerprint the compiled parser and learning dependencies separately
+  // from the inbox scheduler. Unrelated bundling and scheduling changes
+  // must not force a new decode of an entire high-level replay library.
+  const analysis = await build({
+    ...options,
+    stdin: {
+      contents: 'export { importProReplays } from "./scripts/training-import.mjs";' +
+        'export { isTrainingRejection, prepareProReplay } from "./src/runtime/prepareTrainingReplay.ts";',
+      resolveDir: project,
+    },
+  });
+  const model = createHash("sha256").update(analysis.outputFiles[0].contents).digest("hex");
+  const bundle = await build({
+    ...options,
+    define: { NORM_TRAINING_MODEL: JSON.stringify(model) },
+    entryPoints: ["scripts/training-worker.mjs"],
   });
   return bundle.outputFiles[0].text;
 }

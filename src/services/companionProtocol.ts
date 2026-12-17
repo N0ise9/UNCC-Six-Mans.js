@@ -4,6 +4,37 @@ type Rule = (value: unknown) => boolean;
 export const uuid = (v: unknown): v is string =>
   typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
 export const snowflake = (v: unknown): v is string => typeof v === "string" && /^\d{17,20}$/.test(v);
+
+export function parseTrainingRequest(item: string) {
+  const request = /^training\/([1-4])\/(all|pro|ssl|elite)(\/sample)?$/.exec(item);
+  return request ? { sample: !!request[3], size: Number(request[1]), source: request[2] } : null;
+}
+
+// The same bounded catalog key is validated by the relay and the host. Keep the
+// original empty and time.id keys for older browsers and unfiltered requests.
+export function parseWalkthroughCatalog(key: string) {
+  const cursor = /^(?:(\d{1,13})\.([0-9a-f]{32}))?(?:\?(.*))?$/.exec(key);
+  if (!cursor) return null;
+  const [, stamp, id, query] = cursor;
+  const filter = query === undefined ? null :
+    /^day=(\d{4}-\d\d-\d\d|)&size=([1-8]?)&offset=(0|[1-9]\d{0,8})&player=(\d{17,20}|)$/.exec(query);
+  if (query !== undefined && !filter) return null;
+  const [, day, size, start, player] = filter ?? [];
+  const offset = Number(start ?? 0);
+  if (filter && !day && !size && !offset && !player) return null;
+  if (offset && id) return null;
+  if (day && (day.startsWith("0000") || !Number.isFinite(Date.parse(day)) ||
+    new Date(day).toISOString().slice(0, 10) !== day)) return null;
+  return {
+    day: day || null,
+    id: id ?? null,
+    offset,
+    player: player || null,
+    size: size ? Number(size) : null,
+    time: stamp ? new Date(Number(stamp)) : null,
+  };
+}
+
 export const playerId = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9_-]{1,32}\|[A-Za-z0-9_.:-]{1,128}\|\d{1,3}$/.test(v);
 export function normalizeEpicPlayerId(value: unknown): string | undefined {

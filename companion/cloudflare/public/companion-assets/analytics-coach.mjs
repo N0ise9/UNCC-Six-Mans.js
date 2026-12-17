@@ -93,15 +93,6 @@ function opportunityCount(games, topic) {
     "count"
   );
 }
-export function coachPreview(player, period, at) {
-  const games = observed(player, period, at);
-  for (const [kind, title] of Object.entries(types)) {
-    const count = opportunityCount(games, kind);
-    if (count && reviewExamples(games, kind).length)
-      return title + " · " + count + " observed across the reviewed games in this period.";
-  }
-  return "Explore recoveries, first touches and teammate spacing as recordings become available.";
-}
 const withinPitch = (p) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(v) && v >= 0 && v <= 1);
 function drawPitch(label, paths = [], shots = []) {
   const canvas = n("canvas", undefined, "coach-pitch");

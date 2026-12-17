@@ -1,6 +1,6 @@
 import type { WalkthroughCoachFrame as Frame, WalkthroughCoachPlayer as Player } from "./walkthroughCoaching";
 import { fitMotion, type MotionSample } from "./walkthroughForecast";
-import type { Choice, Observation, Scenario } from "./walkthroughLearningSamples";
+import type { Choice, MatchSample, Observation, Scenario } from "./walkthroughLearningSamples";
 import type { DecisionState, Position } from "./walkthroughOutcomes";
 import { validRoleSize } from "./walkthroughRoles";
 import { buildupDistance } from "./walkthroughBuildup";
@@ -13,6 +13,12 @@ export type ProGame = {
   source?: TrainingSource;
   observations: Observation[];
   motion?: MotionSample;
+};
+type ProExample = Pick<Observation, "t" | "role" | "scenario" | "choice"> & {
+  playerId: string;
+  common: Choice;
+  count: number;
+  total: number;
 };
 
 const priority: TrainingSource[] = ["ssl", "elite", "pro"];
@@ -37,6 +43,12 @@ const cues: Record<Choice, [string, string]> = {
 function valid(s?: DecisionState): s is DecisionState {
   return Array.isArray(s) && s.length === 11 && s.every(n => Number.isFinite(n) && Math.abs(n) <= 3) &&
     (s[5] === 0 || s[5] === 1);
+}
+
+function comparable({ role, scenario, state }: Position, size: number) {
+  if (!valid(state) || !Object.hasOwn(choices, scenario)) return false;
+  if (size === 1) return role === "solo" && scenario !== "support" && scenario !== "teammatePush";
+  return role === "first" || role === "last" || (role === "support" && size >= 3);
 }
 
 type Example = Pick<Observation, "choice" | "outcome" | "t" | "buildup"> & {
@@ -70,17 +82,22 @@ function train(games: ProGame[], size: number) {
     }
   }
   for (const [k, group] of groups) if (group.length < 12) groups.delete(k);
-  return { groups, predict: motion.length ? fitMotion(motion).predict : undefined };
+  const fitted = motion.length ? fitMotion(motion) : undefined;
+  return { groups, metrics: fitted?.metrics, predict: fitted?.predict };
 }
 
 // The same role can be played with or without cover. Match that exactly,
 // then check field position, opponent distance and movement using the
 // normalized, pre-decision measurements from decisionState.
+const reversed = (a: number, b: number) => a >= 0.3 && b <= -0.3 || a <= -0.3 && b >= 0.3;
 function closest(examples: Example[], { state, buildup }: Position) {
   let best: Example | undefined, distance = 4;
   for (const o of examples) {
     const s = o.state;
     if (Math.abs(s[0] - state[0]) > 1 || Math.abs(s[3] - state[3]) > 1 || Math.abs(s[8] - state[8]) > 1) continue;
+    // Similar spacing can conceal opposite actions. A closing defender and
+    // one retreating at speed offer very different second-touch windows.
+    if (reversed(s[6], state[6]) || reversed(s[7], state[7]) || reversed(s[8], state[8])) continue;
     let d = buildupDistance(buildup, o.buildup);
     for (let i = 0; i < s.length; i++) d += (s[i] - state[i]) ** 2;
     if (d < distance || d === distance && best && o.t < best.t) {
@@ -123,6 +140,26 @@ function tendency(examples: Example[][], position: Position) {
   return { choice, count: selected.length, total: votes.length };
 }
 
+// Prefer independent agreement, then the clearer split. Show each distinct
+// decision once and alternate matches and contrasts so neither crowds out the
+// other. No outcome from the reviewed game enters this ranking.
+function highlights(points: ProExample[]) {
+  points.sort((a, b) => b.count - a.count || a.total - b.total || a.t - b.t);
+  const seen = new Set<string>(), same: ProExample[] = [], different: ProExample[] = [];
+  for (const point of points) {
+    const k = [point.role, point.scenario, point.choice, point.common].join("/");
+    if (seen.has(k)) continue;
+    seen.add(k);
+    (point.choice === point.common ? same : different).push(point);
+  }
+  const result: ProExample[] = [];
+  for (let i = 0; i < 6 && result.length < 6; i++) {
+    if (same[i]) result.push(same[i]);
+    if (different[i] && result.length < 6) result.push(different[i]);
+  }
+  return result;
+}
+
 export function proReference(games: ProGame[], size: number, startedAt: number) {
   const bySource: Record<TrainingSource, ProGame[]> = { elite: [], pro: [], ssl: [] };
   if (validRoleSize(size) && Number.isFinite(startedAt)) {
@@ -137,10 +174,8 @@ export function proReference(games: ProGame[], size: number, startedAt: number) 
     .map(source => ({ source, ...train(bySource[source], size) }));
 
   function compare(position: Position, allowed?: (choice: Choice) => boolean, groupLabel?: string): string | undefined {
-    const { role, scenario, state } = position;
-    if (!valid(state) || !Object.hasOwn(choices, scenario) || (role === "solo") !== (size === 1) ||
-        (role === "support" && size < 3) || (size === 1 && (scenario === "support" || scenario === "teammatePush")))
-      return;
+    if (!comparable(position, size)) return;
+    const { scenario } = position;
     const group = key(position);
     const teamRead = scenario === "support" || scenario === "teammatePush";
     let pick: { source: TrainingSource; choice: Choice; count: number; total: number } | undefined;
@@ -158,6 +193,33 @@ export function proReference(games: ProGame[], size: number, startedAt: number) 
       `similar ${size}v${size} plays. ${cue}`;
   }
 
+  function proExamples(players: Player[], samples: MatchSample[]): ProExample[] {
+    // Other coaching can use ranked groups. A pro comparison must stand on
+    // its own and can never fill missing support with ranked examples.
+    const groups = models.find(m => m.source === "pro")?.groups;
+    if (!groups?.size) return [];
+    const linked = new Set(players.filter(p => p.linked && p.tracked !== false && p.team != null).map(p => p.id));
+    const points: ProExample[] = [];
+    for (const { playerId, observations } of samples) {
+      if (!linked.delete(playerId)) continue;
+      const candidates: ProExample[] = [];
+      for (const { t, role, scenario, choice, state, buildup } of observations) {
+        if (!state || !Number.isFinite(t) || t < 0) continue;
+        const position = { buildup, role, scenario, state };
+        if (!comparable(position, size) || !choices[scenario].includes(choice)) continue;
+        const games = groups.get(key(position));
+        // Only pre-decision measurements enter matching. The observed first
+        // beat is reported next to the historical action after voting.
+        const vote = games && tendency(games, position);
+        if (vote) candidates.push({
+          choice, common: vote.choice, count: vote.count, playerId, role, scenario, t, total: vote.total,
+        });
+      }
+      points.push(...highlights(candidates));
+    }
+    return points.sort((a, b) => a.t - b.t);
+  }
+
   function forecast(before: Frame, now: Frame, roster: ReadonlyMap<string, Player>, id: string,
     groupLabel?: string): string | undefined {
     for (const model of models) {
@@ -166,5 +228,14 @@ export function proReference(games: ProGame[], size: number, startedAt: number) 
         `${move.action} over the next second.`;
     }
   }
-  return { compare, forecast };
+  // Report only decisions retained after the per-format and minimum-game
+  // checks. Movement fitting and held-out testing are disjoint within a source.
+  const usage = { decisions: 0, fitted: 0, heldOut: 0, sampled: 0 };
+  for (const model of models) {
+    usage.sampled += bySource[model.source].length;
+    usage.fitted += model.metrics?.trainingGames ?? 0;
+    usage.heldOut += model.metrics?.validationGames ?? 0;
+    for (const group of model.groups.values()) for (const game of group) usage.decisions += game.length;
+  }
+  return { compare, forecast, proExamples, usage };
 }

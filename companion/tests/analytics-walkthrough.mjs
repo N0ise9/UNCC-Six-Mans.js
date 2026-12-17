@@ -9,6 +9,9 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
   const {buildWalkthroughPage,buildWalkthroughMatch,readCoachingMatch} = walkthrough;
   const db = await pool.connect(), guild = "walkthrough-test";
   const members = [randomUUID(),randomUUID()], captures = members.map(()=>randomUUID());
+  const discord = ["700000000000000008","700000000000000009"];
+  const search = ({day="",size="",player="",offset=0},cursor="") =>
+    buildWalkthroughPage(db,guild,`${cursor}?day=${day}&size=${size}&offset=${offset}&player=${player}`);
   const shared = "c".repeat(64), base = Date.UTC(2026,10,1,5,30);
   const at = (s,shift=0)=>new Date(base+shift+1000*s).toISOString();
   const xyz = (x,y,z)=>({X:x,Y:y,Z:z});
@@ -17,7 +20,7 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
     await db.query("BEGIN");
     for (let i=0;i<2;i++) {
       await db.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link,discord_username)
-        VALUES ($1,$2,$3,$4,$5,$6)`,[members[i],guild,"walk-snow-"+i,"walk-platform-"+i,randomUUID(),["atlas","nova"][i]]);
+        VALUES ($1,$2,$3,$4,$5,$6)`,[members[i],guild,discord[i],"walk-platform-"+i,randomUUID(),["atlas","nova"][i]]);
       const shift = i*1800000;
       await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)
         VALUES($1,$2,$3,'{}',$4)`,[members[i],captures[i],at(0,shift),{arena:"Stadium_P",durationMs:9000,sharedGame:shared}]);
@@ -46,6 +49,10 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
     const {matches} = await buildWalkthroughPage(db,guild);
     assert.equal(matches.length,3,"Shared replays merge and context-only and legacy-only captures remain selectable");
     const header = matches.find(g=>g.source==="both");
+    assert.deepEqual((await search({day:"2026-11-01",size:1,player:discord[1]})).matches,[header],
+      "Filter complete merged games by an exact linked player and Eastern date");
+    assert.equal((await search({size:3})).total,0);
+    assert.equal((await search({day:"2026-10-31"})).total,0);
     assert.equal(header.durationMs,17000,"Both clocks keep the longest common lead-in plus the recorded game");
     assert.equal(header.startedAt,at(-8));
     const detail = await buildWalkthroughMatch(db,guild,header.id);
@@ -122,7 +129,7 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
     assert.equal((await buildWalkthroughMatch(db,guild,header.id)).teamSize,null);
     const series="123456789012345678", game="z-first";
     await db.query(`INSERT INTO norm_stats.gameplay_series(guild_id,series_id,match_id,opened_at,team_size,expected)
-      VALUES ($1,$2,'series',$3,1,$4)`,[guild,series,at(300),["walk-snow-0","walk-snow-1"]]);
+      VALUES ($1,$2,'series',$3,1,$4)`,[guild,series,at(300),discord]);
     await db.query(`INSERT INTO norm_stats.gameplay_games(guild_id,series_id,game_key,started_at,last_at,live,replay,complete,team_scores)
       VALUES($1,$2,$3,$4,$5,true,false,true,'{}')`,[guild,series,game,at(300),at(310)]);
     for (const [i,member] of members.entries()) {
@@ -133,6 +140,7 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
         {TeamNum:i,Location:xyz(350,i*600,22)},{Arena:"Stadium_P",BallLocation:xyz(0,80,135)}]);
     }
     const selected=(await buildWalkthroughPage(db,guild)).matches.find(m=>m.source==="series");
+    assert.deepEqual((await search({size:1,player:discord[1]})).matches,[selected],"Search includes linked series players");
     const seriesDetail=await buildWalkthroughMatch(db,guild,selected.id);
     assert.deepEqual([selected.teamSize,seriesDetail.teamSize],[1,1]);
     assert.deepEqual(seriesDetail.players.map(p=>[p.name,p.team,p.linked]),[["atlas",0,true],["nova",1,true]]);
@@ -146,19 +154,20 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
       SELECT guild_id,series_id,'a-second',slot,reporter,source,$3,$3,data,game
       FROM norm_stats.gameplay_player_frames WHERE guild_id=$1 AND series_id=$2 AND game_key=$4`,
       [guild,series,at(321),game]);
-    const firstGame=await readCoachingMatch(db,guild,"walk-snow-0",{seriesGame:1});
+    const firstGame=await readCoachingMatch(db,guild,discord[0],{seriesGame:1});
     assert.deepEqual([firstGame.source,firstGame.startedAt],["series",at(300)]);
     const options={seriesPostId:series,seriesGame:2};
-    const secondGame=await readCoachingMatch(db,guild,"walk-snow-1",options);
+    const secondGame=await readCoachingMatch(db,guild,discord[1],options);
     assert.equal(secondGame.startedAt,at(320));
     const { readSeriesGameplay } = createRequire(import.meta.url)("../../src/runtime/analyticsSeriesGameplay.ts");
-    const summary=()=>readSeriesGameplay(db,guild,at(340),{post:series,members:["walk-snow-1"]});
+    const summary=()=>readSeriesGameplay(db,guild,at(340),{post:series,members:[discord[1]]});
     assert.deepEqual((await summary())[0].games.map(g=>g.started),[firstGame.startedAt,secondGame.startedAt]);
-    assert.equal(await readCoachingMatch(db,guild,"walk-snow-1",{...options,seriesGame:3}),null);
+    assert.equal(await readCoachingMatch(db,guild,discord[1],{...options,seriesGame:3}),null);
     assert.equal(await readCoachingMatch(db,guild,"not-on-roster",options),null);
-    assert.equal(await readCoachingMatch(db,"neighbour-server","walk-snow-0",options),null);
+    assert.equal(await readCoachingMatch(db,"neighbour-server",discord[0],options),null);
     await db.query("UPDATE norm_stats.gameplay_series SET withdrawn=true WHERE guild_id=$1 AND series_id=$2",[guild,series]);
-    assert.equal(await readCoachingMatch(db,guild,"walk-snow-1",options),null,"Withdrawing the series also removes chat access");
+    assert.equal(await readCoachingMatch(db,guild,discord[1],options),null,"Withdrawing the series also removes chat access");
+    assert.equal((await search({size:1,player:discord[1]})).total,0,"Search excludes withdrawn series");
     assert.deepEqual(await summary(),[],"Series totals and coaching must honor the same withdrawal");
     assert.ok(!(await buildWalkthroughPage(db,guild)).matches.some(m=>m.id===selected.id));
     assert.equal(await buildWalkthroughMatch(db,guild,selected.id),null);
@@ -169,7 +178,21 @@ export async function testWalkthrough(pool, walkthrough, indexContext) {
     assert.equal(firstPage.matches.length,40);
     assert.equal(secondPage.nextCursor,null);
     assert.equal(new Set([...firstPage.matches,...secondPage.matches].map(m=>m.id)).size,48);
+    assert.equal(firstPage.total,48);
+    assert.deepEqual(await search({offset:40}),secondPage,"Jumping to page 2 preserves tie ordering and all 48 matches");
+    assert.deepEqual(await search({offset:80}),{matches:[],nextCursor:null,total:48});
+    assert.deepEqual(await search({player:discord[0]},firstPage.nextCursor),secondPage);
+
+    for (const [day,start,end] of [["2026-11-01","2026-11-01T04:00Z","2026-11-02T05:00Z"],
+      ["2026-03-08","2026-03-08T05:00Z","2026-03-09T04:00Z"]]) {
+      const times=[Date.parse(start)-1,Date.parse(start),Date.parse(end)-1,Date.parse(end)].map(ms=>new Date(ms).toISOString());
+      await db.query(`INSERT INTO norm_stats.replay_summaries(member_id,capture,started_at,scoreboard,context)
+        SELECT $1,gen_random_uuid(),t,'{}','{"blue":4,"orange":4}' FROM unnest($2::timestamptz[]) t`,[members[0],times]);
+      const page=await search({day,size:4});
+      assert.deepEqual(page.matches.map(m=>m.startedAt),[times[2],times[1]],"Use exact Eastern day across DST changes");
+    }
     await db.query("UPDATE norm_stats.members SET link=NULL WHERE id=$1",[members[1]]);
+    assert.equal((await search({player:discord[1]})).total,0,"Withdrawn recorder cannot select a shared game");
     const unlinked=await buildWalkthroughMatch(db,guild,header.id);
     assert.ok(!unlinked.players.some(p=>p.name==="nova"));
     assert.equal(unlinked.touchQuality.length,1,"Withdrawing a pairing also withdraws that player's touch grades");

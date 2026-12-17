@@ -19,12 +19,14 @@ const preview={point:{playerId:"me"},option:{
 }};
 
 // Record canvas commands without requiring a browser, GPU or system fonts.
-function draw({time=1000,clip=game,overlay,camera,width=530,roster=players}={}) {
-  const strokes=[],labels=[],noop=()=>{};
+function draw({time=1000,clip=game,overlay,camera,width=530,height=Math.round(width/1.53),roster=players}={}) {
+  const strokes=[],labels=[],dots=[],cars=[],noop=()=>{};
   const context={
     setTransform:noop,clearRect:noop,save:noop,restore:noop,clip:noop,
     beginPath:noop,moveTo:noop,lineTo:noop,closePath:noop,fill:noop,
-    arc:noop,rect:noop,ellipse:noop,fillRect:noop,
+    arc(x,y,r){dots.push({x,y,r});},
+    rect(x,y,w,h){cars.push({x:x+w/2,y:y+h/2,w});},
+    ellipse:noop,fillRect:noop,
     setLineDash(v){this.dash=v;},
     stroke(){strokes.push({color:this.strokeStyle,dashed:!!this.dash?.length,width:this.lineWidth});},
     measureText(value){return {width:value.length*6};},
@@ -33,12 +35,38 @@ function draw({time=1000,clip=game,overlay,camera,width=530,roster=players}={}) 
       labels.push(value);
     },
   };
-  const canvas={clientWidth:width,clientHeight:Math.round(width/1.53),getContext:()=>context};
+  const canvas={clientWidth:width,clientHeight:height,getContext:()=>context};
   const current=observedFrame(clip.frames,time,roster,clip.sampleMs);
   paintField(canvas,camera,clip,roster,current,time,overlay,"me");
   const trails=strokes.filter(s=>s.width===2.2 && !s.dashed);
-  return {labels,trails,dashes:new Set(strokes.filter(s=>s.dashed).map(s=>s.color))};
+  return {labels,trails,dots,cars,font:context.font,dashes:new Set(strokes.filter(s=>s.dashed).map(s=>s.color))};
 }
+
+test("portrait overhead uses the long edge for the goals and enlarges the same recorded play",()=>{
+  const clip={...game,frames:[{t:1000,ball:[0,6000,93],cars:[{id:"me",p:[0,-6000,17]}]}]};
+  const small=draw({clip,width:332,height:236}),phone=draw({clip,width:332,height:460});
+  const desktop=draw({clip,width:980,height:534});
+  assert.equal(small.dots[0].y,small.cars[0].y);
+  assert.equal(phone.dots[0].x,phone.cars[0].x);
+  assert.ok(phone.cars[0].y-phone.dots[0].y>1.3*(small.dots[0].x-small.cars[0].x));
+  assert.ok(desktop.cars[0].w>small.cars[0].w && desktop.dots[0].r>small.dots[0].r);
+  assert.ok(parseInt(desktop.font.split(" ")[1])>parseInt(small.font.split(" ")[1]));
+});
+
+test("the 3D camera fits the goals and aerials at different viewport sizes and orbits",()=>{
+  const ends=[[-892,6000,642],[892,-6000,0],[4096,3968,2044],[-4096,-3968,2044],[2944,-5120,2044]];
+  for (const [width,height] of [[320,225],[344,362],[535,390],[962,454]]) {
+    const camera=defaultCamera();
+    for (const [dx,dy] of [[0,0],[130,60],[-420,-145]]) {
+      rotateCamera(camera,dx,dy);
+      for (const ball of ends) {
+        const clip={...game,frames:[{t:1000,ball,cars:[]}]};
+        const [{x,y,r}]=draw({clip,camera,width,height}).dots;
+        assert.ok(x>=r && y>=r && x+r<=width && y+r<=height);
+      }
+    }
+  }
+});
 
 test("both maps separate the proposed car and ball, including the paused contact time",()=>{
   for (const width of [310,530]) for (const camera of [null,frameCamera(preview)]) {

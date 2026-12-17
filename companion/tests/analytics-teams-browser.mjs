@@ -87,9 +87,12 @@ const seriesGameplay = [{id:"active",opened:reviewedAt,closed:null,teamSize:2,
       ...(i===0 ? [{slot:2,scoreboard:{Shots:1}}] : [])]
   }))}];
 const snapshot = { version:1,walkthrough:true,guild:{id:"guild",name:"Fixture server"},playerCount:players.length,seriesGameplay,seriesCount:1,
+  training:["ssl","elite","pro"].map((source,i)=>({size:2,source,matches:(i+1)*20,durationMs:3600000,recent:4,
+    latest:"2026-12-01T12:00:00Z"})),
   generatedAt:"2026-12-08T12:00:00Z",players };
 const refreshed = structuredClone(snapshot);
 delete refreshed.walkthrough;
+delete refreshed.training;
 refreshed.generatedAt = "2026-12-08T12:06:00Z";
 refreshed.players[0].styles.all.lowBoostPercent = 55;
 refreshed.players[0].styles.all.boostAverage = 30;
@@ -138,6 +141,9 @@ function coachedMatch() {
   });
   carry.insight={alternatives:carry.options.map(o=>({action:o.label,detail:o.outcome})),forecast:"An opponent may turn back."};
   return {...recordings[6],frames,sampleMs:1000,standardPitch:true,pads:[],events:[{t:51000,label:"Shot",playerId:"one"}],
+    training:{sampled:72,comparisons:3,fitted:48,heldOut:24,decisions:145},
+    proExamples:[{t:22000,playerId:"one",role:"first",scenario:"onBall",choice:"release",common:"keepClose",count:14,total:17},
+      {t:36000,playerId:"one",role:"first",scenario:"onBall",choice:"keepClose",common:"keepClose",count:18,total:22}],
     players:[{id:"one",name:"Finisher",team:0,linked:true},{id:"two",name:"Keeper",team:0,linked:true},
       {id:"near",team:1,linked:false},{id:"far",team:1,linked:false}],
     suggestions:[marker(22000,"Turn upfield"),carry],
@@ -147,6 +153,15 @@ function coachedMatch() {
 }
 
 function walkthroughFixture(item) {
+  if (["training/2/all","training/2/pro","training/2/pro/sample"].includes(item)) return {
+    games:item==="training/2/all" ? 120 : 60,oldest:item.endsWith("/sample") ? "2024-12-12" : "2025-11-06",newest:"2026-05-18",
+    decisions:[1,2].map(half=>({half,role:"first",situation:"onBall",action:"keepClose",plays:20,
+      matches:12,positive:12,negative:1,covered:4,followed:10,later:7})),
+    movements:[{half:1,direction:2,pressure:true,plays:64}]};
+  if (item==="catalog/?day=&size=&offset=0&player=1") return {matches:[recordings[0]],total:126};
+  if (item==="catalog/?day=&size=&offset=80&player=1") return {matches:[recordings[2]],total:126};
+  if (item==="catalog/?day=2026-05-08&size=2&offset=0&player=1") return {matches:[recordings[6]],total:1};
+  if (item==="catalog/?day=2026-05-08&size=3&offset=0&player=1") return {matches:[],total:0};
   if (item==="catalog/") return {matches:recordings.slice(0,1),nextCursor:"more"};
   if (item==="catalog/more") return {matches:recordings.slice(1),nextCursor:null};
   if (item==="game/coached") return coachedMatch();
@@ -286,7 +301,7 @@ async function check(expectedTeams) {
     const waitForWalk = ready => new Promise(resolve=>{
       if (ready()) return resolve();
       const obs=new MutationObserver(()=>{if(ready()){obs.disconnect();resolve();}});
-      obs.observe(byId("walkthrough"),{attributes:true,childList:true,characterData:true,subtree:true});
+      obs.observe(byId("dashboard"),{attributes:true,childList:true,characterData:true,subtree:true});
     });
     await waitForWalk(()=>!walk("game").hidden);
     const sideBySide=innerWidth>1100, narrowCoach=sideBySide || innerWidth<=700;
@@ -553,6 +568,16 @@ async function check(expectedTeams) {
     const fields=[walk("top"),walk("3d")].map(el=>el.getBoundingClientRect());
     verify((innerWidth<700 ? fields[0].bottom<=fields[1].top : fields[0].right<=fields[1].left) &&
       document.documentElement.scrollWidth<=innerWidth,"two fields are adjacent on desktop and stack on mobile");
+    const mapMode=name=>byId("walk-fields").querySelector('[data-map-view="'+name+'"]');
+    const timeBefore=walk("seek").value;
+    for (const [index,id] of ["top","3d"].entries()) {
+      mapMode(id).click();
+      const rect=walk(id).getBoundingClientRect();
+      verify(rect.width*rect.height>fields[index].width*fields[index].height &&
+        mapMode(id).getAttribute("aria-pressed")==="true" && walk("seek").value===timeBefore &&
+        walk(id==="top" ? "3d":"top").closest("figure").hidden,"focus mode enlarges "+id+" and keeps the playhead");
+    }
+    mapMode("both").click();
     change(walk("match"),"doubles");await waitForWalk(()=>!walk("game").hidden);
     walk("coach-marks").querySelector("button").click();
     verify(walk("match").selectedOptions[0].text.startsWith("2v2") && walk("format").textContent==="2v2" &&
@@ -689,6 +714,52 @@ async function check(expectedTeams) {
     verify(!walk("action").textContent && !walk("observed").textContent && !walk("history-note").textContent &&
       !walk("options").childElementCount && !walk("coach-marks").childElementCount && walk("film").hidden,
       "switching player clears personalized text and map actions together");
+    verify(!walk("pros-list").querySelector("button"),"pro links are specific to the selected player");
+    change(walk("report-player"),"one");
+    walk("pros").open=true;
+    const examples=walk("pros-list").querySelectorAll("button");
+    verify(examples.length===2 && examples[0].textContent.includes("Different") && examples[1].textContent.includes("Same"),
+      "show both agreements and differences in the professional sample");
+    examples[1].click();
+    verify(walk("seek").value==="36000" && walk("coach-note").textContent.includes("18 of 22"),"same choice opens at the correct timestamp");
+    document.querySelector('[data-view="training"]').click();
+    await waitForWalk(()=>!byId("training-detail").hidden);
+    const training=id=>byId("training-"+id);
+    verify(training("totals").textContent.includes("120") && training("moves").textContent.includes("64") &&
+      training("actions").textContent.includes("70% favorable later") && training("usage").textContent.includes("145") &&
+      byId("player").closest(".filters").hidden && document.documentElement.scrollWidth<=innerWidth,
+      "training separates all accepted matches from the last walkthrough, with no profile filters or overflow");
+    change(training("source"),"pro");
+    await waitForWalk(()=>!training("detail").hidden);
+    verify(training("cohort").textContent.includes("60 accepted matches"),"pro group has a separate breakdown");
+    change(training("sample"),"sample");
+    await waitForWalk(()=>!training("detail").hidden);
+    verify(training("cohort").textContent.includes("2024-12-12"),"a whole-library sample can reach older games");
+    change(training("role"),"last");
+    verify(training("actions").textContent.includes("No measured decisions"),"roles with no data do not inherit first player actions");
+    change(training("size"),"1");
+    verify(training("loading").textContent.includes("No games") && training("detail").hidden,"empty mode has no stale chart");
+    training("usage").querySelector("button").click();
+    verify(!byId("walkthrough").hidden && walk("seek").value==="22000" && walk("coach-note").textContent.includes("14 of 17") &&
+      walk("coach-note").textContent.includes("played the ball ahead"),"training example reopens the selected decision in the original match");
+    document.querySelector('[data-view="overview"]').click();
+    document.querySelector('.filters [data-walkthrough-link="player"]').click();
+    await waitForWalk(()=>!walk("game").hidden && !walk("find").disabled);
+    walk("find").click();
+    verify(walk("library").open && walk("player").value==="1" && walk("page").max==="4" &&
+      walk("library").scrollWidth<=walk("library").clientWidth,"dialog opens with the linked profile and a direct page jump");
+    walk("page").value="3";walk("page-controls").requestSubmit();
+    await waitForWalk(()=>walk("results-status").textContent.includes("81–81"));
+    verify(walk("match").value==="winter" && walk("results").textContent.includes("Jun"),"browsing a distant page preserves playback");
+    walk("day").value="2026-05-08";walk("size").value="3";walk("search").requestSubmit();
+    await waitForWalk(()=>walk("results-status").textContent.includes("No matches"));
+    verify(!walk("results").childElementCount,"no stale matches on an empty day");
+    walk("size").value="2";walk("search").requestSubmit();
+    await waitForWalk(()=>walk("results").querySelector("button"));
+    verify(walk("results").textContent.includes("May 8") && walk("page-controls").hidden,"search uses Eastern calendar day");
+    walk("results").querySelector("button").click();
+    await waitForWalk(()=>!walk("game").hidden);
+    verify(!walk("library").open && walk("match").value==="coached","open selected recording without loading intermediate pages");
     document.querySelector('[data-view="series"]').click();
     verify(byId("series-select").options.length===2 && byId("series-status").textContent.includes("2 recognized games"),"server series and historical reviews");
     verify(byId("series-scoreboards").textContent.includes("Orange team") && byId("series-scoreboards").textContent.includes("Keeper"),"show both rosters from one recording");
@@ -715,7 +786,8 @@ async function check(expectedTeams) {
     change(byId("series-select"),"active");
     document.querySelector('[data-view="overview"]').click();
     change(byId("player"),"1"); change(byId("peer"),"2");
-    byId("open-coaching").click();
+    verify(!byId("overview").textContent.includes("Show me three plays") && !byId("coach-preview"),"overview omits the old coaching banner");
+    document.querySelector('[data-view="coaching"]').click();
     verify(!byId("coaching").hidden && byId("coach-plays").querySelectorAll("canvas").length===3,"review a real field path for three distinct plays");
     verify(byId("coach-plays").textContent.includes("took 7 seconds") && byId("coach-plays").textContent.includes("took 1 second"),"include a faster recovery alongside slower examples");
     verify(byId("coach-findings").textContent.includes("100% (1/1)"),"shots with unknown outcomes excluded from conversion");

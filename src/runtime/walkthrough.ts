@@ -1,7 +1,7 @@
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { Pool } from "pg";
-import type { PlayerContext } from "../services/companionProtocol";
+import { parseWalkthroughCatalog, type PlayerContext } from "../services/companionProtocol";
 import type { CoachEvent, CoachFrame } from "./analyticsCoachIndex";
 import { WalkthroughTimeline } from "./walkthroughTimeline";
 import { liveClockOffset, matchPhases } from "./walkthroughLiveClock";
@@ -130,27 +130,47 @@ const publicEntry = (r: CatalogEntry) => ({
   startedAt: r.started_at.toISOString(),
   teamSize: r.team_size,
 });
-export async function buildWalkthroughPage(pool: Database, guild: string, cursor: string | null = null) {
-  let time: Date | null = null,
-    id: string | null = null;
-  if (cursor) {
-    const m = /^(\d{1,13})\.([0-9a-f]{32})$/.exec(cursor);
-    if (!m) return { matches: [], nextCursor: null };
-    time = new Date(Number(m[1]));
-    id = m[2];
-  }
-  const { rows } = await pool.query<CatalogEntry>(
-    catalog +
-      `
-    SELECT * FROM catalog WHERE ($2::timestamptz IS NULL OR (started_at,id)<($2::timestamptz,$3::text))
-    ORDER BY started_at DESC,id DESC LIMIT $4`,
-    [guild, time, id, pageSize + 1]
+export async function buildWalkthroughPage(pool: Database, guild: string, key: string | null = null) {
+  const filter = parseWalkthroughCatalog(key ?? "");
+  if (!filter) return { matches: [], nextCursor: null };
+  const { time, id, day, player, size, offset } = filter;
+  // Resolve each match before filtering. Different perspectives can cross
+  // midnight, and selecting one member must not discard the other perspectives.
+  // Joining the count to the page keeps totals correct even after a withdrawal
+  // empties the last page between requests. No frames or replay blobs are read.
+  const { rows } = await pool.query<CatalogEntry & { total: number }>(
+    catalog + `,
+    target AS (
+      SELECT id,link FROM members WHERE discord_id=$7
+    ), matches AS MATERIALIZED (
+      SELECT * FROM catalog WHERE
+        ($5::date IS NULL OR (started_at >= ($5::date::timestamp AT TIME ZONE 'America/New_York')
+          AND started_at < (($5::date + 1)::timestamp AT TIME ZONE 'America/New_York')))
+        AND ($6::int IS NULL OR team_size=$6)
+        AND ($7::text IS NULL OR id IN (
+          SELECT p.id FROM personal p JOIN target m ON m.id=p.member_id
+          UNION ALL
+          SELECT p.id FROM personal p JOIN norm_stats.walkthrough_players w
+            ON w.recorder=p.member_id AND w.capture=p.capture
+          JOIN target m ON m.id=w.subject AND m.link=w.grant_link
+          UNION ALL
+          SELECT a.id FROM authorized_series a JOIN norm_stats.gameplay_roster r USING(guild_id,series_id)
+          JOIN target m ON m.id=r.member_id AND m.link=r.link
+        ))
+    ), page AS (
+      SELECT * FROM matches WHERE ($2::timestamptz IS NULL OR (started_at,id)<($2::timestamptz,$3::text))
+      ORDER BY started_at DESC,id DESC LIMIT $4 OFFSET $8
+    )
+    SELECT page.*,counts.total FROM (SELECT count(*)::int AS total FROM matches) counts
+    LEFT JOIN page ON true ORDER BY page.started_at DESC,page.id DESC`,
+    [guild, time, id, pageSize + 1, day, size, player, offset]
   );
-  const page = rows.slice(0, pageSize),
+  const page = rows[0]?.id ? rows.slice(0, pageSize) : [],
     last = page.at(-1);
   return {
     matches: page.map(publicEntry),
     nextCursor: rows.length > pageSize && last ? last.started_at.getTime() + "." + last.id : null,
+    total: rows[0]?.total ?? 0,
   };
 }
 
@@ -536,15 +556,23 @@ async function reviewMatch(pool: Database, guild: string, id: string, audience: 
   // profiles, peer cohorts, validation checks or match totals.
   const tracked = report.standardPitch && data.measured.length && identities.size;
   const reference = tracked ? await readProReference(pool, report.teamSize, +entry.started_at) : undefined;
+  let comparisons = 0;
   const checks = tracked ? reviewAlternatives(history, { ...report, events: data.evidence },
-    data.measured, data.samples, reference, audience) : undefined;
+    data.measured, data.samples, reference, audience, () => { comparisons++; }) : undefined;
   const learning = supported && report.teamSize && report.teamSize <= 4
     ? personalize(history, data.samples, identities, report.suggestions, pending) : [];
   for (const review of learning) review.validation = checks?.get(review.playerId);
   if (tracked && audience === "analytics") illustrateReview(report, data.measured, data.evidence);
   else if (tracked) coachDecisions(report.players, data.measured, data.evidence, report.teamSize,
     report.sampleMs, report.suggestions, report.touchQuality);
-  return { evidence: data.evidence, identities, measured: data.measured, report: { ...report, learning } };
+  const training = audience === "analytics" && reference ? { ...reference.usage, comparisons } : undefined;
+  const proExamples = audience === "analytics" && reference ? reference.proExamples(report.players, data.samples) : [];
+  return {
+    evidence: data.evidence, identities, measured: data.measured,
+    report: {
+      ...report, learning, ...(training && { training }), ...(proExamples.length > 0 && { proExamples }),
+    },
+  };
 }
 
 export async function buildWalkthroughMatch(pool: Database, guild: string, id: string) {

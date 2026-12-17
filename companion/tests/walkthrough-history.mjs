@@ -136,7 +136,20 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
     require("../../src/runtime/proReplayImport.ts");
   const checkpoint=await trainingCheckpointKey(db);
   assert.match(checkpoint,/^[0-9a-f]{64}$/);
-  const {readProReference}=require("../../src/runtime/proReplayLibrary.ts");
+  const {readProReference,trainingLibrary,trainingPatterns}=require("../../src/runtime/proReplayLibrary.ts");
+  const {buildRocketAnalytics,analyticsPages}=require("../../src/runtime/rocketAnalytics.ts");
+  // Reuse this test's uncommitted imports. A nested COMMIT would make the
+  // fixture permanent on a writer account that cannot delete training games.
+  const snapshotPool={connect:async()=>({
+    query:(sql,params)=>db.query(sql.startsWith("BEGIN ") ? "SAVEPOINT training_snapshot" :
+      sql==="COMMIT" ? "RELEASE SAVEPOINT training_snapshot" :
+      sql==="ROLLBACK" ? "ROLLBACK TO SAVEPOINT training_snapshot" : sql,params),
+    release(){},
+  })};
+  const asOf=new Date(Math.max(Date.now(),time(120))+86400000).toISOString();
+  const snapshot=()=>buildRocketAnalytics(snapshotPool,guild,"Training test",asOf);
+  const untrained=await snapshot();
+  assert.deepEqual(untrained.training,[]);
   const roster=["b0","b1","o0","o1"].map((id,i)=>({id,team:i<2?0:1}));
   const proFrames=lineup(base,2).map(f=>({
     t:f.second*1000,ball:[f.ball.X,f.ball.Y,f.ball.Z],
@@ -153,6 +166,7 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   const firstRecord=libraryRow(0);
   const situation=firstRecord.observations.find(o=>o.scenario==="onBall" && o.outcome==="positive");
   assert.ok(situation);
+  assert.equal((await buildWalkthroughMatch(db,guild,target.id)).training,undefined);
   assert.equal(await readProReference(db,2,time(10)),undefined);
   assert.equal(await saveProReplay(db,firstRecord),true);
   assert.equal(await saveProReplay(db,firstRecord),false);
@@ -160,6 +174,10 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
     "A second recording with the same match GUID is ignored");
   for(let i=1;i<11;i++)assert.equal(await saveProReplay(db,libraryRow(i)),true);
   assert.equal((await readProReference(db,2,time(10))).compare(situation),undefined);
+  const limited=await buildWalkthroughMatch(db,guild,target.id);
+  assert.equal(limited.training.sampled,11);
+  assert.equal(limited.training.decisions,0,"Groups below the minimum report no retained decisions");
+  assert.equal(limited.proExamples,undefined);
   assert.equal(await saveProReplay(db,libraryRow(11)),true);
   const reference=await readProReference(db,2,time(10));
   assert.match(reference.compare(situation),/12 of 12 similar 2v2/);
@@ -171,12 +189,24 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   assert.deepEqual(await buildWalkthroughPage(db,otherGuild),other);
   assert.deepEqual(await read(10),cold,"Training examples must never contribute to the player's history");
   const coached=await buildWalkthroughMatch(db,guild,target.id);
-  assert.ok(coached.suggestions.some(n=>n.insight?.forecast?.includes("pro reference")),
+  const comparisons=coached.suggestions.filter(n=>n.insight?.forecast?.includes("pro reference")).length;
+  assert.ok(comparisons,
     "Comparable professional data should inform coaching without creating a catalog entry");
-  assert.ok(!JSON.stringify(coached).includes(firstRecord.gameKey));
+  assert.deepEqual(coached.training,{sampled:12,decisions:firstRecord.observations.length*12,fitted:8,heldOut:4,comparisons},
+    "Only measured comparison counts and disjoint fitting and validation sets leave the host");
+  const playerId=coached.players.find(p=>p.name===player.name).id;
+  assert.deepEqual(coached.proExamples,[{playerId,t:1000,role:"first",scenario:"onBall",
+    choice:"keepClose",common:"keepClose",count:12,total:12}]);
+  const guestGame=secondPage.matches.find(m=>Date.parse(m.startedAt)===time(30));
+  const guestView=await buildWalkthroughMatch(db,guild,guestGame.id);
+  assert.ok(guestView.proExamples.some(p=>p.playerId===guestView.players.find(actor=>actor.name===player.name).id),
+    "A currently authorized guest can compare their own recorded decision");
+  for(const key of [firstRecord.fileHash,firstRecord.gameKey]) assert.ok(!JSON.stringify(coached).includes(key));
   // The same Discord user in a second server has only one recording. Its
   // coaching can use the shared benchmarks, but none of the first server's history.
   const pro=await chat({},otherGuild);
+  assert.equal(pro.training,undefined,"Chat uses the coaching comparisons without exposing library metrics");
+  assert.equal(pro.proExamples,undefined);
   assert.equal(Date.parse(pro.startedAt),time(5));
   assert.equal(pro.learning.games,0);
   const moment=pro.moments.find(m=>m.reference?.includes("high-level matches"));
@@ -205,6 +235,70 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
     {...libraryRow(26,"ssl"),fileHash:firstRecord.fileHash}]),[false,true,true,false]);
   assert.equal(await trainingCheckpointKey(db),checkpoint);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM norm_stats.pro_replay_training")).rows[0].n,26);
+  const imports=(await db.query(`SELECT training_source AS source,date_trunc('milliseconds',max(imported_at)) AS latest
+    FROM norm_stats.pro_replay_training GROUP BY training_source`)).rows;
+  const doubles=[["elite",1],["pro",13],["ssl",12]].map(([source,matches])=>({
+    source,size:2,matches,durationMs:firstRecord.duration*matches,recent:matches,
+    latest:imports.find(i=>i.source===source).latest.toISOString(),
+  }));
+  const cutoff=new Date(Math.max(...imports.map(i=>i.latest))+1000);
+  const library=()=>trainingLibrary(db,cutoff.toISOString());
+  assert.deepEqual(await library(),doubles,"Duplicate files, shared match IDs and promotions count exactly once");
+  const overview=await snapshot();
+  assert.deepEqual(overview.training,await trainingLibrary(db,asOf));
+  assert.deepEqual({...overview,training:[]},untrained,"Imports leave server history and player statistics unchanged");
+  for(const page of analyticsPages(overview)){
+    assert.deepEqual(page.training,overview.training);
+    for(const key of [firstRecord.gameKey,firstRecord.fileHash]) assert.ok(!JSON.stringify(page).includes(key));
+  }
+
+  await db.query("SAVEPOINT training_versions");
+  // Imported timestamps and replay clocks are independent. The library reports
+  // only supported imports as of the snapshot, with a strict seven-day window.
+  for(const [version,size,age] of [[3,2,0],[1,3,168*3600000],[2,3,168*3600000-1],[1,4,-1]]) {
+    await db.query(`INSERT INTO norm_stats.pro_replay_training
+      (game_key,file_sha256,model_version,team_size,started_at,duration_ms,observations,motion,training_source,imported_at)
+      VALUES ($1,$2,$3,$4,$5,30000,'[]','{}','ssl',$6)`,
+      [randomBytes(32).toString("hex"),randomBytes(32).toString("hex"),version,size,new Date(time(-1)),
+        new Date(cutoff.getTime()-age)]);
+  }
+  assert.deepEqual(await library(),[...doubles,{source:"ssl",size:3,matches:2,durationMs:60000,recent:1,
+    latest:new Date(cutoff.getTime()-168*3600000+1).toISOString()}]);
+  const grouped=await buildWalkthroughMatch(db,guild,target.id);
+  assert.equal(grouped.training.sampled,26,
+    "Unsupported versions and other formats never count toward this review");
+  assert.equal(grouped.proExamples[0].total,13,"An explicit pro comparison excludes SSL and general imports");
+  const patterns=await trainingPatterns(db,2,"all");
+  assert.equal(patterns.games,26,"Only accepted models of the requested format can inform the pattern library");
+  for(const {source,matches} of doubles) assert.equal((await trainingPatterns(db,2,source)).games,matches);
+  assert.equal(await trainingPatterns(db,0,"all"),null);
+  assert.equal(await trainingPatterns(db,2,"unknown"),null);
+  assert.deepEqual(Object.keys(patterns).sort(),["decisions","games","movements","newest","oldest"]);
+  assert.ok(patterns.decisions.length && patterns.movements.length);
+  for(const row of patterns.decisions) assert.deepEqual(Object.keys(row).sort(),
+    ["action","covered","followed","half","later","matches","negative","plays","positive","role","situation"]);
+  for(const row of patterns.movements) assert.deepEqual(Object.keys(row).sort(),["direction","half","plays","pressure"]);
+  for(const half of [1,2]){
+    const decisions=patterns.decisions.filter(row=>row.half===half);
+    assert.equal(decisions.reduce((sum,r)=>sum+r.plays,0),firstRecord.observations.length*13);
+    assert.ok(decisions.every(row=>row.matches===13),"Each repeated situation contributes one game per match");
+  }
+  await db.query(`INSERT INTO norm_stats.pro_replay_training
+    (game_key,file_sha256,model_version,team_size,started_at,duration_ms,observations,motion,training_source)
+    SELECT repeat(md5('fixture game'||n),2),repeat(md5('fixture file'||n),2),2,1,
+      $1::timestamptz-n*interval '24 hours',30000,$2::jsonb,
+      '{"size":1,"version":1,"rows":[[19,2,0,0,0]]}','pro' FROM generate_series(0,204) n`,
+    [new Date(base),JSON.stringify([{...situation,role:"private name",choice:"private filename"}])]);
+  const bounded=await trainingPatterns(db,1,"pro");
+  bounded.movements.sort((a,b)=>a.half-b.half);
+  assert.deepEqual(bounded,{
+    games:200,oldest:new Date(base-199*86400000).toISOString().slice(0,10),newest:"2026-10-02",decisions:[],
+    movements:[1,2].map(half=>({half,direction:3,pressure:true,plays:200})),
+  },"Use only the newest 200 games and publish no unrecognized labels or raw samples");
+  const across=await trainingPatterns(db,1,"pro",true);
+  assert.equal(across.games,200);
+  assert.ok(across.oldest<bounded.oldest,"Sampling by hashed game key includes older games outside the most recent set");
+  await db.query("ROLLBACK TO SAVEPOINT training_versions");
   assert.deepEqual(await buildWalkthroughPage(db,guild),before);
   assert.deepEqual(await buildWalkthroughPage(db,otherGuild),other);
   assert.deepEqual(await read(10),cold);
@@ -212,6 +306,9 @@ export async function testWalkthroughHistory(db, {buildWalkthroughPage,buildWalk
   await index(otherGuild);
   const earlier=await chat({recent:2},otherGuild);
   assert.equal(Date.parse(earlier.startedAt),time(-20));
+  const earlierGame=(await buildWalkthroughPage(db,otherGuild)).matches.find(m=>Date.parse(m.startedAt)===time(-20));
+  assert.equal((await buildWalkthroughMatch(db,otherGuild,earlierGame.id)).proExamples,undefined,
+    "The cached professional sample cannot leak into a match that predates the threshold");
   assert.ok(earlier.moments.length && earlier.moments.every(m=>!m.reference),
     "Cached comparisons from games played after the selected match cannot leak into an earlier review");
   await db.query("ROLLBACK TO SAVEPOINT before_pro_import");

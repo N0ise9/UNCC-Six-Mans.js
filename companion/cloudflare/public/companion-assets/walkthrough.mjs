@@ -1,4 +1,5 @@
 import {defaultCamera,frameCamera,observedFrame,paintField,panCamera,rotateCamera,zoomCamera} from "./walkthrough-field.mjs";
+import {dayLabel,sourceLabel,matchFinder} from "./walkthrough-library.mjs";
 
 const $=id=>document.getElementById("walk-"+id);
 const dateFormat=new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",year:"numeric",
@@ -29,7 +30,7 @@ export function walkthroughFormat(size) {
   return {label:size+"v"+size,...(formats[size] ?? {roles:{},hint:"Role coaching covers 1v1 through 4v4."})};
 }
 function titleFor(match) {
-  const source={both:"Live + replay",replay:"Replay",live:"Live",series:"Series"}[match.source] ?? match.source;
+  const source=sourceLabel(match.source);
   return [walkthroughFormat(match.teamSize).label,recordingDate(match.startedAt),match.recorder,source,
     match.durationMs>0 && matchClock(match.durationMs)].filter(Boolean).join(" · ");
 }
@@ -40,6 +41,8 @@ export function walkthroughView({loadPage,loadMatch}) {
   let choices=[],moments=[],coaching=[],selectedPoint=null,selectedMoment=null,preview=null,retry=null,firstPosition=null;
   let t=0,playing=false,lastTick=null,animation=0,camera=defaultCamera(),cameraMode="orbit",drag=null;
   let filmEnd=null,related=null,previousPoint=null;
+  let filters={},profiles=[];
+  const finder=matchFinder({loadPage,select:usePage,pause,matchClock,format:walkthroughFormat});
 
   function pause() {
     playing=false;lastTick=null;cancelAnimationFrame(animation);$("play").textContent="Play";
@@ -504,6 +507,18 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   function renderPlayerReview() {
     const playerId=$("report-player").value;
+    const pros=(game.proExamples ?? []).filter(item=>item.playerId===playerId);
+    $("pros").hidden=!firstPosition || !playerId || (!pros.length && !game.training);
+    $("pros").open=false;
+    $("pros-summary").textContent="Compare with pros"+(pros.length ? " · "+pros.length : "");
+    $("pros-list").replaceChildren(...pros.map(row=>{
+      const button=text("button",matchClock(row.t)+" · "+(row.choice===row.common ? "Same choice" : "Different choice")+
+        " · "+situationNames[row.scenario]);
+      button.type="button";
+      button.addEventListener("click",()=>showPro(row));
+      return button;
+    }));
+    if (!pros.length) $("pros-list").append(text("p","No reliable professional comparison for this player in this match."));
     renderReportTactics(playerId);renderLearning(playerId);renderRoleWorkups(playerId);showLiveRole();
     const report=$("coach-report");
     report.hidden=!playerId || ($("learning").hidden && !Object.keys(roleNames).length);
@@ -557,7 +572,8 @@ export function walkthroughView({loadPage,loadMatch}) {
     select.replaceChildren();
     for (const player of linked) select.add(new Option(player.name,player.id));
     select.disabled=!linked.length;
-    const preferred=linked.filter(p=>p.name===(practiceLog?.name ?? preferredName));
+    const requested=profiles.find(p=>p.id===filters.playerId)?.name;
+    const preferred=linked.filter(p=>p.name===(requested ?? practiceLog?.name ?? preferredName));
     const coached=linked.find(p=>game.suggestions.some(s=>s.playerId===p.id));
     if (preferred?.length===1) select.value=preferred[0].id;
     else if (coached) select.value=coached.id;
@@ -754,6 +770,26 @@ export function walkthroughView({loadPage,loadMatch}) {
       $("follow").textContent="Afterward"+(after>0 ? " · "+Number(after.toFixed(1))+"s" : "");
     }
   }
+  const situationNames={onBall:"Ball control",pressure:"Defending an attack",support:"Supporting possession",teammatePush:"Teammate challenging"};
+  const moveNames={keepClose:"kept the ball close",release:"played the ball ahead",closeDown:"closed the gap",
+    hold:"held the goal-side lane",push:"moved upfield",cover:"stayed back in cover"};
+  const proChecks={
+    keepClose:"Watch the nearest defender’s turn. How long could you keep the ball within reach of a second touch?",
+    release:"Check the lane ahead. Who could reach the ball first after a heavier touch?",
+    closeDown:"Look for the moment the attacker loses close control. Could you reach the ball before the next touch?",
+    hold:"Watch the angle from the ball to your goal. Could you block the shot and still turn with the attacker?",
+    push:"Check the passing lane and the player behind you. When could you move up without exposing the counter?",
+    cover:"Follow your teammate into the challenge. Which part of the field would you need to cover if the ball came back?",
+  };
+  function showPro(row) {
+    if (!game?.proExamples?.includes(row)) return;
+    if ($("report-player").value!==row.playerId) {
+      $("report-player").value=row.playerId;renderPlayerReview();
+    }
+    $("pros").open=false;
+    chooseMoment({type:"professional",row,key:""});
+    onMaps();
+  }
   function review() {
     $("decision-panel").hidden=!firstPosition && !selectedMoment && !selectedPoint;
     const options=$("options");options.replaceChildren();
@@ -780,6 +816,18 @@ export function walkthroughView({loadPage,loadMatch}) {
     details.classList.toggle("walk-standalone",keyPlay || !coach);
     $("advanced").hidden=true;$("advanced-notes").replaceChildren();
     if (!point) {alternatives=[];updateMapControls(null);}
+    if (selectedMoment?.type==="professional") {
+      const row=selectedMoment.row, same=row.choice===row.common;
+      $("coaching-title").textContent=matchClock(row.t)+" · "+situationNames[row.scenario];
+      $("coach-note").textContent=roleName(row.role)+". You "+moveNames[row.choice]+". In "+
+        row.count+" of "+row.total+" similar professional plays, the player "+moveNames[row.common]+".";
+      options.append(text("p",(same ? "Your choice matched the common pro play. " :
+        "Your choice was different, which can still fit the play. ")+proChecks[row.common]));
+      const play=text("button","Watch the decision");
+      play.type="button";play.addEventListener("click",()=>{pause();seekTo(row.t);filmEnd=Math.min(row.t+2000,game.durationMs);start();onMaps();});
+      options.append(play);
+      return;
+    }
     if (!selectedPoint && selectedMoment) {
       const {row,label}=selectedMoment;
       const who=players.get(row.playerId);
@@ -876,6 +924,17 @@ export function walkthroughView({loadPage,loadMatch}) {
       }
     }
   }
+  // Only the layout changes. Keep the playhead, preview, selection and camera
+  // intact so a paused touch can be inspected from either angle.
+  const mapViews=$("fields").querySelectorAll("[data-map-view]");
+  for (const button of mapViews) button.addEventListener("click",()=>{
+    const mode=button.dataset.mapView;
+    for (const option of mapViews) option.setAttribute("aria-pressed",String(option===button));
+    $("fields").classList.toggle("walk-enlarged",mode!=="both");
+    top.parentElement.hidden=mode==="3d";
+    orbit.parentElement.hidden=$("camera").hidden=$("camera-hint").hidden=mode==="top";
+    draw();
+  });
   function setCameraMode(mode) {
     cameraMode=mode;
     $("orbit").setAttribute("aria-pressed",String(mode==="orbit"));
@@ -888,6 +947,9 @@ export function walkthroughView({loadPage,loadMatch}) {
   }
   $("orbit").addEventListener("click",()=>setCameraMode("orbit"));
   $("pan").addEventListener("click",()=>setCameraMode("pan"));
+  function zoom(factor) {zoomCamera(camera,factor);draw();}
+  $("zoom-in").addEventListener("click",()=>zoom(1.15));
+  $("zoom-out").addEventListener("click",()=>zoom(1/1.15));
   $("reset-camera").addEventListener("click",()=>{camera=defaultCamera();setCameraMode("orbit");draw();});
   orbit.addEventListener("pointerdown",event=>{
     if (!event.isPrimary || event.button!==0) return;
@@ -901,7 +963,7 @@ export function walkthroughView({loadPage,loadMatch}) {
   orbit.addEventListener("keydown",event=>{
     const arrows={ArrowLeft:[-18,0],ArrowRight:[18,0],ArrowUp:[0,-18],ArrowDown:[0,18]};
     if (arrows[event.key]) {event.preventDefault();moveCamera(...arrows[event.key]);}
-    else if (["+","=","-"].includes(event.key)) {event.preventDefault();zoomCamera(camera,event.key==="-" ? 1/1.15 : 1.15);draw();}
+    else if (["+","=","-"].includes(event.key)) {event.preventDefault();zoom(event.key==="-" ? 1/1.15 : 1.15);}
   });
   function scrub(value) {
     clearPreview();selectedPoint=null;selectedMoment=null;jump.value="";review();seekTo(value);
@@ -918,7 +980,18 @@ export function walkthroughView({loadPage,loadMatch}) {
     const moment=moments.find(m=>m.key===jump.value);
     if (moment) chooseMoment(moment);else scrub(t);
   });
-  new ResizeObserver(()=>{if (active && game) {draw();marks();}}).observe(top);
+  const viewer=$("viewer");
+  const resize=new ResizeObserver(entries=>{
+    if (!active || !game) return;
+    for (const {target,contentRect} of entries) {
+      // Let a taller viewer scroll far enough to reach the playback controls
+      // before pinning it beside the coaching notes.
+      if (target===viewer) viewer.style.setProperty("--viewer-height",contentRect.height+"px");
+      if (target===seek) marks();
+    }
+    if (entries.some(({target})=>target===top || target===orbit)) draw();
+  });
+  for (const element of [top,orbit,seek,viewer]) resize.observe(element);
   document.addEventListener("visibilitychange",()=>{if (document.hidden) pause();});
 
   function clearDetail() {
@@ -976,6 +1049,31 @@ export function walkthroughView({loadPage,loadMatch}) {
       }
     } finally {if (detailRequest===req) detailRequest=null;}
   }
+  function usePage(page,requested,id,append=false) {
+    filters=requested;
+    if (!append) {choices=[];picker.replaceChildren();}
+    const seen=new Set(choices.map(m=>m.id));
+    let group;
+    for (const match of page.matches) if (!seen.has(match.id)) {
+      choices.push(match);seen.add(match.id);
+      const day=dayLabel(match.startedAt);
+      if (group?.label!==day) {
+        group=document.createElement("optgroup");group.label=day;picker.append(group);
+      }
+      group.append(new Option(titleFor(match),match.id));
+    }
+    finder.show(page,filters);
+    nextCursor=page.nextCursor;loaded=true;
+    $("more").hidden=Number.isInteger(page.total) || !nextCursor;picker.disabled=!choices.length;
+    if (!choices.length) {
+      matchId=null;clearDetail();
+      return status(Object.values(filters).some(Boolean) ? "No recordings match this selection. Use Find a match to search again." :
+        "No indexed matches are available in this server yet.");
+    }
+    if (append) return status(page.matches.length+" earlier matches loaded.");
+    picker.value=id && seen.has(id) ? id : choices[0].id;
+    return chooseMatch(picker.value);
+  }
   async function catalog(append=false) {
     pageRequest?.abort();
     const req=new AbortController();pageRequest=req;
@@ -983,18 +1081,13 @@ export function walkthroughView({loadPage,loadMatch}) {
     $("more").disabled=true;
     if (append) status("Loading earlier matches…"); else status("Loading server recordings…");
     try {
-      const page=await loadPage(guild,cursor,req.signal);
+      const page=await loadPage(guild,cursor,req.signal,filters);
       if (req.signal.aborted) return;
-      const seen=new Set(choices.map(m=>m.id));
-      for (const match of page.matches) if (!seen.has(match.id)) {
-        choices.push(match);seen.add(match.id);picker.add(new Option(titleFor(match),match.id));
-      }
-      nextCursor=page.nextCursor;loaded=true;
-      $("more").hidden=!nextCursor;picker.disabled=!choices.length;
-      if (!choices.length) {matchId=null;return status("No indexed matches are available in this server yet.");}
-      if (!append) {picker.value=matchId && seen.has(matchId) ? matchId : choices[0].id;await chooseMatch(picker.value);}
-      else status(page.matches.length+" earlier matches loaded.");
+      usePage(page,filters,matchId,append);
     } catch (error) {
+      if (error.message==="Update the Norm bot to search match history." && !req.signal.aborted) {
+        filters={};return catalog();
+      }
       if (!req.signal.aborted) status(errorMessage(error,"The list of recordings is unavailable. Try again when Norm is online."),()=>catalog(append));
     } finally {if (pageRequest===req) {pageRequest=null;$("more").disabled=false;}}
   }
@@ -1002,14 +1095,18 @@ export function walkthroughView({loadPage,loadMatch}) {
   $("more").addEventListener("click",()=>catalog(true));
   $("retry").addEventListener("click",()=>retry?.());
   function hide() {
-    active=false;pause();pageRequest?.abort();detailRequest?.abort();
+    active=false;finder.close();pause();pageRequest?.abort();detailRequest?.abort();
     pageRequest=null;detailRequest=null;$("more").disabled=false;
   }
   return {
-    open(server,stamp,name) {
-      preferredName=name;
-      if (guild!==server || version!==stamp) {
+    open(server,stamp,name,roster,requested) {
+      preferredName=name;profiles=roster;
+      if (guild!==server || version!==stamp || requested) {
         hide();clearDetail();if (guild!==server) {matchId=null;practiceLog=null;}
+        if (requested || guild!==server || (filters.playerId && !roster.some(p=>p.id===filters.playerId))) {
+          filters=requested ?? {};matchId=null;
+        }
+        finder.setup(server,roster);
         guild=server;version=stamp;loaded=false;choices=[];nextCursor=null;
         picker.replaceChildren();picker.disabled=true;$("more").hidden=true;
       }
@@ -1019,6 +1116,11 @@ export function walkthroughView({loadPage,loadMatch}) {
       else if (matchId && !game) chooseMatch(matchId);
       else if (game) {status("");draw();marks();}
     },
+    current(server,stamp) {
+      if (server===guild && stamp===version && game)
+        return {game,playerId:$("report-player").value};
+    },
+    showPro,
     hide,
   };
 }

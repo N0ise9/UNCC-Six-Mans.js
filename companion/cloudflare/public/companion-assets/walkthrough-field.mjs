@@ -1,5 +1,5 @@
 // Standard Soccar geometry in Unreal units. https://wiki.rlbot.org/v5/botmaking/useful-game-values/
-const halfWidth = 4096, halfLength = 5120, corner = 1152;
+const halfWidth = 4096, halfLength = 5120, corner = 1152, ceiling = 2044;
 const goalHalfWidth = 892.755, goalHeight = 642.775, goalDepth = 880;
 const blue = "#74c9ff", orange = "#ffaf72", neutral = "#c3c9c6", ballColor = "#fff1cb", model = "#c8f363";
 const modelBall = "#d7aeff", ink = "#0b1813";
@@ -9,6 +9,11 @@ const polygon = [
   [-halfWidth,-halfLength+corner],[-halfWidth+corner,-halfLength],[halfWidth-corner,-halfLength],
   [halfWidth,-halfLength+corner],[halfWidth,halfLength-corner],[halfWidth-corner,halfLength],[-halfWidth+corner,halfLength],[-halfWidth,halfLength-corner],
 ];
+const arena = polygon.flatMap(([x,y])=>[[x,y,0],[x,y,ceiling]]);
+for (const x of [-goalHalfWidth,goalHalfWidth]) for (const y of [-1,1]) {
+  const back=y*(halfLength+goalDepth);
+  arena.push([x,back,0],[x,back,goalHeight]);
+}
 const circle = Array.from({length:49},(_,i) => [Math.cos(i*Math.PI/24)*910,Math.sin(i*Math.PI/24)*910]);
 const teamColor = team => team === 0 ? blue : team === 1 ? orange : neutral;
 
@@ -87,7 +92,8 @@ function recordedTrails(game,frame,time,id) {
   }
   return [cars.reverse(),balls.reverse()];
 }
-export const defaultCamera = () => ({yaw:-.46, tilt:.72, zoom:1, dx:0, dy:0});
+const defaultYaw=-.46;
+export const defaultCamera = () => ({yaw:defaultYaw, tilt:.72, zoom:1, dx:0, dy:0});
 export function rotateCamera(camera,x,y) {
   camera.yaw+=x*.008;
   camera.tilt=clamp(camera.tilt+y*.008,.18,1.45);
@@ -100,18 +106,40 @@ export function zoomCamera(camera,factor) { camera.zoom=clamp(camera.zoom*factor
 
 function projector(w,h,camera) {
   if (!camera) {
-    const scale=Math.min((w-26)/(2*(halfLength+goalDepth)),(h-24)/(2*halfWidth));
-    return ([x,y])=>[w/2+y*scale,h/2+x*scale,0];
+    // In the enlarged portrait view, put the goals above and below the
+    // players so the whole length of the phone can be used for the play.
+    const tall=h>w;
+    const scale=Math.min((Math.max(w,h)-20)/(2*(halfLength+goalDepth)),(Math.min(w,h)-20)/(2*halfWidth));
+    return tall ? ([x,y])=>[w/2+x*scale,h/2-y*scale,0] : ([x,y])=>[w/2+y*scale,h/2+x*scale,0];
   }
-  const cos=Math.cos(camera.yaw),sin=Math.sin(camera.yaw);
+  // Face upfield on a tall phone screen. A zoomed preview keeps its chosen
+  // camera angle so a projected touch stays framed when switching views.
+  const yaw=h>w && !camera.center ? camera.yaw-defaultYaw-Math.PI/2 : camera.yaw;
+  const cos=Math.cos(yaw),sin=Math.sin(yaw);
   const pitch=Math.sin(camera.tilt),height=Math.cos(camera.tilt);
-  const scale=Math.min(w/14000,h/11000)*camera.zoom;
-  return ([x,y,z])=>{
+  function project([x,y,z]) {
     z=Number.isFinite(z) ? z : 0;
     if (camera.center) {x-=camera.center[0];y-=camera.center[1];z-=camera.center[2];}
     const horizontal=y*cos-x*sin, ground=x*cos+y*sin;
     const depth=ground*height+z*pitch, perspective=22500/(22500-depth);
-    return [w*(.5+camera.dx)+horizontal*scale*perspective,h*(.50+camera.dy)+(ground*pitch-z*height)*scale*perspective,depth];
+    return [horizontal*perspective,(ground*pitch-z*height)*perspective,depth];
+  }
+  // Fill the available space without clipping an aerial or either goal.
+  // Fixed arena bounds keep the scale stable as players move.
+  let cx=0,cy=0,fit=Math.min(w/14000,h/11000);
+  if (!camera.center) {
+    let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+    for (const vertex of arena) {
+      const [x,y]=project(vertex);
+      x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+    }
+    cx=(x0+x1)/2;cy=(y0+y1)/2;
+    fit=Math.min((w-20)/(x1-x0),(h-20)/(y1-y0));
+  }
+  const scale=fit*camera.zoom;
+  return p=>{
+    const [x,y,depth]=project(p);
+    return [w*(.5+camera.dx)+(x-cx)*scale,h*(.5+camera.dy)+(y-cy)*scale,depth];
   };
 }
 
@@ -154,6 +182,9 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
   ctx.setTransform(pixel,0,0,pixel,0,0);
   ctx.clearRect(0,0,w,h);
   const project=projector(w,h,camera);
+  const display=Math.min(Math.max(w,h),1.45*Math.min(w,h));
+  const marker=clamp(display/420,1.1,1.65),font=clamp(Math.round(display/120)+9,12,15);
+  const halfLabel=(font+4)/2;
   ctx.lineJoin="round";ctx.lineCap="round";
   function path(points,color,width=1,fill=null,close=false) {
     ctx.beginPath();
@@ -242,19 +273,20 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
       finish();
     }
   }
-  if (target && (!hit || Math.hypot(hit[0]-target[0],hit[1]-target[1])>18)) {
+  const radius=10*marker;
+  if (target && (!hit || Math.hypot(hit[0]-target[0],hit[1]-target[1])>1.8*radius)) {
     const [x,y]=target;
-    ctx.beginPath();ctx.arc(x,y,10,0,2*Math.PI);
+    ctx.beginPath();ctx.arc(x,y,radius,0,2*Math.PI);
     ctx.strokeStyle=ink;ctx.lineWidth=4;ctx.stroke();
     ctx.strokeStyle=model;ctx.lineWidth=1.8;ctx.stroke();
     for (const [dx,dy] of [[0,-1],[1,0],[0,1],[-1,0]]) {
-      ctx.beginPath();ctx.moveTo(x+dx*8,y+dy*8);ctx.lineTo(x+dx*13,y+dy*13);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(x+dx*(radius-2),y+dy*(radius-2));ctx.lineTo(x+dx*(radius+3),y+dy*(radius+3));ctx.stroke();
     }
     if (option.target.label) labels.push({x,y,name:option.target.label,color:model,marker:true});
   }
   if (hit) {
     const [x,y]=hit;
-    ctx.beginPath();ctx.moveTo(x,y-10);ctx.lineTo(x+10,y);ctx.lineTo(x,y+10);ctx.lineTo(x-10,y);ctx.closePath();
+    ctx.beginPath();ctx.moveTo(x,y-radius);ctx.lineTo(x+radius,y);ctx.lineTo(x,y+radius);ctx.lineTo(x-radius,y);ctx.closePath();
     ctx.strokeStyle=ink;ctx.lineWidth=4;ctx.stroke();
     ctx.strokeStyle=modelBall;ctx.lineWidth=2;ctx.stroke();
     labels.unshift({x,y,name:"Touch +"+((option.contactAt-steps[0].t)/1000).toFixed(1)+" s",color:modelBall,marker:true});
@@ -272,7 +304,8 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
   items.forEach(item=>{item.screen=project(item.p);});
   items.sort((a,b)=>Number(a.modeled || false)-Number(b.modeled || false) || a.screen[2]-b.screen[2]);
   for (const item of items) {
-    const [x,y]=item.screen, r=item.ball ? item.modeled ? 6.5 : 4.3 : item.modeled ? 8.5 : item.linked ? 5.5 : 4.2;
+    const [x,y]=item.screen;
+    const r=marker*(item.ball ? item.modeled ? 6.5 : 4.3 : item.modeled ? 8.5 : item.linked ? 5.5 : 4.2);
     if (camera && item.p[2]>100) {
       const ground=project([item.p[0],item.p[1],0]);
       ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(ground[0],ground[1]);ctx.lineWidth=1;ctx.strokeStyle="#abc6b759";ctx.stroke();
@@ -282,13 +315,13 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
     if (item.ball) ctx.arc(x,y,r,0,Math.PI*2); else ctx.rect(x-r,y-r*.7,2*r,1.4*r);
     if (!item.modeled) {ctx.fillStyle=item.color;ctx.fill();}
     ctx.lineWidth=item.modeled ? 2.1 : 1.5;ctx.strokeStyle=item.modeled ? item.color : "#15271b";ctx.stroke();
-    occupied.push({left:x-r-2,right:x+r+2,y,gap:9+r});
+    occupied.push({left:x-r-2,right:x+r+2,y,gap:halfLabel+2+r});
     if (item.label) {
       if (item.focus) labels.unshift({x,y,name:item.label,color:item.color,focus:true});
       else labels.push({x,y,name:item.label});
     }
   }
-  ctx.font="600 11px Inter, sans-serif";ctx.textAlign="start";ctx.textBaseline="middle";
+  ctx.font="600 "+font+"px Inter, sans-serif";ctx.textAlign="start";ctx.textBaseline="middle";
   if (steps.length>=2) {
     const span=steps.at(-1).t-steps[0].t,elapsed=clamp(time-steps[0].t,0,span);
     if (span>0) {
@@ -300,26 +333,28 @@ export function paintField(canvas,camera,game,players,frame,time,preview,focusId
       occupied.push({left:6,right:6+width,y:17,gap:20});
     }
   }
-  for (const mark of [target,hit]) if (mark) occupied.push({left:mark[0]-14,right:mark[0]+14,y:mark[1],gap:20});
+  for (const mark of [target,hit]) if (mark)
+    occupied.push({left:mark[0]-radius-4,right:mark[0]+radius+4,y:mark[1],gap:radius+halfLabel+1});
   for (const label of labels) {
     if (label.x<0 || label.y<0 || label.x>w || label.y>h) continue;
     const name=label.name,width=Math.min(w-8,ctx.measureText(name).width+10);
     let x,y;
-    for (const dy of [-20,20,-38,38,-56,56]) {
+    const step=2*halfLabel+3;
+    for (const dy of [-step-2,step+2,-2*step-2,2*step+2,-3*step-2,3*step+2]) {
       const cy=label.y+dy;
-      if (cy<9 || cy>h-9) continue;
+      if (cy<halfLabel+1 || cy>h-halfLabel-1) continue;
       const cx=[label.x-width/2,label.x+12,label.x-width-12].map(v=>clamp(v,3,w-width-3))
         .find(v=>occupied.every(box=>Math.abs(box.y-cy)>=box.gap || box.right<v || box.left>v+width));
       if (cx!=null) {x=cx;y=cy;break;}
     }
     if (x==null) continue;
-    occupied.push({left:x,right:x+width,y,gap:17});
+    occupied.push({left:x,right:x+width,y,gap:2*halfLabel+2});
     const color=label.color ?? "#f2f6ee";
-    const tx=clamp(label.x,x+4,x+width-4),ty=y+(y<label.y ? 7 : -7);
-    const lead=Math.hypot(tx-label.x,ty-label.y),offset=(label.marker ? 11 : 6)/lead;
+    const tx=clamp(label.x,x+4,x+width-4),ty=y+(y<label.y ? halfLabel : -halfLabel);
+    const lead=Math.hypot(tx-label.x,ty-label.y),offset=(label.marker ? radius+1 : 6*marker)/lead;
     ctx.beginPath();ctx.moveTo(label.x+(tx-label.x)*offset,label.y+(ty-label.y)*offset);ctx.lineTo(tx,ty);
     ctx.strokeStyle=color+"aa";ctx.lineWidth=1;ctx.stroke();
-    ctx.fillStyle=label.focus ? color : ink+"ed";ctx.fillRect(x,y-7.5,width,15);
+    ctx.fillStyle=label.focus ? color : ink+"ed";ctx.fillRect(x,y-halfLabel,width,2*halfLabel);
     ctx.fillStyle=label.focus ? ink : color;ctx.fillText(name,x+5,y,width-9);
   }
 }

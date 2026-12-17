@@ -17,6 +17,76 @@ const compare = (games: ProGame[]) => proReference(games, 3, now).compare(positi
 const sample = (source: TrainingSource, count = 12, overrides: Partial<Observation> = {}) =>
   history(count, overrides).map(g => ({ ...g, source }));
 
+describe("personal pro comparisons", () => {
+  const player: Player = { id: "p0", team: 0, linked: true };
+  const observed: Observation = { ...position, choice: "keepClose", outcome: "neutral", t: 4000 };
+  const read = (games: ProGame[], ...observations: Observation[]) =>
+    proReference(games, 3, now).proExamples([player], [{ playerId: player.id, observations, tempo: null }]);
+
+  it("shows both observed choices against the same professional split without consulting later results", () => {
+    const games = [...sample("pro"), ...sample("ssl", 18, { choice: "release" }), ...sample("elite")];
+    const other: Observation = { ...observed, choice: "release", t: 16000 };
+    const result = read(games, other, observed);
+    const example = { playerId: "p0", role: "first", scenario: "onBall", common: "keepClose", count: 12, total: 12 };
+    expect(result).toEqual([
+      { ...example, t: 4000, choice: "keepClose" }, { ...example, t: 16000, choice: "release" },
+    ]);
+    expect(read(games, { ...observed, outcome: "negative", followUp: { kind: "goal", outcome: "negative", seconds: 9 } },
+      { ...other, outcome: "positive", confirmed: true })).toEqual(result);
+    expect(read(games.slice(1), observed)).toEqual([]);
+  });
+
+  it("requires independent earlier games, a stable recent tendency and only one nearest vote per match", () => {
+    const games = sample("pro");
+    for (const [i, game] of games.entries()) {
+      if (i % 4 === 1) game.observations[0].choice = "release";
+      const lessSimilar = { ...observed, choice: "release", state: [0.1, ...position.state.slice(1)] };
+      game.observations.unshift(...Array(30).fill(lessSimilar));
+    }
+    expect(read(games, observed)).toMatchObject([{ count: 9, total: 12 }]);
+    const last = games.at(-1)!;
+    expect(read([...games.slice(0, -1), { ...last, size: 2 }, { ...last, at: now - last.duration },
+      { ...last, at: now + 1 }], observed)).toEqual([]);
+    last.observations.at(-1)!.choice = "release";
+    expect(read(games, observed)).toEqual([]);
+  });
+
+  it("does not conflate roles, cover, opposing movement or reversed buildups", () => {
+    const state = [...position.state];
+    state[7] = 0.4;
+    const games = sample("pro", 12, { state, buildup: [15, 1, 1, 0, 1, 0] });
+    expect(read(games, { ...observed, role: "last" }, { ...observed, scenario: "pressure", choice: "hold" },
+      { ...observed, state: state.map((v, i) => i === 5 ? 0 : v) },
+      { ...observed, state: state.map((v, i) => i === 7 ? -0.4 : v) },
+      { ...observed, buildup: [15, -1, 1, 0, 0, 1] })).toEqual([]);
+    expect(read(games, observed)).toHaveLength(1);
+  });
+
+  it("keeps a varied and bounded set for each tracked linked player only", () => {
+    const rows: Observation[] = [
+      observed,
+      ...(["first","support","last"] as const).map(role =>
+        ({ ...observed, role, scenario: "pressure" as const, choice: "hold" as const })),
+      ...(["support","last"] as const).map(role =>
+        ({ ...observed, role, scenario: "support" as const, choice: "cover" as const })),
+      { ...observed, role: "last", scenario: "teammatePush", choice: "cover" },
+    ].map((o, i) => ({ ...o, t: 4000 * (i + 1), outcome: "positive" } as Observation));
+    const games = sample("pro").map(g => ({ ...g, observations: rows }));
+    const players = [player, { ...player, id: "p1" }, { ...player, id: "anon", linked: false },
+      { ...player, id: "untracked", tracked: false }];
+    const observations: Observation[] = [...rows, { ...observed, t: 36000 }, { ...observed, t: 40000, choice: "release" }];
+    const samples = [...players.map(p => p.id), "unknown"].map(playerId => ({ playerId, observations, tempo: null }));
+    const result = proReference(games, 3, now).proExamples(players, samples);
+    expect(result).toHaveLength(12);
+    for (const id of ["p0","p1"]) {
+      const shown = result.filter(p => p.playerId === id);
+      expect(shown).toHaveLength(6);
+      expect(shown.some(p => p.choice !== p.common)).toBe(true);
+      expect(shown.filter(p => p.choice === "keepClose")).toHaveLength(1);
+    }
+  });
+});
+
 describe("independent gameplay references", () => {
   it("excludes the opposite buildup, while still accepting older summaries without the extra context", () => {
     const open: Position = { ...position, buildup: [15, 1, 1, 0, 1, 0] };

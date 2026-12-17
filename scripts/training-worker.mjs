@@ -1,17 +1,19 @@
 import { EventEmitter } from "node:events";
-import fs from "node:fs";
-import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { importProReplays, trainingDirectoryAvailable } from "./training-import.mjs";
+import { importProReplays, openCheckpoint, trainingDirectoryAvailable } from "./training-import.mjs";
+import { checkpointVersion, trainingScan, watchTrainingFolder } from "./training-scan.mjs";
 import { isTrainingRejection, prepareProReplay } from "../src/runtime/prepareTrainingReplay.ts";
 
 // The host authorizes each write and owns the connection. Replay bytes,
 // filenames and participant information never cross this message channel.
-const { dropRoot, checkpoint, reader, sources = [], version, interval = 20_000 } = workerData;
+const { dropRoot, checkpoint, reader, sources = [], interval = 20_000 } = workerData;
+const version = checkpointVersion(workerData.version, NORM_TRAINING_MODEL);
 const roots = [dropRoot, ...sources];
 const offline = new Set();
+const watches = new Map();
+const listings = new Map();
 const signals = new EventEmitter();
-let stopped = false, timer, pending;
+let stopped = false, scanning = false, timer, pending;
 function request(type, records) {
   return new Promise((resolve, reject) => {
     if (stopped || pending) return reject(new Error("Training unavailable."));
@@ -23,6 +25,8 @@ parentPort.on("message", message => {
   if (message.type === "stop") {
     stopped = true;
     clearTimeout(timer);
+    for (const watch of watches.values()) watch?.close();
+    if (!scanning) cache?.close();
     signals.emit("SIGINT");
     pending?.reject(new Error("Stopped."));
     pending = undefined;
@@ -36,71 +40,86 @@ parentPort.on("message", message => {
 });
 const runtime = {
   isTrainingRejection, prepareProReplay,
-  openTrainingPool: () => ({}),
-  trainingCheckpointKey: () => request("open"),
+  async openTrainingPool() {
+    // A pool can reconnect to a recreated library between polls. Never
+    // acknowledge a write against receipts for a different target.
+    if (!verified && await request("open") !== target) throw new Error("Training target changed.");
+    verified = true;
+    return {};
+  },
   saveProReplayBatch: (_, records) => request("save", records),
 };
-const stamp = info => info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("/") : "";
 const log = text => { if (!stopped) parentPort.postMessage({ type: "log", text }); };
-let previous = new Map();
+let previous = new Map(), dirty = new Set(), cache, target, verified;
 
 async function scan() {
-  if (stopped) return;
-  const current = new Map(), metadata = new Map();
-  let ready = false;
-  // Wait for two unchanged observations. A recently copied ZIP may retain
-  // its original modification time, so testing its age alone is insufficient.
-  function eligible(file, info) {
-    const id = process.platform === "win32" ? file.toLowerCase() : file;
-    if (current.has(id)) return false;
-    let key = stamp(info);
-    if (!/\.zip$/i.test(file)) {
-      const dir = path.dirname(file);
-      if (!metadata.has(dir)) metadata.set(dir, ["metadata.json", "metadata.jsonl"].map(name =>
-        stamp(fs.lstatSync(path.join(dir, name), { bigint: true, throwIfNoEntry: false }))).join("/"));
-      key += "/" + metadata.get(dir);
-    }
-    const old = previous.get(id);
-    const stable = old?.key === key;
-    const done = stable && old.done;
-    current.set(id, { key, done });
-    if (!stable || done) return false;
-    if (!ready) log("Reading new training replays.");
-    ready = true;
-    return true;
+  scanning = true;
+  try { await poll(); }
+  finally {
+    scanning = false;
+    if (stopped) cache?.close();
   }
+}
+
+async function poll() {
+  if (stopped) return;
+  const state = { previous, dirty, listings, settling: new Map(), visited: new Set() };
+  dirty = new Set();
+  verified = false;
+  let ready = false;
   let success = true;
   for (const [index, root] of roots.entries()) {
     if (stopped) return;
     const label = index ? "Additional folder " + index : "Replay Training";
     if (!trainingDirectoryAvailable(root)) {
+      watches.get(root)?.close();
+      watches.delete(root);
       if (!offline.has(root)) log(label + " unavailable. Norm will retry automatically.");
       offline.add(root);
       continue;
     }
-    if (offline.delete(root)) log(label + " available again.");
+    const reconnected = offline.delete(root);
+    if (reconnected) log(label + " available again.");
     try {
+      if (!watches.has(root)) watches.set(root, watchTrainingFolder(root, directory => dirty.add(directory)));
+      // Validate the database identity once per worker, even on a restart
+      // that can skip the entire library. Keep idle polls local.
+      if (!cache) {
+        target = await request("open");
+        cache = openCheckpoint(checkpoint, target, version);
+        verified = true;
+      }
+      const pass = trainingScan(cache, root, reconnected ? { ...state, dirty: new Set(["*"]) } : state);
+      function eligible(file, info, source) {
+        if (!pass.eligible(file, info, source)) return false;
+        if (!ready) log("Reading new training replays.");
+        ready = true;
+        return true;
+      }
       // Each explicit directory is its own boundary. The same checkpoint
       // and game identities apply across all of them, including the inbox.
       const code = await importProReplays([root], {
-        build: () => reader, checkpoint, dropRoot: root, eligible, load: () => runtime, log, signals, version,
+        build: () => reader, dropRoot: root, eligible, load: () => runtime, log, scan: pass, signals,
       });
       if (code !== 0) {
         success = false;
         break;
       }
+      if (!stopped) pass.finish();
     } catch {
       success = false;
       log(label + " could not be scanned. Retrying automatically.");
+      if (!cache) break;
     }
   }
   if (stopped) return;
-  if (success) {
-    for (const [name, state] of current) {
-      if (state.key === previous.get(name)?.key) state.done = true;
-    }
+  if (!success) {
+    cache?.close();
+    cache = undefined;
+    listings.clear();
+    for (const directory of state.dirty) dirty.add(directory);
   }
-  previous = current;
+  previous = state.settling;
   timer = setTimeout(scan, success ? interval : Math.max(interval, 300_000));
 }
 void scan();

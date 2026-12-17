@@ -33,27 +33,29 @@
       </section>
       <noscript><p>Turn on JavaScript to explore your server’s match data.</p></noscript>
       <div id="dashboard" hidden>
-        <div class="filters">
-          <label for="player">Player<select id="player"></select></label>
-          <label for="peer">Compare with<select id="peer"></select></label>
-          <label for="period">Time range<select id="period"><option value="all">All recorded time</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="quarter">Last 90 days</option></select></label>
-        </div>
-        <p id="profile-identity" class="scope-note" hidden></p>
-        <p id="scope-note" class="scope-note" hidden></p>
         <div class="views" aria-label="Explore analytics" role="group">
           <button type="button" data-view="overview" aria-controls="overview" aria-pressed="true">Overview</button>
           <button type="button" data-view="walkthrough" aria-controls="walkthrough" aria-pressed="false" hidden>Match walkthrough</button>
           <button type="button" data-view="coaching" aria-controls="coaching" aria-pressed="false">Replay review</button>
-          <button type="button" data-view="series" aria-controls="series" aria-pressed="false">Series Gameplay</button>
+          <button type="button" data-view="series" aria-controls="series" aria-pressed="false">Series</button>
           <button type="button" data-view="playstyle" aria-controls="playstyle" aria-pressed="false">Play style</button>
           <button type="button" data-view="field" aria-controls="field" aria-pressed="false">Field map</button>
           <button type="button" data-view="scenarios" aria-controls="scenarios" aria-pressed="false">What if?</button>
           <button type="button" data-view="teams" aria-controls="teams" aria-pressed="false">Teams</button>
+          <button type="button" data-view="training" aria-controls="training" aria-pressed="false">Training</button>
         </div>
+        <div class="filters">
+          <label for="player">Player<select id="player"></select></label>
+          <label for="peer">Compare with<select id="peer"></select></label>
+          <label for="period">Time range<select id="period"><option value="all">All recorded time</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="quarter">Last 90 days</option></select></label>
+          <button data-walkthrough-link="player" class="review-link" type="button" hidden>Review matches</button>
+        </div>
+        <p id="profile-identity" class="scope-note" hidden></p>
+        <p id="scope-note" class="scope-note" hidden></p>
         <p id="selection-summary" class="sr-only" aria-live="polite"></p>
         <section id="overview" aria-label="Player overview">
-          <div class="panel coach-entry"><div><h2>Show me three plays</h2><p id="coach-preview" class="caption"></p></div><button id="open-coaching" type="button">Open replay review</button><button data-walkthrough-link type="button" hidden>Open Match Walkthrough</button></div>
           <div id="scorecards" class="scorecards"></div>
+          <div class="overview-grid">
           <div class="panel trend-panel">
             <div class="panel-heading"><div><h2>Match form</h2><p id="trend-description"></p></div>
               <div class="chart-controls"><label class="compact" for="trend-group">Group by<select id="trend-group"><option value="months">Calendar month</option><option value="games">Recent games</option></select></label><label class="compact" for="trend-metric">Match metric<select id="trend-metric"></select></label></div>
@@ -64,15 +66,14 @@
             <p id="chart-empty" class="empty" hidden></p>
             <details id="match-details"><summary>Match details</summary><div class="table-scroll"><table><caption class="sr-only">Recent games with last reported scores</caption><thead><tr><th scope="col">Recorded</th><th scope="col">Coverage</th><th scope="col">Goals</th><th scope="col">Shots</th><th scope="col">Assists</th><th scope="col">Saves</th><th scope="col">Touches</th><th scope="col">Demos</th><th scope="col">Score</th></tr></thead><tbody id="games"></tbody></table></div></details>
           </div>
-          <div class="split">
+            <section class="panel focus-panel"><h2>Strengths &amp; practice</h2><div id="insights"></div></section>
             <section class="panel"><div class="panel-heading"><h2>Player comparison</h2><label class="compact" for="basis">Show<select id="basis"><option value="rate">Per game</option><option value="total">Totals</option></select></label></div><p id="comparison-caption" class="caption"></p><div id="comparison"></div></section>
-            <section class="panel"><h2>Strengths &amp; practice</h2><p class="caption">Practice ideas drawn from the selected period.</p><div id="insights"></div></section>
-          </div>
-          <section class="panel"><div class="panel-heading"><div><h2>Explore the server</h2><p>Choose a player to open their profile. Rates use at least three reporting games or 12 shots.</p></div>
+          <section class="panel roster-panel"><div class="panel-heading"><div><h2>Server rankings</h2><p>Minimum of three games or 12 shots for conversion.</p></div>
             <div class="chart-controls"><label for="roster-search">Find a player<input type="search" id="roster-search" placeholder="Discord or Steam name"></label>
             <label class="compact" for="rank-metric">Sort by<select id="rank-metric"><option value="goals">Goals / game</option><option value="assists">Assists / game</option><option value="saves">Saves / game</option><option value="conversion">Shot conversion</option></select></label></div></div>
             <div id="roster-ranks"></div><button type="button" class="subtle" id="more-players" hidden>Show more players</button>
           </section>
+          </div>
         </section>
         <section id="playstyle" aria-label="Play style" hidden>
           <section class="panel"><div class="panel-heading"><div><h2>Play style</h2><p id="style-coverage"></p></div></div><div id="style-metrics" class="style-grid"></div></section>
@@ -143,11 +144,13 @@
         </section>
         <section id="coaching" aria-label="Replay review" hidden>
           <section class="panel">
-            <div class="panel-heading"><div><h2>Show me three plays</h2><p id="coach-coverage" class="caption"></p></div>
-              <label class="compact" for="coach-format">Team size<select id="coach-format"><option value="">All sizes</option><option value="2">2v2</option><option value="3">3v3</option><option value="4">4v4</option></select></label></div>
-            <label class="compact coach-focus" for="coach-topic">Review a finding<select id="coach-topic">
+            <div class="panel-heading"><div><h2>Replay review</h2><p id="coach-coverage" class="caption"></p></div></div>
+            <div class="chart-controls review-controls">
+            <label class="compact" for="coach-topic">Focus<select id="coach-topic">
               <option value="recovery">Defensive recoveries</option><option value="clearance">First touches and clearances</option>
               <option value="boost">Boost routes</option><option value="kickoff">Kickoffs</option><option value="shot">Shot selection</option></select></label>
+              <label class="compact" for="coach-format">Team size<select id="coach-format"><option value="">All sizes</option><option value="2">2v2</option><option value="3">3v3</option><option value="4">4v4</option></select></label>
+            </div>
             <div id="coach-plays" class="coach-plays" aria-live="polite"></div>
           </section>
           <section class="panel" aria-labelledby="replay-teammates-heading">
@@ -204,12 +207,34 @@
         </section>
         <section id="walkthrough" aria-labelledby="walk-title" hidden>
           <section class="panel walk-selection">
-            <div><h2 id="walk-title">Match walkthrough</h2><p class="caption">Choose a server recording. Match times are Eastern.</p></div>
-            <label for="walk-match">Recording<select id="walk-match"></select></label>
+            <div><h2 id="walk-title">Match walkthrough</h2><p id="walk-range" class="caption">Recent matches · Eastern time</p></div>
+            <label for="walk-match"><span class="sr-only">Recording</span><select id="walk-match" disabled></select></label>
+            <button type="button" id="walk-find" aria-haspopup="dialog" aria-controls="walk-library" disabled>Find a match</button>
             <button type="button" id="walk-more" class="subtle" hidden>Load earlier matches</button>
             <p id="walk-status" class="caption" role="status"></p>
             <button type="button" id="walk-retry" hidden>Try again</button>
           </section>
+          <dialog id="walk-library" aria-labelledby="walk-library-title">
+            <div class="panel-heading"><h2 id="walk-library-title">Find a match</h2><button type="button" class="subtle" id="walk-close">Close</button></div>
+            <form id="walk-search">
+              <label>Player<select id="walk-player"></select></label>
+              <label>Format<select id="walk-size"><option value="">All formats</option></select></label>
+              <label>Date (Eastern)<input id="walk-day" type="date" min="2000-01-01" max="2099-12-31"></label>
+              <button type="submit" id="walk-apply">Search</button>
+              <button type="button" id="walk-reset" class="subtle">Reset</button>
+            </form>
+            <div class="walk-pages">
+              <p id="walk-results-status" role="status"></p>
+              <form id="walk-page-controls" hidden>
+                <button type="button" class="subtle" id="walk-newer">Newer</button>
+                <label for="walk-page">Page</label><input id="walk-page" type="number" step="1" required min="1">
+                <span id="walk-total"></span>
+                <button type="submit" class="subtle">Go</button>
+                <button type="button" class="subtle" id="walk-older">Older</button>
+              </form>
+            </div>
+            <div id="walk-results" role="region" aria-label="Matches in Eastern time"></div>
+          </dialog>
           <div id="walk-game" hidden>
             <div class="walk-format" aria-live="polite">
               <strong id="walk-format"></strong>
@@ -218,12 +243,24 @@
             <div class="walk-studio" id="walk-studio">
             <div class="walk-viewer" id="walk-viewer">
             <div id="walk-fields" class="walk-fields">
-              <figure class="panel walk-field"><figcaption><h3>Top-down</h3></figcaption>
+              <div class="walk-map-view" role="group" aria-label="Map layout">
+                <button type="button" data-map-view="both" aria-pressed="true" aria-controls="walk-top walk-3d">Both maps</button>
+                <button type="button" data-map-view="top" aria-pressed="false" aria-controls="walk-top walk-3d" title="Enlarge the top-down map">Top-down</button>
+                <button type="button" data-map-view="3d" aria-pressed="false" aria-controls="walk-top walk-3d" title="Enlarge the 3D map">3D</button>
+              </div>
+              <div class="walk-camera" id="walk-camera" role="group" aria-label="3D camera">
+                <span aria-hidden="true">3D camera</span>
+                <button type="button" id="walk-orbit" aria-pressed="true">Orbit</button>
+                <button type="button" id="walk-pan" aria-pressed="false">Pan</button>
+                <button type="button" id="walk-zoom-out" aria-label="Zoom out on 3D map">−</button>
+                <button type="button" id="walk-zoom-in" aria-label="Zoom in on 3D map">+</button>
+                <button type="button" id="walk-reset-camera">Reset</button>
+              </div>
+              <figure class="panel walk-field walk-overhead">
                 <canvas id="walk-top" role="img" aria-label="Top-down field at the playhead"></canvas></figure>
-              <figure class="panel walk-field"><figcaption><h3>3D field</h3><div class="walk-camera" role="group" aria-label="3D camera">
-                <button type="button" id="walk-orbit" aria-pressed="true">Orbit</button><button type="button" id="walk-pan" aria-pressed="false">Pan</button><button type="button" id="walk-reset-camera">Reset</button></div></figcaption>
-                <canvas id="walk-3d" role="img" tabindex="0" aria-label="Interactive 3D field at the playhead" aria-describedby="walk-camera-hint"></canvas>
-                <p id="walk-camera-hint" class="caption">Drag or use the arrow keys to orbit or pan. Use + and − to zoom.</p></figure>
+              <figure class="panel walk-field">
+                <canvas id="walk-3d" role="img" tabindex="0" aria-label="Interactive 3D field at the playhead" aria-describedby="walk-camera-hint"></canvas></figure>
+              <p id="walk-camera-hint" class="caption">Drag the 3D map or use the arrow keys to orbit or pan. Use + and − to zoom.</p>
             </div>
             <div id="walk-legend" class="walk-legend" aria-label="Map legend"></div>
             <p id="walk-coverage" class="caption"></p>
@@ -271,6 +308,10 @@
               </div>
                 <p id="walk-report-tactics" class="caption" aria-live="polite"></p>
               </details>
+            <details id="walk-pros" hidden><summary id="walk-pros-summary">Compare with pros</summary>
+              <div id="walk-pros-list"></div>
+              <p class="caption">One similar play per earlier professional match, with the same role, format and cover. A common choice isn’t a verdict.</p>
+            </details>
             <section id="walk-decision-panel" class="walk-review" aria-labelledby="walk-coaching-title">
               <p id="walk-situation" hidden></p>
               <h3 id="walk-coaching-title" tabindex="-1">Decision review</h3>
@@ -337,6 +378,52 @@
             </details>
             </div>
             </div>
+          </div>
+        </section>
+        <section id="training" aria-labelledby="training-title" hidden>
+          <section class="panel training-library">
+            <div class="panel-heading"><div><h2 id="training-title">Training library</h2>
+              <p>Unique matches Norm accepted for coaching. Skipped files and duplicate replays don’t count.</p></div></div>
+            <div id="training-totals" class="scorecards"></div>
+            <p id="training-status" class="caption"></p>
+          </section>
+          <section id="training-explorer" class="panel" hidden>
+            <div class="panel-heading">
+              <h2>Patterns by mode</h2>
+              <div class="chart-controls">
+                <label for="training-size">Mode<select id="training-size"></select></label>
+                <label for="training-source">Rank or competition<select id="training-source">
+                  <option value="all">All groups</option><option value="pro">Professional</option>
+                  <option value="ssl">Supersonic Legend</option><option value="elite">High level · rank unknown</option>
+                </select></label>
+                <label for="training-sample">Games to analyze<select id="training-sample">
+                  <option value="latest">Most recent</option><option value="sample">Across the library</option>
+                </select></label>
+              </div>
+            </div>
+            <p class="caption" id="training-cohort"></p>
+            <p id="training-loading" role="status"></p>
+            <button id="training-retry" type="button" class="subtle" hidden>Retry</button>
+            <div id="training-detail" hidden>
+              <div class="panel-heading">
+                <div><h3>Decisions and outcomes</h3><p>How often each option appeared, and what happened next.</p></div>
+                <label for="training-role">Rotation role<select id="training-role"></select></label>
+              </div>
+              <div id="training-actions"></div>
+              <p class="caption">A favorable outcome can be a goal, shot or better access to the ball. These are team outcomes. They don’t prove that one choice caused the result.</p>
+              <h3>Movement under pressure</h3>
+              <p class="caption">Ground movement over the next second, grouped by whether an opponent was within 13.5 m of the ball. All roles included.</p>
+              <div id="training-moves"></div>
+            </div>
+          </section>
+          <div class="split">
+            <section class="panel"><h2>Matches by format</h2><div id="training-formats"></div>
+              <p class="caption">These imported replays are shared coaching examples. They stay out of server records and player stats.</p>
+            </section>
+            <section class="panel"><h2>Last walkthrough</h2>
+              <p class="caption" id="training-match"></p><div id="training-usage"></div>
+              <button type="button" data-walkthrough-link class="review-link" hidden>Open walkthrough</button>
+            </section>
           </div>
         </section>
         <section id="scenarios" aria-label="What-if scenarios" hidden>

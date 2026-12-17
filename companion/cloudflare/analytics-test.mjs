@@ -265,6 +265,30 @@ try {
   const walk = (status, options={}) => call("/v2/analytics/walkthrough",status,{method:"GET",cookie:walkCookie,guild:alpha,item,...options});
   await walk(401,{guild:beta});
   await walk(400,{item:"bad/category"});
+  const search = "catalog/?day=2026-11-01&size=2&offset=40&player=" + alpha;
+  await walk(401,{guild:beta,item:search});
+  for (const invalid of [search.replace("11-01","11-31"),search.replace("size=2","size=0"),
+    search.replace("offset=40","offset=-40"),search+"x",search.replace("catalog/","catalog/1."+"b".repeat(32))]) {
+    await walk(400,{item:invalid});
+  }
+  await walk(202,{item:search});
+  const filtered = (await admin("pull",{walkthrough:true})).walkthrough;
+  assert.equal(filtered.item,search);
+  assert.equal((await admin("walkthrough/result",{...filtered,part:0,parts:1,data:"YQ=="})).accepted,true);
+  assert.equal((await walk(200,{item:search})).data.request,filtered.request);
+  await walk(202,{item:"catalog/"});
+  const unfiltered = (await admin("pull",{walkthrough:true})).walkthrough;
+  assert.equal(unfiltered.item,"catalog/","Unfiltered pages never return a cached filtered job");
+  assert.equal((await admin("walkthrough/result",{...unfiltered,status:"missing"})).accepted,true);
+  const patterns = "training/2/ssl";
+  await walk(401,{guild:beta,item:patterns});
+  for(const invalid of ["training/0/all","training/5/ssl","training/2/other","training/2/ssl/game"])
+    await walk(400,{item:invalid});
+  await walk(202,{item:patterns});
+  const training = (await admin("pull",{walkthrough:true})).walkthrough;
+  assert.equal(training.item,patterns);
+  assert.equal((await admin("walkthrough/result",{...training,part:0,parts:1,data:"YQ=="})).accepted,true);
+  assert.equal((await walk(200,{item:patterns})).data.request,training.request);
   await walk(202);
   await walk(202);
   assert.equal((await admin("pull",{})).walkthrough,undefined);

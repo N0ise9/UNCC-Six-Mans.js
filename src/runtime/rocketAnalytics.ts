@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { trainingLibrary, type TrainingFormat } from "./proReplayLibrary";
 import { readAnalyticsMechanics } from "./analyticsMechanics";
 import { readPlayerContext } from "./analyticsPlayerContext";
 import { readReplayTeammates } from "./analyticsReplayTeammates";
@@ -80,9 +81,13 @@ SELECT m.discord_id,m.discord_username,m.steam_name,w.windows,
 FROM members m JOIN windows w ON w.id=m.id LEFT JOIN recent r ON r.member_id=m.id
 LEFT JOIN trends t ON t.member_id=m.id ORDER BY r.latest_at DESC NULLS LAST,m.discord_id`;
 
-export async function buildRocketAnalytics(
-  pool: Pool, guild: string, guildName?: string, generatedAt = new Date().toISOString()
-) {
+// The training library is shared. Several guilds refreshing together only
+// need one count per minute. Historical snapshots always use their own cutoff.
+const libraryTotals = new WeakMap<Pool, { at: number; rows: TrainingFormat[] }>();
+export async function buildRocketAnalytics(pool: Pool, guild: string, guildName?: string, asOf?: string) {
+  const generatedAt = asOf ?? new Date().toISOString();
+  const cached = asOf ? undefined : libraryTotals.get(pool);
+  const now = Date.parse(generatedAt);
   const client = await pool.connect();
   try {
     // An upload or indexing pass may commit while a large roster's scoreboards and maps are being read.
@@ -96,6 +101,8 @@ export async function buildRocketAnalytics(
     const coachTeams = await readAnalyticsCoachTeams(client, guild, generatedAt);
     const seriesGameplay = await readSeriesGameplay(client, guild, generatedAt);
     const indexing = await analyticsIndexPending(client, guild);
+    const reuse = cached && now >= cached.at && now - cached.at < 60000;
+    const training = reuse ? cached.rows : await trainingLibrary(client, generatedAt);
     const empty = emptyAnalyticsStyle();
     const players = scores.rows.map(row => ({
       coachTeams: coachTeams.get(row.discord_id) ?? emptyTeamCoaching(),
@@ -112,6 +119,7 @@ export async function buildRocketAnalytics(
       windows: row.windows,
     }));
     await client.query("COMMIT");
+    if (!reuse && training && !asOf) libraryTotals.set(pool, { at: now, rows: training });
     return {
       generatedAt,
       guild: { id: guild, name: guildName?.trim().slice(0, 100) || "Discord server" },
@@ -121,6 +129,7 @@ export async function buildRocketAnalytics(
       seriesCount: seriesGameplay.length,
       seriesGameplay,
       seriesHistoryLimit,
+      ...(training && { training }),
       version: 1 as const,
       walkthrough: true,
     };

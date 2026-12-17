@@ -40,5 +40,15 @@ async function load(guild, item, signal) {
   return new Response(stream).json();
 }
 
-export const loadWalkthroughPage = (guild,cursor,signal) => load(guild,"catalog/" + (cursor ?? ""),signal);
+export async function loadWalkthroughPage(guild,cursor,signal,{day,teamSize,offset,playerId}={}) {
+  const filter = day || teamSize || offset || playerId
+    ? `?day=${day || ""}&size=${teamSize || ""}&offset=${offset || 0}&player=${playerId || ""}` : "";
+  const page = await load(guild,"catalog/" + (cursor ?? "") + filter,signal);
+  // Older bots treat an unknown query as an invalid cursor and return an empty
+  // page. Don't tell the player they have no games when the host needs updating.
+  if (filter && !Number.isInteger(page.total)) throw new Error("Update the Norm bot to search match history.");
+  return page;
+}
 export const loadWalkthroughMatch = (guild,id,signal) => load(guild,"game/" + id,signal);
+export const loadTrainingPatterns = (guild,size,source,signal,sample) =>
+  load(guild,"training/"+size+"/"+source+(sample ? "/sample" : ""),signal);

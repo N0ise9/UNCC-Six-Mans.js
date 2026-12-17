@@ -26,9 +26,21 @@ Choose **Open server analytics** under **Discord Sync with Norm** in the paired 
 
 Choose a player and compare them with a teammate or the rest of the server. Switch between the last 7, 30 or 90 UTC calendar days and the full history. Monthly trends cover the past year, and the recent-game chart shows up to 12 games. Recent games identify scoreboards from saved replays and games with both sources. Each rate shows how much usable data went into it.
 
-Open **Match walkthrough** and choose a recording by its Eastern date and time. The match picker includes recordings from everyone in your server. Play or pause, or drag the elapsed-time slider in either direction. Both fields follow the same clock. Use the 3D camera controls to view the same play from another angle. Older recordings can have gaps, missing height, or only a scoreboard.
+Choose **Review matches** for the player selected on Overview. Open **Match walkthrough** directly to browse the server. Select **Find a match** to search by linked player, format and Eastern calendar date. Enter a page number and choose **Go** to skip ahead. The current game stays paused until you choose a result. **Reset** clears the search filters.
 
-The picker lists games by when they were played and shows the format when known. A replay uploaded today for an earlier game appears under that game's date. Use **Load earlier matches** to find it. Older recordings may show their format only after you open them. If the available evidence conflicts, the walkthrough shows **Format unknown** and skips role coaching.
+The picker groups recordings by when they were played. A replay uploaded today for an earlier game appears under that game's date. Older recordings may show their format only after you open them. Leave the format filter on **All formats** to include those games. If the evidence conflicts, the walkthrough shows **Format unknown** and skips role coaching.
+
+Both fields follow the same clock. Select **Top-down** or **3D** to enlarge one map, then **Both maps** to return without losing your place. Drag the elapsed-time slider to seek. The 3D camera can orbit, pan and zoom. Older recordings can have gaps, missing height, or only a scoreboard.
+
+**Compare with pros** shows up to six examples for the selected player. Norm looks at earlier professional games in the same format, with comparable roles, pressure, cover and movement. Each game contributes at most one vote per decision. A comparison needs at least 12 matches and a consistent choice in both the older and newer groups. Pick a timestamp to see your own play on the maps. A difference can be worth exploring even when your choice worked.
+
+### Explore the training library
+
+The **Training** tab counts unique imported matches, recorded hours, recent imports and matches by format. Duplicate perspectives, rejected files and skipped inputs add nothing. Select a mode and competition group to see how players handled the ball, defended, supported teammates and moved under pressure. The available labels are professional, Supersonic Legend and high-level play without a verified rank. The last group can include several ranks. Norm cannot infer a separate Grand Champion group from those summaries.
+
+Choose **Most recent** for the latest 200 games by match date, or **Across the library** for up to 200 games sampled by their hashed match keys. Smaller groups use all their games. Trends compare older and newer halves by match date. Play counts can include several decisions from one game. A favorable team result does not establish which decision caused it. The library totals refresh with the analytics snapshot. Pattern samples can be cached for five minutes.
+
+**Last walkthrough** shows the earlier games sampled, the split between learning and testing movement, the decisions in qualifying groups and how many comparisons appeared in coaching notes. These figures apply to the reviewed match, independently of the library filters. Select a pro comparison to return to the play.
 
 A saved replay with a recorded start time and duration sets the walkthrough clock, including overtime. Norm uses the game's recording ID to match it to the original live session. Watching or seeking that replay later leaves the original match length and final scoreboard intact.
 
@@ -195,8 +207,10 @@ NORM_COMPANION_DOWNLOAD_URL=https://stats.example.org/companion
 Run migrations 22 and 23 on the stats database. Start the updated Windows bot. When at least one enabled Discord server that Norm belongs to has `/setup set rocket_league_stats:True`, Norm creates a **Replay Training** folder beside `Norm.exe`. The desktop Companion and relay need no update. If the last eligible server turns stats off or removes Norm, processing pauses. Files and previously learned examples stay intact.
 
 1. Put completed ZIP or ZIP64 archives, folders or individual `.replay` files directly in **Replay Training**, or list their existing folders in **Replay Training/Sources.txt**. Keep the [high-level dataset](https://github.com/Rolv-Arild/rl-high-level-dataset) together with its per-mode `metadata.json` files. Leave ZIP archives compressed.
-2. Norm checks that files are stable across two scans, roughly 20 seconds apart. A background worker reads one match at a time. The bot console reports progress and totals by source. The original files stay in place. If interrupted, Norm resumes automatically using a local checkpoint under `.norm-internal/training`. It can safely retry an unconfirmed batch.
+2. Norm checks that new files are stable across two scans, roughly 20 seconds apart. A background worker reads one match at a time. The bot console reports progress and totals by source. The original files stay in place. If interrupted, Norm resumes automatically using a local checkpoint under `.norm-internal/training`. It can safely retry an unconfirmed batch.
 3. Open a later Match Walkthrough. Comparisons appear only when enough similar examples are available. A cached review can take up to five minutes to refresh.
+
+The first scan after this update records completed folders and archives, reusing compatible per-replay checkpoints. Later starts check folder and archive attributes and skip finished ZIP contents and unchanged loose replays. Subfolders are checked independently. Windows file notifications flag in-place changes. A six-hour check catches missed loose-file changes while the bot or drive was offline. A different database target, decoder or analysis version can require another pass.
 
 **Using another drive**. Edit the generated `Sources.txt` in a text editor. Each active line should contain the full path of one dedicated training folder. The examples in the file start with `#` so they are inactive. Replace them with your own paths and remove the leading `#` on the lines you want to use.
 

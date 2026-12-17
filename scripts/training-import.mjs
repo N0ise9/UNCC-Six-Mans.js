@@ -36,7 +36,7 @@ export function trainingDirectoryAvailable(directory) {
   }
 }
 
-function* discover(roots, skip) {
+function* discover(roots, skip, scan) {
   const visited = new Set();
   const supported = /\.(replay|zip)$/i;
   const explicit = new Set(roots.map(root => path.resolve(root)));
@@ -47,7 +47,15 @@ function* discover(roots, skip) {
     try {
       info = regular ? fs.lstatSync(file, { bigint: true }) : inspect(file);
       if (info.isSymbolicLink()) throw new ReplayProblem("Symbolic links and junctions are skipped.");
-      if (info.isDirectory()) entries = fs.readdirSync(file, { withFileTypes: true });
+      if (info.isDirectory()) {
+        const prior = scan?.folder(file, info);
+        if (prior?.leaf) return;
+        if (prior) entries = scan.children(file);
+        else {
+          entries = fs.readdirSync(file, { withFileTypes: true });
+          scan?.listed(file, entries);
+        }
+      }
     } catch (error) {
       skip(file, error);
       return;
@@ -82,13 +90,13 @@ function dropSource(root, file) {
 
 async function* inputs(opts, skip, zip, stopped, log) {
   let candidates = 0;
-  for (const { file, info } of discover(opts.roots, skip)) {
+  for (const { file, info } of discover(opts.roots, skip, opts.scan)) {
     // During the first settling pass even a very large folder can yield
     // nothing. Give the host a chance to request shutdown while scanning.
     if (++candidates % 256 === 0) await yieldTurn();
     if (stopped()) return;
-    if (opts.eligible && !opts.eligible(file, info)) continue;
     const source = opts.dropRoot ? dropSource(opts.dropRoot, file) : opts.source;
+    if (opts.eligible && !opts.eligible(file, info, source)) continue;
     if (!/\.zip$/i.test(file)) {
       yield { file, info, source };
       if (stopped()) return;
@@ -104,11 +112,13 @@ async function* inputs(opts, skip, zip, stopped, log) {
       }
     } catch {
       if (!stopped()) skip(file, new ReplayProblem("Could not read this ZIP archive. Check that the download is complete and readable."));
+      continue;
     }
+    if (opts.scan && !stopped()) yield { file, archiveEnd: true };
   }
 }
 
-const attributes = info => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs, info.birthtimeNs].join("/");
+export const attributes = info => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs, info.birthtimeNs].join("/");
 
 function unchanged(before, after) {
   if (!after.isFile() || attributes(before) !== attributes(after)) {
@@ -192,7 +202,7 @@ async function decode(reader, file, run, data) {
 }
 
 const digest = value => createHash("sha256").update(value).digest();
-function openCheckpoint(file, target, version) {
+export function openCheckpoint(file, target, version) {
   if (!target || !version) throw new Error("Missing target or reader identity.");
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -208,7 +218,20 @@ function openCheckpoint(file, target, version) {
     const lookup = db.prepare("SELECT saved FROM replay_checks WHERE id=? AND stamp=?");
     const write = db.prepare("INSERT INTO replay_checks VALUES(?,?,?) ON CONFLICT(id) DO UPDATE " +
       "SET stamp=excluded.stamp, saved=excluded.saved WHERE stamp<>excluded.stamp OR saved<excluded.saved");
+    // These receipts summarize complete ZIPs or a folder's direct loose files.
+    // No source paths, replay bytes or roster details go into the index.
+    db.exec("CREATE TABLE IF NOT EXISTS training_scans " +
+      "(id BLOB PRIMARY KEY, stamp BLOB NOT NULL, leaf INTEGER NOT NULL, checked INTEGER NOT NULL) WITHOUT ROWID");
+    const scan = db.prepare("SELECT leaf,checked FROM training_scans WHERE id=? AND stamp=?");
+    const invalidate = db.prepare("DELETE FROM training_scans WHERE id=? AND stamp=?");
+    const finish = db.prepare("INSERT OR REPLACE INTO training_scans VALUES(?,?,?,?)");
     return {
+      receipt(file, key) {
+        return { id: digest(JSON.stringify([target, file])), stamp: digest(JSON.stringify([version, key])) };
+      },
+      completed: ({ id, stamp }) => scan.get(id, stamp),
+      invalidate: ({ id, stamp }) => invalidate.run(id, stamp),
+      complete: ({ id, stamp }, leaf) => finish.run(id, stamp, Number(leaf), Date.now()),
       entry(file, info, source, meta, member) {
         const id = digest(JSON.stringify([target, file, member?.name]));
         const stamp = digest(JSON.stringify([version, attributes(info), member?.size, member?.crc, source,
@@ -243,11 +266,11 @@ function classify(source, meta, game) {
 // packaged app only the host process knows how to connect to the database.
 export async function importProReplays(roots, {
   build, load, checkpoint, version, signals = process, log = console.info,
-  eligible, dropRoot, source = "auto", dry = false, limit = Infinity, retry = false, rescan = false,
+  eligible, dropRoot, scan, source = "auto", dry = false, limit = Infinity, retry = false, rescan = false,
   run = runReader, metadata = readTrainingMetadata, zip = zipReplays,
 } = {}) {
   if (!roots.length || (dropRoot && roots.some(root => !inside(dropRoot, root)))) return 1;
-  const opts = { roots, dropRoot, eligible, source };
+  const opts = { roots, dropRoot, eligible, scan, source };
   const formats = new Map(), sources = { pro: 0, ssl: 0, elite: 0 };
   // Dry runs compare only the selected files. Real imports let the server
   // deduplicate across chunks, without loading an entire library of hashes.
@@ -260,6 +283,7 @@ export async function importProReplays(roots, {
   const stop = () => { stopped = true; };
   const fail = () => { failed = true; };
   const skip = (file, error) => {
+    if (!(error instanceof RejectedReplay)) scan?.defer(file);
     skipped++;
     if (skipped > 20) return;
     const reason = error instanceof ReplayProblem ? error.message : "File or folder missing or unreadable.";
@@ -310,7 +334,15 @@ export async function importProReplays(roots, {
   if (dry) log("Dry run. Checking duplicates within these inputs only. No database or checkpoint opened.");
   signals.on("SIGINT", stop);
   try {
-    for await (const { file, info, member, source } of inputs(opts, skip, zip, done, log)) {
+    for await (const { file, info, member, source, archiveEnd } of inputs(opts, skip, zip, done, log)) {
+      if (archiveEnd) {
+        // A second archive can run for hours. Finish the first receipt as
+        // soon as the archive closes and its last batch is acknowledged.
+        await flush();
+        await writing;
+        if (!done()) scan.finishArchive(file);
+        continue;
+      }
       if (++scanned % 256 === 0) await yieldTurn();
       if (done()) break;
       if (!dropRoot && scanned % 10000 === 0) report();
@@ -327,7 +359,7 @@ export async function importProReplays(roots, {
           pool = await runtime.openTrainingPool();
           pool?.on?.("error", fail);
           const revision = typeof version === "function" ? version(reader) : version;
-          cache = openCheckpoint(checkpoint, await runtime.trainingCheckpointKey(pool), revision);
+          cache = scan?.cache ?? openCheckpoint(checkpoint, await runtime.trainingCheckpointKey(pool), revision);
         }
       }
       const folder = !member && source === "auto" ? path.dirname(file) : undefined;
@@ -361,7 +393,7 @@ export async function importProReplays(roots, {
         }
         if (dry) seen.set(hash, { gameKey: record.gameKey, size: decoded.size, ranked: decoded.ranked, matchId: decoded.matchId });
       } catch (error) {
-        skip(member?.name ?? file, error);
+        skip(dropRoot ? file : member?.name ?? file, error);
         if (cache && error instanceof RejectedReplay && !stopped) cache.mark(entry, false);
         continue;
       }
@@ -380,7 +412,7 @@ export async function importProReplays(roots, {
   } finally {
     await writing;
     signals.off("SIGINT", stop);
-    cache?.close();
+    if (!scan) cache?.close();
     await pool?.end?.();
     pool?.off?.("error", fail);
     if (!dropRoot || checked || skipped) report();

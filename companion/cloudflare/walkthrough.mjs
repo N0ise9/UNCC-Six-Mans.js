@@ -1,9 +1,10 @@
-import { snowflake, uuid } from "../../src/services/companionProtocol.ts";
+import { parseTrainingRequest, parseWalkthroughCatalog, snowflake, uuid } from "../../src/services/companionProtocol.ts";
 import { browserCredential } from "./analytics.mjs";
 import { fail, hashText, json } from "./relay-http.mjs";
 
 const validItem = value => typeof value === "string" &&
-  /^(?:catalog\/(?:\d{1,13}\.[0-9a-f]{32})?|game\/[0-9a-f]{32})$/.test(value);
+  (/^game\/[0-9a-f]{32}$/.test(value) || parseTrainingRequest(value) ||
+    (value.startsWith("catalog/") && parseWalkthroughCatalog(value.slice(8))));
 const maxParts = 48;
 const now = () => Math.floor(Date.now() / 1000);
 

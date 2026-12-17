@@ -26,8 +26,11 @@ async function assets(): Promise<Assets> {
   return { code, reader, version };
 }
 
-function launch(dropRoot: string, { code, reader, version }: Assets, sources: string[]) {
+function launch(dropRoot: string, { code, reader }: Assets, sources: string[]) {
   const checkpoint = resolveRuntimePath(".norm-internal", "training", "progress.sqlite");
+  // Asset extraction also fingerprints the scheduler. Import receipts only
+  // depend on the verified decoder and the analysis bundled with the worker.
+  const version = createHash("sha256").update(fs.readFileSync(reader)).digest("hex");
   const env: NodeJS.ProcessEnv = {};
   for (const key of ["SystemRoot", "TEMP", "TMP", "TMPDIR"]) {
     if (process.env[key]) env[key] = process.env[key];

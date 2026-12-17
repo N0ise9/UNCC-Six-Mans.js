@@ -9,7 +9,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
 import { importProReplays } from "../../scripts/import-pro-replays.mjs";
-import { importProReplays as importTraining } from "../../scripts/training-import.mjs";
+import { importProReplays as importTraining, openCheckpoint } from "../../scripts/training-import.mjs";
+import { checkpointVersion, trainingScan } from "../../scripts/training-scan.mjs";
 
 // Exercise discovery, hashing, child-process settings and the database boundary
 // without decoding a personal recording or connecting to any database.
@@ -471,4 +472,173 @@ test("only physical first-level Pro and SSL drop folders set a label and automat
   const outside = write("outside.replay", "unselected");
   assert.equal(await importTraining([outside], settings), 1);
   assert.equal(calls.saved.includes("unselected"), false);
+});
+
+// Exercise the same sequence as an inbox poll. Close SQLite between polls
+// so a process restart cannot accidentally benefit from a resident cache.
+function inbox(t) {
+  const base = fixture(t);
+  const { root, tools } = base;
+  const dropRoot = path.join(root, "Training");
+  const calls = { files: [], folders: [], archives: 0, metadata: 0 };
+  const original = tools.run;
+  tools.run = (exe, args, opts) => Buffer.isBuffer(opts.input)
+    ? { status: 0, stdout: Buffer.from(JSON.stringify(opts.input.toString())) }
+    : original(exe, args, opts);
+  tools.metadata = async () => { calls.metadata++; return new Map(); };
+  tools.zip = async function* (file) {
+    calls.archives++;
+    const data = fs.readFileSync(file);
+    yield { name: "member.replay", size: data.length, crc: 1, read: async () => data };
+  };
+  let previous = new Map();
+  async function poll({ target = "test-target", version = "reader", dirty = [], now, expected = 0 } = {}) {
+    const cache = openCheckpoint(tools.checkpoint, target, version);
+    try {
+      const state = { previous, dirty: new Set(dirty), settling: new Map(), visited: new Set() };
+      const scan = trainingScan(cache, dropRoot, state, now);
+      const listed = scan.listed;
+      scan.listed = (dir, entries) => { calls.folders.push(dir); listed(dir, entries); };
+      const eligible = (file, info, source) => {
+        calls.files.push(path.basename(file));
+        return scan.eligible(file, info, source);
+      };
+      const code = await importTraining([dropRoot], { ...tools, scan, eligible, dropRoot, version });
+      assert.equal(code, expected, base.log());
+      if (!code) scan.finish();
+      previous = state.settling;
+    } finally {
+      cache.close();
+    }
+  }
+  return { ...base, dropRoot, scans: calls, poll, restart: () => { previous = new Map(); } };
+}
+
+test("folder and ZIP receipts skip unchanged files across restarts and detect changes under nested folders", async t => {
+  const { write, scans, calls, poll, restart, tools } = inbox(t);
+  write("Training/Private games/games.zip", "first");
+  write("Training/Private games/loose/one.replay", "one");
+  write("Training/Private games/loose/metadata.jsonl", "labels");
+  await poll();
+  assert.deepEqual(calls.saved, []);
+  await poll();
+  assert.deepEqual(calls.saved, ["first", "one"]);
+  restart();
+  scans.folders.length = scans.files.length = 0;
+  await poll();
+  await poll();
+  assert.deepEqual(scans.folders, [], "no complete folder rechecked");
+  assert.deepEqual(scans.files, ["games.zip", "games.zip"], "only archive attributes checked");
+  assert.equal(scans.archives, 1, "archive index not reopened");
+  assert.equal(scans.metadata, 1, "metadata not reread");
+  assert.doesNotMatch(fs.readFileSync(tools.checkpoint).toString(), /games\.zip|Private games|one\.replay/);
+  write("Training/Private games/loose/two.replay", "two");
+  write("Training/Private games/games.zip", "changed");
+  write("Training/new/nested/three.replay", "three");
+  await poll();
+  assert.deepEqual(calls.saved, ["first", "one"]);
+  await poll();
+  assert.deepEqual(calls.saved, ["first", "one", "changed", "two", "three"]);
+  const metadata = scans.metadata;
+  write("Training/Private games/loose/metadata.jsonl", "updated metadata");
+  await poll();
+  await poll();
+  assert.equal(scans.metadata, metadata + 1, "metadata-only change invalidated the folder");
+  assert.equal(scans.archives, 2);
+  assert.equal(calls.saved.length, 5, "unchanged labels did not generate new records");
+  for (const revision of [{ target: "second library" }, { version: "new model" }]) {
+    restart();
+    await poll(revision);
+    await poll(revision);
+  }
+  assert.equal(scans.archives, 4);
+  assert.equal(calls.saved.length, 13, "new database and decoder each see all four inputs");
+});
+
+test("changed-in-place notifications and periodic audits recover edits even when parent timestamps match", async t => {
+  const { write, calls, poll, restart, dropRoot } = inbox(t);
+  const file = write("Training/sample.replay", "one");
+  await poll();
+  await poll();
+  fs.writeFileSync(file, "second");
+  await poll({ dirty: [process.platform === "win32" ? dropRoot.toLowerCase() : dropRoot] });
+  await poll();
+  assert.deepEqual(calls.saved, ["one", "second"]);
+  restart();
+  fs.writeFileSync(file, "third");
+  await poll({ now: Date.now() + 7 * 60 * 60 * 1000 });
+  await poll();
+  assert.deepEqual(calls.saved, ["one", "second", "third"]);
+});
+
+test("failed and interrupted ZIPs resume individually, preserving earlier completed archives", async t => {
+  const { write, scans, calls, poll, restart, runtime, tools } = inbox(t);
+  write("Training/first.zip", "first");
+  write("Training/second.zip", "second");
+  const save = runtime.saveProReplayBatch;
+  runtime.saveProReplayBatch = async (...args) => {
+    if (calls.saved.length) throw Error("No acknowledgement");
+    return save(...args);
+  };
+  await poll();
+  await poll({ expected: 1 });
+  assert.deepEqual(calls.saved, ["first"]);
+  runtime.saveProReplayBatch = save;
+  restart();
+  await poll();
+  await poll();
+  assert.equal(scans.archives, 3);
+  assert.deepEqual(calls.saved, ["first", "second"]);
+  const zip = tools.zip;
+  write("Training/third.zip", "third");
+  tools.zip = async function* (...args) {
+    yield* zip(...args);
+    throw Error("Archive read interrupted");
+  };
+  await poll();
+  await poll();
+  tools.zip = zip;
+  restart();
+  await poll();
+  await poll();
+  await poll();
+  assert.equal(scans.archives, 5, "incomplete archive reopened on restart, then skipped");
+  assert.deepEqual(calls.saved, ["first", "second", "third"], "entry acknowledged before failure reused");
+});
+
+test("only the matching Windows analysis and decoder carry forward pre-upgrade checkpoints", async t => {
+  const decoder = "046a3bc14b97cc04061c8c261eed856a508da58479a257e620433a90ed19b111";
+  const model = "183455ac8f4e708f77366103ed9b0a6873aeed91bed002f3825064963a6dc16f";
+  const legacy = "5a5faf4405fdf21639f377868af009697719b9288c3d0483c745aa748364deb6";
+  const version = checkpointVersion(decoder, model);
+  assert.equal(version, legacy);
+  assert.notEqual(checkpointVersion(decoder, "other"), legacy);
+  assert.notEqual(checkpointVersion("other", model), legacy);
+  const { write, dropRoot, tools, calls, scans, poll, restart } = inbox(t);
+  write("Training/first.replay", "first");
+  write("Training/second.zip", "second");
+  assert.equal(await importTraining([dropRoot], { ...tools, dropRoot, version: legacy }), 0);
+  await poll({ version });
+  await poll({ version });
+  restart();
+  await poll({ version });
+  await poll({ version });
+  assert.deepEqual(calls.saved, ["first", "second"]);
+  assert.equal(scans.archives, 2, "only one initial index pass on top of the legacy import");
+});
+
+test("transient reads back off without blocking new files or marking a folder complete", async t => {
+  const { write, poll, calls, tools } = inbox(t);
+  write("Training/busy.replay", "later");
+  const original = tools.run;
+  tools.run = () => ({ error: { code: "ETIMEDOUT" } });
+  await poll();
+  await poll();
+  tools.run = original;
+  write("Training/open.replay", "next");
+  await poll();
+  await poll();
+  assert.deepEqual(calls.saved, ["next"]);
+  await poll({ now: Date.now() + 310_000 });
+  assert.deepEqual(calls.saved, ["next", "later"]);
 });

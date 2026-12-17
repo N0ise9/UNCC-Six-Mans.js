@@ -3,7 +3,10 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { escapeMarkdown } from "discord.js";
 import { Pool, PoolClient } from "pg";
-import { normalizeEpicPlayerId, object, playerId, snowflake, uuid, validEntry } from "../services/companionProtocol";
+import {
+  normalizeEpicPlayerId, object, parseTrainingRequest, playerId, snowflake, uuid, validEntry,
+} from "../services/companionProtocol";
+import { trainingPatterns } from "./proReplayLibrary";
 import { validCompanionSettings } from "../services/companionSettings";
 import type { GuildConfigStore } from "./GuildConfigStore";
 import { isDatabaseDisconnect, nextDatabaseRetry } from "./databaseReconnect";
@@ -686,9 +689,10 @@ export class RocketStats {
         await result({ status: "missing" });
         return;
       }
-      const report = item.startsWith("catalog/")
-        ? await buildWalkthroughPage(this.pool, guild, item.slice(8) || null)
-        : await buildWalkthroughMatch(this.pool, guild, item.slice(5));
+      const training = parseTrainingRequest(item);
+      const report = training ? await trainingPatterns(this.pool, training.size, training.source, training.sample)
+        : item.startsWith("catalog/") ? await buildWalkthroughPage(this.pool, guild, item.slice(8) || null)
+          : await buildWalkthroughMatch(this.pool, guild, item.slice(5));
       if (!report || !this.enabled(guild)) {
         await result({ status: "missing" });
         return;

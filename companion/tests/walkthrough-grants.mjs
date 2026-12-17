@@ -12,15 +12,15 @@ const tag = (capture, id) => createHash("sha256")
 export async function testWalkthroughGrants(db, readPage, readMatch, indexContext) {
   const guild = "walkthrough-grants", base = Date.UTC(2026, 9, 1);
   const shared = "a".repeat(64);
-  async function member(name, player, server = guild) {
+  async function member(name, player, server = guild, discord = name) {
     const id = randomUUID(), link = randomUUID();
     await db.query(`INSERT INTO norm_stats.members(id,guild_id,discord_id,player_id,link,discord_username)
-      VALUES($1,$2,$3,$4,$5,$3)`, [id,server,name,player,link]);
-    return {id, link, name, player};
+      VALUES($1,$2,$3,$4,$5,$6)`, [id,server,discord,player,link,name]);
+    return {id, link, name, player, discord};
   }
   const recorder = await member("recorder","Steam|76561190000000001|0");
   const second = await member("second","Steam|76561190000000002|0");
-  const guest = await member("guest","XboxOne|000123|0");
+  const guest = await member("guest","XboxOne|000123|0",guild,"700000000000000018");
   const score = await member("scoreboard","Epic|" + "A".repeat(32) + "|0");
   const late = await member("paired-later","PS4|15|0");
   const stale = await member("disconnected","Switch|16|0");
@@ -81,6 +81,8 @@ export async function testWalkthroughGrants(db, readPage, readMatch, indexContex
     [[recorder.id,second.id]]);
   assert.deepEqual(mapping.rows.map(r=>r.subject).sort(),[guest.id,score.id].sort());
   const selected = (await readPage(db,guild)).matches.find(m=>m.recorder.includes("second"));
+  const guestGames = () => readPage(db,guild,"?day=&size=&offset=0&player=" + guest.discord);
+  assert.deepEqual((await guestGames()).matches,[selected],"An active guest grant can find the shared replay once");
   const detail = await readMatch(db,guild,selected.id);
   assert.deepEqual(detail.players.filter(p=>p.linked).map(p=>p.name).sort(),["guest","recorder","scoreboard","second"]);
   const id = detail.players.find(p=>p.name==="guest").id;
@@ -89,9 +91,9 @@ export async function testWalkthroughGrants(db, readPage, readMatch, indexContex
   assert.ok(detail.suggestions.some(s=>s.playerId===id),"A guest without an uploaded recording can receive coaching");
   assert.ok(!detail.frames.find(f=>f.t===9000).cars.some(c=>c.id===id));
   assert.ok(!JSON.stringify(detail).includes("walkthroughPlayer") && !JSON.stringify(detail).includes(guest.link));
-  const chat=await readCoachingMatch(db,guild,guest.name,{});
+  const chat=await readCoachingMatch(db,guild,guest.discord,{});
   assert.ok(chat?.moments.length,"A currently authorized guest can ask about their own decisions");
-  assert.equal(await readCoachingMatch(db,guild,guest.name,{recent:2}),null,"Two recorders share one guest game");
+  assert.equal(await readCoachingMatch(db,guild,guest.discord,{recent:2}),null,"Two recorders share one guest game");
   assert.equal(await readCoachingMatch(db,guild,late.name,{}),null,"Pairing later cannot identify an anonymous car");
   const output=JSON.stringify(chat);
   for (const key of [guest.id,guest.link,guest.player,recorder.id,second.id,...captures])
@@ -100,6 +102,7 @@ export async function testWalkthroughGrants(db, readPage, readMatch, indexContex
   await db.query("UPDATE norm_stats.members SET link=$2 WHERE id=$1",[guest.id,randomUUID()]);
   assert.equal((await db.query("SELECT FROM norm_stats.walkthrough_players WHERE subject=$1",[guest.id])).rowCount,0);
   assert.ok(!(await readMatch(db,guild,selected.id)).players.some(p=>p.name==="guest"));
-  assert.equal(await readCoachingMatch(db,guild,guest.name,{}),null,"Re-pairing does not revive an old guest grant");
+  assert.equal(await readCoachingMatch(db,guild,guest.discord,{}),null,"Re-pairing does not revive an old guest grant");
+  assert.equal((await guestGames()).total,0,"Re-pairing does not revive previous search grants");
   console.info("Walkthrough names and coaches paired guests, strips unknown tags, and forgets withdrawn grants.");
 }

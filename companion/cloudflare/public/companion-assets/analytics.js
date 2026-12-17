@@ -6,8 +6,9 @@ import { boostBandChart, fieldView } from "./analytics-field.mjs";
 import { teamView } from "./analytics-teams.mjs";
 import { seriesView } from "./analytics-series.mjs";
 import { renderPlayerContext } from "./analytics-series-context.mjs";
-import { coachView, coachPreview } from "./analytics-coach.mjs";
+import { coachView } from "./analytics-coach.mjs";
 import { walkthroughView } from "./walkthrough.mjs";
+import { trainingView } from "./analytics-training.mjs";
 import { loadWalkthroughPage, loadWalkthroughMatch } from "./walkthrough-transport.mjs";
 
 const $ = id => document.getElementById(id);
@@ -24,6 +25,7 @@ const renderTeams = teamView();
 const renderSeries = seriesView();
 const renderCoach = coachView();
 const walkthrough = walkthroughView({loadPage:loadWalkthroughPage,loadMatch:loadWalkthroughMatch});
+const training = trainingView({card,watch:example=>{showView("walkthrough");walkthrough.showPro(example);}});
 let snapshot, viewer, selectedView = "overview", chart, loadSequence = 0, retryTimer;
 let duplicateNames = new Set(), rosterLimit = 10;
 const requestOptions = {credentials:"same-origin",cache:"no-store",redirect:"error"};
@@ -32,7 +34,7 @@ let guild;
 try { guild = sessionStorage.getItem(scopeKey); } catch { /* Storage may be disabled. */ }
 
 function gate(title, message, retry = false, guide = false) {
-  walkthrough.hide();
+  walkthrough.hide();training.hide();
   $("dashboard").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
@@ -138,7 +140,7 @@ function show(data, user) {
   $("scope-note").textContent = notes.join(" ");
   $("scope-note").hidden = !notes.length;
   $("updated").textContent = (sameSnapshot ? "Checked again. " : "") + "Snapshot from " +
-    new Date(data.generatedAt).toLocaleString() + ". Refresh can request new data once a minute per server. Date filters use UTC.";
+    new Date(data.generatedAt).toLocaleString() + ". Refresh once a minute. Periods use UTC. Walkthroughs use Eastern time.";
   $("gate").hidden = true;
   $("dashboard").hidden = false;
   const walkTab = document.querySelector('[data-view="walkthrough"]');
@@ -161,24 +163,36 @@ function selection() {
   return { player, peers:chosen ? [chosen] : snapshot.players.filter(p => p.id !== player.id),
     peerLabel:chosen ? label(chosen) : "Server peers", period:$("period").value };
 }
-function render() {
+function render(requested) {
   if (!snapshot) return;
   const state = selection();
   const {player,period} = state;
   const teams = selectedView === "teams";
   const series = selectedView === "series";
   const walking = selectedView === "walkthrough";
-  $("player").closest(".filters").hidden = walking;
+  const library = selectedView === "training";
+  $("player").closest(".filters").hidden = walking || library;
+  $("scope-note").hidden = library || !$("scope-note").textContent;
+  if (!library) training.hide();
   if (walking) {
     $("profile-identity").hidden = true;
-$("selection-summary").textContent = "Match walkthrough for " + snapshot.guild.name + ".";
-    walkthrough.open(snapshot.guild.id,snapshot.generatedAt,player?.name);
+    $("selection-summary").textContent = "Match walkthrough for " + snapshot.guild.name + ".";
+    const roster=snapshot.players.map(p=>({name:p.name,id:p.id,label:label(p)})).sort((a,b)=>a.label.localeCompare(b.label));
+    walkthrough.open(snapshot.guild.id,snapshot.generatedAt,player?.name,roster,requested);
     document.title = "Match walkthrough" + " · " + snapshot.guild.name + " · Norm analytics";
     return;
   }
   walkthrough.hide();
+  if (library) {
+    $("profile-identity").hidden = true;
+    $("selection-summary").textContent = "Replay training library.";
+    training.open(snapshot,walkthrough.current(snapshot.guild.id,snapshot.generatedAt));
+    document.title = "Training · Norm analytics";
+    return;
+  }
   $("player").closest("label").hidden = teams || series;
-  $("peer").closest("label").hidden = teams || series || selectedView === "coaching";
+  $("peer").closest("label").hidden = teams || series || selectedView === "coaching" || selectedView === "scenarios";
+  document.querySelector(".filters .review-link").hidden = teams || series || snapshot.walkthrough!==true;
   $("dashboard").classList.toggle("team-view", teams || series);
   if (series) {
     $("profile-identity").hidden = true;
@@ -210,14 +224,14 @@ $("selection-summary").textContent = "Match walkthrough for " + snapshot.guild.n
   }
   document.title = player.name + " · " + snapshot.guild.name + " · Norm analytics";
 }
-function showView(name) {
+function showView(name,requested) {
   selectedView = name;
   for (const button of document.querySelectorAll("[data-view]")) {
     const selected = button.dataset.view === name;
     button.setAttribute("aria-pressed",String(selected));
     $(button.dataset.view).hidden = !selected;
   }
-  render();
+  render(requested);
 }
 function card(title,value,detail) {
   const item = node("div",undefined,"scorecard");
@@ -226,7 +240,6 @@ function card(title,value,detail) {
 }
 function overview(state) {
   const {player,peers,peerLabel,period} = state;
-  $("coach-preview").textContent = coachPreview(player,period,snapshot.generatedAt);
   const {totals,shooting} = player.windows[period];
   const goals = measurement([player],period,"goals");
   const saves = measurement([player],period,"saves");
@@ -256,10 +269,10 @@ function overview(state) {
     if (!area) continue;
     const fmt = area.key === "conversion" ? pct : value => number(value,2);
     const sample = area.key === "conversion" ? "shot" : "reporting game";
-    const evidence = label(player) + " averaged " + fmt(area.own.value) + " across " + plural(area.own.samples,sample) +
-      ". " + peerLabel + " averaged " + fmt(area.peer.value) + " across " + plural(area.peer.samples,sample) + ". ";
+    const evidence = fmt(area.own.value) + " over " + plural(area.own.samples,sample) + " · " +
+      peerLabel + " averaged " + fmt(area.peer.value) + " over " + plural(area.peer.samples,sample) + ". ";
     notes.push(insight(kind,area.label,evidence + (kind === "Practice focus" ? area.drill :
-      "Review a game where this showed up and look for a play you can repeat."),kind !== "Strength"));
+      ""),kind !== "Strength"));
   }
   if (!notes.length) {
     const enough = areas.compared > 0;
@@ -267,7 +280,7 @@ function overview(state) {
       enough ? "No clear difference emerged on the reported scoring measures. Use Play style to check how often you move at supersonic speed, play on the wall or run low on boost." :
       "Scoring, assists and saves each need three games reporting that stat on each side. Shot conversion needs 12 comparable shots per side."));
   } else {
-    notes.push(node("p","These comparisons describe recorded play. Position, match length and the chances you faced can all affect the result.","caption"));
+    notes.push(node("p","Position, game length and the chances you faced can affect these comparisons.","caption"));
   }
   $("insights").replaceChildren(...notes);
   renderRoster();
@@ -313,8 +326,8 @@ function renderTrend({player,peers,peerLabel,period}) {
   const series = months ? monthlySeries(player,snapshot.generatedAt,metric) :
     [...recent].reverse().map(game => ({at:game.at,value:game[metric],count:Number.isFinite(game[metric]) ? 1 : 0}));
   const field = counters[metric];
-  $("trend-description").textContent = months ? field + " per reporting game over the latest 12 UTC calendar months." :
-    field + " in the latest synced games within this period. The game list includes up to 12 recent games per player.";
+  $("trend-description").textContent = months ? field + " per game · Last 12 months (UTC)" :
+    field + " per game · Up to 12 recent games";
   const reference = months ? monthlyComparison(peers,snapshot.generatedAt,metric) : measurement(peers,period,metric).value;
   $("trend-legend").replaceChildren(node("span",label(player) + (months ? " · monthly rate" : " · per game")));
   if (reference !== null) $("trend-legend").append(node("span",peerLabel + (months ? " · 12-month average " : " · period average ") + number(reference,2)));
@@ -575,10 +588,9 @@ $("trend-chart").addEventListener("pointerdown",event => {
   inspectPoint(Math.floor((event.clientX-rect.left-left)/(rect.width-8-left)*chart.series.length));
 });
 for (const button of document.querySelectorAll("[data-view]")) button.addEventListener("click",() => showView(button.dataset.view));
-for (const link of document.querySelectorAll("[data-walkthrough-link]")) link.addEventListener("click",() => showView("walkthrough"));
-$("open-coaching").addEventListener("click",() => {
-  showView("coaching");
-  $("coach-topic").focus();
+for (const link of document.querySelectorAll("[data-walkthrough-link]")) link.addEventListener("click",() => {
+  showView("walkthrough",link.dataset.walkthroughLink==="player" ? {playerId:$("player").value} : undefined);
+  $("walk-match").closest("section").scrollIntoView({block:"start"});
 });
 $("open-match-context").addEventListener("click",() => {
   showView("playstyle");

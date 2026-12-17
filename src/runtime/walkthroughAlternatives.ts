@@ -211,7 +211,8 @@ const actions = {
 };
 
 export function reviewAlternatives(history: LearnedGame[], report: Report, frames: Frame[], current: MatchSample[],
-  reference?: ReturnType<typeof proReference>, audience: "analytics" | "chat" = "analytics") {
+  reference?: Pick<ReturnType<typeof proReference>, "compare" | "forecast">,
+  audience: "analytics" | "chat" = "analytics", onBenchmark?: () => void) {
   const groupLabel = audience === "chat" ? "high-level matches" : undefined;
   const { teamSize: size, players, sampleMs, events, suggestions } = report;
   const validation = new Map<string, string>();
@@ -346,6 +347,7 @@ export function reviewAlternatives(history: LearnedGame[], report: Report, frame
       position.state[5] && role !== "last" && !read.closing
       ? reference?.forecast(before, now, roster, id, groupLabel) : undefined);
     if (benchmark) {
+      onBenchmark?.();
       if (audience === "chat") insight.reference = benchmark;
       else insight.forecast = [insight.forecast, benchmark].filter(Boolean).join(" ");
       basis.push(tendency
