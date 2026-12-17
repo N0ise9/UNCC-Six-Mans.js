@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 from rlbot import flat
 
-from exhibition import Change, SelfPlay, lan_match, watch_room
+from exhibition import Change, LanManager, SelfPlay, lan_match, watch_room
 from lan_stats import StatsFrame
 
 
@@ -34,6 +34,115 @@ class SelfPlayTests(TestCase):
     def choose(self, packet=None, stable=30, now=100, config=None):
         players = [(p.name, p.team) for p in packet.players] if packet else []
         return self.plan.plan(self.log, frame(players, stable, now), packet, config or self.config, now)
+
+    def start_trios(self):
+        self.log.team_size = 3
+        self.config = lan_match((0, 1) * 3)
+        for i, car in enumerate(self.config.player_configurations):
+            car.player_id = i + 1
+        self.plan = SelfPlay(self.log)
+        change = self.choose()
+        self.assertEqual(change, Change((0, 1) * 3, None))
+        self.plan.sent(change)
+
+    def aliased_trios(self, *people, confirmed=6):
+        bots = [flat.PlayerInfo(name=f"Norm ({i + 1})", team=p.team, is_bot=True,
+                                player_id=p.player_id if i < confirmed else 0)
+                for i, p in enumerate(self.config.player_configurations) if i >= len(people)]
+        return roster(self.config, *people, skip=range(6), extra=bots)
+
+    def test_unconfirmed_bot_names_and_ids_never_turn_into_a_guest_during_spawn(self):
+        self.start_trios()
+        for second, confirmed in enumerate((0, 1, 3, 6, 0, 5, 6), start=1):
+            with self.subTest(confirmed=confirmed):
+                packet = self.aliased_trios(confirmed=confirmed)
+                self.assertIsNone(self.choose(packet, stable=second, now=100 + second))
+                self.assertEqual(self.plan.humans, 0)
+        self.assertTrue(self.plan.active)
+
+    def test_previous_four_car_configuration_cannot_clear_six_new_bots(self):
+        previous = self.config
+        self.start_trios()
+        packet = roster(self.config)
+        self.assertIsNone(self.choose(packet, stable=1, config=previous))
+        self.assertEqual(self.plan.humans, 0)
+        self.assertIsNone(self.choose(packet, stable=2, config=self.config))
+        self.log.guest_joins += 1
+        self.assertEqual(self.choose(packet, stable=3, config=self.config), Change((), None))
+
+    def test_human_teams_must_agree_even_when_bot_names_differ_across_feeds(self):
+        self.start_trios()
+        packet = self.aliased_trios(("Local", 0))
+        others = [(p.variety.name, p.team) for p in self.config.player_configurations[1:]]
+        for name, team in (("Local", 1), ("Someone else", 0)):
+            self.assertIsNone(self.plan.plan(self.log, frame(others + [(name, team)]), packet, self.config, 100))
+        self.assertEqual(self.plan.plan(self.log, frame(others + [("Local", 0)]), packet, self.config, 100),
+                         Change((1,), 0))
+
+    def test_refreshes_stale_assignment_without_another_spawn_or_server_launch(self):
+        old = self.config
+        self.start_trios()
+        manager = LanManager(23234)
+        manager.remember(old)
+        responses = iter((old, self.config))
+
+        def respond(reader, port):
+            self.assertEqual(port, 23234)
+            reader.rlbot_interface.match_config_handlers[0](next(responses))
+
+        with patch("exhibition.MatchManager.start_match") as send, patch("exhibition.monotonic") as clock, \
+                patch("exhibition.subscribe", side_effect=respond) as subscribe:
+            clock.return_value = 10
+            manager.start_match(self.config)
+            self.assertIs(manager.configuration(), old)
+            subscribe.assert_not_called()
+            clock.return_value = 11
+            self.assertIs(manager.configuration(), old)
+            clock.return_value = 12
+            self.assertIs(manager.configuration(), self.config)
+            clock.return_value = 16
+            self.assertIs(manager.configuration(), self.config)
+            self.assertEqual(subscribe.call_count, 2)
+            send.assert_called_once_with(self.config, wait_for_start=False, ensure_server_started=False)
+
+    def test_stats_only_bot_aliases_do_not_dismantle_pending_or_confirmed_trios(self):
+        self.start_trios()
+        seats = [(f"Car {i}", i % 2) for i in range(6)]
+        packet = roster(self.config)
+        for now, old in ((101, None), (102, packet), (103, None)):
+            if old:
+                self.assertIsNone(self.choose(old, now=now - 0.5))
+                self.assertTrue(self.plan.active)
+            self.assertIsNone(self.plan.plan(self.log, frame(seats, 1, now), old, self.config, now))
+            self.assertEqual(self.plan.humans, 0)
+        self.assertTrue(self.plan.active)
+
+    def test_verified_human_still_gets_a_slot_among_renamed_bots(self):
+        for name, expected in (("Remote", Change((1,), None)), ("LOCAL", Change((1,), 0))):
+            with self.subTest(name=name):
+                self.start_trios()
+                self.assertIsNone(self.choose(self.aliased_trios(), now=101))
+                self.assertTrue(self.plan.active)
+                joined = self.aliased_trios((name, 0))
+                self.assertEqual(self.choose(joined, stable=0.5, now=102), expected)
+                self.assertEqual(self.plan.humans, 1)
+
+    def test_guest_login_releases_aliased_trios_even_without_game_packets(self):
+        self.start_trios()
+        self.assertIsNone(self.choose(self.aliased_trios(), now=101))
+        seats = [(f"Car {i}", i % 2) for i in range(6)]
+        self.log.guest_joins += 1
+        self.assertEqual(self.plan.plan(self.log, frame(seats, 1, 102), None, self.config, 102),
+                         Change((), None))
+
+    def test_verified_host_reclaims_their_team_without_matching_bot_display_names(self):
+        self.start_trios()
+        self.assertIsNone(self.choose(self.aliased_trios(), now=101))
+        seats = [(f"Car {i}", i % 2) for i in range(5)] + [("LOCAL", 1)]
+        change = self.plan.plan(self.log, frame(seats, 1, 102), None, self.config, 102)
+        self.assertIsNotNone(change)
+        self.assertEqual(change.host, 1)
+        self.assertLessEqual(len(change.teams), 1)
 
     def test_continuous_empty_countdown_and_exactly_one_process_for_each_room_size(self):
         for size in range(1, 5):

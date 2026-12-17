@@ -2,6 +2,7 @@
 from contextlib import suppress
 import hashlib
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep
 from typing import NamedTuple
 from unicodedata import normalize
@@ -229,20 +230,41 @@ class SelfPlay:
                     return
                 configured[(p.variety.name, p.team)] = p.player_id
         occupants = frame.players
+        if len({name_key(n) for n, _ in occupants}) != len(occupants):
+            return
         other_bots = False
+        own = 0
         if packet:
-            if (packet.match_info.match_phase not in (*PLAYING, flat.MatchPhase.Paused)
-                    or tuple(sorted((p.name, p.team) for p in packet.players)) != occupants):
+            if packet.match_info.match_phase not in (*PLAYING, flat.MatchPhase.Paused):
                 return
-            bots = [(p.name, p.team) for p in packet.players
-                    if p.is_bot and configured.get((p.name, p.team)) == p.player_id]
-            other_bots = len(bots) != sum(p.is_bot for p in packet.players)
-            if other_bots and not (self.active or self.pending or len(bots) > 1):
+            # RLBot identifies cars by assigned player ID and team. Display
+            # names can change as players spawn. Never count a bot as a guest.
+            expected = {(identity, team) for (_, team), identity in configured.items()}
+            players = packet.players
+            humans = {(name_key(p.name), p.team) for p in players if not p.is_bot}
+            bots = [seat for seat in occupants if (name_key(seat[0]), seat[1]) not in humans]
+            # Confirm all humans across both feeds. Bot aliases may differ
+            # between feeds, but the number of cars on each side must agree.
+            if (len(occupants) - len(bots) != len(humans)
+                    or len(players) != len(occupants)
+                    or any(sum(p.is_bot and p.team == team for p in players)
+                           != sum(t == team for _, t in bots) for team in (0, 1))):
+                return
+            own = sum(p.is_bot and (p.player_id, p.team) in expected for p in players)
+            other_bots = own != len(bots)
+            if other_bots and not (self.active or self.pending or own > 1):
                 return
         elif self.active or self.pending:
             # A missing bot can suppress the entire RLBot packet. Only allow
             # shrinking an existing fleet in this case, never filling vacancies.
-            bots = [seat for seat in occupants if seat in configured]
+            host = [seat for seat in occupants if name_key(seat[0]) == name_key(log.host_name)]
+            if not self.joining and not host:
+                return
+            bots = [seat for seat in occupants if seat in configured and seat not in host]
+            if any(seat not in bots and seat not in host for seat in occupants):
+                # No bot flags are available. Release the fleet on confirmed
+                # human activity, but don't infer a free slot or add a car.
+                return Change((), host[0][1] if host else None) if frame.stable_seconds >= 0.2 else None
         elif occupants:
             # A freshly started server (or a previous game's missing car)
             # can withhold packets until its first configuration. Only use
@@ -254,13 +276,13 @@ class SelfPlay:
             bots = []
         else:
             bots = []
-        if len({name_key(n) for n, _ in occupants}) != len(occupants):
-            return
         if self.shrinking:
             if len(configured) > 1 or len(bots) > 1:
                 return
             self.shrinking = False
-        if len(bots) > 1:
+        if own > 1:
+            if not self.active:
+                print(f"Confirmed {own} Norm cars in self-play.", flush=True)
             self.active = True
             self.pending = False
         people = [seat for seat in occupants if seat not in bots]
@@ -292,7 +314,7 @@ class SelfPlay:
                     and frame.stable_seconds >= 1 and (not self.joining or self.awaiting_side)):
                 return Change((side,), local)
             return
-        if (self.pending or self.active or now < self.wait_until
+        if (other_bots or self.pending or self.active or now < self.wait_until
                 or frame.stable_seconds < SPECTATOR_WAIT
                 or (occupants and not packet)):
             return
@@ -315,6 +337,69 @@ def connected_to_game(server, game):
                    for c in game.net_connections(kind="tcp4"))
     except (OSError, psutil.Error):
         return False
+
+
+def subscribe(manager, port):
+    manager.connect_and_run(wants_match_communications=False, wants_ball_predictions=False,
+                            close_between_matches=False, background_thread=True,
+                            rlbot_server_ip="127.0.0.1", rlbot_server_port=port)
+    manager.rlbot_interface.send_msg(flat.InitComplete())
+    manager.initialized = True
+
+
+class LanManager(MatchManager):
+    """Keep the room observer open, refreshing assigned IDs after roster changes."""
+
+    def __init__(self, port):
+        super().__init__()
+        self.port = port
+        self.latest = self.refresh_at = None
+        self.rlbot_interface.match_config_handlers.append(self.remember)
+
+    def remember(self, cfg):
+        self.latest = cfg
+
+    @staticmethod
+    def lineup(cfg):
+        return tuple((p.team, type(p.variety), getattr(p.variety, "agent_id", None))
+                     for p in cfg.player_configurations)
+
+    def start_match(self, config, wait_for_start=False, ensure_server_started=False):
+        super().start_match(config, wait_for_start=False, ensure_server_started=False)
+        # The persistent observer can keep its initial configuration across
+        # ContinueAndSpawn. Only a new subscription gets the assigned IDs.
+        self.refresh_at = monotonic() + 0.5
+        self.requested = self.lineup(config)
+        self.retries = 3
+
+    def configuration(self):
+        if self.refresh_at is None or monotonic() < self.refresh_at:
+            return self.latest
+        self.retries -= 1
+        self.refresh_at = monotonic() + 1 if self.retries else None
+        observer = MatchManager()
+        received = Event()
+        result = None
+
+        def capture(cfg):
+            nonlocal result
+            result = cfg
+            received.set()
+
+        observer.rlbot_interface.match_config_handlers.append(capture)
+        try:
+            subscribe(observer, self.port)
+            if received.wait(0.5):
+                self.remember(result)
+                if self.lineup(result) == self.requested:
+                    self.refresh_at = None
+        except (OSError, psutil.Error):
+            pass
+        finally:
+            if observer.rlbot_interface.is_connected:
+                with suppress(OSError):
+                    observer.disconnect()
+        return self.latest
 
 
 def watch_room(manager, game, log, configuration=lambda: None, server=None):
@@ -340,8 +425,9 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None):
                 practice = SelfPlay(log) if room else None
                 print("LAN map detected." if room else "Waiting for LAN.", flush=True)
             if session:
+                cfg_now = configuration()
                 now, packet, frame = monotonic(), manager.packet, observer.current()
-                change = practice.plan(log, frame, packet, configuration(), now)
+                change = practice.plan(log, frame, packet, cfg_now, now)
                 if change and not (session.requested and len(change.teams) == 1
                                    and not (practice.active or practice.pending)):
                     guest_count = log.guest_joins
@@ -386,21 +472,10 @@ def follow_lan():
         if not server:
             sleep(2)
             continue
-        manager = MatchManager()
-        latest = None
-
-        def remember(cfg):
-            nonlocal latest
-            latest = cfg
-
-        manager.rlbot_interface.match_config_handlers.append(remember)
+        manager = LanManager(port)
         try:
-            manager.connect_and_run(wants_match_communications=False, wants_ball_predictions=False,
-                                    close_between_matches=False, background_thread=True,
-                                    rlbot_server_ip="127.0.0.1", rlbot_server_port=port)
-            manager.rlbot_interface.send_msg(flat.InitComplete())
-            manager.initialized = True
-            watch_room(manager, game, log, lambda: latest, server)
+            subscribe(manager, port)
+            watch_room(manager, game, log, manager.configuration, server)
         except (OSError, psutil.Error) as error:
             print(f"Waiting to reconnect to RLBot. {error}", flush=True)
         finally:
