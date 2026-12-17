@@ -12,6 +12,10 @@ Each guild is isolated from the others:
 
 The bot uses one shared Discord client and one shared outbound work scheduler so post-ack message edits, follow-up replies, and status updates stay coordinated across guilds.
 
+## Norm practice car
+
+The [offline practice car](practice/README.md) learns tactical choices during simulated drills and RLBot exhibitions. Its training files stay on the host PC. The Discord bot and Companion run independently.
+
 ## Norm Companion App
 
 Norm Companion App is an optional Windows tray app that records the selected player's Rocket League stats across games. Players can pair it with a server and post their synced totals in a channel with `/rl stats`. Early departures produce partial recordings. Six Mans results and MMR still come from the manual reporting buttons.

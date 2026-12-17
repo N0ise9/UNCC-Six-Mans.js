@@ -1,0 +1,11 @@
+#:schema https://rlbot.org/schemas/agent.json
+[settings]
+name = "Norm"
+agent_id = "norm/practice"
+run_command = '.local\test311\Scripts\python.exe bot.py'
+
+[details]
+developer = "Norm"
+language = "Python"
+description = "A local practice agent that learns tactical choices during exhibition matches."
+tags = ["1v1"]

@@ -1,0 +1,27 @@
+#:schema https://rlbot.org/schemas/match.json
+[rlbot]
+launcher = "Steam"
+auto_start_agents = true
+wait_for_agents = true
+
+[match]
+game_mode = "Soccar"
+game_map_upk = "Stadium_P"
+skip_replays = true
+auto_save_replay = false
+enable_rendering = false
+enable_state_setting = false
+freeplay = false
+
+[mutators]
+match_length = "FiveMinutes"
+
+[[cars]]
+type = "RLBot"
+config_file = "bot.toml"
+team = "Blue"
+
+[[cars]]
+type = "Psyonix"
+skill = "AllStar"
+team = "Orange"

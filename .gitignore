@@ -2,6 +2,8 @@
 .env.test.local
 .guild-instance-config.json.match-messages.json
 __pycache__/
+practice/.venv/
+practice/.local/
 data/
 Replay Training/
 .norm-internal/
