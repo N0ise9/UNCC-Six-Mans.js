@@ -75,6 +75,92 @@ describe("per-player, playhead coaching", () => {
     expect(note.coach?.action).toEqual(earlier.action);
   });
 
+  it("keeps pace on the inside when first to a ball going back toward our own end", () => {
+    const frames = play([650, -120, 17], [-500, -840, 0], [-270, -760, 93],
+      [-160, -520, 0], 20, [-400, 650, 17], [0, 1300, 17]);
+    for (const f of frames) f.cars[0].facing = [-0.51, -0.86];
+    const row = read(frames);
+    expect(row.forecast?.meet?.who).toBe("you");
+    expect(row.title).toMatch(/alongside/);
+    expect(row.action).toContain("between");
+    expect(row.forecast?.play?.contactAt).toBeUndefined();
+  });
+
+  it("paces a grounded catch when the fall is uncontested and abandons it for crossing traffic", () => {
+    const frames = play([1000, 80, 17], [1556, -215, 0], [1512, -102, 1517],
+      [1062, -279, -1391], 44, [350, 200, 17], [-550, 210, 17]);
+    for (const f of frames) f.cars[0].facing = [0.99, -0.14];
+    const row = read(frames);
+    expect(row.title).toBe("Stay down for the catch");
+    const path = row.forecast!.play!;
+    expect(path.car.every(p => p.p[2] === 17)).toBe(true);
+    expect(path.path.at(-1)!.t).toBe(path.car.at(-1)!.t);
+    expect(path.contactAt).toBeUndefined();
+    for (const f of frames) {
+      f.cars[2].p = [2417, -1200 + (f.t - 1000), 17];
+      f.cars[2].v = [0, 1000, 0];
+    }
+    expect(read(frames).title).not.toBe(row.title);
+  });
+
+  it("times a low jump off a bounce when there is a clear line into the other end", () => {
+    const frames = play([3500, 1950, 17], [-1100, 1100, 0], [3100, 2450, 345],
+      [-1400, 770, -420], 40, [550, 900, 17], [2400, 900, 17]);
+    for (const f of frames) f.cars[0].facing = [-0.71, 0.71];
+    const row = read(frames);
+    expect(row.forecast?.meet?.who).toBe("you");
+    expect(row.action).toMatch(/bounce.*Jump.*rises/);
+  });
+
+  it("plans the landing before a fast backboard rebound instead of assuming a stationary receiver", () => {
+    const frames = play([-680, 3180, 140], [-540, 1920, -90], [-540, 3430, 650], [-340, 2100, 300],
+      5, [0, 0, 17], [2600, 1100, 17]);
+    const row = read(frames);
+    expect(row.title).toBe("Land for the rebound");
+    expect(row.action).toMatch(/turn across/);
+    expect(row.why).toContain("19 m/s");
+  });
+
+  it("reads tilt from orientation and checks the landing surface instead of guessing from height", () => {
+    const frames = play([300, -1400, 320], [600, 0, -520], [0, 0, 93], [0, 400, 0]);
+    const car = frames[4].cars[0];
+    car.q = [Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+    const row = read(frames);
+    expect(row.title).toBe("Set up the landing");
+    expect(row.why).toContain("90°");
+    expect(row.watch).toMatch(/powerslide/);
+    car.q = [0, 0, 0, 1];
+    expect(read(frames).title).not.toBe(row.title);
+    delete car.q;
+    expect(read(frames).title).not.toBe(row.title);
+    car.q = [1, 0, 0, 0];
+    frames.forEach(f => { f.cars[0].p[0] += 3220; });
+    expect(read(frames).title).not.toBe(row.title);
+  });
+
+  it("never promises an immediate ground shot from an inverted car", () => {
+    const frames = play();
+    frames[4].cars[0].q = [1, 0, 0, 0];
+    const row = read(frames);
+    expect(row.title).toBe("Recover onto your wheels");
+    expect(row.forecast?.meet?.who).not.toBe("you");
+    expect(row.forecast?.play).toBeUndefined();
+  });
+
+  it("recognizes lift before the usual height cutoff without simulating a second launch", () => {
+    const frames = play([0, -450, 17], [0, 700, 0], [0, 0, 500], [0, 260, 50]);
+    const car = frames[4].cars[0];
+    car.p[2] = 24;
+    car.v = [0, 700, 304];
+    const d = driver(car, frames[3], 1000)!;
+    expect(drive(d, [0, -310, 72], 200, true)).toMatchObject({ mode: "aerial", launch: 0 });
+    const row = read(frames);
+    expect(row.title).toBe("Line up the takeoff");
+    expect(row.forecast?.play?.launchAt).toBeUndefined();
+    car.v[2] = 0;
+    expect(read(frames).title).not.toBe(row.title);
+  });
+
   it("chooses a timed aerial only when reachable and covered", () => {
     const air = (boost: number) => play([0, -1300, 17], [0, 1100, 0], [0, 0, 670], [0, 0, 200], boost);
     const row = read(air(55)), branch = row.forecast!.play!;
@@ -230,7 +316,7 @@ describe("learning from the recording and from prior games", () => {
 
   it("retains measured ball physics internally without adding raw motion to the public frame payload", () => {
     const minutes = new Map<string, CoachMinute>();
-    const record = { Arena: "Stadium_P", BallAngularVelocity: { X: 1.45, Y: 0, Z: -0.43 },
+    const record = { Arena: "Stadium_P", BallAngularVelocity: { X: 145, Y: 0, Z: -43 },
       BallLocation: { X: 0, Y: 700, Z: 93 }, BallVelocity: { X: 0, Y: 1200, Z: 0 },
       BlueCount: 1, Location: { X: 0, Y: 400, Z: 17 }, OrangeCount: 1, TeamNum: 0,
       kind: "replayPosition", utc: "2026-01-01T00:00:01.000Z" };
@@ -238,6 +324,10 @@ describe("learning from the recording and from prior games", () => {
     const frame = Object.values([...minutes.values()][0].frames)[0];
     expect(frame.ballVelocity).toEqual([0, 1200, 0]);
     expect(frame.ballSpin).toEqual([1.45, 0, -0.43]);
+    const slow = { BallAngularVelocity: { X: 0, Y: 3, Z: 0 } };
+    expect(ballMotion(slow, true).ballSpin).toEqual([0, 0.03, 0]);
+    expect(ballMotion(slow).ballSpin).toEqual([0, 3, 0]);
+    expect(ballMotion({ BallAngularVelocity: { X: 600, Y: 600, Z: 0 } }, true).ballSpin).toBeUndefined();
     expect(ballMotion({ BallVelocity: { X: 0, Y: 12000, Z: 0 } }).ballVelocity).toBeUndefined();
     const timeline = new WalkthroughTimeline(4000, 1000, 1);
     timeline.personal(750, { ...frame, ball: [0, 400] }, "a", "Player", "one");

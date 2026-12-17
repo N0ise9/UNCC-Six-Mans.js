@@ -21,7 +21,8 @@ export type WalkthroughCoachFrame = {
   ballVelocity?: [number, number, number];
   ballSpin?: [number, number, number];
   ballLeadIn?: { t: number; ball: Point }[];
-  cars: { id: string; p: Point; boost?: number; v?: [number, number, number]; facing?: [number, number] }[];
+  cars: { id: string; p: Point; boost?: number; v?: [number, number, number]; facing?: [number, number];
+    q?: [number, number, number, number] }[];
   cut?: boolean;
 };
 export type WalkthroughCoachEvent = { t: number; label: string; playerId?: string };

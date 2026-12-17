@@ -1,6 +1,8 @@
 import type { Point } from "./walkthroughCoaching";
 import { simulateBallFlight, type BallFlight } from "./walkthroughBallFlight";
-import { arrival, drive, flat, type Arrival, type Driver, type Step } from "./walkthroughIntercept";
+import {
+  arrival, drive, estimatePosition, flat, offGround, type Arrival, type Driver, type Step,
+} from "./walkthroughIntercept";
 
 export type Branch = {
   label: string;
@@ -30,9 +32,11 @@ const near = (track: Step[], t: number) => {
 function traffic(others: Driver[], p: Point, t: number) {
   if (t > 1100) return false;
   const dt = t / 1000;
-  return others.some(({ car, v, prediction }) => {
+  return others.some(d => {
+    const { car, v, prediction } = d;
     const line: Point = [car.p[0] + dt * v[0], car.p[1] + dt * v[1], car.p[2]! + dt * v[2]];
     if (gap(p, line) < 170) return true;
+    if (d.trend && gap(p, estimatePosition(d, t).p) < 170) return true;
     if (!prediction || prediction.probability < 0.55 || prediction.uncertainty > 600) return false;
     const estimated: Point = [car.p[0] + dt * (prediction.x - car.p[0]),
       car.p[1] + dt * (prediction.y - car.p[1]), line[2]];
@@ -90,13 +94,31 @@ export function tryTouch(hit: Arrival, flight: BallFlight, others: Driver[], sig
   const goal = rebound.goal && rebound.goal.t + t <= last ? { ...rebound.goal, t: rebound.goal.t + t } : undefined;
   const label = kind === "block" ? "Block the shot" : kind === "carry" ? "Controlled touch" :
     hit.mode === "aerial" ? "Aerial touch" : "Play upfield";
-  const launchAt = hit.mode !== "drive" && driver.car.p[2]! <= 75 ? hit.launch : undefined;
+  const launchAt = hit.mode !== "drive" && !offGround(driver.car) ? hit.launch : undefined;
   return { bounces, car, contactAt: t, firstInput: hit.firstInput, goal, label, launchAt, path };
+}
+
+// Pace the approach to a falling ball without boosting through the drop.
+// Stop at the contact envelope. A bonnet catch and a bounce can diverge
+// on small changes of speed and we cannot assert which one follows.
+export function tryCatch(me: Driver, drop: Step, flight: BallFlight, others: Driver[]): Branch | undefined {
+  if (me.uncertain || offGround(me.car) || drop.t < 150) return;
+  const pace = Math.min(2299, flat(me.car.p, drop.p) * 1000 / drop.t);
+  const route = drive(me, drop.p, drop.t, true, pace);
+  if (route?.mode !== "drive" || flat(route.path.at(-1)!.p, drop.p) > 140) return;
+  const index = route.path.findIndex(s => gap(s.p, near(flight.path, s.t)) <= 170);
+  if (index < 1) return;
+  const car = route.path.slice(0, index + 1);
+  if (car.some(s => traffic(others, s.p, s.t))) return;
+  const end = car.at(-1)!.t;
+  const path: Step[] = flight.path.filter(s => s.t < end);
+  path.push({ p: near(flight.path, end), t: end });
+  return { car, label: "Drive to the drop", path };
 }
 
 export function tryCover(me: Driver, line: Point, flight: BallFlight, others: Driver[], sign: number,
   wide: boolean): Branch | undefined {
-  if (me.uncertain || me.car.p[2]! > 75) return;
+  if (me.uncertain || offGround(me.car)) return;
   const wing = Math.sign(me.car.p[0] - line[0]) || -Math.sign(line[0]) || sign;
   const target: Point = wide ? [cap(line[0] + wing * 1650, 3300), cap(line[1] - sign * 800, 4450), 17]
     : [line[0] * 0.55, cap(line[1] - sign * 1550, 4580), 17];
@@ -116,7 +138,7 @@ export function tryCover(me: Driver, line: Point, flight: BallFlight, others: Dr
 // A quick touch across the field can leave the ball beyond immediate
 // reach. Show the recovery and chase without inventing a second contact.
 export function tryFollow(me: Driver, flight: BallFlight, others: Driver[], sign: number): Branch | undefined {
-  if (me.uncertain || me.car.p[2]! > 240) return;
+  if (me.uncertain || me.car.p[2]! > 240 || offGround(me.car) && me.v[2] > 240) return;
   const end = Math.min(1500, flight.path.at(-1)!.t);
   const landing: Step[] = [];
   let pilot = me, delay = 0;

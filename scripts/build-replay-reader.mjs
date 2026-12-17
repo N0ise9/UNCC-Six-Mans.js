@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-function compileReader(project, training) {
+function compileReader(project, training, review = false) {
   const root = path.join(project, "companion", "replay-reader");
   const target = path.join(project, "release", training ? "pro-reader" : "replay-reader");
   const windows = !training || process.platform === "win32";
@@ -22,10 +22,18 @@ function compileReader(project, training) {
   const args = ["build", "--locked", "--release"];
   if (windows) args.push("--target", triple);
   if (training) args.push("--features", "pro-training");
+  if (review) args.push("--example", "review");
   execFileSync(cargo, args, { ...options, stdio: training ? "pipe" : "inherit" });
   const exe = windows ? path.join(target, triple, "release", "norm-replay-reader.exe")
     : path.join(target, "release", "norm-replay-reader");
   return { exe, root, cargo, options };
+}
+
+// Keep the diagnostic example separate from the production decoder and
+// training checkpoint fingerprint. Never run the replay-supplied content.
+export function buildReviewReader(project) {
+  const { exe } = compileReader(project, true, true);
+  return path.join(path.dirname(exe), "examples", "review" + path.extname(exe));
 }
 
 // The local importer and Windows bot use the same worker and decoder.

@@ -67,7 +67,7 @@ function xy(v: unknown): XY | undefined {
     return;
   return [Math.round(v.X), Math.round(v.Y)];
 }
-export function ballMotion(game: Record<string, unknown>) {
+export function ballMotion(game: Record<string, unknown>, replay = false) {
   function vector(v: unknown, limit: number, scale: number): [number, number, number] | undefined {
     if (!object(v)) return;
     const { X: x, Y: y, Z: z } = v;
@@ -76,7 +76,10 @@ export function ballMotion(game: Record<string, unknown>) {
     return [Math.round(x * scale) / scale, Math.round(y * scale) / scale, Math.round(z * scale) / scale];
   }
   const ballVelocity = vector(game.BallVelocity, 6010, 1);
-  const ballSpin = vector(game.BallAngularVelocity, 6.1, 100);
+  // The replay reader preserves centiradians per second, including for
+  // low spin. Select the unit by source, never by the vector magnitude.
+  const spin = vector(game.BallAngularVelocity, replay ? 610 : 6.1, replay ? 1 : 100);
+  const ballSpin: typeof spin = spin && replay ? [spin[0] / 100, spin[1] / 100, spin[2] / 100] : spin;
   return { ballSpin, ballVelocity };
 }
 
@@ -143,7 +146,7 @@ export function collectCoach(minutes: Map<string, CoachMinute>, { capture, seq, 
       const ball = game.BallLocation;
       frame.ball = xy(ball);
       if (frame.ball && object(ball) && typeof ball.Z === "number") frame.ballZ = Math.round(ball.Z);
-      if (frame.ball && frame.ballZ !== undefined) Object.assign(frame, ballMotion(game));
+      if (frame.ball && frame.ballZ !== undefined) Object.assign(frame, ballMotion(game, replay));
     }
     if (
       !arena ||

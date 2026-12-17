@@ -18,6 +18,7 @@
     "cloudflare:setup": "node scripts/setup-cloudflare.mjs",
     "test:companion": "node scripts/build-companion.mjs --test",
     "training:preview": "node scripts/import-pro-replays.mjs",
+    "review:compare": "node scripts/compare-replay.mjs",
     "start": "tsx watch src/index.ts",
     "test": "jest --runInBand --testMatch='**/__tests__/*.unit.spec.ts' --testNamePattern=",
     "test:parallel": "jest --testMatch='**/__tests__/*.unit.spec.ts' --testNamePattern=",

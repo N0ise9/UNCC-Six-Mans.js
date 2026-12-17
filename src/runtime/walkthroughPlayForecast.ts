@@ -2,7 +2,9 @@ import { predictBallFlight, type BallFlight } from "./walkthroughBallFlight";
 import type { Point, WalkthroughCoachEvent as Event, WalkthroughCoachFrame as Frame,
   WalkthroughCoachPlayer as Player } from "./walkthroughCoaching";
 import type { fitMotion } from "./walkthroughForecast";
-import { arrival, driver, flat, onCourse, type Arrival, type Driver, type Step } from "./walkthroughIntercept";
+import {
+  arrival, attitude, driver, flat, offGround, onCourse, type Arrival, type Driver, type Step,
+} from "./walkthroughIntercept";
 import { measuredPlay } from "./walkthroughMeasuredPlay";
 import { decisionState } from "./walkthroughOutcomes";
 import { situation } from "./walkthroughLearningSamples";
@@ -11,7 +13,7 @@ import { practiceRead } from "./walkthroughPracticeRead";
 import { createPlayerReads, type PlayerRead } from "./walkthroughPlayerReads";
 import { contactDistance, outletLaneOpen } from "./walkthroughPressure";
 import { goalLaneOffset, reviewContext, roleSituation, validRoleSize } from "./walkthroughRoles";
-import { tryCover, tryFollow, tryTouch, type Branch } from "./walkthroughSimulatedPlay";
+import { tryCatch, tryCover, tryFollow, tryTouch, type Branch } from "./walkthroughSimulatedPlay";
 import { readSituation, type Situation } from "./walkthroughSituation";
 import type { TouchReview } from "./walkthroughTouches";
 
@@ -108,13 +110,13 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
   const cover = "Stay between the ball and your goal. Turn with the attacker and wait for a heavy touch.";
   type Timed = string | ((when: string) => string);
   function finish(title: string, instruction: Timed, reason: Timed, watch: string,
-    move?: Moment["approach"], trend?: PlayerRead): Moment {
+    move?: Moment["approach"], trend?: PlayerRead, route?: Branch): Moment {
     if (forecast && flight && pilot && move) {
-      const branch = move === "follow" ? tryFollow(pilot, flight, others, sign) :
+      const branch = route ?? (move === "follow" ? tryFollow(pilot, flight, others, sign) :
         move === "cover" || move === "wide"
         ? tryCover(pilot, r.first?.p ?? ball, flight, others, sign, move === "wide")
         : clean && ours ? tryTouch(ours, flight, others, sign, move,
-          Math.min(partner?.t ?? Infinity, r.enemy?.t ?? Infinity)) : undefined;
+          Math.min(partner?.t ?? Infinity, r.enemy?.t ?? Infinity)) : undefined);
       if (branch) {
         forecast.play = { ...branch, car: compact(branch.car, [branch.launchAt ?? -1]),
           path: compact(branch.path, [...(branch.bounces ?? []).map(b => b.t), branch.contactAt ?? -1]) };
@@ -135,6 +137,13 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
   const theirGap = contactDistance(enemy.p, ball);
   const highest = !mate || mine + 260 < contactDistance(mate.p, ball);
   const towards = sign * (flight?.velocity[1] ?? 0);
+  const pose = attitude(me);
+  const onPitch = Math.abs(me.p[0]) < 3650 && Math.abs(me.p[1]) < 4650 &&
+    Math.abs(me.p[0]) + Math.abs(me.p[1]) < 7420;
+  if (pose && onPitch && pose.up < 0 && me.p[2]! < 65 && me.v && Math.abs(me.v[2]) < 100)
+    return finish("Recover onto your wheels", "Right the car, then turn your nose along your path before boosting.",
+      "Your roof is facing the ground. You need grip before you can turn.",
+      toNet ? "Cover the goal as soon as your wheels catch." : "Recheck who can reach the ball after you recover.");
   if (toNet || !flight && !field.interrupted && read.threat && !read.intervention) {
     const reason = toNet ? "Untouched, the ball reaches your net " + seconds(flight!.goal!.t) + "." :
       "The last two readings put the ball on a line toward your net.";
@@ -142,7 +151,7 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
         (!ours || partner.t + 200 < ours.t))
       return finish("Cover the second shot", "Let your teammate take the first block. Face out from the far post.",
         reason, "Step in if the shot gets past their car.");
-    if (ours && clean && me.p[2]! <= 75) {
+    if (ours && clean && !offGround(me)) {
       const launch = ours.mode === "drive" ? "Drive across the shot" :
         (ours.mode === "jump" ? "Jump " : "Jump and boost upward ") + seconds(ours.launch);
       return finish("Cut off the shot", when => launch + ". Meet the ball " + when + " and turn the block wide.",
@@ -151,8 +160,44 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
     return finish("Protect the open net", "Take the shortest line across the shot. Face out and block toward a corner.",
       reason, "Track the next touch. A deflection can change which post to cover.");
   }
+  if (pose && onPitch && me.v && me.p[2]! > 75 && pilot && pose.up < 0.55 && me.v[2] < -100 &&
+    !(ours && ours.mode === "aerial" && ours.t < 650)) {
+    const [vx, vy, vz] = me.v;
+    const dt = (vz + Math.sqrt(vz * vz + 1300 * (me.p[2]! - 17))) / 650;
+    const x = Math.abs(me.p[0] + vx * dt), y = Math.abs(me.p[1] + vy * dt);
+    if (dt > 0.16 && dt <= 1.15 && x < 3650 && y < 4650 && x + y < 7420)
+      return finish("Set up the landing",
+        "Rotate your wheels toward the floor. Point your nose along your momentum before landing.",
+        "Your car is tilted " + pose.tilt + "° from upright. Without boost you could land " +
+          seconds(Math.round(dt * 1000)) + ".",
+        "If you land sideways, tap powerslide to keep your speed while you straighten up.");
+  }
+  if (onPitch && offGround(me) && me.p[2]! <= 180 && (me.v?.[2] ?? 0) > 240 &&
+    ball[2]! > 340 && ball[2]! - me.p[2]! > 180 && flat(me.p, ball) < 2200) {
+    if (read.teammateControl || r.who === "teammate" || r.who === "opponent")
+      return finish("Check the next touch", "Ease off boost. Face the next touch and get your wheels ready to land.",
+        "You are rising, but another car looks closer to the next touch.",
+        "Follow the new path once the ball changes direction.");
+    return finish("Line up the takeoff", "Point your nose toward the ball’s path as you rise.",
+      "Your car is already lifting and the ball is " + height(ball) + " high.",
+      low ? "Save your remaining boost for a small correction." :
+        "Add boost only once you are lined up and still have a clear path.");
+  }
   if (read.adjustment) return finish(read.adjustment.title, read.adjustment.compare, read.adjustment.evidence.at,
     giveRoom, "cover", habit?.kind === "join" ? habit : undefined);
+  const rebound = flight?.bounces.find(b => b.surface === "back wall" && sign * b.p[1] > 0);
+  if (pilot && rebound && rebound.t < 1150 && depth > 2500 && Math.abs(rebound.p[0]) < 2000 &&
+    sign * me.p[1] > 2000 && sign * pilot.v[1] > 1250 && me.p[2]! < 230 &&
+    (!offGround(me) || pilot.v[2] < -50) && mine < 1250 &&
+    (!r.first || r.first.t > rebound.t + 100) && !read.closing && !read.teammateControl) {
+    const landing = me.p[2]! > 75;
+    return finish(landing ? "Land for the rebound" : "Turn for the rebound",
+      (landing ? "Land on your wheels. " : "") +
+      "Ease off and turn across the goal so the rebound stays in front of you.",
+      "You are moving toward their net at " + Math.round(sign * pilot.v[1] / 100) +
+        " m/s. The ball could come back off the wall " + seconds(rebound.t) + ".",
+      "If the defender clears first, turn back toward midfield.");
+  }
   const escaping = flight && Math.hypot(...flight.velocity) > 1500 && (!ours || ours.t > 800);
   // A fast ball does not by itself mean a turnover. After a successful
   // touch, the next decision can be how to follow it into an empty lane.
@@ -169,7 +214,7 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
       const wide = Math.abs(vx) > Math.abs(vy);
       const wall = wide && flight.path.find(s => Math.sign(vx) * s.p[0] >= 3800);
       const reason = read.opponentRetreat ? "The closest defender is moving away." : defender;
-      const start = me.p[2]! > 75 ? "Land facing the ball. " : "";
+      const start = offGround(me) ? "Land facing the ball. " : "";
       return finish("Follow the ball into space", start + (wide ?
         "Follow it toward the side wall. Come up behind it so your next touch can go upfield." :
         "Drive up behind the ball. Stay close enough to play the next bounce."),
@@ -219,11 +264,44 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
       "If they slow down, take a small touch away from their nose.", undefined,
       habit?.kind === "join" || habit?.kind === "press" ? habit : undefined);
   }
+  // Beating everyone to a ball travelling toward our own end does not
+  // make a forward hit safe. Recover with it instead of giving it up.
+  if (clean && ours && ours.mode === "drive" && !read.closing && !read.threat && behind < -150 &&
+    towards < -250 && !toNet && ball[2]! <= 200 && ours.t <= 1250 && me.p[2]! < 80 &&
+    sign * ours.p[1] > -3600 && sign * ours.driver.v[1] < -250) {
+    return finish("Recover alongside the ball",
+      "Catch up on the inside. Get between the ball and your net before turning it toward the side wall.",
+      "You can get there first " + seconds(ours.t) + ", but a straight hit would push it toward your own end.",
+      "If the next attacker closes in, keep your car between them and the middle.", "follow");
+  }
+  // A jump can win the race on paper while a grounded catch leaves more
+  // options. Check the later drop separately, including traffic by then.
+  const drop = flight?.bounces[0];
+  if (clean && ours && !offGround(me) && !read.closing && !read.threat && !read.teammateControl &&
+    flight?.source === "measured" && ball[2]! > 340 && flight.velocity[2] < -550 &&
+    drop?.surface === "ground" && drop.t <= 1100 && drop.t >= ours.t && drop.t - ours.t < 300 &&
+    sign * drop.p[1] > -2700 && onCourse(ours.driver, drop) &&
+    Math.min(partner?.t ?? Infinity, r.enemy?.t ?? Infinity) > drop.t + 200 &&
+    !others.some(d => onCourse(d, drop))) {
+    const catchRoute = tryCatch(ours.driver, drop, flight, others);
+    if (catchRoute)
+      return finish("Stay down for the catch",
+        "Keep driving toward the drop. Ease off just before the ball lands to keep the first touch close.",
+        "You can reach the bounce " + seconds(drop.t) + " without jumping. The lane is clear for now.",
+        "If a challenger cuts in, put your car between them and the ball.", "carry", undefined, catchRoute);
+  }
   if (clean && ours && !read.closing && (inside || backup || sign * (ball[1] - me.p[1]) > 0)) {
     const z = ours.p[2]!;
     const reason = (when: string) => "You could reach the ball " + when + " at " + height(ours.p) + " high.";
     const bounce = flight?.bounces.find(b => b.t < ours.t);
-    if (ours.mode !== "drive" && z > 210 && me.p[2]! < 80 && (backup || sign * ball[1] < -1700) &&
+    if (bounce?.surface === "ground" && ours.mode === "jump" && z <= 285 && me.p[2]! < 55 &&
+      ours.launch >= bounce.t && sign * (ours.p[1] - me.p[1]) > 180 &&
+      (backup || alone || sign * ours.p[1] > 800 && theirGap > 1200))
+      return finish("Meet the rising ball", when => "Drive to the bounce. Jump " + seconds(ours.launch) +
+        " to meet it " + when + " as it rises.",
+      "The ball could bounce " + seconds(bounce.t) + ". You have the first clear route.",
+      "If another car reaches the bounce, stay down and turn with the new path.", "strike");
+    if (ours.mode !== "drive" && z > 210 && !offGround(me) && (backup || sign * ball[1] < -1700) &&
       (ours.mode !== "aerial" || !low && me.boost != null && me.boost >= 22 && flight!.source === "measured"))
       return finish(ours.mode === "aerial" ? "Meet it in the air" : "Jump into its path",
         "Line up under the flight. Jump " + seconds(ours.launch) +
@@ -248,10 +326,16 @@ function choose(field: Field, now: Scene, read: Situation, side: Side, habit?: P
     if (me.p[2]! > 180 && (Math.abs(me.p[0]) > 3800 || Math.abs(me.p[1]) > 4850))
       return finish("Read the wall", "Drive along the wall while the ball stays close. Turn down if it comes away.",
         "You are high beside the wall. " + above, "Check the middle before jumping off the wall.");
-    if (me.p[2]! > 180 && clean && ours && ours.mode === "aerial")
-      return finish("Finish the aerial", "Keep your nose on the ball. Make a small adjustment toward its path.",
-        when => "Your current flight could meet it " + when + ".", "If you miss, land facing the next play.",
-        "strike");
+    if (me.p[2]! > 180 && clean && ours && ours.mode === "aerial") {
+      const delta = ours.p.map((v, i) => v! - me.p[i]!);
+      const reach = Math.hypot(...delta);
+      const offAxis = pose && reach > 200 &&
+        pose.nose.reduce((sum, n, i) => sum + n * delta[i], 0) / reach < 0.75;
+      const aim = offAxis ? "Your momentum can carry you into the ball. Save boost while your nose points away." :
+        "Keep your nose on the ball. Make a small adjustment toward its path.";
+      return finish("Finish the aerial", aim, when => "Your current flight could meet it " + when + ".",
+        "If you miss, land facing the next play.", "strike");
+    }
     if (me.p[2]! > 180) return finish("Line up the landing",
       "Point your wheels down and land facing the play. Keep enough boost to turn back.",
       "You are already airborne. " + above, "Check the nearest car before you land.");

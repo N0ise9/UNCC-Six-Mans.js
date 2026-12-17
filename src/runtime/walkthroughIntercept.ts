@@ -4,17 +4,34 @@ import type { MotionForecast } from "./walkthroughForecast";
 
 export type Car = Frame["cars"][number];
 export type Step = { t: number; p: Point };
-export type Driver = { car: Car; v: Vec; yaw: number; uncertain: boolean; prediction?: MotionForecast };
+type Trend = { turn: number; acceleration: number };
+export type Driver = { car: Car; v: Vec; yaw: number; uncertain: boolean; prediction?: MotionForecast; trend?: Trend };
 type Vec = [number, number, number];
 export type Arrival = Step & {
   driver: Driver; mode: "drive" | "jump" | "aerial"; launch: number; path: Step[]; velocity: Vec;
   firstInput?: string;
 };
 export const flat = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+// A measured lift can precede the first sample above the normal height cutoff.
+export function offGround(car: Car) {
+  const z = car.p[2] ?? 0;
+  return z > 75 || z > 20 && (car.v?.[2] ?? 0) > 240;
+}
 const limit = (x: number, n: number) => Math.max(-n, Math.min(n, x));
 const angle = (r: number) => Math.atan2(Math.sin(r), Math.cos(r));
 const inside = (x: number, y: number) => Math.abs(x) <= 3990 && Math.abs(y) <= 5040 &&
   Math.abs(x) + Math.abs(y) <= 7910;
+
+// A heading on the map cannot distinguish a wheels-down car from an
+// inverted one. Only a measured orientation supports an attitude cue.
+export function attitude(car: Car) {
+  if (!car.q || !(Math.abs(Math.hypot(...car.q) - 1) < 0.01)) return;
+  const [x, y, z, w] = car.q;
+  const nose = [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)];
+  const up = 1 - 2 * (x * x + y * y);
+  const tilt = Math.round(Math.acos(limit(up, 1)) * 180 / Math.PI);
+  return { nose, tilt, up };
+}
 
 export function driver(car: Car, prior: Frame, time: number, prediction?: MotionForecast): Driver | undefined {
   const before = prior.cars.find(c => c.id === car.id);
@@ -27,7 +44,56 @@ export function driver(car: Car, prior: Frame, time: number, prediction?: Motion
   const yaw = Math.atan2(face[1], face[0]);
   if (!Number.isFinite(yaw)) return;
   const uncertain = !car.facing && Math.hypot(v[0], v[1]) < 180;
-  return { car, prediction, uncertain, v, yaw };
+  const trend = !prior.cut && motionTrend(before, car, dt);
+  return { car, prediction, uncertain, v, yaw, ...(trend && { trend }) };
+}
+
+// A position difference alone gives one velocity, not a turn rate. Require
+// two measured velocities on the ground and check their displacement against
+// the track to reject collisions, substitutions and large recording gaps.
+function motionTrend(before: Car, now: Car, dt: number): Trend | undefined {
+  if (!before.v || !now.v || !(dt >= 0.06 && dt <= 0.3) ||
+      before.p[2]! > 50 || now.p[2]! > 50 || Math.abs(before.v[2]) > 120 || Math.abs(now.v[2]) > 120) return;
+  const [ax, ay] = before.v, [bx, by] = now.v;
+  const previous = Math.hypot(ax, ay), speed = Math.hypot(bx, by);
+  if (!(Math.min(previous, speed) >= 240 && Math.max(previous, speed) <= 2310)) return;
+  const drift = Math.hypot(now.p[0] - before.p[0] - dt * (ax + bx) / 2,
+    now.p[1] - before.p[1] - dt * (ay + by) / 2);
+  const rate = angle(Math.atan2(by, bx) - Math.atan2(ay, ax)) / dt;
+  const accel = (speed - previous) / dt;
+  if (drift > 45 + speed * dt * 0.2 || Math.abs(rate) > 4 || accel > 2900 || accel < -4100) return;
+  let turn = rate;
+  if (before.facing && now.facing) {
+    const heading = (p: number[]) => Math.atan2(p[1], p[0]);
+    const steering = angle(heading(now.facing) - heading(before.facing)) / dt;
+    if (!(Math.abs(steering - rate) <= 1.5)) return;
+    turn = (rate + steering) / 2;
+  }
+  if (Math.abs(turn) < 0.05 && Math.abs(accel) < 40) return;
+  return { acceleration: Math.max(-3200, Math.min(speed >= 1410 ? 1050 : 2400, accel)),
+    turn: limit(turn, Math.min(2.65, 3.4 - speed * 0.0009)) };
+}
+
+// A brief continuation of observed steering and throttle. Integrate the
+// decaying rates at step midpoints without simulating a new steering choice.
+export function estimatePosition(d: Driver, elapsedMs: number) {
+  const [x, y, z] = d.car.p, [vx, vy] = d.v;
+  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs / 1000) : 0;
+  const linear: Point = [x + vx * seconds, y + vy * seconds, z];
+  const fallback = { adjusted: false, linear, p: linear };
+  if (!d.trend || seconds <= 0 || seconds > 1.3 || !inside(x, y)) return fallback;
+  const speed = Math.hypot(vx, vy), heading = Math.atan2(vy, vx);
+  const n = Math.ceil(seconds / 0.04), dt = seconds / n;
+  const p: Point = [x, y, z];
+  for (let i = 0; i < n; i++) {
+    const t = dt * (i + 0.5);
+    const yaw = heading + d.trend.turn * 0.32 * (1 - Math.exp(-t / 0.32));
+    const pace = Math.min(2300, Math.max(0, speed + d.trend.acceleration * 0.22 * (1 - Math.exp(-t / 0.22))));
+    p[0] += dt * pace * Math.cos(yaw);
+    p[1] += dt * pace * Math.sin(yaw);
+    if (!inside(p[0], p[1])) return fallback;
+  }
+  return { adjusted: true, linear, p };
 }
 
 // Ground acceleration, braking, boost use and takeoff approximations.
@@ -57,7 +123,8 @@ export function drive(d: Driver, target: Point, ms: number, intercept: boolean, 
   const { car, v } = d;
   const [cx, cy, cz] = car.p;
   if (cz == null || target[2] == null || !inside(cx, cy) || ms < 50 || ms > 3000) return;
-  const duration = ms / 1000, airborne = cz > 75;
+  const duration = ms / 1000, airborne = offGround(car);
+  if (!airborne && car.q && (attitude(car)?.up ?? 1) < 0.55) return;
   if (airborne && (duration > 0.75 || !car.v)) return;
   const height = target[2] - cz;
   const air = airborne ? duration : intercept ? takeoff(height, (car.boost ?? 0) / 33.3) : 0;
@@ -75,8 +142,8 @@ export function drive(d: Driver, target: Point, ms: number, intercept: boolean, 
     const time = dt * i, dx = target[0] - x, dy = target[1] - y;
     const gap = Math.hypot(dx, dy), turn = angle(Math.atan2(dy, dx) - yaw);
     if (airborne) {
-      // No pitch/roll measurement here. Continue an existing flight under
-      // gravity rather than granting a new takeoff or steering in midair.
+      // Future thrust and rotation are unknown. Continue the observed
+      // flight under gravity without granting another takeoff.
       vz -= 650 * dt;
       z += (vz + 325 * dt) * dt;
       if (z < 15) return;
@@ -163,9 +230,12 @@ export function arrival(d: Driver, flight: BallFlight, pace = 2300): Arrival | u
 // The physics bound is deliberately separate from inferred intent. Validate
 // movement on other matches before letting it widen a possible challenge.
 export function onCourse(d: Driver, target: Step): boolean {
-  const { prediction: m, car, v } = d, dt = target.t / 1000;
-  const straight: Point = [car.p[0] + v[0] * dt, car.p[1] + v[1] * dt, car.p[2]];
-  if (flat(straight, target.p) <= 250 + dt * 190) return true;
+  const { prediction: m, car } = d, dt = target.t / 1000;
+  const { linear, adjusted, p } = estimatePosition(d, target.t);
+  const margin = 250 + dt * 190;
+  // A developing turn can put another car into the lane. Never use a
+  // trend alone to declare a direct challenge gone.
+  if (flat(linear, target.p) <= margin || adjusted && flat(p, target.p) <= margin) return true;
   if (!m || m.probability < 0.55 || dt > 1.3 || m.uncertainty > 600) return false;
   const predicted: Point = [car.p[0] + (m.x - car.p[0]) * dt, car.p[1] + (m.y - car.p[1]) * dt, car.p[2]];
   return flat(predicted, target.p) <= 200 + m.uncertainty * dt;

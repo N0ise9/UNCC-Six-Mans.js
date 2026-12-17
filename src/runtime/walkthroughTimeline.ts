@@ -99,6 +99,7 @@ function carAt(id: string, p: Point, boost: unknown, physics?: Record<string, un
     // near-vertical car can move in a different direction from its nose.
     if (typeof x === "number" && typeof y === "number" && typeof z === "number" && typeof w === "number" &&
       Math.abs(Math.hypot(x, y, z, w) - 1) < 0.01) {
+      car.q = [x, y, z, w];
       const dx = 1 - 2 * (y * y + z * z), dy = 2 * (x * y + w * z);
       if (Math.hypot(dx, dy) >= 0.7) car.facing = [dx, dy];
     }

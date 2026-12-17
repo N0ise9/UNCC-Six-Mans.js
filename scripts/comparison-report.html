@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Play comparison · Norm</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#0a1016;--panel:#121c26;--line:#293849;--muted:#a9bacb;--mint:#7be8c1;--blue:#78c1ff;--orange:#ffb26d;--violet:#c1a2ff}
+body{margin:0;background:var(--bg);color:#eff5fa;font:15px/1.48 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1490px;width:95%;margin:auto;padding:26px 0 42px}
+header,.row,.tools,.legend,.tagset{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.row,header{justify-content:space-between}
+header{margin-bottom:20px}
+.brand,.label,dt{font-size:11px;letter-spacing:.12em;font-weight:750;text-transform:uppercase;color:var(--muted)}
+.brand,.mint{color:var(--mint)}
+.brand{display:flex;align-items:center;gap:8px}
+.brand:before{content:"";width:21px;height:13px;background:var(--mint);clip-path:polygon(0 100%,20% 0,43% 0,60% 55%,73% 0,100% 0,78% 100%,57% 100%,39% 46%,27% 100%)}
+h1,h2,h3,p,dl,dd{margin:0}
+h1{font-size:clamp(26px,2.5vw,36px);line-height:1.25;letter-spacing:-.035em}
+h2{font-size:19px;line-height:1.25;letter-spacing:-.02em}
+h3{font-size:16px}
+small,.sub,footer,details{color:var(--muted);font-size:13px}
+button,select{font:inherit;font-weight:600;font-size:14px;cursor:pointer;border:1px solid #3a5066;border-radius:8px;background:#1c2a38;color:inherit;padding:8px 13px;min-height:39px;max-width:100%}
+button:enabled:hover,select:hover{border-color:var(--mint);background:#283c4c}
+button:disabled,select:disabled{opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+button.primary{background:var(--mint);border-color:var(--mint);color:#08281e}
+button.primary:enabled:hover{background:#b5fddd}
+.tag{border:1px solid var(--line);border-radius:8px;background:#131e28;font-weight:600;padding:6px 10px;font-size:13px}
+.grid,.metrics{display:grid;gap:16px}
+.grid{grid-template-columns:minmax(0,1.94fr) minmax(326px,1fr);align-items:start}
+.metrics{grid-template-columns:1.25fr 1fr;margin-top:16px}
+section,aside{min-width:0;overflow:hidden;border:1px solid var(--line);background:var(--panel);border-radius:15px}
+.pad{padding:19px 21px}
+.score{background:#0d151e;border-radius:7px;padding:5px 12px;display:flex;gap:14px;align-items:center;font-size:16px;font-weight:700}
+.blue{color:var(--blue)}.orange{color:var(--orange)}.violet{color:var(--violet)}
+.legend{justify-content:center;gap:6px 18px;font-size:12px;color:#d7e2ed}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.legend i{width:20px;border-top:3px solid}
+.legend .mint,.legend .violet{border-top-style:dashed}
+.legend .gray{border-top-style:dotted;color:#adbbca}
+.legend .selected{width:11px;height:11px;border:2px solid #fff;border-radius:50%}
+canvas{display:block;width:100%;aspect-ratio:1240/880;max-height:58vh;margin:2px auto 8px;object-fit:contain}
+.panelTop{padding:14px 19px 0}
+.controls{margin-top:13px;background:#101922;border-top:1px solid var(--line);padding:14px 19px}
+.bar{display:flex;gap:12px;align-items:center}
+.bar+.bar{margin-top:11px}
+.bar button{flex:none;min-width:142px}
+input{min-width:0;flex:1;cursor:pointer;accent-color:var(--mint);height:22px;margin:0}
+#replay{accent-color:var(--blue)}
+output{font-size:13px;font-weight:650;text-align:right;min-width:66px}
+#jump{margin-top:11px;width:100%}
+#kindRow{display:block;margin-top:11px}
+#kind{width:100%;margin-top:4px}
+#attitude{padding:13px 19px 0;border-top:1px solid var(--line);margin-top:15px}
+#attitude .row{gap:6px}
+#browse{color:var(--blue);padding:5px 10px;min-height:31px;font-size:13px}
+.pose{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:6px}
+.pose svg{width:196px;flex:none}
+.pose dl{display:flex;gap:7px 22px;flex:1;flex-wrap:wrap}
+.pose dd{font-size:15px;font-weight:650}
+#liveInputs{display:flex;align-items:center;flex-wrap:wrap;gap:5px;color:var(--muted);font-size:12px;margin-top:7px}
+#liveInputs span{border-radius:5px;background:#1a2b3b;padding:3px 8px}
+#liveInputs .pressed{background:#183e54;color:#abd5ff}
+#mechanics{border-left:3px solid var(--blue);padding:10px 13px 12px;background:#101e2c;margin-top:14px;border-radius:6px}
+#mechanics p{margin-top:5px;font-size:14px}
+#mechanics small{display:block;margin-top:8px}
+#mechanics h3{margin-top:5px}
+#mechanics h3+small{margin-top:1px}
+#mechanics article+article{margin-top:10px;border-top:1px solid var(--line);padding-top:6px}
+#title{font-size:clamp(20px,1.9vw,27px);margin:12px 0 7px}
+#action{font-size:17px;font-weight:550}
+.narrative p+p{margin-top:10px}
+.narrative .label{margin:16px 0 5px;display:block}
+.split{border-top:1px solid var(--line);margin-top:17px;padding-top:16px}
+.note{padding:12px 14px;border-radius:8px;background:#0e1721;margin-top:13px}
+.note p{margin-top:5px;color:#c8d7e6;font-size:14px}
+.near{color:var(--mint)}.different{color:var(--orange)}.unclear{color:var(--muted)}
+#compareNote{margin-top:7px;font-size:14px;color:#c2d2e2}
+.panelTop strong{font-size:16px}
+.stats{display:grid;gap:12px;grid-template-columns:repeat(3,minmax(0,1fr));margin:15px 0}
+.stats dd{font-size:clamp(19px,1.6vw,25px);font-weight:650;line-height:1.4}
+dt{font-size:10px;letter-spacing:.06em}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px}
+th,td{padding:8px 6px;text-align:right;border-bottom:1px solid var(--line)}
+th{font-size:12px;font-weight:600;color:var(--muted)}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+td:last-child,th:last-child{padding-right:0}
+tbody tr:last-child td{border-bottom:none}
+.stack{height:8px;display:flex;overflow:hidden;border-radius:12px;background:#293849}
+.stack i{display:block}
+.stack+.sub{margin-top:9px}
+summary{cursor:pointer;color:#d7e2ed;font-weight:650}
+details p,details li{margin-top:6px}
+details ul{margin:7px 0 0;padding-left:18px}
+footer{margin:18px 3px;max-width:1060px}
+[hidden]{display:none!important}
+@media(max-width:600px){#attitude{padding:11px 12px 0}.pose{gap:8px}.pose svg{width:151px}.pose dl{gap:4px 11px}.pose dd{font-size:13px}.pose dt{font-size:10px}.pose svg{margin:auto}.pose dl{flex-basis:138px;justify-content:space-around}}
+@media(max-width:980px){.grid,.metrics{grid-template-columns:1fr}canvas{max-height:56vh}.bar button{min-width:120px}main{max-width:790px}.pad{padding:16px}.tagset{gap:7px}}
+@media(max-width:540px){body{font-size:14px}main{width:95%;padding:14px 0}.grid,.metrics{gap:10px}.pad{padding:13px}.panelTop{padding:12px 10px 0}.panelTop strong{font-size:14px}.controls{padding:10px}.bar{gap:7px}.bar button{min-width:106px}button,select{font-size:12px;padding:7px 8px}.legend{gap:6px 12px;font-size:11px}.legend i{width:14px}output{font-size:12px;min-width:54px}.stats{gap:6px}.stats dd{font-size:18px}table{font-size:12px}th{font-size:11px}th,td{padding:7px 3px}.score{padding:4px 8px;gap:9px;font-size:14px}.tools{gap:6px}.tag{font-size:12px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><div class="brand">Norm &nbsp; / &nbsp; Match lab</div><h1>Play comparison</h1></div>
+    <div id="metadata" class="tagset"></div>
+  </header>
+  <p role="alert" id="error" hidden></p>
+  <div class="grid">
+    <section aria-label="Interactive field">
+      <div class="row panelTop">
+        <strong id="time">Replay</strong>
+        <div class="score" aria-label="Blue score, game clock and orange score">
+          <span id="blue" class="blue">–</span><span id="clock">–</span><span id="orange" class="orange">–</span>
+        </div>
+        <span id="role" class="sub"></span>
+      </div>
+      <canvas width="1240" height="880" id="field" role="img" aria-label="Top-down view with blue defending the left goal and orange defending the right"></canvas>
+      <div class="legend"><span><i class="selected"></i>Selected car</span><span><i id="teamLine"></i>Recorded car</span><span><i></i>Recorded ball</span>
+        <span><i class="mint"></i>Norm’s car</span><span><i class="violet"></i>Simulated ball</span><span><i class="gray"></i>Untouched ball</span></div>
+      <div id="attitude" hidden>
+        <div class="row">
+          <span><strong>Recorded car</strong> <small id="sampleTime"></small></span>
+          <button id="browse" hidden>Review mechanics</button>
+        </div>
+        <div class="pose">
+          <svg id="axes" viewBox="0 0 210 105" role="img" aria-label="Car orientation from recorded rotation" xmlns="http://www.w3.org/2000/svg">
+            <g fill="#0a1521" stroke="#31465a" stroke-width="1.5">
+              <circle cx="49" cy="44" r="41"/><circle cx="161" cy="44" r="41"/>
+              <path d="M7 44H91M119 44H203" stroke="#577083" stroke-dasharray="4 4"/>
+            </g>
+            <g fill="#79bfff" stroke="#c3e0ff" stroke-width="1.4" stroke-linejoin="round">
+              <g id="rear">
+                <rect x="23" y="47" width="10" height="13" rx="3" fill="#1a2532"/>
+                <rect x="65" y="47" width="10" height="13" rx="3" fill="#1a2532"/>
+                <path d="M22 51V39L29 37L35 29H63L69 37L76 39V51Z"/>
+                <path d="M35 38L39 32H59L63 38Z" fill="#142f49" stroke="none"/>
+                <path d="M26 44H36M62 44H72" stroke="#142f49" stroke-width="4"/>
+              </g>
+              <g id="sideView">
+                <path d="M129 50V39L138 38L146 30H163L174 39L190 42L193 50Z"/>
+                <path d="M142 38L149 32H162L169 38Z" fill="#142f49" stroke="none"/>
+                <circle cx="142" cy="51" r="7" fill="#132536"/><circle cx="179" cy="51" r="7" fill="#132536"/>
+                <path d="M187 45H193" stroke="white" stroke-width="3"/>
+              </g>
+            </g>
+            <g text-anchor="middle" fill="#b8ccdd" font-size="13" font-weight="600">
+              <text x="49" y="101">Rear · roll</text><text x="161" y="101">Side · pitch</text>
+              <text id="vertical" x="49" y="48" hidden>–</text>
+            </g>
+          </svg>
+          <dl>
+            <div><dt>Wheels</dt><dd id="wheels">–</dd></div>
+            <div><dt>Nose</dt><dd id="pitch">–</dd></div>
+            <div><dt>Roll</dt><dd id="roll">–</dd></div>
+            <div><dt>Spin rate</dt><dd id="spinRate">–</dd></div>
+          </dl>
+        </div>
+        <div id="liveInputs" aria-label="Recorded controls at the displayed frame"></div>
+      </div>
+      <div class="controls">
+        <div class="bar"><button class="primary" id="play">Play comparison</button><input type="range" min="0" max="0" step="1" value="0" id="clip" aria-label="Time since the decision"><output id="offset" for="clip">+0.00 s</output></div>
+        <div class="bar"><button id="full">Play replay</button><input type="range" min="0" max="0" step="1" value="0" id="replay" aria-label="Seek replay by elapsed time"><output id="elapsed" for="replay"></output></div>
+        <p class="sub" id="compareNote"></p>
+      </div>
+    </section>
+    <aside class="pad">
+      <div class="row">
+        <select id="mode" aria-label="Choose moments to review">
+          <option value="examples">Compared plays</option>
+          <option value="mechanics">Mechanics</option>
+          <option value="decisions">Decisions</option>
+          <option value="branches">Simulations</option>
+          <option value="contacts">Touches</option>
+          <option value="rotations">Rotations</option>
+        </select>
+        <div class="tools"><button id="prev" aria-label="Previous moment">←</button><button id="next" aria-label="Next moment">→</button></div>
+      </div>
+      <label id="kindRow" hidden><span class="label">Filter by mechanic</span><select id="kind"></select></label>
+      <select id="jump" aria-label="Jump to a moment"></select>
+      <div class="narrative split">
+        <div class="row"><span class="label mint">Norm’s recommendation</span><small id="anchor"></small></div>
+        <h2 id="title"></h2><p id="action"></p>
+        <div id="reason"><span class="label">Why here</span><p id="why"></p></div>
+        <div id="signal"><span class="label">When to change plans</span><p id="watch"></p></div>
+      </div>
+      <div class="note" id="model"><strong id="forecast" class="mint"></strong><p id="timing"></p></div>
+      <div id="mechanics" hidden>
+        <div class="label blue">Mechanics found after play</div>
+        <div id="findings"></div>
+        <small>These labels use the full sequence of recorded motion. They were unavailable when Norm chose its move.</small>
+      </div>
+      <div class="split">
+        <div class="row"><strong>Recorded play</strong><strong id="verdict"></strong></div>
+        <p id="observed"></p><p class="sub" id="context"></p><p class="sub" id="inputs"></p>
+      </div>
+    </aside>
+  </div>
+  <div class="metrics">
+    <section class="pad">
+      <h2>Ball prediction error</h2>
+      <p class="sub">Distance from the recorded 3D position. Smaller is closer.</p>
+      <table>
+        <thead><tr><th>Look ahead</th><th>Samples</th><th class="mint">Norm</th><th>Straight line</th><th>Norm closer</th></tr></thead>
+        <tbody id="flights"></tbody>
+      </table>
+      <p class="sub">Both columns show median errors on the same stretches of play. The straight line holds velocity constant. Known touches end the test.</p>
+      <p class="sub" id="spin"></p>
+      <div class="split" id="carStats">
+        <h2>Car prediction error</h2>
+        <table>
+          <thead><tr><th>Look ahead</th><th>Samples</th><th class="mint">Norm</th><th>Straight line</th><th>Norm closer</th></tr></thead>
+          <tbody id="cars"></tbody>
+        </table>
+        <p class="sub">Median horizontal error for the selected car. Norm allows a recent turn or change in speed to taper off. “Norm closer” counts only strict improvements.</p>
+      </div>
+      <div class="split">
+        <h2>Next touch</h2>
+        <dl class="stats" id="contacts"></dl>
+        <p class="sub" id="contactNote"></p>
+      </div>
+      <details class="split"><summary>Car movement and forecast details</summary>
+        <div id="motion"></div>
+        <ul id="method"></ul>
+      </details>
+    </section>
+    <section class="pad">
+      <h2>How closely did the car follow the advice?</h2>
+      <p class="sub" id="windows"></p>
+      <dl class="stats" id="summary"></dl>
+      <div id="stack" class="stack" aria-hidden="true"></div>
+      <table><thead><tr><th>Suggested play</th><th class="near">Similar</th><th class="different">Different</th><th>Unclear</th></tr></thead><tbody id="moves"></tbody></table>
+      <p class="sub" id="route"></p>
+      <div class="split"><h3>Rotation time</h3><p class="sub" id="roles"></p></div>
+      <div class="split" id="inputStats" hidden>
+        <h3>Recorded control changes</h3>
+        <p id="changes" class="sub"></p>
+        <dl class="stats" id="flags"></dl>
+        <p class="sub">Counts show intervals with a changed value. A change between samples can go unseen. Replay updates can lag, and several controls may change together. These counts cannot measure how often an AI made decisions.</p>
+      </div>
+      <details id="mechanicInfo" class="split" hidden><summary>How mechanics were recognized</summary><p id="mechanicMethod"></p></details>
+      <details class="split"><summary>How movement was compared</summary><p id="choiceMethod"></p></details>
+    </section>
+  </div>
+  <footer>
+    <p id="runtime"></p>
+    <p>Only the replay shows what happened. Norm estimates one possible move using the evidence available at that moment. A different touch could change everyone’s response. Similar movement cannot tell us what another AI calculated, which move was best, or whether it would have scored.</p>
+  </footer>
+</main>
+<script src="comparison-data.js"></script>
+<script>
+(() => {
+  'use strict';
+  const $=id=>document.getElementById(id), put=(id,s)=>{$(id).textContent=s;};
+  const item=(type,text,style='')=>{const e=document.createElement(type);e.textContent=text;e.className=style;return e;};
+  const D=window.COMPARISON;
+  if(!D?.frames?.length){
+    $('error').hidden=false;
+    put('error',D?'No measured field positions were available.':'Keep comparison-data.js beside this file and reopen it.');
+    document.querySelectorAll('.grid,.metrics,footer').forEach(e=>e.hidden=true);
+    return;
+  }
+  const {frames,players=[],events=[],sampleMs=125,choices={},checks={},timing={}}=D;
+  const selected=players.find(p=>p.linked),id=selected?.id;
+  const team=new Map(players.map(p=>[p.id,p.team]));
+  const moments=D.reads?.find(r=>r.playerId===id)?.moments||[];
+  const roles=D.roles?.find(r=>r.playerId===id)||{};
+  const examples=choices.examples||[];
+  const atTime=rows=>new Map(rows.map(r=>[r.t,r]));
+  const reads=atTime(moments), comparisons=atTime(examples);
+  const fmt=(n,digits=2)=>Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:digits}):'–';
+  const unit=(n,s,d=2)=>Number.isFinite(n)?fmt(n,d)+' '+s:'–';
+  const metres=m=>unit(m,'m',3),seconds=t=>unit(t/1000,'s',3);
+  const clock=(ms,detail=false)=>{
+    if(!Number.isFinite(ms))return '–';
+    const s=Math.max(0,Math.floor(ms/1000));
+    return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+(detail?'.'+Math.floor(ms%1000/10).toString().padStart(2,'0'):'');
+  };
+  const roleName={solo:'Solo',first:'First',support:'Support',last:'Last back'};
+  const approachName={follow:'Follow',carry:'Keep possession',strike:'Strike',cover:'Cover',wide:'Move wide',block:'Block'};
+  const verdict={near:'Similar',different:'Different',unclear:'Unclear'};
+  const endpoint=path=>path?.at(-1)?.t||0;
+  const duration=endpoint(frames);
+  const episodes=(D.mechanics?.episodes||[]).filter(e=>Number.isFinite(e.t)&&e.t>=0&&e.t<=duration&&e.kind)
+    .map(e=>({...e,end:Math.max(e.t,Number.isFinite(e.end)?e.end:e.t)})).sort((a,b)=>a.t-b.t);
+  const kinds=new Map();
+  for(const e of episodes){
+    if(!kinds.has(e.kind))kinds.set(e.kind,[]);
+    kinds.get(e.kind).push(e);
+  }
+  function nameOf(kind){
+    const label=String(kind).replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[-_]+/g,' ').toLowerCase();
+    return label.charAt(0).toUpperCase()+label.slice(1);
+  }
+  $('kind').add(new Option('All mechanics ('+episodes.length+')',''));
+  for(const [kind,rows] of kinds)$('kind').add(new Option(nameOf(kind)+' ('+rows.length+')',kind));
+  $('browse').hidden=!episodes.length;
+  put('browse','Review mechanics ('+episodes.length+')');
+  $('mechanicInfo').hidden=!D.mechanics?.method;
+  put('mechanicMethod',D.mechanics?.method||'');
+  const modeTag=$('mode').querySelector('[value="mechanics"]');
+  modeTag.hidden=!episodes.length;
+  modeTag.textContent='Mechanics ('+episodes.length+')';
+  const count=n=>fmt(n,0);
+  const part=(x,n)=>n?count(x)+' / '+count(n):'–';
+  const notes=events.filter(e=>/^(touch|ball ?hit)$/i.test(e.label));
+  const actor=e=>!e.playerId?'Unattributed':e.playerId===id?'Selected car':
+    team.get(e.playerId)===0?'Blue car':team.get(e.playerId)===1?'Orange car':'Unattributed';
+  const filtered=pred=>moments.filter((m,i)=>pred(m)&&
+    (!i||m.title!==moments[i-1].title||!pred(moments[i-1])||m.t-moments[i-1].t>sampleMs*1.6));
+  const groups={
+    examples:examples.map(e=>({t:e.t,title:verdict[e.comparison]+' · '+e.title})),
+    decisions:filtered(()=>true),branches:filtered(m=>!!m.forecast?.play),
+    contacts:notes.map(e=>({t:e.t,title:actor(e)+' touch'})),
+    rotations:(roles.rotations||[]).map(r=>({t:r.t,title:roleName[r.from]+' → '+roleName[r.role]})),
+    mechanics:episodes
+  };
+  const indexAfter=(rows,time)=>{
+    let lo=0,hi=rows.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(rows[mid].t<=time)lo=mid+1;else hi=mid;}
+    return lo;
+  };
+  // Use the evaluator's decision time for contacts. A read from the
+  // first frame after a touch would already know how the ball moved.
+  for(const e of episodes){
+    const i=indexAfter(frames,e.t);
+    const a=frames[i-1],b=frames[i];
+    const start=e.norm?.t;
+    e.seek=reads.has(start)&&start<=e.t&&e.t-start<=sampleMs*1.6?start:
+      a?.t===e.t?e.t:b&&b.t<=e.end?b.t:a?.t??frames[0].t;
+  }
+  const rosterColor=side=>side===0?'#78c1ff':side===1?'#ffb26d':'#b2c0d1';
+  const white='#fbfdff',mint='#7be8c1',violet='#c1a2ff';
+  const field=$('field'),ctx=field.getContext('2d');
+  // Blue defends the left goal. Positive world X is to the left of a
+  // driver facing the orange goal, so it points up in this view.
+  const xy=p=>[620+p[1]*.103,440-p[0]*.103];
+  function circle(x,y,r,fill,stroke,width=2){
+    ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);
+    if(fill){ctx.fillStyle=fill;ctx.fill();}
+    if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();}
+  }
+  function line(points,color,width,dash=[]){
+    if(points.length<2)return;
+    ctx.beginPath();ctx.setLineDash(dash);ctx.lineCap='round';ctx.lineJoin='round';
+    points.forEach((p,i)=>{const [x,y]=xy(p);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y);});
+    ctx.lineWidth=width;ctx.strokeStyle=color;ctx.stroke();ctx.setLineDash([]);
+  }
+  function pitch(){
+    ctx.clearRect(0,0,1240,880);
+    for(const [x,side] of [[22,0],[1146,1]]){
+      ctx.fillStyle=rosterColor(side)+'27';ctx.strokeStyle=rosterColor(side);
+      ctx.lineWidth=4;ctx.beginPath();ctx.roundRect(x,349,72,182,15);ctx.fill();ctx.stroke();
+    }
+    const grass=ctx.createLinearGradient(93,0,1147,0);
+    grass.addColorStop(0,'#17364d');grass.addColorStop(.5,'#152731');grass.addColorStop(1,'#382f2a');
+    ctx.beginPath();ctx.roundRect(93,18,1054,844,134);ctx.fillStyle=grass;ctx.fill();
+    ctx.save();ctx.clip();ctx.fillStyle='#ffffff04';
+    for(let x=93;x<1147;x+=176)ctx.fillRect(x,18,88,844);
+    ctx.strokeStyle='#7994a260';ctx.lineWidth=4;ctx.stroke();ctx.restore();
+    line([[4096,0],[-4096,0]],'#aac8d449',3);
+    circle(620,440,112,null,'#aac8d449',3);circle(620,440,6,'#aac8d465');
+    for(const side of [0,1]){
+      const sign=side?1:-1,c=rosterColor(side);
+      line([[890,5120*sign],[-890,5120*sign]],c,7);
+      line([[2300,5120*sign],[2300,3650*sign],[-2300,3650*sign],[-2300,5120*sign]],c+'50',3);
+      for(const y of [-1,1])circle(620+sign*369,440+y*316,10,'#ffda7a25','#ffda7a87',2);
+      circle(620,440+sign*368,10,'#ffda7a25','#ffda7a87',2);
+    }
+  }
+  function driver(car,p,ghost=false){
+    const [x,y]=xy(p), selectedCar=car.id===id, c=ghost?mint:rosterColor(team.get(car.id));
+    ctx.save();ctx.translate(x,y);
+    if(selectedCar&&!ghost)circle(0,0,31,'#10182188',white,4);
+    if(ghost){ctx.setLineDash([6,4]);circle(0,0,27,'#0b2525b0',mint,3);ctx.setLineDash([]);}
+    if(car.facing&&!ghost){
+      ctx.rotate(Math.atan2(-car.facing[0],car.facing[1]));
+      ctx.beginPath();ctx.moveTo(26,0);ctx.lineTo(-16,-15);ctx.lineTo(-10,0);ctx.lineTo(-16,15);ctx.closePath();
+      ctx.fillStyle=c;ctx.fill();ctx.strokeStyle='#081723';ctx.lineWidth=2;ctx.stroke();
+    }else circle(0,0,16,c,'#081723',2);
+    ctx.restore();
+  }
+  function position(path,t){
+    if(!path?.length||t<path[0].t||t>endpoint(path))return null;
+    const j=indexAfter(path,t),a=path[j-1],b=path[j];
+    if(!b||a.t===t)return a.p;
+    return a.p.map((v,k)=>v+(b.p[k]-v)*(t-a.t)/(b.t-a.t));
+  }
+  function projected(path,t,color,dash,isCar=false){
+    if(!path?.length)return;
+    line(path.map(s=>s.p),color,5,dash);
+    const p=position(path,t);
+    if(p&&t>0){
+      if(isCar)driver({id},p,true);
+      else circle(...xy(p),14,'#0f172a',color,4);
+    }
+  }
+  let base=0,idx=0,offset=0,span=0,recorded=[],forecast,active='',animation=0;
+  $('teamLine').style.color=rosterColor(selected?.team);
+  const carAt=f=>f?.cars.find(c=>c.id===id);
+  const vector=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(Number.isFinite);
+  const angle=x=>Math.round(x*180/Math.PI);
+  const flags={Boosting:'Boosting',Jump:'Jump',DoubleJump:'Double jump',Dodge:'Dodge',Powerslide:'Powerslide'};
+  const measured=!!selected&&(episodes.length>0||frames.some(f=>{
+    const car=carAt(f);return !!(car?.q||car?.omega||car?.controls);
+  }));
+  $('attitude').hidden=!measured;
+  function pose(frame){
+    const car=carAt(frame),q=car?.q,omega=car?.omega;
+    const norm=vector(q,4)?Math.hypot(...q):0;
+    const oriented=Math.abs(norm-1)<0.015;
+    $('axes').toggleAttribute('hidden',!oriented);
+    put('sampleTime',car?' · '+clock(frame.t,true):' · No recorded car at this time');
+    let pitch='–',roll='–',wheels='–';
+    if(oriented){
+      // Three components of the local-to-world rotation projected onto Z.
+      // Near vertical, yaw and roll cannot be separated reliably.
+      const [x,y,z,w]=q.map(v=>v/norm);
+      const frontZ=2*(x*z-w*y),rightZ=2*(y*z+w*x),roofZ=1-2*(x*x+y*y);
+      const inclination=angle(Math.atan2(frontZ,Math.hypot(rightZ,roofZ)));
+      const stable=Math.hypot(rightZ,roofZ)>.08;
+      const bank=angle(Math.atan2(rightZ,roofZ));
+      pitch=inclination===0?'Level':Math.abs(inclination)+'° '+(inclination>0?'up':'down');
+      roll=stable?Math.abs(bank)+'°':'–';
+      wheels=roofZ>.5?'Down':roofZ<-.5?'Up':'Sideways';
+      $('rear').toggleAttribute('hidden',!stable);
+      $('vertical').toggleAttribute('hidden',stable);
+      $('rear').setAttribute('transform','rotate('+(-bank)+' 49 44)');
+      $('sideView').setAttribute('transform','rotate('+(-inclination)+' 161 44)');
+      $('axes').setAttribute('aria-label','Wheels '+wheels.toLowerCase()+', nose '+pitch.toLowerCase()+
+        (stable?', roll '+roll:', roll unavailable near vertical'));
+    }
+    put('pitch',pitch);put('roll',roll);put('wheels',wheels);
+    put('spinRate',vector(omega,3)?unit(Math.hypot(...omega),'rad/s',1):'–');
+    const inputs=$('liveInputs'),c=car?.controls;
+    inputs.replaceChildren();
+    if(Number.isFinite(car?.boost))inputs.append(item('span','Boost '+Math.round(car.boost)));
+    for(const key of ['Steer','Throttle'])if(Number.isFinite(c?.[key]))inputs.append(item('span',key+' '+c[key]));
+    for(const [key,label] of Object.entries(flags))if(c?.[key]===true)inputs.append(item('span',label,'pressed'));
+    if(!inputs.childElementCount&&car)inputs.textContent='No measured controls at this sample.';
+  }
+  let shownFrame,shownBase;
+  function recordedDetail(frame){
+    if(!measured||shownFrame===frame&&shownBase===base)return;
+    shownFrame=frame;shownBase=base;pose(frame);
+    const time=frame?.t;
+    const rows=frame?episodes.filter(e=>e.seek===base||e.t<=time&&time<=e.end):[];
+    if($('mode').value==='mechanics'&&$('kind').value)
+      rows.sort((a,b)=>Number(b.kind===$('kind').value)-Number(a.kind===$('kind').value));
+    const wrapper=$('findings');
+    wrapper.replaceChildren();
+    $('mechanics').hidden=!rows.length;
+    for(const e of rows){
+      const card=item('article','');
+      const when=clock(e.t,true)+(e.end>e.t?' – '+clock(e.end,true):'');
+      const phase=time<e.t?'Upcoming in replay':time>e.end?'Earlier in clip':'At this sample';
+      card.append(item('h3',e.title||nameOf(e.kind)),item('small',phase+' · '+when));
+      const evidence=Array.isArray(e.evidence)?e.evidence:[e.evidence];
+      for(const text of evidence)if(typeof text==='string'&&text.trim())card.append(item('p',text));
+      const detail=[];
+      if(e.boostMs>0)detail.push('Boost held across '+seconds(e.boostMs));
+      if(e.peakSpinRadS>0)detail.push('Peak spin '+unit(e.peakSpinRadS,'rad/s',2));
+      if(e.steerChanges>0)detail.push('Steering changes '+count(e.steerChanges));
+      if(e.throttleChanges>0)detail.push('Throttle changes '+count(e.throttleChanges));
+      if(Number.isFinite(e.jumpAt))detail.push('Jump at '+clock(e.jumpAt,true));
+      if(Number.isFinite(e.doubleJumpAt))detail.push('Double jump at '+clock(e.doubleJumpAt,true));
+      if(detail.length)card.append(item('small',detail.join(' · ')));
+      wrapper.append(card);
+    }
+  }
+  function paint(){
+    pitch();
+    const time=base+offset,actual=recorded[indexAfter(recorded,time)-1];
+    const branch=forecast?.play;
+    const actualBall=recorded.map(r=>r.ball).filter(Boolean),carPath=recorded.map(r=>carAt(r)?.p).filter(Boolean);
+    line(actualBall,'#f5fbffbb',4);
+    line(carPath,rosterColor(selected?.team),6);
+    projected(forecast?.path,offset,'#b8c4cd',[2,11]);
+    projected(branch?.path,offset,violet,[13,9]);
+    projected(branch?.car,offset,mint,[13,9],true);
+    if(branch?.contactAt!=null){
+      const contact=position(branch.path,branch.contactAt);
+      if(contact)circle(...xy(contact),21,null,violet,4);
+    }
+    if(actual&&time-actual.t<=sampleMs*1.5){
+      for(const car of actual.cars)if(car.id!==id)driver(car,car.p);
+      const linked=carAt(actual);if(linked)driver(linked,linked.p);
+      if(actual.ball){
+        const [x,y]=xy(actual.ball);
+        circle(x,y,15,white,'#091520',4);
+        if(actual.ball[2]>180){
+          ctx.font='600 23px Segoe UI, sans-serif';ctx.textAlign='center';
+          ctx.fillStyle=white;ctx.lineWidth=5;ctx.strokeStyle='#091520';
+          const text=fmt(actual.ball[2]/100,1)+' m high',tx=Math.min(1160,Math.max(80,x)),ty=y<64?y+50:y-28;
+          ctx.strokeText(text,tx,ty);ctx.fillText(text,tx,ty);
+        }
+      }
+    }
+    const current=actual&&time-actual.t<=sampleMs*1.5?actual:null;
+    recordedDetail(current);
+    put('clock',clock(current?.clock*1000));put('blue',fmt(current?.blueScore));put('orange',fmt(current?.orangeScore));
+    put('time',clock(time,true)+' elapsed');
+    put('offset','+'+(offset/1000).toFixed(2)+' s');
+    $('clip').value=offset;
+    put('elapsed',clock(base,true));$('replay').value=base;
+    const role=(roles.spans||[]).find(s=>s.t<=base&&base<s.end)?.role;
+    put('role',role?roleName[role]+' at decision':'Role unsettled');
+  }
+  function describe(m,example){
+    const branch=forecast?.play,meet=forecast?.meet;
+    put('anchor',clock(base,true));
+    const car=frames[idx].cars?.find(c=>c.id===id),u=car?.controls;
+    const controls=[];
+    if(Number.isFinite(car?.boost))controls.push('Boost '+Math.round(car.boost));
+    if(Number.isFinite(u?.Steer))controls.push('steer '+u.Steer);
+    if(Number.isFinite(u?.Throttle))controls.push('throttle '+u.Throttle);
+    for(const key of ['Boosting','Powerslide','Jump','DoubleJump','Dodge'])if(u?.[key])controls.push(key);
+    put('inputs',controls.length?'Recorded at the start · '+controls.join(' · '):'');
+    put('title',m?.title||example?.title||'No decision here');
+    put('action',m?.action||example?.action||'This sample has too little uninterrupted tracking for a recommendation.');
+    put('why',m?.why||example?.why||'');$('reason').hidden=!$('why').textContent;
+    put('watch',m?.watch||'');$('signal').hidden=!m?.watch;
+    $('model').hidden=!forecast;
+    put('forecast',branch?'Simulation · '+branch.label:'Untouched ball estimate');
+    const detail=[];
+    if(forecast?.cue&&(!meet||forecast.bounces?.[0]?.t<meet.t))detail.push(forecast.cue);
+    const when=ms=>'+'+unit(ms/1000,'s',2);
+    if(meet)detail.push('Earliest reach at '+when(meet.t)+' ('+({you:'selected car',opponent:'opponent',teammate:'teammate',contested:'contested'})[meet.who]+').');
+    if(branch?.launchAt!=null)detail.push('Jump at '+when(branch.launchAt)+'.');
+    if(branch?.contactAt!=null)detail.push('Simulated touch at '+when(branch.contactAt)+'.');
+    put('timing',detail.join(' '));
+    put('verdict',verdict[example?.comparison]||'');$('verdict').className=example?.comparison||'';
+    const hit=notes[indexAfter(notes,base)];
+    const contact=hit&&hit.t<=endpoint(recorded)?actor(hit)+' touch at '+when(hit.t-base)+'.':'';
+    const seen=example?.observed||'No movement comparison was scored here.';
+    put('observed',seen+(contact?' '+contact:''));
+    put('context',[example?.context,example?.routeErrorM!=null?'Car paths were '+metres(example.routeErrorM)+' apart after '+seconds(example.elapsedMs)+'.':''].filter(Boolean).join(' '));
+    const note=branch?'Dashed paths show a possible move. The dotted path assumes no further touch.':
+      forecast?'The dotted path assumes no further touch. No alternative car path was simulated.':'Only recorded movement is available here.';
+    put('compareNote',note+(span>endpoint(recorded)-base+sampleMs*1.5?' The recording stops early in this view.':''));
+  }
+  function seek(t){
+    idx=Math.max(0,indexAfter(frames,t)-1);
+    const f=frames[idx];base=f.t;offset=0;
+    const m=reads.get(base),example=comparisons.get(base);
+    forecast=m?.forecast;
+    span=Math.max(endpoint(forecast?.path),endpoint(forecast?.play?.path),endpoint(forecast?.play?.car),example?.elapsedMs||0);
+    if($('mode').value==='mechanics'){
+      const matches=list().filter(e=>e.seek===base);
+      for(const e of matches)span=Math.max(span,e.end-base,e.kind==='touch'?1000:0);
+    }
+    if(!span)span=1000;
+    recorded=[f];
+    for(let i=idx+1;i<frames.length;i++){
+      const r=frames[i];
+      if(r.t>base+span||r.cut||r.t-frames[i-1].t>sampleMs*1.6)break;
+      recorded.push(r);
+    }
+    if(!forecast)span=endpoint(recorded)-base;
+    $('clip').max=span;
+    $('play').disabled=$('clip').disabled=!span;
+    describe(m,example);paint();sync();
+  }
+  const list=()=>$('mode').value==='mechanics'&&$('kind').value?kinds.get($('kind').value)||[]:groups[$('mode').value]||[];
+  const resolved=t=>frames[Math.max(0,indexAfter(frames,t)-1)].t;
+  const target=o=>o.seek??resolved(o.t);
+  function sync(){
+    const options=list(),current=options.findIndex(o=>target(o)===base);
+    $('jump').selectedIndex=current+1;
+    $('prev').disabled=!options.some(r=>target(r)<base);
+    $('next').disabled=!options.some(r=>target(r)>base);
+  }
+  function populate(){
+    const options=list();
+    $('kindRow').hidden=$('mode').value!=='mechanics';
+    $('jump').replaceChildren(new Option('Jump to a moment ('+options.length+')',''));
+    $('jump').disabled=!options.length;
+    for(const o of options)$('jump').add(new Option(clock(o.t,true)+' · '+(o.title||nameOf(o.kind)),String(o.seek??o.t)));
+    sync();
+  }
+  function stop(){
+    cancelAnimationFrame(animation);active='';
+    put('play','Play comparison');put('full','Play replay');
+  }
+  function run(mode){
+    const toggle=active===mode;stop();
+    if(toggle)return;
+    const clip=mode==='play';
+    if(clip&&offset>=span)offset=0;
+    if(!clip&&idx===frames.length-1)seek(frames[0].t);
+    active=mode;put(mode,'Pause');
+    let last=performance.now(),cursor=clip?offset:base;
+    function tick(now){
+      cursor+=now-last;last=now;
+      if(clip){
+        offset=Math.min(span,Math.round(cursor));paint();
+        if(offset>=span)return stop();
+      }else{
+        if(idx+1<frames.length&&frames[idx+1].t-base>sampleMs*1.6&&cursor>=base+sampleMs)
+          cursor=frames[idx+1].t;
+        if(idx+1<frames.length&&frames[idx+1].t<=cursor)seek(cursor);
+        if(idx===frames.length-1)return stop();
+      }
+      animation=requestAnimationFrame(tick);
+    }
+    animation=requestAnimationFrame(tick);
+  }
+  const visit=t=>{stop();seek(t);};
+  $('play').onclick=()=>run('play');$('full').onclick=()=>run('full');
+  $('clip').oninput=()=>{stop();offset=Number($('clip').value);paint();};
+  $('replay').min=frames[0].t;$('replay').max=duration;
+  $('replay').oninput=()=>visit(Number($('replay').value));
+  $('mode').onchange=()=>{
+    stop();populate();
+    if($('mode').value==='mechanics'&&list().length){shownBase=null;visit(target(list()[0]));}
+  };
+  $('kind').onchange=$('mode').onchange;
+  $('browse').onclick=()=>{
+    $('mode').value='mechanics';$('kind').value='';$('mode').onchange();$('kind').focus({preventScroll:true});
+    $('kindRow').scrollIntoView({block:'nearest'});
+  };
+  $('jump').onchange=()=>{if($('jump').value!=='')visit(Number($('jump').value));};
+  $('prev').onclick=()=>{const r=list().findLast(o=>target(o)<base);if(r)visit(target(r));};
+  $('next').onclick=()=>{const r=list().find(o=>target(o)>base);if(r)visit(target(r));};
+  for(const o of $('mode').options)o.disabled=!groups[o.value].length;
+  $('mode').value=Object.keys(groups).find(k=>groups[k].length)||'examples';
+  populate();
+  const first=examples.find(e=>reads.get(e.t)?.forecast?.play)||examples[0]||groups.branches[0]||moments[0]||frames[0];
+  function openTime(){
+    const match=/^#t=(\d{1,9})$/.exec(location.hash);
+    if(match && Number(match[1])<=duration)visit(Number(match[1]));
+    else visit(first.t);
+  }
+  openTime();
+  window.addEventListener('hashchange',openTime);
+  function stats(target,values){
+    for(const [name,n,color] of values){
+      const cell=item('div','');cell.append(item('dt',name),item('dd',n,color));$(target).append(cell);
+    }
+  }
+  function tr(target,values,classes=[]){
+    const row=item('tr','');
+    values.forEach((n,i)=>row.append(item('td',n,classes[i])));$(target).append(row);
+  }
+  for(const label of [D.size?D.size+'v'+D.size:'Ball only',clock(duration)+' elapsed',count(frames.length)+' field samples',count(moments.length)+' reads'])
+    $('metadata').append(item('span',label,'tag'));
+  for(const b of checks.ball||[]){
+    tr('flights',[seconds(b.horizonMs),count(b.samples),metres(b.medianM),metres(b.linearMedianM),b.samples?fmt(100*b.better/b.samples,1)+'%':'–'],['','','mint']);
+    if(b.samples)$('method').append(item('li','At '+seconds(b.horizonMs)+', 90% of errors were within '+metres(b.p90M)+' for Norm and '+metres(b.linearP90M)+' for straight motion.'));
+  }
+  const c=checks.contacts||{};
+  const spin=checks.spin?.find(r=>r.horizonMs===1000&&r.samples);
+  if(spin)put('spin','Over '+count(spin.samples)+' paired one-second windows, median error was '+
+    metres(spin.measuredM)+' with recorded spin and '+metres(spin.estimatedM)+' with estimated spin.');
+  stats('contacts',[['Correct group',part(c.correct,c.samples)],['Median error',unit(c.medianErrorMs,'ms')],['90th percentile',unit(c.p90ErrorMs,'ms')]]);
+  put('contactNote',c.samples?'Norm picked the next group to touch the ball (selected car, teammate or opponent). Timing compares earliest reach with recorded contact. Median lead was '+unit(c.medianLeadMs,'ms')+'.':'No uncontested, attributed touches had enough tracking for a timing check.');
+  $('carStats').hidden=!checks.motion?.some(r=>r.samples);
+  for(const r of checks.motion||[])if(r.samples){
+    tr('cars',[seconds(r.horizonMs),count(r.samples),metres(r.projectedMedianM),metres(r.medianM),fmt(100*r.improved/r.samples,1)+'%'],['','','mint']);
+    const a=r.commits;
+    const details=['At '+seconds(r.horizonMs)+', Norm adjusted the path on '+part(r.adjustedSamples,r.samples)+' samples.'];
+    if(Number.isFinite(r.projectedP90M))details.push('90% of errors were within '+metres(r.projectedP90M)+' for Norm and '+metres(r.p90M)+' for straight motion.');
+    if(r.headingSamples)details.push('Heading stayed within 30° in '+part(r.continued,r.headingSamples)+' moving samples.');
+    if(a)details.push('Ground approaches to the predicted ball position had '+count(a.truePositive)+' correct calls, '+count(a.falsePositive)+' false alarms and '+count(a.falseNegative)+' misses.');
+    $('motion').append(item('p',details.join(' ')));
+  }
+  for(const text of checks.methodology||[])$('method').append(item('li',text));
+  if(D.scoresDerived)$('method').append(item('li','The score is reconstructed from the replay’s goal events.'));
+  const marks=['near','different','unclear'];
+  stats('summary',marks.map(k=>[verdict[k],count(choices[k]||0),k]));
+  for(const [i,k] of marks.entries()){
+    const segment=item('i','');segment.style.width=((choices[k]||0)/(choices.windows||1)*100)+'%';
+    segment.style.background=[mint,'#ffb26d','#678098'][i];$('stack').append(segment);
+  }
+  put('windows',count(choices.windows||0)+' separate windows of about one second each.');
+  for(const [k,row] of Object.entries(choices.byApproach||{}))if(row.windows)
+    tr('moves',[approachName[k]||k,...marks.map(key=>count(row[key]))]);
+  put('route',choices.route?.samples?'The median distance between simulated and recorded car positions was '+metres(choices.route.medianErrorM)+' over '+count(choices.route.samples)+' comparable routes.':'No routes had a shared endpoint before contact.');
+  put('choiceMethod',choices.method||'Each comparison uses recorded movement after a recommendation.');
+  const times={};
+  for(const r of roles.spans||[])times[r.role]=(times[r.role]||0)+r.end-r.t;
+  put('roles',Object.entries(times).map(([k,ms])=>roleName[k]+' '+clock(ms)).concat([(roles.rotations||[]).length+' confirmed role changes']).join(' · '));
+  const controls=D.controls;
+  if(controls?.observed>0&&controls.changes){
+    $('inputStats').hidden=false;
+    put('changes',part(controls.intervalsChanged,controls.observed)+' measured intervals had a change over '+seconds(controls.activeMs)+' of active play.');
+    const names={Steer:'Steer',Throttle:'Throttle',Jump:'Jump',DoubleJump:'Double jump',Boosting:'Boosting',Powerslide:'Powerslide',Dodge:'Dodge'};
+    stats('flags',Object.entries(names).map(([key,label])=>[label,count(controls.changes[key])]));
+  }
+  put('runtime','Norm’s coaching pass took '+unit(timing.totalMs,'ms')+' offline, averaging '+unit(timing.perFrameMs,'ms',3)+' per field sample. This excludes decoding and scoring. Gaps between recorded segments are skipped.');
+})();
+</script>
+</body>
+</html>

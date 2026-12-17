@@ -133,6 +133,20 @@ Leaving before the game ends saves a partial recording. Totals use the latest li
 
 New local recordings are gzip-compressed JSON Lines files (`.jsonl.gz`). Full-rate capture preserves eligible match updates and supported events for the selected player. Some measurements, including car speed and boost, depend on which fields the game exposes. Paired apps group new records across games into roughly five-minute uploads. Recent play can take about six minutes to appear in Discord on a healthy connection. Sync can take longer while recovering from an outage.
 
+## Offline replay comparison
+
+From a source checkout with project dependencies and Rust installed, run
+
+```sh
+npm run review:compare -- --replay "match.replay" --out "match-review" --local-player
+```
+
+The command uses the Companion's selected player on this Windows computer. Alternatively, replace `--local-player` with `--player-file "player-id.txt"` to supply that player's local ID file. The offline reader needs an unambiguous match for a single player. Use a new output directory and open **Comparison.html** alongside **comparison-data.js**. The report stays local. It contains anonymous tracks and observed control flags. Treat those as private match data.
+
+This comparison uses the walkthrough rules on a saved standard Soccar replay, without guild history or a training import. The reader targets eight observations per second, using the actual observation times. The top-down map compares the proposed play with what followed. Known touches and tracking gaps limit the ball tests. The contact test distinguishes the selected car, a teammate and an opponent. A control change between two samples only means the recorded state changed. Timing the offline analysis cannot reveal another player's reaction time or an automated system's decision rate.
+
+Use the mechanics list to jump to a flight, recovery, carry, wall play or turn. The car view shows measured orientation when available. Compare the advice at that instant with the touches and movement that followed. Short inputs between observations can be missed. A dodge signal alone cannot establish which technique the player attempted.
+
 ## Saved replays and field maps
 
 Live stats record automatically during a match. A full replay also requires Rocket League to save a file. The [Stats API](https://www.rocketleague.com/developer/stats-api) has no command to accept a save prompt. Once the file appears, automatic import can read it without you opening or watching the replay.
