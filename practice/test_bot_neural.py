@@ -12,6 +12,7 @@ from rlbot import flat
 from bot import AGENT_ID, NormBot, Phase, flip
 from driver import Driver, LiveLearning
 from fleet import Fleet
+from exhibition import lan_match
 from neural_features import WIDTH, VERSION
 from neural_live import SHAPES, load_approved, logits
 from policy import Model
@@ -180,3 +181,51 @@ class NeuralDrivingTests(TestCase):
         self.assertIsNone(self.telemetry._queue.call_args.args[1]["generation"])
         for bot in cars:
             self.assertEqual(bot.get_output(team_packet(2, (1, 0), Phase.Kickoff)).throttle, -1)
+
+    def test_exhibition_is_all_bot_only_and_randomizes_by_identity_once_per_match(self):
+        self.export(22)
+        (self.path.parent / "exhibition.enabled").touch()
+        self.path.rename(self.path.with_name("exhibition.npz"))
+        fleet = Fleet(LiveLearning(self.matches, telemetry=self.telemetry))
+        cars = [self.bot(fleet, i) for i in range(6)]
+        config = lan_match((0, 1, 0, 1, 0, 1))
+        for i, entry in enumerate(config.player_configurations):
+            entry.player_id = 100 + i
+        for bot in cars:
+            bot.match_config = config
+
+        def play(now, scores=(0, 0), guest=False, phase=Phase.Active):
+            packet = flat.GamePacket(match_info=flat.MatchInfo(seconds_elapsed=now, match_phase=phase),
+                                     players=[flat.PlayerInfo(player_id=i+100, is_bot=not (guest and i == 5),
+                                                              team=i % 2) for i in range(6)],
+                                     teams=[flat.TeamInfo(i, scores[i]) for i in (0, 1)],
+                                     balls=[flat.BallInfo(physics=flat.Physics(location=flat.Vector3(0, 0, 93)))])
+            for bot in reversed(cars):
+                bot.get_output(packet)
+            return [i for i, bot in enumerate(cars) if bot.drove_neural]
+
+        with patch("neural_live.SystemRandom.sample", side_effect=[[100, 101, 105], [101, 103, 105]]) as draw:
+            self.assertEqual(play(12), [0, 1, 5])
+            self.assertEqual(play(12.1, (1, 0), phase=Phase.GoalScored), [])
+            self.assertEqual(play(20, (1, 0), phase=Phase.Kickoff), [0, 1, 5])
+            self.assertEqual(draw.call_count, 1)
+            roster = cars[0].neural.approved.exhibition.receipt()
+            self.assertEqual(22, roster["generation"])
+            self.assertEqual([c["number"] for c in roster["cars"] if c["neural"]], [1, 2, 6])
+            self.assertEqual(play(.1), [1, 3, 5])
+            self.assertEqual(draw.call_count, 2)
+            self.assertEqual(play(.2, guest=True), [])
+            self.assertIsNone(cars[0].neural.approved.exhibition.receipt())
+            self.assertFalse(self.path.exists())
+
+    def test_exhibition_does_not_affect_normal_approved_seats(self):
+        self.export(22)
+        self.path.rename(self.path.with_name("exhibition.npz"))
+        (self.path.parent / "exhibition.enabled").touch()
+        bot = self.bot()
+        bot.get_output(packet(1))
+        self.assertFalse(bot.drove_neural)
+        self.export(12)
+        bot.get_output(packet(1.2, Phase.Replay))
+        bot.get_output(packet(1.4))
+        self.assertEqual(bot.neural.model[0], 12)

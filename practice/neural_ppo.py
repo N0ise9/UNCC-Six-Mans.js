@@ -38,24 +38,38 @@ class Rollout:
 def collect(agent, arenas, horizon, reset, check):
     """One immutable policy for the entire rollout, including all parallel fields."""
     history = []
+    seats = sum(arena.learner_count for arena in arenas)
+
+    def observe_all():
+        return np.stack([row for arena in arenas for row in arena.observations()])
+
     for tick in range(horizon):
         if tick % 8 == 0:
             check()
-        states = np.stack([arena.observation() for arena in arenas])
+        states = observe_all()
         logits, values, _ = agent(torch.from_numpy(states))
-        dist = torch.distributions.Categorical(logits=logits)
-        actions = dist.sample()
-        old_logp = dist.log_prob(actions).sum(-1)
-        outcomes = [arena.act(commands(a)) for arena, a in zip(arenas, actions.tolist(), strict=True)]
-        for arena, (_, done, _) in zip(arenas, outcomes, strict=True):
-            if done:
+        # One batched forward pass per worker. The same immutable actor
+        # controls every learner, but each seat samples independently.
+        log = F.log_softmax(logits, dim=-1)
+        actions = (log - torch.empty_like(log).exponential_().log_()).argmax(-1)
+        old_logp = log.gather(-1, actions.unsqueeze(-1)).squeeze(-1).sum(-1)
+        controls = [commands(a) for a in actions.tolist()]
+        rewards, done, teachers = [], [], []
+        for arena in arenas:
+            offset, count = len(rewards), arena.learner_count
+            credit, terminal, targets = arena.act_team(controls[offset:offset + count])
+            if len(credit) != count or len(targets) != count:
+                raise ValueError("Lost a learner in a team rollout")
+            rewards.extend(credit)
+            done.extend([terminal] * count)
+            teachers.extend(targets)
+            if terminal:
                 reset(arena)
-        rewards, done, teacher = zip(*outcomes)
-        history.append((states, actions.numpy(), old_logp.numpy(), values.numpy(), rewards, done, teacher))
-    last = torch.from_numpy(np.stack([arena.observation() for arena in arenas]))
+        history.append((states, actions.numpy(), old_logp.numpy(), values.numpy(), rewards, done, teachers))
+    last = torch.from_numpy(observe_all())
     _, bootstrap, _ = agent(last)
     states, actions, logp, values, rewards, done, teacher = map(np.concatenate, zip(*history))
-    shape = (horizon, len(arenas))
+    shape = (horizon, seats)
     adv = advantages(rewards.astype(np.float32).reshape(shape), values.reshape(shape),
                      done.astype(np.float32).reshape(shape), bootstrap.numpy()).flatten()
     return Rollout(states, actions, logp, adv + values, adv, teacher)

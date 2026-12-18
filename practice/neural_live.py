@@ -1,8 +1,9 @@
-"""Run only the approved controller in RLBot, without a training runtime."""
+"""Run approved models or an opt-in all-bot exhibition without a training runtime."""
 import os
 from dataclasses import replace
 from io import BytesIO
 from math import prod
+from random import SystemRandom
 from time import time_ns
 from zipfile import ZIP_STORED, ZipFile
 
@@ -81,6 +82,40 @@ def logits(weights, inputs):
     return result
 
 
+class Exhibition:
+    """A local six-Norm match may opt into a separate, unapproved checkpoint."""
+    def __init__(self, folder):
+        self.folder = folder
+        self.roster = self.model = None
+        self.selected = frozenset()
+        self.time = None
+
+    def configure(self, roster, now, scores):
+        # Each ID and side is verified against the live custom-bot config by
+        # the caller. Keep the draw and the snapshot across goals and demos.
+        restart = self.time is not None and now < self.time - 1 and now < 15 and scores == (0, 0)
+        self.time = now
+        if roster == self.roster and not restart:
+            return
+        self.roster = roster
+        self.model, self.selected = None, frozenset()
+        if roster is None:
+            return
+        try:
+            if not (self.folder / "exhibition.enabled").is_file():
+                return
+            self.model = load_approved(self.folder / "exhibition.npz")
+            self.selected = frozenset(SystemRandom().sample([r[0] for r in roster], 3))
+        except Exception:
+            self.model = None
+
+    def receipt(self):
+        if self.model is not None:
+            return {"generation": self.model[0],
+                    "cars": [dict(number=n, team=t, neural=pid in self.selected)
+                             for pid, t, n in self.roster]}
+
+
 class Approved:
     """Shared by the cars in a single driver process, under the fleet lock."""
 
@@ -88,6 +123,7 @@ class Approved:
         self.live = live
         self.folder = live.path.parent / "neural"
         self.path = self.folder / "approved.npz"
+        self.exhibition = Exhibition(self.folder)
         self.stamp = self.model = None
         self.scores, self.joined = None, set()
         self.seats = {}
@@ -126,8 +162,10 @@ class Approved:
             return
         self.report_at, self.reported = now, current
         if self.live.telemetry:
+            trial = self.exhibition.receipt()
             self.live.telemetry._queue(self.folder / "live.json", {
                 "version": 1, "pid": os.getpid(), "generation": current, "updated": time_ns() // 1_000_000,
+                **({"exhibition": trial} if trial else {}),
             })
 
 
@@ -140,6 +178,7 @@ class NeuralSeat:
         self.approved = live.approved
         self.model = None
         self.boundary = True
+        self.trial = None
         self.reset()
 
     def reset(self, boundary=False):
@@ -147,9 +186,16 @@ class NeuralSeat:
         self.history = self.controls = self.due = None
         self.touched = False
 
-    def step(self, frame):
+    def step(self, frame, player_id=None):
+        exhibition = self.approved.exhibition
+        if self.trial is not exhibition.model:
+            self.trial = exhibition.model
+            self.reset(boundary=True)
         if self.boundary:
-            self.model = self.approved.select(self, frame)
+            if self.trial is not None:
+                self.model = self.trial if player_id in exhibition.selected else None
+            else:
+                self.model = self.approved.select(self, frame)
             self.boundary = False
         if self.model is None:
             return None

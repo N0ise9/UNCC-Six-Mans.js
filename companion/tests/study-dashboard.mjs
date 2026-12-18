@@ -88,7 +88,13 @@ function fixture(before, after, fastRevision) {
           generations,
           continuous: revision < 6 || revision === 10,
           versions: revision === 1 ? null : versions,
-          neuralLive: [7, 9, 10, 11].includes(revision) ? {
+          neuralLive: [12, 13].includes(revision) ? {
+            generation: revision === 12 ? 12 : null, updated: at + revision * 30000,
+            exhibition: {
+              generation: 12,
+              cars: Array.from({ length: 6 }, (_, i) => ({ number: i + 1, team: i % 2, neural: i < 3 })),
+            },
+          } : [7, 9, 10, 11].includes(revision) ? {
             generation: revision === 7 ? 4 : revision === 11 ? null : 6, updated: at + revision * 30000,
           } : null,
           neural: revision === 1 ? null : {
@@ -102,6 +108,9 @@ function fixture(before, after, fastRevision) {
             ...(revision === 10 && { timing: { rolloutMs: 70, updateMs: 100, totalMs: 580, workers: 12 } }),
             ...([6, 10].includes(revision) && { gpuPractice: { active: true, branches: 12582912, used: 4712,
               batches: 48, batchSize: 262144, horizonMs: 1450, elapsedMs: 261.7 } }),
+            ...([6, 10].includes(revision) && { teamSteps: 234000, gpuTeam: { active: true, worlds: 65536,
+              steps: 983040, lessons: 247, batchSize: 4096, horizonMs: 1250, elapsedMs: 24.3 } }),
+            ...(revision === 9 && { teamSteps: 0, gpuTeam: { active: true, worlds: 0, elapsedMs: 0 } }),
             ...(revision === 9 && { gpuPractice: { active: true, branches: 0, batches: 0, elapsedMs: 0 } }),
             ...(revision === 10 && { previous: { generation: 8, passed: false } }),
             ...(revision >= 6 && {
@@ -305,7 +314,7 @@ async function verify(firstVisit) {
         check(byId("aiNeuralStatus").textContent === "Warming up · GPU" &&
           byId("aiNeuralTotals").querySelectorAll("dd")[2].textContent === "—", "Missing warmup or invented input score");
         check(byId("aiNeuralTiming").hidden, "Legacy neural report invented timings");
-        check(byId("aiGPUPractice").hidden, "Legacy neural report invented GPU practice");
+        check(byId("aiGPUPractice").hidden && byId("aiGPUTeam").hidden, "Legacy neural report invented GPU practice");
         check(byId("aiBuilds").textContent.includes("Unknown"), "Older driver guessed a version");
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
         check(byId("aiSpawnList").textContent.includes("dashboard"), "Confirmed legacy update missing");
@@ -408,6 +417,8 @@ async function verify(firstVisit) {
         "Missing mobile worker breakdown");
       check(visible("aiGPUPractice") && byId("aiGPUPractice").textContent.includes((262144).toLocaleString() + " paths per batch"),
         "Missing mobile GPU batch size");
+      check(visible("aiGPUTeam") && byId("aiGPUTeam").textContent.includes((4096).toLocaleString() + " plays per batch"),
+        "Missing mobile team practice");
       check(byId("aiNeuralApproved").textContent.includes("Approved · Gen 6") &&
         byId("aiNeuralLive").textContent.includes("unconfirmed") && byId("aiNeuralHandoff").textContent.includes("next driver spawn"),
         "Older driver claimed approved controller or missed spawn guidance");
@@ -441,6 +452,8 @@ async function verify(firstVisit) {
         byId("aiNeuralTiming").textContent.includes("Gen 10 took 580 ms"), "Stale mobile timing sample");
       check(byId("aiGPUPractice").textContent.includes("Inactive") && byId("aiGPUPractice").textContent.includes("48 batches"),
         "Paused GPU practice claimed live activity or lost its totals");
+      check(byId("aiGPUTeam").textContent.includes("Inactive") && byId("aiGPUTeam").textContent.includes("247 examples used"),
+        "Paused GPU team practice lost its totals or showed active training");
       check(byId("aiNeuralTotals").textContent.includes("Skill trials · Gen 9") &&
         byId("aiNeuralTotals").textContent.includes("16 / 480") && byId("aiNeuralTest").textContent.includes("16 of 480 skill trials"),
         "Skill assessment progress missing on mobile");
@@ -466,6 +479,23 @@ async function verify(firstVisit) {
       check(byId("aiBuildRows").querySelectorAll("tbody tr").length === 7, "Missing mobile version details");
       check(byId("aiActions-2").open && byId("aiSimMethod").open, "Mobile practice refresh closed details");
       layout();
+      window.fastRevision = 12;
+      await until(() => visible("aiExhibition"), "Missing exhibition roster");
+      const roster = byId("aiExhibition");
+      check(byId("aiNeuralApproved").textContent.includes("Gen 6") &&
+        byId("aiNeuralLive").textContent.includes("LAN exhibition · Gen 12") &&
+        byId("aiNeuralHandoff").textContent.includes("does not grant approval"), "Exhibition looked approved");
+      const lineup = [...roster.children].map(side => [side.firstChild.textContent,
+        ...[...side.querySelectorAll(".row")].map(car => car.firstChild.textContent + "/" + car.lastChild.textContent)]);
+      check(lineup[0].join("|") === "Blue|Norm/Neural · Gen 12|Norm 3/Neural · Gen 12|Norm 5/Rule-based" &&
+        lineup[1].join("|") === "Orange|Norm 2/Neural · Gen 12|Norm 4/Rule-based|Norm 6/Rule-based",
+        "Exhibition car assignments mixed up");
+      layout();
+      window.fastRevision = 13;
+      await until(() => byId("aiNeuralHandoff").textContent.includes("Waiting for neural inputs"), "No handoff during replay");
+      check(visible("aiExhibition") && roster.querySelectorAll(".row").length === 6, "Replay cleared assignments");
+      window.fastRevision = 14;
+      await until(() => !visible("aiExhibition") && !roster.children.length, "Stale exhibition after normal play resumed");
       auto.click();
       document.querySelector('a[href="#overview"]').click();
       await until(() => visible("overview"), "No return to overview");
@@ -555,10 +585,22 @@ async function verify(firstVisit) {
       check(!byId("aiNeuralRevision").textContent.includes("used earlier rules"), "Current assessment marked as older");
       const timing = byId("aiNeuralTiming");
       check(timing.textContent.includes("Gen 6 took 2 s") && timing.textContent.includes("230 ms") &&
-        timing.textContent.includes("70 ms") && timing.textContent.includes("CPU simulation and decisions took the most time"),
+        timing.textContent.includes("70 ms") && timing.textContent.includes("RocketSim and decisions took the most time") &&
+        timing.textContent.includes("GPU practice runs alongside CPU simulation"),
         "Incorrect elapsed time breakdown");
       check(!timing.textContent.includes("%") && timing.textContent.includes("doesn’t measure GPU utilization") &&
         timing.querySelectorAll(".track i").length === 3, "Update duration implied GPU utilization");
+      const gpuTeam = byId("aiGPUTeam");
+      check(visible("aiGPUTeam") && gpuTeam.textContent.includes("Active") &&
+        gpuTeam.textContent.includes("1.25 s per play") && gpuTeam.textContent.includes("24.3 ms") &&
+        gpuTeam.textContent.includes((65536).toLocaleString() + " short plays") &&
+        gpuTeam.textContent.includes((983040).toLocaleString() + " simulation steps") &&
+        gpuTeam.textContent.includes("247 examples used") && gpuTeam.textContent.includes("2v2 and 3v3"),
+        "Missing GPU play counts or duration");
+      check(!timing.textContent.includes("24.3 ms") && byId("aiNeuralTotals").textContent.includes(
+        "Includes " + (234000).toLocaleString() + " coordinated team decisions") &&
+        !byId("aiNeuralTotals").textContent.includes((983040).toLocaleString()),
+        "Team practice inflated decisions or timing");
       const gpu = byId("aiGPUPractice");
       check(visible("aiGPUPractice") && gpu.textContent.includes("Active") &&
         gpu.textContent.includes((12582912).toLocaleString() + " paths tested") &&
@@ -617,7 +659,8 @@ async function verify(firstVisit) {
       byId("refresh").click();
       await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
       check(byId("aiNeuralTiming").hidden, "Missing timing sample retained stale generation");
-      check(gpu.hidden, "Missing GPU report retained stale activity");
+      check(gpu.hidden && gpuTeam.hidden && !byId("aiNeuralTotals").textContent.includes("coordinated team decisions"),
+        "Missing GPU report retained stale activity");
       check(byId("aiNeuralStatus").textContent.includes("offline") &&
         !byId("aiNeuralTotals").textContent.includes("per second"), "Offline trainer reported live throughput");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 4") &&
@@ -643,6 +686,8 @@ async function verify(firstVisit) {
       check(byId("aiUse").lastChild.lastChild.textContent.startsWith("Saved · "), "Missing legacy saved status");
       window.fastRevision = 9;
       await until(() => byId("aiVersionStatus").textContent === "Driver running", "Ordinary driver never returned");
+      check(gpuTeam.textContent.includes("0 short plays") && !gpuTeam.textContent.includes("This generation") &&
+        !gpuTeam.textContent.includes("examples used"), "Partial report invented GPU team examples or timing");
       check(gpu.textContent.includes("0 paths tested") && !gpu.textContent.includes("Average batch") &&
         !gpu.textContent.includes("targets used"), "Empty or partial GPU counts invented targets or timing");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 6") &&

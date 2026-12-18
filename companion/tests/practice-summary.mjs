@@ -144,6 +144,36 @@ test("supplemental GPU drills publish only recorded counts without changing full
   assert.equal(sample(null), undefined);
 });
 
+test("coordinated decisions are a subset of RocketSim steps and GPU plays stay separate", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const gpuPractice = { active: true, branches: 112, used: 4 };
+  function sample(teamSteps, gpuTeam) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, teamSteps, gpuTeam, gpuPractice });
+    const result = practiceReader(root, (pid) => pid === 37)().neural;
+    assert.deepEqual(result.assessment, neuralReport.assessment);
+    assert.equal(result.steps, neuralReport.steps);
+    assert.deepEqual(result.gpuPractice, gpuPractice);
+    return result;
+  }
+  const full = { active: true, worlds: 65536, steps: 983040, lessons: 247, batchSize: 4096,
+    horizonMs: 1250.5, elapsedMs: 24.3 };
+  const result = sample(22000, { ...full, branches: 1, private: "secret", weights: [1, 2] });
+  assert.equal(result.teamSteps, 22000);
+  assert.deepEqual(result.gpuTeam, full);
+  const inactive = sample(0, { active: false, worlds: 0, steps: 0 });
+  assert.equal(inactive.teamSteps, 0);
+  assert.deepEqual(inactive.gpuTeam, { active: false, worlds: 0, steps: 0 });
+  for (const invalid of [null, -1, "57", 2.7, neuralReport.steps + 1]) {
+    const metrics = sample(invalid, { active: true, worlds: -1, steps: 1.2, lessons: "3", batchSize: false,
+      horizonMs: -0.5, elapsedMs: "14" });
+    assert.equal(metrics.teamSteps, undefined);
+    assert.deepEqual(metrics.gpuTeam, { active: true });
+  }
+  assert.equal(sample(1, { active: 1 }).gpuTeam, undefined);
+  assert.equal(sample(1, null).gpuTeam, undefined);
+});
+
 test("a neural generation is driving only with a fresh receipt from the live driver process", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
@@ -181,6 +211,32 @@ test("a neural generation is driving only with a fresh receipt from the live dri
   for (const field of [{ updated: now + 501 }, { generation: 0 }, { generation: "9" }, { updated: null }, { pid: -1 }]) {
     write("neural/live.json", { ...receipt, ...field });
     assert.equal(practiceReader(root, () => true)().neuralLive, null);
+  }
+});
+
+test("live exhibition assignments require six distinct Norms and expire with the driver receipt", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const now = Date.now();
+  const cars = Array.from({ length: 6 }, (_, index) =>
+    ({ number: index + 1, team: index % 2, neural: index < 3 }));
+  const exhibition = { generation: 20, cars };
+  function sample(roster, generation = null, updated = now) {
+    write("neural/live.json", { version: 1, pid: 37, updated, generation, exhibition: roster });
+    return practiceReader(root, pid => pid === 37)().neuralLive;
+  }
+  assert.deepEqual(sample({ ...exhibition, private: "hidden",
+    cars: [...cars].reverse().map(car => ({ ...car, name: "private", id: 44 })) }),
+    { updated: now, generation: null, exhibition });
+  assert.deepEqual(sample(exhibition, 20), { updated: now, generation: 20, exhibition });
+  assert.equal(sample(exhibition, 20, now - 5001), null);
+  for (const generation of [0, "20", -1, 1.5]) assert.equal(sample({ generation, cars }), null);
+  for (const field of [{ number: 2 }, { number: 0 }, { number: 7 }, { number: 1.5 },
+    { team: 1 }, { team: "0" }, { neural: false }, { neural: 1 }]) {
+    assert.equal(sample({ ...exhibition, cars: [{ ...cars[0], ...field }, ...cars.slice(1)] }), null);
+  }
+  for (const roster of [cars.slice(1), [...cars, cars[0]], [null, ...cars.slice(1)], null]) {
+    assert.equal(sample({ ...exhibition, cars: roster }), null);
   }
 });
 

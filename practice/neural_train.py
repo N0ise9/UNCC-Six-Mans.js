@@ -1,4 +1,4 @@
-"""Independent local control learner. Only a fully evaluated winner can reach RLBot."""
+"""Local control learner with separate approval and opt-in exhibition exports."""
 import argparse
 from collections import Counter
 from hashlib import sha256
@@ -26,13 +26,16 @@ from neural_practice import Practice, metrics
 from neural_ppo import CudaGradients, agreement, calibrate, learn, warm_start
 from neural_rollouts import Rollouts, arrays, worker_limit
 from neural_search import PATHS
+from neural_team_gpu import STEPS as TEAM_HORIZON, TeamPractice, metrics as team_metrics
 from neural_trials import SKILLS
 from policy import HOME, publish_checkpoint, save_snapshot
 from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 2
+TRAINING_REVISION = 3
+# Existing drivers already completed the initial mechanics calibration.
+CALIBRATION_REVISION = 2
 
 
 def report_file(path):
@@ -69,17 +72,30 @@ def export_champion(root):
             or any(not torch.equal(t, archived["agent"][key]) for key, t in state.items())):
         raise ValueError("Champion does not match the tested archive")
     Agent().load_state_dict(state, strict=True)
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+    export_driver(root / "approved.npz", gen, state)
+    return gen
+
+
+def export_driver(destination, gen, state):
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as f:
         temp = Path(f.name)
     try:
         with temp.open("wb") as f:
             np.savez(f, version=np.int64(VERSION), generation=np.int64(gen),
-                     **{key: value.numpy() for key, value in state.items()})
+                     **{key: value.detach().cpu().numpy() for key, value in state.items()})
         load_approved(temp)
-        publish_checkpoint(temp, root / "approved.npz")
+        publish_checkpoint(temp, destination)
     finally:
         temp.unlink(missing_ok=True)
-    return gen
+
+
+def export_exhibition(root):
+    """Opt-in spectator trial only. This file never serves as an approval."""
+    record = load_tensors(root / "candidate.pt")
+    agent = Agent()
+    agent.load_state_dict(record["agent"], strict=True)
+    export_driver(root / "exhibition.npz", record["generation"], agent.state_dict())
+    return record["generation"]
 
 
 def historical(root, rng):
@@ -110,7 +126,8 @@ class Trainer:
         self.rate = 0.
         self.timing = None
         self.practice = None
-        self.search_enabled = device == "cuda"
+        self.search_enabled = self.team_enabled = device == "cuda"
+        self.team_practice = None
         self.validation = self.champion = self.exported = None
         self.last_report = 0
         self.data = None
@@ -148,6 +165,7 @@ class Trainer:
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
                       demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
                       timing=self.timing, gpuPractice=metrics(c, self.practice),
+                      teamSteps=c["team_steps"], gpuTeam=team_metrics(c, self.team_practice),
                       phase=phase, device=self.device, rate=self.rate, validation=self.validation,
                       champion=self.champion, assessment=assessment or None,
                       skills=[{"name": s, "attempts": c[s], "successes": c[s + "_won"]} for s in SKILLS],
@@ -168,17 +186,27 @@ class Trainer:
         self.practice = None
         print(f"Extra GPU practice unavailable ({type(error).__name__}). Continuing PPO.", flush=True)
 
+    def disable_team_search(self, error):
+        self.team_enabled = False
+        self.team_practice = None
+        print(f"GPU team practice unavailable ({type(error).__name__}). Continuing RocketSim.", flush=True)
+
     def save(self):
         gen = self.counts["generation"]
         state = {"generation": gen, "agent": self.agent.state_dict()}
         save_tensors(self.checkpoint, dict(state, optimizer=self.optimizer.state_dict(), counts=dict(self.counts)))
         if gen == 2 or gen % 25 == 0:
             save_tensors(self.root / "candidate.pt", state)
+            if (self.root / "exhibition.enabled").is_file():
+                try:
+                    export_driver(self.root / "exhibition.npz", gen, state["agent"])
+                except (OSError, RuntimeError, ValueError, TypeError) as error:
+                    print(f"Exhibition export deferred ({type(error).__name__}).", flush=True)
             # Twelve rotating sparring partners. Passed champions live separately.
             save_tensors(self.root / "opponents" / f"{(gen // 25) % 12}.pt", state)
 
     def rehearse(self):
-        initial = self.counts["calibrated"] != TRAINING_REVISION
+        initial = self.counts["calibrated"] != CALIBRATION_REVISION
         # Refill a small in-memory sample on resume. The calibration itself
         # happens only once per revision and resumes the same Adam state.
         attempts = 360 if initial else 60
@@ -190,7 +218,7 @@ class Trainer:
         if initial and self.examples.count >= 512:
             steps = calibrate(self.agent, self.optimizer, self.examples, self.device, self.check)
             self.counts.update(calibration_updates=steps, updates=steps)
-            self.counts["calibrated"] = TRAINING_REVISION
+            self.counts["calibrated"] = CALIBRATION_REVISION
 
     def generation(self):
         self.check()
@@ -221,6 +249,14 @@ class Trainer:
                 self.champion, self.exported = approved, revision
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
         self.actor.load_state_dict(self.agent.state_dict())
+        if self.team_enabled:
+            try:
+                if self.team_practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
+                    self.team_practice = TeamPractice()
+                if self.team_practice:
+                    self.team_practice.begin(self.actor, self.data)
+            except (RuntimeError, MemoryError) as error:
+                self.disable_team_search(error)
         if self.search_enabled:
             try:
                 if self.practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
@@ -233,12 +269,22 @@ class Trainer:
         start = perf_counter()
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes, self.check)
         collected = perf_counter()
+        tactics, worlds = None, 0
+        if self.team_practice:
+            try:
+                tactics, worlds = self.team_practice.finish(rollout)
+            except (RuntimeError, MemoryError) as error:
+                self.disable_team_search(error)
         examples, searches = None, 0
         if self.practice:
             try:
                 examples, searches = self.practice.finish(rollout, (collected - start) * 1000)
             except (RuntimeError, MemoryError) as error:
                 self.disable_search(error)
+        verified_ground = len(examples[0]) if examples is not None else 0
+        if tactics is not None:
+            examples = tactics if examples is None else tuple(
+                np.concatenate(pair) for pair in zip(examples, tactics, strict=True))
         self.check()
         train_start = perf_counter()
         # Complete this small update atomically on a pause. No partial
@@ -252,7 +298,9 @@ class Trainer:
         updated = perf_counter()
         self.counts.update(stats)
         self.counts.update(paths=searches * PATHS, searches=searches,
-                           verified=len(examples[0]) if examples is not None and updates else 0)
+                           verified=verified_ground if updates else 0,
+                           team_worlds=worlds, team_gpu_steps=worlds * TEAM_HORIZON,
+                           team_lessons=len(tactics[0]) if tactics is not None and updates else 0)
         self.counts.update(generation=1, steps=len(rollout.actions), updates=updates, imitation=imitation,
                            teacher=int((rollout.teacher >= 0).any(axis=1).sum()))
         self.save()
@@ -271,9 +319,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--watch", action="store_true", help="Keep learning and evaluating independently.")
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--exhibition", choices=("on", "off"),
+                        help="Randomize three neural cars in local six-Norm self-play at the next match.")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
+    if args.exhibition:
+        root = HOME / "neural"
+        flag = root / "exhibition.enabled"
+        if args.exhibition == "on":
+            generation = export_exhibition(root)
+            flag.touch()
+            print(f"Six-car exhibition enabled for the next local 3v3. Candidate generation {generation}.")
+        else:
+            flag.unlink(missing_ok=True)
+            print("Mixed exhibitions disabled for the next match.")
+        return
     if psutil.WINDOWS:
         psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     device = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"

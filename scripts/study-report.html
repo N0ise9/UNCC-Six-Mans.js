@@ -178,20 +178,26 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralBridge{margin:12px 0;gap:7px 10px}
 #aiNeuralBridge p{flex:1 1 295px}
 #aiNeuralBridge .tag{overflow-wrap:anywhere}
+#aiExhibition{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:12px;margin-bottom:14px}
+#aiExhibition>section{background:#0c1722;border-radius:9px;padding:10px 14px}
+#aiExhibition h3{font-size:15px;margin-bottom:6px}
+#aiExhibition .row{font-size:14px;padding:4px 0;gap:4px 10px;border-top:1px solid var(--line)}
+#aiExhibition .violet{color:var(--violet)}
 #aiNeuralTotals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 #aiNeuralTotals>div{overflow-wrap:anywhere}
 #aiNeuralTotals dd{font-weight:650;font-size:23px}
 #aiNeuralTotals small{display:block}
 #aiNeuralPrevious,#aiNeuralRevision{display:block;margin-top:8px}
 #aiNeuralRevision b{color:var(--violet)}
-#aiNeuralTiming,#aiGPUPractice{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
-#aiNeuralTiming .row,#aiGPUPractice .row{gap:3px 14px;font-size:14px}
+#aiGPUDrills{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));gap:12px}
+#aiNeuralTiming,#aiGPUDrills>div{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
+#aiNeuralTiming .row,#aiGPUDrills .row{gap:3px 14px;font-size:14px}
 #aiNeuralTiming .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
 #aiNeuralTiming .inline{font-size:13px;gap:4px 16px}
 #aiNeuralTiming .inline span:before{content:"";display:inline-block;background:currentColor;width:8px;height:8px;margin-right:6px;border-radius:2px}
 #aiNeuralTiming small{display:block;margin-top:6px}
-#aiGPUPractice .inline{gap:3px 16px;font-size:13px;margin:5px 0}
-#aiGPUPractice small{display:block}
+#aiGPUDrills .inline{gap:3px 16px;font-size:13px;margin:5px 0}
+#aiGPUDrills small{display:block}
 #aiNeuralStats{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
 #aiNeuralStats:has(#aiNeuralAssessed:not([hidden])){grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
 #aiNeuralStats h3{font-size:15px;margin-bottom:6px}
@@ -428,6 +434,7 @@ footer{margin:20px 3px;max-width:1030px}
         <span id="aiNeuralLive" class="tag"></span>
         <p id="aiNeuralHandoff"></p>
       </div>
+      <div id="aiExhibition" role="group" aria-label="LAN exhibition assignments" hidden></div>
       <p id="aiNeuralHelp" hidden></p>
       <dl id="aiNeuralTotals"></dl>
       <small id="aiNeuralRevision" hidden></small>
@@ -435,8 +442,11 @@ footer{margin:20px 3px;max-width:1030px}
       <details id="aiNeuralDetails" hidden>
         <summary>Training time, skills, replay examples and offline tests</summary>
         <div id="aiNeuralTiming" hidden></div>
-        <div id="aiGPUPractice" hidden></div>
-        <p>Neural control requires match and skill checks in 1v1, 2v2 and 3v3. Norm checks for approved updates between plays. The rule-based driver handles uneven teams, larger modes and unavailable models.</p>
+        <div id="aiGPUDrills">
+          <div id="aiGPUTeam" hidden></div>
+          <div id="aiGPUPractice" hidden></div>
+        </div>
+        <p>Regular neural driving requires match and skill checks in 1v1, 2v2 and 3v3. A LAN exhibition can test a candidate before approval. Norm checks for approved updates between plays. The rule-based driver handles uneven teams, larger modes and unavailable models.</p>
         <p id="aiNeuralSources"></p>
         <div id="aiNeuralStats">
           <div id="aiNeuralAssessed" hidden>
@@ -1097,6 +1107,27 @@ footer{margin:20px 3px;max-width:1030px}
     const ready=$('aiNeuralApproved'),live=$('aiNeuralLive');
     ready.textContent=approved?'Approved · Gen '+fmt(approved):'No approval reported';
     ready.className='tag'+(approved?' blue':'');
+    const roster=list('aiExhibition'),match=neuralLive?.exhibition;
+    roster.hidden=!match;
+    if(match){
+      const gen='Gen '+fmt(match.generation);
+      live.textContent='LAN exhibition · '+gen;
+      live.className='tag amber';
+      $('aiNeuralHandoff').textContent=(active===match.generation?'Neural inputs confirmed. ':
+        'Lineup assigned. Waiting for neural inputs. ')+'Exhibition play does not grant approval.';
+      for(const team of [0,1]){
+        const group=el('section');
+        group.append(el('h3',team?'Orange':'Blue',team?'amber':'blue'));
+        for(const car of match.cars.filter(c=>c.team===team)){
+          const row=el('div',null,'row');
+          row.append(el('b',car.number===1?'Norm':'Norm '+car.number),
+            el('span',car.neural?'Neural · '+gen:'Rule-based',car.neural?'violet':'sub'));
+          group.append(row);
+        }
+        roster.append(group);
+      }
+      return;
+    }
     live.textContent=active?'Driving · Gen '+fmt(active):offline?'Driver offline':
       neuralLive?'No active neural model':'Live use unconfirmed';
     live.className='tag'+(active?' mint':'');
@@ -1107,16 +1138,24 @@ footer{margin:20px 3px;max-width:1030px}
       'Norm uses rule-based controls until a generation passes match and skill checks in all three modes.';
   }
   const duration=ms=>ms>=1000?fmt(ms/1000,2)+' s':ms>0&&ms<0.1?'<0.1 ms':fmt(ms,1)+' ms';
-  function showGPUPractice(n){
-    const box=list('aiGPUPractice'),gpu=n?.gpuPractice;
+  function showGPUPractice(n,team){
+    const box=list(team?'aiGPUTeam':'aiGPUPractice'),gpu=team?n?.gpuTeam:n?.gpuPractice;
     box.hidden=!gpu;
     if(!gpu)return;
     const active=gpu.active&&n.device==='cuda'&&neuralRunning(n);
     const title=el('div',null,'row'),summary=el('div',null,'inline');
     const scale=[active?'Active':'Inactive'];
-    if(gpu.horizonMs)scale.push(duration(gpu.horizonMs)+' ahead');
-    if(gpu.batchSize)scale.push(fmt(gpu.batchSize)+' paths per batch');
-    title.append(el('b','GPU ground intercept practice'),el('span',scale.join(' · '),active?'mint':'sub'));
+    if(gpu.horizonMs)scale.push(duration(gpu.horizonMs)+(team?' per play':' ahead'));
+    if(gpu.batchSize)scale.push(fmt(gpu.batchSize)+(team?' plays per batch':' paths per batch'));
+    title.append(el('b',team?'GPU team practice':'GPU ground intercept practice'),el('span',scale.join(' · '),active?'mint':'sub'));
+    if(team){
+      if(number(gpu.worlds))summary.append(el('b',fmt(gpu.worlds)+' short plays','blue'));
+      if(number(gpu.lessons))summary.append(el('b',fmt(gpu.lessons)+' examples used'));
+      if(number(gpu.steps))summary.append(el('span',fmt(gpu.steps)+' simulation steps'));
+      if(gpu.elapsedMs>0&&gpu.worlds!==0)summary.append(el('span','This generation · '+duration(gpu.elapsedMs)));
+      box.append(title,summary,el('small','The GPU runs simplified 2v2 and 3v3 plays in parallel to practice coordination. These plays count separately from RocketSim decisions and approval tests.'));
+      return;
+    }
     if(number(gpu.branches))summary.append(el('b',fmt(gpu.branches)+' paths tested','blue'));
     if(number(gpu.used))summary.append(el('b',fmt(gpu.used)+' training targets used'));
     if(number(gpu.batches))summary.append(el('span',fmt(gpu.batches)+(gpu.batches===1?' batch':' batches')));
@@ -1128,10 +1167,11 @@ footer{margin:20px 3px;max-width:1030px}
     box.hidden=!n?.timing;
     if(box.hidden)return;
     const {rolloutMs,updateMs,totalMs,workers}=n.timing;
+    const parallel=n.device==='cuda'&&(n.gpuPractice?.active||n.gpuTeam?.active);
     const stages=[
-      ['CPU simulation and decisions',rolloutMs,'--blue'],
+      [parallel?'RocketSim and decisions':'CPU simulation and decisions',rolloutMs,'--blue'],
       ['Model update and validation',updateMs,'--violet'],
-      [n.gpuPractice?.active?'Setup, checks and saving':'Setup and saving',Math.max(0,totalMs-rolloutMs-updateMs),'--muted']
+      [parallel?'Setup, checks and saving':'Setup and saving',Math.max(0,totalMs-rolloutMs-updateMs),'--muted']
     ];
     const title=el('div',null,'row'),bar=el('div',null,'track'),legend=el('div',null,'inline');
     const longest=Math.max(...stages.map(([,ms])=>ms));
@@ -1147,7 +1187,8 @@ footer{margin:20px 3px;max-width:1030px}
       legend.append(key);
     }
     const summary=winners.length===1?winners[0][0]+' took the most time. ':'Several stages took the same time. ';
-    const device=n.device==='cuda'?'Update time includes GPU training, data transfers and validation. It doesn’t measure GPU utilization.':
+    const device=parallel?'GPU practice runs alongside CPU simulation. The bar shows elapsed time and doesn’t measure GPU utilization.':
+      n.device==='cuda'?'Update time includes GPU training, data transfers and validation. It doesn’t measure GPU utilization.':
       'This trainer runs on the CPU.';
     box.append(title,bar,legend,el('small',summary+device));
   }
@@ -1197,7 +1238,8 @@ footer{margin:20px 3px;max-width:1030px}
     showTrainingRevision(n);
     showAssessedSkills(n);
     showNeuralTiming(n);
-    showGPUPractice(n);
+    showGPUPractice(n,true);
+    showGPUPractice(n,false);
     const previous=$('aiNeuralPrevious');
     previous.hidden=!n?.previous;
     previous.textContent=previous.hidden?'':'Last completed assessment · Gen '+fmt(n.previous.generation)+
@@ -1211,9 +1253,11 @@ footer{margin:20px 3px;max-width:1030px}
     const trials=test?.skillTotal?fmt(test.skillTrials)+' of '+fmt(test.skillTotal)+' skill trials':'';
     const matches=test?.total?fmt(test.completed)+' of '+fmt(test.total)+' matches':'';
     const pace=running&&n.rate>0?fmt(n.rate,1)+' per second · ':'';
+    const decisions=desc('RocketSim decisions',fmt(n.steps),pace+fmt(n.episodes)+' episodes');
+    if(number(n.teamSteps))decisions.append(el('small','Includes '+fmt(n.teamSteps)+' coordinated team decisions'));
     totals.append(
       desc('PPO generation',fmt(n.generation),fmt(n.updates)+' model updates','violet'),
-      desc('Simulated decisions',fmt(n.steps),pace+fmt(n.episodes)+' episodes'),
+      decisions,
       desc('Input agreement',number(n.validation)?pc(n.validation,1):'—',fmt(n.heldClips)+' clips held back'),
       desc(stage+(test?' · Gen '+fmt(test.generation):''),result,
         drills?'Match checks complete':trials||matches||'Match and skill checks',!test||pending?'':test.passed?'mint':'amber'));

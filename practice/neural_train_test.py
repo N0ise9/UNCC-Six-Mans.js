@@ -14,7 +14,7 @@ from neural_live import load_approved, logits
 from neural_model import Agent, imitation_loss, log_probs, save_tensors
 from neural_ppo import Rollout, advantages, combine, learn, replay_loss
 from neural_rollouts import partition, worker_limit
-from neural_train import Trainer, export_champion
+from neural_train import Trainer, export_champion, export_exhibition
 from policy import save_snapshot
 
 
@@ -45,7 +45,7 @@ class TrainingTests(TestCase):
         self.assertEqual(trainer.counts["steps"], 72)
         self.assertEqual(trainer.counts["calibration_updates"], 180)
         status = json.loads((self.root / "status.json").read_bytes())
-        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (2, 1))
+        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (3, 1))
         self.assertGreater(trainer.counts["updates"], 0)
         self.assertTrue((self.root / "candidate.pt").exists())
         self.assertFalse((self.root / "approved.npz").exists())
@@ -151,6 +151,46 @@ class TrainingTests(TestCase):
         self.assertEqual(torch.count_nonzero(scores.grad[target < 0]), 0)
         self.assertGreater(torch.count_nonzero(scores.grad[target >= 0]), 0)
         self.assertEqual(imitation_loss(scores, torch.full_like(target, -1)).item(), 0.)
+
+    def test_exhibition_export_is_separate_and_preserves_existing_calibration(self):
+        model = Agent()
+        optimizer = torch.optim.Adam(model.parameters())
+        counts = {"generation": 25, "calibrated": 2, "revision": 2, "revision_start": 1}
+        save_tensors(self.root / "training.pt", {"generation": 25, "agent": model.state_dict(),
+                                                 "counts": counts, "optimizer": optimizer.state_dict()})
+        trainer = Trainer(self.home, "cpu", lambda: False, fields=3, horizon=8)
+        self.addCleanup(trainer.rollouts.close)
+        trainer.save()
+        self.assertFalse((self.root / "exhibition.npz").exists())
+        self.assertEqual(export_exhibition(self.root), 25)
+        self.assertFalse((self.root / "exhibition.enabled").exists())
+        (self.root / "exhibition.enabled").touch()
+        trainer.counts["generation"] = 50
+        trainer.save()
+        self.assertEqual(load_approved(self.root / "exhibition.npz")[0], 50)
+        self.assertFalse((self.root / "approved.npz").exists())
+        self.assertFalse((self.root / "champion.pt").exists())
+        trainer.generation()
+        self.assertEqual(trainer.counts["revision_start"], 26)
+        self.assertEqual(trainer.counts["calibration_updates"], 0)
+
+    def test_export_from_live_cuda_tensors_and_unavailable_destination(self):
+        trainer = Trainer(self.home, "cuda" if torch.cuda.is_available() else "cpu",
+                          lambda: False, fields=3, horizon=8)
+        self.addCleanup(trainer.rollouts.close)
+        (self.root / "exhibition.enabled").touch()
+        trainer.counts["generation"] = 25
+        trainer.save()
+        path = self.root / "exhibition.npz"
+        generation, weights = load_approved(path)
+        self.assertEqual(generation, 25)
+        for name, tensor in trainer.agent.state_dict().items():
+            np.testing.assert_array_equal(tensor.detach().cpu().numpy(), weights[name])
+        trainer.counts["generation"] = 50
+        with patch("neural_train.export_driver", side_effect=OSError("busy")):
+            trainer.save()
+        self.assertEqual(load_approved(path)[0], 25)
+        self.assertTrue((self.root / "opponents" / "2.pt").exists())
 
     def test_export_requires_intact_approved_results_for_each_mode_and_identical_weights(self):
         agent = Agent().eval()

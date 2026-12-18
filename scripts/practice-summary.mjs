@@ -242,19 +242,40 @@ function previousAssessment(data) {
     : null;
 }
 
-// This receipt belongs to the LAN driver, independently of the trainer.
-// A fresh null generation means the driver checked in without neural input.
-function neuralReceipt({ pid, generation, updated }) {
+// Only expose numbered Norm seats. An incomplete lineup cannot establish
+// which controller is assigned to each car.
+function exhibitionRoster(data) {
+  if (!record(data) || !valid(data.generation) || !data.generation ||
+      !Array.isArray(data.cars) || data.cars.length !== 6) return null;
+  const cars = [];
+  for (const car of data.cars) {
+    if (!record(car) || !valid(car.number) || car.number < 1 || car.number > 6 ||
+        ![0, 1].includes(car.team) || typeof car.neural !== "boolean") return null;
+    cars.push({ number: car.number, team: car.team, neural: car.neural });
+  }
+  if (new Set(cars.map(car => car.number)).size !== 6 ||
+      cars.filter(car => car.team === 0).length !== 3 || cars.filter(car => car.neural).length !== 3) return null;
+  return { generation: data.generation, cars: cars.sort((a, b) => a.number - b.number) };
+}
+
+// The driver can retain exhibition assignments during a replay even when
+// no generation is currently supplying control inputs.
+function neuralReceipt({ pid, generation, updated, exhibition }) {
   if (!valid(pid) || !pid || !valid(updated) || (generation !== null && (!valid(generation) || !generation))) return null;
-  return { pid, generation, updated };
+  const receipt = { pid, generation, updated };
+  if (exhibition != null) {
+    receipt.exhibition = exhibitionRoster(exhibition);
+    if (!receipt.exhibition) return null;
+  }
+  return receipt;
 }
 
 function neuralLive(receipt, owner, alive) {
   if (!receipt || (owner && owner.pid !== receipt.pid) || !alive(receipt.pid)) return null;
-  const { updated, generation } = receipt;
+  const { updated, generation, exhibition } = receipt;
   const age = Date.now() - updated;
   if (age < -500 || age >= 5000 || (owner?.started && updated < Date.parse(owner.started))) return null;
-  return { generation, updated };
+  return { generation, updated, ...(exhibition && { exhibition }) };
 }
 
 function neuralTiming(timing) {
@@ -266,14 +287,16 @@ function neuralTiming(timing) {
   return { rolloutMs, updateMs, totalMs, workers };
 }
 
-function gpuPractice(sample) {
+function gpuPractice(sample, keys) {
   if (!record(sample) || typeof sample.active !== "boolean") return null;
   const metrics = { active: sample.active };
-  for (const key of ["branches", "used", "batches", "batchSize", "horizonMs"]) {
+  for (const key of [...keys, "batchSize"]) {
     if (valid(sample[key])) metrics[key] = sample[key];
   }
-  if (Number.isFinite(sample.elapsedMs) && sample.elapsedMs >= 0 && sample.elapsedMs <= Number.MAX_SAFE_INTEGER)
-    metrics.elapsedMs = sample.elapsedMs;
+  for (const key of ["horizonMs", "elapsedMs"]) {
+    const ms = sample[key];
+    if (Number.isFinite(ms) && ms >= 0 && ms <= Number.MAX_SAFE_INTEGER) metrics[key] = ms;
+  }
   return metrics;
 }
 
@@ -289,12 +312,16 @@ function neural(data) {
     if (valid(row?.attempts) && valid(row.successes) && row.successes <= row.attempts)
       skills.push({ name, attempts: row.attempts, successes: row.successes });
   }
-  const timing = neuralTiming(data.timing), gpu = gpuPractice(data.gpuPractice);
+  const timing = neuralTiming(data.timing);
+  const gpu = gpuPractice(data.gpuPractice, ["branches", "used", "batches"]);
+  const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
   const { trainingRevision, revisionStart } = data;
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
+    ...(gpuTeam && { gpuTeam }),
+    ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),
     ...(valid(trainingRevision) && trainingRevision > 0 && { trainingRevision }),
     ...(valid(data.demonstrated) && { demonstrated: data.demonstrated }),
     ...(valid(revisionStart) && revisionStart > 0 && revisionStart <= generation + 1 && { revisionStart }),

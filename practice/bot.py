@@ -66,6 +66,24 @@ def output(controls: Controls) -> flat.ControllerState:
                                 jump=controls.jump, boost=controls.boost, handbrake=controls.handbrake)
 
 
+def exhibition_roster(configuration, players):
+    """Require exactly six of our local custom bots, with no guests or other bots."""
+    if (len(players) != 6 or len(configuration.player_configurations) != 6
+            or sum(p.team == 0 for p in players) != 3 or sum(p.team == 1 for p in players) != 3):
+        return None
+    names = {"Norm" if n == 1 else f"Norm {n}": n for n in range(1, 7)}
+    expected = {}
+    for p in configuration.player_configurations:
+        bot = p.variety
+        if not isinstance(bot, flat.CustomBot) or bot.agent_id != AGENT_ID or bot.name not in names:
+            return None
+        expected[p.player_id, p.team] = names[bot.name]
+    if (len({p.player_id for p in players}) != 6 or set(expected.values()) != set(names.values())
+            or any(not p.is_bot or (p.player_id, p.team) not in expected for p in players)):
+        return None
+    return tuple(sorted((pid, team, n) for (pid, team), n in expected.items()))
+
+
 class NormBot(Bot):
     def __init__(self, agent_id, fleet=None):
         super().__init__(agent_id)
@@ -185,7 +203,11 @@ class NormBot(Bot):
                       phase == Phase.Kickoff, prediction(self.ball_prediction, now),
                       spin=vector(ball.angular_velocity), flip_available=flip(player),
                       pads=pads(self.field_info, packet), remaining=remaining)
-        choice = self.neural.step(frame) if self.neural else None
+        if self.neural and self.fleet:
+            trial = self.neural.approved.exhibition
+            if len(players) == 6 or trial.roster is not None:
+                trial.configure(exhibition_roster(self.match_config, players), now, scores)
+        choice = self.neural.step(frame, self.player_id) if self.neural else None
         if choice is None:
             choice = self.driver.step(frame)
             self.drove_neural = False

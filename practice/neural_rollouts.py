@@ -41,8 +41,9 @@ def curriculum(groups):
     for group in groups:
         row = []
         for size in group:
-            # Stagger modes so a worker with one of each runs different drills.
-            index = (assigned[size] + size - 1) % len(lanes)
+            # Offset team fields by two lanes so the expensive full-team
+            # 2v2 and 3v3 observations land on different workers.
+            index = (assigned[size] + {1: 0, 2: 1, 3: 3}[size]) % len(lanes)
             row.append(lanes[index] if totals[size] >= len(lanes) else "mixed")
             assigned[size] += 1
         result.append(row)

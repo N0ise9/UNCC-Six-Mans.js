@@ -6,6 +6,7 @@ import numpy as np
 
 from arena import Controls
 from neural_features import CHANNELS, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels, observe
+from neural_kickoff import kickoff_target
 from neural_play import ScriptedTeam
 from neural_trials import _play, reset_skill, skill_success
 from simulation import Simulation
@@ -54,17 +55,7 @@ def aerial(frame):
                     yaw=steer)
 
 
-def kickoff(frame):
-    car = frame.me
-    x, y, _ = car.pos
-    t = hypot(x, y) / max(1300, hypot(*car.vel[:2]))
-    fx, fy = cos(car.yaw), sin(car.yaw)
-    error = atan2(fy*x - fx*y, -fx*x - fy*y) - .055 * car.angular[2]
-    return Controls(throttle=1., steer=axis(error, .08), boost=True,
-                    jump=t < .085 or .15 < t < .22, pitch=-1. if t < .085 else 0.)
-
-
-PROPOSALS = {"aerial": aerial, "wall": wall, "kickoff": kickoff}
+PROPOSALS = {"aerial": aerial, "wall": wall}
 
 
 class Examples:
@@ -75,17 +66,21 @@ class Examples:
         self.x = np.empty((capacity, INPUTS), dtype=np.float32)
         self.y = np.empty((capacity, 8), dtype=np.int64)
         self.launch = np.zeros(capacity, dtype=np.bool_)
+        self.kickoff = np.zeros(capacity, dtype=np.bool_)
         self.count = self.index = 0
 
     def attempt(self, weights):
         rng = self.rng
         size = rng.randrange(1, 4)
         seat = rng.randrange(2 * size)
+        # Successful kickoffs contribute longer sequences than most other
+        # drills. Limit their draw rate so flights and recoveries stay represented.
         skill = rng.choices(("ground", "defense", "recovery", "aerial", "wall", "kickoff"),
-                            (10, 5, 2, 3, 3, 4))[0]
+                            (10, 5, 2, 3, 3, 2))[0]
         sim = self.arenas[size]
         reset_skill(sim, size, seat, skill, rng, rng.random())
         start = sim.frame(seat)
+        starts = [sim.frame(i) for i in range(seat % 2, 2 * size, 2)] if skill == "kickoff" else None
         instructor = ScriptedTeam("current", weights=weights)
         rival = ScriptedTeam(rng.choice(("aggressive", "defensive", "control")))
         path = []
@@ -93,6 +88,9 @@ class Examples:
         def record(frames, reset):
             issued = instructor(frames, reset)
             frame = frames[seat // 2]
+            if starts and frame.kickoff:
+                for i, (mate, origin) in enumerate(zip(frames, starts, strict=True)):
+                    issued[i] = kickoff_target(mate, origin, frame.time) or issued[i]
             command = PROPOSALS[skill](frame) if skill in PROPOSALS else issued[seat // 2]
             target = labels({key: getattr(command, key) for key in CHANNELS})
             # The student has discrete axes. Verify the actual discretized
@@ -106,15 +104,36 @@ class Examples:
 
         teams = (rival, record) if seat % 2 else (record, rival)
         clock = rng.choice((300, 300, rng.randint(300, 18000)))
+        contact = None
         for _, goal, hits in _play(sim, size, teams, None, 180, regulation=clock):
             if -1 in path[-1][2]:
                 break
-            if skill_success(skill, start, sim.frame(seat), hits[seat]):
+            end = sim.frame(seat)
+            success = skill_success(skill, start, end, hits[seat])
+            if starts:
+                # Require the designated taker to win the initial challenge
+                # and retain forward progress through the opponent's reply.
+                if contact is None:
+                    if not success:
+                        if goal or any(hits) or end.me.demolished:
+                            break
+                        continue
+                    contact = len(path)
+                if not goal and len(path) - contact < 6:
+                    continue
+                if end.ball[1] * end.me.direction <= 0 or end.me.demolished:
+                    break
+                # Only teach the verified kickoff, never the generic driver's
+                # follow-up controls used to check the outcome.
+                del path[contact:]
+                success = True
+            if success:
                 # A launch is a short sequence of presses, release and a
                 # second jump. Keep its timing, including the neutral frames.
                 takeoff = skill == "aerial" and start.me.grounded
                 for tick, (current, previous, target) in enumerate(path):
                     self.launch[self.index] = takeoff and tick < 6
+                    self.kickoff[self.index] = bool(starts) and (tick <= 2 or 9 <= tick <= 15)
                     self.x[self.index, :WIDTH] = current
                     self.x[self.index, WIDTH:] = previous
                     self.y[self.index] = target
@@ -134,6 +153,11 @@ class Examples:
         launches = np.flatnonzero(self.launch[:self.count])
         if len(launches) >= 24:
             ids[::11] = self.rng.choices(launches, k=(n + 10) // 11)
+        # Steering pulses and the short jump-release-flip sequence are
+        # easily overwhelmed by straight driving on the rest of the path.
+        kickoffs = np.flatnonzero(self.kickoff[:self.count])
+        if len(kickoffs) >= 40:
+            ids[3::11] = self.rng.choices(kickoffs, k=len(ids[3::11]))
         x, y = self.x[ids], self.y[ids]
         # Recorded clips omit clock, flip status and pad state. Present
         # successful behaviour with both input conventions so these missing
