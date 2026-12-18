@@ -94,11 +94,24 @@ class TrainingTests(TestCase):
             groups = partition(12, n)
             self.assertEqual(sorted(sum(groups, [])), [1]*4 + [2]*4 + [3]*4)
             self.assertEqual(len(set(map(sum, groups))), 1)
-        with patch("neural_rollouts.psutil.cpu_count", return_value=16), \
+        with patch("neural_rollouts.psutil.cpu_count", return_value=16) as cores, \
+                patch("neural_rollouts.psutil.WINDOWS", True), \
+                patch("neural_rollouts.psutil.Process") as process, \
                 patch("neural_rollouts.psutil.virtual_memory") as memory:
+            process.return_value.cpu_affinity.return_value = list(range(16))
             memory.return_value.available = 32 << 30
-            self.assertEqual(worker_limit("cuda"), 4)
+            self.assertEqual(worker_limit("cuda"), 6)
             self.assertEqual(worker_limit("cpu"), 1)
+            cores.return_value = 8
+            self.assertEqual(worker_limit("cuda"), 6)
+            memory.return_value.available = 17 << 30
+            self.assertEqual(worker_limit("cuda"), 4)
+            memory.return_value.available = 24 << 30
+            cores.return_value = 6
+            self.assertEqual(worker_limit("cuda"), 3)
+            cores.return_value = 8
+            process.return_value.cpu_affinity.return_value = [0, 1, 2]
+            self.assertEqual(worker_limit("cuda"), 2)
             memory.return_value.available = 2 << 30
             self.assertEqual(worker_limit("cuda"), 1)
 

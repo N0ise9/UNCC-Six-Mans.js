@@ -102,3 +102,21 @@ class ParallelTrainingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with workers.pool(0):
                 self.fail("Invalid process count")
+
+    def test_background_teacher_only_yields_to_a_running_neural_trainer(self):
+        path = self.home / "status.json"
+        report = {"phase": "learning", "updated": 99000, "pid": 123}
+        with patch("workers.psutil.cpu_count", return_value=8), patch("workers.psutil.WINDOWS", False), \
+                patch("workers.time", return_value=100), patch("workers.psutil.pid_exists", return_value=True) as alive:
+            self.assertEqual(workers.worker_limit(path), 4)
+            path.write_bytes(b"invalid")
+            self.assertEqual(workers.worker_limit(path), 4)
+            for change in ({"phase": "paused"}, {"phase": "error"}, {"updated": 69999}, {"pid": False}):
+                path.write_text(json.dumps(report | change))
+                self.assertEqual(workers.worker_limit(path), 4)
+            for phase in ("warming", "learning"):
+                path.write_text(json.dumps(report | {"phase": phase}))
+                self.assertEqual(workers.worker_limit(path), 1)
+                self.assertEqual(workers.worker_limit(), 4)
+            alive.return_value = False
+            self.assertEqual(workers.worker_limit(path), 4)

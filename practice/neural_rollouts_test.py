@@ -34,6 +34,16 @@ class CurriculumTests(TestCase):
                 else:
                     self.assertCountEqual(row, self.lanes)
 
+    def test_six_workers_keep_all_learning_seats_and_pair_team_fields_with_drills(self):
+        groups = partition(12, 6)
+        seats = 0
+        for sizes, lanes in zip(groups, curriculum(groups), strict=True):
+            self.assertEqual(sum(sizes), 4)
+            team = [lane in ("situations", "matches") for lane in lanes]
+            self.assertEqual(sum(team), 1)
+            seats += sum(size if full else 1 for size, full in zip(sizes, team, strict=True))
+        self.assertEqual(seats * 128, 2304)
+
     def test_extra_fields_keep_lane_counts_balanced_across_workers(self):
         for fields in range(13, 33):
             plan = self.by_size(fields, 4)

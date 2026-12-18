@@ -1,14 +1,32 @@
 """Bounded process pool for independent, CPU-bound RocketSim trials."""
+import json
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
 from queue import Empty
+from time import time
 
 import psutil
 
 
-def worker_limit():
+def _neural_running(status):
+    """Only yield the automatic background pool to a recent, live trainer."""
+    try:
+        report = json.loads(status.read_bytes())
+        if not isinstance(report, dict):
+            return False
+        pid, updated = report.get("pid"), report.get("updated")
+        return (report.get("phase") in ("warming", "learning")
+                and type(updated) is int and 0 <= time() * 1000 - updated < 30000
+                and type(pid) is int and 0 < pid < 2**31 and psutil.pid_exists(pid))
+    except (OSError, ValueError):
+        return False
+
+
+def worker_limit(neural_status=None):
+    if neural_status is not None and _neural_running(neural_status):
+        return 1
     # Reserve cores for the game and the rest of the PC. Limit automatic
     # concurrency even on larger hosts, especially during a live match.
     physical = psutil.cpu_count(logical=False) or (psutil.cpu_count() or 2) // 2

@@ -83,7 +83,7 @@ def main():
         with exclusive("training"):
             train(args.episodes, args.seed if args.seed is not None else randbits(63),
                   stop=HOME / "replays.stop" if args.background else None, background=args.background,
-                  workers=args.workers or worker_limit())
+                  workers=args.workers or worker_limit(HOME / "neural" / "status.json" if args.background else None))
         status()
     elif args.command == "setup":
         from exhibition import verify_server

@@ -17,9 +17,13 @@ def worker_limit(device):
     if device != "cuda":
         return 1
     cores = psutil.cpu_count(logical=False) or 1
-    # Also leave capacity for the live game, evaluator and tactic simulations.
+    available = len(psutil.Process().cpu_affinity()) if psutil.WINDOWS else psutil.cpu_count() or cores
     free = psutil.virtual_memory().available // (1024 ** 3)
-    return max(1, min(4, cores // 2, free // 3))
+    # Six pairs of fields when there is headroom for the background teacher,
+    # evaluator and live game. Avoid a five-way split of twelve fields.
+    if cores >= 8 and available >= 10 and free >= 18:
+        return 6
+    return max(1, min(4, cores // 2, available - 1, free // 3))
 
 
 def partition(fields, workers):
@@ -36,6 +40,9 @@ def curriculum(groups):
     """Allocate each mode across the entire trainer before spawning workers."""
     lanes = ("fundamentals", "mechanics", "situations", "matches")
     totals = Counter(size for group in groups for size in group)
+    # The two heavy 3v3 team fields should share a process with a short
+    # duel drill. The remaining pairs each have one drill and one team field.
+    offset = {1: 1 if len(groups) == 6 and sum(totals.values()) == 12 else 0, 2: 1, 3: 3}
     assigned = Counter()
     result = []
     for group in groups:
@@ -43,7 +50,7 @@ def curriculum(groups):
         for size in group:
             # Offset team fields by two lanes so the expensive full-team
             # 2v2 and 3v3 observations land on different workers.
-            index = (assigned[size] + {1: 0, 2: 1, 3: 3}[size]) % len(lanes)
+            index = (assigned[size] + offset[size]) % len(lanes)
             row.append(lanes[index] if totals[size] >= len(lanes) else "mixed")
             assigned[size] += 1
         result.append(row)
