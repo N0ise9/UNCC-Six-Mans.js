@@ -19,18 +19,30 @@ FOUNDATIONS = (*neural_ground.SKILLS, *neural_awareness.SKILLS, *neural_tactics.
                "diagonal_flip", "dodge", "double_jump", "power_shot", "flip_shot", "catch", "hook_shot")
 MECHANICS = tuple(name for name in MODULES if name not in FOUNDATIONS)
 LANES = {"fundamentals": FOUNDATIONS, "mechanics": MECHANICS, "mixed": tuple(MODULES)}
+FOCUS = ("control", "ground_dribble", "boost", "pass_play")
 
 
 class Schedule:
-    """Preserve the six core exercises. Cover every new exercise before repeating one."""
+    """Alternate core and specialist work, with extra attempts on priority skills."""
     def __init__(self):
         self.basic = False
         self.pending = []
+        self.focus = []
+        self.rounds = 0
 
     def next(self, lane, rng):
         self.basic = not self.basic
         if self.basic:
             return None
+        # Keep the complete rotation. Use every fourth advanced fundamentals
+        # slot to revisit possession and resources. Mechanics keep their lane.
+        if lane in ("fundamentals", "mixed"):
+            self.rounds += 1
+            if self.rounds % 4 == 0:
+                if not self.focus:
+                    self.focus = list(FOCUS)
+                    rng.shuffle(self.focus)
+                return self.focus.pop()
         if not self.pending:
             self.pending = list(LANES[lane])
             rng.shuffle(self.pending)
@@ -43,6 +55,14 @@ class Attempt:
         self.task = task
         self.override = getattr(task, "override", None)
         self.active = self.passive_finish = False
+
+    @property
+    def finished(self):
+        """Stop a focus attempt before unrelated play can dilute the result."""
+        name = getattr(self.task, "skill", None)
+        if name == "pass_play":
+            return self.task.success or self.task.failed
+        return name in FOCUS and self.task.closed
 
     def step(self, sim, before, after, command, done):
         if not self.active:

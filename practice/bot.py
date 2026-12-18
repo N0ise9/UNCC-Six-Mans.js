@@ -12,7 +12,7 @@ from rlbot.managers import Bot
 from arena import Car, Controls, Frame, Vec
 from driver import Driver, LiveLearning
 from fleet import Fleet, driving_lock
-from neural_live import NeuralSeat
+from neural_live import NeuralSeat, balanced_size
 from telemetry import dashboard
 
 AGENT_ID = "norm/practice"
@@ -182,6 +182,8 @@ class NormBot(Bot):
                 or player.demolished_timeout > 0):
             return self.stop_play(boundary=phase in (Phase.Countdown, Phase.Replay, Phase.Ended))
         if self.previous is not None and self.previous.time == now:
+            if self.drove_neural and self.neural.size != balanced_size(players):
+                return self.stop_play()
             return self.last_output
         if self.fleet and not self.fleet.confirm(self.driver, players, self.index, now, scores):
             return self.stop_play()

@@ -1,5 +1,5 @@
 {
-  "driver": ["arena.py", "bot.py", "driver.py", "fleet.py", "neural_features.py", "neural_live.py"],
+  "driver": ["arena.py", "bot.py", "driver.py", "fleet.py", "neural_features.py", "neural_pressure.py", "neural_intercept.py", "neural_live.py"],
   "mechanics": ["controller.py", "skills.py"],
   "tactics": ["policy.py"],
   "replays": ["decisions.py", "movement.py", "replay_prior.py"],

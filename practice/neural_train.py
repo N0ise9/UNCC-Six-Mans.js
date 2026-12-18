@@ -17,14 +17,14 @@ import torch
 
 import neural_drills
 from neural_data import ReplayData
-from neural_evaluation import DRILLS, GAMES, MODES
+from neural_evaluation import DRILLS, LEGACY_GAMES, MODES, approved_checkpoint, mode_champions
 from neural_examples import Examples
 from neural_features import VERSION
 from neural_live import load_approved
 from neural_model import Agent, load_tensors, save_tensors
 from neural_play import frozen_teacher
 from neural_practice import Practice, metrics
-from neural_ppo import CudaGradients, agreement, calibrate, learn, warm_start
+from neural_ppo import CudaGradients, agreement, calibrate, intent_accuracy, learn, warm_start
 from neural_rollouts import Rollouts, arrays, worker_limit
 from neural_search import PATHS
 from neural_team_gpu import STEPS as TEAM_HORIZON, TeamPractice, metrics as team_metrics
@@ -34,7 +34,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 4
+TRAINING_REVISION = 5
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -61,7 +61,7 @@ def export_champion(root):
     checks = receipt.get("checks", [])
     if (receipt.get("generation") != gen or receipt.get("passed") is not True
             or receipt.get("championSha256") != sha256(path.read_bytes()).hexdigest()
-            or receipt.get("total") != len(GAMES) or receipt.get("completed") != len(GAMES)
+            or receipt.get("total") != len(LEGACY_GAMES) or receipt.get("completed") != len(LEGACY_GAMES)
             or receipt.get("skillTotal") != len(DRILLS) or receipt.get("skillTrials") != len(DRILLS)
             or not isinstance(checks, list) or len(checks) != len(MODES)
             or any(not isinstance(c, dict) or c.get("accepted") is not True for c in checks)
@@ -77,14 +77,15 @@ def export_champion(root):
     return gen
 
 
-def export_driver(destination, gen, state):
+def export_driver(destination, gen, state, size=None):
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as f:
         temp = Path(f.name)
     try:
         with temp.open("wb") as f:
             np.savez(f, version=np.int64(VERSION), generation=np.int64(gen),
+                     **({"size": np.int64(size)} if size is not None else {}),
                      **{key: value.detach().cpu().numpy() for key, value in state.items()})
-        load_approved(temp)
+        load_approved(temp, size)
         publish_checkpoint(temp, destination)
     finally:
         temp.unlink(missing_ok=True)
@@ -105,6 +106,10 @@ def historical(root, rng):
     selection = rng.sample(pool, min(len(pool), 3))
     if (root / "champion.pt").exists():
         selection.append(root / "champion.pt")
+    try:
+        selection.extend(root / "champions" / f"{gen}.pt" for gen in sorted(set(mode_champions(root).values())))
+    except (OSError, ValueError):
+        pass  # Optional sparring partners never block ordinary practice.
     opponents = []
     for path in selection:
         try:
@@ -129,7 +134,8 @@ class Trainer:
         self.practice = None
         self.search_enabled = self.team_enabled = device == "cuda"
         self.team_practice = None
-        self.validation = self.champion = self.exported = None
+        self.validation = self.champion = self.exported = self.intent = None
+        self.approved_modes = {}
         self.last_report = 0
         self.data = None
         self.stamp = None
@@ -167,8 +173,8 @@ class Trainer:
                       demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
                       timing=self.timing, gpuPractice=metrics(c, self.practice),
                       teamSteps=c["team_steps"], gpuTeam=team_metrics(c, self.team_practice),
-                      phase=phase, device=self.device, rate=self.rate, validation=self.validation,
-                      champion=self.champion, assessment=assessment or None,
+                      phase=phase, device=self.device, rate=self.rate, validation=self.validation, intent=self.intent,
+                      champion=self.champion, champions=self.approved_modes, assessment=assessment or None,
                       drills=neural_drills.report(c),
                       skills=[{"name": s, "attempts": c[s], "successes": c[s + "_won"]} for s in SKILLS],
                       clips=self.data.clips if self.data else 0, heldClips=self.data.held_clips if self.data else 0)
@@ -232,11 +238,36 @@ class Trainer:
                 if self.examples.specialist(name):
                     self.counts["demonstrated"] += 1
                     self.counts["verified_" + name] += 1
+        # Additional verified examples, independent of the full specialist rotation.
+        if self.counts["generation"] % 3 == 0:
+            focus = neural_drills.FOCUS
+            name = focus[self.counts["focus_proposals"] % len(focus)]
+            self.counts["focus_proposals"] += 1
+            if self.examples.specialist(name, team_only=name == "pass_play"):
+                self.counts["demonstrated"] += 1
+                self.counts["verified_" + name] += 1
+
+    def publish_modes(self):
+        try:
+            index = mode_champions(self.root)
+        except (OSError, ValueError):
+            return
+        for key, gen in index.items():
+            path = self.root / f"approved-{key}.npz"
+            if gen == self.approved_modes.get(key) and path.exists():
+                continue
+            try:
+                record, _ = approved_checkpoint(self.root, int(key), gen)
+                export_driver(path, gen, record["agent"], int(key))
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+                print(f"Mode {key} export deferred ({type(error).__name__}).", flush=True)
+            else:
+                self.approved_modes[key] = gen
 
     def generation(self):
         self.check()
         started = perf_counter()
-        self.data.refresh()
+        refreshed = self.data.refresh()
         gen = self.counts["generation"]
         if self.data.clips and not self.counts["warmed"]:
             self.counts["imitation"] += warm_start(self.agent, self.optimizer, self.data, self.rng,
@@ -260,6 +291,7 @@ class Trainer:
                 approved = None
             if approved:
                 self.champion, self.exported = approved, revision
+        self.publish_modes()
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
         levels.update(neural_drills.levels(self.counts))
         self.actor.load_state_dict(self.agent.state_dict())
@@ -309,6 +341,8 @@ class Trainer:
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
+        if refreshed or gen % 25 == 0 or self.intent is None:
+            self.intent = intent_accuracy(self.agent, self.data, self.device)
         updated = perf_counter()
         neural_drills.adapt(self.counts, stats)
         self.counts.update(stats)

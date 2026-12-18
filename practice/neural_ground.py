@@ -9,7 +9,41 @@ from neural_trials import _car
 FLICKS = ("flick", "flick_45", "flick_90", "delayed_flick")
 SKILLS = ("control", "ground_dribble", "pacing", "speed", "boost", "pathing",
           "direction", "placement", "save", "car_control", *FLICKS, "powerslide")
-DEMOS = ("ground_dribble", "pacing", "flick", "powerslide")
+DEMOS = ("ground_dribble", "pacing", "flick", "powerslide", "control", "boost")
+
+
+def resource_control(before, after, command, controlled=False):
+    """Small per-decision signal during play. The caller budgets it per possession."""
+    car = before.me
+    if (not car.grounded or not after.me.grounded or car.demolished or after.me.demolished
+            or car.pos[2] > 45 or command.jump or before.kickoff):
+        return 0.
+    spending = command.boost and car.boost > 0
+    speed = cos(car.yaw) * car.vel[0] + sin(car.yaw) * car.vel[1]
+    if spending and speed > rs.RLConst.CAR_MAX_SPEED - 40 and not command.steer:
+        return -.008
+    # A race, a high ball or a shooting opportunity can justify hard acceleration.
+    # Judge economical ground approaches only when the player has room.
+    d = car.direction
+    if (before.ball[2] > 220 or d * before.ball[1] > 2400
+            or dist(car.pos[:2], before.ball[:2]) > 950
+            or any(c.team != car.team and not c.demolished and dist(c.pos, before.ball) < 1500
+                   for c in before.others)):
+        return 0.
+    if (spending and _aligned(car, before.ball) > .9 and d * car.vel[1] > 1000
+            and (car.vel[1] - before.velocity[1]) * d > 650):
+        return -.004
+    # Reward progress only while keeping the ball reachable. A nearby car
+    # following a teammate's touch, or a ball rolling away, earns nothing.
+    if not (controlled or after.touched):
+        return 0.
+    travel = d * (after.ball[1] - before.ball[1])
+    if (travel < 16 or d * after.me.vel[1] <= 260 or after.ball[2] > 215
+            or dist(after.me.pos[:2], after.ball[:2]) > 245
+            or d * (after.ball[1] - after.me.pos[1]) < -45
+            or dist(after.velocity[:2], after.me.vel[:2]) > 380):
+        return 0.
+    return .008 * min(1., travel / 40)
 
 
 def reset(sim, size, slot, skill, rng, level):
@@ -33,11 +67,18 @@ def reset(sim, size, slot, skill, rng, level):
         vy = d * (u(350, 650) if skill == "control" else u(750, 950))
         speed = abs(vy) + (250 if skill == "control" else 650)
         vx = u(-240, 240) * level
+        if skill == "control":
+            gap = 360 + 260 * level
+            offset *= .5
+            vx *= .65
     elif skill in ("speed", "boost", "pathing"):
         gap = 1940 + 610 * level
         speed = 820 if skill == "speed" else 960
         if skill == "boost":
             boost = 32
+            # Longer routes need more open space. Don't teach a driver to
+            # save fuel when doing so guarantees losing the race.
+            y -= d * 1400 * level
         if skill == "pathing":
             vx = side * (680 + 550 * level)
             # The direct route to the ball now misses the intercept.
@@ -61,6 +102,10 @@ def reset(sim, size, slot, skill, rng, level):
         angle = d * side * ((1.94 if skill == "powerslide" else .87) + .55 * level)
         vx = -side * u(0, 300) * level
 
+    # As the required carry grows, leave room for a player to complete it
+    # before the first challenger arrives. Keep a minority of contested starts.
+    if skill in ("ground_dribble", "control") and rng.random() < .8:
+        y -= d * (600 + 1500 * level)
     # A small initial offset should not point the car sideways under a carry.
     yaw = (d * pi / 2 if skill in ("ground_dribble", *FLICKS) else atan2(d * gap, -offset)) + angle
     learner = _car(x + offset, y - d * gap, 17, yaw, speed, boost)
@@ -83,10 +128,37 @@ def reset(sim, size, slot, skill, rng, level):
 
 
 def demonstration(name, frame0, rng):
-    """Proposals include releases. A separate simulation discards missed timings."""
+    """Propose fixed actions or feedback controls. A separate simulation verifies them."""
+    if name == "boost":
+        # Use a higher release speed for a ball that's running away. Verify
+        # both short acceleration bursts and throttle-only approaches.
+        long_run = dist(frame0.me.pos, frame0.ball) > 2200
+        speed = 1400 if long_run or frame0.velocity[1] * frame0.me.direction > 275 else rng.choice((0, 1200, 1300))
+
+        def burst(frame):
+            return Controls(throttle=1, boost=frame.me.boost >= 21 and hypot(*frame.me.vel[:2]) < speed)
+
+        return [burst] * 36
+    if name == "control":
+        # Slow down when closing too fast, then follow the resulting touch.
+        closing = rng.uniform(360, 480)
+
+        def settle(frame):
+            relative = (frame.me.vel[1] - frame.velocity[1]) * frame.me.direction
+            return Controls(throttle=int(relative < closing))
+
+        return [settle] * 40
     if name == "ground_dribble":
-        interval = rng.choice((2, 3, 4))
-        return [Controls(throttle=int(i % interval == 0)) for i in range(24)]
+        target = rng.uniform(15, 36)
+
+        def balance(frame):
+            # Predict the next quarter second of hood drift and alternate
+            # acceleration with coasting to keep the ball near the center.
+            gap = frame.ball[1] - frame.me.pos[1]
+            drift = frame.velocity[1] - frame.me.vel[1]
+            return Controls(throttle=int(frame.me.direction * (gap + .25 * drift) > target))
+
+        return [balance] * 36
     if name == "pacing":
         brake = rng.choice((2, 3, 3))
         return [Controls(throttle=-1 if i < brake else 1) for i in range(26)]
@@ -125,8 +197,9 @@ class _Ground:
         self.paid = self.used = self.path = self.held = self.slide = 0.
         self.closed = self.contact = self.loaded = self.saving = False
         self.driving = 0.
+        self.boosting, self.burn_until = False, start.time
         self.released = self.angle = None
-        self.hold_start = self.safe_since = None
+        self.hold_start = self.safe_since = self.last_touch = None
         self.initial = max(1., dist(start.me.pos, start.ball))
 
     def _credit(self, quality, success=False):
@@ -149,11 +222,23 @@ class _Ground:
         self.closed = done
         if before.me.grounded and (command.throttle or command.steer or command.boost):
             self.driving += dt
-        if after.touched and not self.contact and self.driving < (.06 if skill in FLICKS else .12):
+        # The dribble starts with the ball above the hood. It can land before
+        # a driver has pulsed the throttle twice. Check active inputs at the
+        # end of the carry instead of discarding that initial catch.
+        if (skill != "ground_dribble" and after.touched and not self.contact
+                and self.driving < (.06 if skill in FLICKS else .12)):
             self.closed = True
             return 0., False
         self.path += dist(before.me.pos, car.pos)
-        self.used += max(0., before.me.boost - car.boost)
+        if skill == "boost":
+            # Picking up a pad while spending can hide use in the gauge delta.
+            # Account for RocketSim's minimum burn even after a button release.
+            if command.boost and not self.boosting:
+                self.burn_until = before.time + rs.RLConst.BOOST_MIN_TIME
+            self.boosting = command.boost
+            burn = dt if command.boost else min(dt, max(0., self.burn_until - before.time))
+            spent = min(before.me.boost, burn * rs.RLConst.BOOST_USED_PER_SECOND)
+            self.used += max(before.me.boost - car.boost, spent)
         self.contact |= after.touched
         gap = dist(car.pos, after.ball)
         progress = min(1., self.path / self.initial, max(0., 1. - (gap - 150) / self.initial))
@@ -180,6 +265,16 @@ class _Ground:
                 aim = after.ball[0] + after.velocity[0] * (5120 - car.direction * after.ball[1]) / forward
                 return self._credit(.45 if 300 <= self.side * aim < 810 else .18)
             return self._credit(.12 * progress)
+        if skill == "boost":
+            # Give feedback along the approach, even before the first fully
+            # efficient interception. Saving boost without closing earns zero.
+            deadline = 1.93 + .45 * self.level
+            economy = min(1., max(0., (self.start.me.boost - self.used) / 19))
+            timely = after.time - self.start.time <= deadline
+            hit = after.touched and forward >= 600
+            self.closed |= after.touched or not timely
+            quality = (.08 + .27 * economy) * progress + (.17 * economy if hit else 0.)
+            return self._credit(quality, hit and timely and self.used <= 13 and car.boost >= 18)
         if not after.touched:
             return self._credit(.12 * progress)
         # Judge the first intercept. Circling for another attempt can't undo a poor route.
@@ -192,8 +287,6 @@ class _Ground:
         speed = hypot(*car.vel[:2])
         if skill == "speed":
             success = speed >= 1850 + 300 * self.level and after.time <= 1.58 + .2 * self.level
-        elif skill == "boost":
-            success = self.used <= 13 and car.boost >= 18 and after.time <= 1.93 + .45 * self.level
         else:
             direct = dist(self.start.me.pos, car.pos)
             success = direct >= .94 * self.path and after.time <= 2.12 + .52 * self.level
@@ -230,12 +323,18 @@ class _Ground:
                         return self._credit(.65 if variant else .48, launched and variant)
                     return self._credit(.55 if variant else .48)
                 return self._credit(.48)
+        if frame.touched:
+            self.last_touch = frame.time
         if not controlled:
             self.held = 0.
             self.hold_start = None
             self.loaded = False
             return self._credit(.13)
         if self.hold_start is None:
+            # Catching up with a ball that escaped earlier isn't a new
+            # control sequence until the learner actually touches it again.
+            if frame.time - self.last_touch > .14:
+                return self._credit(.13)
             self.hold_start = frame.time, frame.ball[1]
         self.held = frame.time - self.hold_start[0]
         travel = (frame.ball[1] - self.hold_start[1]) * car.direction
@@ -248,9 +347,14 @@ class _Ground:
                 self.closed = True
                 return self._credit(.12)
             held = self.held >= .32 and travel > 165 and frame.time < 2.3
-        else:
-            held = self.held >= (.60 if carry else .45) and travel > (320 if carry else 180)
-        return self._credit(.2 + .36 * min(1., self.held / .6), held)
+            return self._credit(.2 + .36 * min(1., self.held / .6), held)
+        # Both distance and time must accrue in one unbroken controlled run.
+        # Raise the target as the learner progresses, without changing the
+        # entry standard or allowing a stationary balance to count.
+        duration = .60 + .80 * self.level if carry else .45 + .55 * self.level
+        distance = 320 + 400 * self.level if carry else 180 + 300 * self.level
+        fraction = min(1., self.held / duration, max(0., travel / distance))
+        return self._credit(.18 + .50 * fraction, fraction >= 1 and self.driving >= .12)
 
     def _turn(self, before, frame, command, progress):
         car = frame.me

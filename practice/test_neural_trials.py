@@ -146,6 +146,20 @@ class GateTests(TestCase):
         self.assertEqual(gate["p"], .5 ** MIN_SEEDS)
         for row in self.games.values():
             row[-1] = ((1, 0), (0, -1))
+        self.assertTrue(promotion_gate(self.games, self.skills)["accepted"])
+        for row in self.games.values():
+            row[-8:] = [((0, 0), (0, 0))] * 7 + [row[-1]]
+        self.assertFalse(promotion_gate(self.games, self.skills)["accepted"])
+
+    def test_ties_are_neutral_but_weak_or_incomplete_evidence_does_not_pass(self):
+        for row in self.games.values():
+            row[7:] = [((1, 0), (1, 0))] * 9
+        gate = promotion_gate(self.games, self.skills)
+        self.assertTrue(gate["accepted"])
+        self.assertEqual((gate["better"], gate["tied"], gate["p"]), (7, 9, 1 / 128))
+        self.assertFalse(promotion_gate({k: v[:8] for k, v in self.games.items()}, self.skills)["accepted"])
+        for row in self.games.values():
+            row[6] = row[7]
         self.assertFalse(promotion_gate(self.games, self.skills)["accepted"])
 
     def test_missing_evidence_or_skill_or_opponent_regression_blocks_promotion(self):

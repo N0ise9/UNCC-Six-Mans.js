@@ -101,7 +101,7 @@ class GroundSearchTests(TestCase):
         data = Mock()
         x = np.stack([approach()] * 4)
         data.sample.return_value = (np.stack([approach()] * 128), np.zeros((128, 8), np.int64),
-                                    np.zeros((128, 9), np.float32))
+                                    np.zeros((128, 14), np.float32))
         actions = torch.zeros((4, 8), dtype=torch.int64)
         with torch.no_grad():
             policy, values, _ = agent(torch.from_numpy(x))
@@ -138,7 +138,8 @@ class GroundSearchTests(TestCase):
                 logp, _ = log_probs(policy, action)
             batch = Rollout(x, action.cpu().numpy(), logp.cpu().numpy(), values.cpu().numpy() + .2,
                             rng.normal(size=768).astype(np.float32), np.ones((768, 8), np.int64))
-            data.sample.return_value = (x, np.zeros((768, 8), np.int64), rng.normal(size=(768, 9)).astype(np.float32))
+            future = np.concatenate((rng.normal(size=(768, 9)), rng.integers(-1, 3, (768, 5))), axis=1)
+            data.sample.return_value = (x, np.zeros((768, 8), np.int64), future.astype(np.float32))
             practice = (x[:5], np.zeros((5, 8), np.int64))
             demos = Mock() if generation == 321 else None
             if demos:

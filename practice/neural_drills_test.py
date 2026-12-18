@@ -22,7 +22,17 @@ class DrillTests(TestCase):
         for lane, group in drills.LANES.items():
             plan = drills.Schedule()
             for _ in range(2):
-                picks = [plan.next(lane, rng) for _ in range(len(group) * 2)]
+                picks = []
+                focused = []
+                while len(picks) < len(group) * 2:
+                    pair = [plan.next(lane, rng), plan.next(lane, rng)]
+                    if lane != "mechanics" and plan.rounds % 4 == 0:
+                        self.assertIsNone(pair[0])
+                        focused.append(pair[1])
+                    else:
+                        picks.extend(pair)
+                if lane != "mechanics":
+                    self.assertEqual(set(focused), set(drills.FOCUS))
                 self.assertEqual(picks[::2], [None] * len(group))
                 self.assertCountEqual(picks[1::2], group)
 

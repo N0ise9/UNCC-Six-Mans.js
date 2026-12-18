@@ -103,6 +103,28 @@ test("neural reports project only counters and track the trainer independently o
   assert.equal(load().neural, null);
 });
 
+test("movement forecasts expose only valid held-out counts for each sampled side", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(intent) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, intent });
+    const neural = practiceReader(root, pid => pid === 37)().neural;
+    assert.deepEqual(neural.assessment, neuralReport.assessment);
+    return neural.intent;
+  }
+  const teammates = { samples: 320, correct: 241, baseline: 223 };
+  const opponents = { samples: 21, correct: 0, baseline: 21 };
+  assert.deepEqual(sample({ teammates: { ...teammates, name: "secret" }, opponents, private: "hidden" }),
+    { teammates, opponents });
+  for (const invalid of [null, {}, { samples: 0, correct: 0, baseline: 0 }, { ...teammates, correct: -1 },
+    { ...teammates, baseline: "12" }, { ...teammates, correct: 321 }, { ...teammates, baseline: 321 },
+    { ...teammates, samples: 330.05 }, { ...teammates, samples: 2 ** 53 }]) {
+    assert.deepEqual(sample({ teammates: invalid, opponents }), { opponents });
+    assert.equal(sample({ opponents: invalid }), undefined);
+  }
+  assert.equal(sample(undefined), undefined);
+});
+
 test("advanced practice publishes only consistent drill counts and shared difficulty, independently of approval", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
@@ -235,7 +257,13 @@ test("a neural generation is driving only with a fresh receipt from the live dri
   assert.equal(read().neuralLive, null, "mismatched legacy driver");
   write("runtime.json", { version: 1, pid: 37, started: now - 500 });
   assert.deepEqual(read().neuralLive, live);
-  write("neural/live.json", { ...receipt, generation: null });
+  write("neural/live.json", { ...receipt, size: 2 });
+  assert.deepEqual(read().neuralLive, { ...live, size: 2 });
+  for (const size of ["2", 0, 4, 2.5]) {
+    write("neural/live.json", { ...receipt, size });
+    assert.deepEqual(read().neuralLive, live);
+  }
+  write("neural/live.json", { ...receipt, generation: null, size: 1 });
   assert.deepEqual(read().neuralLive, { updated: now, generation: null });
   for (const field of [{ updated: now + 501 }, { generation: 0 }, { generation: "9" }, { updated: null }, { pid: -1 }]) {
     write("neural/live.json", { ...receipt, ...field });
@@ -296,6 +324,32 @@ test("invalid neural snapshots and incomplete tests cannot claim a passing chall
   assert.deepEqual(sample({ assessment: trials }).assessment, { ...trials, passed: null });
   const final = { ...trials, skillTrials: 48 };
   assert.deepEqual(sample({ assessment: final }).assessment, final);
+  const single = { ...final, direct: final.modes, passed: false, approvedModes: [2] };
+  const perMode = sample({ assessment: single, champions: { 1: 4, 2: 9, 3: 120, extra: "private" } });
+  assert.deepEqual(perMode.champions, { 1: 4, 2: 9 });
+  assert.deepEqual(perMode.assessment.approvedModes, [2]);
+  assert.deepEqual(perMode.assessment.direct, final.modes);
+  assert.equal(sample({ assessment: { ...single, approvedModes: [2, 2] } }).assessment.approvedModes, undefined);
+  assert.equal(sample({ assessment: { ...single, completed: 2 } }).assessment.approvedModes, undefined);
+  assert.equal(sample({ assessment: { ...single, skillTrials: 47 } }).assessment.approvedModes, undefined);
+  assert.equal(sample({ assessment: { ...single, passed: true } }).assessment, null);
+  const all = { ...single, passed: true, approvedModes: [1, 2, 3] };
+  assert.deepEqual(sample({ assessment: all }).assessment, all);
+  for (const direct of [[a, b], [a, b, b], [a, b, { ...c, goalsFor: "private" }]]) {
+    const invalid = sample({ assessment: { ...single, direct } }).assessment;
+    assert.equal(invalid.direct, undefined);
+    assert.equal(invalid.approvedModes, undefined);
+    assert.deepEqual(invalid.modes, final.modes);
+  }
+  const pendingDirect = final.modes.map(row => row.size === 1 ? { ...row, private: "secret" }
+    : { size: row.size, wins: 0, losses: 0, draws: 0, goalsFor: 0, goalsAgainst: 0 });
+  const pending = sample({ assessment: { ...single, completed: 12, skillTrials: 0, direct: pendingDirect } }).assessment;
+  assert.equal(pending.passed, null);
+  assert.deepEqual(pending.direct, [a, pendingDirect[1], pendingDirect[2]]);
+  write("neural/last-result.json", { ...single, generation: 8 });
+  assert.deepEqual(sample({ assessment: trials }).previous, {
+    generation: 8, passed: false, approvedModes: [2], direct: final.modes,
+  });
   const baseline = [a, b, c].map((row) => ({ ...row, wins: 2, losses: 3 }));
   assert.deepEqual(sample({ assessment: { ...final, baseline: baseline.map((row) => ({ ...row, private: "secret" })) } }).assessment,
     { ...final, baseline });

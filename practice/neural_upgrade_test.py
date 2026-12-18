@@ -1,20 +1,35 @@
-"""Compatibility of the two-frame controller with its new mechanical inputs."""
+"""Compatibility of the two-frame controller across observation revisions."""
 from dataclasses import replace
 from math import pi
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 import torch
 
 from arena import Car, Frame
-from neural_features import INPUTS, LEGACY_WIDTH, VERSION, WIDTH, observe
+from neural_features import INPUTS, LEGACY_WIDTH, V2_WIDTH, VERSION, WIDTH, observe
 from neural_live import load_approved, logits
-from neural_model import Agent, load_tensors, save_tensors
+from neural_model import Agent, load_tensors, motion_prior, save_tensors
 
 
 class MechanicsTests(TestCase):
+    def test_awareness_is_appended_after_all_original_offsets(self):
+        me = Car(0, 0, (0, 0, 17), (900, 0, 0), 0., 30)
+        mate = replace(me, id=2, pos=(-600, 0, 17))
+        rival = replace(me, id=1, team=1, pos=(600, 0, 17))
+        frame = Frame(0., me, (rival, mate), (900, 0, 100), (0, 160, 0))
+        actual = observe(frame)
+        self.assertEqual(actual.shape, (197,))
+        self.assertTrue(np.isfinite(actual).all())
+        with patch("neural_features.awareness", return_value=range(32)) as extract:
+            tagged = observe(frame)
+        extract.assert_called_once_with(frame, [mate], [rival])
+        np.testing.assert_array_equal(actual[:V2_WIDTH], tagged[:V2_WIDTH])
+        np.testing.assert_array_equal(tagged[V2_WIDTH:], np.arange(32))
+
     def test_motionless_diagonal_kickoffs_have_no_slip_angle(self):
         blue = Car(0, 0, (-2048, -2560, 17), (0., 0., 0.), pi / 4, 33.)
         orange = replace(blue, id=1, team=1, pos=(2048, 2560, 17), yaw=-3 * pi / 4)
@@ -37,7 +52,7 @@ class MechanicsTests(TestCase):
         out = replace(rival, id=3, pos=(900, 0, 17), demolished=True)
         frame = Frame(0., me, (mate, rival, out), (900, 0, 100), (0, 160, 0))
         features = observe(frame)
-        self.assertEqual((VERSION, LEGACY_WIDTH, WIDTH, INPUTS), (2, 141, 165, 330))
+        self.assertEqual((VERSION, LEGACY_WIDTH, V2_WIDTH, WIDTH, INPUTS), (3, 141, 165, 197, 394))
         self.assertEqual(features.shape, (WIDTH,))
         extra = features[LEGACY_WIDTH:]
         self.assertEqual(extra[1], 0.)  # straight ahead now
@@ -65,72 +80,187 @@ class MechanicsTests(TestCase):
         np.testing.assert_allclose(observe(mirrored), observe(frame), atol=1e-6)
 
 
+class LegacyAgent(Agent):
+    """Reproduce the original actor and forecast outputs for parity checks."""
+    def __init__(self, width):
+        super().__init__()
+        self.trunk[0] = torch.nn.Linear(2 * width, 256)
+        self.actor = torch.nn.Linear(128, 24)
+        self.future = torch.nn.Linear(128, 9)
+
+    def forward(self, x):
+        hidden = self.trunk(x)
+        return self.actor(hidden).view(-1, 8, 3) + self.prior, self.value(hidden).squeeze(-1), self.future(hidden)
+
+
 class UpgradeTests(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(torch.random.fork_rng(devices=[]))
         torch.random.default_generator.manual_seed(231)
-        self.old = Agent()
-        self.old.trunk[0] = torch.nn.Linear(282, 256)
         # Use distinct, nonzero observations for the two time slices and new columns.
         self.x = torch.randn(5, INPUTS)
-        self.legacy = self.x.reshape(5, 2, WIDTH)[:, :, :141].reshape(5, 282)
+        self.x[:, 56:133:19] = 1.
+        self.x[:, 55:133:19] = 0.
 
-    def assert_extended(self, old, new):
-        current = new.reshape(256, 2, WIDTH)
-        self.assertTrue(torch.equal(current[:, :, :141], old.reshape(256, 2, 141)))
-        self.assertEqual(torch.count_nonzero(current[:, :, 141:]).item(), 0)
+    def prepare(self, version):
+        self.width = {1: 141, 2: 165}[version]
+        self.old = LegacyAgent(self.width)
+        self.legacy = self.x.reshape(5, 2, WIDTH)[:, :, :self.width].reshape(5, 2 * self.width)
+
+    def assert_extended(self, key, old, new):
+        if key == "trunk.0.weight":
+            current = new.reshape(256, 2, WIDTH)
+            self.assertTrue(torch.equal(current[:, :, :self.width], old.reshape(256, 2, self.width)))
+            self.assertEqual(torch.count_nonzero(current[:, :, self.width:]).item(), 0)
+        elif key == "actor.weight":
+            self.assertTrue(torch.equal(new[:, :128], old))
+            self.assertEqual(torch.count_nonzero(new[:, 128:]).item(), 0)
+        else:
+            self.assertTrue(torch.equal(new[:9], old))
+            self.assertEqual(torch.count_nonzero(new[9:]).item(), 0)
+
+    def test_actor_uses_separate_detached_movement_predictions_for_active_cars_only(self):
+        agent = Agent()
+        with torch.no_grad():
+            agent.actor.weight.zero_()
+            agent.actor.weight[:15, 128:].copy_(torch.eye(15))
+            agent.future.weight.zero_()
+            # Different winning classes, including logits requiring stable softmax.
+            agent.future.bias[9:].copy_(torch.tensor([1000., 0., -1., 0., 2., 3., -1., 3., 0.,
+                                                       2., 1., 0., 1., 2., 5.]))
+        self.x[0, 75] = 0.  # Missing second teammate.
+        self.x[0, 112] = 1.  # Demolished second opponent.
+        scores, values, forecast = agent(self.x)
+        self.assertEqual((scores.shape, values.shape, forecast.shape), ((5, 8, 3), (5,), (5, 24)))
+        expected = forecast[:, 9:].detach().reshape(-1, 5, 3).softmax(-1)
+        expected[0, [1, 3]] = 0.
+        actual = (scores - agent.prior).flatten(1)[:, :15].reshape(-1, 5, 3)
+        torch.testing.assert_close(actual, expected)
+        scores[:, 0, 0].sum().backward()
+        self.assertIsNone(agent.future.weight.grad)
+        self.assertIsNone(agent.future.bias.grad)
+        self.assertGreater(agent.actor.weight.grad[:, 128:].abs().sum().item(), 0.)
+        weights = {k: v.numpy() for k, v in agent.state_dict().items()}
+        live = np.stack([logits(weights, row) for row in self.x.numpy()])
+        np.testing.assert_allclose(live, scores.detach().numpy(), atol=1e-6)
+
+    def test_current_motion_prior_accounts_for_heading_speed_and_coincident_positions(self):
+        from neural_live import motion_prior as live_prior
+
+        x = torch.zeros(1, INPUTS)
+        x[0, 9] = .5
+        cars = x[0, 38:133].view(5, 19)
+        cars[:, 18] = 1.
+        cars[:, 3] = torch.tensor([1., -1., 0., 1., 200. / 1150.])
+        cars[2, 4] = 1.  # Crossing the lane.
+        cars[3, 0] = .5  # At the ball.
+        expected = torch.tensor([[3., 0., -4.], [-4., 0., 3.], [-460./120, 0., -460./120],
+                                 [-460./120, 0., -460./120], [50./120, 0., -350./120]])
+        torch.testing.assert_close(motion_prior(x)[0], expected)
+        np.testing.assert_allclose(live_prior(x[0].numpy()), expected.numpy(), atol=1e-6)
+        torch.testing.assert_close(Agent()(x)[2][0, 9:].view(5, 3), expected)
+
+    def test_turning_into_a_challenge_only_redirects_ground_momentum(self):
+        from neural_live import motion_prior as live_prior
+        x = torch.zeros(1, INPUTS)
+        x[0, 9] = .5
+        cars = x[0, 38:133].view(5, 19)
+        cars[:, 18] = 1.
+        cars[:, 4] = 1.
+        cars[:, 14] = torch.tensor([-.6, .6, -.6, .6, 0.])
+        cars[:2, 16] = 1.
+        estimates = motion_prior(x)[0]
+        self.assertEqual(estimates.argmax(-1).tolist(), [0, 2, 1, 1, 1])
+        np.testing.assert_allclose(live_prior(x[0].numpy()), estimates.numpy(), atol=1e-6)
 
     def test_upgrade_keeps_outputs_and_adam_state_and_resumes_learning(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                self.prepare(version)
+                self.check_resume(version)
+
+    def test_mismatched_adam_history_does_not_overwrite_the_original(self):
+        self.prepare(2)
+        path = self.root / "training.pt"
+        optimizer = torch.optim.Adam(self.old.parameters()).state_dict()
+        first = optimizer["param_groups"][0]["params"][0]
+        optimizer["state"][first] = {"exp_avg": torch.zeros(256, 282)}
+        torch.save(dict(version=2, generation=27, agent=self.old.state_dict(), optimizer=optimizer), path)
+        original = path.read_bytes()
+        with self.assertRaises(ValueError):
+            load_tensors(path)
+        self.assertEqual(path.read_bytes(), original)
+
+    def check_resume(self, version):
         optimizer = torch.optim.Adam(self.old.parameters(), amsgrad=True)
-        self.old(self.legacy)[1].square().mean().backward()
+        scores, value, forecast = self.old(self.legacy)
+        (scores[:, :5].sum() + value.square().mean() + forecast.square().mean()).backward()
         optimizer.step()
         path = self.root / "training.pt"
-        torch.save(dict(version=1, generation=27, agent=self.old.state_dict(), optimizer=optimizer.state_dict()), path)
+        torch.save(dict(version=version, generation=27, agent=self.old.state_dict(), optimizer=optimizer.state_dict()), path)
+        original = path.read_bytes()
         record = load_tensors(path)
+        self.assertEqual(path.read_bytes(), original)
         self.assertEqual((record["version"], record["generation"]), (VERSION, 27))
         agent = Agent()
         agent.load_state_dict(record["agent"])
-        self.assert_extended(self.old.trunk[0].weight, agent.trunk[0].weight)
         resumed = torch.optim.Adam(agent.parameters())
         resumed.load_state_dict(record["optimizer"])
-        before = optimizer.state[self.old.trunk[0].weight]
-        after = resumed.state[agent.trunk[0].weight]
-        self.assertEqual(before["step"].item(), after["step"].item())
-        for key in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
-            self.assert_extended(before[key], after[key])
+        for key in ("trunk.0.weight", "actor.weight", "future.weight", "future.bias"):
+            old_param, new_param = self.old.get_parameter(key), agent.get_parameter(key)
+            self.assert_extended(key, old_param, new_param)
+            before, after = optimizer.state[old_param], resumed.state[new_param]
+            self.assertEqual(before["step"].item(), after["step"].item())
+            for name in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                self.assert_extended(key, before[name], after[name])
         with torch.no_grad():
-            torch.testing.assert_close(agent(self.x), self.old(self.legacy))
-        agent(self.x)[1].square().mean().backward()
+            scores, value, forecast = agent(self.x)
+            torch.testing.assert_close((scores, value, forecast[:, :9]), self.old(self.legacy))
+            torch.testing.assert_close(forecast[:, 9:], motion_prior(self.x).flatten(1))
+        scores, value, forecast = agent(self.x)
+        (scores[:, :5].sum() + value.square().mean() + forecast[:, 9:].sum()).backward()
         resumed.step()
         self.assertEqual(after["step"].item(), 2)
-        updated = agent.trunk[0].weight.reshape(256, 2, WIDTH)[:, :, 141:]
+        updated = agent.trunk[0].weight.reshape(256, 2, WIDTH)[:, :, self.width:]
         self.assertTrue((updated.abs().sum((0, 2)) > 0).all())
+        self.assertGreater(agent.actor.weight[:, 128:].abs().sum().item(), 0.)
+        self.assertGreater(agent.future.weight[9:].abs().sum().item(), 0.)
         save_tensors(path, dict(agent=agent.state_dict(), optimizer=resumed.state_dict()))
         self.assertTrue(torch.equal(load_tensors(path)["agent"]["trunk.0.weight"], agent.trunk[0].weight))
 
-    def test_approved_v1_export_keeps_its_logits(self):
-        path = self.root / "approved.npz"
-        tensors = {k: v.numpy() for k, v in self.old.state_dict().items()}
-        np.savez(path, version=np.int64(1), generation=np.int64(7), **tensors)
-        generation, weights = load_approved(path)
-        self.assertEqual(generation, 7)
-        self.assert_extended(self.old.trunk[0].weight, torch.from_numpy(weights["trunk.0.weight"]))
-        expected = self.old(self.legacy)[0].detach().numpy()
-        actual = np.stack([logits(weights, row) for row in self.x.numpy()])
-        np.testing.assert_allclose(actual, expected, atol=1e-6)
+    def test_approved_and_exhibition_exports_keep_their_logits(self):
+        for version in (1, 2):
+            self.prepare(version)
+            tensors = {k: v.numpy() for k, v in self.old.state_dict().items()}
+            expected = self.old(self.legacy)[0].detach().numpy()
+            for name in ("approved.npz", "exhibition.npz", "approved-3.npz"):
+                with self.subTest(version=version, name=name):
+                    path = self.root / name
+                    mode = {"size": np.int64(3)} if name == "approved-3.npz" else {}
+                    np.savez(path, version=np.int64(version), generation=np.int64(7), **mode, **tensors)
+                    generation, weights = load_approved(path)
+                    self.assertEqual(generation, 7)
+                    for key in ("trunk.0.weight", "actor.weight", "future.weight", "future.bias"):
+                        self.assert_extended(key, self.old.get_parameter(key), torch.from_numpy(weights[key]))
+                    actual = np.stack([logits(weights, row) for row in self.x.numpy()])
+                    np.testing.assert_allclose(actual, expected, atol=1e-6)
 
-    def test_reject_unknown_versions_and_v2_weights_claiming_v1(self):
+    def test_reject_unknown_versions_and_mismatched_input_dimensions(self):
         checkpoint, export = self.root / "model.pt", self.root / "approved.npz"
         current = Agent().state_dict()
-        for version in (0, VERSION + 1, 1, True, 1.0):
-            with self.subTest(version=version):
-                # A bool or a float equal to 1 must fail even on a valid v1 model.
-                state = current if type(version) is int else self.old.state_dict()
-                torch.save(dict(version=version, agent=state), checkpoint)
-                with self.assertRaises(ValueError):
-                    load_tensors(checkpoint)
-                np.savez(export, generation=np.int64(8), version=np.asarray(version),
-                         **{k: v.numpy() for k, v in state.items()})
-                with self.assertRaises(ValueError):
-                    load_approved(export)
+        for actual in (1, 2, VERSION):
+            if actual != VERSION:
+                self.prepare(actual)
+            state = current if actual == VERSION else self.old.state_dict()
+            for version in (0, VERSION + 1, 1, 2, VERSION, True, 1.0):
+                if type(version) is int and version == actual:
+                    continue
+                with self.subTest(actual=actual, version=version):
+                    torch.save(dict(version=version, agent=state), checkpoint)
+                    with self.assertRaises(ValueError):
+                        load_tensors(checkpoint)
+                    np.savez(export, generation=np.int64(8), version=np.asarray(version),
+                             **{k: v.numpy() for k, v in state.items()})
+                    with self.assertRaises(ValueError):
+                        load_approved(export)

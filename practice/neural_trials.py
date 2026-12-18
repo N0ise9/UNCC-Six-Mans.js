@@ -11,7 +11,7 @@ from simulation import Simulation
 
 
 SKILLS = ("ground", "aerial", "wall", "recovery", "defense", "kickoff")
-MIN_SEEDS = 8
+MIN_SEEDS = 16
 MIN_OPPONENTS = 2
 MIN_SKILL_TRIALS = 32
 TeamPolicy = Callable[[list[Frame], bool], list[Controls]]
@@ -241,7 +241,7 @@ def _points(pair):
     return sum(1 if d > 0 else .5 if d == 0 else 0 for d in pair)
 
 
-def promotion_gate(matches, skills):
+def promotion_gate(matches, skills, *, legacy=False):
     """Judge one mode on a fixed, independently held-out evaluation batch.
 
     Each opponent maps to [(incumbent_pair, candidate_pair), ...], with
@@ -253,7 +253,7 @@ def promotion_gate(matches, skills):
     if len(matches) < MIN_OPPONENTS:
         reasons.append("Too few opponents")
     n = min((len(rows) for rows in matches.values()), default=0)
-    if n < MIN_SEEDS or any(len(rows) != n for rows in matches.values()):
+    if n < (8 if legacy else MIN_SEEDS) or any(len(rows) != n for rows in matches.values()):
         reasons.append("Incomplete paired matches")
     # Collapse correlated side swaps and repeated opponents to one sign
     # per independent seed. A blowout can't outweigh many narrow losses.
@@ -277,7 +277,10 @@ def promotion_gate(matches, skills):
     differences = better + worse
     # Exact one-sided paired sign test, excluding tied seed groups.
     p = sum(comb(differences, i) for i in range(better, differences + 1)) / (1 << differences)
-    if differences < MIN_SEEDS or p > .01 or sum(deltas) <= 0:
+    # Require a full scheduled batch, not a different result on every
+    # start. Ties still carry no evidence. The exact test needs at least
+    # seven positive differences even when there are no losses.
+    if (legacy and differences < 8) or p > .01 or sum(deltas) <= 0:
         reasons.append("Insufficient evidence of improvement")
     for skill in SKILLS:
         rows = skills.get(skill, ())

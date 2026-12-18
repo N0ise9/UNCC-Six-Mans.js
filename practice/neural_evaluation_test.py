@@ -61,15 +61,15 @@ class AssessmentTests(TestCase):
         with self.assertRaises(InterruptedError):
             evaluation.assess(self.home, lambda: self.skills.call_count == 3)
         report = self.report()
-        self.assertEqual((report["generation"], report["completed"], report["total"]), (2, 191, 192))
+        self.assertEqual((report["generation"], report["completed"], report["total"]), (2, 480, 480))
         self.assertFalse(report["passed"])
         self.assertEqual(len(json.loads(self.progress.read_text())["skills"]), 3)
         self.assertTrue(evaluation.assess(self.home))
-        self.assertEqual(self.games.call_count, 192)
+        self.assertEqual(self.games.call_count, 480)
         self.assertEqual(self.skills.call_count, 1152)
         self.teacher.assert_called_once()
         self.assertEqual(self.games.call_args_list[24].kwargs["scene"], row)
-        for start in range(0, 192, 4):
+        for start in range(0, 384, 4):
             calls = self.games.call_args_list[start:start + 4]
             self.assertEqual(len({call.args[1] for call in calls}), 1)
             self.assertGreater(calls[0].args[1], 2**63)
@@ -79,14 +79,17 @@ class AssessmentTests(TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual(report["completed"], report["total"])
         for stats in report["modes"]:
-            self.assertEqual((stats["wins"], stats["goalsFor"], stats["goalsAgainst"]), (32, 48, 0))
+            self.assertEqual((stats["wins"], stats["goalsFor"], stats["goalsAgainst"]), (64, 96, 0))
         for stats in report["baseline"]:
-            self.assertEqual((stats["wins"], stats["draws"], stats["losses"]), (0, 32, 0))
+            self.assertEqual((stats["wins"], stats["draws"], stats["losses"]), (0, 64, 0))
+        for stats in report["direct"]:
+            self.assertEqual((stats["wins"], stats["losses"]), (32, 0))
         self.assertEqual(json.loads((self.root / "last-result.json").read_bytes()), report)
-        self.assertTrue(evaluation._same(self.champion, first))
+        self.assertFalse(self.champion.exists())
+        self.assertEqual(evaluation.mode_champions(self.root), {"1": 2, "2": 2, "3": 2})
         self.assertTrue(evaluation._same(self.root / "champions" / "2.pt", first))
         proof = self.root / "champions" / "2.json"
-        self.assertEqual(report["championSha256"], sha256(self.champion.read_bytes()).hexdigest())
+        self.assertEqual(report["championSha256"], sha256(proof.with_suffix(".pt").read_bytes()).hexdigest())
         self.assertEqual(json.loads(proof.read_bytes()), report)
         self.assertTrue(all(gate["accepted"] for gate in report["checks"]))
         self.assertFalse(self.progress.exists())
@@ -119,12 +122,65 @@ class AssessmentTests(TestCase):
         self.assertFalse(self.report()["passed"])
         self.assertEqual(self.champion.read_bytes(), saved)
         self.assertFalse(evaluation.assess(self.home))
-        self.assertEqual(self.games.call_count, 192)
+        self.assertEqual(self.games.call_count, 480)
 
-    def test_all_modes_and_skills_required_and_archive_immutable(self):
+    def test_direct_play_breaks_saturated_ties_and_guards_against_head_to_head_losses(self):
+        # Both controllers beat all the reference opponents. Only direct
+        # games differ. The seed groups still have just 16 observations.
+        state = {"version": 2, "skills": [True] * len(evaluation.DRILLS), "games": []}
+        for size, style, _, _, _ in evaluation.GAMES:
+            state["games"].append([2, size] if style == "direct" else [4, 1])
+        win, tie, loss = evaluation._gates(state)
+        self.assertTrue(win["accepted"])
+        self.assertEqual(win["better"], 16)
+        self.assertEqual(tie["tied"], 16)
+        self.assertFalse(tie["accepted"])
+        self.assertIn("Regression against direct", loss["reasons"])
+
+    def test_recover_partial_index_publication_and_reject_receipt_changes(self):
+        data = self.record(75)
+        state = {"version": 2, "generation": 75, "incumbent": None, "incumbents": {},
+                 "skills": [True] * len(evaluation.DRILLS),
+                 "games": [[int(new and size == 3), 0] for size, _, _, new, _ in evaluation.GAMES]}
+        def interrupted(path, value):
+            if path.name == "last-result.json":
+                raise PermissionError
+            save_snapshot(path, value)
+        with patch.object(evaluation, "save_snapshot", side_effect=interrupted), self.assertRaises(PermissionError):
+            evaluation._finish(self.root, state, data, lambda: False)
+        self.assertEqual(evaluation.mode_champions(self.root), {"3": 75})
+        evaluation._finish(self.root, state, data, lambda: False)
+        proof = self.root / "champions" / "75.json"
+        save_snapshot(proof, self.report() | {"approvedModes": [1, 3]})
+        with self.assertRaises(ValueError):
+            evaluation.approved_checkpoint(self.root, 3, 75)
+
+    def test_partial_approval_next_baseline_and_skill_protection(self):
+        self.record(25)
+        self.games.side_effect = lambda size, *a, **kw: win(size, *a, **kw) if size != 3 else (0, 0)
+        self.skills.side_effect = lambda size, seed, slot, skill, team, *a, **kw: not (
+            size == 2 and isinstance(team, NeuralTeam) and skill == "defense")
+        self.assertTrue(evaluation.assess(self.home))
+        self.assertFalse(self.report()["passed"])
+        self.assertEqual(self.report()["approvedModes"], [1])
+        self.assertEqual(evaluation.mode_champions(self.root), {"1": 25})
+        self.assertEqual(evaluation.approved_checkpoint(self.root, 1, 25)[0]["generation"], 25)
+        with self.assertRaises(ValueError):
+            evaluation.approved_checkpoint(self.root, 2, 25)
+        self.record(50)
+        self.games.reset_mock()
+        self.games.side_effect = win
+        self.skills.side_effect = None
+        self.assertTrue(evaluation.assess(self.home))
+        self.assertIsInstance(self.games.call_args_list[0].args[2], NeuralTeam)
+        self.assertIsInstance(self.games.call_args_list[4].args[2], ScriptedTeam)
+        self.assertEqual(evaluation.mode_champions(self.root), {"1": 25, "2": 50, "3": 50})
+        self.assertFalse(self.champion.exists())
+
+    def test_legacy_all_modes_and_skills_required_and_archive_immutable(self):
         data = self.record(25)
-        state = {"generation": 25, "incumbent": None, "skills": [True] * len(evaluation.DRILLS),
-                 "games": [[int(new), 0] for _, _, _, new, _ in evaluation.GAMES]}
+        state = {"version": 1, "generation": 25, "incumbent": None, "skills": [True] * len(evaluation.DRILLS),
+                 "games": [[int(new), 0] for _, _, _, new, _ in evaluation.LEGACY_GAMES]}
         state["skills"][5] = False
         evaluation._finish(self.root, state, data, lambda: False)
         self.assertFalse(self.report()["passed"])
@@ -139,8 +195,8 @@ class AssessmentTests(TestCase):
 
     def test_interruption_after_champion_write_recovers_missing_receipt_once(self):
         data = self.record(25)
-        state = {"generation": 25, "incumbent": None, "skills": [True] * len(evaluation.DRILLS),
-                 "games": [[int(new), 0] for _, _, _, new, _ in evaluation.GAMES]}
+        state = {"version": 1, "generation": 25, "incumbent": None, "skills": [True] * len(evaluation.DRILLS),
+                 "games": [[int(new), 0] for _, _, _, new, _ in evaluation.LEGACY_GAMES]}
         with patch.object(evaluation, "save_snapshot", side_effect=PermissionError), self.assertRaises(PermissionError):
             evaluation._finish(self.root, state, data, lambda: False)
         saved = self.champion.read_bytes()

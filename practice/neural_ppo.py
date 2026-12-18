@@ -100,9 +100,38 @@ def optimize(agent, optimizer, loss):
 
 
 def replay_loss(logits, targets, forecast, future):
-    # Forecasting uses only past/current observations at inference. The
-    # next quarter second is a training target, never a policy input.
-    return imitation_loss(logits, targets) + .4 * F.smooth_l1_loss(forecast, future)
+    # The policy sees predicted movement probabilities, never future labels.
+    # Preserve the original quarter-second velocity supervision separately.
+    motion = F.smooth_l1_loss(forecast[:, :9], future[:, :9])
+    intent = imitation_loss(forecast[:, 9:].reshape(-1, 5, 3), future[:, 9:].long())
+    return imitation_loss(logits, targets) + .4 * motion + .55 * intent
+
+
+@torch.inference_mode()
+def intent_accuracy(agent, data, device):
+    """Score every labelled other-car slot once per held-out observation."""
+    sample = data.intent_check()
+    if sample is None:
+        return None
+    x, future = sample
+    actual = future[:, 9:]
+    forecasts = agent(torch.as_tensor(x, device=device))[2]
+    predicted = forecasts[:, 9:].reshape(-1, 5, 3).argmax(-1).cpu().numpy()
+    # Compare with assuming each car just keeps driving at its current
+    # velocity for 0.5 s. Positions and velocities use the observer's team axes.
+    cars = x[:, 38:133].reshape(-1, 5, 19)
+    delta = cars[:, :, 3:6] * (2300 * .5)
+    toward = x[:, None, 9:12] - cars[:, :, :3]
+    projected = (delta * toward).sum(-1) / np.maximum(1 / 5200, np.linalg.norm(toward, axis=-1))
+    threshold = np.maximum(150., .4 * np.linalg.norm(delta, axis=-1))
+    baseline = np.where(projected >= threshold, 0, np.where(projected <= -threshold, 2, 1))
+    results = {}
+    for name, slots in (("teammates", slice(0, 2)), ("opponents", slice(2, 5))):
+        known = actual[:, slots] >= 0
+        results[name] = dict(samples=int(known.sum()),
+                             correct=int(((predicted[:, slots] == actual[:, slots]) & known).sum()),
+                             baseline=int(((baseline[:, slots] == actual[:, slots]) & known).sum()))
+    return results
 
 
 def warm_start(agent, optimizer, data, rng, device, check, batches=48):

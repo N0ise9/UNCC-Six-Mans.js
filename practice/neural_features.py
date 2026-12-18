@@ -4,23 +4,44 @@ from math import atan2, cos, hypot, pi, sin
 import numpy as np
 
 from arena import Controls, Frame
+from neural_pressure import awareness
 
 CHANNELS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handbrake")
 # Score, clock, kickoff, roster, flip availability, ball, six cars and the
 # nearest small and large pad. Masks distinguish unknowns from observed zeros.
 LEGACY_WIDTH = 9 + 10 + 6 * 19 + 8
-WIDTH = LEGACY_WIDTH + 24
+V2_WIDTH = LEGACY_WIDTH + 24
+WIDTH = V2_WIDTH + 32
 INPUTS = 2 * WIDTH
-VERSION = 2
+VERSION = 3
+FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, VERSION: WIDTH}
+# Five other-car slots follow the learner. Use the current frame's final
+# two flags in each 19-value slot, in teammate then rival order.
+DEMOLISHED = slice(38 + 17, 133, 19)
+PRESENT = slice(38 + 18, 133, 19)
+ACTOR_INPUTS = 128 + 5 * 3
+FORECASTS = 9 + 5 * 3
 
 
-def expand_inputs(matrix):
-    """Preserve both time slices when upgrading an existing input projection."""
-    if matrix.shape != (256, LEGACY_WIDTH * 2):
-        raise ValueError("Invalid legacy input layer")
-    result = np.zeros((256, INPUTS), dtype=matrix.dtype)
-    result[:, :LEGACY_WIDTH] = matrix[:, :LEGACY_WIDTH]
-    result[:, WIDTH:WIDTH + LEGACY_WIDTH] = matrix[:, LEGACY_WIDTH:]
+def projection_shapes(version):
+    """The only tensors that changed dimensions across controller formats."""
+    width = FRAME_WIDTHS[version]
+    forecasts = FORECASTS if version == VERSION else 9
+    return {"trunk.0.weight": (256, 2 * width),
+            "actor.weight": (24, ACTOR_INPUTS if version == VERSION else 128),
+            "future.weight": (forecasts, 128), "future.bias": (forecasts,)}
+
+
+def expand_projection(key, matrix, version):
+    """Zero-initialize new weights and moments while preserving both time slices."""
+    if matrix.shape != projection_shapes(version)[key]:
+        raise ValueError("Invalid legacy projection")
+    result = np.zeros(projection_shapes(VERSION)[key], dtype=matrix.dtype)
+    if key == "trunk.0.weight":
+        width = FRAME_WIDTHS[version]
+        result.reshape(256, 2, WIDTH)[:, :, :width] = matrix.reshape(256, 2, width)
+    else:
+        result[tuple(slice(n) for n in matrix.shape)] = matrix
     return result
 
 
@@ -120,6 +141,7 @@ def observe(frame: Frame):
         else:
             data.extend((0, 0, 0, 0))
     data.extend(mechanics(frame, mates, rivals))
+    data.extend(awareness(frame, mates, rivals))
     return np.asarray(data, dtype=np.float32)
 
 

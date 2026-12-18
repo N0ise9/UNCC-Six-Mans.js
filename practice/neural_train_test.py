@@ -8,11 +8,11 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from neural_evaluation import DRILLS, GAMES, _finish
+from neural_evaluation import DRILLS, GAMES, LEGACY_GAMES, _finish
 from neural_features import INPUTS, labels
 from neural_live import load_approved, logits
 from neural_model import Agent, imitation_loss, log_probs, save_tensors
-from neural_ppo import Rollout, advantages, combine, learn, replay_loss
+from neural_ppo import Rollout, advantages, combine, intent_accuracy, learn, replay_loss
 from neural_rollouts import partition, worker_limit
 from neural_train import Trainer, export_champion, export_exhibition
 from policy import save_snapshot
@@ -45,7 +45,7 @@ class TrainingTests(TestCase):
         self.assertEqual(trainer.counts["steps"], 72)
         self.assertEqual(trainer.counts["calibration_updates"], 180)
         status = json.loads((self.root / "status.json").read_bytes())
-        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (4, 1))
+        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (5, 1))
         self.assertEqual(len(status["drills"]), 76)
         self.assertGreater(trainer.counts["updates"], 0)
         self.assertTrue((self.root / "candidate.pt").exists())
@@ -120,7 +120,7 @@ class TrainingTests(TestCase):
         x, replay = torch.randn(5, INPUTS), torch.randn(128, INPUTS)
         actions = torch.zeros(5, 8, dtype=torch.int64)
         targets = torch.zeros(128, 8, dtype=torch.int64)
-        future = torch.randn(128, 9)
+        future = torch.cat((torch.randn(128, 9), torch.randint(-1, 3, (128, 5)).float()), dim=1)
         with torch.no_grad():
             logits, values, forecasts = agent(torch.cat([x, replay]))
             policy, state, _ = agent(x)
@@ -152,6 +152,27 @@ class TrainingTests(TestCase):
         self.assertEqual(torch.count_nonzero(scores.grad[target < 0]), 0)
         self.assertGreater(torch.count_nonzero(scores.grad[target >= 0]), 0)
         self.assertEqual(imitation_loss(scores, torch.full_like(target, -1)).item(), 0.)
+
+    def test_other_car_supervision_masks_missing_labels_and_has_independent_metrics(self):
+        from unittest.mock import Mock
+        labels = torch.full((1, 8), -1, dtype=torch.long)
+        future = torch.zeros(1, 14)
+        future[0, 9:] = torch.tensor([0, -1, 2, 1, -1])
+        logits = torch.zeros(1, 8, 3)
+        forecast = torch.zeros(1, 24, requires_grad=True)
+        replay_loss(logits, labels, forecast, future).backward()
+        self.assertEqual(forecast.grad[:, 9:].reshape(5, 3).abs().sum(-1).gt(0).tolist(),
+                         [True, False, True, True, False])
+        data = Mock()
+        x = np.zeros((1, INPUTS), np.float32)
+        x[0, 9] = .5
+        x[0, 41] = .6
+        x[0, 79] = -.6
+        data.intent_check.return_value = x, future.numpy()
+        agent = Mock(return_value=(None, None, forecast.detach()))
+        self.assertEqual(intent_accuracy(agent, data, "cpu"),
+                         {"teammates": dict(samples=1, correct=1, baseline=1),
+                          "opponents": dict(samples=2, correct=0, baseline=2)})
 
     def test_exhibition_export_is_separate_and_preserves_existing_calibration(self):
         model = Agent()
@@ -193,11 +214,32 @@ class TrainingTests(TestCase):
         self.assertEqual(load_approved(path)[0], 25)
         self.assertTrue((self.root / "opponents" / "2.pt").exists())
 
+    def test_partial_export_bound_to_approved_mode_and_intact_archive(self):
+        trainer = Trainer(self.home, "cpu", lambda: False, fields=3, horizon=8)
+        self.addCleanup(trainer.rollouts.close)
+        candidate = {"agent": Agent().state_dict(), "generation": 42}
+        state = {"version": 2, "generation": 42, "incumbent": None, "incumbents": {},
+                 "skills": [True] * len(DRILLS),
+                 "games": [[int(new and size == 2), 0] for size, _, _, new, _ in GAMES]}
+        _finish(self.root, state, candidate, lambda: False)
+        receipt = self.root / "champions" / "42.json"
+        good = json.loads(receipt.read_bytes())
+        for change in ({"championSha256": "bad"}, {"approvedModes": [1, 2]}, {"completed": 192}, {"skillTrials": 1}):
+            save_snapshot(receipt, good | change)
+            trainer.publish_modes()
+            self.assertEqual(trainer.approved_modes, {})
+        save_snapshot(receipt, good)
+        trainer.publish_modes()
+        self.assertEqual(trainer.approved_modes, {"2": 42})
+        self.assertEqual(load_approved(self.root / "approved-2.npz")[0], 42)
+        self.assertFalse((self.root / "approved-1.npz").exists())
+        self.assertFalse((self.root / "approved.npz").exists())
+
     def test_export_requires_intact_approved_results_for_each_mode_and_identical_weights(self):
         agent = Agent().eval()
         candidate = {"agent": agent.state_dict(), "generation": 42}
-        state = {"generation": 42, "incumbent": None, "skills": [True] * len(DRILLS),
-                 "games": [[int(new), 0] for _, _, _, new, _ in GAMES]}
+        state = {"version": 1, "generation": 42, "incumbent": None, "skills": [True] * len(DRILLS),
+                 "games": [[int(new), 0] for _, _, _, new, _ in LEGACY_GAMES]}
         _finish(self.root, state, candidate, lambda: False)
         receipt = self.root / "champions" / "42.json"
         good = json.loads(receipt.read_bytes())

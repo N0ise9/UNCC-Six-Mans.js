@@ -9,55 +9,89 @@ from zipfile import ZIP_STORED, ZipFile
 
 import numpy as np
 
-from neural_features import INPUTS, LEGACY_WIDTH, VERSION, commands, expand_inputs, observe
+from neural_features import (ACTOR_INPUTS, DEMOLISHED, FORECASTS, FRAME_WIDTHS, INPUTS, PRESENT,
+                             VERSION, commands, expand_projection, observe, projection_shapes)
 
 
-# Match neural_model.Agent, including unused training heads. No unrecognized
+# Match neural_model.Agent, including its training-only value head. No unrecognized
 # tensors, compressed members, pickles or allocations from unchecked shapes.
 SHAPES = {"version": (), "generation": (), "prior": (8, 3)}
 for _prefix, _shape in (
         ("trunk.0", (256, INPUTS)), ("trunk.1", (256,)), ("trunk.3", (192, 256)),
-        ("trunk.5", (128, 192)), ("actor", (24, 128)), ("value", (1, 128)), ("future", (9, 128))):
+        ("trunk.5", (128, 192)), ("actor", (24, ACTOR_INPUTS)), ("value", (1, 128)), ("future", (FORECASTS, 128))):
     SHAPES[_prefix + ".weight"] = _shape
     SHAPES[_prefix + ".bias"] = _shape[:1]
 
 
-def load_approved(path):
+MODE_FILES = {size: f"approved-{size}.npz" for size in (1, 2, 3)}
+
+
+def load_approved(path, size=None):
+    # Validate the embedded team size even if someone renamed a valid export.
+    # The trainer supplies it explicitly while verifying a temporary file.
+    named_size = next((n for n, name in MODE_FILES.items() if path.name == name), None)
+    if size is None:
+        size = named_size
+    elif type(size) is not int or size not in MODE_FILES or named_size not in (None, size):
+        raise ValueError("Invalid controller mode")
+    shapes = SHAPES if size is None else {**SHAPES, "size": ()}
     with path.open("rb") as file:
         raw = file.read(800_001)
     if not 0 < len(raw) <= 800_000:
         raise ValueError("Invalid controller size")
     weights = {}
+    projections = {}
     with ZipFile(BytesIO(raw)) as archive:
-        if sorted(archive.namelist()) != sorted(key + ".npy" for key in SHAPES):
+        if sorted(archive.namelist()) != sorted(key + ".npy" for key in shapes):
             raise ValueError("Invalid controller tensors")
-        for key, shape in SHAPES.items():
-            if key == "trunk.0.weight" and int(weights["version"]) == 1:
-                shape = (256, 2 * LEGACY_WIDTH)
+        for key, shape in shapes.items():
+            shape = projections.get(key, shape)
             dtype = np.dtype(np.float32 if shape else np.int64)
-            size = prod(shape) * dtype.itemsize
+            byte_count = prod(shape) * dtype.itemsize
             member = archive.getinfo(key + ".npy")
             if (member.compress_type != ZIP_STORED or member.compress_size != member.file_size
-                    or not size < member.file_size <= size + 512):
+                    or not byte_count < member.file_size <= byte_count + 512):
                 raise ValueError("Invalid tensor size")
             data = BytesIO(archive.read(member))
             if np.lib.format.read_magic(data) != (1, 0):
                 raise ValueError("Unexpected tensor format")
             dims, _, kind = np.lib.format.read_array_header_1_0(data, max_header_size=512)
-            if dims != shape or kind != dtype or data.tell() + size != member.file_size:
+            if dims != shape or kind != dtype or data.tell() + byte_count != member.file_size:
                 raise ValueError("Invalid controller tensor")
             data.seek(0)
             tensor = np.load(data, allow_pickle=False, max_header_size=512)
             if not np.isfinite(tensor).all():
                 raise ValueError("Nonfinite controller tensor")
+            if key == "version":
+                if int(tensor) not in FRAME_WIDTHS:
+                    raise ValueError("Invalid controller version")
+                projections = projection_shapes(int(tensor))
             weights[key] = tensor
     generation = int(weights.pop("generation"))
     version = int(weights.pop("version"))
-    if version not in (1, VERSION) or not 1 <= generation < 2**53:
-        raise ValueError("Invalid controller version")
-    if version == 1:
-        weights["trunk.0.weight"] = expand_inputs(weights["trunk.0.weight"])
+    if size is not None and int(weights.pop("size")) != size:
+        raise ValueError("Controller belongs to a different mode")
+    if not 1 <= generation < 2**53:
+        raise ValueError("Invalid controller generation")
+    if version != VERSION:
+        for key in projections:
+            weights[key] = expand_projection(key, weights[key], version)
     return generation, weights
+
+
+def motion_prior(inputs):
+    """Match neural_model.motion_prior without loading torch in the game."""
+    cars = inputs[38:133].reshape(5, 19)
+    angle = cars[:, 14] * (6 * .20) * cars[:, 16]
+    c, s = np.cos(angle), np.sin(angle)
+    vx, vy, vz = cars[:, 3:6].T
+    delta = np.stack((vx * c - vy * s, vx * s + vy * c, vz), -1) * (2300 * .5)
+    toward = inputs[9:12] - cars[:, :3]
+    gap = np.maximum(1 / 5200, np.linalg.norm(toward, axis=-1))
+    projected = (delta * toward).sum(-1) / gap
+    threshold = np.maximum(150., .4 * np.linalg.norm(delta, axis=-1))
+    scores = np.stack((projected - threshold, np.zeros_like(projected), -projected - threshold), -1)
+    return np.clip(scores / 120, -4., 3.)
 
 
 def logits(weights, inputs):
@@ -76,7 +110,13 @@ def logits(weights, inputs):
         x = silu(x * weights["trunk.1.weight"] + weights["trunk.1.bias"])
         x = silu(linear("trunk.3", x))
         x = silu(linear("trunk.5", x))
-        result = linear("actor", x).reshape(8, 3) + weights["prior"]
+        active = (inputs[PRESENT] == 1) & (inputs[DEMOLISHED] == 0)
+        movement = linear("future", x)[9:].reshape(5, 3) + motion_prior(inputs)
+        movement = np.exp(movement - movement.max(axis=1, keepdims=True))
+        movement /= movement.sum(axis=1, keepdims=True)
+        movement[~active] = 0
+        policy = linear("actor", np.concatenate((x, movement.ravel())))
+        result = policy.reshape(8, 3) + weights["prior"]
     if not np.isfinite(result).all():
         raise ValueError("Nonfinite controller output")
     return result
@@ -122,26 +162,34 @@ class Approved:
     def __init__(self, live):
         self.live = live
         self.folder = live.path.parent / "neural"
-        self.path = self.folder / "approved.npz"
         self.exhibition = Exhibition(self.folder)
         self.stamp = self.model = None
+        self.size = None
         self.scores, self.joined = None, set()
         self.seats = {}
         self.reported = None
         self.report_at = None
 
-    def select(self, seat, frame):
+    def select(self, seat, frame, size):
         # The trainer could publish between two cars' kickoff packets. Pin
         # one selection (including fallback) for all seats in the same play.
-        if self.scores == frame.scores and seat not in self.joined and frame.time >= self.started - 0.5:
+        if (self.size == size and self.scores == frame.scores and seat not in self.joined
+                and frame.time >= self.started - 0.5):
             self.joined.add(seat)
             return self.selection
+        self.size = size
         self.scores, self.started, self.joined = frame.scores, frame.time, {seat}
         try:
-            stat = self.path.stat()
-            stamp = stat.st_ino, stat.st_mtime_ns, stat.st_size
+            path = self.folder / MODE_FILES[size]
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                # A pre-upgrade global approval already passed all modes.
+                path = self.folder / "approved.npz"
+                stat = path.stat()
+            stamp = path, stat.st_ino, stat.st_mtime_ns, stat.st_size
             if stamp != self.stamp:
-                model = load_approved(self.path)
+                model = load_approved(path)
                 self.model, self.stamp = model, stamp
             self.selection = self.model
         except Exception:
@@ -154,19 +202,27 @@ class Approved:
         if generation is None:
             self.seats.pop(seat, None)
         else:
-            self.seats[seat] = generation
+            self.seats[seat] = (seat.size if seat.trial is None else None, generation)
         generations = set(self.seats.values())
-        current = next(iter(generations)) if len(generations) == 1 else None
+        current = next(iter(generations)) if len(generations) == 1 else (None, None)
         if (self.report_at is not None and self.reported == current
                 and -0.5 <= now - self.report_at < 1):
             return
         self.report_at, self.reported = now, current
         if self.live.telemetry:
+            size, generation = current
             trial = self.exhibition.receipt()
             self.live.telemetry._queue(self.folder / "live.json", {
-                "version": 1, "pid": os.getpid(), "generation": current, "updated": time_ns() // 1_000_000,
+                "version": 1, "pid": os.getpid(), "generation": generation, "updated": time_ns() // 1_000_000,
+                **({"size": size} if size is not None and not trial else {}),
                 **({"exhibition": trial} if trial else {}),
             })
+
+
+def balanced_size(cars):
+    size = len(cars) // 2
+    if len(cars) in (2, 4, 6) and all(sum(c.team == t for c in cars) == size for t in (0, 1)):
+        return size
 
 
 class NeuralSeat:
@@ -176,7 +232,7 @@ class NeuralSeat:
         if not hasattr(live, "approved"):
             live.approved = Approved(live)
         self.approved = live.approved
-        self.model = None
+        self.model = self.size = None
         self.boundary = True
         self.trial = None
         self.reset()
@@ -192,16 +248,20 @@ class NeuralSeat:
             self.trial = exhibition.model
             self.reset(boundary=True)
         if self.boundary:
-            if self.trial is not None:
+            self.size = balanced_size((frame.me, *frame.others))
+            if self.size is None:
+                self.model = None
+            elif self.trial is not None:
                 self.model = self.trial if player_id in exhibition.selected else None
             else:
-                self.model = self.approved.select(self, frame)
+                self.model = self.approved.select(self, frame, self.size)
             self.boundary = False
-        if self.model is None:
-            return None
-        cars = (frame.me, *frame.others)
-        if len(cars) not in (2, 4, 6) or any(sum(c.team == t for c in cars) != len(cars)//2 for t in (0, 1)):
+        elif self.model is not None and self.size != balanced_size((frame.me, *frame.others)):
+            # A player can join mid-play. Never run weights for the wrong
+            # lineup, even for a held command between two inference ticks.
             self.model = None
+            self.reset()
+        if self.model is None:
             return None
         self.touched |= frame.touched
         if self.due is not None and frame.time + 0.0001 < self.due:

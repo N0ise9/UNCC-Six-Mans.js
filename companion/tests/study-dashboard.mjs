@@ -94,6 +94,8 @@ function fixture(before, after, fastRevision) {
               generation: 12,
               cars: Array.from({ length: 6 }, (_, i) => ({ number: i + 1, team: i % 2, neural: i < 3 })),
             },
+          } : revision === 14 ? {
+            size: 2, generation: 13, updated: at + revision * 30000,
           } : [7, 9, 10, 11].includes(revision) ? {
             generation: revision === 7 ? 4 : revision === 11 ? null : 6, updated: at + revision * 30000,
           } : null,
@@ -102,7 +104,8 @@ function fixture(before, after, fastRevision) {
             phase: paused ? "paused" : ({ 2: "warming", 4: "testing", 8: "error", 10: "paused", 11: "waiting" })[revision] ?? "learning",
             rate: 1025, generation: revision, steps: 5432100, episodes: 972, updates: 838,
             imitation: 1456300, teacher: 798300, clips: 272, heldClips: 42, validation: revision === 2 ? null : 0.73,
-            champion: revision >= 6 ? 6 : null,
+            champion: revision === 14 ? null : revision >= 6 ? 6 : null,
+            ...(revision === 14 && { champions: { 1: 8, 2: 13 } }),
             ...(revision === 5 && { timing: { rolloutMs: 310, updateMs: 545, totalMs: 900, workers: 1 } }),
             ...(revision === 6 && { timing: { rolloutMs: 1700, updateMs: 230, totalMs: 2000, workers: 8 } }),
             ...(revision === 10 && { timing: { rolloutMs: 70, updateMs: 100, totalMs: 580, workers: 12 } }),
@@ -112,7 +115,12 @@ function fixture(before, after, fastRevision) {
               steps: 983040, lessons: 247, batchSize: 4096, horizonMs: 1250, elapsedMs: 24.3 } }),
             ...(revision === 9 && { teamSteps: 0, gpuTeam: { active: true, worlds: 0, elapsedMs: 0 } }),
             ...(revision === 9 && { gpuPractice: { active: true, branches: 0, batches: 0, elapsedMs: 0 } }),
-            ...(revision === 10 && { previous: { generation: 8, passed: false } }),
+            ...(revision === 10 && { previous: { generation: 8, passed: false, direct: [1, 2, 3].map(size =>
+              ({ size, wins: 5, losses: 7, draws: 4, goalsFor: 27, goalsAgainst: 36 })) } }),
+            ...(revision === 10 && { intent: {
+              teammates: { samples: 20, correct: 16, baseline: 13 },
+              opponents: { samples: 40, correct: 22, baseline: 24 },
+            } }),
             ...([6, 10].includes(revision) && { drills: [
               "air_dribble", "flip_reset", "double_touch", "triple_touch", "quad_touch", "backboard", "demo",
               "avoid_demo", "fake", "reaction", "trajectory", "positioning", "control", "ground_dribble",
@@ -154,6 +162,10 @@ function fixture(before, after, fastRevision) {
               ...(revision >= 6 && { baseline: [1, 2, 3].map(size => ({
                 size, wins: 3, losses: 4, draws: 2, goalsFor: 8, goalsAgainst: 9,
               })) }),
+              ...(revision === 14 && { generation: 13, passed: false, approvedModes: [2],
+                direct: [1, 2, 3].map(size => ({
+                  size, wins: 5 + size, losses: 7 - size, draws: 4, goalsFor: 37, goalsAgainst: 28,
+                })) }),
               modes: (revision === 4 ? [1] : [1, 2, 3]).map(size => ({
                 size, wins: revision === 5 ? 2 : 6, losses: revision === 5 ? 6 : 2, draws: 1, goalsFor: 10, goalsAgainst: 7,
               })),
@@ -498,6 +510,12 @@ async function verify(firstVisit) {
         "Skill assessment progress missing on mobile");
       check(visible("aiNeuralPrevious") && byId("aiNeuralPrevious").textContent.includes("Gen 8 did not pass"),
         "Last decision disappeared during the next assessment");
+      check(visible("aiNeuralDirect") && byId("aiNeuralDirect").textContent.includes("Head-to-head · Gen 8"),
+        "Last direct result disappeared while a new test was starting");
+      const forecasts = [...byId("aiNeuralMovement").querySelectorAll("tbody tr")].map(row =>
+        [...row.cells].map(cell => cell.textContent).join("|"));
+      check(visible("aiNeuralMovement") && forecasts.join("/") === "Teammates|20|80%|65%/Opponents|40|55%|60%",
+        "Movement accuracy mixed up teammates, opponents or constant-velocity baseline");
       check(byId("aiNeuralRevision").textContent.includes("Training rules v2 · Starting with Gen 9") &&
         byId("aiNeuralRevision").textContent.includes("Gen 8 used earlier rules."), "Previous skill scores credited to new rules");
       check(byId("aiNeuralAssessedTitle").textContent.includes("Gen 8") && byId("aiNeuralSkillMode").value === "2" &&
@@ -513,6 +531,8 @@ async function verify(firstVisit) {
       check(byId("aiNeuralLive").textContent.includes("No active neural model") &&
         byId("aiNeuralHandoff").textContent.includes("next kickoff"), "Bridge without an active model missed handoff guidance");
       check(!visible("aiNeuralPrevious"), "Stale preceding assessment");
+      check(!visible("aiNeuralDirect") && !byId("aiNeuralDirect").children.length, "Stale direct games in a legacy report");
+      check(!visible("aiNeuralMovement") && !byId("aiNeuralMovement").children.length, "Stale movement forecast in a legacy report");
       check(byId("aiStatus").textContent === "Latest simulation loaded", "Mobile model receipt missing");
       byId("aiBuildDetails").open = true;
       check(byId("aiBuildRows").querySelectorAll("tbody tr").length === 7, "Missing mobile version details");
@@ -535,6 +555,15 @@ async function verify(firstVisit) {
       check(visible("aiExhibition") && roster.querySelectorAll(".row").length === 6, "Replay cleared assignments");
       window.fastRevision = 14;
       await until(() => !visible("aiExhibition") && !roster.children.length, "Stale exhibition after normal play resumed");
+      check([...byId("aiNeuralApproved").children].map(el => el.textContent).join("|") ===
+        "1v1 approved · Gen 8|2v2 approved · Gen 13|3v3 · Rule-based", "Per-mode readiness was not kept separate");
+      check(byId("aiNeuralLive").textContent.includes("Driving 2v2 · Gen 13") &&
+        byId("aiNeuralHandoff").textContent.includes("latest approved"), "Wrong live mode or approved generation");
+      check(byId("aiNeuralTotals").textContent.includes("Passed 2v2") &&
+        byId("aiNeuralDirect").textContent.includes("Head-to-head · Gen 13") &&
+        byId("aiNeuralDirect").querySelectorAll("tbody tr").length === 3 &&
+        byId("aiNeuralModes").querySelectorAll("tbody tr").length === 6, "Mode result and head-to-head games were mixed");
+      layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();
       await until(() => visible("overview"), "No return to overview");

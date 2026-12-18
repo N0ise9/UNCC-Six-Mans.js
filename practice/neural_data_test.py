@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from arena import Car, Frame
-from neural_data import ReplayData, held_scenes
+from neural_data import ReplayData, _movement, held_scenes
 from neural_features import INPUTS, WIDTH, observe
 from scenes import valid_scene
 
@@ -43,10 +43,11 @@ class ReplayDataTests(TestCase):
             self.write([recording(slot=slot)], [])
             data = ReplayData(self.path)
             x, y, future = data.sample(4, self.rng)
-            self.assertEqual((x.shape, y.shape, future.shape), ((4, INPUTS), (4, 8), (4, 9)))
+            self.assertEqual((x.shape, y.shape, future.shape), ((4, INPUTS), (4, 8), (4, 14)))
             self.assertEqual((x.dtype, y.dtype, future.dtype), (np.float32, np.int64, np.float32))
             np.testing.assert_array_equal(y[0], [2, 0, -1, -1, -1, 1, 0, -1])
-            np.testing.assert_allclose(future[0], [0.5 * direction, -0.25 * direction, 0.1] * 3)
+            np.testing.assert_allclose(future[0, :9], [0.5 * direction, -0.25 * direction, 0.1] * 3)
+            np.testing.assert_array_equal(future[0, 9:], [-1, -1, 1, -1, -1])
             for tick, values in [(0, x[0, WIDTH:]), (1, x[0, :WIDTH])]:
                 cars = [Car(i, i, (500 * (i + 1), tick, 17), (100, tick, 0), 0, 20 + i) for i in (0, 1)]
                 frame = Frame(tick / 8, cars[slot], (cars[1-slot],), (0, 20 * tick, 200),
@@ -66,6 +67,51 @@ class ReplayDataTests(TestCase):
         np.testing.assert_array_equal(x, later_x)
         np.testing.assert_array_equal(y, later_y)
         self.assertFalse(np.array_equal(future, later_future))
+
+    def test_half_second_movement_is_masked_without_dropping_other_targets(self):
+        clip = recording(2, slot=3)
+        for frame in clip["frames"]:
+            frame["cars"][3]["controls"] = {"throttle": 1}
+        self.write([recording()], [clip])
+        data = ReplayData(self.path)
+        self.assertEqual((data.clips, data.held_clips), (1, 1))
+        x, future = data.intent_check()
+        self.assertEqual((x.shape, future.shape), ((5, INPUTS), (5, 14)))
+        np.testing.assert_array_equal(future[:3, 9:], [[1, -1, 1, 1, -1]] * 3)
+        self.assertTrue((future[3:, 9:] == -1).all())
+        self.assertTrue((future[3:, 0] != 0).all())
+        self.write([clip], [])
+        data.refresh()
+        self.assertIsNone(data.intent_check())
+
+    def test_half_second_labels_follow_seats_when_players_cross(self):
+        clip = recording(3, slot=5)
+        for i, frame in enumerate(clip["frames"]):
+            phase = min(1., max(0., (i - 1) / 4))
+            for slot, dx in enumerate((0, 700, 900, -700, -900, 0)):
+                frame["cars"][slot]["p"] = [500 * (slot + 1) + dx * phase, slot * 100, 17]
+        self.write([], [clip])
+        x, future = ReplayData(self.path).intent_check()
+        # Observer 5 sees teammates 3, 1 then rivals 4, 2, 0. Both pairs
+        # switch distance ranks, but their target slots must not switch.
+        np.testing.assert_array_equal(future[0, 9:], [0, 2, 0, 2, 1])
+        for frame in clip["frames"][5:]:
+            frame["cars"][0]["p"][0] = 250
+            frame["ball"][0] = 420
+        self.write([], [clip])
+        changed_x, changed_future = ReplayData(self.path).intent_check()
+        np.testing.assert_array_equal(x, changed_x)
+        np.testing.assert_array_equal(future[:, :13], changed_future[:, :13])
+        self.assertEqual(changed_future[0, 13], 0)
+
+    def test_half_second_projection_requires_speed_and_direction(self):
+        start = (0, 0, 100)
+        ball = (1000, 0, 100)
+        self.assertEqual(_movement(start, ball, (150, 0, 100)), 0)
+        self.assertEqual(_movement(start, ball, (-150, 0, 100)), 2)
+        self.assertEqual(_movement(start, ball, (100, 0, 100)), 1)
+        self.assertEqual(_movement(start, ball, (200, 600, 100)), 1)
+        self.assertEqual(_movement(start, (0, 0, 900), (0, 0, 480)), 0)
 
     def test_held_examples_are_separate_and_starts_contain_no_actions(self):
         held = [recording(size, 2 * size - 1, "elite") for size in (1, 2, 3)]

@@ -6,10 +6,16 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import neural_contested
 import neural_drills
+import neural_ground
+import neural_pressure
+from arena import Controls
 from controller import Controller
 from driver import Driver
+from neural_coordination import clear_lane, outlet, owns_ball, rotate_to, support_lane
 from neural_features import CHANNELS, labels, observe
+from neural_intercept import HORIZON, intercepts
 from neural_kickoff import kickoff_target
 from neural_trials import SKILLS, reset_skill, skill_success
 from policy import MATCH, PROMOTED, Model, Policy, arrival
@@ -90,18 +96,13 @@ def touch_quality(before, after):
     shot = threat(after, d) - threat(before, d)
     save = threat(before, -d) - threat(after, -d)
     change = d * (after.velocity[1] - before.velocity[1])
-    value = .43 * shot + .54 * save + .10 * max(-1., min(1., change / 1800))
-    # A lateral outlet needs an open teammate at the projected destination.
-    if change > -300 and not threat(after, -d) and hypot(*after.velocity[:2]) > 700:
-        target = tuple(a + .6 * b for a, b in zip(after.ball[:2], after.velocity[:2]))
-        if abs(target[0]) < 4000 and abs(target[1]) < 5000:
-            gap = {0: 12000., 1: 12000.}
-            for car in after.others:
-                if not car.demolished:
-                    gap[car.team] = min(gap[car.team], dist(car.pos[:2], target))
-            if gap[me.team] < 650 and gap[me.team] + 400 < gap[1 - me.team]:
-                value += .10
-    return value
+    value = .43 * shot + .54 * save
+    # Most pass credit is reserved for the actual, uninterrupted reception.
+    if (d * after.velocity[1] > -300 and dist(before.velocity, after.velocity) > 300
+            and not threat(after, -d) and outlet(after)):
+        # A square pass deliberately trades forward speed for a better angle.
+        return value + .03 + .10 * max(0., min(1., change / 1800))
+    return value + .10 * max(-1., min(1., change / 1800))
 
 
 def support_quality(frame, teammate, role=None):
@@ -111,6 +112,8 @@ def support_quality(frame, teammate, role=None):
     gap = dist(me.pos, frame.ball)
     if me.demolished or teammate.team != me.team or threat(frame, -me.direction):
         return 0.
+    if role == "first":
+        return 0.  # A teammate cutting in shouldn't penalize the ball carrier.
     if gap < 580 and dist(me.pos, teammate.pos) < 550:
         return -.09  # close enough to block the teammate's challenge
     if role == "last" and me.direction * frame.ball[1] < -2500:
@@ -119,12 +122,19 @@ def support_quality(frame, teammate, role=None):
         if depth > 0 and abs(me.pos[0]) < 1200 and me.direction * me.pos[1] < -3600:
             return .06
         return 0.
+    if role == "last":
+        return .06 if depth > 850 and dist(me.pos, support_lane(frame, role)) < 1200 else 0.
+    if role == "second":
+        if (450 < depth < 2250 and gap < 3000 and abs(me.pos[0] - frame.ball[0]) > 650
+                and clear_lane(frame, me.pos, .85)):
+            return .07
+        return 0.
     if 850 < depth < 3000 and gap < 3400 and abs(me.pos[0]) < 3000:
         return .06
     return 0.
 
 
-def potential(frame):
+def potential(frame, lane=None):
     """Bounded shared field value with a smaller car approach component."""
     me = frame.me
     team = [me] + [c for c in frame.others if c.team == me.team and not c.demolished]
@@ -142,7 +152,11 @@ def potential(frame):
     # First player closes. With a better placed teammate the learner
     # should stay within supporting distance on the goal side of the play.
     gap = dist(me.pos, ball)
-    if gap <= nearest(team[1:]) + 150:
+    if lane is not None:
+        # Score the change in distance to the assigned lane, never a stream
+        # of payments for parking there. Both seats can rotate during a play.
+        approach = max(-1., 1 - dist(me.pos, lane) / 2000)
+    elif gap <= nearest(team[1:]) + 150:
         approach = 1 - min(gap / 4200, 1.)
     else:
         depth = (ball[1] - me.pos[1]) * me.direction
@@ -162,7 +176,19 @@ def rotation(frames):
     roles = [None] * len(frames)
     if not live:
         return roles
-    first = min(live, key=lambda i: (arrival(frames[i].me, frames[i]), frames[i].me.id))
+    race = intercepts(frames[live[0]])
+
+    def priority(i):
+        frame = frames[i]
+        hit = race.get(frame.me.id)
+        if hit is None or hit.car != frame.me:
+            hit = intercepts(frame)[frame.me.id]
+        # Beyond the forecast horizon the normal approach estimate still
+        # gives a stable order. A clean carry beats a teammate cutting in.
+        eta = hit.time if hit.time < HORIZON else HORIZON + arrival(frame.me, frame)
+        return not owns_ball(frame), eta, frame.me.id
+
+    first = min(live, key=priority)
     roles[first] = "first"
     live.remove(first)
     if live:
@@ -175,23 +201,35 @@ def rotation(frames):
     return roles
 
 
-def guidance(frame, role, target, tactic):
+def _lane(frame, role):
+    if (not role or frame.me.demolished or not frame.me.grounded or frame.me.pos[2] > 60
+            or frame.kickoff or threat(frame, -frame.me.direction)):
+        return None
+    if role in ("first", "last") and not owns_ball(frame):
+        lane = neural_pressure.protection(frame, role)
+        if lane is not None:
+            return lane
+    if role in ("second", "last"):
+        return support_lane(frame, role)
+    return None
+
+
+def guidance(frame, role, target, tactic, lane=None):
     """Avoid reinforcing two simultaneous challenges or stationary copies."""
     me = frame.me
-    if role in ("second", "last") and tactic in ("challenge", "strike", "control"):
-        # The scripted teacher decides independently for each car. When
-        # arrivals are close it can send both. Leave one player goal-side.
-        # Never teach backing away during an emergency save.
-        if threat(frame, -me.direction):
-            return None
-        if role == "last" and frame.ball[1] * me.direction < -1800:
-            target = Controller().drive(frame, "cover")
-        elif role == "last" and len(frame.others) == 5:
-            # A 3v3 already has a second car supporting the play.
-            # Mask the ambiguous example instead of stacking both cars.
-            return None
-        else:
-            target = Controller().drive(frame, "support")
+    if (role == "first" and owns_ball(frame) and frame.ball[1] * me.direction < 2400
+            and frame.velocity[1] * me.direction > 150
+            and not any(c.team != me.team and not c.demolished and dist(c.pos, frame.ball) < 1500
+                        for c in frame.others)):
+        # The scripted teacher may have yielded to the faster arriving car.
+        # Keep the current carrier on the ball while there is room to advance.
+        target = Controller().drive(frame, "control")
+    elif lane is not None:
+        target = rotate_to(frame, lane)
+    elif role in ("second", "last") and tactic in ("challenge", "strike", "control"):
+        # No safe ground lane on a wall or during an emergency. Don't teach
+        # backing away from a save or blindly copying another challenge.
+        return None
     if role != "first" and abs(target.throttle) < .33 and not target.boost and not target.jump:
         # A steering input at a near standstill is not a useful instruction.
         if hypot(*me.vel[:2]) < 100:
@@ -201,24 +239,91 @@ def guidance(frame, role, target, tactic):
 
 class _Seat:
     """A car owns its history and reward estimates even when its role changes."""
-    def __init__(self, slot, frame):
+    def __init__(self, slot, frame, role):
         self.slot = slot
         self.start = self.frame = frame
         self.previous = self.last = self.now = observe(frame)
-        self.value = potential(frame)
+        self.role, self.lane = role, _lane(frame, role)
+        self.value = potential(frame, self.lane)
         self.assessed_support = False
         self.assessed_cover = False
+        self.carry_until = -1
+        self.control_budget = self.waste_budget = .18
+        self.challenge = None
+        self.assessed_escape = False
 
-    def advance(self, frame, terminal):
+    def advance(self, frame, terminal, role):
         self.frame = frame
         self.previous, self.last = self.last, self.now
         self.now = observe(frame)
         if frame.me.demolished:
             self.last = self.previous = self.now
-        after = potential(frame) if not terminal else 0.
+        self.role, self.lane = role, _lane(frame, role)
+        after = potential(frame, self.lane) if not terminal else 0.
         reward = GAMMA * after - self.value
         self.value = after
         return reward
+
+    def control(self, prior, command, tick, contested):
+        frame = self.frame
+        if (contested or prior.kickoff or prior.me.demolished or frame.me.demolished
+                or threat(prior, -prior.me.direction) or threat(frame, -frame.me.direction)):
+            self.carry_until = -1
+            return 0.
+        if not owns_ball(frame):
+            self.carry_until = -1
+        elif frame.touched:
+            self.carry_until = tick + 9
+        raw = neural_ground.resource_control(prior, frame, command, controlled=tick <= self.carry_until)
+        credit = max(-self.waste_budget, min(self.control_budget, raw))
+        self.control_budget -= max(0., credit)
+        self.waste_budget -= max(0., -credit)
+        return credit
+
+    def pressure(self, tick):
+        """Watch the real challenger's next action, independent of the teacher label."""
+        frame = self.frame
+        if (self.role != "first" or frame.kickoff or not frame.me.grounded
+                or frame.me.demolished or threat(frame, -frame.me.direction)):
+            return None
+        plan = neural_pressure.plan(frame)
+        if plan is not None and self.challenge is None and not self.assessed_escape:
+            self.challenge = tick, plan.rival, frame.ball
+            self.personal_touch = frame.touched or tick <= self.carry_until
+            self.retained = 0
+        return plan
+
+    def escape_result(self, prior, tick, rival_hits, teammate_hit):
+        """One bounded outcome per play. Never pay merely for choosing the suggested action."""
+        start, rival, origin = self.challenge
+        frame, d = self.frame, self.frame.me.direction
+        # End the window on a pass, shot, contested touch or interruption.
+        # An opponent's later stop of a shot is not a dribble turnover.
+        if (teammate_hit or frame.kickoff or frame.me.demolished or tick - start > 15
+                or (frame.touched and threat(frame, d) and not owns_ball(frame))
+                or (threat(prior, d) and not owns_ball(prior))):
+            self.challenge = None
+            return 0.
+        if rival_hits:
+            self.challenge = None
+            if rival_hits == (rival,) and not frame.touched and not owns_ball(frame):
+                self.assessed_escape = True
+                return -.08
+            return 0.
+        self.personal_touch |= frame.touched
+        self.retained = self.retained + 1 if owns_ball(frame) else 0
+        if (tick - start >= 6 and self.personal_touch and self.retained >= 3
+                and dist(origin[:2], frame.ball[:2]) >= 220 and (frame.ball[1] - origin[1]) * d >= -100
+                and frame.me.pos[2] <= 45 and abs(frame.ball[1]) < 4520 and not threat(frame, -d)):
+            challenger = next((c for c in frame.others if c.id == rival), None)
+            if challenger and not challenger.demolished and dist(challenger.pos, frame.ball) > 450:
+                opening = sum((frame.ball[i] - challenger.pos[i]) * (frame.velocity[i] - challenger.vel[i])
+                              for i in (0, 1))
+                if opening > 0 and neural_pressure.plan(frame) is None:
+                    self.assessed_escape = True
+                    self.challenge = None
+                    return .08
+        return 0.
 
 
 class Arena:
@@ -269,6 +374,12 @@ class Arena:
             self.sim.reset("kickoff")
             self.match = True
             self.length = 15 * 300
+        elif self.lane == "situations" and roll < .15:
+            neural_contested.reset(self.sim, self.size, self.slot, rng)
+            self.length = 15 * 5
+        elif self.lane == "situations" and .8 <= roll < .9:
+            neural_contested.attack(self.sim, self.size, self.slot, rng)
+            self.length = 15 * 6
         elif scenes and (roll < .955 if mixed else roll < .8):
             self.sim.reset_scene(rng.choice(scenes))
         else:
@@ -287,7 +398,9 @@ class Arena:
         ours = range(self.team, 2 * self.size, 2)
         self.rival_slots = range(1 - self.team, 2 * self.size, 2)
         self.ally_slots = [i for i in ours if i != self.slot] if self.learner_count == 1 else []
-        self.learners = [_Seat(i, self.read(i)) for i in ([self.slot] if self.learner_count == 1 else ours)]
+        slots = [self.slot] if self.learner_count == 1 else ours
+        frames = [self.read(i) for i in slots]
+        self.learners = [_Seat(i, frame, role) for i, frame, role in zip(slots, frames, rotation(frames), strict=True)]
         self.best_gap = self.initial_gap = max(180., dist(self.frame.me.pos, self.frame.ball))
         self.touch_budget = .65
         self.passer = None
@@ -330,17 +443,25 @@ class Arena:
                     scripted = self.teacher(before, self.first_target)
                     self.first_target = False
                 target = scripted[i]
-                if self.learner_count > 1:
-                    target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action)
+                plan = seat.pressure(self.ticks) if not self.skill else None
+                if plan is not None:
+                    # Mask ambiguous escapes instead of imitating a default
+                    # challenge into a defender with no clearly safer route.
+                    if not plan.safe or plan.gain < .1:
+                        continue
+                    target = Controls(throttle=plan.throttle, steer=plan.steer, boost=plan.boost)
+                elif self.learner_count > 1 or (not self.skill and seat.lane is not None):
+                    target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
             if target is not None:
                 teachers[i] = labels({key: getattr(target, key) for key in CHANNELS})
         return teachers
 
-    def _cooperate(self, before, roles, rewards):
+    def _cooperate(self, before, roles, rewards, rival_hit=None):
         # Check a teammate's challenge against the *preceding* support
         # positions. Only credit completed, unbroken passes between cars.
         hits = [i for i, seat in enumerate(self.learners) if seat.frame.touched]
-        rival_hit = any(self.sim.frame(i).touched for i in self.rival_slots)
+        if rival_hit is None:
+            rival_hit = any(self.sim.frame(i).touched for i in self.rival_slots)
         if rival_hit:
             self.passer = None
             for i, seat in enumerate(self.learners):
@@ -357,6 +478,14 @@ class Arena:
         if len(hits) != 1:
             if hits:
                 self.passer = None
+                # A simultaneous double commit used to escape the ordinary
+                # crowding check. Exclude kickoffs, 50s and emergency saves.
+                if not rival_hit and not before[0].kickoff and not threat(before[0], -before[0].me.direction):
+                    for i in hits:
+                        seat = self.learners[i]
+                        if roles[i] in ("second", "last") and not seat.assessed_support:
+                            rewards[i] -= .09
+                            seat.assessed_support = True
             return
         hitter = hits[0]
         for i, seat in enumerate(self.learners):
@@ -372,13 +501,18 @@ class Arena:
             toward = velocity[0] * dx + velocity[1] * dy
             if (sender != hitter and 3 <= self.ticks - tick <= 36 and distance >= 600
                     and toward > .6 * distance * hypot(*velocity[:2])
-                    and not receiver.me.demolished and receiver.velocity[1] * receiver.me.direction > 250):
+                    and not receiver.me.demolished and not threat(receiver, -receiver.me.direction)
+                    and (receiver.velocity[1] * receiver.me.direction > 250
+                         or (owns_ball(receiver) and receiver.velocity[1] * receiver.me.direction >= 0))):
                 credit = min(.10, self.touch_budget / 2)
                 rewards[sender] += credit
                 rewards[hitter] += credit
                 self.touch_budget -= 2 * credit
         sent = self.learners[hitter].frame
-        self.passer = None if rival_hit else (hitter, self.ticks, sent.ball, sent.velocity)
+        self.passer = None
+        if (not rival_hit and not before[hitter].kickoff and not sent.me.demolished
+                and hypot(*sent.velocity[:2]) > 650 and not threat(sent, -sent.me.direction)):
+            self.passer = hitter, self.ticks, sent.ball, sent.velocity
 
     def _drill(self, before, done):
         if self.succeeded:
@@ -402,7 +536,7 @@ class Arena:
         if len(commands) != self.learner_count:
             raise ValueError("Provide one action for every learning car")
         before = [seat.frame for seat in self.learners]
-        roles = rotation(before)
+        roles = [seat.role for seat in self.learners]
         teachers = self._targets(before, roles)
         controls = [None] * (2 * self.size)
         for seat, command in zip(self.learners, commands, strict=True):
@@ -420,9 +554,29 @@ class Arena:
         goal = self.sim.step_neural(*controls)
         self.ticks += 1
         done = self.ticks >= self.length or (goal and not self.match)
+        after = [self.read(seat.slot) for seat in self.learners]
+        if self.exercise:
+            drill_reward, success = self.drill.step(self.sim, before[0], after[0], commands[0], done)
+            self.succeeded |= bool(success)
+            # Terminate before computing potentials. A later goal mustn't
+            # outweigh a failed catch, wasted boost or intercepted pass.
+            if self.drill.finished:
+                done = True
+        free_play = not goal and not self.skill and not self.exercise
+        rival_hits = () if not free_play else tuple(
+            r.me.id for i in self.rival_slots if (r := self.sim.frame(i)).touched)
+        contacts = sum(frame.touched for frame in after)
+        if free_play and self.ally_slots:
+            contacts += sum(self.sim.frame(i).touched for i in self.ally_slots)
         rewards = []
-        for seat, prior in zip(self.learners, before, strict=True):
-            reward = seat.advance(self.read(seat.slot), done or goal)
+        transitions = zip(self.learners, before, after, rotation(after), commands, strict=True)
+        for seat, prior, frame, role, command in transitions:
+            reward = seat.advance(frame, done or goal, role)
+            if free_play:
+                teammate_hit = contacts > int(frame.touched)
+                if seat.challenge is not None:
+                    reward += seat.escape_result(prior, self.ticks, rival_hits, teammate_hit)
+                reward += seat.control(prior, command, self.ticks, bool(rival_hits) or teammate_hit)
             if seat.frame.touched and not self.exercise:
                 # Share one per-play budget. Never attribute a teammate's
                 # individual shot or save to the other cars.
@@ -433,13 +587,11 @@ class Arena:
         if self.learner_count > 1:
             self.stats["team_steps"] += self.learner_count
             if not goal:
-                self._cooperate(before, roles, rewards)
+                self._cooperate(before, roles, rewards, bool(rival_hits))
         elif self.exercise:
             # A first touch is not always useful. Let the exercise judge the
             # sequence, while preserving goal rewards and potential shaping.
-            value, success = self.drill.step(self.sim, before[0], self.frame, commands[0], done)
-            rewards[0] += value
-            self.succeeded |= bool(success)
+            rewards[0] += drill_reward
         elif self.ally_slots and not self.skill and not goal and not self.frame.touched:
             learner = self.learners[0]
             if not learner.assessed_support:

@@ -148,10 +148,10 @@ class Examples:
             self.index = (self.index + 1) % len(self.x)
         self.count = min(len(self.x), self.count + len(path))
 
-    def specialist(self, name):
+    def specialist(self, name, *, team_only=False):
         """Rehearse a difficult sequence only if it works at the driver's actual action rate."""
         rng = self.rng
-        size = rng.randrange(1, 4)
+        size = rng.randrange(2 if team_only else 1, 4)
         seat = rng.randrange(2 * size)
         sim = self.arenas[size]
         module = neural_drills.MODULES[name]
@@ -159,6 +159,8 @@ class Examples:
         # technique is contested on a live practice field.
         solo_setup = name in ("chip_shoot", "bounce_dribble")
         level = 0. if solo_setup else rng.uniform(0, .04 if name in ("flick", "pacing", "powerslide", "pogo") else .2)
+        if name in ("control", "boost", "ground_dribble") and rng.random() < .5:
+            level = rng.uniform(.2, 1.)
         drill = neural_drills.Attempt(module.reset(sim, size, seat, name, rng, level))
         before = sim.neural_frame(seat, 6.)
         proposal = module.demonstration(name, before, rng)
@@ -166,6 +168,10 @@ class Examples:
         opponents = ScriptedTeam("aggressive")
         allies = ScriptedTeam("control")
         for i, command in enumerate(proposal):
+            # Ground control demonstrations can react to the preceding
+            # touch. Verify the exact quantized commands in either case.
+            if callable(command):
+                command = command(before)
             target = labels({key: getattr(command, key) for key in CHANNELS})
             if -1 in target:
                 return None
@@ -193,7 +199,7 @@ class Examples:
                     del path[round(strike * 15):]
                 self._store(path)
                 return name
-            if goal or after.me.demolished:
+            if goal or after.me.demolished or drill.finished:
                 break
             before = after
         return None

@@ -40,10 +40,14 @@ class NeuralDrivingTests(TestCase):
         self.matches = self.home / "matches.json"
         self.telemetry = Mock()
 
-    def export(self, generation=1, throttle=2):
+    def export(self, generation=1, throttle=2, size=None):
         temp = self.path.with_name("new.npz")
-        np.savez(temp, **tensors(generation, throttle))
-        os.replace(temp, self.path)
+        path, data = self.path, tensors(generation, throttle)
+        if size is not None:
+            path = path.with_name(f"approved-{size}.npz")
+            data["size"] = np.int64(size)
+        np.savez(temp, **data)
+        os.replace(temp, path)
 
     def bot(self, fleet=None, index=1, output=None):
         client = NormBot(AGENT_ID, fleet)
@@ -61,6 +65,9 @@ class NeuralDrivingTests(TestCase):
             ("trunk.0.weight", np.zeros(1)), ("prior", np.zeros((8, 3), dtype=object)),
             ("prior", np.full((8, 3), np.nan, dtype=np.float32)), ("extra", np.zeros(3)),
             ("actor.bias", np.zeros((3, 8), dtype=np.float32)),
+            ("actor.weight", np.zeros((24, 128), dtype=np.float32)),
+            ("future.weight", np.zeros((9, 128), dtype=np.float32)),
+            ("future.bias", np.zeros(9, dtype=np.float32)),
         ]:
             with self.subTest(key=key):
                 np.savez(self.path, **(tensors() | {key: value}))
@@ -98,6 +105,76 @@ class NeuralDrivingTests(TestCase):
         bot.get_output(packet(4, Phase.Kickoff))
         self.assertFalse(bot.drove_neural)
         self.assertIsNone(self.telemetry._queue.call_args.args[1]["generation"])
+
+    def test_export_is_bound_to_its_approved_mode(self):
+        path = self.path.with_name("approved-1.npz")
+        self.export(7, size=1)
+        generation, weights = load_approved(path)
+        self.assertEqual(generation, 7)
+        self.assertNotIn("size", weights)
+        with self.assertRaises(ValueError):
+            load_approved(path, size=2)
+        temp = self.path.with_name("new.tmp")
+        path.rename(temp)
+        self.assertEqual(load_approved(temp, size=1)[0], 7)
+        with self.assertRaises(ValueError):
+            load_approved(temp, size=3)
+        temp.rename(self.path)
+        with self.assertRaises(ValueError):
+            load_approved(self.path)
+        for metadata in [{}, {"size": np.int64(2)}, {"size": np.float32(1)}, {"size": np.array([1])}]:
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                np.savez(path, **tensors(), **metadata)
+                load_approved(path)
+
+    def test_mode_change_drops_held_command_and_waits_for_play_boundary(self):
+        def play(t, size, phase=Phase.Active):
+            game = packet(t, phase)
+            others = [flat.PlayerInfo(team=i % 2) for i in range(2 * (size - 1))]
+            return flat.GamePacket(match_info=game.match_info, teams=game.teams, balls=game.balls,
+                                   players=[*game.players, *others])
+
+        self.export(15, size=1)
+        self.export(19, throttle=0, size=2)
+        bot = self.bot()
+        self.assertEqual(bot.get_output(play(0, 1)).throttle, 1)
+        self.assertEqual(self.telemetry._queue.call_args.args[1]["size"], 1)
+        bot.get_output(play(.01, 2))
+        self.assertFalse(bot.drove_neural)
+        self.assertIsNone(bot.neural.controls)
+        bot.get_output(play(.2, 2))
+        self.assertFalse(bot.drove_neural)
+        self.assertEqual(bot.get_output(play(.3, 2, Phase.Kickoff)).throttle, -1)
+        receipt = self.telemetry._queue.call_args.args[1]
+        self.assertEqual((receipt["generation"], receipt["size"]), (19, 2))
+        bot.get_output(play(.4, 2))
+        bot.get_output(play(.5, 3, Phase.Kickoff))
+        self.assertFalse(bot.drove_neural)
+        self.export(25, size=3)
+        bot.get_output(play(.6, 3))
+        self.assertFalse(bot.drove_neural)
+        bot.get_output(play(.7, 3, Phase.Kickoff))
+        receipt = self.telemetry._queue.call_args.args[1]
+        self.assertEqual((receipt["generation"], receipt["size"]), (25, 3))
+        # A lineup may change while the match clock still has the same value.
+        self.assertEqual(bot.get_output(play(.7, 2)).pack(), flat.ControllerState().pack())
+        self.assertFalse(bot.drove_neural)
+
+    def test_missing_mode_uses_global_approval_but_corrupt_mode_uses_rules(self):
+        self.export(4)
+        self.export(9, throttle=0, size=2)
+        bot = self.bot()
+        bot.get_output(packet(0))
+        self.assertEqual(bot.neural.model[0], 4)
+        self.export(7, throttle=0, size=1)
+        bot.get_output(packet(.1, Phase.Kickoff))
+        self.assertEqual(bot.neural.model[0], 7)
+        os.replace(self.path.with_name("approved-2.npz"), self.path.with_name("approved-1.npz"))
+        bot.get_output(packet(.2))
+        self.assertEqual(bot.neural.model[0], 7)
+        bot.get_output(packet(.3, Phase.Kickoff))
+        self.assertFalse(bot.drove_neural)
+        self.assertNotIn("size", self.telemetry._queue.call_args.args[1])
 
     def test_decision_rate_history_and_short_touches_between_decisions(self):
         self.export()
@@ -164,12 +241,12 @@ class NeuralDrivingTests(TestCase):
         self.assertFalse(model.values or model.skills)
 
     def test_fleet_shares_weights_with_independent_history_and_counts_one_goal(self):
-        self.export()
+        self.export(1, size=2)
         fleet = Fleet(LiveLearning(self.matches, telemetry=self.telemetry))
         cars = [self.bot(fleet, index) for index in (0, 1)]
         with patch("neural_live.load_approved", wraps=load_approved) as load:
             self.assertEqual(cars[0].get_output(team_packet(0)).throttle, 1)
-            self.export(2, 0)
+            self.export(2, 0, size=2)
             self.assertEqual(cars[1].get_output(team_packet(0)).throttle, 1)
             load.assert_called_once()
         self.assertIsNot(cars[0].neural.history[0], cars[1].neural.history[0])

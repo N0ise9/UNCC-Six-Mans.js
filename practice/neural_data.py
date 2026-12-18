@@ -1,6 +1,6 @@
 """Anonymous, time-aligned controller examples from the local replay sampler."""
 import json
-from math import dist
+from math import dist, hypot
 from pathlib import Path
 from stat import S_ISREG
 
@@ -92,6 +92,34 @@ def _future(scene, slot, direction):
     return (*vector(car["v"], 2300), *vector(car["omega"], 6), *vector(scene["ballVelocity"], 6000))
 
 
+def _movement(start, ball, end):
+    """Classify actual half-second displacement along the initial line to the ball."""
+    x, y, z = start
+    dx, dy, dz = end[0] - x, end[1] - y, end[2] - z
+    bx, by, bz = ball[0] - x, ball[1] - y, ball[2] - z
+    # A stationary car cannot be labeled a challenge just because the ball
+    # moved towards it. Require meaningful progress and a directional bias.
+    projected = (dx * bx + dy * by + dz * bz) / max(1., hypot(bx, by, bz))
+    threshold = max(150., .4 * hypot(dx, dy, dz))
+    return 0 if projected >= threshold else 2 if projected <= -threshold else 1
+
+
+def _other_targets(frame, movements):
+    """Match observe's two teammates and three rivals at the observation tick."""
+    if movements is None:
+        return (-1,) * 5
+    me = frame.me
+    def distance(car):
+        return sum((a - b) ** 2 for a, b in zip(car.pos, me.pos))
+
+    mates, rivals = [], []
+    for car in sorted(frame.others, key=distance):
+        # The anonymous replay seat stays fixed, even when cars subsequently
+        # cross. Never reorder using a position from the future frame.
+        (mates if car.team == me.team else rivals).append(movements[car.id])
+    return (*mates, *([-1] * (2 - len(mates))), *rivals, *([-1] * (3 - len(rivals))))
+
+
 def _compile(clips):
     inputs, targets, future = [], [], []
     used = 0
@@ -103,6 +131,12 @@ def _compile(clips):
         previous = None
         for tick, scene in enumerate(scenes[:-2]):
             cars = tuple(_car(i, row) for i, row in enumerate(scene["cars"]))
+            # The last two eligible control rows still have the quarter-second
+            # target. Mask only the missing half-second movement labels.
+            movements = None
+            if tick + 4 < len(scenes):
+                later = scenes[tick + 4]["cars"]
+                movements = [_movement(c.pos, scene["ball"], later[c.id]["p"]) for c in cars]
             current = []
             for slot, car in enumerate(cars):
                 frame = Frame(tick / 8, car, cars[:slot] + cars[slot + 1:], tuple(scene["ball"]),
@@ -117,7 +151,7 @@ def _compile(clips):
                 targets.append(target)
                 # The later measurement is a target only. Never carry history
                 # across clips, change seats, or include controls in the state.
-                future.append(_future(scenes[tick + 2], slot, car.direction))
+                future.append((*_future(scenes[tick + 2], slot, car.direction), *_other_targets(frame, movements)))
             previous = current
         used += len(inputs) > before
     if not inputs:
@@ -154,3 +188,9 @@ class ReplayData:
             return None
         indices = rng.choices(range(len(table[0])), k=n)
         return tuple(column[indices] for column in table)
+
+    def intent_check(self):
+        """All held-out observations and targets, never sampled training rows."""
+        if self._check is None:
+            return None
+        return self._check[0], self._check[2]

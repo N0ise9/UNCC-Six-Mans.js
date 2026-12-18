@@ -223,6 +223,18 @@ function neuralAssessment(test, generation) {
   const baseline = assessmentModes(test.baseline, pending);
   if (baseline?.length && baseline.length === modes.length && baseline.every((row, i) => row.size === modes[i].size))
     result.baseline = baseline;
+  const direct = assessmentModes(test.direct, pending);
+  if (direct?.length === sizes.length) result.direct = direct;
+  // A legacy global verdict has no mode list. A per-mode result also
+  // needs completed match, head-to-head and skill evidence.
+  const approvals = test.approvedModes;
+  if (!pending && approvals !== undefined) {
+    if (progress && drills && result.direct && modes.length === sizes.length &&
+        Array.isArray(approvals) && new Set(approvals).size === approvals.length &&
+        approvals.every(size => sizes.includes(size)) && test.passed === (approvals.length === sizes.length))
+      result.approvedModes = approvals;
+    else if (test.passed) return null;
+  }
   if (progress) Object.assign(result, { completed, total });
   if (drills) Object.assign(result, { skillTrials, skillTotal });
   return result;
@@ -251,7 +263,8 @@ function assessedSkills(checks) {
 function previousAssessment(data) {
   const result = neuralAssessment(data, data.generation);
   return typeof result?.passed === "boolean"
-    ? { generation: result.generation, passed: result.passed, skills: assessedSkills(data.checks) }
+    ? { generation: result.generation, passed: result.passed, approvedModes: result.approvedModes, direct: result.direct,
+      skills: assessedSkills(data.checks) }
     : null;
 }
 
@@ -273,9 +286,10 @@ function exhibitionRoster(data) {
 
 // The driver can retain exhibition assignments during a replay even when
 // no generation is currently supplying control inputs.
-function neuralReceipt({ pid, generation, updated, exhibition }) {
+function neuralReceipt({ pid, generation, updated, exhibition, size }) {
   if (!valid(pid) || !pid || !valid(updated) || (generation !== null && (!valid(generation) || !generation))) return null;
   const receipt = { pid, generation, updated };
+  if (generation && !exhibition && sizes.includes(size)) receipt.size = size;
   if (exhibition != null) {
     receipt.exhibition = exhibitionRoster(exhibition);
     if (!receipt.exhibition) return null;
@@ -288,7 +302,7 @@ function neuralLive(receipt, owner, alive) {
   const { updated, generation, exhibition } = receipt;
   const age = Date.now() - updated;
   if (age < -500 || age >= 5000 || (owner?.started && updated < Date.parse(owner.started))) return null;
-  return { generation, updated, ...(exhibition && { exhibition }) };
+  return { generation, updated, ...(receipt.size && { size: receipt.size }), ...(exhibition && { exhibition }) };
 }
 
 function neuralTiming(timing) {
@@ -311,6 +325,19 @@ function gpuPractice(sample, keys) {
     if (Number.isFinite(ms) && ms >= 0 && ms <= Number.MAX_SAFE_INTEGER) metrics[key] = ms;
   }
   return metrics;
+}
+
+function movementForecast(data) {
+  if (!record(data)) return null;
+  const rows = {};
+  for (const side of ["teammates", "opponents"]) {
+    const row = data[side];
+    if (!record(row)) continue;
+    const { samples, correct, baseline } = row;
+    if (valid(samples) && samples > 0 && valid(correct) && correct <= samples &&
+        valid(baseline) && baseline <= samples) rows[side] = { samples, correct, baseline };
+  }
+  return Object.keys(rows).length ? rows : null;
 }
 
 function practiceDrills(rows) {
@@ -348,19 +375,29 @@ function neural(data) {
   const timing = neuralTiming(data.timing);
   const gpu = gpuPractice(data.gpuPractice, ["branches", "used", "batches"]);
   const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
+  const intent = movementForecast(data.intent);
   const { trainingRevision, revisionStart } = data;
+  const champions = {};
+  if (record(data.champions)) {
+    for (const size of sizes) {
+      const gen = data.champions[size];
+      if (valid(gen) && gen && gen <= generation) champions[size] = gen;
+    }
+  }
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
     ...(drills.length && { drills }),
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
     ...(gpuTeam && { gpuTeam }),
+    ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),
     ...(valid(trainingRevision) && trainingRevision > 0 && { trainingRevision }),
     ...(valid(data.demonstrated) && { demonstrated: data.demonstrated }),
     ...(valid(revisionStart) && revisionStart > 0 && revisionStart <= generation + 1 && { revisionStart }),
     validation: Number.isFinite(validation) && validation >= 0 && validation <= 1 ? validation : null,
     champion: valid(champion) && champion > 0 && champion <= generation ? champion : null,
+    ...(record(data.champions) && { champions }),
     assessment: neuralAssessment(data.assessment, generation),
   } };
 }
@@ -480,9 +517,9 @@ export function practiceReader(studyRoot, alive) {
     if (trainer) {
       const completed = read("neural/last-result", previousAssessment);
       if (completed && completed.generation <= trainer.generation) {
-        const { generation, passed, skills } = completed;
+        const { generation, passed, approvedModes, direct, skills } = completed;
         if (trainer.assessment?.passed === null && generation < trainer.assessment.generation)
-          trainer.previous = { generation, passed };
+          trainer.previous = { generation, passed, ...(approvedModes && { approvedModes }), ...(direct && { direct }) };
         if (skills.length) trainer.lastSkills = { generation, skills };
       }
     }
