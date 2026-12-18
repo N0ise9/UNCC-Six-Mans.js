@@ -17,9 +17,10 @@ export function readReview(exe, args, input, timeout = 90000) {
   });
 }
 
-function compileReader(project, training, review = false) {
+function compileReader(project, training, example) {
   const root = path.join(project, "companion", "replay-reader");
-  const target = path.join(project, "release", training ? "pro-reader" : "replay-reader");
+  const stream = example === "library";
+  const target = path.join(project, "release", stream ? "neural-reader" : training ? "pro-reader" : "replay-reader");
   const windows = !training || process.platform === "win32";
   const triple = "x86_64-pc-windows-msvc";
   const privateRoot = windows && process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "NormBuildTools", "replay");
@@ -27,6 +28,9 @@ function compileReader(project, training, review = false) {
   const usePrivate = !process.env.CARGO && bundled && fs.existsSync(bundled);
   const cargo = process.env.CARGO || (usePrivate ? bundled : windows ? "cargo.exe" : "cargo");
   const env = { ...process.env, CARGO_TARGET_DIR: target };
+  // The local throughput-oriented reader builds independently of shipping
+  // executables, the rotating sampler and the import receipt fingerprint.
+  if (stream) Object.assign(env, { CARGO_PROFILE_RELEASE_OPT_LEVEL: "3", CARGO_BUILD_JOBS: "3" });
   if (usePrivate) {
     env.CARGO_HOME = path.join(privateRoot, "cargo");
     env.RUSTUP_HOME = path.join(privateRoot, "rustup");
@@ -36,7 +40,7 @@ function compileReader(project, training, review = false) {
   const args = ["build", "--locked", "--release"];
   if (windows) args.push("--target", triple);
   if (training) args.push("--features", "pro-training");
-  if (review) args.push("--example", "review");
+  if (example) args.push("--example", example);
   execFileSync(cargo, args, { ...options, stdio: training ? "pipe" : "inherit" });
   const exe = windows ? path.join(target, triple, "release", "norm-replay-reader.exe")
     : path.join(target, "release", "norm-replay-reader");
@@ -46,8 +50,13 @@ function compileReader(project, training, review = false) {
 // Keep the diagnostic example separate from the production decoder and
 // training checkpoint fingerprint. Never run the replay-supplied content.
 export function buildReviewReader(project) {
-  const { exe } = compileReader(project, true, true);
+  const { exe } = compileReader(project, true, "review");
   return path.join(path.dirname(exe), "examples", "review" + path.extname(exe));
+}
+
+export function buildLibraryReader(project) {
+  const { exe } = compileReader(project, true, "library");
+  return path.join(path.dirname(exe), "examples", "library" + path.extname(exe));
 }
 
 // The local importer and Windows bot use the same worker and decoder.

@@ -1,18 +1,20 @@
 """Persistent CPU fields. One trainer owns the GPU, optimizer and snapshots."""
 from collections import Counter
 from copy import deepcopy
+from dataclasses import fields as columns
 from functools import partial
 import multiprocessing
 from random import Random
 from time import monotonic
 
+import numpy as np
 import psutil
 import torch
 
 from neural_features import INPUTS
 from neural_model import Agent, NeuralTeam
 from neural_play import Arena
-from neural_ppo import collect, combine
+from neural_ppo import Experience, Rollout, collect, combine
 
 
 def worker_limit(device):
@@ -78,12 +80,88 @@ def rollout_actor():
         return actor
 
 
+def _seats(group, lanes):
+    return sum(n if lane in ("matches", "situations") else 1 for n, lane in zip(group, lanes, strict=True))
+
+
 def exploration(groups, lanes, horizon, device):
     """One independent draw per action, shared with workers in a single transfer."""
-    sizes = [sum(n if lane in ("matches", "situations") else 1 for n, lane in zip(group, row, strict=True))
-             for group, row in zip(groups, lanes, strict=True)]
+    sizes = [_seats(group, row) for group, row in zip(groups, lanes, strict=True)]
     noise = torch.empty((sum(sizes), horizon, 8, 3), device=device).exponential_().log_().cpu()
     return [part.transpose(0, 1).numpy() for part in noise.split(sizes)]
+
+
+class _Policies:
+    """One writer before dispatch. Workers copy into private, frozen modules."""
+    # Current actor, three historical snapshots, champion and three mode champions.
+    slots = 8
+
+    def __init__(self, process, actor):
+        self.layout = np.dtype([(k, a.dtype, a.shape) for k, a in arrays(actor.state_dict()).items()], align=True)
+        self.raw = process.RawArray("B", self.slots * self.layout.itemsize)
+
+    def view(self, index):
+        record = np.frombuffer(self.raw, self.layout)[index]
+        return {name: record[name] for name in self.layout.names}
+
+    def write(self, index, weights):
+        target = self.view(index)
+        if weights.keys() != target.keys():
+            raise ValueError("Incompatible worker snapshot")
+        for key, dest in target.items():
+            if weights[key].shape != dest.shape:
+                raise ValueError("Unexpected policy tensor shape")
+            np.copyto(dest, weights[key], casting="no")
+
+    def publish(self, actor, context):
+        self.write(0, arrays(actor.state_dict()))
+        if context is None:
+            return None
+        teacher, pool = context
+        if len(pool) >= self.slots:
+            return context  # A larger custom pool still fits the ordinary message path.
+        for i, weights in enumerate(pool, 1):
+            self.write(i, weights)
+        return teacher, len(pool)
+
+    def resolve(self, context):
+        if context is None or not isinstance(context[1], int):
+            return context
+        return context[0], [self.view(i + 1) for i in range(context[1])]
+
+
+class _Shard:
+    """One worker's contiguous noise and result buffers, mapped by handle at spawn."""
+    def __init__(self, process, seats, capacity, batched):
+        self.seats, self.capacity = seats, capacity
+        n = capacity * seats
+        layout = [("states", np.float32, (n, INPUTS)), ("actions", np.int64, (n, 8)),
+                  ("teacher", np.int64, (n, 8))]
+        self.batch = Experience if batched else Rollout
+        if batched:
+            layout.extend([("noise", np.float32, (capacity, seats, 8, 3)),
+                           ("logits", np.float32, (n, 8, 3)), ("rewards", np.float32, (n,)),
+                           ("terminals", np.bool_, (n,)), ("last", np.float32, (seats, INPUTS))])
+        else:
+            layout.extend((key, np.float32, (n,)) for key in ("old_logp", "returns", "advantage"))
+        self.layout = np.dtype(layout, align=True)
+        self.raw = process.RawArray("B", self.layout.itemsize)
+
+    def noise(self, horizon):
+        if self.batch is Experience:
+            return np.frombuffer(self.raw, self.layout)[0]["noise"][:horizon]
+
+    def view(self, horizon):
+        record = np.frombuffer(self.raw, self.layout)[0]
+        return self.batch(*(record[col.name][:horizon * self.seats] for col in columns(self.batch)))
+
+    def write(self, batch, horizon):
+        target = self.view(horizon)
+        for name, dest in vars(target).items():
+            src = getattr(batch, name)
+            if dest.shape != src.shape:
+                raise ValueError("Unexpected simulation result shape")
+            np.copyto(dest, src, casting="no")
 
 
 class Fields:
@@ -116,25 +194,34 @@ class Fields:
         return batch, counts
 
 
-def _worker(channel, sizes, lanes, cancelled, batched):
+def _worker(channel, sizes, lanes, cancelled, policies, shard):
     if psutil.WINDOWS:
         psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     fields = Fields(sizes, lanes)
-    actor = rollout_actor() if batched else Agent()
+    actor = rollout_actor() if shard.batch is Experience else Agent()
+    snapshot = policies.view(0)
 
     def check():
-        if cancelled.is_set():
+        if cancelled.value:
             raise InterruptedError
 
     try:
         channel.send(None)
-        while not cancelled.is_set():
-            weights, options, noise = channel.recv()
+        while not cancelled.value:
+            horizon, levels, context, scenes, noise = channel.recv()
             check()
-            result = fields.run(restore(actor, weights), *options, check, noise)
-            channel.send(result)
+            if horizon <= shard.capacity:
+                noise = shard.noise(horizon)
+            batch, counts = fields.run(restore(actor, snapshot), horizon, levels, policies.resolve(context),
+                                       scenes, check, noise)
+            if horizon <= shard.capacity:
+                shard.write(batch, horizon)
+                batch = None
+            # Pipe acknowledgement publishes every column atomically. A dead
+            # worker cannot pass off the previous generation's bytes as new.
+            channel.send((batch, counts))
     except (EOFError, BrokenPipeError, InterruptedError):
         pass
     finally:
@@ -153,17 +240,23 @@ class Rollouts:
         self.children = []
         self.context = self.scenes = None
         self.process = multiprocessing.get_context("spawn")
-        self.cancelled = self.process.Event() if workers > 1 else None
+        self.cancelled = self.process.RawValue("b", 0) if workers > 1 else None
+        self.policies = None
+        self.shards = []
+        self.inflight = False
 
-    def start(self, check):
+    def start(self, check, actor=None, horizon=128):
+        self.policies = _Policies(self.process, actor if actor is not None else Agent())
         offset = int(self.local is not None)
         for group, lanes in zip(self.groups[offset:], self.lanes[offset:], strict=True):
             channel, remote = self.process.Pipe()
-            args = remote, group, lanes, self.cancelled, self.device == "cuda"
+            shard = _Shard(self.process, _seats(group, lanes), horizon, self.device == "cuda")
+            args = remote, group, lanes, self.cancelled, self.policies, shard
             child = self.process.Process(target=_worker, args=args, daemon=True)
             child.start()
             remote.close()
             self.children.append((child, channel))
+            self.shards.append(shard)
         for child, channel in self.children:
             self.receive(child, channel, check)
 
@@ -177,8 +270,10 @@ class Rollouts:
         return channel.recv()
 
     def run(self, actor, horizon, levels, context, scenes, check, prepare=None):
+        if self.inflight:
+            raise RuntimeError("Cannot overwrite an unfinished rollout")
         if len(self.groups) > 1 and not self.children:
-            self.start(check)
+            self.start(check, actor, horizon)
         # Reuse the last teacher, opponent pool and scene bank until they
         # change. Send a fresh immutable policy for every generation.
         options = (horizon, levels, context if context is not self.context else None,
@@ -186,27 +281,37 @@ class Rollouts:
         noise = (exploration(self.groups, self.lanes, horizon, self.device) if self.device == "cuda"
                  else [None] * len(self.groups))
         if self.children:
-            weights = arrays(actor.state_dict())
+            self.inflight = True
+            changed = self.policies.publish(actor, options[2])
             offset = int(self.local is not None)
-            for (_, channel), draws in zip(self.children, noise[offset:], strict=True):
-                channel.send((weights, options, draws))
+            for (_, channel), shard, draws in zip(self.children, self.shards, noise[offset:], strict=True):
+                # A caller increasing the horizon after spawn can still use
+                # the old transport without resetting any ongoing games.
+                if draws is not None and horizon <= shard.capacity:
+                    np.copyto(shard.noise(horizon), draws)
+                    draws = None
+                channel.send((horizon, levels, changed, options[3], draws))
         if prepare is not None:
             prepare()
         batches, stats = [], Counter()
         if self.local is not None:
             batch, stats = self.local.run(actor, *options, check, noise[0])
             batches.append(batch)
-        for child, channel in self.children:
+        for (child, channel), shard in zip(self.children, self.shards, strict=True):
             extra, counts = self.receive(child, channel, check)
-            batches.append(extra)
+            batches.append(shard.view(horizon) if extra is None else extra)
             stats.update(counts)
         check()
         self.context, self.scenes = context, scenes
-        return combine(batches, horizon), stats
+        # The combined arrays must survive the next dispatch. Ground search
+        # reads the preceding states while workers fill their next buffers.
+        result = combine(batches, horizon)
+        self.inflight = False
+        return result, stats
 
     def close(self):
         if self.cancelled is not None:
-            self.cancelled.set()
+            self.cancelled.value = 1
         for _, channel in self.children:
             channel.close()
         for child, _ in self.children:
@@ -216,3 +321,5 @@ class Rollouts:
                 child.join(timeout=2)
             child.close()
         self.children.clear()
+        self.shards.clear()
+        self.policies = None

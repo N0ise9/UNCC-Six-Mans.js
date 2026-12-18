@@ -1,9 +1,16 @@
-"""Check curriculum coverage independently of policy weights and training data."""
+"""Check curriculum coverage and worker snapshot boundaries."""
 from collections import Counter
+import multiprocessing
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from neural_rollouts import Rollouts, curriculum, partition
+import numpy as np
+import torch
+
+from neural_features import INPUTS
+from neural_model import Agent
+from neural_ppo import Experience, combine
+from neural_rollouts import Rollouts, _Policies, _Shard, arrays, curriculum, partition, restore
 
 
 class CurriculumTests(TestCase):
@@ -66,3 +73,68 @@ class CurriculumTests(TestCase):
         self.assertEqual([args[1] for args in remote], fields.groups[1:])
         self.assertEqual([args[2] for args in remote], fields.lanes[1:])
         self.assertTrue(all(len(set(row)) == 3 for row in fields.lanes))
+
+
+class SharedWorkerTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        torch.set_num_threads(1)
+        cls.process = multiprocessing.get_context("spawn")
+
+    def test_active_game_keeps_its_old_opponent_after_bank_refresh(self):
+        actor, first, next_opponent = Agent(), Agent(), Agent()
+        bank = _Policies(self.process, actor)
+        context = bank.publish(actor, ({"example": 1}, [arrays(first.state_dict())]))
+        self.assertEqual(context, ({"example": 1}, 1))
+        opponent = restore(Agent(), bank.resolve(context)[1][0])
+        bank.publish(actor, ({}, [arrays(next_opponent.state_dict())]))
+        for key, value in opponent.state_dict().items():
+            torch.testing.assert_close(value, first.state_dict()[key])
+            np.testing.assert_array_equal(bank.view(1)[key], next_opponent.state_dict()[key].numpy())
+
+    def test_shared_experience_keeps_time_major_order_and_owned_output(self):
+        shards = [_Shard(self.process, seats, 7, True) for seats in (2, 4)]
+        batches = []
+        for index, shard in enumerate(shards):
+            n = 5 * shard.seats
+            ids = np.arange(n) + index * 100
+            batch = Experience(np.broadcast_to(ids[:, None], (n, INPUTS)).astype(np.float32),
+                               np.tile(ids[:, None], (1, 8)).astype(np.int64),
+                               np.full((n, 8, 3), index, np.float32), ids.astype(np.float32), ids % 3 == 0,
+                               np.full((n, 8), -1, np.int64), np.full((shard.seats, INPUTS), index, np.float32))
+            shard.noise(5).fill(123.)
+            shard.write(batch, 5)
+            self.assertTrue((shard.noise(5) == 123.).all())
+            batches.append(batch)
+        actual = combine([shard.view(5) for shard in shards], 5)
+        expected = combine(batches, 5)
+        for shard in shards:
+            np.frombuffer(shard.raw, np.uint8).fill(0)
+        for key in vars(expected):
+            np.testing.assert_array_equal(getattr(actual, key), getattr(expected, key))
+
+    def test_spawned_worker_uses_fresh_policy_and_signals_only_finished_batches(self):
+        fields = Rollouts(3, 2)
+        self.addCleanup(fields.close)
+        actor = Agent().eval()
+        context = ({"live": {}, "prior": {}, "timing": {}, "replays": {}}, [arrays(Agent().state_dict())])
+        scenes = {1: [], 2: [], 3: []}
+        def run(horizon, throttle, prepare=None):
+            with torch.no_grad():
+                actor.prior[0].fill_(-1e9)
+                actor.prior[0, throttle] = 0
+            batch, _ = fields.run(actor, horizon, Counter(), context, scenes, lambda: None, prepare)
+            self.assertEqual(batch.actions.shape, (3 * horizon, 8))
+            self.assertTrue((batch.actions[:, 0] == throttle).all())
+            return batch
+        first = run(5, 0)
+        channel = fields.children[0][1]
+        with patch.object(channel, "send", wraps=channel.send) as send:
+            run(3, 1)
+            self.assertEqual(send.call_args.args[0], (3, Counter(), None, None, None))
+        run(7, 2)  # Horizon exceeds the shared buffer allocated at spawn.
+        self.assertTrue((first.actions[:, 0] == 0).all())
+        with self.assertRaises(InterruptedError):
+            run(3, 1, Mock(side_effect=InterruptedError))
+        with self.assertRaisesRegex(RuntimeError, "unfinished rollout"):
+            run(3, 1)

@@ -22,7 +22,7 @@ use subtr_actor::{
 };
 
 const STEP: i64 = 125;
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SAMPLES: usize = 24_000;
 const MAX_EVENTS: usize = 16_000;
 
@@ -594,7 +594,8 @@ fn decode(
             cut = true;
             return next;
         };
-        let mut row = json!({"t":tick,"observedMs":now,"ball":ball,"cars":cars});
+        let mut row = json!({"t":tick,"observedMs":now,"ball":ball});
+        row["cars"] = Value::Array(cars);
         if let Some(vel) = body.linear_velocity.as_ref().and_then(|x| vector(x, 6010.)) {
             row["ballVelocity"] = json!(vel);
         }
@@ -629,8 +630,11 @@ fn decode(
     }
     events.sort_by_key(|e| e["t"].as_i64());
     events.dedup();
-    let mut report = json!({"players":players,"frames":samples,"events":events,"size":size,
-        "sampleMs":STEP,"durationMs":end});
+    // Move whole frames rather than recursively cloning every car a second time.
+    let mut report = json!({"size":size,"sampleMs":STEP,"durationMs":end});
+    report["players"] = Value::Array(players);
+    report["frames"] = Value::Array(samples);
+    report["events"] = Value::Array(events);
     if anonymous {
         report["ended"] = json!(ended);
     } else {
@@ -687,7 +691,22 @@ fn run() -> Result<(), &'static str> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Replay exceeds file limit");
     }
-    let mut replay = boxcars::ParserBuilder::new(&bytes)
+    let summary = review_bytes(
+        &bytes,
+        (!anonymous).then_some(owner.as_str()),
+        study,
+        training,
+    )?;
+    serde_json::to_writer(io::stdout().lock(), &summary).map_err(|_| "Output failed")
+}
+
+pub(crate) fn review_bytes(
+    bytes: &[u8],
+    owner: Option<&str>,
+    study: bool,
+    training: bool,
+) -> Result<Value, &'static str> {
+    let mut replay = boxcars::ParserBuilder::new(bytes)
         .always_check_crc()
         .must_parse_network_data()
         .parse()
@@ -712,13 +731,7 @@ fn run() -> Result<(), &'static str> {
         }
         previous = frame.time;
     }
-    let summary = decode(
-        &replay,
-        (!anonymous).then_some(owner.as_str()),
-        study,
-        training,
-    )?;
-    serde_json::to_writer(io::stdout().lock(), &summary).map_err(|_| "Output failed")
+    decode(&replay, owner, study, training)
 }
 
 fn main() -> std::process::ExitCode {

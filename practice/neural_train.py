@@ -16,6 +16,7 @@ import psutil
 import torch
 
 import neural_drills
+import neural_native
 from neural_data import ReplayData
 from neural_evaluation import DRILLS, LEGACY_GAMES, MODES, approved_checkpoint, mode_champions
 from neural_examples import Examples
@@ -175,6 +176,7 @@ class Trainer:
         assessment = report_file(self.root / "assessment.json")
         status = {k: c[k] for k in ("generation", "steps", "episodes", "updates", "imitation", "teacher")}
         status.update(version=1, pid=os.getpid(), updated=time_ns() // 1_000_000,
+                      nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
                       demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
                       timing=self.timing, gpuPractice=metrics(c, self.practice),
@@ -428,7 +430,12 @@ def main():
     with exclusive("neural"):
         if stopped():
             return
+        if not neural_native.ensure_native():
+            print("Using Python interception forecasts. Native build unavailable.", flush=True)
         trainer = Trainer(HOME, device, stopped, workers=worker_limit(device))
+        # Initial calibration requires a complete snapshot. Subsequent cache
+        # rebuilds can run independently while the previous tables stay valid.
+        trainer.data.background = args.watch
         evaluator, retry = None, 0
         try:
             while not stopped():
@@ -447,6 +454,7 @@ def main():
             trainer.publish("error")
             raise
         finally:
+            trainer.data.close()
             if trainer.library:
                 trainer.library.close()
             trainer.rollouts.close()

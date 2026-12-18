@@ -25,6 +25,9 @@ def _read(car, ball, velocity, race):
     """Signed closure, nose alignment, feasible intercept time and projected miss."""
     if car.demolished:
         return (0., 0., 0., 0.)
+    hit = race[car.id]
+    if hit.cues is not None:
+        return hit.cues
     x, y, z = ball
     dx, dy, dz = x - car.pos[0], y - car.pos[1], z - car.pos[2]
     vx, vy, vz = car.vel[0] - velocity[0], car.vel[1] - velocity[1], car.vel[2] - velocity[2]
@@ -36,7 +39,7 @@ def _read(car, ball, velocity, race):
     bz = max(93., z + t * (velocity[2] - 325 * t))
     cz = car.pos[2] if car.grounded else max(17., car.pos[2] + t * (car.vel[2] - 325 * t))
     miss = hypot(dx - t * vx, dy - t * vy, bz - cz)
-    return (max(-1., min(1., dot / (4600 * gap))), nose, race[car.id].time / HORIZON,
+    return (max(-1., min(1., dot / (4600 * gap))), nose, hit.time / HORIZON,
             min(1., miss / 2200))
 
 

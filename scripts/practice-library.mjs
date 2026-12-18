@@ -6,10 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { buildReviewReader, readReview } from "./build-replay-reader.mjs";
+import { buildLibraryReader } from "./build-replay-reader.mjs";
 import { walkReplayFiles } from "./practice-archives.mjs";
 import { replayClips, sources } from "./practice-clips.mjs";
 import { modes, reader, trainingGame } from "./practice-corpus.mjs";
+import { ReplayDecoder, readerCount } from "./practice-decoders.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const hash = input => createHash("sha256").update(input).digest("hex");
@@ -60,30 +61,43 @@ function randomFor(key, pass) {
   };
 }
 
-export async function* decodeGroup(files, db, index, pass, decode) {
+export async function* decodeGroup(files, db, index, pass, decode, workers = 1) {
+  if (![1, 2].includes(workers)) throw Error("Unsupported decoder count");
   const hashes = files.map(({ bytes }) => bytes && hash(bytes));
   const { rows } = await db.query("SELECT file_sha256, game_key, team_size, training_source " +
     where + " AND file_sha256 = ANY($1::text[])", [hashes.filter(Boolean)]);
   const matches = new Map(rows.map(row => [row.file_sha256, row]));
-  for (const [i, file] of files.entries()) {
+  async function processFile(i) {
+    const file = files[i];
     const row = matches.get(hashes[i]);
-    let kind = file.bytes ? "unmatched" : "invalid", clips;
-    if (row && digest.test(row.game_key) && modes.includes(row.team_size) && sources.includes(row.training_source)) {
-      if (!index.add(row.game_key)) kind = "duplicates";
-      else {
-        try {
-          const game = await decode(file.bytes);
-          clips = replayClips(game, row.team_size, row.training_source, randomFor(row.game_key, pass), 32);
-          kind = !clips.length ? "invalid" : trainingGame(row.game_key) ? "train" : "held";
-        } catch (error) {
-          // Missing tools or system failures must not consume any more games.
-          if (error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" &&
-              (error.syscall || error.killed || typeof error.code === "string")) throw error;
-          kind = "invalid";
-        }
-      }
+    const matched = row && digest.test(row.game_key) && modes.includes(row.team_size) &&
+      sources.includes(row.training_source);
+    // Record the deduplication prefix in input order, before any await.
+    // A later worker may finish sooner or write ahead of the saved cursor.
+    const fresh = matched && index.add(row.game_key);
+    const cursor = { ...file.cursor, seen: index.length };
+    if (!matched) return { kind: file.bytes ? "unmatched" : "invalid", cursor };
+    if (!fresh) return { kind: "duplicates", cursor };
+    try {
+      const game = await decode(file.bytes, i % workers);
+      const clips = replayClips(game, row.team_size, row.training_source, randomFor(row.game_key, pass), 32);
+      const kind = !clips.length ? "invalid" : trainingGame(row.game_key) ? "train" : "held";
+      return { kind, cursor, clips };
+    } catch (error) {
+      if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { kind: "invalid", cursor };
+      throw error;
     }
-    yield { kind, cursor: { ...file.cursor, seen: index.length }, clips };
+  }
+  // Bound both the number of pending reads and decoded results. Observe
+  // exceptions immediately, even while an earlier game waits on the trainer.
+  const pending = [];
+  let next = 0;
+  for (let i = 0; i < files.length; i++) {
+    while (pending.length < workers && next < files.length)
+      pending.push(processFile(next++).then(value => ({ value }), error => ({ error })));
+    const result = await pending.shift();
+    if ("error" in result) throw result.error;
+    yield result.value;
   }
 }
 
@@ -96,8 +110,12 @@ async function main() {
   const [root, state] = process.argv.slice(2);
   const { cursor, pass } = JSON.parse(state);
   const home = fs.readFileSync(path.join(root, "bot-home.txt"), "utf8").trim();
-  const exe = buildReviewReader(project);
-  const decode = bytes => readReview(exe, ["--training-stdin"], bytes, 30000);
+  const exe = buildLibraryReader(project);
+  const workers = readerCount(), pool = [];
+  const decode = (bytes, slot) => (pool[slot] ??= new ReplayDecoder(exe)).read(bytes);
+  const closePool = () => { for (const worker of pool) worker?.close(); };
+  // A broken trainer pipe can end Node without unwinding the async loop.
+  process.once("exit", closePool);
   const db = reader(home);
   let failed = false;
   db.on("error", () => { failed = true; });
@@ -111,7 +129,7 @@ async function main() {
     const files = [];
     let bytes = 0;
     async function flush() {
-      for await (const record of decodeGroup(files, db, index, pass, decode)) {
+      for await (const record of decodeGroup(files, db, index, pass, decode, workers)) {
         if (stopped()) return;
         await emit(record);
       }
@@ -126,6 +144,8 @@ async function main() {
     if (files.length && !stopped()) await flush();
     if (!stopped()) await emit({ kind: "end" });
   } finally {
+    process.removeListener("exit", closePool);
+    closePool();
     index.close();
     await db.end().catch(() => {});
   }

@@ -1,8 +1,11 @@
 """Anonymous, time-aligned controller examples from the local replay sampler."""
+from concurrent.futures import ProcessPoolExecutor
 import json
 from math import dist, hypot
+import multiprocessing
 from pathlib import Path
 from stat import S_ISREG
+from time import monotonic
 
 import numpy as np
 
@@ -19,16 +22,24 @@ _LIMITS = {"train": 1000, "check": 250}
 REPLAY_WEIGHTS = {"pro": 1., "ssl": .95, "elite": .65}
 
 
-def _snapshot(path, previous=None):
-    """Read one atomic snapshot. An unchanged generation needs only a stat."""
+def _stamp(path):
     try:
         info = path.lstat()
-        stamp = info.st_ino, info.st_mtime_ns, info.st_size
-        if stamp == previous or not S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_BYTES:
-            return None
+    except OSError:
+        return None
+    if S_ISREG(info.st_mode) and 0 < info.st_size <= _MAX_BYTES:
+        return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def _snapshot(path, previous=None):
+    """Read one atomic snapshot. An unchanged generation needs only a stat."""
+    stamp = _stamp(path)
+    if stamp is None or stamp == previous:
+        return None
+    try:
         with path.open("rb") as stream:
             raw = stream.read(_MAX_BYTES + 1)
-        if len(raw) != info.st_size:
+        if len(raw) != stamp[2] or _stamp(path) != stamp:
             return None
         data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError, OverflowError):
@@ -165,6 +176,14 @@ def _compile(clips, weighted=False):
                   np.asarray(future, dtype=np.float32))
 
 
+def _prepare_tables(path, previous):
+    snapshot = _snapshot(path, previous)
+    if snapshot is None:
+        return None
+    stamp, data = snapshot
+    return stamp, _compile(data["train"], weighted=True), _compile(data["check"])
+
+
 class ReplayData:
     """Freeze independent example tables until the next generation refresh."""
 
@@ -173,19 +192,56 @@ class ReplayData:
         self._stamp = None
         self.clips = self.held_clips = 0
         self._train = self._check = None
+        self._pool = self._job = None
+        self._retry = 0.
+        self.background = False
         self.refresh()
 
     def refresh(self):
-        snapshot = _snapshot(self.path, self._stamp)
-        if snapshot is None:
+        """Swap both tables together only at a generation boundary."""
+        if self.background:
+            if self._job is None:
+                if monotonic() < self._retry or _stamp(self.path) in (None, self._stamp):
+                    return False
+                try:
+                    if self._pool is None:
+                        self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+                    self._job = self._pool.submit(_prepare_tables, self.path, self._stamp)
+                except (OSError, RuntimeError):
+                    self._failed()
+                return False
+            if not self._job.done():
+                return False
+            job, self._job = self._job, None
+            try:
+                result = job.result()
+            except (OSError, RuntimeError, MemoryError, ValueError, TypeError, OverflowError):
+                self._failed()
+                return False
+            if result is None:
+                self._retry = monotonic() + 5
+                return False
+            if result[0] != _stamp(self.path):
+                return False
+        else:
+            result = _prepare_tables(self.path, self._stamp)
+        if result is None:
             return False
-        stamp, data = snapshot
-        train = _compile(data["train"], weighted=True)
-        check = _compile(data["check"])
+        stamp, train, check = result
         self.clips, self._train = train
         self.held_clips, self._check = check
         self._stamp = stamp
         return True
+
+    def _failed(self):
+        print("Replay refresh deferred. Keeping the previous examples.", flush=True)
+        self.close()
+        self._retry = monotonic() + 30
+
+    def close(self):
+        if self._pool is not None:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = self._job = None
 
     @staticmethod
     def _draw(table, n, rng):

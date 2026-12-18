@@ -1,10 +1,11 @@
 """Short, observation-only Soccar intercept estimates shared by all seats."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from math import atan2, copysign, cos, exp, hypot, sin, sqrt
 from operator import attrgetter
 
 from arena import Car, Frame, Vec
+from neural_native import native_hits
 
 HORIZON = 3.
 RADIUS = 145.  # approximate car nose to ball center
@@ -16,6 +17,7 @@ class Intercept:
     point: Vec
     velocity: Vec
     car: Car
+    cues: tuple[float, float, float, float] | None = field(default=None, compare=False, repr=False)
 
 
 def _flight(ball, velocity, prediction):
@@ -174,6 +176,13 @@ def _car(car, path):
 
 @lru_cache(maxsize=16)
 def _race(cars, ball, velocity, prediction):
+    # Training fields and recorded frames share a forecast across all cars.
+    # Preserve supplied game slices, including nonuniform time intervals.
+    if not prediction:
+        hits = native_hits(cars, ball, velocity)
+        if hits is not None:
+            return tuple(Intercept(row[0], row[1:4], row[4:7], car, row[7:])
+                         for car, row in zip(cars, hits, strict=True))
     path = tuple(_flight(ball, velocity, prediction))
     return tuple(_car(car, path) for car in cars)
 

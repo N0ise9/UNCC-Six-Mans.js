@@ -137,9 +137,13 @@ For a smaller repeatable diagnostic run `practice\.local\neural311\Scripts\pytho
 
 On a CUDA system with at least eight physical cores, ten available logical processors and 18 GiB of available memory at launch, the neural trainer divides its twelve fields among six CPU workers. Each worker pairs one drill field with a situation or match field. Smaller hosts use up to four workers according to cores, available processors and memory. CPU-only training keeps one worker. In multi-worker CUDA training a separate trainer owns the GPU and runs the searches while the workers advance the fields. A worker failure leaves the last complete checkpoint intact.
 
+RocketSim still advances the cars and ball. At startup the trainer looks for a compiled copy of the ball forecast and car arrival calculations. It builds one locally with Rust if available, and falls back to the Python estimates if the build is unavailable. The `nativeInterceptions` field in `neural/status.json` shows which path is active. Live ball predictions supplied by the game take precedence. Workers share buffers for policy weights, opponents, exploration noise and simulation results. Each worker writes its own section and the trainer waits for all sections before using them.
+
 Each generation uses one frozen policy. The GPU draws independent exploration noise for every car and tick in one batch. CPU workers pick controls locally using that noise and report the original action scores, observations, rewards and resets. Before changing any weights, the GPU evaluates the critic for the whole generation, computes the original action probabilities and assigns credit independently for each seat up to the next reset. A continuing play uses its own final observation for the remaining value estimate. The trainer normalizes credit once across all fields and updates a single model.
 
 Open the neural details in **Practice AI** to compare simulation time, model update and validation time, and overhead for the last generation. The GPU updates weights in bursts between CPU simulations. These timings show elapsed time, including data transfers. Use simulated decisions per second across several warmed-up generations to compare training speed. Startup, replay refreshes and saving candidate models add occasional delays.
+
+Training keeps full precision. To compare CUDA precision on a copy of the current model, run `practice\.local\neural311\Scripts\python.exe practice\neural_precision.py` from the repository root. This checks gradient time, gradient agreement, control choices and policy drift on the same replay observations with synthetic advantages. It saves no weights and does not measure playing strength.
 
 ### GPU ground interception practice
 
@@ -155,9 +159,13 @@ The sampler also produces short anonymous sequences in `neural-replays.json`. It
 
 ### Replay library passes
 
+The trainer loads the rotating cache at startup. A background process prepares subsequent versions while training continues with the last complete set. A failed refresh leaves those examples available.
+
 Alongside the rotating cache, the trainer walks the configured Replay Training folders and ZIP archives in order. It checks each recording against the imported library by file hash, reads up to 32 one-second windows spread across each eligible game and uses the same whole-game split as the existing sampler. Roughly four games in five supply training examples. The remaining games measure agreement with recorded controls and never supply gradients. Duplicate games, unmatched files and invalid recordings are counted separately. A fresh pass samples different windows and includes new files.
 
 The CPU decodes recordings, checks continuity and assembles observations. The GPU trains on recorded controls, future velocity and other cars' movements. Each professional example receives full weight, SSL receives 95% and the remaining high-level group, including GC and games without a verified rank, receives 65%. These are per-example loss weights. The larger sources can still contribute more examples overall. When the random cache is available it keeps at least half of each replay minibatch for a mix of modes and sources.
+
+The library keeps two decoders running when the host has at least 12 available threads and 8 GiB of free memory. It uses one on smaller hosts. Set `NORM_REPLAY_WORKERS=1` before launch to limit decoding to one worker. Results return in archive order. A generation can draw from several fresh games without waiting for the next recording to finish decoding. If an update stops early, the next generation resumes at the first unused row.
 
 The **Replay library** section in **Practice AI** tracks the current pass. A game counts as trained once all its usable sampled rows have reached completed optimizer steps. The position within a game is saved with the model in `training.pt`. A small local `library.keys` index contains only one opaque digest per recognized game for deduplication. Keep it with the checkpoint. Reading ahead never advances the saved position. Pausing training also stops this reader. If a source drive or database becomes unavailable the trainer retries from the last acknowledged position and continues its other practice.
 

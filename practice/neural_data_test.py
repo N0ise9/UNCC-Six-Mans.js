@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import Future
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -37,6 +38,36 @@ class ReplayDataTests(TestCase):
         replacement = self.path.with_suffix(".new")
         replacement.write_text(json.dumps({"version": 1, "train": train, "check": check}), "utf-8")
         replacement.replace(self.path)
+
+    def test_refresh_in_background_keeps_previous_tables_until_both_are_ready(self):
+        self.write([recording()], [])
+        data = ReplayData(self.path)
+        self.addCleanup(data.close)
+        data.background = True
+        self.write([recording(), recording()], [recording()])
+        self.assertFalse(data.refresh())
+        self.assertEqual((data.clips, data.held_clips), (1, 0))
+        data._job.result(timeout=30)
+        self.assertTrue(data.refresh())
+        self.assertEqual((data.clips, data.held_clips), (2, 1))
+        self.assertFalse(data.refresh())
+        self.assertIsNone(data._job)
+        self.write([], [])
+        self.assertFalse(data.refresh())
+        data._job.result(timeout=30)
+        self.write([recording()], [])
+        self.assertFalse(data.refresh())  # Discard stale result.
+        self.assertEqual((data.clips, data.held_clips), (2, 1))
+
+    def test_failed_cache_worker_preserves_live_table(self):
+        self.write([recording()], [recording()])
+        data = ReplayData(self.path)
+        data.background = True
+        data._job = Future()
+        data._job.set_exception(RuntimeError("worker interrupted"))
+        self.assertFalse(data.refresh())
+        self.assertEqual((data.clips, data.held_clips), (1, 1))
+        self.assertIsNotNone(data.sample(4, self.rng))
 
     def test_team_normalization_current_first_and_masked_labels(self):
         for slot, direction in [(0, 1), (1, -1)]:

@@ -2,6 +2,7 @@ import json
 import multiprocessing
 from pathlib import Path
 from random import Random
+from queue import Queue
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -92,6 +93,57 @@ class LibraryTests(TestCase):
         self.assertEqual(lib.state["cursor"]["entry"], 4)
         self.assertEqual(compile_record(dict(kind="train", clips=[dict(recording(), frames=[])]))["kind"],
                          "invalid")
+
+    def test_several_sources_mixed_in_order_with_partial_credit_and_held_games(self):
+        lib = self.library
+        lib.receive(game(size=1), None, None)  # 80 labelled rows.
+        lib.receive(game("held", 2), Agent(), "cpu")
+        lib.receive(dict(kind="duplicates", cursor={"entry": 3}), None, None)
+        lib.receive(game(entry=4, size=2, source="ssl"), None, None)
+        lib.receive(game(entry=5, size=1, source="elite"), None, None)
+        self.assertEqual(lib.state["scanned"], 0)
+        cache = (np.zeros((768, INPUTS), np.float32), np.zeros((768, 8), np.int64),
+                 np.zeros((768, 15), np.float32))
+        _, _, future = lib.mix(cache, 768)
+        weights = future[:, -1].reshape(-1, 128)
+        self.assertFalse(weights[:, 64:].any())
+        np.testing.assert_allclose(weights[:, :64].flatten(),
+                                   [1.] * 80 + [.95] * 160 + [.65] * 80 + [0.] * 64)
+        lib.accept(128)
+        self.assertEqual((lib.state["rows"], lib.state["scanned"], lib.state["held"]), (64, 0, 0))
+        lib.mix(cache, 768)
+        lib.accept(256)
+        self.assertEqual((lib.state["scanned"], lib.state["held"], lib.state["duplicates"]), (3, 1, 1))
+        self.assertEqual(lib.state["cursor"]["entry"], 3)
+        self.assertEqual(lib.state["pending"], dict(cursor={"entry": 4}, offset=112))
+        resumed = Library(self.root, json.loads(json.dumps(lib.state)))
+        resumed.receive(game(entry=4, size=2, source="ssl"), None, None)
+        resumed.receive(game(entry=5, size=1, source="elite"), None, None)
+        _, _, future = resumed.mix(None, 1024)
+        np.testing.assert_allclose(future[:, -1], [.95] * 48 + [.65] * 80)
+        resumed.accept(128)
+        self.assertEqual(resumed.state["rows"], 320)
+        self.assertIsNone(resumed.state["pending"])
+        self.assertEqual(resumed.state["cursor"]["entry"], 5)
+        self.assertEqual([resumed.state[k] for k in ("pro", "ssl", "elite", "held")], [1, 1, 1, 1])
+
+    def test_completion_waits_for_all_buffered_updates(self):
+        lib = self.library
+        lib.job, lib.out = object(), Queue()
+        for record in (game(entry=1), game(entry=2), dict(kind="end")):
+            lib.out.put(record)
+        with patch.object(lib, "close"):
+            lib.refresh(None, "cpu")
+        self.assertFalse(lib.state["complete"])
+        lib.mix(None, 256)
+        lib.accept(256)
+        self.assertFalse(lib.state["complete"])
+        self.assertEqual(lib.state["trained"], 1)
+        self.assertEqual(len(lib.mix(None, 256)[0]), 224)
+        lib.accept(224)
+        self.assertTrue(lib.state["complete"])
+        self.assertEqual(lib.state["trained"], 2)
+        self.assertEqual(lib.state["maxGames"], 2)
 
     def test_ppo_uses_entire_streamed_match_even_without_a_random_cache(self):
         for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):

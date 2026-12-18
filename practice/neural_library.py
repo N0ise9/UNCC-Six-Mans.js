@@ -1,4 +1,5 @@
 """Bounded, resumable replay stream. Only the trainer acknowledges examples."""
+from collections import deque
 import json
 import multiprocessing
 from pathlib import Path
@@ -78,14 +79,24 @@ def _feed(home, resume, out, stop):
 
 
 class Library:
-    """Keep one active game. A checkpoint can land midway through its rows."""
+    """Stage several matches, acknowledging only the contiguous consumed prefix."""
+    MAX_RECORDS = 16
+    TARGET_ROWS = 2304  # 36 replay minibatches at 64 fresh rows apiece.
+
     def __init__(self, home, state=None):
         self.home = home
         self.state = state or fresh_pass()
         self.phase = "complete" if self.state["complete"] else "starting"
         self.next_start = 0.
-        self.job = self.active = None
+        self.job = None
+        self.buffer = deque()
+        self.offset = 0
+        self.ending = False
         self.positions = np.empty(0, dtype=np.int64)
+
+    @property
+    def active(self):
+        return self.buffer[0] if self.buffer else None
 
     def metrics(self):
         data = {k: v for k, v in self.state.items() if k not in ("cursor", "pending", "complete", "passNumber")}
@@ -100,7 +111,7 @@ class Library:
         ctx = multiprocessing.get_context("spawn")
         # A worker may exit abruptly during decoding. A one-way stop flag
         # must never wait for an acknowledgement from a dead event waiter.
-        self.out, self.stop = ctx.Queue(maxsize=4), ctx.RawValue("b", 0)
+        self.out, self.stop = ctx.Queue(maxsize=8), ctx.RawValue("b", 0)
         resume = {"cursor": self.state["cursor"], "pass": self.state["passNumber"]}
         self.job = ctx.Process(target=_feed, args=(self.home, resume, self.out, self.stop), daemon=True)
         self.job.start()
@@ -117,14 +128,16 @@ class Library:
             self.job = None
 
     def refresh(self, agent, device):
-        if self.active is not None:
-            return
         if self.job is None:
-            if monotonic() >= self.next_start:
+            if not self.buffer and monotonic() >= self.next_start:
                 self.start()
             return
-        # Keep a run of invalid files from delaying simulation.
-        for _ in range(24):
+        # Stop at a bounded amount of work even for an all-held or damaged
+        # stretch of an archive. Never wait for another game to fill a batch.
+        available = sum(len(r["data"][0]) for r in self.buffer if r["kind"] == "train") - self.offset
+        for _ in range(self.MAX_RECORDS - len(self.buffer)):
+            if available >= self.TARGET_ROWS:
+                break
             try:
                 record = self.out.get_nowait()
             except Empty:
@@ -136,13 +149,12 @@ class Library:
                 return
             if record["kind"] == "end":
                 self.close()
-                self.state["complete"] = True
-                self.phase = "complete"
-                self.next_start = monotonic() + 120
+                self.ending = True
+                self._advance()
                 return
             self.receive(record, agent, device)
-            if self.active is not None:
-                return
+            if record["kind"] == "train":
+                available += len(record["data"][0])
 
     @torch.no_grad()
     def receive(self, record, agent, device):
@@ -150,14 +162,6 @@ class Library:
         if kind == "start":
             state["eligible"] = record["eligible"]
             self.phase = "learning"
-            return
-        cursor = record["cursor"]
-        if kind == "train":
-            pending = state["pending"]
-            self.offset = pending["offset"] if pending and pending["cursor"] == cursor else 0
-            if not 0 <= self.offset < len(record["data"][0]):
-                self.offset = 0
-            self.active = record
             return
         if kind == "held":
             # Test this game once with no backward pass, replay buffer, or
@@ -167,27 +171,59 @@ class Library:
             known = actual >= 0
             predicted = agent.action_logits(torch.as_tensor(x, device=device)).argmax(-1)
             correct, total = torch.stack((((predicted == actual) & known).sum(), known.sum())).tolist()
-            state["heldCorrect"] += correct
-            state["heldControls"] += total
-            state["heldRows"] += len(x)
-        elif kind not in ("duplicates", "unmatched", "invalid"):
+            # Retain only the score while earlier training rows are pending.
+            record = dict(kind=kind, cursor=record["cursor"], heldCorrect=correct,
+                          heldControls=total, heldRows=len(x))
+        elif kind not in ("train", "duplicates", "unmatched", "invalid"):
             raise ValueError("Unknown library record")
-        state[kind] += 1
-        state.update(cursor=cursor, pending=None, scanned=state["scanned"] + 1)
+        if not self.buffer and kind == "train":
+            pending = state["pending"]
+            if pending and pending["cursor"] == record["cursor"] and 0 <= pending["offset"] < len(record["data"][0]):
+                self.offset = pending["offset"]
+        self.buffer.append(record)
+        self._advance()
+
+    def _advance(self):
+        # A held or skipped record between training games cannot move the
+        # restart cursor beyond a partially consumed game.
+        state = self.state
+        while self.buffer and self.active["kind"] != "train":
+            record = self.buffer.popleft()
+            if record["kind"] == "held":
+                for key in ("heldCorrect", "heldControls", "heldRows"):
+                    state[key] += record[key]
+            state[record["kind"]] += 1
+            state.update(cursor=record["cursor"], pending=None, scanned=state["scanned"] + 1)
+        if not self.buffer and self.ending:
+            self.ending = False
+            state["complete"] = True
+            self.phase = "complete"
+            self.next_start = monotonic() + 120
 
     def mix(self, sample, n):
         """Keep at least half of each minibatch for the mixed-mode cache."""
-        if self.active is None:
+        if not self.buffer:
             return sample
-        rows = self.active["data"]
-        left = len(rows[0]) - self.offset
-        if sample is None:
-            self.positions = np.arange(min(n, left))
-            return tuple(col[self.offset:self.offset + len(self.positions)] for col in rows)
-        self.positions = np.arange(n).reshape(-1, 128)[:, :64].flatten()[:left]
-        for col, incoming in zip(sample, rows, strict=True):
-            col[self.positions] = incoming[self.offset:self.offset + len(self.positions)]
-        return sample
+        slots = np.arange(n)
+        cached = sample is not None
+        if cached:
+            slots = slots[slots % 128 < 64]
+        else:
+            sample = tuple(np.empty((n, *col.shape[1:]), dtype=col.dtype) for col in self.active["data"])
+        count = 0
+        for record in self.buffer:
+            if record["kind"] != "train":
+                continue
+            offset = self.offset if record is self.active else 0
+            take = min(len(slots) - count, len(record["data"][0]) - offset)
+            dest = slots[count:count + take]
+            for col, incoming in zip(sample, record["data"], strict=True):
+                col[dest] = incoming[offset:offset + take]
+            count += take
+            if count == len(slots):
+                break
+        self.positions = slots[:count]
+        return sample if cached else tuple(col[:count] for col in sample)
 
     def accept(self, imitated):
         """PPO can stop early. Only count rows in completed optimizer steps."""
@@ -195,13 +231,24 @@ class Library:
             return
         used = int(np.searchsorted(self.positions, imitated))
         self.positions = np.empty(0, dtype=np.int64)
-        self.offset += used
         state = self.state
         state["rows"] += used
-        cursor = self.active["cursor"]
-        if self.offset < len(self.active["data"][0]):
-            state["pending"] = dict(cursor=cursor, offset=self.offset)
-            return
-        state[self.active["source"]] += 1
-        state.update(trained=state["trained"] + 1, scanned=state["scanned"] + 1, cursor=cursor, pending=None)
-        self.active = None
+        games = 0
+        while used:
+            record = self.active
+            games += 1
+            left = len(record["data"][0]) - self.offset
+            if used < left:
+                self.offset += used
+                state["pending"] = dict(cursor=record["cursor"], offset=self.offset)
+                break
+            used -= left
+            self.offset = 0
+            self.buffer.popleft()
+            state[record["source"]] += 1
+            state.update(trained=state["trained"] + 1, scanned=state["scanned"] + 1,
+                         cursor=record["cursor"], pending=None)
+            self._advance()
+        if games > 1:
+            state["multiGenerations"] = state.get("multiGenerations", 0) + 1
+            state["maxGames"] = max(games, state.get("maxGames", 0))
