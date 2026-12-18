@@ -289,12 +289,15 @@ class Trainer:
                     self.team_practice.begin(self.agent, self.data)
             except (RuntimeError, MemoryError) as error:
                 self.disable_team_search(error)
+
         if self.search_enabled:
             try:
                 if self.practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
                     self.practice = Practice()
                 if self.practice:
-                    self.practice.begin(self.agent, self.data)
+                    team = self.team_practice
+                    team_done = team.search.end if team and team.rows is not None else None
+                    self.practice.begin(self.agent, self.data, team_done)
             except (RuntimeError, MemoryError) as error:
                 self.disable_search(error)
         self.check()
@@ -331,12 +334,24 @@ class Trainer:
         levels.update(neural_drills.levels(self.counts))
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
-        search_start = start = perf_counter()
+        examples, searches = None, 0
+        verified_at = team_start = search_start = start = perf_counter()
+
+        def finish_ground():
+            nonlocal examples, searches
+            if self.practice:
+                try:
+                    examples, searches = self.practice.finish()
+                except (RuntimeError, MemoryError) as error:
+                    self.disable_search(error)
 
         def prepare():
-            nonlocal search_start, tactics, worlds
+            nonlocal team_start, search_start, verified_at, tactics, worlds
             if self.library:
                 self.library.refresh(self.agent, self.device)
+            # Dispatch the field workers before queuing CUDA work. Otherwise
+            # their synchronous policy copy can wait behind the whole search.
+            team_start = perf_counter()
             self.prepare_searches()
             search_start = perf_counter()
             if self.team_practice:
@@ -344,21 +359,29 @@ class Trainer:
                     tactics, worlds = self.team_practice.finish()
                 except (RuntimeError, MemoryError) as error:
                     self.disable_team_search(error)
+            if self.rollouts.local is None:
+                # Both proposal sets use previously collected states. Verify
+                # them while all fields advance independently on the workers.
+                finish_ground()
+                verified_at = perf_counter()
 
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes,
                                            self.check, prepare=prepare)
         collected = perf_counter()
+        finished = self.rollouts.finished_at
+        wait_ms = max(0., (verified_at - finished) * 1000)
+        if self.rollouts.local is not None:
+            finish_ground()
+        if self.practice:
+            self.practice.remember(rollout, (finished - search_start) * 1000)
         if self.team_practice:
             try:
                 self.team_practice.remember(rollout.states)
             except (RuntimeError, MemoryError) as error:
                 self.disable_team_search(error)
-        examples, searches = None, 0
-        if self.practice:
-            try:
-                examples, searches = self.practice.finish(rollout, (collected - search_start) * 1000)
-            except (RuntimeError, MemoryError) as error:
-                self.disable_search(error)
+        if self.team_practice and self.timing and self.rollouts.local is None:
+            self.team_practice.adapt((finished - team_start) * 1000,
+                                     searches * self.practice.search.ms if self.practice else 0., wait_ms)
         verified_ground = len(examples[0]) if examples is not None else 0
         if tactics is not None:
             examples = tactics if examples is None else tuple(
@@ -391,6 +414,7 @@ class Trainer:
         self.rate = round(len(rollout.actions) / max(.001, elapsed), 1)
         self.timing = dict(rolloutMs=round((collected - start) * 1000, 2),
                            updateMs=round((updated - train_start) * 1000, 2),
+                           searchWaitMs=round(wait_ms, 2),
                            totalMs=round(elapsed * 1000, 2), workers=len(self.rollouts.groups))
         self.publish("learning")
         if gen % 25 == 0:

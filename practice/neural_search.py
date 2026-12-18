@@ -146,7 +146,8 @@ class Search:
         self.stream = torch.cuda.Stream()
         self.graph = torch.cuda.CUDAGraph()
         self.start = torch.cuda.Event(enable_timing=True)
-        self.end = torch.cuda.Event(enable_timing=True)
+        # Let Windows schedule a field worker while the CUDA owner waits.
+        self.end = torch.cuda.Event(enable_timing=True, blocking=True)
         self.input = torch.zeros((ROOTS, INPUTS), device="cuda")
         self.stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.stream):

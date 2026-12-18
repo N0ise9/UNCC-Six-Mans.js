@@ -13,6 +13,7 @@ from neural_search import curvature
 
 ROOTS, CHOICES, WORLDS, STEPS = 128, 6, 64, 24
 BATCH = ROOTS * CHOICES * WORLDS
+MAX_BATCHES = 5
 DT = 1 / 15
 SLOTS = (19, 38, 57, 76, 95, 114)
 
@@ -182,9 +183,18 @@ class TeamSearch:
         self.stream = torch.cuda.Stream()
         self.graph = torch.cuda.CUDAGraph()
         self.start = torch.cuda.Event(enable_timing=True)
-        self.end = torch.cuda.Event(enable_timing=True)
+        self.end = torch.cuda.Event(enable_timing=True, blocking=True)
         self.input = torch.zeros((ROOTS, INPUTS), device="cuda")
         self.baseline = torch.zeros(ROOTS, dtype=torch.long, device="cuda")
+        # Stage all starts before launching. Each replay reuses the same
+        # device inputs, so host slices must survive until the final event.
+        capacity = MAX_BATCHES * ROOTS
+        self.host_rows = torch.empty((capacity, INPUTS), pin_memory=True)
+        self.host_actions = torch.empty(capacity, dtype=torch.long, pin_memory=True)
+        self.results = torch.empty((capacity, 2), device="cuda")
+        self.host_results = torch.empty((capacity, 2), pin_memory=True)
+        self.host_scores = torch.empty((ROOTS, CHOICES, WORLDS), pin_memory=True)
+        self.output = None
         self.stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.stream):
             self.run()
@@ -198,21 +208,48 @@ class TeamSearch:
         return scores, _rank(scores, self.baseline)
 
     def begin(self, rows, baseline=None):
+        if self.output is not None:
+            raise RuntimeError("Previous team search has not finished")
+        count = len(rows)
+        if not (ROOTS <= count <= MAX_BATCHES * ROOTS and count % ROOTS == 0
+                and rows.shape == (count, INPUTS)):
+            raise ValueError("Expected complete team search batches")
+        if baseline is None:
+            if count != ROOTS:
+                raise ValueError("Raw scores require a single diagnostic batch")
+        else:
+            if (baseline.shape != (count,) or baseline.dtype.kind not in "iu"
+                    or baseline.min() < 0 or baseline.max() >= CHOICES):
+                raise ValueError("Expected one valid baseline action per start")
+            np.copyto(self.host_actions[:count].numpy(), baseline)
+        np.copyto(self.host_rows[:count].numpy(), rows)
+        self.batches = count // ROOTS
         with torch.cuda.stream(self.stream):
-            self.input.copy_(torch.from_numpy(rows))
-            # Raw scores remain available for physics diagnostics. Training
-            # downloads only one margin and action per start.
-            self.output = self.scores if baseline is None else self.ranked
-            if baseline is not None:
-                self.baseline.copy_(torch.from_numpy(baseline))
             self.start.record()
-            self.graph.replay()
+            for offset in range(0, count, ROOTS):
+                group = slice(offset, offset + ROOTS)
+                self.input.copy_(self.host_rows[group], non_blocking=True)
+                if baseline is not None:
+                    self.baseline.copy_(self.host_actions[group], non_blocking=True)
+                self.graph.replay()
+                # Retain each start's own margin and action before replay
+                # overwrites the graph outputs. Download the results once.
+                if baseline is not None:
+                    self.results[group].copy_(self.ranked)
+            if baseline is None:
+                self.output = self.host_scores.copy_(self.scores, non_blocking=True)
+            else:
+                self.output = self.host_results[:count].copy_(self.results[:count], non_blocking=True)
             self.end.record()
 
     def finish(self):
+        if self.output is None:
+            raise RuntimeError("No team search in progress")
         self.end.synchronize()
-        self.ms = self.start.elapsed_time(self.end)
-        return self.output.cpu().numpy()
+        self.ms = self.start.elapsed_time(self.end) / self.batches
+        result = self.output.numpy().copy()
+        self.output = None
+        return result
 
 
 def select(rows, scores, baseline, verifier, limit=4):
@@ -250,6 +287,31 @@ def _verify(rows, ranked, baseline, verifier, limit=4):
         return np.stack(x), np.asarray(y, dtype=np.int64)
 
 
+def _starts(x, actions, batches, rng):
+    """Interleave both modes, preferring different plays over repeated starts."""
+    valid = (actions[:, 0] == 2) & (actions[:, 5] == 0) & (actions[:, 7] == 0)
+    groups = [np.flatnonzero(valid & (x[:, 4] == f)).tolist() for f in (.5, 1.)]
+    # Replays are sampled with replacement. Do not spend extra batches on
+    # copies of one play, even if its history or clock fields differ.
+    ids, seen = [], set()
+    while (groups[0] or groups[1]) and len(ids) < ROOTS * batches:
+        for group in groups:
+            while group and len(ids) < ROOTS * batches:
+                i = group.pop()
+                key = x[i, 9:26].tobytes()
+                if key not in seen:
+                    seen.add(key)
+                    ids.append(i)
+                    break
+    if len(ids) < ROOTS // 4:
+        return []
+    if len(ids) < ROOTS:
+        # The first graph can run during warmup. Duplicate starts have
+        # independent perturbations but only one vote during verification.
+        return ids + rng.choices(ids, k=ROOTS - len(ids))
+    return ids[:len(ids) // ROOTS * ROOTS]
+
+
 class TeamPractice:
     """Reuse a bounded training-only pool. No access to qualification starts."""
     def __init__(self):
@@ -259,6 +321,22 @@ class TeamPractice:
         self.rng = Random()
         self.bank = {2: np.empty((0, INPUTS), np.float32), 3: np.empty((0, INPUTS), np.float32)}
         self.rows = None
+        self.batches = 1
+        self.budget = None
+
+    def adapt(self, window, ground_ms, wait_ms):
+        """Allocate leftover worker time, keeping the full ground search first."""
+        if self.rows is None or self.search.ms <= 0:
+            self.batches = 1
+            return
+        # The first rollout includes worker startup and graph capture.
+        # Smooth normal variation, cap outliers and back off on GPU stalls.
+        spare = max(0., min(80., window - ground_ms - 3.))
+        self.budget = spare if self.budget is None else .65 * self.budget + .35 * spare
+        room = int(self.budget / max(1., self.search.ms))
+        if wait_ms > 8.:
+            room = min(room, self.batches - 1)
+        self.batches = max(1, min(MAX_BATCHES, self.batches + 1, room))
 
     def remember(self, rows):
         valid = rows[eligible(rows)]
@@ -273,27 +351,20 @@ class TeamPractice:
         clips = data.sample(512, self.rng, held=False)
         if clips is not None:
             self.remember(clips[0])
-        # Sample equally from both sizes when both are available. Use only
-        # starts at which the actor really chose full throttle on the ground.
+        # One inference pass for every candidate. Keep the two modes equally
+        # represented while both have distinct eligible starts remaining.
         pool = []
         for bank in self.bank.values():
             if len(bank):
-                pool.extend(self.rng.sample(list(bank), min(len(bank), ROOTS * 2)))
+                n = min(len(bank), ROOTS * (self.batches + 1))
+                pool.append(bank[self.rng.sample(range(len(bank)), n)])
         if not pool:
             return
-        x = np.stack(pool)
+        x = np.concatenate(pool)
         actions = actor.action_logits(torch.as_tensor(x, device="cuda")).argmax(-1).cpu().numpy()
-        valid = (actions[:, 0] == 2) & (actions[:, 5] == 0) & (actions[:, 7] == 0)
-        groups = [np.flatnonzero(valid & (x[:, 4] == f)).tolist() for f in (.5, 1.)]
-        groups = [g for g in groups if g]
-        if sum(map(len, groups)) < ROOTS // 4:
+        ids = _starts(x, actions, self.batches, self.rng)
+        if not ids:
             return
-        ids = []
-        for group in groups:
-            remaining = ROOTS // len(groups)
-            ids.extend(group[:remaining])
-            if len(group) < remaining:
-                ids.extend(self.rng.choices(group, k=remaining - len(group)))
         self.rows = x[ids]
         self.baseline = 2*actions[ids, 1] + actions[ids, 6]
         self.search.begin(self.rows, self.baseline)
@@ -301,7 +372,10 @@ class TeamPractice:
     def finish(self):
         if self.rows is None:
             return None, 0
-        return _verify(self.rows, self.search.finish(), self.baseline, self.check), BATCH
+        batches = len(self.rows) // ROOTS
+        verified = _verify(self.rows, self.search.finish(), self.baseline, self.check,
+                           limit=4 if batches == 1 else 8)
+        return verified, batches * BATCH
 
 
 def metrics(counts, team):
@@ -309,4 +383,6 @@ def metrics(counts, team):
                 worlds=counts["team_worlds"], steps=counts["team_gpu_steps"],
                 lessons=counts["team_lessons"], batchSize=BATCH,
                 horizonMs=round(STEPS * DT * 1000),
-                elapsedMs=round(team.search.ms, 2) if team and team.rows is not None else 0.)
+                batchesThisGeneration=len(team.rows) // ROOTS if team and team.rows is not None else 0,
+                elapsedMs=round(team.search.ms * (len(team.rows) // ROOTS), 2)
+                if team and team.rows is not None else 0.)

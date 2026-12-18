@@ -134,7 +134,7 @@ class GroundSearchTests(TestCase):
         graph = CudaGradients(fast)
         optimizers = [torch.optim.Adam(model.parameters(), lr=2e-5, fused=True) for model in (eager, fast)]
         data = Mock()
-        for generation, count in ((123, 0), (124, 1), (125, 20), (126, 4), (127, 21), (321, 5)):
+        for generation, count in ((123, 0), (124, 1), (125, 24), (126, 4), (127, 25), (321, 5)):
             x = rng.normal(size=(768, INPUTS)).astype(np.float32)
             action = torch.zeros(768, 8, dtype=torch.int64, device="cuda")
             with torch.no_grad():

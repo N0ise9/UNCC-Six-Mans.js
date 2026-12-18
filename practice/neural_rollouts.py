@@ -5,7 +5,7 @@ from dataclasses import fields as columns
 from functools import partial
 import multiprocessing
 from random import Random
-from time import monotonic
+from time import monotonic, perf_counter
 
 import numpy as np
 import psutil
@@ -221,7 +221,9 @@ def _worker(channel, sizes, lanes, cancelled, policies, shard):
                 batch = None
             # Pipe acknowledgement publishes every column atomically. A dead
             # worker cannot pass off the previous generation's bytes as new.
-            channel.send((batch, counts))
+            # The trainer may still be verifying GPU proposals. Report the
+            # actual field completion time, independent of when it reads us.
+            channel.send((batch, counts, perf_counter()))
     except (EOFError, BrokenPipeError, InterruptedError):
         pass
     finally:
@@ -244,6 +246,7 @@ class Rollouts:
         self.policies = None
         self.shards = []
         self.inflight = False
+        self.finished_at = 0.
 
     def start(self, check, actor=None, horizon=128):
         self.policies = _Policies(self.process, actor if actor is not None else Agent())
@@ -294,11 +297,14 @@ class Rollouts:
         if prepare is not None:
             prepare()
         batches, stats = [], Counter()
+        self.finished_at = 0.
         if self.local is not None:
             batch, stats = self.local.run(actor, *options, check, noise[0])
+            self.finished_at = perf_counter()
             batches.append(batch)
         for (child, channel), shard in zip(self.children, self.shards, strict=True):
-            extra, counts = self.receive(child, channel, check)
+            extra, counts, finished = self.receive(child, channel, check)
+            self.finished_at = max(self.finished_at, finished)
             batches.append(shard.view(horizon) if extra is None else extra)
             stats.update(counts)
         check()

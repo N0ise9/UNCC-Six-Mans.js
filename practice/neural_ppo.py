@@ -315,7 +315,7 @@ class _GradientGraph:
 
 class CudaGradients(_GradientGraph):
     """Keep the ordinary and verified minibatches in separate fixed graphs."""
-    VERIFIED_ROWS = 20  # Up to 16 ground and four team proposals per generation.
+    VERIFIED_ROWS = 24  # Up to 16 ground and eight team proposals per generation.
 
     def __init__(self, agent):
         super().__init__(agent)

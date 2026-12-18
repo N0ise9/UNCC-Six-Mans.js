@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -96,8 +97,13 @@ class TrainingTests(TestCase):
         self.assertIsNone(trainer.rollouts.local)
         with patch.object(trainer, "prepare_searches", wraps=trainer.prepare_searches) as prepare:
             trainer.generation()
+            started = perf_counter()
             trainer.generation()
             self.assertEqual(prepare.call_count, 2)
+        self.assertLessEqual(started, trainer.rollouts.finished_at)
+        self.assertLessEqual(trainer.rollouts.finished_at, perf_counter())
+        self.assertGreaterEqual(trainer.timing["searchWaitMs"], 0.)
+        self.assertLessEqual(trainer.timing["searchWaitMs"], trainer.timing["rolloutMs"])
         self.assertEqual(len(trainer.rollouts.children), 2)
         self.assertTrue(all(p.is_alive() for p, _ in trainer.rollouts.children))
         self.assertEqual(trainer.counts["steps"], 144)

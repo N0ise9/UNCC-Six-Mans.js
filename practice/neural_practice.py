@@ -94,18 +94,26 @@ class Practice:
         self.window = 350.
 
     @torch.inference_mode()
-    def begin(self, actor, data):
+    def begin(self, actor, data, team_done=None):
         self.rows = self.starts.sample(self.previous, data)
         if self.rows is not None:
+            # Sample the next starts while the GPU handles the team search.
+            # Sleep on its completion event before the synchronous control
+            # readback. The two timed search windows must not double-count
+            # the same GPU time when sizing the next generation.
+            if team_done is not None:
+                team_done.synchronize()
             # Compare the same two axes under a common throttle, with no
             # jumps or slides. Neither policy's live game is modified.
             controls = actor.action_logits(torch.as_tensor(self.rows, device="cuda")).argmax(-1)
             self.baseline = (2 * controls[:, 1] + controls[:, 6]).cpu().numpy()
             self.search.begin(self.rows, self.window * .93)
 
-    def finish(self, rollout, elapsed):
+    def remember(self, rollout, elapsed):
         self.previous = rollout.states
-        self.window = .6 * self.window + .4 * min(650., elapsed)
+        self.window = .6 * self.window + .4 * max(0., min(650., elapsed))
+
+    def finish(self):
         if self.rows is None:
             return None, 0
         scores = self.search.finish()
