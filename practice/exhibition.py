@@ -11,7 +11,6 @@ from urllib.request import urlopen
 import psutil
 from rlbot import config, flat
 from rlbot.managers import MatchManager
-from rlbot.utils.gateway import find_server_process
 
 from lan import LanLog, game_log, hosting
 from lan_stats import StatsObserver
@@ -340,6 +339,9 @@ def connected_to_game(server, game):
 
 
 def subscribe(manager, port):
+    # A local listener can disappear between the ownership check and connect.
+    # Keep the watcher responsive instead of waiting the SDK's full two minutes.
+    manager.rlbot_interface.connection_timeout = 3
     manager.connect_and_run(wants_match_communications=False, wants_ball_predictions=False,
                             close_between_matches=False, background_thread=True,
                             rlbot_server_ip="127.0.0.1", rlbot_server_port=port)
@@ -430,6 +432,9 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None):
     print("Connected to RLBot. Waiting for a local LAN Soccar host.", flush=True)
     try:
         while manager.rlbot_interface.is_connected and manager.rlbot_interface._running and not STOP.exists():
+            if server is not None and not server.is_running():
+                print("RLBot server exited. Waiting to reconnect.", flush=True)
+                return
             current = log.current()
             if not log.practice_mode(game, GAME_PORT):
                 return
@@ -485,17 +490,18 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None):
 
 
 def follow_lan():
-    """Subscribe to an existing local server. No boot, warm-up or menu commands."""
-    from local_server import GAME_PORT
+    """Recover the local server for an offline session. Never launch a game."""
+    from local_server import GAME_PORT, ensure_server_process
+    from run import exclusive
     STOP.unlink(missing_ok=True)
     log = LanLog(game_log())
     blocked = None
+    retry_at, delay = 0., 2
     print("Waiting for Rocket League and its local RLBot server.", flush=True)
     while not STOP.exists():
         game = next((p for p in psutil.process_iter(["name"])
                      if (p.info["name"] or "").lower() == "rocketleague.exe"), None)
-        server, port = find_server_process(SERVER.name) if game else (None, None)
-        if not server:
+        if not game or monotonic() < retry_at:
             sleep(2)
             continue
         # RLBot can silently turn ContinueAndSpawn into Restart if it cannot
@@ -509,18 +515,39 @@ def follow_lan():
             sleep(2)
             continue
         blocked = None
-        manager = LanManager(port)
+        manager = None
+        connected_at = None
         try:
-            subscribe(manager, port)
-            watch_room(manager, game, log, manager.configuration, server)
-        except (OSError, psutil.Error) as error:
+            # Use the launcher's lock, checksum and listener checks. Never replace
+            # a different server or use a stale port or roster after a restart.
+            with exclusive("server"):
+                if STOP.exists() or not log.practice_mode(game, GAME_PORT):
+                    continue
+                server, status = ensure_server_process()
+            if status.started:
+                print(f"Restored local RLBot server (PID {server.pid}).", flush=True)
+            if status.game_port != GAME_PORT:
+                raise RuntimeError("RLBot is listening on a different controller port.")
+            if not status.connected or not connected_to_game(server, game):
+                # The game needs a moment to reconnect to a fresh listener.
+                if status.started:
+                    print("Waiting for Rocket League to reconnect.", flush=True)
+            else:
+                manager = LanManager(status.port)
+                subscribe(manager, status.port)
+                connected_at = monotonic()
+                watch_room(manager, game, log, manager.configuration, server)
+        except (OSError, RuntimeError, psutil.Error) as error:
             print(f"Waiting to reconnect to RLBot. {error}", flush=True)
         finally:
-            if manager.rlbot_interface.is_connected:
+            if manager and manager.rlbot_interface.is_connected:
                 with suppress(OSError):
                     manager.disconnect()
         if not STOP.exists():
-            sleep(2)
+            if connected_at is not None and monotonic() - connected_at >= 30:
+                delay = 2
+            retry_at = monotonic() + delay
+            delay = min(30, 2 * delay)
 
 
 def launch(*, host, epic):

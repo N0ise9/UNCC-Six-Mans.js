@@ -6,6 +6,7 @@ from unittest.mock import Mock, call, patch
 import psutil
 
 import local_server as server
+import exhibition
 
 
 def endpoint(port, peer=None):
@@ -95,3 +96,79 @@ class LocalServerTests(TestCase):
         with self.assertRaisesRegex(RuntimeError, "listeners"):
             server.ensure_local_server()
         self.launch.assert_not_called()
+
+
+class WatcherRecoveryTests(TestCase):
+    def setUp(self):
+        self.clock = 0
+        self.stopped = False
+        self.game = Mock(info={"name": "RocketLeague.exe"})
+        self.running = Mock(pid=42)
+        self.enterContext(patch("builtins.print"))
+        self.enterContext(patch("exhibition.game_log"))
+        self.log = self.enterContext(patch("exhibition.LanLog")).return_value
+        self.log.practice_mode.return_value = True
+        self.enterContext(patch("exhibition.psutil.process_iter", return_value=[self.game]))
+        self.enterContext(patch("exhibition.monotonic", side_effect=lambda: self.clock))
+        self.enterContext(patch("exhibition.sleep", side_effect=self.wait))
+        self.stop = self.enterContext(patch("exhibition.STOP"))
+        self.stop.exists.side_effect = lambda: self.stopped or self.clock >= 24
+        self.lock = self.enterContext(patch("run.exclusive"))
+        self.ensure = self.enterContext(patch("local_server.ensure_server_process"))
+        self.link = self.enterContext(patch("exhibition.connected_to_game", return_value=True))
+        self.subscribe = self.enterContext(patch("exhibition.subscribe"))
+        self.manager = self.enterContext(patch("exhibition.LanManager"))
+        self.watch = self.enterContext(patch("exhibition.watch_room"))
+
+    def wait(self, seconds):
+        self.clock += seconds
+
+    def test_recovers_after_exit_and_waits_for_actual_game_link(self):
+        prior = Mock(pid=35)
+        self.ensure.side_effect = [
+            (prior, server.ServerStatus(False, 23234, 23233, True)),
+            (self.running, server.ServerStatus(True, 49999, 23233, False)),
+            (self.running, server.ServerStatus(False, 49999, 23233, True)),
+        ]
+        first, second = Mock(), Mock()
+        self.manager.side_effect = [first, second]
+
+        def run_room(manager, game, log, configuration, process):
+            if process is prior:
+                self.assertIs(manager, first)
+                self.clock += 1
+            else:
+                self.assertIs(manager, second)
+                self.assertIs(process, self.running)
+                self.stopped = True
+
+        self.watch.side_effect = run_room
+        exhibition.follow_lan()
+        self.assertEqual(self.lock.call_args_list, [call("server")] * 3)
+        self.assertEqual(self.subscribe.call_args_list, [call(first, 23234), call(second, 49999)])
+        self.assertEqual(self.watch.call_count, 2)
+        first.disconnect.assert_called_once()
+        first.start_match.assert_not_called()
+        second.start_match.assert_not_called()
+
+    def test_unconfirmed_mode_cannot_start_or_connect_a_server(self):
+        self.log.practice_mode.return_value = False
+        exhibition.follow_lan()
+        self.ensure.assert_not_called()
+        self.subscribe.assert_not_called()
+
+    def test_failures_back_off_and_a_different_game_is_never_used(self):
+        attempts = []
+
+        def lookup():
+            attempts.append(self.clock)
+            if len(attempts) < 3:
+                raise RuntimeError("server still exiting")
+            return self.running, server.ServerStatus(False, 23234, 23233, True)
+
+        self.ensure.side_effect = lookup
+        self.link.return_value = False
+        exhibition.follow_lan()
+        self.assertEqual(attempts, [0, 2, 6, 14])
+        self.subscribe.assert_not_called()
+        self.watch.assert_not_called()

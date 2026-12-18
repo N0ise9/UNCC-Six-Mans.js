@@ -103,13 +103,18 @@ def _ready(process, started):
     raise RuntimeError("RLBot server did not establish both listeners. Check for a port conflict.")
 
 
-def ensure_local_server() -> ServerStatus:
-    """Reuse a verified instance or wait for our hidden server to become ready."""
+def ensure_server_process() -> tuple[psutil.Process, ServerStatus]:
+    """Return the verified process itself so the watcher can track its lifetime."""
     try:
         server = _running()
-        if server is not None:
-            return _ready(server, False)
-        child = _start()
-        return _ready(psutil.Process(child.pid), True)
+        started = server is None
+        if started:
+            server = psutil.Process(_start().pid)
+        return server, _ready(server, started)
     except psutil.Error as err:
         raise RuntimeError("Could not verify RLBot server process and listener ownership.") from err
+
+
+def ensure_local_server() -> ServerStatus:
+    """Reuse a verified instance or wait for our hidden server to become ready."""
+    return ensure_server_process()[1]
