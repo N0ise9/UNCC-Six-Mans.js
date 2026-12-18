@@ -68,6 +68,7 @@ def compare(checkpoint, count):
     print("Skill successes by size (1v1, 2v2, 3v3), total. Ground success is a projected shot on target.")
     for skill in trials.SKILLS:
         wins = {name: Counter() for name in policies}
+        aerials = {name: Counter() for name in policies}
         for size in (1, 2, 3):
             for seed, slot, level, style in starts(size, skill, count):
                 for name, team in policies.items():
@@ -79,8 +80,15 @@ def compare(checkpoint, count):
                     else:
                         ok = trials.run_skill(*args, team, rivals[style], difficulty=level)
                     wins[name][size] += int(ok)
+                    if skill == "aerial":
+                        start = "midair" if level < .5 else "ground launch"
+                        aerials[name][start] += int(ok)
+                        aerials[name][start + " trials"] += 1
         for name, row in wins.items():
             print(f"{skill:9} {name:8} {row[1]:3} {row[2]:3} {row[3]:3}  {row.total()}/{3*count} ({row.total()/(3*count):.1%})")
+            if skill == "aerial":
+                for start in ("midair", "ground launch"):
+                    print(f"  {start} {aerials[name][start]}/{aerials[name][start + ' trials']}")
     for name, row in ground.items():
         print(name, "ground contacts (first includes ties in the same control interval)")
         for key, label in (("first", "first to ball"), ("touch", "any personal contact"),

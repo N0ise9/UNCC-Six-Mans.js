@@ -74,6 +74,7 @@ class Examples:
         self.arenas = {n: Simulation(self.rng.getrandbits(63), n) for n in (1, 2, 3)}
         self.x = np.empty((capacity, INPUTS), dtype=np.float32)
         self.y = np.empty((capacity, 8), dtype=np.int64)
+        self.launch = np.zeros(capacity, dtype=np.bool_)
         self.count = self.index = 0
 
     def attempt(self, weights):
@@ -109,7 +110,11 @@ class Examples:
             if -1 in path[-1][2]:
                 break
             if skill_success(skill, start, sim.frame(seat), hits[seat]):
-                for current, previous, target in path:
+                # A launch is a short sequence of presses, release and a
+                # second jump. Keep its timing, including the neutral frames.
+                takeoff = skill == "aerial" and start.me.grounded
+                for tick, (current, previous, target) in enumerate(path):
+                    self.launch[self.index] = takeoff and tick < 6
                     self.x[self.index, :WIDTH] = current
                     self.x[self.index, WIDTH:] = previous
                     self.y[self.index] = target
@@ -124,6 +129,11 @@ class Examples:
         if not self.count:
             return None
         ids = self.rng.choices(range(self.count), k=n)
+        # Reserve about one in eleven rows for takeoff once several
+        # independent launches have succeeded. Sample the rest normally.
+        launches = np.flatnonzero(self.launch[:self.count])
+        if len(launches) >= 24:
+            ids[::11] = self.rng.choices(launches, k=(n + 10) // 11)
         x, y = self.x[ids], self.y[ids]
         # Recorded clips omit clock, flip status and pad state. Present
         # successful behaviour with both input conventions so these missing

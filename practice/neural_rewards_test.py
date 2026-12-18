@@ -102,6 +102,16 @@ class ExampleTests(TestCase):
         examples = Examples(42)
         observed = {examples.attempt(TEACHER) for _ in range(160)}
         self.assertEqual(observed, {None, *SKILLS})
+        self.assertGreaterEqual(examples.launch.sum(), 24)
+        # Every recorded launch window must include the release and
+        # centered second jump, in the order actually simulated.
+        presses = examples.y[examples.launch, 5].reshape(-1, 6)
+        np.testing.assert_array_equal(presses[:, :5], np.tile([1, 1, 1, 0, 1], (len(presses), 1)))
+        self.assertTrue(np.all(examples.y[examples.launch, 2:4][4::6] == 1))
+        examples.x[:, 0] = examples.launch
+        x, _ = examples.sample(256)
+        self.assertTrue(np.all(x[::11, 0] == 1))
+        self.assertLess(x[:, 0].sum(), 80)
 
     def test_only_successful_controls_survive_and_masking_preserves_history(self):
         examples = Examples(42, capacity=32)
