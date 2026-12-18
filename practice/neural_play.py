@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import neural_drills
 from controller import Controller
 from driver import Driver
 from neural_features import CHANNELS, labels, observe
@@ -229,6 +230,7 @@ class Arena:
         self.learner_count = size if lane in ("matches", "situations") else 1
         self.learners = []
         self.stats = Counter()
+        self.schedule = neural_drills.Schedule()
 
     def reset(self, weights, scenes, opponents, levels):
         rng = self.rng
@@ -236,7 +238,7 @@ class Arena:
         self.team = self.slot % 2
         if self.learner_count > 1:
             self.slot = self.team  # full teams always run in simulator slot order
-        self.skill = None
+        self.skill = self.exercise = self.drill = None
         self.succeeded = False
         self.scores = (0, 0)
         self.ticks = 0
@@ -248,7 +250,13 @@ class Arena:
         mixed = self.lane == "mixed"
         drills = {"fundamentals": ("ground", "defense", "recovery"),
                   "mechanics": ("aerial", "wall", "kickoff")}
-        if self.lane in drills or (mixed and roll < .78):
+        practicing = self.lane in drills or (mixed and roll < .78)
+        if practicing:
+            self.exercise = self.schedule.next(self.lane, rng)
+        if self.exercise:
+            self.drill = neural_drills.start(self.exercise, levels, self.sim, self.size, self.slot, rng)
+            self.length = 15 * 6
+        elif practicing:
             choices = drills.get(self.lane, SKILLS)
             self.skill = rng.choices(choices, weights=[1.4 - levels[k] for k in choices])[0]
             # Keep easy drills in rotation and let even a new aerial learner
@@ -308,7 +316,7 @@ class Arena:
 
     def _targets(self, before, roles):
         teachers = [[-1] * len(CHANNELS) for _ in self.learners]
-        if self.skill in ("aerial", "wall"):
+        if self.exercise or self.skill in ("aerial", "wall"):
             return teachers
         scripted = None
         for i, (seat, frame) in enumerate(zip(self.learners, before, strict=True)):
@@ -407,13 +415,15 @@ class Arena:
         for i, command in zip(self.rival_slots, rivals, strict=True):
             controls[i] = command
         self.first = False
+        if self.exercise and self.drill.override:
+            self.drill.override(self.sim, controls, self.ticks)
         goal = self.sim.step_neural(*controls)
         self.ticks += 1
         done = self.ticks >= self.length or (goal and not self.match)
         rewards = []
         for seat, prior in zip(self.learners, before, strict=True):
             reward = seat.advance(self.read(seat.slot), done or goal)
-            if seat.frame.touched:
+            if seat.frame.touched and not self.exercise:
                 # Share one per-play budget. Never attribute a teammate's
                 # individual shot or save to the other cars.
                 value = min(self.touch_budget, touch_quality(prior, seat.frame))
@@ -424,6 +434,12 @@ class Arena:
             self.stats["team_steps"] += self.learner_count
             if not goal:
                 self._cooperate(before, roles, rewards)
+        elif self.exercise:
+            # A first touch is not always useful. Let the exercise judge the
+            # sequence, while preserving goal rewards and potential shaping.
+            value, success = self.drill.step(self.sim, before[0], self.frame, commands[0], done)
+            rewards[0] += value
+            self.succeeded |= bool(success)
         elif self.ally_slots and not self.skill and not goal and not self.frame.touched:
             learner = self.learners[0]
             if not learner.assessed_support:
@@ -447,6 +463,8 @@ class Arena:
                 diff = self.scores[self.team] - self.scores[1-self.team]
                 shared += 4 * ((diff > 0) - (diff < 0))
             self.stats["episodes"] += 1
+            if self.exercise:
+                neural_drills.record(self.stats, self.exercise, self.size, self.succeeded)
             if self.skill:
                 self.stats[self.skill] += 1
                 self.stats[self.skill + "_won"] += int(self.succeeded)

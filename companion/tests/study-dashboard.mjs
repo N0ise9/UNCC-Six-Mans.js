@@ -113,6 +113,26 @@ function fixture(before, after, fastRevision) {
             ...(revision === 9 && { teamSteps: 0, gpuTeam: { active: true, worlds: 0, elapsedMs: 0 } }),
             ...(revision === 9 && { gpuPractice: { active: true, branches: 0, batches: 0, elapsedMs: 0 } }),
             ...(revision === 10 && { previous: { generation: 8, passed: false } }),
+            ...([6, 10].includes(revision) && { drills: [
+              "air_dribble", "flip_reset", "double_touch", "triple_touch", "quad_touch", "backboard", "demo",
+              "avoid_demo", "fake", "reaction", "trajectory", "positioning", "control", "ground_dribble",
+              "pacing", "speed", "boost", "pathing", "direction", "placement", "save",
+              "car_control", "air_control", "flick", "wave_dash", "speed_flip", "powerslide", "half_flip",
+              "boost_steal", "small_pads", "challenge", "corner_clear", "backboard_clear", "low_boost_save", "fake_challenge",
+              "squishy_save", "air_bump", "pass_play", "diagonal_flip", "dodge", "double_jump", "air_roll_shot",
+              "power_shot", "reverse_aerial", "flip_shot", "wall_shot", "catch", "doomsee", "hook_shot",
+              "fast_aerial", "ceiling_shot", "flick_45", "flick_90", "bounce_dribble", "chip_shoot", "ground_air",
+              "redirect", "wall_pinch", "musty_wall", "musty_ceiling", "ceiling_pinch", "ground_pinch", "chain_reset",
+              "delayed_flick", "kuxir", "pancake", "shuffle", "horse_dash", "ceiling_musty_double", "hel_jump",
+              "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump",
+            ].map(name => name === "quad_touch" ? {
+              name, level: 0, attempts: 10000, successes: 1,
+              byMode: [{ size: 1, attempts: 9995, successes: 1 }, { size: 2, attempts: 0, successes: 0 },
+                { size: 3, attempts: 5, successes: 0 }],
+            } : ({ name, level: 0.36, attempts: 10, successes: revision === 6 ? 5 : 7,
+              byMode: [{ size: 3, attempts: 5, successes: revision === 6 ? 2 : 4 },
+                { size: 1, attempts: 5, successes: 3 }, { size: 2, attempts: 0, successes: 0 }],
+            })) }),
             ...(revision >= 6 && {
               trainingRevision: revision >= 10 ? 2 : 1, revisionStart: revision >= 10 ? 9 : 1,
               lastSkills: {
@@ -429,6 +449,22 @@ async function verify(firstVisit) {
       check(skillRow() === "Ground|6 / 21|9 / 21|+3", "Wrong pooled success counts");
       change("aiNeuralSkillMode", "2");
       check(skillRow() === "Ground|2 / 7|3 / 7|+1", "Wrong skill counts for doubles");
+      byId("aiDrills").open = true;
+      const grid = byId("aiDrillRows");
+      const drillRow = () => [...grid.querySelector("tbody tr").cells].map(cell => cell.textContent).join("|");
+      check(visible("aiDrills") && grid.querySelectorAll("caption").length === 8 &&
+        grid.querySelectorAll("tbody tr").length === 76 && grid.textContent.includes("Quadruple touches") &&
+        grid.textContent.includes("Demo avoidance") && grid.textContent.includes("Half flips"), "Missing advanced drill groups");
+      check(drillRow() === "Ball control|50%|10|36%" && byId("aiDrillSummary").textContent.includes((10750).toLocaleString() + " attempts"),
+        "Missing pooled practice success, attempts or difficulty");
+      check(grid.textContent.includes("<0.1%"), "Rare quadruple touch rounded down to zero");
+      change("aiDrillMode", "2");
+      check(drillRow() === "Ball control|—|0|36%", "No attempts showed failure or hid shared difficulty");
+      change("aiDrillMode", "3");
+      check(drillRow() === "Ball control|40%|5|36%" && byId("aiDrillSummary").textContent.includes("3v3 · 380 attempts"),
+        "Wrong 3v3 attempts or difficulty");
+      change("aiDrillGroup", "Movement and possession");
+      check(!visible("aiFreestyleNote") && grid.querySelectorAll("tbody tr").length === 9, "Drill category filter ignored");
       check(byId("aiNeuralSkills").querySelector("tbody tr td:last-child").textContent === "—",
         "No attempts must not imply zero success");
       check(!visible("aiContinuous") && !byId("aiReplayDrills"), "Stale replay training indicators");
@@ -448,6 +484,9 @@ async function verify(firstVisit) {
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
       check(byId("aiNeuralDetails").open && byId("aiNeuralStatus").textContent.includes("Paused"),
         "Lost mobile trainer details or pause state");
+      check(byId("aiDrills").open && byId("aiDrillMode").value === "3" &&
+        byId("aiDrillGroup").value === "Movement and possession" && drillRow() === "Ball control|80%|5|36%",
+        "Practice refresh lost the mode or retained stale drill results");
       check(byId("aiNeuralTiming").textContent.includes("Setup, checks and saving took the most time") &&
         byId("aiNeuralTiming").textContent.includes("Gen 10 took 580 ms"), "Stale mobile timing sample");
       check(byId("aiGPUPractice").textContent.includes("Inactive") && byId("aiGPUPractice").textContent.includes("48 batches"),
@@ -557,6 +596,7 @@ async function verify(firstVisit) {
         byId("aiNeuralTotals").textContent.includes("Did not pass"), "Failed assessment or input agreement missing");
       byId("aiNeuralDetails").open = true;
       check(!visible("aiNeuralAssessed") && !visible("aiNeuralRevision"), "Legacy report invented independent skill checks");
+      check(!visible("aiDrills"), "Legacy report invented advanced practice");
       check(byId("aiNeuralTiming").textContent.includes("1 simulation worker") &&
         byId("aiNeuralTiming").textContent.includes("Model update and validation took the most time") &&
         !byId("aiNeuralTiming").textContent.includes("GPU"), "CPU duration reported GPU training");
@@ -578,6 +618,17 @@ async function verify(firstVisit) {
       await pause(1200);
       check(window.polls === 1 && window.fixtureRevision === 5, "Did not use a lightweight one-second poll");
       const neuralModes = byId("aiNeuralModes").querySelectorAll("tbody tr");
+      byId("aiDrills").open = true;
+      check(byId("aiDrills").textContent.includes("approval") && byId("aiDrillRows").querySelectorAll("table").length === 8,
+        "Missing advanced practice context");
+      layout();
+      change("aiDrillGroup", "Pressure and passing");
+      change("aiDrillMode", "1");
+      check(byId("aiDrillRows").textContent.includes("Self-passes"), "Solo pass was labeled a team play");
+      change("aiDrillGroup", "Freestyle");
+      check(byId("aiDrillRows").querySelectorAll("tbody tr").length === 11 &&
+        byId("aiDrillRows").textContent.includes("Lix jumps") && visible("aiFreestyleNote"),
+        "Freestyle drills or partial skill guidance missing");
       check(visible("aiNeuralAssessed") && byId("aiNeuralStats").textContent.includes("Exploratory training") &&
         byId("aiNeuralSkillScores").querySelectorAll("tbody tr").length === 6, "Combined practice and independent trials");
       check(byId("aiNeuralSkillScores").querySelector("tbody tr:nth-child(3) td:last-child").textContent === "-3",
@@ -659,6 +710,7 @@ async function verify(firstVisit) {
       byId("refresh").click();
       await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
       check(byId("aiNeuralTiming").hidden, "Missing timing sample retained stale generation");
+      check(!visible("aiDrills") && !byId("aiDrillRows").childElementCount, "Missing drill report retained previous results");
       check(gpu.hidden && gpuTeam.hidden && !byId("aiNeuralTotals").textContent.includes("coordinated team decisions"),
         "Missing GPU report retained stale activity");
       check(byId("aiNeuralStatus").textContent.includes("offline") &&

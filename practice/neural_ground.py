@@ -1,0 +1,270 @@
+"""Controlled first touches, finishing, saves and changes of direction in Soccar."""
+from math import atan2, cos, dist, hypot, pi, sin
+
+import RocketSim as rs
+
+from arena import Controls
+from neural_trials import _car
+
+FLICKS = ("flick", "flick_45", "flick_90", "delayed_flick")
+SKILLS = ("control", "ground_dribble", "pacing", "speed", "boost", "pathing",
+          "direction", "placement", "save", "car_control", *FLICKS, "powerslide")
+DEMOS = ("ground_dribble", "pacing", "flick", "powerslide")
+
+
+def reset(sim, size, slot, skill, rng, level):
+    if (size not in (1, 2, 3) or len(sim._cars) != size * 2 or not 0 <= slot < size * 2
+            or skill not in SKILLS or not 0 <= level <= 1):
+        raise ValueError("Invalid ground drill")
+    sim._begin(False)
+    d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
+    u = rng.uniform
+    x, y, z = u(-600, 600), d * u(-600, 600), rs.RLConst.BALL_REST_Z
+    vx, vy, vz = 0, d * u(150, 350), 0
+    gap, speed, boost = 600 + 650 * level, u(650, 850), 70
+    offset, angle = side * u(0, 40 + 300 * level), 0
+    if skill in ("ground_dribble", *FLICKS):
+        # Start just above the hood. Match speed to settle the ball first.
+        gap, offset = u(30, 50) + 25 * level, side * u(0, 8 + 20 * level)
+        z = 168 + level * 65
+        vx, vy = u(-60, 60) * level, d * (speed - 45 - 90 * level)
+    elif skill in ("control", "pacing"):
+        gap = 360 + 450 * level
+        vy = d * (u(350, 650) if skill == "control" else u(750, 950))
+        speed = abs(vy) + (250 if skill == "control" else 650)
+        vx = u(-240, 240) * level
+    elif skill in ("speed", "boost", "pathing"):
+        gap = 1940 + 610 * level
+        speed = 820 if skill == "speed" else 960
+        if skill == "boost":
+            boost = 32
+        if skill == "pathing":
+            vx = side * (680 + 550 * level)
+            # The direct route to the ball now misses the intercept.
+            offset = -side * (90 + 310 * level)
+            angle = -side * d * .24
+    elif skill in ("direction", "placement"):
+        # An offset defender marks one lane. The opposite lane is open.
+        x, y = -side * u(0, 150), d * (2700 if skill == "placement" else 200)
+        vx, vy = u(-130, 130) * level, 80 * d
+        offset = -side * (u(245, 355) if skill == "direction" else u(100, 180)) + u(-350, 350) * level
+        speed = 920
+    elif skill == "save":
+        x, y = u(-1050, 1050), -d * u(1950, 2400)
+        target = side * u(180, 650)
+        vy = -d * (1450 + 1200 * level)
+        vx = (target - x) * abs(vy) / (5120 - abs(y))
+        vz = u(0, 450) * level
+        gap, offset, speed = 4540 - abs(y), target - x + u(-630, 630) * level, 300
+    elif skill in ("powerslide", "car_control"):
+        gap, speed = 1050 + 620 * level, 1200
+        angle = d * side * ((1.94 if skill == "powerslide" else .87) + .55 * level)
+        vx = -side * u(0, 300) * level
+
+    # A small initial offset should not point the car sideways under a carry.
+    yaw = (d * pi / 2 if skill in ("ground_dribble", *FLICKS) else atan2(d * gap, -offset)) + angle
+    learner = _car(x + offset, y - d * gap, 17, yaw, speed, boost)
+    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
+    allies, rivals = iter((side, -side)), iter((0, side, -side))
+    for i, car in enumerate(sim._cars):
+        if i == slot:
+            car.set_state(learner)
+            continue
+        ally = i % 2 == slot % 2
+        lane = next(allies if ally else rivals)
+        cx = lane * 2750 + u(-180, 180)
+        cy = d * (-3900 if ally else 3850 - 1000 * level)
+        if not ally and not lane and skill in ("placement", "direction"):
+            cx = -side * (510 if skill == "placement" else 1150)
+            cy = d * (4700 if skill == "placement" else 2400)
+        car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 300, u(25, 75)))
+    sim._observe()
+    return _Ground(slot, skill, sim.frame(slot), side, level)
+
+
+def demonstration(name, frame0, rng):
+    """Proposals include releases. A separate simulation discards missed timings."""
+    if name == "ground_dribble":
+        interval = rng.choice((2, 3, 4))
+        return [Controls(throttle=int(i % interval == 0)) for i in range(24)]
+    if name == "pacing":
+        brake = rng.choice((2, 3, 3))
+        return [Controls(throttle=-1 if i < brake else 1) for i in range(26)]
+    if name == "flick":
+        release = rng.choice((7, 8))
+        dodge = release + rng.choice((3, 4, 4))
+        return [Controls(throttle=int(i % 5 == 0), jump=i in (release, dodge),
+                         pitch=-1 if release <= i <= dodge else 0) for i in range(20)]
+    if name == "powerslide":
+        turn = 1 if cos(frame0.me.yaw) * frame0.me.direction > 0 else -1
+        release = rng.choice((6, 7, 8))
+        return [Controls(throttle=1, steer=turn if i < release else -turn if i < release + 3 else 0,
+                         handbrake=i < 12, boost=i >= release) for i in range(42)]
+    raise ValueError("Unknown ground demonstration")
+
+
+def _aligned(car, target):
+    dx, dy = target[0] - car.pos[0], target[1] - car.pos[1]
+    return (cos(car.yaw) * dx + sin(car.yaw) * dy) / max(1, hypot(dx, dy))
+
+
+def _threat(frame):
+    x, y, z = frame.ball
+    vx, vy, vz = frame.velocity
+    d = frame.me.direction
+    if d * vy >= -100:
+        return False
+    t = (5120 + d * y) / (-d * vy)
+    return 0 <= t <= 3 and abs(x + t * vx) < 900 and z + t * (vz - 325 * t) < 600
+
+
+class _Ground:
+    def __init__(self, slot, skill, start, side, level):
+        self.slot, self.skill, self.start = slot, skill, start
+        self.side, self.level = side, level
+        self.paid = self.used = self.path = self.held = self.slide = 0.
+        self.closed = self.contact = self.loaded = self.saving = False
+        self.driving = 0.
+        self.released = self.angle = None
+        self.hold_start = self.safe_since = None
+        self.initial = max(1., dist(start.me.pos, start.ball))
+
+    def _credit(self, quality, success=False):
+        value = 1.2 if success else quality
+        increment = max(0., value - self.paid)
+        self.paid += increment
+        self.closed |= success
+        return increment, success
+
+    def step(self, sim, before, after, command, done):
+        if self.closed:
+            return 0., False
+        car, skill = after.me, self.skill
+        dt = after.time - before.time
+        if (not 0 < dt <= .068 or car.id != self.start.me.id or car.demolished
+                or after.scores[1 - car.team] or any(sim.frame(i).touched
+                for i in range(len(sim._cars)) if i != self.slot)):
+            self.closed = True
+            return 0., False
+        self.closed = done
+        if before.me.grounded and (command.throttle or command.steer or command.boost):
+            self.driving += dt
+        if after.touched and not self.contact and self.driving < (.06 if skill in FLICKS else .12):
+            self.closed = True
+            return 0., False
+        self.path += dist(before.me.pos, car.pos)
+        self.used += max(0., before.me.boost - car.boost)
+        self.contact |= after.touched
+        gap = dist(car.pos, after.ball)
+        progress = min(1., self.path / self.initial, max(0., 1. - (gap - 150) / self.initial))
+        forward = car.direction * after.velocity[1]
+        if skill in ("control", "ground_dribble", "pacing", *FLICKS):
+            return self._possession(sim, before, after, command, progress)
+        if skill in ("car_control", "powerslide"):
+            return self._turn(before, after, command, progress)
+        if skill == "save":
+            if after.touched and _threat(before):
+                self.saving = True
+            safe = (self.saving and not _threat(after) and (forward > 300 or
+                    (abs(after.ball[0]) > 1100 and after.ball[0] * after.velocity[0] > 0)))
+            if not safe:
+                self.safe_since = None
+                return self._credit(.21 if self.saving else .10 * progress)
+            if self.safe_since is None:
+                self.safe_since = after.time
+            return self._credit(.48, after.time - self.safe_since >= .38)
+        if skill == "placement":
+            if self.contact and after.scores[car.team]:
+                return self._credit(.38, self.side * after.ball[0] >= 300)
+            if after.touched and forward > 750:
+                aim = after.ball[0] + after.velocity[0] * (5120 - car.direction * after.ball[1]) / forward
+                return self._credit(.45 if 300 <= self.side * aim < 810 else .18)
+            return self._credit(.12 * progress)
+        if not after.touched:
+            return self._credit(.12 * progress)
+        # Judge the first intercept. Circling for another attempt can't undo a poor route.
+        self.closed = True
+        if skill == "direction":
+            vx = self.side * after.velocity[0]
+            return self._credit(.24 if forward > 400 else .12, forward > 750 and .32 * forward < vx < forward)
+        if forward < 600:
+            return self._credit(.14)
+        speed = hypot(*car.vel[:2])
+        if skill == "speed":
+            success = speed >= 1850 + 300 * self.level and after.time <= 1.58 + .2 * self.level
+        elif skill == "boost":
+            success = self.used <= 13 and car.boost >= 18 and after.time <= 1.93 + .45 * self.level
+        else:
+            direct = dist(self.start.me.pos, car.pos)
+            success = direct >= .94 * self.path and after.time <= 2.12 + .52 * self.level
+        return self._credit(.34, success)
+
+    def _possession(self, sim, before, frame, command, progress):
+        car, skill = frame.me, self.skill
+        if not self.contact:
+            return self._credit(.08 * progress)
+        gap = dist(frame.ball[:2], car.pos[:2])
+        carry = skill in ("ground_dribble", *FLICKS)
+        controlled = (car.grounded and car.pos[2] < 45 and car.direction * car.vel[1] > 260
+                      and gap < (98 if carry else 260) and frame.ball[2] < 215
+                      and (not carry or frame.ball[2] >= 122)
+                      and dist(frame.velocity[:2], car.vel[:2]) < (320 if carry else 450))
+        if skill in FLICKS and self.loaded:
+            if self.released is None and command.jump and before.me.grounded and not car.grounded:
+                self.released = frame.time
+            if self.released is not None:
+                if car.grounded or frame.time - self.released > .85:
+                    self.closed = True
+                elif sim._cars[self.slot].get_state().has_flipped:
+                    # Measure heading at the dodge, before the hit rotates the car.
+                    if self.angle is None:
+                        turn = before.me.yaw - self.start.me.yaw
+                        self.angle = abs(atan2(sin(turn), cos(turn)))
+                        self.delay = frame.time - self.released
+                    variant = (skill == "flick" or skill == "flick_45" and .51 <= self.angle < 1.05
+                               or skill == "flick_90" and 1.31 <= self.angle <= 1.83
+                               or skill == "delayed_flick" and self.delay >= .4)
+                    if frame.touched:
+                        launched = (frame.velocity[2] > 240 and frame.velocity[1] * car.direction > 1150
+                                    and dist(frame.velocity, before.velocity) > 400)
+                        return self._credit(.65 if variant else .48, launched and variant)
+                    return self._credit(.55 if variant else .48)
+                return self._credit(.48)
+        if not controlled:
+            self.held = 0.
+            self.hold_start = None
+            self.loaded = False
+            return self._credit(.13)
+        if self.hold_start is None:
+            self.hold_start = frame.time, frame.ball[1]
+        self.held = frame.time - self.hold_start[0]
+        travel = (frame.ball[1] - self.hold_start[1]) * car.direction
+        if skill in FLICKS:
+            self.loaded |= self.held >= .19 and travel > 75
+            return self._credit(.37 if self.loaded else .17)
+        if skill == "pacing":
+            # Settle a fast approach without overrunning the ball or smashing it away.
+            if frame.touched and dist(before.me.vel[:2], before.velocity[:2]) > 450:
+                self.closed = True
+                return self._credit(.12)
+            held = self.held >= .32 and travel > 165 and frame.time < 2.3
+        else:
+            held = self.held >= (.60 if carry else .45) and travel > (320 if carry else 180)
+        return self._credit(.2 + .36 * min(1., self.held / .6), held)
+
+    def _turn(self, before, frame, command, progress):
+        car = frame.me
+        if command.handbrake and before.me.grounded and hypot(*before.me.vel[:2]) > 600:
+            self.slide += frame.time - before.time
+        aimed = _aligned(car, frame.ball)
+        moving = car.vel[0] * cos(car.yaw) + car.vel[1] * sin(car.yaw)
+        if self.skill == "powerslide":
+            turned = cos(car.yaw - self.start.me.yaw) < .10
+            valid = turned and self.slide >= .12 and not command.handbrake
+        else:
+            valid = True
+        clean = valid and aimed > .90 and moving > 740 and car.grounded and abs(car.angular[2]) < 2.6
+        if frame.touched:
+            self.closed = True
+            return self._credit(.4, clean and frame.time <= 2.8 and frame.velocity[1] * car.direction > 450)
+        return self._credit(.15 * progress + (.22 if clean else 0.))

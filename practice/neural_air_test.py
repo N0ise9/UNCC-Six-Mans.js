@@ -1,0 +1,116 @@
+from math import dist
+from random import Random
+from types import SimpleNamespace
+import unittest
+
+from arena import Car, Controls, Frame
+from neural_air import SKILLS, _Flight, reset
+from simulation import Simulation
+
+
+class AirTests(unittest.TestCase):
+    def start(self, skill):
+        self.drill = _Flight(0, skill)
+        self.other = SimpleNamespace(touched=False)
+        self.state = SimpleNamespace(got_flip_reset=lambda: True, has_flipped=True)
+        self.sim = SimpleNamespace(_cars=[SimpleNamespace(get_state=lambda: self.state), None],
+                                   frame=lambda i: self.other)
+        self.last = Frame(0., Car(1, 0, (0, 0, 600), (0, 900, 0), 0, 70, False),
+                          (), (0, 230, 680), (0, 900, 0), flip_available=False)
+        self.total = 0.
+        self.tick()
+
+    def tick(self, hit=False, *, y=None, z=790, speed=1000, vz=0, gap=None, flip=False,
+             grounded=False, jump=False):
+        if y is None:
+            y = self.last.ball[1] + speed / 15
+        if gap is None:
+            gap = 120 if hit else 240
+        car = Car(1, 0, (0, y-gap, z-85), (0, 900, 0), 0, 70, grounded)
+        frame = Frame(self.last.time + 1/15, car, (), (0, y, z), (0, speed, vz),
+                      touched=hit, flip_available=flip)
+        reward, success = self.drill.step(self.sim, self.last, frame, Controls(jump=jump), False)
+        self.last = frame
+        self.total += reward
+        self.assertGreaterEqual(reward, 0.)
+        self.assertLessEqual(self.total, 1.2 + 1e-7)
+        return success
+
+    def test_carry_separate_contacts_and_no_contest(self):
+        for interruption in ("continuous", "rival", "landing", "loose", "none"):
+            self.start("air_dribble")
+            for _ in range(2):
+                self.assertFalse(self.tick(True))
+                self.other.touched = interruption == "rival"
+                for _ in range(4):
+                    self.assertFalse(self.tick(gap={"continuous": 120, "loose": 600}.get(interruption),
+                                               grounded=interruption == "landing"))
+                self.other.touched = False
+            self.assertEqual(self.tick(True), interruption == "none")
+            self.assertFalse(self.tick(True))
+
+    def test_board_requires_a_clean_reversal_then_a_shot(self):
+        for skill, required in zip(("backboard", "double_touch", "triple_touch", "quad_touch"),
+                                   range(4)):
+            for case in ("good", "no_wall", "contested", "short", "high"):
+                self.start(skill)
+                for i in range(required - int(case == "short")):
+                    self.assertFalse(self.tick(True, y=2600 + 600*i))
+                    self.tick()
+                self.tick(y=4990, speed=1500)
+                self.other.touched = case == "contested"
+                self.tick(y=5000 if case != "no_wall" else 4700, speed=-850)
+                self.other.touched = False
+                self.tick(y=4890, speed=-850)
+                ok = self.tick(True, y=4800, speed=1100, vz=500 if case == "high" else -950)
+                self.assertEqual(ok, case == "good" or (case == "short" and required == 0))
+                self.assertFalse(self.tick(True))
+
+    def test_reset_requires_native_confirmation_and_new_flip(self):
+        for case in ("native", "missing", "already", "no_contact"):
+            self.start("flip_reset")
+            self.state.got_flip_reset = lambda: case != "missing"
+            self.tick(flip=case == "already")
+            self.assertEqual(self.tick(case != "no_contact", flip=True), case == "native")
+            if case == "native":
+                self.tick(flip=True)
+                self.assertFalse(self.tick(True, y=4550, speed=1100, vz=-500, jump=True))
+                self.assertAlmostEqual(self.total, 1.2)
+
+    def test_real_starts(self):
+        for size in (1, 2, 3):
+            sim = Simulation(42, size)
+            for skill in SKILLS:
+                for slot in range(2 * size):
+                    for level in (0., 1.):
+                        drill = reset(sim, size, slot, skill, Random(slot), level)
+                        before = sim.neural_frame(slot)
+                        self.assertFalse(before.flip_available)
+                        self.assertGreater(dist(before.me.pos, before.ball), 200)
+                        done = sim.step_neural(*([Controls()] * (2 * size)))
+                        after = sim.neural_frame(slot)
+                        self.assertFalse(after.touched)
+                        self.assertEqual(drill.step(sim, before, after, Controls(), done), (0., False))
+
+    def test_real_wheel_reset_and_backboard_read(self):
+        sim = Simulation(42)
+        for skill, seed, roll in (("flip_reset", 1, 1), ("flip_reset", 2, -1),
+                                  ("flip_reset", 2, 0), ("backboard", 9, 0)):
+            slot = seed % 2
+            drill = reset(sim, 1, slot, skill, Random(seed), 0.)
+            before = sim.neural_frame(slot)
+            successes = 0
+            for step in range(24):
+                command = Controls(roll=roll if step < 3 else 0., boost=skill == "backboard")
+                done = sim.step_neural(command, command)
+                after = sim.neural_frame(slot)
+                _, ok = drill.step(sim, before, after, command, done)
+                successes += int(ok)
+                if done:
+                    break
+                before = after
+            self.assertEqual(successes, int(bool(roll) or skill == "backboard"))
+
+
+if __name__ == "__main__":
+    unittest.main()

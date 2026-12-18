@@ -15,6 +15,7 @@ import numpy as np
 import psutil
 import torch
 
+import neural_drills
 from neural_data import ReplayData
 from neural_evaluation import DRILLS, GAMES, MODES
 from neural_examples import Examples
@@ -33,7 +34,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 3
+TRAINING_REVISION = 4
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -168,6 +169,7 @@ class Trainer:
                       teamSteps=c["team_steps"], gpuTeam=team_metrics(c, self.team_practice),
                       phase=phase, device=self.device, rate=self.rate, validation=self.validation,
                       champion=self.champion, assessment=assessment or None,
+                      drills=neural_drills.report(c),
                       skills=[{"name": s, "attempts": c[s], "successes": c[s + "_won"]} for s in SKILLS],
                       clips=self.data.clips if self.data else 0, heldClips=self.data.held_clips if self.data else 0)
         save_snapshot(self.root / "status.json", status)
@@ -214,11 +216,22 @@ class Trainer:
             self.check()
             if self.examples.attempt(self.context[0]):
                 self.counts["demonstrated"] += 1
+        refill = not self.seeded
         self.seeded = True
         if initial and self.examples.count >= 512:
             steps = calibrate(self.agent, self.optimizer, self.examples, self.device, self.check)
             self.counts.update(calibration_updates=steps, updates=steps)
             self.counts["calibrated"] = CALIBRATION_REVISION
+        # Demonstrations use separate starts and never inflate the policy's
+        # drill counters. Keep most of the ring for general driving and recovery.
+        if refill or self.counts["generation"] % 6 == 0:
+            for _ in range(12 if refill else 1):
+                self.check()
+                name = neural_drills.SPECIALISTS[self.counts["proposals"] % len(neural_drills.SPECIALISTS)]
+                self.counts["proposals"] += 1
+                if self.examples.specialist(name):
+                    self.counts["demonstrated"] += 1
+                    self.counts["verified_" + name] += 1
 
     def generation(self):
         self.check()
@@ -248,6 +261,7 @@ class Trainer:
             if approved:
                 self.champion, self.exported = approved, revision
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
+        levels.update(neural_drills.levels(self.counts))
         self.actor.load_state_dict(self.agent.state_dict())
         if self.team_enabled:
             try:
@@ -296,6 +310,7 @@ class Trainer:
             raise ValueError("Invalid neural update")
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
         updated = perf_counter()
+        neural_drills.adapt(self.counts, stats)
         self.counts.update(stats)
         self.counts.update(paths=searches * PATHS, searches=searches,
                            verified=verified_ground if updates else 0,

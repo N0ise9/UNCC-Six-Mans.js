@@ -1,0 +1,235 @@
+"""Optional trick practice. Partial movements pay once and never count as completions."""
+from math import atan2, cos, dist, hypot, pi, sin
+
+import RocketSim as rs
+
+from arena import Controls
+from neural_air import _on_target, _rebounded
+from neural_trials import _car
+
+
+SKILLS = ("pancake", "shuffle", "horse_dash", "ceiling_musty_double", "hel_jump",
+          "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump")
+DEMOS = ("stall", "pancake", "pogo")
+
+
+def reset(sim, size, slot, skill, rng, level):
+    if (size not in (1, 2, 3) or len(sim._cars) != 2 * size or not 0 <= slot < size * 2
+            or skill not in SKILLS or not 0 <= level <= 1):
+        raise ValueError("Invalid freestyle drill")
+    sim._begin(False)
+    d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
+    u = rng.uniform
+    x, y = u(-500, 500), u(-2100, -1250)
+    yaw = d * pi / 2 + u(-.2, .2) * level
+    learner = _car(x, d * y, 17, yaw, 750 + u(-230, 230) * level, 100)
+    ball, motion = (x, d * (y + 3550), 100), (0, d * 300, 0)
+    if skill in ("shuffle", "ceiling_musty_double"):
+        learner = _car(x, d * y, 2026, yaw, 1300, 100, roll=pi + side * .09)
+        if skill == "ceiling_musty_double":
+            ball, motion = (x, d * (y + 850), 1430), (0, d * 920, 20)
+    elif skill == "pancake":
+        # Wheels face the wall. No remaining jump until a genuine reset.
+        learner = _car(side * (3730 - 230 * level), d * y, 810, yaw, 670, 90,
+                       roll=side * d * (pi / 2 + .62 + u(0, .6) * level), airborne=True)
+        learner.vel = rs.Vec(side * 555, d * 670, 50)
+        ball, motion = (side * 3997, d * (y + 8), 810), (0, d * 650, 20)
+    elif skill == "lix_jump":
+        learner = _car(side * (3410 - 530 * level), d * y, 17, atan2(d * .8, side), 1590, 80)
+    elif skill == "turtle":
+        learner = _car(side * 2990, d * y, 50, atan2(.15 * d, side), 1200, 100,
+                       roll=pi, airborne=True)
+        ball, motion = (side * 3250, d * (y + 40), 108), (side * 640, d * 140, 0)
+    elif skill == "two_wheel_drift":
+        learner = _car(x, d * y, 40, yaw, 1120, 100, roll=side * (.41 + .23 * level), airborne=True)
+        learner.vel = rs.Vec(side * 340, d * 1080, -45)
+    elif skill == "stall":
+        learner = _car(x, d * y, 960, yaw, 700, 80, airborne=True, roll=side * level)
+        learner.has_double_jumped = False
+        learner.vel = rs.Vec(0, d * 700, -360)
+    elif skill == "pogo":
+        learner = _car(x, d * y, 440 + 530 * level, yaw, 600, 90,
+                       pitch=-2.03 + u(-.32, .32) * level,
+                       roll=side * (.72 + u(-.36, .36) * level), airborne=True)
+        learner.vel = rs.Vec(0, d * 1130, -1795)
+    elif skill == "sonic_flip":
+        learner.boost = 0
+    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(*ball), vel=rs.Vec(*motion)))
+    for i, car in enumerate(sim._cars):
+        if i == slot:
+            car.set_state(learner)
+        else:
+            car.set_state(_car((-1 if i % 2 else 1) * 2700, 1700 + (i // 2) * 900, 17, -pi / 2, 0, 40))
+    sim._observe()
+    return _Trick(skill, slot, sim.frame(slot))
+
+
+def demonstration(name, frame0, rng):
+    if name == "pogo":
+        pitch = rng.choice((2, 2, 3))
+        return [Controls(pitch=-1 if i >= pitch else 0, boost=i > 4) for i in range(18)]
+    if name == "pancake":
+        roll = 1 if frame0.me.pos[0] * frame0.me.direction < 0 else -1
+        duration = rng.choice((2, 3, 3, 4))
+        return [Controls(roll=roll if i < duration else 0) for i in range(12)]
+    if name == "stall":
+        side = rng.choice((-1, 1))
+        return [Controls(jump=True, roll=side, yaw=-side)] + [Controls()] * 5
+    raise ValueError("Unknown freestyle demonstration")
+
+
+class _Trick:
+    def __init__(self, name, slot, start):
+        self.name, self.slot, self.start = name, slot, start
+        self.paid = self.duration = 0.
+        self.closed = self.jump = self.departed = self.rolled = self.bounced = False
+        self.dash = self.last_side = self.chain = 0
+        self.flip = self.touch = -10.
+
+    def _pay(self, progress, success=False):
+        # Keep trick bonuses smaller than game objectives, even on completion.
+        value = .6 if success else min(.45, progress)
+        amount = max(0., value - self.paid)
+        self.paid += amount
+        self.closed |= success
+        return amount, success
+
+    def step(self, sim, before, after, command, done):
+        if self.closed:
+            return 0., False
+        dt = after.time - before.time
+        me, old, name = after.me, before.me, self.name
+        if (me.demolished or me.id != self.start.me.id or not 0 < dt <= .068 or
+                after.scores[1 - me.team] or (name in ("pancake", "ceiling_musty_double", "turtle") and
+                any(sim.frame(i).touched for i in range(len(sim._cars)) if i != self.slot))):
+            self.closed = True
+            return 0., False
+        self.closed = done
+        native = sim._cars[self.slot].get_state()
+        wheels = native.wheels_with_contact
+        count = sum(wheels)
+        x, y, z = me.pos
+        elapsed = after.time
+        if after.touched:
+            self.touch = elapsed
+        pressed = command.jump and not self.jump
+        self.jump = command.jump
+        flip = pressed and not old.grounded and before.flip_available and native.has_flipped
+        if flip:
+            self.flip = elapsed
+        if name == "pancake":
+            self.rolled |= abs(command.roll) > .5 and not after.touched
+            wall = self.rolled and abs(after.ball[0]) > 3950 and 350 < z < 1690 and abs(x) < 3970
+            fresh = elapsed - self.touch < .14 and dist(after.ball, me.pos) < 220
+            return self._pay(.20 if wall and fresh else 0.,
+                             wall and fresh and not me.grounded and native.got_flip_reset()
+                             and after.flip_available and abs(after.velocity[0]) < 420)
+        if name == "shuffle":
+            if z < 1950 or command.jump or command.boost:
+                self.closed = True
+                return 0., False
+            if 0 < count < 4 and abs(me.roll) > 2.45 and command.throttle > 0:
+                side = (wheels[0] + wheels[2]) - (wheels[1] + wheels[3])
+                if side:
+                    if self.last_side * side < 0:
+                        self.chain += 1
+                    self.last_side = side
+                self.duration += dt
+            return self._pay(self.duration * .4, self.duration > .65 and self.chain >= 2)
+        if name == "two_wheel_drift":
+            slip = abs(me.vel[0] * sin(me.yaw) - me.vel[1] * cos(me.yaw))
+            drifting = (count == 2 and z < 100 and .16 < abs(me.roll) < 1.3
+                        and slip > 180 and hypot(*me.vel[:2]) > 600 and not command.jump)
+            self.duration = self.duration + dt if drifting else 0.
+            return self._pay(.7 * self.duration, self.duration >= .40)
+        if name == "turtle":
+            if abs(me.roll) < 1.95 and abs(x) < 3750:
+                self.closed = True
+            inverted = abs(me.roll) > 2.25 or abs(me.pitch) > .9 and not count
+            if inverted and after.touched and abs(x) < 3750:
+                self.rolled = True
+            carrying = self.rolled and inverted and not count and dist(me.pos, after.ball) < 255
+            return self._pay(.22 if carrying else .09 if self.rolled else 0.,
+                             carrying and abs(x) > 3800 and z > 355 and after.ball[2] > 410
+                             and elapsed - self.touch < .38)
+        if name == "pogo":
+            if me.grounded or count or elapsed > 1.8:
+                self.closed = True
+                return 0., False
+            if (old.vel[2] < -650 and me.vel[2] > 180 and min(z, old.pos[2]) < 125
+                    and abs(old.pitch) > .7 and not command.jump and not command.boost):
+                self.bounced = True
+            return self._pay(.26 if self.bounced else .06 if z < 135 and abs(me.pitch) > 1 else 0.,
+                             self.bounced and z > 190 and me.vel[2] > 0 and abs(me.roll) < .9)
+        if name == "stall":
+            cancel = (pressed and command.yaw * command.roll < -.9 and abs(command.pitch) < .1
+                      and before.flip_available and not after.flip_available and z > 420)
+            if cancel and native.has_flipped and hypot(*native.flip_rel_torque.as_tuple()) < .02:
+                self.rolled = True
+            # The zero-torque dodge arrests the fall several ticks after the press.
+            return self._pay(.19 if self.rolled else 0., self.rolled and elapsed - self.flip < .4
+                             and abs(me.vel[2]) < 85 and dist(me.vel[:2], self.start.me.vel[:2]) < 110
+                             and not command.boost and hypot(*me.angular) < 1.5)
+        if name == "ceiling_musty_double":
+            if z < 175 or (me.grounded and z < 1900):
+                self.closed = True
+                return 0., False
+            self.departed |= z < 1840 and not me.grounded
+            if flip and self.departed and command.pitch > .5 and old.pitch < -.75:
+                self.rolled = True
+            if self.rolled and after.touched and elapsed - self.flip < .55 and after.velocity[1] * me.direction > 800:
+                self.chain = 1
+            if self.chain and not after.touched and _rebounded(before, after):
+                self.bounced = True
+            return self._pay(.4 if self.bounced else .29 if self.chain else .18 if self.rolled
+                             else .06 if self.departed and old.pitch < -.7 else 0.,
+                             self.bounced and after.touched and _on_target(after))
+        if name == "lix_jump":
+            if pressed and abs(x) > 3780 and 65 < z < 560 and old.grounded:
+                self.departed = True
+            if self.departed and flip and abs(x) > 3860 and abs(command.yaw) > .5:
+                self.rolled = True
+            if self.rolled and abs(x) > 3990 and count:
+                self.bounced = True
+            return self._pay(.35 if self.bounced else .24 if self.rolled else .12 if self.departed else 0.,
+                             self.bounced and abs(x) < 3880 and z > 400 and not me.grounded
+                             and after.flip_available and not native.has_jumped and abs(me.vel[0]) > 200)
+        if name == "hel_jump":
+            if pressed and old.grounded and old.pos[2] < 38:
+                self.departed = True
+            if self.departed and z < 100 and count in (1, 2, 3) and me.pitch > .08:
+                self.rolled = True
+            return self._pay(.32 if self.rolled and command.boost and me.pitch > .50 else
+                             .17 if self.rolled else .05 if self.departed else 0.,
+                             self.rolled and not native.has_jumped and after.flip_available
+                             and not me.grounded and z > 300 and me.vel[2] > 220 and command.boost
+                             and abs(x) < 3300 and abs(y) < 4070)
+        if name == "sonic_flip":
+            if command.boost or elapsed > 2.8:
+                self.closed = True
+                return 0., False
+            if flip and command.pitch < -.5 and not command.yaw and not self.departed:
+                self.departed = True
+            if self.departed and me.grounded and .38 < elapsed - self.flip < 1.25:
+                self.rolled = True
+            if self.rolled and pressed and old.grounded:
+                self.bounced = True
+            if self.bounced and flip and command.pitch < -.5 and z < 95 and old.vel[2] < 50:
+                self.chain = 1
+            return self._pay(.38 if self.chain else .28 if self.bounced else .17 if self.rolled
+                             else .09 if self.departed else 0.,
+                             bool(self.chain and me.grounded and native.is_supersonic
+                                  and elapsed - self.flip < .25 and me.vel[1] * me.direction > 2050))
+        # Horse dash needs alternating, low, directional dodges with a wheel
+        # landing in between. A held jump or a regular forward flip earns none.
+        if self.chain and elapsed - self.flip > .55:
+            self.closed = True
+            return 0., False
+        if flip and z < 105 and old.vel[2] < 80 and abs(command.pitch) > .5:
+            if not self.dash or self.dash * command.pitch < 0 and self.bounced:
+                self.chain += 1
+                self.dash = command.pitch
+                self.bounced = False
+        if self.chain and count and elapsed - self.flip < .22:
+            self.bounced = True
+        return self._pay(.13 * self.chain, self.chain >= 3 and self.bounced)

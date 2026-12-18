@@ -1,0 +1,213 @@
+"""Flight attitude and dodge mechanics with RocketSim-verified landings."""
+from math import atan2, cos, dist, hypot, pi, sin
+
+import RocketSim as rs
+
+from arena import Controls
+
+
+SKILLS = ("air_control", "wave_dash", "speed_flip", "half_flip")
+DEMOS = SKILLS
+
+
+def reset(sim, size, slot, skill, rng, level):
+    if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
+            or type(slot) is not int or not 0 <= slot < size * 2
+            or skill not in SKILLS or not 0 <= level <= 1):
+        raise ValueError("Invalid movement drill")
+    sim._begin(False)
+    d = 1 if slot % 2 == 0 else -1
+    u = rng.uniform
+    x, y = u(-650, 650), d * u(-3750, -3350)
+    pitch = roll = vx = vz = 0.
+    yaw = d * pi / 2 + u(-1, 1) * (.025 + .3 * level)
+    z, speed, boost = 17, u(1190, 1280) - 530 * level, u(75, 100) - 32 * level
+    ball = rs.BallState(pos=rs.Vec(x, d * u(900, 1650), rs.RLConst.BALL_REST_Z))
+    if skill == "air_control":
+        y, z = d * u(-1800, -900), u(610, 825)
+        vx, vz, speed = u(-65, 65), u(255, 370), u(805, 880)
+        roll = rng.choice((-1, 1)) * (u(.88, 1.1) + level * 1.98)
+        pitch = .18 + u(-.45, .45) * level
+        ball = rs.BallState(pos=rs.Vec(x + u(-1, 1) * (15 + 375 * level),
+                                      y + d * (u(690, 760) + 270 * level), z + 140 + 185 * level),
+                            vel=rs.Vec(vx + level * u(-260, 260), d * u(270, 335), vz - 72))
+    elif skill == "wave_dash":
+        # A spent first jump and a short window before rear-wheel contact.
+        z, vz = u(89, 91) + 210 * level, u(-246, -234) + 140 * level
+        pitch, roll = .25 + u(-.57, .42) * level, u(-.65, .65) * level
+        boost = 0.
+    elif skill == "half_flip":
+        yaw -= d * pi
+        speed = u(645, 805) - 360 * level
+    sim._arena.ball.set_state(ball)
+    airborne = z > 20
+    sim._cars[slot].set_state(rs.CarState(
+        pos=rs.Vec(x, y, z), vel=rs.Vec(vx, d * speed, vz), boost=boost,
+        rot_mat=rs.Angle(yaw=yaw, pitch=pitch, roll=roll).as_rot_mat(),
+        is_on_ground=not airborne, wheels_with_contact=(not airborne,) * 4,
+        has_jumped=airborne, has_double_jumped=skill == "air_control",
+        air_time_since_jump=.3 if airborne else 0.))
+    # Leave the run-up clear. Other cars still participate in the play.
+    lanes = iter((-1, 1)), iter((0, -1, 1))
+    for i, car in enumerate(sim._cars):
+        if i != slot:
+            rival = (slot - i) % 2
+            cx = next(lanes[rival]) * 2250 + u(-200, 200)
+            cy = d * (u(3350, 4070) if rival else u(-3900, -3000))
+            heading = atan2(ball.pos.y - cy, ball.pos.x - cx)
+            car.set_state(rs.CarState(pos=rs.Vec(cx, cy, 17), rot_mat=rs.Angle(yaw=heading).as_rot_mat(),
+                                      boost=u(25, 85)))
+    sim._observe()
+    return _Move(skill, slot, speed)
+
+
+def demonstration(name, frame0, rng):
+    """Discrete proposals for the simulator. Retain only verified sequences."""
+    side = rng.choice((-1, 1))
+    if name == "air_control":
+        right = -1 if frame0.me.roll > 0 else 1
+        length = rng.choice((2, 3, 4))
+        return [Controls(boost=True, roll=right if i < length else 0) for i in range(18)]
+    if name == "wave_dash":
+        z, vz = frame0.me.pos[2], frame0.me.vel[2]
+        # Estimate when the rear wheels arrive, then sample nearby timings.
+        when = round(15 * (vz + (vz*vz + 1300 * (z - 29)) ** .5) / 650)
+        when += rng.choice((0, 0, 0, -1, 1))
+        return [Controls(throttle=1, jump=i == when, pitch=-1 if i == when else 0)
+                for i in range(when + 4)]
+    if name not in ("half_flip", "speed_flip"):
+        raise ValueError("Unknown movement demonstration")
+    reverse = name == "half_flip"
+    start = 7 if reverse else 3
+    stop = rng.choice((10, 11, 12))
+    return [Controls(throttle=-1 if reverse and i < 6 else 1,
+                     jump=i in (0, 2), boost=not reverse,
+                     pitch=(-1 if reverse else 1) * (-1 if i == 2 else int(start <= i <= stop)),
+                     roll=side if reverse and 6 <= i <= 16 else 0,
+                     yaw=side if ((reverse and 9 <= i < 16) or (not reverse and i == 2)) else 0)
+            for i in range(24)]
+
+
+class _Move:
+    def __init__(self, skill, slot, speed):
+        self.skill, self.slot, self.speed = skill, slot, speed
+        self.jump = self.flip = None
+        self.closed = self.cancel = self.fast = False
+        self.boosted = self.stable = 0
+        self.paid = 0.
+
+    def _credit(self, target, success=False):
+        delta = max(0., target - self.paid)
+        self.paid += delta
+        self.closed |= success
+        return delta, success
+
+    def _miss(self):
+        self.closed = True
+        return 0., False
+
+    def step(self, sim, before, after, command, done):
+        m = after.me
+        if (self.closed or m.demolished or before.me.id != m.id
+                or not 0 < after.time - before.time <= .068 or after.time > 2.5):
+            return self._miss()
+        self.closed = done
+        state = sim._cars[self.slot].get_state()
+        if state.car_contact_cooldown_timer > 0:
+            return self._miss()
+        if self.skill == "air_control":
+            return self._air(sim, state, after, command)
+        if after.touched:
+            return self._miss()
+        speed = m.direction * m.vel[1]
+        torque = state.flip_rel_torque
+        if self.skill == "wave_dash":
+            if self.flip is None:
+                old = before.me
+                if (command.jump and before.flip_available and not old.grounded
+                        and old.pos[2] < 57 and old.vel[2] < -40 and old.pitch > .08
+                        and command.pitch < -.5 and torque.y > .7
+                        and speed > old.direction * old.vel[1] + 290):
+                    self.flip = after.time
+                elif m.grounded or state.has_flipped or not after.flip_available:
+                    return self._miss()
+                else:
+                    return 0., False
+            if after.time - self.flip > .2 or speed < self.speed + 235:
+                return self._miss()
+            return self._land(m, speed, .35)
+
+        reverse = self.skill == "half_flip"
+        if self.jump is None:
+            if after.time > .55:
+                return self._miss()
+            if command.jump and before.me.grounded and state.has_jumped and not m.grounded:
+                forward = cos(before.me.yaw) * before.me.vel[0] + sin(before.me.yaw) * before.me.vel[1]
+                if reverse and forward > -250:
+                    return self._miss()
+                self.jump = after.time
+                return self._credit(.06)
+            return 0., False
+        if self.flip is None:
+            if after.time - self.jump > .35 or m.grounded:
+                return self._miss()
+            if not state.has_flipped:
+                return 0., False
+            # Native dodge torque separates a diagonal dodge from a jump
+            # with yaw, or a backflip from just turning around in the air.
+            if (not command.jump or not before.flip_available
+                    or (torque.y > -.6 if reverse else torque.y < .4 or abs(torque.x) < .25)):
+                return self._miss()
+            self.flip = after.time
+            return self._credit(.24)
+        elapsed = after.time - self.flip
+        if elapsed > 1.45:
+            return self._miss()
+        if not self.cancel:
+            if elapsed > (.41 if reverse else .14):
+                return self._miss()
+            if (command.pitch < -.5 if reverse else command.pitch > .5) and state.has_flipped:
+                self.cancel = True
+        if not reverse:
+            if command.boost and m.boost > 0 and not m.grounded and abs(m.pitch) < .7:
+                self.boosted += 1
+            if elapsed < .75 and state.is_supersonic and speed > 2050 and self.boosted >= 3:
+                self.fast = True
+        if elapsed < .5:
+            return self._credit(.44 if self.cancel else 0.)
+        if not self.cancel or (not reverse and not self.fast):
+            return 0., False
+        minimum = self.speed + 90 if reverse else 1800
+        if speed < minimum:
+            return self._miss()
+        return self._land(m, speed, .58)
+
+    def _land(self, car, speed, partial):
+        if not car.grounded:
+            if self.stable:
+                return self._miss()
+            return self._credit(partial)
+        if (car.pos[2] > 35 or abs(car.pitch) > .22 or abs(car.roll) > .25
+                or car.direction * sin(car.yaw) < .87 or abs(car.vel[0]) > speed * .55):
+            return self._miss()
+        self.stable += 1
+        return self._credit(1.2, True) if self.stable == 2 else self._credit(partial + .18)
+
+    def _air(self, sim, state, frame, command):
+        m = frame.me
+        if (m.grounded or m.pos[2] < 220 or frame.ball[2] < 270
+                or any(sim.frame(i).touched for i in range(len(sim._cars)) if i != self.slot)):
+            return self._miss()
+        if frame.touched:
+            if self.stable >= 3 and self.boosted >= 2 and m.direction * frame.velocity[1] > 550:
+                return self._credit(1.2, True)
+            return self._miss()
+        gap = dist(frame.ball, m.pos)
+        aim = sum((a - b) * v for a, b, v in zip(frame.ball, m.pos, state.rot_mat.forward.as_tuple()))
+        if abs(m.roll) < .45 and hypot(*m.angular) < 2.75 and aim > .93 * gap:
+            self.stable += 1
+            if command.boost and m.boost > 0:
+                self.boosted += 1
+            return self._credit(.07 * min(self.stable, 3) + (.2 if self.boosted >= 2 and gap < 380 else 0.))
+        self.stable = self.boosted = 0
+        return 0., False

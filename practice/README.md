@@ -86,6 +86,23 @@ The original driver keeps playing and improving while the neural candidate learn
 
 In training revision 3 the situation and match fields run one complete learning team, with one independent input history and reward trace for each car. The same network controls all of them. The nearest viable challenger pressures, a second car can support and the deepest remaining car covers. Shared goals, completed passes, spacing and coverage at dangerous moments complement individual credit for shots and saves. Each standard generation gathers 2,304 RocketSim decisions from 18 learning seats over 128 steps. This includes 1,280 decisions from the full 2v2 and 3v3 learning teams.
 
+### Advanced drills and freestyle
+
+Training revision 4 alternates the six original exercises with 76 focused drills. The two drill fields in each mode each cover 38 exercises in shuffled order, then reshuffle. Each exercise lasts up to six simulated seconds. Full matches and replay situations continue on their own fields. Regular goals still matter. The same network learns from all of these plays. The driver receives no drill name or instruction to perform a trick during a match.
+
+In **Practice AI ? Advanced drills**, choose a category and a team size. Completions and attempts are cumulative for that exercise. A completed training episode adds one attempt and at most one success. The target difficulty is shared across modes and follows recent successes with roughly 40 attempts of history. Most starts vary near that target and 15% sample the full difficulty range. A falling percentage can reflect harder starts. Use independent match results to judge whether play has improved. Resuming a checkpoint retains the counters and optimizer state.
+
+The exercises follow the [Rocket League Help mechanics guide](https://www.rocketleague-help.com/mechanics-by-rank). Some cover a particular phase of a longer play.
+
+* Ground control requires sustained possession and progress after contact. A flick needs a carry, jump, dodge and a new touch that launches the ball. Angled and delayed variants check the yaw change or timing of the dodge.
+* A save begins with a threat on goal. Shot placement needs a goal on the open side. Team passes require a teammate to receive the ball. Solo passing practices a self-pass off the wall. The Squishy save starts inside the goal on the ceiling.
+* Air dribbles require separated controlled contacts in flight. Double, triple and quadruple touches end in a backboard read and redirect. A flip reset requires a new airborne flip confirmed by the simulator. Demolitions, bumps and boost pickups use events attributed to the car.
+* The 11 freestyle drills include stalls, pogos, dashes, ceiling work and other tricks. Their smaller bonuses apply only during dedicated practice. Partial progress can earn a reward without a completion. A successful exercise can still start partway into a maneuver. The driver chooses inputs at 15 Hz, which limits fine timing, and some sequences have only been verified in parts.
+
+The trainer also proposes timed control sequences for 48 of the drills. It runs them through RocketSim on separate starts and adds successful controls to the demonstration buffer. These examples never increase the learner?s own drill totals. Advanced drills omit generic scripted driving labels and first-touch bonuses, since a fake or a controlled carry may need a different action. Qualification still uses the independent matches and the original six skill checks.
+
+### Core practice and examples
+
 Kickoff practice assigns the taker by spawn distance with a team-relative tie break. Other cars trail or defend. It rehearses the initial steering, boost, jump, release and forward flip. A successful example also has to keep the ball forward through the initial reply. The challenger gets no scripted kickoff override when tested or playing.
 
 A second GPU simulation runs 49,152 short, parallel 2v2 and 3v3 ground plays per batch once enough suitable training starts are available. For each of 128 starts the simulator tries six steering and boost choices against 64 matched variations in how players react. It simulates car motion, boost consumption, contact, ball travel and rebounds over 1.6 seconds. Aerials, wall driving and car collisions need the full simulator. Up to four proposals with a consistent advantage face paired RocketSim checks before any control targets enter training. The dashboard counts these approximate plays separately from RocketSim decisions. GPU simulations overlap CPU work, so the duration of CPU collection includes time when the GPU is busy.

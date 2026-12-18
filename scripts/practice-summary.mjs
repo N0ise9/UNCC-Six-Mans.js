@@ -180,6 +180,19 @@ function batch({ pid, phase, size, completed, total, workers, activeSizes, repla
 }
 
 const neuralSkills = ["ground", "aerial", "wall", "recovery", "defense", "kickoff"];
+const neuralDrills = [
+  "control", "ground_dribble", "pacing", "speed", "boost", "pathing", "positioning",
+  "car_control", "air_control", "flick", "wave_dash", "speed_flip", "powerslide", "half_flip",
+  "trajectory", "backboard", "air_dribble", "flip_reset", "double_touch", "triple_touch", "quad_touch",
+  "direction", "placement", "save", "reaction", "fake", "demo", "avoid_demo",
+  "boost_steal", "small_pads", "challenge", "corner_clear", "backboard_clear", "low_boost_save", "fake_challenge",
+  "squishy_save", "air_bump", "pass_play", "diagonal_flip", "dodge", "double_jump", "air_roll_shot",
+  "power_shot", "reverse_aerial", "flip_shot", "wall_shot", "catch", "doomsee", "hook_shot",
+  "fast_aerial", "ceiling_shot", "flick_45", "flick_90", "bounce_dribble", "chip_shoot", "ground_air",
+  "redirect", "wall_pinch", "musty_wall", "musty_ceiling", "ceiling_pinch", "ground_pinch", "chain_reset",
+  "delayed_flick", "kuxir", "pancake", "shuffle", "horse_dash", "ceiling_musty_double", "hel_jump",
+  "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump",
+];
 const neuralCounters = ["generation", "steps", "episodes", "updates", "imitation", "teacher", "clips", "heldClips"];
 const matchCounters = ["wins", "losses", "draws", "goalsFor", "goalsAgainst"];
 
@@ -300,6 +313,25 @@ function gpuPractice(sample, keys) {
   return metrics;
 }
 
+function practiceDrills(rows) {
+  if (!Array.isArray(rows)) return [];
+  const drills = [];
+  for (const name of neuralDrills) {
+    const matches = rows.filter((row) => row?.name === name);
+    if (matches.length !== 1) continue;
+    const { level, attempts, successes, byMode } = matches[0];
+    if (!Number.isFinite(level) || level < 0 || level > 1 || !valid(attempts) || !valid(successes) ||
+        !Array.isArray(byMode) || byMode.length !== sizes.length) continue;
+    const modes = sizes.map((size) => byMode.find((row) => row?.size === size));
+    if (!modes.every((row) => valid(row?.attempts) && valid(row.successes) && row.successes <= row.attempts) ||
+        modes.reduce((n, row) => n + row.attempts, 0) !== attempts ||
+        modes.reduce((n, row) => n + row.successes, 0) !== successes) continue;
+    drills.push({ name, attempts, successes, level,
+      byMode: modes.map(({ size, attempts, successes }) => ({ size, attempts, successes })) });
+  }
+  return drills;
+}
+
 function neural(data) {
   const { pid, updated, phase, device, rate, validation, champion, generation } = data;
   if (!valid(pid) || !pid || !valid(updated) || !Number.isFinite(new Date(updated).getTime()) ||
@@ -312,12 +344,14 @@ function neural(data) {
     if (valid(row?.attempts) && valid(row.successes) && row.successes <= row.attempts)
       skills.push({ name, attempts: row.attempts, successes: row.successes });
   }
+  const drills = practiceDrills(data.drills);
   const timing = neuralTiming(data.timing);
   const gpu = gpuPractice(data.gpuPractice, ["branches", "used", "batches"]);
   const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
   const { trainingRevision, revisionStart } = data;
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
+    ...(drills.length && { drills }),
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
     ...(gpuTeam && { gpuTeam }),

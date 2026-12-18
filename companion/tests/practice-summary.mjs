@@ -103,6 +103,35 @@ test("neural reports project only counters and track the trainer independently o
   assert.equal(load().neural, null);
 });
 
+test("advanced practice publishes only consistent drill counts and shared difficulty, independently of approval", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function load(drills) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, drills });
+    const result = practiceReader(root, (pid) => pid === 37)().neural;
+    assert.deepEqual(result.assessment, neuralReport.assessment);
+    assert.deepEqual(result.skills, neuralReport.skills);
+    return result.drills;
+  }
+  const byMode = [1, 2, 3].map(size => ({ size, attempts: 2 * size, successes: size }));
+  const drill = { name: "flip_reset", attempts: 12, successes: 6, level: 0.4, byMode };
+  const empty = { name: "avoid_demo", attempts: 0, successes: 0, level: 0,
+    byMode: byMode.map(({ size }) => ({ size, attempts: 0, successes: 0 })) };
+  const mechanics = ["car_control", "air_control", "flick", "wave_dash", "speed_flip", "powerslide", "half_flip"]
+    .map(name => ({ ...drill, name, level: 1 }));
+  assert.deepEqual(load(mechanics), mechanics);
+  assert.deepEqual(load([empty, { ...drill, weights: "secret",
+    byMode: byMode.map(mode => ({ ...mode, private: true })).reverse() },
+    { ...drill, name: "secret" }, { ...drill, name: "ground" }]), [drill, empty]);
+  assert.equal(load({}), undefined);
+  assert.equal(load([drill, drill]), undefined);
+  for (const change of [
+    { level: -1 }, { level: 1.1 }, { level: "0.4" }, { attempts: 13 }, { successes: 7 },
+    { byMode: null }, { byMode: byMode.slice(1) }, { byMode: byMode.map(row => ({ ...row, size: 2 })) },
+    { byMode: byMode.map(row => ({ ...row, successes: row.size === 1 ? 6 : 0 })) },
+  ]) assert.deepEqual(load([{ ...drill, ...change }, empty]), [empty]);
+});
+
 test("neural generation timing accepts fractional milliseconds and omits invalid samples without losing the report", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

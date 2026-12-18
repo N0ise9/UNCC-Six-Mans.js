@@ -4,6 +4,7 @@ from random import Random
 
 import numpy as np
 
+import neural_drills
 from arena import Controls
 from neural_features import CHANNELS, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels, observe
 from neural_kickoff import kickoff_target
@@ -131,17 +132,70 @@ class Examples:
                 # A launch is a short sequence of presses, release and a
                 # second jump. Keep its timing, including the neutral frames.
                 takeoff = skill == "aerial" and start.me.grounded
-                for tick, (current, previous, target) in enumerate(path):
-                    self.launch[self.index] = takeoff and tick < 6
-                    self.kickoff[self.index] = bool(starts) and (tick <= 2 or 9 <= tick <= 15)
-                    self.x[self.index, :WIDTH] = current
-                    self.x[self.index, WIDTH:] = previous
-                    self.y[self.index] = target
-                    self.index = (self.index + 1) % len(self.x)
-                self.count = min(len(self.x), self.count + len(path))
+                self._store(path, takeoff, bool(starts))
                 return skill
             if goal or hits[seat] or sim.frame(seat).me.demolished:
                 break
+        return None
+
+    def _store(self, path, takeoff=False, kickoff=False):
+        for tick, (current, previous, target) in enumerate(path):
+            self.launch[self.index] = takeoff and tick < 6
+            self.kickoff[self.index] = kickoff and (tick <= 2 or 9 <= tick <= 15)
+            self.x[self.index, :WIDTH] = current
+            self.x[self.index, WIDTH:] = previous
+            self.y[self.index] = target
+            self.index = (self.index + 1) % len(self.x)
+        self.count = min(len(self.x), self.count + len(path))
+
+    def specialist(self, name):
+        """Rehearse a difficult sequence only if it works at the driver's actual action rate."""
+        rng = self.rng
+        size = rng.randrange(1, 4)
+        seat = rng.randrange(2 * size)
+        sim = self.arenas[size]
+        module = neural_drills.MODULES[name]
+        # Give the student clean two-touch demonstrations before the same
+        # technique is contested on a live practice field.
+        solo_setup = name in ("chip_shoot", "bounce_dribble")
+        level = 0. if solo_setup else rng.uniform(0, .04 if name in ("flick", "pacing", "powerslide", "pogo") else .2)
+        drill = neural_drills.Attempt(module.reset(sim, size, seat, name, rng, level))
+        before = sim.neural_frame(seat, 6.)
+        proposal = module.demonstration(name, before, rng)
+        path = []
+        opponents = ScriptedTeam("aggressive")
+        allies = ScriptedTeam("control")
+        for i, command in enumerate(proposal):
+            target = labels({key: getattr(command, key) for key in CHANNELS})
+            if -1 in target:
+                return None
+            controls = [Controls()] * (size * 2)
+            for team, policy in ((seat % 2, allies), (1 - seat % 2, opponents)):
+                slots = [k for k in range(team, 2 * size, 2) if k != seat]
+                if slots and not solo_setup:
+                    controls_for_team = policy([sim.neural_frame(k, 6 - i / 15) for k in slots], i == 0)
+                    for k, action in zip(slots, controls_for_team, strict=True):
+                        controls[k] = action
+            controls[seat] = commands(target)
+            if drill.override:
+                drill.override(sim, controls, i)
+            goal = sim.step_neural(*controls)
+            after = sim.neural_frame(seat, 6 - (i + 1) / 15)
+            _, success = drill.step(sim, before, after, controls[seat], goal or i + 1 == len(proposal))
+            current = observe(before)
+            # The deployed policy sees the current frame and the one two decisions ago.
+            previous = path[-2][0] if len(path) >= 2 else path[0][0] if path else current
+            path.append((current, previous, target))
+            if success:
+                # Do not imitate the waiting time used to verify that the ball went in.
+                strike = getattr(drill.task, "strike_at", None)
+                if strike is not None:
+                    del path[round(strike * 15):]
+                self._store(path)
+                return name
+            if goal or after.me.demolished:
+                break
+            before = after
         return None
 
     def sample(self, n):
