@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import Mock
 
 from lan import LanLog
 
@@ -39,6 +40,27 @@ class RoomRosterTests(TestCase):
         self.path.write_text(self.MAP + "\n")
         self.log.current()
         self.assertIsNone(self.log.webport)
+
+    def test_only_the_current_offline_controller_session_can_spawn(self):
+        game = Mock()
+        game.create_time.return_value = 0
+        args = "[0000.02] Init: Command line: -rlbot RLBot_ControllerURL=127.0.0.1:23233 RLBot_PacketSendRate=240"
+        mode = "[0007.40] EAC: bAntiCheatEnabled=(False)"
+        self.append(args)
+        self.assertFalse(self.log.practice_mode(game, 23233))
+        self.append(mode.replace("False", "True"))
+        self.assertFalse(self.log.practice_mode(game, 23233))
+        self.append(mode)
+        self.assertTrue(self.log.practice_mode(game, 23233))
+        self.assertFalse(self.log.practice_mode(game, 23231))
+        game.create_time.return_value = self.path.stat().st_mtime + 15
+        self.assertFalse(self.log.practice_mode(game, 23233))
+        game.create_time.return_value = 0
+        self.path.write_text(mode + "\n")
+        self.log.current()
+        self.assertFalse(self.log.practice_mode(game, 23233))
+        self.append(args.replace("-rlbot ", ""))
+        self.assertFalse(self.log.practice_mode(game, 23233))
 
     def test_only_the_primary_players_room_login_identifies_the_host(self):
         self.assertIsNone(self.append(self.PARTY, self.MAP))

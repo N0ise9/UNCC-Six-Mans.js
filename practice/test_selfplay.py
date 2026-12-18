@@ -25,7 +25,7 @@ def roster(config, *people, skip=(), extra=()):
 class SelfPlayTests(TestCase):
     def setUp(self):
         self.log = SimpleNamespace(guest_joins=0, host_name="Local", team_size=2, arena="arena_p",
-                                   bots_off=True, webport=49126, port=7777)
+                                   bots_off=True, webport=49126, port=7777, practice_mode=lambda *_: True)
         self.plan = SelfPlay(self.log)
         self.config = lan_match((0, 1, 0, 1))
         for i, c in enumerate(self.config.player_configurations):

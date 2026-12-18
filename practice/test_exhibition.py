@@ -8,6 +8,7 @@ from rlbot import flat
 
 import exhibition
 from lan import LanLog, hosting
+from lan_stats import StatsFrame
 
 
 def packet(tick, *, bot=False, phase=flat.MatchPhase.Active, score=0, team=0):
@@ -143,20 +144,55 @@ class LauncherTests(TestCase):
         manager = self.sequence(*(packet(i * 30) for i in range(150)), packet(4600, bot=True))
         manager.start_match.assert_called_once()
 
+    def test_protected_or_unknown_game_never_subscribes_to_a_room(self):
+        manager = Mock(packet=packet(1))
+        log = Mock()
+        log.practice_mode.return_value = False
+        with patch("exhibition.STOP") as stop, patch("exhibition.StatsObserver") as stats, \
+                patch("builtins.print"):
+            stop.exists.return_value = False
+            exhibition.watch_room(manager, Mock(), log)
+        stats.assert_not_called()
+        manager.start_match.assert_not_called()
+
+    def test_recheck_three_players_in_doubles_after_stale_orange_confirmation(self):
+        stats = StatsFrame("new", "arena_p", (("Player", 0), ("Guest1", 1), ("Guest2", 1)), 5, 1)
+        stale = packet(600, bot=True, team=1)
+        source = packet(1)
+
+        def occupied(players):
+            return flat.GamePacket(match_info=source.match_info, teams=source.teams, balls=source.balls,
+                                   players=[flat.PlayerInfo(name=name, team=team, player_id=i + 1)
+                                            for i, (name, team) in enumerate(players)])
+
+        current = occupied(stats.players)
+        self.assertFalse(exhibition.same_roster(stats, stale, "arena_p"))
+        self.assertFalse(exhibition.same_roster(stats, current, "different_p"))
+        self.assertTrue(exhibition.same_roster(stats, current, "arena_p"))
+        lineup = exhibition.roster(current, 2, "Player")
+        self.assertEqual((lineup.host, lineup.slot), (0, 0))
+        full = occupied((*stats.players, ("Guest3", 0)))
+        self.assertFalse(exhibition.same_roster(stats, full, "arena_p"))
+        self.assertIsNone(exhibition.roster(full, 2, "Player"))
+
     def test_watcher_joins_once_per_verified_map_even_if_the_clock_keeps_advancing(self):
         manager = Mock()
         # An exhibition, a stale log after leaving the room, two hosted maps.
         maps = [None] * 10 + [1] * 20 + [2] * 10
-        log = Mock(port=7777, team_size=2, host_name="Player")
+        log = Mock(port=7777, team_size=2, host_name="Player", guest_joins=0, arena="arena_p")
         requests = []
         manager.start_match.side_effect = lambda *a, **kw: requests.append(manager.packet.match_info.frame_num)
 
         def poll(i):
-            manager.packet = packet(i)
+            # Stale confirmation from the preceding game while the host is alone.
+            manager.packet = packet(i, bot=i in (10, 11, 30, 31))
             return i >= len(maps)
 
         with patch("exhibition.STOP") as stop, patch("exhibition.hosting") as active, \
+                patch("exhibition.connected_to_game", return_value=True), patch("exhibition.StatsObserver") as stats, \
                 patch("exhibition.sleep"), patch("builtins.print"), patch("exhibition.monotonic") as now:
+            stats.return_value.start.return_value.current.return_value = StatsFrame(
+                "this-match", "arena_p", (("Player", 0),), 5, 3)
             indexes = iter(range(1, len(maps) + 1))
             poll(0)
             log.current.side_effect = lambda: maps[manager.packet.match_info.frame_num]

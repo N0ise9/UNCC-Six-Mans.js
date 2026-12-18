@@ -16,6 +16,8 @@ _LOGIN = re.compile(
     rb"AllowPlayerLogin\s+PlayerID=(\S+)\s+Options=(\?[^\r\n]+)", re.I)
 _STATS = re.compile(rb"^(?:\[[\d.]+\]\s*)?statsapi:\s+packetsendrate=\([\d.]+\)\s+"
                     rb"port=\(\d+\)\s+webport=\((\d+)\)")
+_GAME_MODE = re.compile(rb"^(?:\[[\d.]+\]\s*)?eac:\s+banticheatenabled=\((true|false)\)\s*$")
+_GAME_ARGS = re.compile(rb"^(?:\[[\d.]+\]\s*)?init:\s+command line:\s+(.*)$")
 
 
 def _team_size(flags):
@@ -49,6 +51,8 @@ class LanLog:
         self._offset = 0
         self._primary = None
         self.webport = None
+        self.anti_cheat = self.controller = None
+        self._modified = 0
         self._clear_room()
 
     def _clear_room(self):
@@ -71,12 +75,14 @@ class LanLog:
     def current(self):
         try:
             stat = self.path.stat()
+            self._modified = stat.st_mtime
             identity = (stat.st_ino, stat.st_ctime_ns)
             if identity != self._identity or stat.st_size < self._offset:
                 self._identity = identity
                 self._offset = 0
                 self._primary = None
                 self.webport = None
+                self.anti_cheat = self.controller = None
                 self._clear_room()
             if stat.st_size > self._offset:
                 with self.path.open("rb") as file:
@@ -87,14 +93,33 @@ class LanLog:
                         self._offset += len(raw)
                         self._parse(raw)
         except OSError:
+            self.anti_cheat = self.controller = None
             self._identity = None
             self._clear_room()
             return None
         return self._active
 
+    def practice_mode(self, game, port):
+        """Require this game's own offline launch confirmation before any spawn."""
+        try:
+            return (self.anti_cheat is False and self.controller == port
+                    and self._modified >= game.create_time() - 2 and game.is_running())
+        except (OSError, psutil.Error):
+            return False
+
     def _parse(self, raw):
         line = raw.lower()
-        if b"statsapi:" in line and (stats := _STATS.match(line)):
+        if b"banticheatenabled" in line and (mode := _GAME_MODE.match(line)):
+            self.anti_cheat = mode[1] == b"true"
+        elif b"command line:" in line and (args := _GAME_ARGS.match(line)):
+            flags = args[1].split()
+            controllers = [f for f in flags if f.startswith(b"rlbot_controllerurl=")]
+            self.controller = None
+            if b"-rlbot" in flags and len(controllers) == 1:
+                endpoint = re.fullmatch(rb"rlbot_controllerurl=127\.0\.0\.1:(\d{1,5})", controllers[0])
+                if endpoint:
+                    self.controller = int(endpoint[1])
+        elif b"statsapi:" in line and (stats := _STATS.match(line)):
             self.webport = int(stats[1])
         elif b"party:" in line and (primary := _PRIMARY.match(raw)):
             name, player_id, status = primary.groups()

@@ -402,37 +402,60 @@ class LanManager(MatchManager):
         return self.latest
 
 
+def same_roster(frame, packet, arena):
+    """A cached packet from the previous map cannot confirm a car in this room."""
+    if not frame or not packet or frame.arena != arena or frame.stable_seconds < .2:
+        return False
+    names = sorted((name_key(name), team) for name, team in frame.players)
+    return names == sorted((name_key(p.name), p.team) for p in packet.players)
+
+
 def watch_room(manager, game, log, configuration=lambda: None, server=None):
+    from local_server import GAME_PORT
     room = None
     session = None
     observer = None
+    guid = None
 
     def confirm():
         if (STOP.exists() or not manager.rlbot_interface.is_connected or log.current() != room
-                or not hosting(game, log.port)):
+                or not log.practice_mode(game, GAME_PORT) or log.guest_joins != guest_count
+                or not hosting(game, log.port) or not connected_to_game(server, game)):
             return None
-        return roster(manager.packet, log.team_size, log.host_name)
+        current_packet, fresh = manager.packet, observer.current()
+        if not same_roster(fresh, current_packet, log.arena) or fresh.guid != guid:
+            return None
+        return roster(current_packet, log.team_size, log.host_name)
 
     print("Connected to RLBot. Waiting for a local LAN Soccar host.", flush=True)
     try:
         while manager.rlbot_interface.is_connected and manager.rlbot_interface._running and not STOP.exists():
             current = log.current()
+            if not log.practice_mode(game, GAME_PORT):
+                return
             if current != room:
                 if observer:
                     observer.stop()
                 room, session = current, LanSession() if current else None
+                guid = None
                 observer = StatsObserver(game, log.webport).start() if room else None
                 practice = SelfPlay(log) if room else None
                 print("LAN map detected." if room else "Waiting for LAN.", flush=True)
             if session:
                 cfg_now = configuration()
                 now, packet, frame = monotonic(), manager.packet, observer.current()
+                if frame and frame.arena == log.arena and frame.guid != guid:
+                    # Rematches can change the match ID without loading another map.
+                    if guid is not None:
+                        session = LanSession()
+                    guid = frame.guid
+                guest_count = log.guest_joins
                 change = practice.plan(log, frame, packet, cfg_now, now)
                 if change and not (session.requested and len(change.teams) == 1
                                    and not (practice.active or practice.pending)):
-                    guest_count = log.guest_joins
                     cfg = lan_match(change.teams, change.host)
                     if (not STOP.exists() and manager.rlbot_interface.is_connected and log.current() == room
+                            and log.practice_mode(game, GAME_PORT)
                             and log.guest_joins == guest_count
                             and hosting(game, log.port) and connected_to_game(server, game)
                             and (latest := observer.current())
@@ -449,7 +472,8 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None):
                             print("Clearing Norm's slots for players.", flush=True)
                         manager.start_match(cfg, wait_for_start=False, ensure_server_started=False)
                 elif not (practice.active or practice.pending or practice.shrinking or practice.awaiting_side):
-                    if session.requested or hosting(game, log.port):
+                    if (same_roster(frame, packet, log.arena)
+                            and (session.requested or hosting(game, log.port))):
                         session.update(manager, packet, now, team_size=log.team_size,
                                        host_name=log.host_name, confirm=confirm)
                     else:
@@ -462,8 +486,10 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None):
 
 def follow_lan():
     """Subscribe to an existing local server. No boot, warm-up or menu commands."""
+    from local_server import GAME_PORT
     STOP.unlink(missing_ok=True)
     log = LanLog(game_log())
+    blocked = None
     print("Waiting for Rocket League and its local RLBot server.", flush=True)
     while not STOP.exists():
         game = next((p for p in psutil.process_iter(["name"])
@@ -472,6 +498,17 @@ def follow_lan():
         if not server:
             sleep(2)
             continue
+        # RLBot can silently turn ContinueAndSpawn into Restart if it cannot
+        # verify the running game. A controller connection alone is insufficient.
+        log.current()
+        if not log.practice_mode(game, GAME_PORT):
+            if blocked != game.pid:
+                print("Waiting for Rocket League in offline RLBot mode. "
+                      "Use Play Rocket League with Norm after closing the game.", flush=True)
+                blocked = game.pid
+            sleep(2)
+            continue
+        blocked = None
         manager = LanManager(port)
         try:
             subscribe(manager, port)
