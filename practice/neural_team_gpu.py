@@ -8,7 +8,7 @@ from random import Random
 import numpy as np
 import torch
 
-from neural_features import INPUTS, V4_WIDTH, WIDTH
+from neural_features import INPUTS, V4_WIDTH, V5_WIDTH
 from neural_search import curvature
 
 ROOTS, CHOICES, WORLDS, STEPS = 128, 6, 64, 24
@@ -21,7 +21,7 @@ SLOTS = (19, 38, 57, 76, 95, 114)
 def eligible(rows):
     """Only team starts with a low ball and all active cars on the floor."""
     point = (rows[:, 19:22] + rows[:, 9:12]) * 5200
-    ok = (np.isfinite(rows).all(1) & ~rows[:, V4_WIDTH:WIDTH].any(1)
+    ok = (np.isfinite(rows).all(1) & ~rows[:, V4_WIDTH:V5_WIDTH].any(1)
           & (rows[:, 3] == 0) & (rows[:, 8] == 0)
           & (rows[:, 34] > .02) & (np.abs(point[:, 0]) < 3650) & (np.abs(point[:, 1]) < 4630)
           & (point[:, 2] > 75) & (point[:, 2] < 140) & (abs(rows[:, 14]) < .035)

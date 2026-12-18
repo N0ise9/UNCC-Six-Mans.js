@@ -9,7 +9,7 @@ import numpy as np
 
 from arena import Controls
 from neural_examples import Examples
-from neural_features import History, OBJECTIVES, V4_WIDTH, WIDTH
+from neural_features import History, OBJECTIVES, V4_WIDTH, V5_WIDTH, WIDTH
 from neural_play import Arena
 from neural_train import mechanics_revision
 from neural_watch import SKILLS, Driver
@@ -44,7 +44,7 @@ class ObjectiveTests(TestCase):
                 action = watcher.step(arena.frame)
                 actual = predict.call_args.args[1]
                 np.testing.assert_array_equal(actual, arena.observation())
-                self.assertEqual(np.count_nonzero(actual[V4_WIDTH:WIDTH]), 2)
+                self.assertEqual(np.count_nonzero(actual[V4_WIDTH:V5_WIDTH]), 2)
                 arena.act(action)
 
     def test_joint_roles_and_ordinary_match(self):
@@ -65,7 +65,7 @@ class ObjectiveTests(TestCase):
         self.assertTrue(any(demos.specialist("wave_dash") for _ in range(20)))
         x, _ = demos.sample(60)
         for n in (0, WIDTH):
-            section = x[:, n + V4_WIDTH:n + WIDTH]
+            section = x[:, n + V4_WIDTH:n + V5_WIDTH]
             np.testing.assert_array_equal(section[1::4], 0.)
             self.assertTrue((section[::4].sum(1) == 2).all())
 

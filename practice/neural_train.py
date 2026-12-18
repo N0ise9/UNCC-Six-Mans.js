@@ -26,7 +26,7 @@ from neural_replay_quality import metrics as replay_quality_metrics
 from neural_data import ReplayData
 from neural_evaluation import DRILLS, LEGACY_GAMES, MODES, approved_checkpoint, mode_champions
 from neural_examples import Examples
-from neural_features import VERSION
+from neural_features import EVENTS, PLAY, PLAYERS, TRAITS, VERSION
 from neural_live import driver_path, load_approved
 from neural_library import Library
 from neural_model import Agent, load_tensors, save_tensors
@@ -42,7 +42,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 8
+TRAINING_REVISION = 9
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -196,6 +196,8 @@ class Trainer:
         status.update(version=1, neuralOnly=True, pid=os.getpid(), updated=time_ns() // 1_000_000,
                       nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
+                      memory=dict(format=VERSION, decisions=c["memory_rows"], overThree=c["memory_three"],
+                                  overTen=c["memory_ten"], profiles=c["memory_profiles"]),
                       demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
                       timing=self.timing, gpuPractice=metrics(c, self.practice),
                       teamSteps=c["team_steps"], gpuTeam=team_metrics(c, self.team_practice),
@@ -449,6 +451,13 @@ class Trainer:
         neural_joint.adapt(self.counts, stats)
         neural_curriculum.adapt(self.counts, stats)
         self.counts.update(stats)
+        # Count actual policy decisions with measured history. A fresh drill
+        # or a short kickoff cannot count as a long-context example.
+        rows = rollout.states
+        self.counts.update(memory_rows=len(rows),
+                           memory_three=int(np.count_nonzero(rows[:, PLAY.start + 2 * EVENTS])),
+                           memory_ten=int(np.count_nonzero(rows[:, PLAY.start])),
+                           memory_profiles=int((rows[:, PLAYERS.start:PLAYERS.stop:TRAITS] > .5).any(1).sum()))
         self.counts.update(paths=searches * PATHS, searches=searches,
                            verified=verified_ground if updates else 0,
                            team_worlds=worlds, team_gpu_steps=worlds * TEAM_HORIZON,

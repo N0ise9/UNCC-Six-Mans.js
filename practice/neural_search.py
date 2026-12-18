@@ -2,7 +2,7 @@
 import numpy as np
 import torch
 
-from neural_features import INPUTS, V4_WIDTH, WIDTH
+from neural_features import INPUTS, V4_WIDTH, V5_WIDTH
 
 
 # One decision (left/straight/right, with/without boost), followed by
@@ -25,7 +25,7 @@ def eligible(x):
     gap = np.linalg.norm(delta[:, :2], axis=1)
     # Approach search cannot decide whether a drill asks for a fake,
     # a delayed touch or a pad route. Only teach unprompted decisions.
-    good = (np.isfinite(x).all(1) & ~x[:, V4_WIDTH:WIDTH].any(1) & (x[:, 3] == 0) & (x[:, 8] == 0) &
+    good = (np.isfinite(x).all(1) & ~x[:, V4_WIDTH:V5_WIDTH].any(1) & (x[:, 3] == 0) & (x[:, 8] == 0) &
             (x[:, 35] == 1) & (x[:, 36] == 0) & (x[:, 37] == 1) & (x[:, 30] > .985) &
             (car[:, 2] > 7) & (car[:, 2] < 40) & (abs(x[:, 24]) < .06) &
             (abs(slip) < 190) & (abs(x[:, 33]) < .5) & (speed > 120) &

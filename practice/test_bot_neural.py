@@ -64,7 +64,7 @@ class NeuralDrivingTests(TestCase):
                 np.savez(self.path, **(tensors() | {key: value}))
                 with self.assertRaises(ValueError):
                     load_approved(self.path)
-        self.path.write_bytes(bytes(900_001))
+        self.path.write_bytes(bytes(1_200_001))
         with self.assertRaises(ValueError):
             load_approved(self.path)
         self.path.write_bytes(b"broken")

@@ -27,12 +27,21 @@ def compile_record(record):
         clips = record.pop("clips")
         source = clips[0]["source"]
         if (source not in REPLAY_WEIGHTS or len(clips) > 32 or
+                sum(len(c["frames"]) for c in clips) > 32 * 8 or
                 any(c["source"] != source or c["size"] != clips[0]["size"] for c in clips)):
             raise ValueError("Malformed replay group")
-        _, rows = _compile(clips, weighted=kind == "train")
+        cursor = record.get("cursor", {})
+        sequence = cursor.get("sampling") == 2
+        _, rows = _compile(clips, weighted=kind == "train", same_game=sequence)
         if rows is None:
             record["kind"] = "invalid"
         else:
+            if sequence and kind == "train":
+                # Mix periods only after computing all causal observations,
+                # so consecutive optimizer batches span more than one play.
+                # A restart must reproduce this exact row order.
+                order = np.random.default_rng(cursor["seen"]).permutation(len(rows[0]))
+                rows = tuple(column[order] for column in rows)
             record.update(source=source, data=rows)
     return record
 
@@ -113,6 +122,9 @@ class Library:
         # must never wait for an acknowledgement from a dead event waiter.
         self.out, self.stop = ctx.Queue(maxsize=8), ctx.RawValue("b", 0)
         resume = {"cursor": self.state["cursor"], "pass": self.state["passNumber"]}
+        pending = self.state.get("pending")
+        if pending and "sampling" not in pending["cursor"]:
+            resume["legacyCursor"] = pending["cursor"]
         self.job = ctx.Process(target=_feed, args=(self.home, resume, self.out, self.stop), daemon=True)
         self.job.start()
 

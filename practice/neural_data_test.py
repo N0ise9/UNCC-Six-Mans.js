@@ -9,8 +9,9 @@ from unittest.mock import patch
 import numpy as np
 
 from arena import Car, Frame
-from neural_data import ReplayData, _movement, held_scenes
-from neural_features import History, INPUTS, WIDTH
+from neural_data import ReplayData, _compile, _movement, held_scenes
+from neural_features import History, INPUTS, PLAY, PLAYERS, WIDTH
+from neural_memory import EVENTS, TRAITS
 from scenes import valid_scene
 
 
@@ -27,6 +28,17 @@ def recording(size=1, slot=0, source="pro"):
     frames[3]["cars"][slot].update(v=[1150, -575, 230], omega=[3, -1.5, 0.6])
     frames[3]["ballVelocity"] = [3000, -1500, 600]
     return {"size": size, "source": source, "frames": frames}
+
+
+def sequence(length=128):
+    clip = recording()
+    frames = []
+    for i in range(length):
+        frame = recording()["frames"][0]
+        frame["ball"][1] = i * 10
+        frame["cars"][0]["controls"] = {"throttle": 1.}
+        frames.append(frame)
+    return dict(clip, frames=frames)
 
 
 class ReplayDataTests(TestCase):
@@ -99,6 +111,39 @@ class ReplayDataTests(TestCase):
         np.testing.assert_array_equal(x, later_x)
         np.testing.assert_array_equal(y, later_y)
         self.assertFalse(np.array_equal(future, later_future))
+
+    def test_replay_reaches_fifteen_seconds_of_real_history_and_masks_future(self):
+        clip = sequence()
+        links = []
+        _, (x, _, future) = _compile([clip], links=links)
+        self.assertEqual(links, list(range(-1, 124)))
+        row = 119  # The first decision is at tick 1 and this one is at tick 120.
+        np.testing.assert_array_equal(x[row, PLAY][::EVENTS], 1.)
+        # The first four seconds matter even with identical recent motion.
+        for frame in clip["frames"][:32]:
+            frame["ball"][0] -= 100
+        _, (early, _, _) = _compile([clip])
+        self.assertFalse(np.array_equal(x[row, PLAY], early[row, PLAY]))
+        np.testing.assert_array_equal(x[row, :PLAY.start], early[row, :PLAY.start])
+        clip["frames"][122]["ballVelocity"][0] = 500
+        _, (later, _, changed) = _compile([clip])
+        np.testing.assert_array_equal(early[:row + 1], later[:row + 1])
+        self.assertFalse(np.array_equal(future[row], changed[row]))
+        clip["frames"][70]["cars"][0]["p"][0] += 1000
+        self.assertEqual(_compile([clip, sequence(129)]), (0, None))
+
+    def test_only_ordered_same_game_clips_keep_player_tendencies_across_cuts(self):
+        clips = [sequence(32), sequence(8)]
+        _, (separate, _, _) = _compile(clips)
+        _, (ordered, _, _) = _compile(clips, same_game=True)
+        # A new play starts with empty tactical bins. Only the anonymous
+        # opponent profile can carry experience over from a previous play.
+        i = 29
+        np.testing.assert_array_equal(ordered[i, PLAY], separate[i, PLAY])
+        rival = PLAYERS.start + 2 * TRAITS
+        self.assertGreater(ordered[i, rival], separate[i, rival])
+        _, (alone, _, _) = _compile(clips[1:], same_game=True)
+        np.testing.assert_array_equal(alone, separate[i:])
 
     def test_half_second_movement_is_masked_without_dropping_other_targets(self):
         clip = recording(2, slot=3)
@@ -196,6 +241,8 @@ class ReplayDataTests(TestCase):
         self.assertEqual(data.clips, 1)
         self.assertEqual(ReplayData(self.path).clips, 0)
         self.write([], [None] * 251)
+        self.assertFalse(data.refresh())
+        self.write([], [{"frames": [None] * 128}] * 20)
         self.assertFalse(data.refresh())
         with self.path.open("wb") as stream:
             stream.truncate(32_000_001)

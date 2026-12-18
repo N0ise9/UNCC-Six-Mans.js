@@ -11,12 +11,14 @@ import numpy as np
 
 from arena import Car, Frame
 from neural_features import History, labels
+from neural_memory import Memory
 from neural_replay_quality import compare_training_rows, supervision
 from scenes import valid_scene
 from simulation import _replay_car
 
 
 _MAX_BYTES = 32_000_000
+_MAX_TICKS = 128  # 8 Hz including the two lookahead samples.
 _LIMITS = {"train": 1000, "check": 250}
 # The importer groups GC and other high-level recordings without a
 # confirmed pro or all-SSL roster under "elite".
@@ -49,6 +51,12 @@ def _snapshot(path, previous=None):
             or type(data["version"]) is not int or data["version"] != 1
             or any(not isinstance(data[k], list) or len(data[k]) > n for k, n in _LIMITS.items())):
         return None
+    # Bound compiled observation arrays by the previous ten-tick maximum
+    # per cache slot, even for unusually compact or malformed snapshots.
+    for split, slots in _LIMITS.items():
+        if sum(len(c["frames"]) for c in data[split] if isinstance(c, dict)
+               and isinstance(c.get("frames"), list)) > slots * 10:
+            return None
     return stamp, data
 
 
@@ -56,7 +64,7 @@ def _scenes(clip):
     """Reject a broken window as a unit. Never close a gap by dropping a tick."""
     if (not isinstance(clip, dict) or clip.keys() != {"size", "source", "frames"}
             or type(clip["size"]) is not int or clip["size"] not in (1, 2, 3)
-            or not isinstance(clip["frames"], list) or not 6 <= len(clip["frames"]) <= 10):
+            or not isinstance(clip["frames"], list) or not 6 <= len(clip["frames"]) <= _MAX_TICKS):
         return None
     result = []
     for frame in clip["frames"]:
@@ -135,17 +143,23 @@ def _other_targets(frame, movements):
     return (*mates, *([-1] * (2 - len(mates))), *rivals, *([-1] * (3 - len(rivals))))
 
 
-def _compile(clips, weighted=False, *, links=None):
+def _compile(clips, weighted=False, *, links=None, same_game=False):
     inputs, targets, future = [], [], []
     protected = []
     used = 0
+    profiles = None
     for clip in clips:
         scenes = _scenes(clip)
         if not scenes:
             continue
         before = len(inputs)
         previous = None
-        histories = [History() for _ in scenes[0]["cars"]]
+        # Only the streaming decoder guarantees one fixed roster in time
+        # order. The rotating cache deliberately carries no game identity.
+        # Reset the play at every clip, never infer motion across a gap.
+        if profiles is None or not same_game:
+            profiles = [Memory() for _ in scenes[0]["cars"]]
+        histories = [History(match=profile) for profile in profiles]
         last = [-1] * len(histories)
         for tick, scene in enumerate(scenes[:-2]):
             cars = tuple(_car(i, row) for i, row in enumerate(scene["cars"]))

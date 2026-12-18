@@ -1,10 +1,12 @@
-// A clip follows the same anonymous seats for eight consecutive grid ticks.
+// A clip follows the same anonymous seats for consecutive 125 ms grid ticks.
 // Never include match keys, seat names, clocks or outcomes in the local cache.
 import fs from "node:fs";
 import { modes, save } from "./practice-corpus.mjs";
 
 export const sources = ["pro", "ssl", "elite"];
-const ticks = 8, step = 125;
+// A supervised tick needs two further samples. 128 ticks leave just over
+// 15 seconds of real history for decisions near the end of a long sequence.
+const ticks = 8, step = 125, sequenceTicks = 128;
 const perMode = { train: 333, check: 83 };
 const maxBytes = 32_000_000;
 
@@ -63,35 +65,73 @@ function continuous(a, b, elapsed) {
     a.cars.every((car, i) => gap(car.p, b.cars[i].p) <= 80 + 2.6 * elapsed);
 }
 
-export function replayClips(game, size, source, random = Math.random, maxSlices = 12) {
+// Match the replay compiler's Soccar bounds (practice/scenes.py) before
+// selecting a long window. One bad contact would otherwise discard up to
+// 15 seconds of valid play on either side of that sample.
+function playable({ ball, cars }) {
+  const inside = ([px, py, z], inset) => {
+    const x = Math.abs(px), y = Math.abs(py);
+    return z >= inset && z <= 2048 - inset && x <= 4096 - inset && x + y <= 8064 - Math.SQRT2 * inset &&
+      (y <= 5120 - inset || (x <= 893 - inset && z <= 643 - inset && y <= (inset ? 5120 : 6000)));
+  };
+  const apart = (p, q, min) => (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2 >= min ** 2;
+  if (!inside(ball, 60)) return false;
+  for (let i = 0; i < cars.length; i++) {
+    const p = cars[i].p;
+    if (!inside(p, 0) || !apart(p, ball, 75)) return false;
+    for (let j = 0; j < i; j++) if (!apart(p, cars[j].p, 35)) return false;
+  }
+  return true;
+}
+
+export function replayClips(game, size, source, random = Math.random, maxSlices = 24, extend = true) {
   const seats = replaySeats(game, size, source);
   if (!seats) return [];
-  const frames = game.frames, clips = [];
-  // One random window per time slice. Overlapping clips from the same
-  // possession would give long uninterrupted plays disproportionate weight.
+  const frames = game.frames, clips = [], window = [];
+  // Keep one continuous run across slice boundaries. The other samples
+  // cover distinct moments throughout the game within the same frame budget.
+  const capacity = extend ? Math.min(sequenceTicks, maxSlices * ticks) : ticks;
+  let longest, ties = 0, prior;
   const slices = Math.min(maxSlices, Math.max(1, Math.floor(frames.length / (4 * ticks))));
   for (let i = 0; i < slices; i++) {
+    const start = Math.floor(i * frames.length / slices);
     const end = Math.floor((i + 1) * frames.length / slices);
-    const window = [];
-    let prior, selected, count = 0;
-    for (let j = Math.floor(i * frames.length / slices); j < end; j++) {
+    let selected, count = 0;
+    for (let j = start; j < end; j++) {
       const row = frames[j], t = row?.t, at = row?.observedMs ?? t;
       const frame = !row?.cut && Number.isSafeInteger(t) && t >= 0 && t % step === 0 &&
         Number.isSafeInteger(at) && at >= 0 && at <= t && t - at <= step / 2 && project(row, size, seats);
-      if (!frame) {
+      if (!frame || (extend && !playable(frame))) {
         window.length = 0;
         continue;
       }
-      if (window.length && (t - frames[j - 1].t !== step || !continuous(window.at(-1), frame, at - prior)))
+      if (window.length && (t - frames[j - 1].t !== step || !continuous(window.at(-1), frame, at - prior) ||
+          (extend && (row.blueScore !== frames[j - 1].blueScore || row.orangeScore !== frames[j - 1].orangeScore))))
         window.length = 0;
       prior = at;
       window.push(frame);
-      if (window.length > ticks) window.shift();
-      if (window.length === ticks && random() < 1 / ++count) selected = window.slice();
+      if (window.length > capacity) window.shift();
+      if (j + 1 - start >= ticks && window.length >= ticks && random() < 1 / ++count)
+        selected = { end: j, frames: window.slice(-ticks) };
+      // Reservoir sample among the longest uninterrupted windows. Short
+      // fragments never get joined to manufacture a full history.
+      if (window.length < 2 * ticks || window.length < (longest?.frames.length ?? 0)) continue;
+      if (window.length === longest?.frames.length) {
+        if (random() >= 1 / ++ties) continue;
+      } else ties = 1;
+      longest = { end: j, frames: window.slice() };
     }
-    if (selected) clips.push({ size, source, frames: selected });
+    if (selected) clips.push(selected);
   }
-  return clips;
+  const wrap = ({ frames }) => ({ size, source, frames });
+  if (!longest) return clips.map(wrap);
+  const others = clips.filter(clip => clip.end <= longest.end - longest.frames.length ||
+    clip.end - ticks >= longest.end);
+  const count = Math.min(others.length, maxSlices - Math.ceil(longest.frames.length / ticks));
+  const kept = [longest];
+  for (let i = 0; i < count; i++)
+    kept.push(others[Math.floor((i + .5) * others.length / count)]);
+  return kept.sort((a, b) => a.end - b.end).map(wrap);
 }
 
 export function updateClips(file, additions) {
@@ -106,17 +146,29 @@ export function updateClips(file, additions) {
     const groups = new Map(modes.map(size => [size, new Map()]));
     for (const row of [...previous, ...additions[split]]) {
       const { size, source, frames } = row ?? {};
-      if (!groups.has(size) || !sources.includes(source) || !Array.isArray(frames) || frames.length !== ticks)
+      if (!groups.has(size) || !sources.includes(source) || !Array.isArray(frames) ||
+          frames.length < 6 || frames.length > sequenceTicks)
         continue;
       // Reproject even the existing cache. Extra metadata cannot be carried forward.
       const clean = frames.map(f => project(f, size));
       if (!clean.every(Boolean)) continue;
       const clip = { size, source, frames: clean };
       const key = JSON.stringify(clip);
-      // All fields are ASCII. 1,248 clips at this ceiling fit under 32 MB.
-      if (key.length <= 24_000) groups.get(size).set(key, clip);
+      // All fields are ASCII. Charge each long clip for each group of
+      // eight frames so the same 1,248 slots still fit under 32 MB.
+      const slots = Math.ceil(frames.length / ticks);
+      if (key.length <= 24_000 * slots) groups.get(size).set(key, { clip, slots });
     }
-    next[split] = modes.flatMap(size => [...groups.get(size).values()].slice(-limit));
+    next[split] = modes.flatMap(size => {
+      let remaining = limit;
+      const selected = [];
+      for (const { clip, slots } of [...groups.get(size).values()].reverse()) {
+        if (slots > remaining) continue;
+        selected.push(clip);
+        remaining -= slots;
+      }
+      return selected.reverse();
+    });
   }
   save(file, next);
   return { train: next.train.length, check: next.check.length };

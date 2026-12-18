@@ -150,6 +150,7 @@ class NormBot(Bot):
                 self.fleet.remove(self)
             return self.stop_play()
         player = players[self.index]
+        self.neural.track_match(tuple((p.player_id, p.team) for p in players), now, phase == Phase.Ended)
         if not player.is_bot or player.player_id != self.player_id or player.team != self.team:
             if self.fleet:
                 self.fleet.remove(self)

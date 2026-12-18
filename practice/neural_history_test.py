@@ -12,7 +12,7 @@ import torch
 from arena import Car, Controls, Frame
 from neural_data import _compile
 from neural_data_test import recording
-from neural_features import History, V3_WIDTH, V4_WIDTH, WIDTH, observe
+from neural_features import History, PLAYERS, V3_WIDTH, V4_WIDTH, WIDTH, observe
 from neural_live import NeuralSeat, driver_path, load_approved, logits
 from neural_model import Agent, NeuralTeam
 
@@ -41,7 +41,7 @@ class HistoryTests(TestCase):
         advance = hypot(3200 - 650, 76) - hypot(3200 - 1100, 76)
         np.testing.assert_allclose(row[V4_WIDTH-5:V4_WIDTH], [0., 0., retreat/1150, advance/1150, 0.])
 
-    def test_boundary_gaps_rewinds_and_respawns_reset_all_channels(self):
+    def test_boundaries_reset_play_and_only_same_match_retains_tendencies(self):
         for boundary in (state(2.), state(0.), replace(state(.2), kickoff=True),
                          replace(state(.2), scores=(1, 0)),
                          replace(state(.2), me=replace(state().me, id=8)),
@@ -51,9 +51,13 @@ class HistoryTests(TestCase):
             memory.observe(state(.1), Controls(jump=True))
             actual = memory.observe(boundary, Controls(jump=True))
             self.assertTrue(memory.fresh)
-            np.testing.assert_array_equal(actual, observe(boundary))
+            np.testing.assert_array_equal(actual[:PLAYERS.start], observe(boundary)[:PLAYERS.start])
+            continued = boundary.time > .1 and boundary.me.id == 20 and boundary.me.team == 0
+            self.assertEqual(actual[PLAYERS].any(), continued)
             if boundary.me.demolished:
-                np.testing.assert_array_equal(memory.observe(state(.3), Controls(boost=True)), observe(state(.3)))
+                restarted = memory.observe(state(.3), Controls(boost=True))
+                np.testing.assert_array_equal(restarted[:PLAYERS.start], observe(state(.3))[:PLAYERS.start])
+                self.assertTrue(restarted[PLAYERS].any())
 
     def test_replay_observations_hide_current_controls_and_reset_between_clips(self):
         clip = recording()

@@ -11,8 +11,8 @@ import numpy as np
 import torch
 
 from neural_data import ReplayData
-from neural_data_test import recording
-from neural_features import INPUTS
+from neural_data_test import recording, sequence
+from neural_features import INPUTS, PLAY
 from neural_library import Library, compile_record
 from neural_model import Agent, load_tensors, log_probs, save_tensors
 from neural_ppo import Rollout, learn
@@ -79,6 +79,26 @@ class LibraryTests(TestCase):
         self.assertEqual(resumed.state["cursor"]["entry"], 1)
         self.assertNotIn("cursor", resumed.metrics())
         self.assertNotIn("pending", resumed.metrics())
+
+    def test_ordered_long_game_restarts_at_the_first_unconsumed_mixed_row(self):
+        def prepared():
+            return compile_record(dict(kind="train", clips=[sequence(), sequence(8)],
+                                       cursor={"entry": 1, "seen": 1, "sampling": 2}))
+        lib = self.library
+        record = prepared()
+        original = record["data"]
+        self.assertEqual(len(original[0]), 130)
+        self.assertTrue(original[0][:64, PLAY.start].any())
+        self.assertTrue(original[0][64:, PLAY.start].any())
+        lib.receive(record, None, None)
+        lib.mix(None, 130)
+        lib.accept(64)
+        resumed = Library(self.root, json.loads(json.dumps(lib.state)))
+        resumed.receive(prepared(), None, None)
+        for remaining, full in zip(resumed.mix(None, 130), original):
+            np.testing.assert_array_equal(remaining, full[64:])
+        resumed.accept(66)
+        self.assertEqual((resumed.state["rows"], resumed.state["trained"]), (130, 1))
 
     def test_held_and_rejected_never_feed_optimizer(self):
         lib = self.library

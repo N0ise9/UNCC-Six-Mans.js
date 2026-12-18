@@ -244,10 +244,10 @@ def guidance(frame, role, target, tactic, lane=None):
 
 class _Seat:
     """A car owns its history and reward estimates even when its role changes."""
-    def __init__(self, slot, frame, role, objective=None):
+    def __init__(self, slot, frame, role, objective=None, match=None):
         self.slot = slot
         self.start = self.frame = frame
-        self.history = History(objective)
+        self.history = History(objective, match)
         self.previous = self.last = self.now = self.history.observe(frame)
         self.follow = None
         self.role, self.lane = role, _lane(frame, role)
@@ -415,7 +415,7 @@ class Arena:
                            ScriptedTeam(rng.choice(STYLES), weights=weights))
         self.new_play(self.joint)
 
-    def new_play(self, joint=None):
+    def new_play(self, joint=None, *, after_goal=False):
         self.joint = joint
         self.passing = neural_joint.Pass(joint) if joint else None
         self.first = self.first_target = True
@@ -424,7 +424,9 @@ class Arena:
         self.ally_slots = [i for i in ours if i != self.slot] if self.learner_count == 1 else []
         slots = [self.slot] if self.learner_count == 1 else ours
         frames = [self.read(i) for i in slots]
-        self.learners = [_Seat(i, frame, role, pass_role(joint, i) if joint else self.skill or self.exercise)
+        profiles = {seat.slot: seat.history.match for seat in self.learners} if after_goal else {}
+        self.learners = [_Seat(i, frame, role, pass_role(joint, i) if joint else self.skill or self.exercise,
+                                profiles.get(i))
                          for i, frame, role in zip(slots, frames, rotation(frames), strict=True)]
         self.best_gap = self.initial_gap = max(180., dist(self.frame.me.pos, self.frame.ball))
         self.trial = CoreAttempt(self.skill, self.frame) if self.skill else None
@@ -689,7 +691,7 @@ class Arena:
                 shared += 3 * (scores[self.team] - scores[1 - self.team])
             if not done:
                 self.sim.reset("kickoff")
-                self.new_play()
+                self.new_play(after_goal=True)
         if done:
             if self.opposition and (self.match or goal):
                 neural_league.record(self.stats, self.size, self.opposition,

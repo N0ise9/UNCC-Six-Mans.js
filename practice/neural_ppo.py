@@ -74,7 +74,7 @@ class Experience:
         # critic pass. Bootstrap each field from its own final observation.
         last = torch.as_tensor(self.last, device=x.device)
         states = torch.cat((x, last))
-        values = agent.value(agent.trunk(states)).squeeze(-1)
+        values = agent.value(agent.encode(states)).squeeze(-1)
         seats = len(last)
         rewards = torch.as_tensor(self.rewards, device=x.device).view(-1, seats)
         done = torch.as_tensor(self.terminals, device=x.device).view_as(rewards)

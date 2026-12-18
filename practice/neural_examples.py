@@ -10,7 +10,7 @@ import neural_joint
 import neural_tactics
 from arena import Controls
 from neural_coordination import owns_ball
-from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, V4_WIDTH, WIDTH, commands, labels, pass_role
+from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, V4_WIDTH, V5_WIDTH, WIDTH, commands, labels, pass_role
 from neural_freestyle import STAGED, prerequisite
 from neural_kickoff import kickoff_target
 from neural_play import ScriptedTeam
@@ -369,7 +369,7 @@ class Examples:
         for start in (0, WIDTH):
             # Also teach verified movement without a drill prompt, as in
             # ordinary match play. Mask both observation slices together.
-            x[1::4, start + V4_WIDTH:start + WIDTH] = 0
+            x[1::4, start + V4_WIDTH:start + V5_WIDTH] = 0
             x[::4, start + 1:start + 3] = 0
             x[::4, start + 6:start + 8] = 0
             x[::4, start + LEGACY_WIDTH - 8:start + LEGACY_WIDTH] = 0

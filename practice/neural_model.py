@@ -8,6 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from neural_features import (ACTOR_INPUTS, DEMOLISHED, FORECASTS, FRAME_WIDTHS, INPUTS, PRESENT,
+                             BINS, EVENTS, KEY, PLAY, PLAYERS, RECURRENT, TRAITS, VALUE, CONTEXT_SHAPES,
                              VERSION, History, commands, expand_projection, projection_shapes)
 from policy import publish_checkpoint
 
@@ -29,6 +30,45 @@ def motion_prior(x):
     return (scores / 120).clamp(-4., 3.)
 
 
+class Context(nn.Module):
+    """Recompute a short gated recurrence from ordered, causal event summaries.
+
+    Each sampled row carries its own sequence. Shuffled PPO batches, replays
+    and single-seat inference therefore have identical recurrent state, even
+    when a rollout or a checkpoint ends halfway through a possession.
+    """
+    def __init__(self):
+        super().__init__()
+        self.events = nn.Linear(EVENTS, 2 * RECURRENT, bias=False)
+        self.player = nn.Linear(19 + TRAITS, KEY + VALUE, bias=False)
+        self.query = nn.Linear(38 + RECURRENT, KEY, bias=False)
+        self.merge = nn.Linear(RECURRENT + 2 * VALUE, 128, bias=False)
+        nn.init.zeros_(self.merge.weight)
+
+    def forward(self, x):
+        events = x[..., PLAY].unflatten(-1, (BINS, EVENTS))
+        gates, inputs = self.events(events).chunk(2, -1)
+        # Start with a long retention time. Empty buckets are exact no-ops.
+        update = (gates - 1.5).sigmoid() * (events[..., :1] > 0)
+        values = inputs.tanh()
+        state = torch.zeros_like(values[..., 0, :])
+        for i in range(BINS):
+            state = torch.lerp(state, values[..., i, :], update[..., i, :])
+        cars = x[..., 38:133].unflatten(-1, (5, 19))
+        traits = x[..., PLAYERS].unflatten(-1, (5, TRAITS))
+        keys, players = self.player(torch.cat((cars, traits), -1)).split((KEY, VALUE), -1)
+        query = self.query(torch.cat((x[..., :38], state), -1))
+        scores = (query.unsqueeze(-2) * keys).sum(-1) * (KEY ** -.5)
+        active = (x[..., PRESENT] == 1) & (x[..., DEMOLISHED] == 0)
+        # Pool teammates and rivals separately. The extra zero-score choice
+        # lets the policy attend to nobody, including a missing team in 1v1.
+        weights = scores.clamp(-12., 12.).exp() * active
+        def pool(section):
+            w = weights[..., section, None]
+            return (w * players[..., section, :]).sum(-2) / (1. + w.sum(-2))
+        return self.merge(torch.cat((state, pool(slice(0, 2)), pool(slice(2, 5))), -1))
+
+
 class Agent(nn.Module):
     """Independent categorical heads allow combinations of jump, boost and rotation."""
     def __init__(self):
@@ -38,6 +78,7 @@ class Agent(nn.Module):
         self.actor = nn.Linear(ACTOR_INPUTS, 24)
         self.value = nn.Linear(128, 1)
         self.future = nn.Linear(128, FORECASTS)
+        self.context = Context()
         prior = torch.zeros(8, 3)
         prior[0, 2] = 1.
         prior[2:5, 1] = 1.
@@ -51,8 +92,11 @@ class Agent(nn.Module):
         nn.init.zeros_(self.future.weight[9:])
         nn.init.zeros_(self.future.bias[9:])
 
+    def encode(self, x):
+        return self.trunk(x) + self.context(x)
+
     def forward(self, x):
-        hidden = self.trunk(x)
+        hidden = self.encode(x)
         forecast = self.future(hidden)
         # Learn corrections when players turn, brake or otherwise change pace.
         movement = forecast[..., 9:].unflatten(-1, (5, 3)) + motion_prior(x)
@@ -90,7 +134,10 @@ class NeuralTeam:
     @torch.inference_mode()
     def __call__(self, frames, reset):
         if reset:
-            self.history.clear()
+            # A kickoff in an ongoing match keeps only player tendencies.
+            continued = frames and any(frames[0].scores)
+            self.history = {slot: (History(match=saved[0].match), None, None, None)
+                            for slot, saved in self.history.items()} if continued else {}
         rows, contexts = [], []
         for frame in frames:
             saved = self.history.get(frame.me.id)
@@ -146,7 +193,22 @@ def load_tensors(path: Path):
             for name in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
                 if name in state:
                     state[name] = torch.from_numpy(expand_projection(key, state[name].numpy(), version))
+        # The four new layers are appended in parameter order. The residual
+        # starts at zero so archived controllers produce the same decisions.
+        if set(weights).intersection(CONTEXT_SHAPES):
+            raise ValueError("Unexpected context layers in legacy checkpoint")
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(645)
+            weights.update(("context." + k, v) for k, v in Context().state_dict().items())
+        if optimizer is not None:
+            params = optimizer["param_groups"][0]["params"]
+            if params != list(range(14)):
+                raise ValueError("Unexpected legacy Adam layout")
+            params.extend(range(len(params), len(params) + len(CONTEXT_SHAPES)))
         record["version"] = VERSION
+    for key, shape in CONTEXT_SHAPES.items():
+        if not isinstance(weights.get(key), torch.Tensor) or weights[key].shape != shape:
+            raise ValueError("Invalid context projection")
     for t in weights.values():
         if not torch.isfinite(t).all():
             raise ValueError("Invalid learned weights")

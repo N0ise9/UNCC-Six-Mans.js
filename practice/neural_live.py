@@ -10,6 +10,7 @@ from zipfile import ZIP_STORED, ZipFile
 import numpy as np
 
 from neural_features import (ACTOR_INPUTS, DEMOLISHED, FORECASTS, FRAME_WIDTHS, INPUTS, PRESENT,
+                             BINS, EVENTS, KEY, PLAY, PLAYERS, RECURRENT, TRAITS, CONTEXT_SHAPES,
                              VERSION, History, commands, expand_projection, projection_shapes)
 
 
@@ -21,6 +22,7 @@ for _prefix, _shape in (
         ("trunk.5", (128, 192)), ("actor", (24, ACTOR_INPUTS)), ("value", (1, 128)), ("future", (FORECASTS, 128))):
     SHAPES[_prefix + ".weight"] = _shape
     SHAPES[_prefix + ".bias"] = _shape[:1]
+SHAPES.update(CONTEXT_SHAPES)
 
 
 MODE_FILES = {size: f"approved-{size}.npz" for size in (1, 2, 3)}
@@ -35,8 +37,11 @@ def _preferred(path):
     current = driver_path(path)
     if current.exists():
         return current
-    prior = path.with_suffix(".v4.npz")
-    return prior if prior.exists() else path
+    for version in (5, 4):
+        prior = path.with_suffix(f".v{version}.npz")
+        if prior.exists():
+            return prior
+    return path
 
 
 def controller_files(folder, shape, self_play=False):
@@ -86,19 +91,23 @@ def load_approved(path, size=None):
     # The trainer supplies it explicitly while verifying a temporary file.
     named_size = next((n for n, name in MODE_FILES.items()
                        if path.name in (name, driver_path(path.with_name(name)).name,
-                                        path.with_name(name).with_suffix(".v4.npz").name)), None)
+                                        path.with_name(name).with_suffix(".v4.npz").name,
+                                        path.with_name(name).with_suffix(".v5.npz").name)), None)
     if size is None:
         size = named_size
     elif type(size) is not int or size not in MODE_FILES or named_size not in (None, size):
         raise ValueError("Invalid controller mode")
     shapes = SHAPES if size is None else {**SHAPES, "size": ()}
     with path.open("rb") as file:
-        raw = file.read(900_001)
-    if not 0 < len(raw) <= 900_000:
+        raw = file.read(1_200_001)
+    if not 0 < len(raw) <= 1_200_000:
         raise ValueError("Invalid controller size")
     weights = {}
     projections = {}
     with ZipFile(BytesIO(raw)) as archive:
+        legacy = "context.merge.weight.npy" not in archive.namelist()
+        if legacy:
+            shapes = {key: shape for key, shape in shapes.items() if key not in CONTEXT_SHAPES}
         if sorted(archive.namelist()) != sorted(key + ".npy" for key in shapes):
             raise ValueError("Invalid controller tensors")
         for key, shape in shapes.items():
@@ -120,7 +129,7 @@ def load_approved(path, size=None):
             if not np.isfinite(tensor).all():
                 raise ValueError("Nonfinite controller tensor")
             if key == "version":
-                if int(tensor) not in FRAME_WIDTHS:
+                if int(tensor) not in FRAME_WIDTHS or legacy != (int(tensor) < VERSION):
                     raise ValueError("Invalid controller version")
                 projections = projection_shapes(int(tensor))
             weights[key] = tensor
@@ -133,6 +142,7 @@ def load_approved(path, size=None):
     if version != VERSION:
         for key in projections:
             weights[key] = expand_projection(key, weights[key], version)
+        weights.update((key, np.zeros(shape, np.float32)) for key, shape in CONTEXT_SHAPES.items())
     return generation, weights
 
 
@@ -149,6 +159,27 @@ def motion_prior(inputs):
     threshold = np.maximum(150., .4 * np.linalg.norm(delta, axis=-1))
     scores = np.stack((projected - threshold, np.zeros_like(projected), -projected - threshold), -1)
     return np.clip(scores / 120, -4., 3.)
+
+
+def _context(weights, x, active):
+    """Same recurrence and two attention pools as neural_model.Context, without torch."""
+    def project(name, values):
+        return np.einsum("...j,ij->...i", values, weights["context." + name + ".weight"])
+
+    events = x[PLAY].reshape(BINS, EVENTS)
+    encoded = project("events", events)
+    gates = (events[:, :1] > 0) / (1 + np.exp(np.clip(1.5 - encoded[:, :RECURRENT], -80., 80.)))
+    state = np.zeros(RECURRENT, np.float32)
+    for update, value in zip(gates, np.tanh(encoded[:, RECURRENT:])):
+        state += update * (value - state)
+    cars = np.concatenate((x[38:133].reshape(5, 19), x[PLAYERS].reshape(5, TRAITS)), axis=1)
+    players = project("player", cars)
+    query = project("query", np.concatenate((x[:38], state)))
+    scores = (players[:, :KEY] * query).sum(1) * (KEY ** -.5)
+    w = np.exp(np.clip(scores, -12., 12.)) * active
+    def pool(indices):
+        return (w[indices, None] * players[indices, KEY:]).sum(0) / (1. + w[indices].sum())
+    return project("merge", np.concatenate((state, pool(slice(0, 2)), pool(slice(2, 5)))))
 
 
 def logits(weights, inputs):
@@ -168,6 +199,8 @@ def logits(weights, inputs):
         x = silu(linear("trunk.3", x))
         x = silu(linear("trunk.5", x))
         active = (inputs[PRESENT] == 1) & (inputs[DEMOLISHED] == 0)
+        if weights["context.merge.weight"].any():
+            x += _context(weights, inputs, active)
         movement = linear("future", x)[9:].reshape(5, 3) + motion_prior(inputs)
         movement = np.exp(movement - movement.max(axis=1, keepdims=True))
         movement /= movement.sum(axis=1, keepdims=True)
@@ -285,13 +318,22 @@ class NeuralSeat:
         self.preview = False
         self.boundary = True
         self.trial = None
+        self.lineup = self.clock = None
         self.reset()
 
-    def reset(self, boundary=False):
+    def reset(self, boundary=False, *, new_match=False):
         self.boundary |= boundary
         self.history = self.controls = self.due = None
-        self.memory = History(self.objective)
+        previous = getattr(self, "memory", None)
+        self.memory = History(self.objective, previous.match if previous and not new_match else None)
         self.touched = False
+
+    def track_match(self, roster, now, ended):
+        # Packet indices can be reused when a player leaves. Do not give
+        # a substitute another driver's tendencies, even on the same team.
+        if ended or self.lineup != roster or (self.clock is not None and now < self.clock):
+            self.reset(boundary=True, new_match=True)
+        self.lineup, self.clock = roster, now
 
     def step(self, frame, player_id=None):
         exhibition = self.approved.exhibition
@@ -299,7 +341,7 @@ class NeuralSeat:
         if self.trial is not exhibition.model or shape != self.shape:
             self.trial = exhibition.model
             # A changed lineup invalidates held inputs and per-car history.
-            self.reset(boundary=True)
+            self.reset(boundary=True, new_match=True)
         if self.boundary:
             self.shape = shape
             self.size = shape[0] if shape and shape[0] == shape[1] else None

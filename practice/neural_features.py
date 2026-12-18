@@ -5,6 +5,7 @@ from math import atan2, cos, dist, hypot, pi, sin
 import numpy as np
 
 from arena import Controls, Frame
+from neural_memory import BINS, EVENTS, SIZE, TRAITS, Memory
 from neural_pressure import awareness
 
 CHANNELS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handbrake")
@@ -14,10 +15,20 @@ LEGACY_WIDTH = 9 + 10 + 6 * 19 + 8
 V2_WIDTH = LEGACY_WIDTH + 24
 V3_WIDTH = V2_WIDTH + 32
 V4_WIDTH = V3_WIDTH + 27
-WIDTH = V4_WIDTH + 32
+V5_WIDTH = V4_WIDTH + 32
+WIDTH = V5_WIDTH + SIZE
 INPUTS = 2 * WIDTH
-VERSION = 5
-FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, VERSION: WIDTH}
+VERSION = 6
+FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, 5: V5_WIDTH, VERSION: WIDTH}
+PLAY = slice(V5_WIDTH, V5_WIDTH + BINS * EVENTS)
+PLAYERS = slice(PLAY.stop, WIDTH)
+RECURRENT, KEY, VALUE = 16, 8, 12
+CONTEXT_SHAPES = {
+    "context.events.weight": (2 * RECURRENT, EVENTS),
+    "context.player.weight": (KEY + VALUE, 19 + TRAITS),
+    "context.query.weight": (KEY, 38 + RECURRENT),
+    "context.merge.weight": (128, RECURRENT + 2 * VALUE),
+}
 _EMPTY = (0.,) * (V4_WIDTH - V3_WIDTH)
 
 # Two one-hot fields identify a practice family and a task within that family.
@@ -145,10 +156,12 @@ def _controls(command):
 
 class History:
     """One car's causal context. Record only actions from completed decisions."""
-    __slots__ = ("frames", "jump", "fresh", "objective")
+    __slots__ = ("frames", "jump", "fresh", "objective", "match")
 
-    def __init__(self, objective=None):
+    def __init__(self, objective=None, match=None):
         self.objective = OBJECTIVES[objective] if objective else ()
+        self.match = match if match is not None else Memory()
+        self.match.clear_play()
         self.frames = deque(maxlen=10)
         self.jump = 0.
         self.fresh = True
@@ -160,6 +173,10 @@ class History:
             if (not 0 < now - last.time <= .2 or frame.me.demolished or last.me.demolished
                     or frame.me.id != last.me.id or frame.me.team != last.me.team
                     or frame.scores != last.scores or (frame.kickoff and not last.kickoff)):
+                if now < last.time or frame.me.id != last.me.id or frame.me.team != last.me.team:
+                    self.match.clear()
+                else:
+                    self.match.clear_play()
                 frames.clear()
         self.fresh = not frames
         if self.fresh:
@@ -177,6 +194,7 @@ class History:
             result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON))
         for index in self.objective:
             result[index] = 1.
+        result[V5_WIDTH:] = self.match.observe(frame)
         frames.append(frame)
         return result
 

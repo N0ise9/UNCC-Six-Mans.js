@@ -53,7 +53,7 @@ class MechanicsTests(TestCase):
         out = replace(rival, id=3, pos=(900, 0, 17), demolished=True)
         frame = Frame(0., me, (mate, rival, out), (900, 0, 100), (0, 160, 0))
         features = observe(frame)
-        self.assertEqual((VERSION, LEGACY_WIDTH, V2_WIDTH, V3_WIDTH, WIDTH, INPUTS), (5, 141, 165, 197, 256, 512))
+        self.assertEqual((VERSION, LEGACY_WIDTH, V2_WIDTH, V3_WIDTH, WIDTH, INPUTS), (6, 141, 165, 197, 368, 736))
         self.assertEqual(features.shape, (WIDTH,))
         extra = features[LEGACY_WIDTH:]
         self.assertEqual(extra[1], 0.)  # straight ahead now
@@ -85,11 +85,15 @@ class LegacyAgent(Agent):
     """Reproduce the original actor and forecast outputs for parity checks."""
     def __init__(self, width):
         super().__init__()
+        del self.context
         self.trunk[0] = torch.nn.Linear(2 * width, 256)
         if width >= V3_WIDTH:
             return
         self.actor = torch.nn.Linear(128, 24)
         self.future = torch.nn.Linear(128, 9)
+
+    def encode(self, x):
+        return self.trunk(x)
 
     def forward(self, x):
         if self.trunk[0].in_features >= V3_WIDTH * 2:
@@ -182,7 +186,7 @@ class UpgradeTests(TestCase):
         np.testing.assert_allclose(live_prior(x[0].numpy()), estimates.numpy(), atol=1e-6)
 
     def test_upgrade_keeps_outputs_and_adam_state_and_resumes_learning(self):
-        for version in (1, 2, 3, 4):
+        for version in (1, 2, 3, 4, 5):
             with self.subTest(version=version):
                 self.prepare(version)
                 self.check_resume(version)
@@ -240,7 +244,7 @@ class UpgradeTests(TestCase):
         self.assertTrue(torch.equal(load_tensors(path)["agent"]["trunk.0.weight"], agent.trunk[0].weight))
 
     def test_approved_and_exhibition_exports_keep_their_logits(self):
-        for version in (1, 2, 3, 4):
+        for version in (1, 2, 3, 4, 5):
             self.prepare(version)
             tensors = {k: v.numpy() for k, v in self.old.state_dict().items()}
             expected = self.old(self.legacy)[0].detach().numpy()
@@ -259,11 +263,11 @@ class UpgradeTests(TestCase):
     def test_reject_unknown_versions_and_mismatched_input_dimensions(self):
         checkpoint, export = self.root / "model.pt", self.root / "approved.npz"
         current = Agent().state_dict()
-        for actual in (1, 2, 3, 4, VERSION):
+        for actual in (1, 2, 3, 4, 5, VERSION):
             if actual != VERSION:
                 self.prepare(actual)
             state = current if actual == VERSION else self.old.state_dict()
-            for version in (0, VERSION + 1, 1, 2, 3, 4, VERSION, True, 1.0):
+            for version in (0, VERSION + 1, 1, 2, 3, 4, 5, VERSION, True, 1.0):
                 if type(version) is int and version == actual:
                     continue
                 with self.subTest(actual=actual, version=version):

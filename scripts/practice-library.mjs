@@ -61,7 +61,7 @@ function randomFor(key, pass) {
   };
 }
 
-export async function* decodeGroup(files, db, index, pass, decode, workers = 1) {
+export async function* decodeGroup(files, db, index, pass, decode, workers = 1, legacyCursor) {
   if (![1, 2].includes(workers)) throw Error("Unsupported decoder count");
   const hashes = files.map(({ bytes }) => bytes && hash(bytes));
   const { rows } = await db.query("SELECT file_sha256, game_key, team_size, training_source " +
@@ -76,11 +76,15 @@ export async function* decodeGroup(files, db, index, pass, decode, workers = 1) 
     // A later worker may finish sooner or write ahead of the saved cursor.
     const fresh = matched && index.add(row.game_key);
     const cursor = { ...file.cursor, seen: index.length };
+    // A partially consumed pre-memory game must keep the exact old windows
+    // until the last pending row is used. New games use the longer sampler.
+    const legacy = legacyCursor && ["file", "version", "entry", "seen"].every(k => legacyCursor[k] === cursor[k]);
+    if (!legacy) cursor.sampling = 2;
     if (!matched) return { kind: file.bytes ? "unmatched" : "invalid", cursor };
     if (!fresh) return { kind: "duplicates", cursor };
     try {
       const game = await decode(file.bytes, i % workers);
-      const clips = replayClips(game, row.team_size, row.training_source, randomFor(row.game_key, pass), 32);
+      const clips = replayClips(game, row.team_size, row.training_source, randomFor(row.game_key, pass), 32, !legacy);
       const kind = !clips.length ? "invalid" : trainingGame(row.game_key) ? "train" : "held";
       return { kind, cursor, clips };
     } catch (error) {
@@ -108,7 +112,7 @@ async function emit(value) {
 async function main() {
   os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
   const [root, state] = process.argv.slice(2);
-  const { cursor, pass } = JSON.parse(state);
+  const { cursor, pass, legacyCursor } = JSON.parse(state);
   const home = fs.readFileSync(path.join(root, "bot-home.txt"), "utf8").trim();
   const exe = buildLibraryReader(project);
   const workers = readerCount(), pool = [];
@@ -129,7 +133,7 @@ async function main() {
     const files = [];
     let bytes = 0;
     async function flush() {
-      for await (const record of decodeGroup(files, db, index, pass, decode, workers)) {
+      for await (const record of decodeGroup(files, db, index, pass, decode, workers, legacyCursor)) {
         if (stopped()) return;
         await emit(record);
       }
