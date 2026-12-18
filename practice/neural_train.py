@@ -15,7 +15,9 @@ import numpy as np
 import psutil
 import torch
 
+import neural_curriculum
 import neural_drills
+import neural_joint
 import neural_league
 import neural_native
 import neural_outcomes
@@ -40,7 +42,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 6
+TRAINING_REVISION = 7
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -196,8 +198,8 @@ class Trainer:
         status["quality"] = dict(buttons=self.buttons, outcomes=neural_outcomes.report(c),
                                  replay=replay_quality_metrics(c), league=neural_league.report(c),
                                  demonstrations=self.examples.metrics() if self.examples else None,
-                                 joint=[dict(size=n, attempts=c[f"joint_{n}"], received=c[f"joint_{n}_won"])
-                                        for n in (2, 3)], panel=self.panel)
+                                 joint=neural_joint.report(c), curriculum=neural_curriculum.report(c),
+                                 panel=self.panel)
         save_snapshot(self.root / "status.json", status)
         self.last_report = monotonic()
 
@@ -275,6 +277,11 @@ class Trainer:
                 self.counts["verified_" + name] += 1
         elif self.counts["generation"] % 3 == 2:
             self.examples.prerequisite()
+        if self.counts["generation"] % 4 == 0:
+            size = 2 + (self.counts["generation"] // 4) % 2
+            if self.examples.passing(size):
+                self.counts["demonstrated"] += 1
+                self.counts[f"joint_{size}_examples"] += 1
 
     def publish_modes(self):
         try:
@@ -348,6 +355,8 @@ class Trainer:
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
         levels.update(neural_drills.levels(self.counts))
         levels.update(neural_league.levels(self.counts))
+        levels.update(neural_joint.levels(self.counts))
+        levels["curriculum"] = neural_curriculum.plan(self.counts)
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
         examples, searches = None, 0
@@ -421,6 +430,8 @@ class Trainer:
         updated = perf_counter()
         neural_drills.adapt(self.counts, stats)
         neural_league.adapt(self.counts, stats)
+        neural_joint.adapt(self.counts, stats)
+        neural_curriculum.adapt(self.counts, stats)
         self.counts.update(stats)
         self.counts.update(paths=searches * PATHS, searches=searches,
                            verified=verified_ground if updates else 0,

@@ -136,6 +136,16 @@ class Simulation:
             self._arena.set_mutator_config(mutators)
         self._frames = None
 
+    def fresh_cars(self):
+        """Clear residual wheel impulses before an independent training reset."""
+        # Repositioning alone can leave suspension state after a short dodge.
+        # Keep the pitch and its collision meshes. Only replace car bodies.
+        teams = [car.team for car in self._cars]
+        for car in self._cars:
+            self._arena.remove_car(car)
+        self._cars = [self._arena.add_car(team) for team in teams]
+        self._frames = None
+
     def _begin(self, kickoff):
         self._pad_tick = None
         self._pad_layout = None

@@ -48,7 +48,7 @@ class PressureTests(TestCase):
                 plan = Plan(6, .6, -1, 1, False, gain, safe)
                 with patch("neural_pressure.plan", return_value=plan):
                     teachers = arena._targets(before, roles)
-                expected = [2, 0, 1, 1, 1, 0, 0, 0] if safe and gain >= .1 else [-1]*8
+                expected = [2, 0, -1, -1, -1, -1, 0, -1] if safe and gain >= .1 else [-1]*8
                 self.assertEqual(teachers[lead], expected)
                 self.assertEqual(sum(seat.challenge is not None for seat in arena.learners), 1)
 

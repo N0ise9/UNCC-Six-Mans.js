@@ -7,10 +7,10 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from neural_features import commands
+from neural_features import V3_WIDTH, commands
 from neural_model import imitation_loss, log_probs
 from neural_play import GAMMA
-from neural_replay_quality import IMITATE, SOURCE, TRAIN_COLUMNS, account
+from neural_replay_quality import IMITATE, SOURCE, TRAIN_COLUMNS, account, reconsider
 
 
 def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
@@ -114,6 +114,8 @@ def collect(agent, arenas, horizon, reset, check, noise=None):
         for arena in arenas:
             offset, count = len(rewards), arena.learner_count
             credit, terminal, targets = arena.act_team(controls[offset:offset + count])
+            for seat, age in getattr(arena, "setbacks", ()):
+                reconsider(history, offset + seat, age, arena.stats, arena.size)
             if len(credit) != count or len(targets) != count:
                 raise ValueError("Lost a learner in a team rollout")
             rewards.extend(credit)
@@ -162,7 +164,21 @@ def optimize(agent, optimizer, loss):
     optimizer.step()
 
 
-def replay_loss(logits, targets, forecast, future):
+def _timing_scale(inputs, targets):
+    """Emphasize measured transitions, with the same weight on letting go.
+
+    Never infer a dodge from a replay. The three button channels contain
+    only observed controls. Air roll can share the handbrake button.
+    """
+    prior = inputs[:, V3_WIDTH + 5:V3_WIDTH + 8]
+    changed = prior == 1 - 2 * targets[:, 5:]
+    jump, boost, slide = changed.split(1, dim=1)
+    ground = inputs[:, 35:36] == 1
+    return torch.cat((torch.ones_like(inputs[:, :5]), 1. + jump, 1. + .25 * boost,
+                      ground * (1. + slide)), dim=1)
+
+
+def replay_loss(logits, targets, forecast, future, inputs=None):
     # Keep the original denominator of observed labels so a batch from
     # just one source still receives that source's full discount.
     if future.size(1) not in (14, 15, TRAIN_COLUMNS):
@@ -176,7 +192,10 @@ def replay_loss(logits, targets, forecast, future):
     # A bad decision is still a valid example of how players and the ball
     # actually move. Only the controller loss sees the imitation discount.
     trust = future[:, IMITATE:IMITATE + 1] if future.size(1) == TRAIN_COLUMNS else 1.
-    controls = classification(logits, targets, weight * trust)
+    scale = weight * trust
+    if inputs is not None:
+        scale = scale * _timing_scale(inputs, targets)
+    controls = classification(logits, targets, scale)
     motion = (F.smooth_l1_loss(forecast[:, :9], future[:, :9], reduction="none") * weight).mean()
     intent = classification(forecast[:, 9:], future[:, 9:14].long(), weight)
     return controls + .4 * motion + .55 * intent
@@ -219,7 +238,7 @@ def warm_start(agent, optimizer, data, rng, device, check, batches=48):
             break
         x, targets, future = (torch.as_tensor(a, device=device) for a in samples)
         logits, _, forecast = agent(x)
-        loss = replay_loss(logits, targets, forecast, future)
+        loss = replay_loss(logits, targets, forecast, future, x)
         optimize(agent, optimizer, loss)
         count += len(x)
     return count
@@ -254,7 +273,7 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
         loss = loss + .32 * imitation_loss(policy[count:len(teacher)], teacher[count:])
     if targets is not None:
         block = slice(len(teacher), len(teacher) + len(targets))
-        expert = replay_loss(policy[block], targets, forecasts[block], future)
+        expert = replay_loss(policy[block], targets, forecasts[block], future, inputs[block])
         loss = loss + weights[1] * expert
     if verified is not None:
         # A bounded auxiliary loss only. Never replace on-policy actions,

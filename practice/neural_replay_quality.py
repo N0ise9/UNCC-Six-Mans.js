@@ -123,7 +123,7 @@ def _winner(human, alternate):
     return INCONCLUSIVE
 
 
-def _compare(state, recorded, proposal):
+def _compare(state, recorded, proposal, second=15):
     # A 15 Hz control decision lasts 8 physics ticks. Replay states are
     # sampled 15 ticks apart. Require the same winner at both durations.
     verifier = _verifier()
@@ -131,7 +131,46 @@ def _compare(state, recorded, proposal):
         return _winner(verifier._trial(state, recorded, ticks),
                        verifier._trial(state, proposal, ticks))
     first = run(8)
-    return first if first != INCONCLUSIVE and run(15) == first else INCONCLUSIVE
+    return first if first != INCONCLUSIVE and run(second) == first else INCONCLUSIVE
+
+
+def reconsider(history, seat, age, stats, size):
+    """Revisit an approach before a costly simulated touch in this rollout.
+
+    Only the auxiliary teacher label can change. Never replace a sampled
+    action or its PPO probability, reward or return with a hypothetical one.
+    """
+    key = f"cycle_{size}_"
+    stats[key + "setbacks"] += 1
+    touch = len(history) - age
+    if age < 1 or touch < 1:
+        return  # The approach belongs to the previous rollout.
+    # Work back at most a third of a second, stopping at any reset. The
+    # stored action must have been held for both lengths we will compare.
+    for i in range(touch - 1, max(-1, touch - 6), -1):
+        row = history[i]
+        if row[-2][seat] or row[0][seat, 3]:
+            break
+        action = row[1][seat]
+        if (action[0] != 2 or action[5] or action[7] or
+                not np.array_equal(action, history[i + 1][1][seat])):
+            continue
+        candidate = _candidate(row[0][seat], action)
+        if candidate is None:
+            continue
+        state, played, proposal = candidate
+        stats[key + "paired"] += 1
+        if _compare(state, played, proposal, second=16) == CORRECTED:
+            # The same alternative must beat the actual input at both
+            # 8 and 16 physics ticks using identical opponent responses.
+            correction = [-1] * 8
+            if played[0] != proposal[0]:
+                correction[1] = proposal[0] + 1
+            if played[1] != proposal[1]:
+                correction[6] = int(proposal[1])
+            row[-1][seat] = correction
+            stats[key + "corrected"] += 1
+        return
 
 
 def compare_training_rows(inputs, labels, future, protected, clips):

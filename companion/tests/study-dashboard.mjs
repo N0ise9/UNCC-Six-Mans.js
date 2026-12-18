@@ -124,9 +124,17 @@ function fixture(before, after, fastRevision) {
                 buttons: { generation: 14, rows: [1, 2, 3].map(size => ({
                   size, button: "jump", observed: 100, active: 18, predicted: 22, matched: 14,
                   starts: 6, predictedStarts: 7, timed: 4,
+                  ...(revision === 17 && { near: 5, falseStarts: 2 }),
                 })) },
-                joint: [{ size: 2, attempts: 18, received: 7 }],
-                league: [{ size: 2, style: "recent", wins: 5, draws: 2, losses: 1 }],
+                joint: [{ size: 2, attempts: 18, received: 7,
+                  ...(revision === 17 && { level: .2, tracked: 12, released: 9, intercepted: 2, completed: 5,
+                    followed: 4, retained: 1, pressured: 8, lowBoost: 2 }) }],
+                league: [{ size: 2, style: revision === 17 ? "mixed" : "recent", wins: 5, draws: 2, losses: 1 }],
+                ...(revision === 17 && { curriculum: [{ size: 2, anchors: 8, retries: 15, changed: 10,
+                  resolved: 4, reviews: 7, retained: 5, unmatched: 1, focus: [
+                    { name: "recovery", reason: "review", weight: 4, attempts: 500, recent: .65 },
+                    { name: "ceiling_musty_double", reason: "practice", weight: 2, attempts: 200, recent: .01 },
+                  ] }] }),
                 replay: { rows: 110, downweighted: 49, pairs: 8, confirmed: 1, corrected: 5 },
                 demonstrations: { paths: 13, skills: 9, prerequisites: 4 } },
               drills: [{ name: "shuffle", level: 0.1, attempts: 30, successes: 0,
@@ -629,9 +637,19 @@ async function verify(firstVisit) {
       window.fastRevision = 17;
       await until(() => byId("aiNeuralLive").textContent.includes("LAN preview 3v3 · Gen 15"), "Missing LAN preview");
       check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
-        byId("aiQualitySummary").textContent.includes("4 / 6 new presses matched"), "Lost quality mode on refresh");
+        byId("aiQualitySummary").textContent.includes("5 / 6 presses within ±125 ms"), "Lost quality mode on refresh");
+      const updated = quality.textContent;
+      check(updated.includes("Jump5 / 612") && updated.includes("Jump4 / 623") && updated.includes("Button down"),
+        "Timing window overwrote exact or held counts");
+      check(updated.includes("7 / 18") && updated.includes("Received5 / 9") &&
+        updated.includes("Kept control1 / 4") && updated.includes("Mixed styles"), "Pass follow-up denominators incorrect");
+      check(updated.includes("Practice plan · 2v2") && updated.includes("Solved with new inputs4 / 10") &&
+        updated.includes("Solved again in review5 / 7") && updated.includes("RecoveryReview65%") &&
+        updated.includes("Ceiling Musty doublesPractice1%"), "Practice plan omitted review or focus details");
+      layout();
       change("aiQualityMode", "1");
-      check(!quality.textContent.includes("Recent models") && !quality.textContent.includes("7 / 18"),
+      check(!quality.textContent.includes("Mixed styles") && !quality.textContent.includes("7 / 18") &&
+        !quality.textContent.includes("Practice plan · 2v2"),
         "Another mode’s opponents or passing drills leaked into 1v1");
       layout();
       auto.click();

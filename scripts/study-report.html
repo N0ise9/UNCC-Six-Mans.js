@@ -1340,21 +1340,28 @@ footer{margin:20px 3px;max-width:1030px}
     const buttons=selected(q.buttons?.rows).filter(row=>row.observed);
     if(buttons.length){
       const box=card('Button choices · Gen '+fmt(q.buttons.generation));
+      const windowed=buttons.every(row=>number(row.near));
       const table=(title,human,norm,match)=>{
         const rows=[];
         for(const [key,name] of Object.entries({jump:'Jump',boost:'Boost',powerslide:'Powerslide'})){
           const samples=buttons.filter(row=>row.button===key);
           if(!samples.length)continue;
           const actual=sum(samples,r=>r[human]),predicted=sum(samples,r=>r[norm]),both=sum(samples,r=>r[match]);
-          rows.push([name,pair(both,actual),fmt(actual-both),fmt(predicted-both)]);
+          const extra=match==='near'?sum(samples,r=>r.falseStarts):predicted-both;
+          rows.push([name,pair(both,actual),fmt(actual-both),fmt(extra)]);
         }
         aiTable(box,[title,'Matched','Missed','Extra'],rows);
       };
-      table('New press','starts','predictedStarts','timed');
+      if(windowed)table('±125 ms','starts','predictedStarts','near');
+      table(windowed?'Exact press':'New press','starts','predictedStarts','timed');
       table('Button down','active','predicted','matched');
-      box.append(el('small','Matched shows correct presses out of recorded presses. Extra counts presses Norm added. A new press follows a recorded release. Powerslide uses ground samples only.'));
+      box.append(el('small',windowed?
+        'Each recorded press can match once. The ±125 ms window allows one replay frame early or late. Extra counts unmatched presses by Norm. Button down includes holds. Powerslide uses ground samples only.':
+        'Matched shows correct presses out of recorded presses. Extra counts presses Norm added. A new press follows a recorded release. Powerslide uses ground samples only.'));
+      if(windowed)box.append(el('small','Norm uses his own prior button choices with recorded car and ball positions. Timing agreement alone cannot confirm a successful dodge or turn.'));
       const starts=sum(buttons,r=>r.starts);
-      if(starts)summary.textContent=' · '+scope+' · '+pair(sum(buttons,r=>r.timed),starts)+' new presses matched';
+      if(starts)summary.textContent=' · '+scope+' · '+pair(sum(buttons,r=>windowed?r.near:r.timed),starts)+
+        (windowed?' presses within ±125 ms':' new presses matched');
     }
     if(q.panel){
       const {generation,rows,previous}=q.panel,box=card('Same starts · '+scope);
@@ -1376,7 +1383,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
     const opponents=selected(q.league);
     if(opponents.length){
-      const names={current:'Reference',aggressive:'Aggressive',defensive:'Defensive',control:'Control',
+      const names={current:'Reference',aggressive:'Aggressive',defensive:'Defensive',control:'Control',mixed:'Mixed styles',
         recent:'Recent models',archive:'Older models',champion:'Approved models'};
       const box=card('Practice opponents · '+scope),rows=[];
       for(const [style,label] of Object.entries(names)){
@@ -1385,12 +1392,47 @@ footer{margin:20px 3px;max-width:1030px}
       }
       aiTable(box,['Opponent','Wins','Draws','Losses'],rows);
       box.append(el('small','Training games across generations. Tougher opponents appear more often.'));
+      if(opponents.some(r=>r.style==='mixed'))box.append(el('small','Mixed teams combine different styles, including players who disrupt the play.'));
     }
     const joint=selected(q.joint);
     if(joint.length){
-      const box=card('Two-player passing drills');
-      aiTable(box,['Mode','Received','Rate'],joint.map(r=>[format(r.size),pair(r.received,r.attempts),pc(r.received,r.attempts)]));
-      box.append(el('small','Both passer and receiver practice together. Each drill counts once.'));
+      const box=card('Passing and possession');
+      aiTable(box,['All drills','Received','Rate'],joint.map(r=>[format(r.size),pair(r.received,r.attempts),pc(r.received,r.attempts)]));
+      const tracked=joint.filter(r=>number(r.tracked));
+      if(tracked.length){
+        const row=(label,value)=>[label,...tracked.map(value)];
+        aiTable(box,['Detailed tracking',...tracked.map(r=>format(r.size))],[
+          row('Difficulty',r=>pc(r.level,1)),
+          row('Drills tracked',r=>fmt(r.tracked)),
+          row('Under pressure',r=>fmt(r.pressured)),
+          row('Low boost',r=>fmt(r.lowBoost)),
+          row('Released',r=>pair(r.released,r.tracked)),
+          row('Received',r=>pair(r.completed,r.released)),
+          row('Intercepted',r=>pair(r.intercepted,r.released)),
+          row('Kept control',r=>pair(r.retained,r.followed))
+        ]);
+        box.append(el('small','Detailed tracking starts with training v7. Received and intercepted use released passes. Kept control measures team possession after reception, among plays with a clear follow-up of up to 0.8 seconds.'));
+      }else box.append(el('small','Both passer and receiver practice together. Each drill counts once.'));
+    }
+    for(const mode of selected(q.curriculum)){
+      const box=card('Practice plan · '+format(mode.size));
+      const names=Object.assign({},skillNames,...Object.values(drillGroups));
+      if(mode.focus.length){
+        aiTable(box,['Focus','Priority','Recent success'],mode.focus.map(r=>[
+          r.name==='pass_play'&&mode.size===1?'Self-passes':names[r.name],
+          r.reason==='review'?'Review':'Practice',pc(r.recent,1)]));
+        box.append(el('small','Top priorities appear first. Review flags a drop in performance. Recent success weighs newer attempts on fresh starts more heavily.'));
+      }else box.append(el('small','Collecting attempts to identify focus areas in this mode.'));
+      box.append(aiRow('Retries from the same start',fmt(mode.retries)),
+        aiRow('Tried different inputs',pair(mode.changed,mode.retries)),
+        aiRow('Solved with new inputs',pair(mode.resolved,mode.changed)),
+        aiRow('Skills with a saved start',fmt(mode.anchors)),
+        aiRow('Solved again in review',pair(mode.retained,mode.reviews)),
+        el('small','Solving a drill here means completing it without conceding. Reviews revisit previously solved starts. Retries and reviews stay separate from fresh attempts.'));
+      if(mode.unmatched)box.append(el('small',fmt(mode.unmatched)+' retries excluded because the starting position changed.'));
+      if(mode.setbacks)box.append(aiRow('Ground plays tested again',pair(mode.paired,mode.setbacks)),
+        aiRow('Better alternatives found',pair(mode.corrected,mode.paired)),
+        el('small','After a turnover, dangerous touch or concession, Norm tests an alternative when the approach can be reconstructed. Both simulations must favor it before it changes a training label.'));
     }
     if(!grid.childElementCount)empty(grid,'Waiting for quality checks in '+scope.toLowerCase()+'.');
     if(q.outcomes){

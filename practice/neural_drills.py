@@ -69,11 +69,18 @@ class Schedule:
         self.pending = []
         self.focus = []
         self.rounds = 0
+        self.specialists = 0
 
-    def next(self, lane, rng):
+    def next(self, lane, rng, priorities=None):
         self.basic = not self.basic
         if self.basic:
             return None
+        # Only spend a third of specialist slots on weak or slipping moves.
+        # The shuffled rotation and focused ball-control slots cannot starve.
+        self.specialists += 1
+        if priorities and self.specialists % 3 == 0:
+            names = LANES[lane]
+            return rng.choices(names, weights=[priorities[name] for name in names])[0]
         # Keep the complete rotation. Use every fourth advanced fundamentals
         # slot to revisit possession and resources. Mechanics keep their lane.
         if lane in ("fundamentals", "mixed"):
@@ -133,7 +140,7 @@ class Attempt:
         return reward, bool(success)
 
 
-def start(name, levels, sim, size, slot, rng):
+def draw_level(name, levels, size, rng):
     # Vary individual starts around the current stage. Retain occasional
     # easier examples and challenges independent of recent results.
     level = levels.get(f"{name}_{size}", levels.get(name, 0.))
@@ -148,6 +155,13 @@ def start(name, levels, sim, size, slot, rng):
         # lateral and timing variation before independent full attempts.
         if target < 3:
             difficulty = min(difficulty, .04 if target == 1 else .2)
+    return difficulty
+
+
+def start(name, levels, sim, size, slot, rng, *, difficulty=None):
+    if difficulty is None:
+        difficulty = draw_level(name, levels, size, rng)
+    target = levels.get(f"stage_{name}_{size}", 3)
     return Attempt(MODULES[name].reset(sim, size, slot, name, rng, difficulty), name, target)
 
 

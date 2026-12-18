@@ -228,6 +228,39 @@ test("quality snapshots keep only consistent counters, unique mode slices and co
   assert.equal(project({ outcomes: { ...outcomes, neutral: -1 }, buttons: { generation: 12, rows: [button] } }), undefined);
 });
 
+test("v7 timing, pass follow-up and practice plans validate independently and expose no private setups", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const jump = { size: 3, button: "jump", observed: 22, active: 8, predicted: 7, matched: 7,
+    starts: 5, predictedStarts: 4, timed: 2, near: 3, falseStarts: 1 };
+  const pass = { size: 2, attempts: 100, received: 23, level: .4, tracked: 20, released: 12,
+    intercepted: 2, completed: 7, followed: 5, retained: 2, pressured: 11, lowBoost: 6 };
+  const mode = { size: 2, anchors: 9, retries: 22, changed: 11, resolved: 8, reviews: 10, retained: 6, unmatched: 2,
+    setbacks: 17, paired: 5, corrected: 1,
+    focus: [{ name: "ground", weight: 5, reason: "review", attempts: 400, recent: .45 },
+      { name: "speed_flip", weight: 1.5, reason: "practice", attempts: 80, recent: .3 }] };
+  const report = { joint: [pass], buttons: { generation: 9, rows: [jump] }, curriculum: [mode],
+    league: [{ size: 3, style: "mixed", wins: 7, losses: 9, draws: 1 }] };
+  function project(change) {
+    const quality = structuredClone(report);
+    change(quality);
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, quality });
+    return practiceReader(root, () => true)().neural.quality;
+  }
+  assert.deepEqual(project(q => {
+    q.curriculum[0].focus[0].seed = "secret";
+    q.curriculum[0].action = "private";
+    q.joint[0].extra = q.buttons.rows[0].extra = "hidden";
+  }), report);
+  for (const fields of [{ timed: 4 }, { near: 6 }, { falseStarts: 0 }, { predictedStarts: 9 }])
+    assert.equal(project(q => Object.assign(q.buttons.rows[0], fields)).buttons, undefined);
+  for (const fields of [{ level: 2 }, { followed: 8 }, { retained: 6 }, { intercepted: 8 }, { tracked: 10 }])
+    assert.equal(project(q => Object.assign(q.joint[0], fields)).joint, undefined);
+  for (const fields of [{ resolved: 12 }, { retained: 11 }, { paired: 18 }, { corrected: 6 }, { focus: [mode.focus[0], mode.focus[0]] },
+    { focus: [{ ...mode.focus[0], name: "secret" }] }, { focus: [{ ...mode.focus[0], recent: 1.1 }] }])
+    assert.equal(project(q => Object.assign(q.curriculum[0], fields)).curriculum, undefined);
+});
+
 test("neural generation timing accepts fractional milliseconds and omits invalid samples without losing the report", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

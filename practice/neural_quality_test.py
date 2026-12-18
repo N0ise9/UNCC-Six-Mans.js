@@ -35,7 +35,7 @@ class QualityTests(TestCase):
         model.action_logits.return_value = logits
         rows = button_counts(model, SimpleNamespace(_check=(x, y)), "cpu", 10)["rows"]
         self.assertEqual(rows[5], dict(size=2, button="powerslide", observed=3, active=2, predicted=2,
-                                       matched=1, starts=1, predictedStarts=2, timed=1))
+                                       matched=1, starts=1, predictedStarts=2, timed=1, near=1, falseStarts=1))
         self.assertEqual(sum(r["observed"] for r in rows), 3)
         self.assertIsNone(button_counts(model, SimpleNamespace(_check=None), "cpu", 10))
 
@@ -98,7 +98,7 @@ class QualityTests(TestCase):
         rng = Random(123)
         picks = Counter(league.select(rng, 3, ("recent", "archive"), levels)[0] for _ in range(2000))
         self.assertGreater(picks["defensive"], picks["control"] * 2)
-        self.assertEqual(len(picks), 6)
+        self.assertEqual(set(picks), {*league.STYLES, "mixed", "recent", "archive"})
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             for folder, generation in (("league", 1), ("opponents", 2), ("champions", 2)):

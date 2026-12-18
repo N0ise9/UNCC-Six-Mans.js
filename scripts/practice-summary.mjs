@@ -398,14 +398,15 @@ function practiceDrills(rows) {
 const outcomeFields = ["scored", "conceded", "received", "retained", "saved", "danger",
   "turnover", "recovered", "neutral", "interrupted"];
 const panelSkills = ["ground", "wall", "aerial", "defense", "kickoff"];
-const leagueStyles = ["current", "aggressive", "defensive", "control", "recent", "archive", "champion"];
+const leagueStyles = ["current", "aggressive", "defensive", "control", "mixed", "recent", "archive", "champion"];
+const focusSkills = new Set([...neuralSkills, ...neuralDrills]);
 
 function qualityTotals(row, fields) {
   if (record(row) && fields.every(key => valid(row[key]))) return counts(row, fields);
 }
 
 // Reject duplicate slices rather than double counting when combining modes.
-function qualityRows(rows, key, labels, fields, check) {
+function qualityRows(rows, key, labels, fields, check, details = () => ({})) {
   if (!Array.isArray(rows) || rows.length > labels.length * sizes.length) return [];
   const slices = new Set();
   const result = [];
@@ -415,9 +416,45 @@ function qualityRows(rows, key, labels, fields, check) {
     const slice = row.size + "/" + (key ? row[key] : "");
     if (slices.has(slice)) return [];
     slices.add(slice);
-    result.push({ size: row.size, ...(key && { [key]: row[key] }), ...totals });
+    result.push({ size: row.size, ...(key && { [key]: row[key] }), ...totals, ...details(row) });
   }
   return result;
+}
+
+const passFields = ["tracked", "released", "intercepted", "completed", "followed", "retained", "pressured", "lowBoost"];
+
+function validPass(row) {
+  if (row.size < 2 || row.received > row.attempts) return false;
+  if (row.level === undefined && !passFields.some(key => key in row)) return true;
+  return Number.isFinite(row.level) && row.level >= 0 && row.level <= 1 &&
+    passFields.every(key => valid(row[key])) && row.tracked <= row.attempts &&
+    row.released <= row.tracked && row.completed + row.intercepted <= row.released &&
+    row.completed <= row.received && row.received - row.completed <= row.attempts - row.tracked &&
+    row.followed <= row.completed && row.retained <= row.followed &&
+    row.lowBoost <= row.tracked && row.pressured <= row.tracked;
+}
+
+function validButton(r) {
+  if (r.matched > Math.min(r.active, r.predicted) || r.active + r.predicted - r.matched > r.observed ||
+      r.timed > Math.min(r.starts, r.predictedStarts, r.matched) ||
+      r.starts > r.active || r.predictedStarts > r.predicted) return false;
+  if (r.near === undefined && r.falseStarts === undefined) {
+    // Earlier reports used the same recorded release for both starts.
+    return r.starts - r.timed <= r.active - r.matched && r.predictedStarts - r.timed <= r.predicted - r.matched;
+  }
+  return valid(r.near) && valid(r.falseStarts) && r.timed <= r.near &&
+    r.near <= Math.min(r.starts, r.predictedStarts) && r.falseStarts === r.predictedStarts - r.near;
+}
+
+function validCurriculum(r) {
+  if (r.setbacks !== undefined && (!valid(r.setbacks) || !valid(r.paired) || !valid(r.corrected) ||
+      r.corrected > r.paired || r.paired > r.setbacks)) return false;
+  if (r.resolved > r.changed || r.changed > r.retries || r.retained > r.reviews ||
+      r.anchors > focusSkills.size || !Array.isArray(r.focus) || r.focus.length > 4) return false;
+  return r.focus.every(f => focusSkills.has(f?.name) && ["review", "practice"].includes(f.reason) &&
+    Number.isFinite(f.weight) && f.weight > 0 && f.weight <= 5 && valid(f.attempts) &&
+    Number.isFinite(f.recent) && f.recent >= 0 && f.recent <= 1) &&
+    new Set(r.focus.map(f => f.name)).size === r.focus.length;
 }
 
 function qualityPanel(panel, generation) {
@@ -441,16 +478,19 @@ function qualityReport(data, generation) {
   if (demos && demos.skills <= demos.paths) quality.demonstrations = demos;
   const league = qualityRows(data.league, "style", leagueStyles, ["wins", "draws", "losses"], () => true);
   if (league.length) quality.league = league;
-  const joint = qualityRows(data.joint, null, [null], ["attempts", "received"],
-    r => r.size > 1 && r.received <= r.attempts);
+  const joint = qualityRows(data.joint, null, [null], ["attempts", "received"], validPass,
+    r => r.level === undefined ? {} : { level: r.level, ...counts(r, passFields) });
   if (joint.length) quality.joint = joint;
+  const curriculum = qualityRows(data.curriculum, null, [null],
+    ["anchors", "retries", "changed", "resolved", "reviews", "retained", "unmatched"], validCurriculum,
+    r => ({ ...(r.setbacks === undefined ? {} : counts(r, ["setbacks", "paired", "corrected"])),
+      focus: r.focus.map(({ name, reason, weight, attempts, recent }) => ({ name, reason, weight, attempts, recent })) }));
+  if (curriculum.length) quality.curriculum = curriculum;
   const { buttons } = data;
   if (valid(buttons?.generation) && buttons.generation <= generation) {
     const rows = qualityRows(buttons.rows, "button", ["jump", "boost", "powerslide"],
       ["observed", "active", "predicted", "matched", "starts", "timed", "predictedStarts"],
-      r => r.matched <= Math.min(r.active, r.predicted) && r.active + r.predicted - r.matched <= r.observed &&
-        r.timed <= Math.min(r.starts, r.predictedStarts, r.matched) &&
-        r.starts - r.timed <= r.active - r.matched && r.predictedStarts - r.timed <= r.predicted - r.matched);
+      validButton, r => r.near === undefined ? {} : counts(r, ["near", "falseStarts"]));
     if (rows.length) quality.buttons = { generation: buttons.generation, rows };
   }
   const panel = data.panel?.version === 1 && qualityPanel(data.panel, generation);

@@ -1,9 +1,12 @@
 """Check trick outcomes separately from match qualification."""
 from random import Random
+from types import SimpleNamespace
 from unittest import TestCase
+from dataclasses import replace
 
 from arena import Controls
 from neural_drills import Attempt
+from neural_examples import Examples
 from neural_freestyle import DEMOS, SKILLS, STAGED, demonstration, prerequisite, reset
 from simulation import Simulation
 
@@ -34,6 +37,7 @@ class FreestyleTests(TestCase):
         return False
 
     def test_verified_timed_tricks_on_both_teams(self):
+        self.assertLessEqual(set(STAGED), set(DEMOS))
         for name in DEMOS:
             for slot in (0, 1):
                 with self.subTest(name=name, slot=slot):
@@ -81,6 +85,9 @@ class FreestyleTests(TestCase):
     def test_real_prerequisites_do_not_grant_the_full_skill(self):
         for name in STAGED:
             for slot in (0, 1):
+                # This test stops at the first partial contact. Start the
+                # next case on a clean field with no residual wheel impulse.
+                self.sim.fresh_cars()
                 rng = Random(7)
                 drill = Attempt(reset(self.sim, 1, slot, name, rng, 0.), name, 1)
                 before = self.sim.neural_frame(slot)
@@ -95,6 +102,35 @@ class FreestyleTests(TestCase):
                     if drill.reached == 2 or done or drill.finished:
                         break
                 self.assertEqual(drill.reached, 2, (slot, name))
+
+    def test_complete_paths_reach_the_real_specialist_buffer(self):
+        examples = Examples(78)
+        for name in STAGED:
+            with self.subTest(name=name):
+                # Include traffic, the actual control quantizer and reused
+                # arenas. Failed proposals must never create a full example.
+                for _ in range(12):
+                    examples.specialist(name)
+                self.assertIn(name, examples.specialists)
+                self.assertTrue(all(0 < len(x) == len(y) <= 90 for x, y in examples.specialists[name]))
+        self.assertFalse(examples.setups)
+
+    def test_low_dodge_landing_cannot_reuse_an_old_dodge_torque(self):
+        before = reset(self.sim, 1, 0, "horse_dash", Random(8), 0.).start
+        before = replace(before, flip_available=True, me=replace(
+            before.me, grounded=False, pos=(0., 0., 26.), vel=(0., 750., -70.)))
+        for impulse, contact, torque, accepted in (
+                (30, 0, 1., False), (450, .1, 1., False), (450, 0, -1., False), (450, 0, 1., True)):
+            with self.subTest(impulse=impulse, contact=contact, torque=torque):
+                task = reset(self.sim, 1, 0, "horse_dash", Random(8), 0.)
+                after = replace(before, time=1 / 15, me=replace(
+                    before.me, grounded=True, pos=(0., 50., 17.), vel=(0., 750. + impulse, 0.)))
+                state = SimpleNamespace(wheels_with_contact=(True,) * 4, has_flipped=False,
+                                        car_contact_cooldown_timer=contact, flip_rel_torque=SimpleNamespace(y=torque))
+                simulated = SimpleNamespace(_cars=[SimpleNamespace(get_state=lambda: state)])
+                _, success = task.step(simulated, before, after, Controls(jump=True, pitch=-1), False)
+                self.assertFalse(success)
+                self.assertEqual(task.chain, int(accepted))
 
     def test_straight_driving_cannot_complete_tricks(self):
         for name in SKILLS:

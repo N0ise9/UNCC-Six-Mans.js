@@ -13,7 +13,7 @@ from neural_library import compile_record
 from neural_ppo import replay_loss
 from neural_replay_quality import (CONFIRMED, CORRECTED, IMITATE, INCONCLUSIVE,
                                    PAIR, SOURCE, TRAIN_COLUMNS, UNCHECKED, WASTED_BOOST,
-                                   _candidate, _compare, account, metrics, outcome)
+                                   _candidate, _compare, account, metrics, outcome, reconsider)
 from neural_team_verify_test import shot
 
 
@@ -34,6 +34,33 @@ class ReplayQualityTests(TestCase):
     @classmethod
     def setUpClass(cls):
         torch.set_num_threads(1)
+
+    def test_simulated_setback_changes_only_verified_teacher_channels(self):
+        row = shot(2, 0, shift=-50)
+        row[10], row[23] = 290/5200, 800/2300
+        def step():
+            return (np.stack([row, row]), np.array([[2, 2, 1, 1, 1, 0, 1, 0]] * 2),
+                    np.ones((2, 8, 3)), [.5, -.3], [False, False], [[1] * 8, [1] * 8])
+        history = [step() for _ in range(4)]
+        before = deepcopy(history)
+        stats = Counter()
+        reconsider(history, 1, 2, stats, 2)
+        self.assertEqual(stats, Counter(cycle_2_setbacks=1, cycle_2_paired=1, cycle_2_corrected=1))
+        self.assertEqual(history[1][-1][1], [-1, 0, -1, -1, -1, -1, 0, -1])
+        for i, (prior, current) in enumerate(zip(before, history)):
+            for a, b in zip(prior[:-1], current[:-1]):
+                np.testing.assert_array_equal(a, b)
+            self.assertEqual(prior[-1][0], current[-1][0])
+            if i != 1:
+                self.assertEqual(prior[-1], current[-1])
+        with patch("neural_replay_quality._compare", side_effect=AssertionError):
+            reconsider(history, 1, 4, stats, 2)
+            history[1][-2][1] = True
+            reconsider(history, 1, 2, stats, 2)
+            history[1] = step()
+            history[1][1][1, 5] = 1
+            reconsider(history, 1, 2, stats, 2)
+        self.assertEqual((stats["cycle_2_setbacks"], stats["cycle_2_paired"]), (4, 1))
 
     def test_only_a_clear_loss_of_control_is_discounted(self):
         clip = approach()

@@ -6,7 +6,10 @@ import numpy as np
 
 import neural_demonstrations as archive
 import neural_drills
+import neural_joint
+import neural_tactics
 from arena import Controls
+from neural_coordination import owns_ball
 from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels
 from neural_freestyle import STAGED, prerequisite
 from neural_kickoff import kickoff_target
@@ -61,6 +64,35 @@ def aerial(frame):
 PROPOSALS = {"aerial": aerial, "wall": wall}
 
 
+def _timing_windows(bank):
+    """Short verified sequences including the lead-in, press and release.
+
+    Group directional second jumps separately. These come only from actual
+    simulator controls with a known flip available, never inferred replay axes.
+    """
+    jump, dodge, boost, slide = [], [], [], []
+    for paths in bank.values():
+        for states, controls in paths:
+            buttons = controls[:, 5:]
+            changed = buttons.astype(bool)
+            changed[1:] = buttons[1:] != buttons[:-1]
+            for tick, index in zip(*np.nonzero(changed)):
+                ground = states[tick, 35] == 1
+                if index == 0:
+                    directional = (tick > 0 and not ground and states[tick, 6] == 1 and
+                                   controls[tick, 5] and np.any(controls[tick, 2:5] != 1))
+                    group = dodge if directional else jump
+                elif index == 1:
+                    group = boost
+                elif ground:
+                    group = slide
+                else:
+                    continue
+                start = max(0, min(tick - 2, len(states) - 5))
+                group.append((states[start:start+5], controls[start:start+5]))
+    return [windows for windows in (jump, dodge, boost, slide) if windows]
+
+
 class Examples:
     """Keep a bounded ring of verified controls from independent practice starts."""
     def __init__(self, seed=None, capacity=8192, *, root=None):
@@ -72,6 +104,7 @@ class Examples:
         self.kickoff = np.zeros(capacity, dtype=np.bool_)
         self.count = self.index = 0
         self.specialists, self.setups = {}, {}
+        self.timing = None
         self.pending = []
         self.file = root / "specialist-demonstrations.bin" if root is not None else None
         self.dirty, self.age = False, 0
@@ -180,6 +213,47 @@ class Examples:
             self.index = (self.index + 1) % len(self.x)
         self.count = min(len(self.x), self.count + len(path))
 
+    def passing(self, size):
+        """Verify both halves of an outlet pass against reactive opponents."""
+        rng, sim = self.rng, self.arenas[size]
+        slot = rng.randrange(2 * size)
+        drill = neural_tactics.reset(sim, size, slot, "pass_play", rng, rng.choice((0., .02, .06)), joint=True)
+        practice = neural_joint.Pass(drill)
+        ally, rival = ScriptedTeam("defensive"), ScriptedTeam(rng.choice(("defensive", "aggressive", "control")))
+        ours = range(slot % 2, size * 2, 2)
+        theirs = range(1 - slot % 2, size * 2, 2)
+        paths = {seat: [] for seat in (slot, drill.outlet)}
+        memories = {seat: History() for seat in paths}
+        launch = rng.randrange(6, 12)
+        controlled = 0
+        before = [sim.neural_frame(i, 5.) for i in ours]
+        for tick in range(60):
+            actions = ally(before, tick == 0)
+            for seat, path in paths.items():
+                # Slow the passer after release. Let the receiver wait for
+                # the ball before accelerating into a controlled touch.
+                control = Controls(throttle=float(not practice.released if seat == slot else tick >= launch))
+                actions[seat // 2] = control
+                if seat == slot and practice.released and tick / 15 - drill.first >= .27:
+                    continue
+                now = memories[seat].observe(before[seat // 2], commands(path[-1][2]) if path else None)
+                prior = path[-2][0] if len(path) > 1 else path[0][0] if path else now
+                path.append((now, prior, labels({key: getattr(control, key) for key in CHANNELS})))
+            moves = [None] * (size * 2)
+            moves[slot % 2::2] = actions
+            moves[1 - slot % 2::2] = rival([sim.neural_frame(i, 5 - tick / 15) for i in theirs], tick == 0)
+            goal = sim.step_neural(*moves)
+            after = [sim.neural_frame(i, 5 - (tick + 1) / 15) for i in ours]
+            _, done = practice.step(sim, before, after, actions, goal or tick == 59)
+            controlled = controlled + 1 if owns_ball(after[drill.outlet // 2]) else 0
+            if done:
+                if practice.receiver == drill.outlet // 2 and practice.retained and controlled >= 3:
+                    for path in paths.values():
+                        self._store(path)
+                    return True
+                return False
+            before = after
+
     def specialist(self, name, *, team_only=False):
         """Rehearse a difficult sequence only if it works at the driver's actual action rate."""
         return self._propose(name, team_only, False)
@@ -197,6 +271,8 @@ class Examples:
         seat = rng.randrange(2 * size)
         sim = self.arenas[size]
         module = neural_drills.MODULES[name]
+        if name in STAGED:
+            sim.fresh_cars()
         # Give the student clean two-touch demonstrations before the same
         # technique is contested on a live practice field.
         solo_setup = name in ("chip_shoot", "bounce_dribble")
@@ -258,12 +334,15 @@ class Examples:
     def _retain(self, bank, name, path):
         x = np.stack([np.concatenate((now, prior)) for now, prior, _ in path])
         y = np.asarray([y for _, _, y in path], dtype=np.int64)
-        self.dirty |= archive.retain(bank, name, x, y)
+        if archive.retain(bank, name, x, y):
+            self.dirty = True
+            if bank is self.specialists:
+                self.timing = None
 
     def _rehearse(self, bank, x, y):
         # Sample short runs, including jump presses and releases, while
         # preserving the actual input history preceding each decision.
-        choices = list(bank.values())
+        choices = list(bank)
         i = 0
         while i < len(x):
             states, controls = self.rng.choice(self.rng.choice(choices))
@@ -291,9 +370,15 @@ class Examples:
         if self.specialists:
             # Preserve launch and kickoff slots. Give each available skill
             # the same chance regardless of how long its demonstration is.
-            self._rehearse(self.specialists, x[6::11], y[6::11])
+            self._rehearse(self.specialists.values(), x[6::11], y[6::11])
+            # Reserve one additional row in eleven for timing. A held
+            # button on a long path cannot dominate short transitions.
+            if self.timing is None:
+                self.timing = _timing_windows(self.specialists)
+            if self.timing:
+                self._rehearse(self.timing, x[8::11], y[8::11])
         if self.setups:
-            self._rehearse(self.setups, x[9::22], y[9::22])
+            self._rehearse(self.setups.values(), x[9::22], y[9::22])
         # Recorded clips omit clock, flip status and pad state. Present
         # successful behaviour with both input conventions so these missing
         # values cannot identify the source of all competent play.

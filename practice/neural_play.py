@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 
 import neural_contested
+import neural_curriculum
 import neural_drills
 import neural_ground
+import neural_joint
 import neural_league
 import neural_pressure
 import neural_tactics
@@ -20,7 +22,7 @@ from neural_features import CHANNELS, History, labels
 from neural_intercept import HORIZON, intercepts
 from neural_kickoff import kickoff_target
 from neural_outcomes import FollowUp
-from neural_trials import SKILLS, reset_skill, skill_success
+from neural_trials import skill_success
 from policy import MATCH, PROMOTED, Model, Policy, arrival
 from replay_prior import ReplayBook
 from simulation import Simulation
@@ -340,7 +342,9 @@ class Arena:
         self.learner_count = size if lane in ("matches", "situations") else 1
         self.learners = []
         self.stats = Counter()
+        self.setbacks = []
         self.schedule = neural_drills.Schedule()
+        self.cycle = neural_curriculum.Cycle()
 
     def reset(self, weights, scenes, opponents, levels):
         rng = self.rng
@@ -359,23 +363,11 @@ class Arena:
         # Dedicated fields keep the 300-second games from taking over the
         # five-second drills. Small configurations approximate by duration.
         mixed = self.lane == "mixed"
-        drills = {"fundamentals": ("ground", "defense", "recovery"),
-                  "mechanics": ("aerial", "wall", "kickoff")}
-        practicing = self.lane in drills or (mixed and roll < .78)
+        practicing = self.lane in ("fundamentals", "mechanics") or (mixed and roll < .78)
+        self.adaptive = practicing and "curriculum" in levels
+        paired = None
         if practicing:
-            self.exercise = self.schedule.next(self.lane, rng)
-        if self.exercise:
-            self.drill = neural_drills.start(self.exercise, levels, self.sim, self.size, self.slot, rng)
-            self.length = 15 * 6
-        elif practicing:
-            choices = drills.get(self.lane, SKILLS)
-            self.skill = rng.choices(choices, weights=[1.4 - levels[k] for k in choices])[0]
-            # Keep easy drills in rotation and let even a new aerial learner
-            # encounter launches from the floor as well as mid-flight starts.
-            difficulty = (rng.random() if rng.random() < .25 else
-                          min(1., levels[self.skill] + rng.uniform(0., .25)))
-            reset_skill(self.sim, self.size, self.slot, self.skill, rng, difficulty)
-            self.length = 15 * 5
+            paired = self.cycle.start(self, levels)
         elif self.lane == "matches" or (mixed and roll >= .994):
             self.sim.reset("kickoff")
             self.match = True
@@ -391,7 +383,7 @@ class Arena:
             # the actual receiving car at completion, never a scripted touch.
             self.sender = rng.randrange(self.size)
             slot = self.team + 2 * self.sender
-            difficulty = levels.get(f"pass_play_{self.size}", levels.get("pass_play", 0.))
+            difficulty = neural_joint.difficulty(self.size, levels, rng)
             self.joint = neural_tactics.reset(self.sim, self.size, slot, "pass_play", rng,
                                               difficulty, joint=True)
             self.length = 15 * 5
@@ -401,16 +393,22 @@ class Arena:
             self.sim.reset(rng.choice(("attack", "defend", "midfield", "kickoff")))
             self.length = 15 * 15
         self.teacher = ScriptedTeam("current", weights=weights)
-        if self.learner_count < self.size:
+        if not paired and self.learner_count < self.size:
             self.allies = (rng.choice(opponents)() if opponents and rng.random() < .35
                            else ScriptedTeam("current", weights=weights))
-        if self.lane in ("matches", "situations") and not self.joint:
+        if paired:
+            self.opposition = None
+            self.rivals, self.allies = paired
+        elif self.lane in ("matches", "situations") and not self.joint:
             labels = weights.get("league", ())
             if len(labels) != len(opponents):
                 labels = ["recent"] * len(opponents)
             self.opposition, index = neural_league.select(rng, self.size, labels, levels)
-            self.rivals = (ScriptedTeam(self.opposition, weights=weights) if index is None
-                           else opponents[index]())
+            if self.opposition == "mixed":
+                self.rivals = neural_league.MixedTeam(rng, self.size, ScriptedTeam, opponents)
+            else:
+                self.rivals = (ScriptedTeam(self.opposition, weights=weights) if index is None
+                               else opponents[index]())
         else:
             self.opposition = None
             self.rivals = (rng.choice(opponents)() if opponents and rng.random() < .35 else
@@ -419,6 +417,7 @@ class Arena:
 
     def new_play(self, joint=None):
         self.joint = joint
+        self.passing = neural_joint.Pass(joint) if joint else None
         self.first = self.first_target = True
         ours = range(self.team, 2 * self.size, 2)
         self.rival_slots = range(1 - self.team, 2 * self.size, 2)
@@ -475,7 +474,10 @@ class Arena:
                     # challenge into a defender with no clearly safer route.
                     if not plan.safe or plan.gain < .1:
                         continue
-                    target = Controls(throttle=plan.throttle, steer=plan.steer, boost=plan.boost)
+                    # The escape search only compares these three controls.
+                    # Its missing axes and buttons are not deliberate releases.
+                    teachers[i] = labels(dict(throttle=plan.throttle, steer=plan.steer, boost=plan.boost))
+                    continue
                 elif self.learner_count > 1 or (not self.skill and seat.lane is not None):
                     target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
             if target is not None:
@@ -561,6 +563,7 @@ class Arena:
         return reward
 
     def act_team(self, commands):
+        self.setbacks.clear()
         if len(commands) != self.learner_count:
             raise ValueError("Provide one action for every learning car")
         before = [seat.frame for seat in self.learners]
@@ -579,6 +582,8 @@ class Arena:
         self.first = False
         if self.exercise and self.drill.override:
             self.drill.override(self.sim, controls, self.ticks)
+        if self.adaptive:
+            self.cycle.action(self.ticks, controls[self.slot])
         goal = self.sim.step_neural(*controls)
         self.ticks += 1
         done = self.ticks >= self.length or (goal and not self.match)
@@ -591,9 +596,7 @@ class Arena:
             if self.drill.finished:
                 done = True
         if self.joint:
-            sender = self.sender
-            pass_reward, received = self.joint.step(self.sim, before[sender], after[sender], commands[sender], done)
-            done = done or received or self.joint.failed
+            pass_rewards, done = self.passing.step(self.sim, before, after, commands, done)
         free_play = not goal and not self.skill and not self.exercise and not self.joint
         follow = not self.exercise and not self.joint and self.skill != "recovery"
         rival_hits = () if goal or not (follow or free_play) else tuple(
@@ -627,6 +630,9 @@ class Arena:
                     if outcome is not None:
                         name, credit = outcome
                         self.stats["outcome_" + name] += 1
+                        if (self.lane in ("matches", "situations") and not self.joint
+                                and name in ("turnover", "danger", "conceded")):
+                            self.setbacks.append((len(rewards), self.ticks - seat.follow.start))
                         # Separate budgets prevent repeated touches farming
                         # unlimited credit or drowning out the match result.
                         credit = max(-self.risk_budget, min(self.touch_budget, credit))
@@ -641,13 +647,10 @@ class Arena:
         if self.learner_count > 1:
             self.stats["team_steps"] += self.learner_count
             if self.joint:
-                rewards[sender] += pass_reward
-                if received:
-                    receiver = next(i for i, frame in enumerate(after) if i != sender and frame.touched)
-                    rewards[receiver] += .85
+                for i, credit in enumerate(pass_rewards):
+                    rewards[i] += credit
                 if done:
-                    self.stats[f"joint_{self.size}"] += 1
-                    self.stats[f"joint_{self.size}_won"] += int(received)
+                    self.passing.record(self.stats)
             elif not goal:
                 self._cooperate(before, roles, rewards, bool(rival_hits))
         elif self.exercise:
@@ -680,9 +683,12 @@ class Arena:
                 diff = self.scores[self.team] - self.scores[1-self.team]
                 shared += 4 * ((diff > 0) - (diff < 0))
             self.stats["episodes"] += 1
-            if self.exercise:
+            if self.adaptive:
+                self.cycle.finish(self)
+            fresh = not self.adaptive or not (self.cycle.retry or self.cycle.review)
+            if self.exercise and fresh:
                 neural_drills.record(self.stats, self.exercise, self.size, self.succeeded, self.drill)
-            if self.skill:
+            if self.skill and fresh:
                 self.stats[self.skill] += 1
                 self.stats[self.skill + "_won"] += int(self.succeeded)
         return [reward + shared for reward in rewards], done, teachers

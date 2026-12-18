@@ -7,7 +7,7 @@ from random import Random
 import numpy as np
 import torch
 
-from neural_features import V3_WIDTH
+from neural_features import V3_WIDTH, WIDTH
 from neural_model import Agent, NeuralTeam, load_tensors
 from neural_outcomes import FollowUp, HORIZON, RESULTS
 from neural_play import ScriptedTeam, threat
@@ -16,13 +16,63 @@ from policy import save_snapshot
 from simulation import Simulation
 
 
+def _roll_buttons(agent, x, links, device):
+    """Replay measured physics but feed back the model's own button history.
+
+    Otherwise simply repeating the last recorded input would earn a match
+    one tick late. Only the first row of a run gets the recorded prior.
+    """
+    states = x.copy()
+    buttons = slice(V3_WIDTH + 5, V3_WIDTH + 8)
+    timer = V3_WIDTH + 11
+    predicted = np.empty((len(x), 3), np.int8)
+    following = np.full(len(x), -1, np.int32)
+    has_prior = np.flatnonzero(links >= 0)
+    following[links[has_prior]] = has_prior
+    rows = np.flatnonzero(links < 0)
+    while len(rows):
+        logits = agent.action_logits(torch.as_tensor(states[rows], device=device))
+        predicted[rows] = logits[:, 5:].argmax(-1).cpu().numpy()
+        rows = following[rows]
+        rows = rows[rows >= 0]
+        if not len(rows):
+            break
+        prior = links[rows]
+        # Preserve unknowns. Each replay tick is .125 s and the signed
+        # jump-duration input covers half a second. Update both time slices.
+        states[rows, buttons] = np.where(x[rows, buttons] == 0, 0, 2 * predicted[prior] - 1)
+        jump = states[rows, V3_WIDTH + 5]
+        old = states[prior, timer]
+        states[rows, timer] = np.clip(np.where(jump * old > 0, old, 0.) + .25 * jump, -1., 1.)
+        states[rows, WIDTH + V3_WIDTH + 5:WIDTH + V3_WIDTH + 8] = states[prior, buttons]
+        states[rows, WIDTH + timer] = old
+    return predicted, states[:, buttons]
+
+
+def _timing(actual, chosen, links):
+    """Pair exact presses first, then consume the earliest adjacent pair once."""
+    timed = int((actual & chosen).sum())
+    near = timed
+    unmatched = actual ^ chosen
+    for i in np.flatnonzero(unmatched):
+        j = links[i]
+        if j >= 0 and unmatched[j] and actual[j] != actual[i]:
+            unmatched[j] = unmatched[i] = False
+            near += 1
+    return dict(starts=int(actual.sum()), predictedStarts=int(chosen.sum()), timed=timed,
+                near=near, falseStarts=int(chosen.sum()) - near)
+
+
 @torch.inference_mode()
 def button_counts(agent, data, device, generation):
-    """Count active samples once, ignoring unknown buttons and true negatives."""
+    """Held-out contact timing. Unknowns and air roll are not ground slides."""
     if data._check is None:
         return None
     x, labels = data._check[:2]
-    predicted = agent.action_logits(torch.as_tensor(x, device=device)).argmax(-1).cpu().numpy()
+    links = getattr(data, "check_links", None)
+    if links is None:
+        links = np.full(len(x), -1, np.int32)
+    predicted, prior = _roll_buttons(agent, x, links, device)
     rows = []
     for size in (1, 2, 3):
         for index, button in enumerate(("jump", "boost", "powerslide"), 5):
@@ -30,14 +80,12 @@ def button_counts(agent, data, device, generation):
             if button == "powerslide":
                 valid &= x[:, 35] == 1  # Air roll can share the same button.
             active = valid & (labels[:, index] == 1)
-            chosen = valid & (predicted[:, index] == 1)
-            # A held jump should not hide a failure to start the jump.
-            released = x[:, V3_WIDTH + index] == -1
+            chosen = valid & (predicted[:, index - 5] == 1)
+            recorded_edge = active & (x[:, V3_WIDTH + index] == -1)
+            chosen_edge = chosen & (prior[:, index - 5] == -1)
             rows.append(dict(size=size, button=button, observed=int(valid.sum()), active=int(active.sum()),
                              predicted=int(chosen.sum()), matched=int((active & chosen).sum()),
-                             predictedStarts=int((released & chosen).sum()),
-                             starts=int((released & active).sum()),
-                             timed=int((released & active & chosen).sum())))
+                             **_timing(recorded_edge, chosen_edge, links)))
     return dict(generation=generation, rows=rows)
 
 

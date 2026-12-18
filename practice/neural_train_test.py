@@ -46,7 +46,7 @@ class TrainingTests(TestCase):
         self.assertEqual(trainer.counts["steps"], 72)
         self.assertEqual(trainer.counts["calibration_updates"], 180)
         status = json.loads((self.root / "status.json").read_bytes())
-        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (6, 1))
+        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (7, 1))
         self.assertEqual(len(status["drills"]), 76)
         self.assertGreater(trainer.counts["updates"], 0)
         self.assertTrue((self.root / "candidate.pt").exists())

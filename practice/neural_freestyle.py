@@ -10,8 +10,8 @@ from neural_trials import _car
 
 SKILLS = ("pancake", "shuffle", "horse_dash", "ceiling_musty_double", "hel_jump",
           "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump")
-DEMOS = ("stall", "pancake", "pogo", "sonic_flip", "two_wheel_drift", "turtle")
 STAGED = ("shuffle", "horse_dash", "hel_jump", "lix_jump", "ceiling_musty_double", "sonic_flip")
+DEMOS = ("stall", "pancake", "pogo", "two_wheel_drift", "turtle", *STAGED)
 
 
 def reset(sim, size, slot, skill, rng, level):
@@ -25,33 +25,52 @@ def reset(sim, size, slot, skill, rng, level):
     yaw = d * pi / 2 + u(-.2, .2) * level
     learner = _car(x, d * y, 17, yaw, 750 + u(-230, 230) * level, 100)
     ball, motion = (x, d * (y + 3550), 100), (0, d * 300, 0)
-    if skill in ("shuffle", "ceiling_musty_double"):
-        learner = _car(x, d * y, 2026, yaw, 1300, 100, roll=pi + side * .09)
-        if skill == "shuffle" and level < .2:
-            # Approach the surface on a slight tilt. Starting flat with
-            # all four wheels planted leaves almost no time to swap sides
-            # before gravity peels the car off the ceiling.
-            learner = _car(x, d * y, 2010, yaw, 1300, 100, roll=pi + side * .2, airborne=True)
-            learner.vel = rs.Vec(side * d * 300, d * 1300, 120)
-        if skill == "ceiling_musty_double":
-            ball, motion = (x, d * (y + 850), 1430), (0, d * 920, 20)
+    # The first fifth covers the clean approach used for verified examples.
+    spread = max(0., (level - .2) / .8)
+    if skill == "ceiling_musty_double":
+        # A faster run-up and a high target leave room for the backflip
+        # before contact, then a real rebound above the opponent's crossbar.
+        y = u(1765, 1800) - 700 * spread
+        learner = _car(x, d * y, 2031, d * pi / 2 + u(-.07, .07) * spread,
+                       1700 + u(-90, 90) * spread, 100, roll=pi)
+        ball = (x, d * (y + 1160 + u(-90, 90) * spread), u(1804, 1806) + u(-85, 65) * spread)
+        motion = (0, d * (220 + u(-80, 80) * spread), 0)
+    elif skill == "shuffle":
+        # Carry momentum through the curved ceiling transition. A flat
+        # upside-down spawn falls away before the second weight transfer.
+        learner = _car(side * (3840 + u(-55, 55) * spread), d * (-880 + spread * (y + 880)), 1980,
+                       d * pi / 2 + side * d * (.14 + u(-.08, .08) * spread), 1300, 100,
+                       pitch=.15, roll=pi + side * d * .6, airborne=True)
+        learner.vel = rs.Vec(side * (600 + u(-180, 180) * spread), d * 1100, 400)
     elif skill == "pancake":
         # Wheels face the wall. No remaining jump until a genuine reset.
         learner = _car(side * (3730 - 230 * level), d * y, 810, yaw, 670, 90,
                        roll=side * d * (pi / 2 + .62 + u(0, .6) * level), airborne=True)
         learner.vel = rs.Vec(side * 555, d * 670, 50)
         ball, motion = (side * 3997, d * (y + 8), 810), (0, d * 650, 20)
+    elif skill == "horse_dash":
+        learner = _car(x, d * y, 17, d * pi / 2 + u(-.2, .2) * spread, 750 + u(-220, 220) * spread, 100)
+    elif skill == "hel_jump":
+        # The wheels must pop free with enough upward momentum for boost
+        # to overcome gravity. Start slowly before varying entry speed.
+        learner = _car(x, d * y, 17, d * pi / 2 + u(-.1, .1) * spread,
+                       u(295, 315) + 330 * spread, 100)
     elif skill == "lix_jump":
-        learner = _car(side * (3410 - 530 * level), d * y, 17, atan2(d * .8, side), 1590, 80)
+        # First rehearse the wall jump, side dodge and release together.
+        # Later repetitions include driving up from the ground.
+        if level < .2 or rng.random() > level:
+            learner = _car(side * 4079, d * y, 330, d * pi / 2, 2270 - 384 * spread,
+                           80, pitch=1.29 - .32 * spread, roll=side * d * pi / 2)
+        else:
+            learner = _car(side * (3410 - 530 * level), d * y, 17, atan2(d * .32, side), 2190, 80)
     elif skill == "turtle":
         # Start close enough to practise the curved transition. Later
         # attempts add a longer carry, a crossing angle and lateral offset.
-        approach = max(0., (level - .2) / .8)
-        wall = 3390 - 400 * approach
-        learner = _car(side * wall, d * y, 50, atan2(.15 * d * approach, side), 1400 - 200 * approach, 100,
+        wall = 3390 - 400 * spread
+        learner = _car(side * wall, d * y, 50, atan2(.15 * d * spread, side), 1400 - 200 * spread, 100,
                        roll=pi, airborne=True)
-        ball = (side * (wall + 190 + 70 * approach), d * (y + 40 * approach), 108)
-        motion = (side * (1210 - 570 * approach), d * 140 * approach, 0)
+        ball = (side * (wall + 190 + 70 * spread), d * (y + 40 * spread), 108)
+        motion = (side * (1210 - 570 * spread), d * 140 * spread, 0)
     elif skill == "two_wheel_drift":
         # Slide across the loaded wheels, mirrored in the car's local frame
         # on both teams. The student has to countersteer to hold the edge.
@@ -70,8 +89,9 @@ def reset(sim, size, slot, skill, rng, level):
     elif skill == "sonic_flip":
         # A rolling approach leaves enough time for a real front flip,
         # landing, second takeoff and low dodge at the 15 Hz action rate.
-        approach = max(0., (level - .2) / .8)
-        learner = _car(x, d * y, 17, d * pi / 2 + u(-.2, .2) * approach, 1380 - 260 * approach, 0)
+        learner = _car(x, d * y, 17, d * pi / 2 + u(-.2, .2) * spread, 1380 - 260 * spread, 0)
+        # Keep the approach clear of the parked ball during the second takeoff.
+        ball, motion = (side * 2200, -d * 2000, 93), (0, 0, 0)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(*ball), vel=rs.Vec(*motion)))
     for i, car in enumerate(sim._cars):
         if i == slot:
@@ -84,31 +104,41 @@ def reset(sim, size, slot, skill, rng, level):
 
 def prerequisite(name, frame0, rng):
     """Propose short setups. Each must pass the real drill's milestone check."""
-    if name == "shuffle":
-        side = 1 if frame0.me.roll > 0 else -1
-        return [Controls(throttle=1, roll=side if i < 2 else -side) for i in range(10)]
-    if name == "horse_dash":
-        side, tilt, dodge = rng.choice((-1, 1)), rng.choice((1, 2)), rng.choice((14, 15))
-        return [Controls(throttle=1, jump=i in (0, dodge),
-                         pitch=side if i < tilt else -side if i == dodge else 0) for i in range(20)]
-    if name == "hel_jump":
-        tilt = rng.choice((2, 3))
-        return [Controls(throttle=1, jump=i == 0, pitch=int(i < tilt)) for i in range(22)]
-    if name == "lix_jump":
-        turn = frame0.me.direction * (1 if frame0.me.pos[0] < 0 else -1)
-        jump = rng.choice((11, 12))
-        return [Controls(throttle=1, jump=i in (jump, jump + 2),
-                         yaw=turn if i == jump + 2 else 0) for i in range(20)]
-    if name == "ceiling_musty_double":
-        dodge = rng.choice((14, 15))
-        return [Controls(throttle=1, jump=i == dodge, pitch=int(i < 8 or i == dodge),
-                         boost=i < 9) for i in range(17)]
-    if name == "sonic_flip":
+    if name in STAGED:
         return demonstration(name, frame0, rng)
     raise ValueError("Unknown freestyle prerequisite")
 
 
 def demonstration(name, frame0, rng):
+    if name == "hel_jump":
+        # Tilt slightly before the low backward dodge, counterpitch on
+        # partial wheel contact and lift on boost with the reset intact.
+        lean = rng.choice((-1, 1))
+        return [Controls(jump=i in (0, 16), roll=lean if i in (14, 15) else 0,
+                         pitch=-1 if i in (0, 17, 18) else int(i in (15, 16, 19, 20)),
+                         boost=i > 16) for i in range(55)]
+    if name in ("lix_jump", "shuffle"):
+        wall = frame0.me.direction * (1 if frame0.me.pos[0] > 0 else -1)
+        if name == "shuffle":
+            # Countersteer as the weight moves across the wheel pairs.
+            return [Controls(throttle=1, roll=-lean, steer=lean, yaw=lean)
+                    for lean in (wall, -wall) * 10]
+        # Bank before the sideways dodge, then turn infield and boost
+        # off the wall without spending the recovered flip.
+        return [Controls(throttle=1, jump=i == 0, pitch=1, roll=wall, yaw=wall) for i in range(2)] + [
+            Controls(jump=True, pitch=1, yaw=-wall),
+            Controls(pitch=-1, steer=wall),
+        ] + [Controls(pitch=-1, steer=wall, roll=-wall, yaw=wall, boost=True)] * 22
+    if name == "horse_dash":
+        # Land on the rear wheels, drive the nose down and use each
+        # partial wheel lift after a reset to reverse the next dodge.
+        return [Controls(throttle=1, jump=i in (0, 16, 20, 22),
+                         pitch=-1 if i in (16, 22) else int(i < 4 or i == 20)) for i in range(26)]
+    if name == "ceiling_musty_double":
+        # Pitch forward while inverted. Dodge backward as the nose passes
+        # vertical, then coast into the returning ball. Only the second
+        # touch after a verified rebound can count as a successful shot.
+        return [Controls(jump=i in (0, 1, 8), pitch=int(i <= 8), boost=i < 6) for i in range(42)]
     if name == "sonic_flip":
         # Release jump before each dodge. Pitch up after the second
         # takeoff so the rear wheels reach the ground ahead of the nose.
@@ -170,7 +200,17 @@ class _Trick:
             self.touch = elapsed
         pressed = command.jump and not self.jump
         self.jump = command.jump
-        flip = pressed and not old.grounded and before.flip_available and native.has_flipped
+        can_dodge = pressed and not old.grounded and before.flip_available
+        flip = can_dodge and native.has_flipped
+        if (can_dodge and not flip and name in ("sonic_flip", "horse_dash") and me.grounded
+                and z < 50 and not after.touched and native.car_contact_cooldown_timer <= 0
+                and abs(command.pitch) > .5 and not command.yaw and not command.roll):
+            # A low dodge can land within one 8-tick action. RocketSim clears
+            # has_flipped on wheel contact, but retains the dodge torque. The
+            # last torque alone can be stale, so also require a fresh impulse
+            # in the matching direction beyond any normal drive acceleration.
+            change = ((me.vel[0] - old.vel[0]) * cos(old.yaw) + (me.vel[1] - old.vel[1]) * sin(old.yaw))
+            flip = native.flip_rel_torque.y * command.pitch < -.5 and change * command.pitch < -180
         if flip:
             self.flip = elapsed
         if name == "pancake":
@@ -184,6 +224,9 @@ class _Trick:
             if z < 1950 or command.jump or command.boost:
                 self.closed = True
                 return 0., False
+            if abs(command.roll) > .5:
+                self.guided |= self.dash * command.roll < 0
+                self.dash = command.roll
             if 0 < count < 4 and abs(me.roll) > 2.45 and command.throttle > 0:
                 side = (wheels[0] + wheels[2]) - (wheels[1] + wheels[3])
                 if side:
@@ -195,7 +238,7 @@ class _Trick:
                     self.milestone = max(self.milestone, 2 if self.chain else 1)
             # Reward each real side transfer before demanding the full hold.
             progress = self.duration * .4 + min(self.chain, 2) * .08
-            return self._pay(progress, self.duration > .65 and self.chain >= 2)
+            return self._pay(progress, self.guided and self.duration > .65 and self.chain >= 2)
         if name == "two_wheel_drift":
             slip = abs(me.vel[0] * sin(me.yaw) - me.vel[1] * cos(me.yaw))
             drifting = (count == 2 and z < 100 and .16 < abs(me.roll) < 1.3
@@ -236,7 +279,9 @@ class _Trick:
                              and abs(me.vel[2]) < 85 and dist(me.vel[:2], self.start.me.vel[:2]) < 110
                              and not command.boost and hypot(*me.angular) < 1.5)
         if name == "ceiling_musty_double":
-            if z < 175 or (me.grounded and z < 1900):
+            if (z < 175 or (me.grounded and z < 1900)
+                    or (not self.chain and y * me.direction > 4800)
+                    or (self.rolled and not self.chain and elapsed - self.flip >= .55)):
                 self.closed = True
                 return 0., False
             self.departed |= z < 1840 and not me.grounded
@@ -264,13 +309,18 @@ class _Trick:
                 self.rolled = True
             if self.rolled and abs(x) > 3990 and count:
                 self.bounced = True
+            if self.bounced and abs(x) > 3990 and z < 1750 and not native.has_jumped and after.flip_available:
+                self.guided = True
+            if self.bounced and (z < 100 or (z >= 1750 and not self.guided)):
+                self.closed = True
+                return 0., False
             if self.departed:
                 self.milestone = 2 if self.bounced else 1
             climbing = (abs(x) > 3780 and 40 < z < 560 and me.vel[2] > 180 and count and command.throttle > 0)
             airborne = self.departed and not count and after.flip_available and abs(x) > 3860
-            return self._pay(.35 if self.bounced else .24 if self.rolled else .17 if airborne
+            return self._pay(.42 if self.guided else .35 if self.bounced else .24 if self.rolled else .17 if airborne
                              else .12 if self.departed else .04 if climbing else 0.,
-                             self.bounced and abs(x) < 3880 and z > 400 and not me.grounded
+                             self.guided and abs(x) < 3880 and z > 400 and not me.grounded
                              and after.flip_available and not native.has_jumped and abs(me.vel[0]) > 200)
         if name == "hel_jump":
             if pressed and old.grounded and old.pos[2] < 38:
@@ -280,11 +330,16 @@ class _Trick:
             approach = self.departed and 35 < z < 125 and me.vel[2] < -70 and .15 < me.pitch < 1.2
             if approach or self.rolled:
                 self.milestone = 2 if self.rolled else 1
-            rising = self.rolled and command.boost and me.pitch > .50 and me.vel[2] > 0
-            return self._pay(.4 if rising and not native.has_jumped and after.flip_available and not me.grounded
+            rising = self.rolled and command.boost and old.boost > 0 and me.pitch > .50 and me.vel[2] > 0
+            reset = not native.has_jumped and after.flip_available and not me.grounded
+            if rising and reset and z < 100:
+                self.guided = True
+            if self.guided and (pressed or me.grounded or not reset):
+                self.closed = True
+                return 0., False
+            return self._pay(.4 if rising and self.guided
                              else .32 if rising else .17 if self.rolled else .1 if approach else .05 if self.departed else 0.,
-                             self.rolled and not native.has_jumped and after.flip_available
-                             and not me.grounded and z > 300 and me.vel[2] > 220 and command.boost
+                             self.guided and z > 300 and me.vel[2] > 220 and command.boost and old.boost > 0
                              and abs(x) < 3300 and abs(y) < 4070)
         if name == "sonic_flip":
             if command.boost or elapsed > 2.8:

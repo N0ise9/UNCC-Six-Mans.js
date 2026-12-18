@@ -257,13 +257,81 @@ class Drill:
         return self.progress - previous, self.success
 
 
+def _team_start(sim, drill, rng):
+    """A pass, a moving outlet and (in standard) a third player covering."""
+    u, level = rng.uniform, drill.level
+    slot, size = drill.slot, drill.size
+    d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
+    x, y = u(-1400, 1400), d * u(-1100, 1100)
+    # Open the angle on both sides as the learner succeeds. Keep occasional
+    # direct passes even at the hardest level.
+    angle = d * (pi / 2 - side * u(0, .83) * level)
+    dx, dy = cos(angle), sin(angle)
+    gap = u(275, 390) + 440 * level
+    lead = u(900, 1080) + 510 * level
+    drift = u(-150, 150) * level
+    speed = u(0, 280) * level
+    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, rs.RLConst.BALL_REST_Z),
+                                           vel=rs.Vec(speed * dx, speed * dy, 0)))
+    receiver = rng.choice([i for i in range(slot % 2, 2 * size, 2) if i != slot])
+    # With limited boost, vary who has to conserve momentum or plan a pad.
+    drill.low_boost = rng.random() < .08 + .47 * level
+    low = rng.choice((slot, receiver)) if drill.low_boost else None
+    sim._cars[slot].set_state(_car(x - gap * dx, y - gap * dy, 17, angle + u(-.16, .16) * level,
+                                   u(780, 1050), u(0, 16) if low == slot else u(32, 85)))
+    # Mix runs upfield with checking back toward the passer. A receiver
+    # arriving head-on must slow down to avoid returning the ball to a rival.
+    receive_angle = angle + u(-.85, .85) * level
+    if level > 0 and rng.random() < .4:
+        receive_angle += side * u(.78, 1.) * pi
+    sim._cars[receiver].set_state(_car(x + lead * dx - dy * drift, y + lead * dy + dx * drift,
+                                       17, receive_angle, u(160, 755) * level,
+                                       u(0, 16) if low == receiver else u(32, 85)))
+    drill.outlet = receiver
+    # Similar approaches can represent a real intercept or a defender
+    # turning away. Every car is free to change its plan after the reset.
+    approach = (rng.choice(("cross", "cross", "chase", "turn"))
+                if rng.random() < .06 + .89 * level else "deep")
+    drill.pressured = approach in ("cross", "chase")
+    if approach == "deep":
+        rx, ry = -side * u(1500, 2100), d * u(2650, 3050)
+        heading, pace = atan2(y - ry, x - rx), u(200, 570)
+    elif approach == "chase":
+        rx, ry = x - side * u(480, 850), y - d * u(1120, 1470)
+        heading, pace = atan2(y - ry, x - rx), u(1300, 1820)
+    else:
+        rx, ry = x - side * u(950, 1680), y + d * u(390, 1050)
+        heading = atan2(y + .55 * lead * dy - ry, x + .55 * lead * dx - rx)
+        heading += pi if approach == "turn" else 0.
+        pace = u(820, 1310) + 230 * level
+    sim._cars[drill.rival].set_state(_car(rx, ry, 17, heading, pace, u(18, 74)))
+    other = 0
+    for i, car in enumerate(sim._cars):
+        if i in (slot, drill.rival, receiver):
+            continue
+        if i % 2 == slot % 2:
+            # Cover either centrally or wider on the opposite wing.
+            cx, cy = rng.choice((u(-650, 650), -side * u(1350, 2200))), -d * u(3200, 3900)
+        elif other == 0:
+            cx, cy = u(-1350, 1350), d * u(3800, 4500)
+            other += 1
+        else:
+            cx, cy = side * u(2550, 3150), d * u(1850, 3000)
+        car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), u(260, 900), u(10, 75)))
+    sim._observe()
+
+
 def reset(sim, size, slot, skill, rng, level, *, joint=False):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != 2 * size
             or type(slot) is not int or not 0 <= slot < 2 * size
-            or skill not in SKILLS or not 0 <= level <= 1):
+            or skill not in SKILLS or not 0 <= level <= 1
+            or (joint and (size == 1 or skill != "pass_play"))):
         raise ValueError("Invalid tactical drill")
     sim._begin(False)
     drill = Drill(slot, skill, level, size)
+    if joint:
+        _team_start(sim, drill, rng)
+        return drill
     d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
     yaw, shift = d * pi / 2, side * rng.uniform(120, 420) * level
     x, y, z = rng.uniform(-500, 500), d * rng.uniform(-400, 400), rs.RLConst.BALL_REST_Z
@@ -316,14 +384,7 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
     else:
         learner = _car(x - shift * .45, y - d * 640, 17, yaw, 730, 70)
         receiver = (slot + 2) % (size * 2)
-        if joint:
-            # Begin with a short pass to a waiting car, then require leading
-            # a moving receiver. Leave both controllers entirely to the team.
-            lead = rng.uniform(920, 1200) + 420 * level
-            angle = yaw + side * rng.uniform(-.4, .4) * level
-            target = _car(x + shift, y + d * lead, 17, angle, 400 * level, 40)
-        else:
-            target = _car(x + shift, y + d * 1390, 17, yaw, 240, 40)
+        target = _car(x + shift, y + d * 1390, 17, yaw, 240, 40)
         sim._cars[receiver].set_state(target)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     sim._cars[slot].set_state(learner)

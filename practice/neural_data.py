@@ -135,7 +135,7 @@ def _other_targets(frame, movements):
     return (*mates, *([-1] * (2 - len(mates))), *rivals, *([-1] * (3 - len(rivals))))
 
 
-def _compile(clips, weighted=False):
+def _compile(clips, weighted=False, *, links=None):
     inputs, targets, future = [], [], []
     protected = []
     used = 0
@@ -146,6 +146,7 @@ def _compile(clips, weighted=False):
         before = len(inputs)
         previous = None
         histories = [History() for _ in scenes[0]["cars"]]
+        last = [-1] * len(histories)
         for tick, scene in enumerate(scenes[:-2]):
             cars = tuple(_car(i, row) for i, row in enumerate(scene["cars"]))
             # The last two eligible control rows still have the quarter-second
@@ -166,7 +167,13 @@ def _compile(clips, weighted=False):
                     continue
                 target = labels(clip["frames"][tick]["cars"][slot].get("controls", {}))
                 if all(label == -1 for label in target):
+                    last[slot] = -1
                     continue
+                if links is not None:
+                    # Keep held-out timing adjacent within one seat and one
+                    # clip. The index never enters a training row or the model.
+                    links.append(last[slot])
+                    last[slot] = len(inputs)
                 inputs.append(np.concatenate((current[slot], previous[slot])))
                 targets.append(target)
                 # The later measurement is a target only.
@@ -193,7 +200,9 @@ def _prepare_tables(path, previous):
     if snapshot is None:
         return None
     stamp, data = snapshot
-    return stamp, _compile(data["train"], weighted=True), _compile(data["check"])
+    links = []
+    check = _compile(data["check"], links=links)
+    return stamp, _compile(data["train"], weighted=True), check, np.asarray(links, dtype=np.int32)
 
 
 class ReplayData:
@@ -204,6 +213,7 @@ class ReplayData:
         self._stamp = None
         self.clips = self.held_clips = 0
         self._train = self._check = None
+        self.check_links = None
         self._pool = self._job = None
         self._retry = 0.
         self.background = False
@@ -239,9 +249,10 @@ class ReplayData:
             result = _prepare_tables(self.path, self._stamp)
         if result is None:
             return False
-        stamp, train, check = result
+        stamp, train, check, links = result
         self.clips, self._train = train
         self.held_clips, self._check = check
+        self.check_links = links
         self._stamp = stamp
         return True
 
