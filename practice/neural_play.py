@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import neural_buildup
 import neural_contested
 import neural_curriculum
 import neural_drills
@@ -13,6 +14,7 @@ import neural_ground
 import neural_joint
 import neural_league
 import neural_pressure
+import neural_sequences
 import neural_tactics
 from arena import Controls
 from controller import Controller
@@ -343,6 +345,8 @@ class Arena:
         self.learners = []
         self.stats = Counter()
         self.setbacks = []
+        self.confirmed = []
+        self.buildup = False
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
 
@@ -359,6 +363,7 @@ class Arena:
         self.ticks = 0
         self.length = 15 * 12
         self.match = False
+        self.buildup = False
         roll = rng.random()
         # Dedicated fields keep the 300-second games from taking over the
         # five-second drills. Small configurations approximate by duration.
@@ -375,6 +380,13 @@ class Arena:
         elif self.lane == "situations" and roll < .15:
             neural_contested.reset(self.sim, self.size, self.slot, rng)
             self.length = 15 * 5
+        elif self.lane == "situations" and roll < .39:
+            # No drill cue. Every position is driven by the normal match
+            # policy, including the carrier, outlet and covering teammate.
+            level = levels.get(f"build_{self.size}", 0.)
+            level = rng.random() if rng.random() < .12 else max(0., min(1., level + rng.uniform(-.1, .1)))
+            neural_buildup.reset(self.sim, self.size, self.team, rng, level)
+            self.buildup = True
         elif self.lane == "situations" and .8 <= roll < .9:
             neural_contested.attack(self.sim, self.size, self.slot, rng)
             self.length = 15 * 6
@@ -418,6 +430,8 @@ class Arena:
     def new_play(self, joint=None, *, after_goal=False):
         self.joint = joint
         self.passing = neural_joint.Pass(joint) if joint else None
+        self.attack = (neural_sequences.Attack(self.size)
+                       if not joint and self.lane in ("matches", "situations") else None)
         self.first = self.first_target = True
         ours = range(self.team, 2 * self.size, 2)
         self.rival_slots = range(1 - self.team, 2 * self.size, 2)
@@ -460,7 +474,17 @@ class Arena:
         teachers = [[-1] * len(CHANNELS) for _ in self.learners]
         # Mechanic lessons come from sequences verified by the same task.
         # A generic challenge or shot teacher can conflict with that task.
-        if self.exercise or self.joint or self.skill:
+        if self.joint:
+            for i, target in self.passing.guidance(before):
+                teachers[i] = labels(target)
+            i = self.passing.receiver
+            if (i is not None and not self.passing.broken and self.passing.shooter is None
+                    and teachers[i] == [-1] * len(CHANNELS) and owns_ball(before[i])):
+                opening = neural_sequences.guidance(before[i], "first")
+                if opening is not None:
+                    teachers[i] = labels(opening)
+            return teachers
+        if self.exercise or self.skill:
             return teachers
         scripted = None
         for i, (seat, frame) in enumerate(zip(self.learners, before, strict=True)):
@@ -484,7 +508,17 @@ class Arena:
                     # Its missing axes and buttons are not deliberate releases.
                     teachers[i] = labels(dict(throttle=plan.throttle, steer=plan.steer, boost=plan.boost))
                     continue
-                elif self.learner_count > 1 or seat.lane is not None:
+                if self.attack is not None and seat.lane is None:
+                    opening = neural_sequences.guidance(frame, roles[i])
+                    if opening is not None:
+                        teachers[i] = labels(opening)
+                        continue
+                if self.buildup:
+                    outlet_run = neural_sequences.outlet_run(frame, roles[i])
+                    if outlet_run is not None:
+                        teachers[i] = labels(outlet_run)
+                        continue
+                if self.learner_count > 1 or seat.lane is not None:
                     target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
             if target is not None:
                 teachers[i] = labels({key: getattr(target, key) for key in CHANNELS})
@@ -571,6 +605,7 @@ class Arena:
 
     def act_team(self, commands):
         self.setbacks.clear()
+        self.confirmed.clear()
         if len(commands) != self.learner_count:
             raise ValueError("Provide one action for every learning car")
         before = [seat.frame for seat in self.learners]
@@ -604,13 +639,16 @@ class Arena:
                 done = True
         if self.joint:
             pass_rewards, done = self.passing.step(self.sim, before, after, commands, done)
+            if self.passing.receiver is not None and not self.passing.ticks and not goal:
+                self.length = self.ticks + neural_joint.FOLLOW_TICKS
+                done = False
         if self.trial:
             other = any(f.touched for i, f in enumerate(self.sim._frames) if i != self.slot)
             self.trial.step(after[0], commands[0], other)
             done |= self.trial.closed
         follow = not (self.exercise or self.joint or self.skill)
         free_play = not goal and follow
-        rival_hits = () if not free_play else tuple(
+        rival_hits = () if not follow else tuple(
             r.me.id for i in self.rival_slots if (r := self.sim.frame(i)).touched)
         contacts = sum(frame.touched for frame in after)
         if follow and self.ally_slots:
@@ -659,6 +697,11 @@ class Arena:
                       and not frame.me.demolished and not (self.skill and self.succeeded)):
                     seat.follow = FollowUp(prior, frame, self.ticks, threat)
             rewards.append(reward)
+        if self.attack is not None:
+            self.attack.step(self.ticks, before, after, commands, bool(rival_hits), goal_diff, rewards, threat)
+            self.confirmed.extend(self.attack.confirmed)
+            if done and self.buildup:
+                self.attack.record(self.stats)
         if self.learner_count > 1:
             self.stats["team_steps"] += self.learner_count
             if self.joint:
@@ -693,7 +736,7 @@ class Arena:
                 self.sim.reset("kickoff")
                 self.new_play(after_goal=True)
         if done:
-            if self.opposition and (self.match or goal):
+            if self.opposition and not self.buildup and (self.match or goal):
                 neural_league.record(self.stats, self.size, self.opposition,
                                      self.scores[self.team] - self.scores[1-self.team])
             if self.match:

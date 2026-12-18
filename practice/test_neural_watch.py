@@ -101,7 +101,7 @@ class WatchTests(TestCase):
             self.assertFalse(clip["success"], "A constant throttle controller cannot demonstrate this mechanic")
             self.assertFalse(clip["preview"])
             self.assertEqual(clip["duration"], clip["frames"][-1]["t"])
-            self.assertLessEqual(clip["duration"], 5. if skill == "joint_pass" else 6.)
+            self.assertLessEqual(clip["duration"], 8. if skill == "joint_pass" else 6.)
             self.assertGreater(clip["duration"], 0.)
             for tick, frame in enumerate(clip["frames"]):
                 self.assertEqual(frame["t"], tick / 60)

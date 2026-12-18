@@ -179,7 +179,7 @@ def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
 
     before = observe(0)
     trial = neural_trials.CoreAttempt(skill, before[0]) if not drill and not passing else None
-    for tick in range(length):
+    for tick in range(length + (neural_joint.FOLLOW_TICKS if passing else 0)):
         controls = [None] * (2 * size)
         controls[::2] = [driver.step(frame) for driver, frame in zip(blue, before[::2])]
         controls[1::2] = rivals(before[1::2], tick == 0)
@@ -195,6 +195,9 @@ def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
             done |= drill.finished
         elif passing:
             _, done = passing.step(sim, before[::2], after[::2], controls[::2], done)
+            if passing.receiver is not None and not passing.ticks and not goal:
+                length = tick + 1 + neural_joint.FOLLOW_TICKS
+                done = False
             success = passing.drill.success
         else:
             success = trial.step(after[0], controls[0], any(f.touched for f in after[1:]))

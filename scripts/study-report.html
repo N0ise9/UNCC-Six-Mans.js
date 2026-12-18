@@ -472,7 +472,7 @@ footer{margin:20px 3px;max-width:1030px}
             <button value="1">1v1</button><button value="2">2v2</button><button value="3">3v3</button>
           </div>
         </div>
-        <p id="watchTeam" hidden>Coordinated passes need a teammate. Choose 2v2 or 3v3.</p>
+        <p id="watchTeam" hidden>Choose 2v2 or 3v3. A completed pass counts as a success. Watch up to three more seconds to see what the receiver does next.</p>
         <div id="watchActions" class="inline">
           <button id="watchStart" disabled>Watch in Rocket League</button>
           <button id="watchStop" hidden>Stop watching</button>
@@ -1539,8 +1539,32 @@ footer{margin:20px 3px;max-width:1030px}
           row('Intercepted',r=>pair(r.intercepted,r.released)),
           row('Kept control',r=>pair(r.retained,r.followed))
         ]);
-        box.append(el('small','Detailed tracking starts with training v7. Received and intercepted use released passes. Kept control measures team possession after reception, among plays with a clear follow-up of up to 0.8 seconds.'));
+        box.append(el('small','Received and intercepted use released passes. Kept control counts receptions where the receiver still controlled the ball after 0.8 seconds, among receptions with a clear follow-up.'));
+        const extended=tracked.filter(r=>r.continued>0);
+        if(extended.length){
+          const labels={continued:'Receptions',cushioned:'Cushioned touch',carried:'Carried upfield',
+            onward:'Passed again',shot:'Shot on target',converted:'Scored'};
+          aiTable(box,['After reception',...extended.map(r=>format(r.size))],
+            Object.entries(labels).map(([key,label])=>[label,...extended.map(r=>fmt(r[key]))]));
+          box.append(el('small','Only drills with extended tracking count here. One reception can lead to several actions over the next three seconds.'));
+        }
       }else box.append(el('small','Both passer and receiver practice together. Each drill counts once.'));
+    }
+    const plays=selected(q.plays).sort((a,b)=>a.size-b.size);
+    if(plays.length){
+      const box=card('Building an attack');
+      const row=(label,value)=>[label,...plays.map(value)];
+      aiTable(box,['Drills',...plays.map(r=>format(r.size))],[
+        row('Difficulty',r=>pc(r.level,1)),
+        row('Starts',r=>fmt(r.starts)),
+        row('Sustained carry',r=>fmt(r.controlled)),
+        ...(plays.some(r=>r.size>1)?[row('Completed pass',r=>r.size>1?fmt(r.assisted):'—')]:[]),
+        row('Advanced',r=>fmt(r.advanced)),
+        row('Shot on target',r=>fmt(r.shots)),
+        row('Scored',r=>fmt(r.goals)),
+        row('Goals per start',r=>drillRate(r.goals,r.starts))
+      ]);
+      box.append(el('small','Each drill counts once per row. Norm advances by carrying the ball upfield or completing a pass. Shots count after an advance, and goals count when those shots go in.'));
     }
     for(const mode of selected(q.curriculum)){
       const box=card('Practice plan · '+format(mode.size));
@@ -2163,6 +2187,10 @@ footer{margin:20px 3px;max-width:1030px}
     }
     for(const axis of [top,side])circle(x(frame.ball.p),axis(frame.ball.p),16,white,ink);
   }
+  function watchResult(skill,success){
+    if(skill==='joint_pass')return success?'Pass received':'Pass incomplete';
+    return success?'Drill passed':'Drill missed';
+  }
   function watchPlayback(){
     let attempt,position=0,index=-1,animation,last;
     const play=$('watchPlay'),seek=$('watchSeek'),loop=$('watchLoop'),speed=$('watchSpeed');
@@ -2179,7 +2207,7 @@ footer{margin:20px 3px;max-width:1030px}
       seek.value=String(position);
       $('watchClock').textContent=position.toFixed(2)+' / '+duration.toFixed(2)+' s';
       const done=position>=duration;
-      const label=done||loop.checked?(success?'Drill passed':'Drill missed'):'In progress';
+      const label=done||loop.checked?watchResult(attempt.skill,success):'In progress';
       if($('watchOutcome').textContent!==label){
         $('watchOutcome').textContent=label;
         $('watchOutcome').className='tag '+(done||loop.checked?(success?'mint':'amber'):'');
@@ -2351,7 +2379,7 @@ footer{margin:20px 3px;max-width:1030px}
         if(size)title.push(format(size));
         if(number(generation))title.push('Gen '+fmt(generation));
         if(number(attempts)&&attempts>0)title.push(fmt(attempts)+(attempts===1?' attempt':' attempts'));
-        if(typeof success==='boolean')title.push(success?'Drill passed':'Drill missed');
+        if(typeof success==='boolean')title.push(watchResult(skill,success));
         $('watchGameTitle').textContent=title.join(' · ');
         status.className=['blocked','error'].includes(state)?'amber':'';
         if(status.textContent!==message)status.textContent=message||'';

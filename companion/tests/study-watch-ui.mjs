@@ -30,17 +30,21 @@ function fixture() {
     const [, , action, count, skill] = route.split("/");
     const size = Number(count);
     if (action === "preview") {
-      if (skill === "joint_pass") return { ok: false, json: () => ({ state: "error", message: "Missing model." }) };
+      if (skill === "joint_pass" && size === 2) return { ok: false, json: () => ({ state: "error", message: "Missing model." }) };
       if (window.hold) await new Promise((resolve) => (window.finish = resolve));
-      const duration = size === 1 ? 0.2 : 4;
-      const frames = [0, duration / 2, duration].map((t, i) => ({
-        t,
-        ball: { p: [0, -1000 + i * 1000, 100 + i * 200] },
-        cars: Array.from({ length: size * 2 }, (_, slot) => ({
-          p: [slot * 100, -1500 + i * 500, 25],
-          v: [0, 1000, 0], r: [0, Math.PI / 2, 0], boost: 60 - i * 10, touched: i === 1,
-        })),
-      }));
+      const duration = skill === "joint_pass" ? 8 : size === 1 ? 0.2 : 4;
+      const times = skill === "joint_pass" ? Array.from({ length: 481 }, (_, i) => i / 60) : [0, duration / 2, duration];
+      const frames = times.map((t) => {
+        const i = 2 * t / duration;
+        return {
+          t,
+          ball: { p: [0, -1000 + i * 1000, 100 + i * 200] },
+          cars: Array.from({ length: size * 2 }, (_, slot) => ({
+            p: [slot * 100, -1500 + i * 500, 25],
+            v: [0, 1000, 0], r: [0, Math.PI / 2, 0], boost: 60 - i * 10, touched: i === 1,
+          })),
+        };
+      });
       const inputs = [{ t: 0 }, { t: duration / 2, jump: true, steer: -1, boost: true }];
       const attempt = { skill, size, generation: 57, preview: size === 3, success: size === 3, level: .54, duration, frames, inputs };
       return { ok: true, json: () => ({ attempt }) };
@@ -100,6 +104,13 @@ async function verify(skills) {
     preview.click();
     await until(() => $("watchPreviewStatus").textContent === "Missing model.", "Preview error lost");
     check(player.hidden && requests("/watch/preview/2/joint_pass").length === 1, "Wrong pass request");
+    mode(3).click();
+    preview.click();
+    await until(() => !player.hidden, "Extended passing drill unavailable");
+    scrub(8);
+    check($("watchClock").textContent === "8.00 / 8.00 s" && $("watchOutcome").textContent === "Pass received" &&
+      $("watchBoost").textContent === "40%", "Post-reception playback lost the final frame or mislabeled the outcome");
+    layout();
     search("flip-reset");
     mode(3).click();
     window.endpoint = { port: 41112, token: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" };

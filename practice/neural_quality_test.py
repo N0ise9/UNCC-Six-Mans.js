@@ -83,7 +83,7 @@ class QualityTests(TestCase):
                     arena.sim._observe()
                 arena.new_play(joint)
                 totals = Counter()
-                for tick in range(75):
+                for tick in range(120):
                     jump = mode == "interrupted" and 10 <= tick <= 12
                     arena.rivals = lambda frames, first: [Controls(jump=jump and i == sender) for i in range(size)]
                     actions = [Controls()] * size
@@ -91,7 +91,11 @@ class QualityTests(TestCase):
                         if mode != ("sender_idle" if i == sender else "receiver_idle"):
                             actions[i] = pass_controls(joint, i == sender, tick, 19, arena.learners[i].frame)
                     rewards, done, teachers = arena.act_team(actions)
-                    self.assertTrue(all(k == -1 for row in teachers for k in row))
+                    for i, row in enumerate(teachers):
+                        if i != receiver or not arena.passing.released:
+                            self.assertTrue(all(k == -1 for k in row))
+                        else:
+                            self.assertTrue(all(row[k] == -1 for k in (2, 3, 4, 5, 7)))
                     for i, credit in enumerate(rewards):
                         totals[i] += credit
                     if done:

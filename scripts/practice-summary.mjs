@@ -423,6 +423,19 @@ function qualityRows(rows, key, labels, fields, check, details = () => ({})) {
 }
 
 const passFields = ["tracked", "released", "intercepted", "completed", "followed", "retained", "pressured", "lowBoost"];
+const receptionFields = ["continued", "cushioned", "carried", "shot", "onward", "converted"];
+
+function passDetails(r) {
+  if (r.level === undefined) return {};
+  const detail = { level: r.level, ...counts(r, passFields) };
+  // Earlier drills end after the retention check. They don't contribute
+  // to the denominator for the longer observation window.
+  if (receptionFields.every(key => valid(r[key]) && r[key] <= r.continued) &&
+      r.continued <= r.completed && r.converted <= r.shot) {
+    Object.assign(detail, counts(r, receptionFields));
+  }
+  return detail;
+}
 
 function validPass(row) {
   if (row.size < 2 || row.received > row.attempts) return false;
@@ -433,6 +446,12 @@ function validPass(row) {
     row.completed <= row.received && row.received - row.completed <= row.attempts - row.tracked &&
     row.followed <= row.completed && row.retained <= row.followed &&
     row.lowBoost <= row.tracked && row.pressured <= row.tracked;
+}
+
+function validPlay(r) {
+  return Number.isFinite(r.level) && r.level >= 0 && r.level <= 1 &&
+    r.controlled <= r.starts && r.advanced <= r.starts && r.assisted <= r.advanced &&
+    (r.size > 1 || r.assisted === 0) && r.goals <= r.shots && r.shots <= r.advanced;
 }
 
 function validButton(r) {
@@ -479,9 +498,11 @@ function qualityReport(data, generation) {
   if (demos && demos.skills <= demos.paths) quality.demonstrations = demos;
   const league = qualityRows(data.league, "style", leagueStyles, ["wins", "draws", "losses"], () => true);
   if (league.length) quality.league = league;
-  const joint = qualityRows(data.joint, null, [null], ["attempts", "received"], validPass,
-    r => r.level === undefined ? {} : { level: r.level, ...counts(r, passFields) });
+  const joint = qualityRows(data.joint, null, [null], ["attempts", "received"], validPass, passDetails);
   if (joint.length) quality.joint = joint;
+  const plays = qualityRows(data.plays, null, [null],
+    ["starts", "controlled", "advanced", "assisted", "shots", "goals"], validPlay, r => ({ level: r.level }));
+  if (plays.length) quality.plays = plays;
   const curriculum = qualityRows(data.curriculum, null, [null],
     ["anchors", "retries", "changed", "resolved", "reviews", "retained", "unmatched"], validCurriculum,
     r => ({ ...(r.setbacks === undefined ? {} : counts(r, ["setbacks", "paired", "corrected"])),

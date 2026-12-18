@@ -21,6 +21,7 @@ import neural_joint
 import neural_league
 import neural_native
 import neural_outcomes
+import neural_sequences
 from neural_quality import button_counts
 from neural_replay_quality import metrics as replay_quality_metrics
 from neural_data import ReplayData
@@ -42,7 +43,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 9
+TRAINING_REVISION = 10
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -213,7 +214,8 @@ class Trainer:
         status["quality"] = dict(buttons=self.buttons, outcomes=neural_outcomes.report(c),
                                  replay=replay_quality_metrics(c), league=neural_league.report(c),
                                  demonstrations=self.examples.metrics() if self.examples else None,
-                                 joint=neural_joint.report(c), curriculum=neural_curriculum.report(c),
+                                 joint=neural_joint.report(c), plays=neural_sequences.report(c),
+                                 curriculum=neural_curriculum.report(c),
                                  panel=self.panel)
         save_snapshot(self.root / "status.json", status)
         self.last_report = monotonic()
@@ -374,6 +376,7 @@ class Trainer:
         levels.update(neural_drills.levels(self.counts))
         levels.update(neural_league.levels(self.counts))
         levels.update(neural_joint.levels(self.counts))
+        levels.update(neural_sequences.levels(self.counts))
         levels["curriculum"] = neural_curriculum.plan(self.counts)
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
@@ -449,6 +452,7 @@ class Trainer:
         neural_drills.adapt(self.counts, stats)
         neural_league.adapt(self.counts, stats)
         neural_joint.adapt(self.counts, stats)
+        neural_sequences.adapt(self.counts, stats)
         neural_curriculum.adapt(self.counts, stats)
         self.counts.update(stats)
         # Count actual policy decisions with measured history. A fresh drill

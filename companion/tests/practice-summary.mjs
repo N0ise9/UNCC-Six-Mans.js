@@ -228,6 +228,27 @@ test("quality snapshots keep only consistent counters, unique mode slices and co
   assert.equal(project({ outcomes: { ...outcomes, neutral: -1 }, buttons: { generation: 12, rows: [button] } }), undefined);
 });
 
+test("attacking drills expose distinct starts and consistent counts per mode", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const joint = [{ size: 2, attempts: 7, received: 1 }];
+  const row = { size: 2, starts: 12, controlled: 6, advanced: 8, assisted: 4, shots: 5, goals: 2, level: .43 };
+  const solo = { ...row, size: 1, assisted: 0, advanced: 6 };
+  function project(plays) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, quality: { joint, plays } });
+    const quality = practiceReader(root, () => true)().neural.quality;
+    assert.deepEqual(quality.joint, joint);
+    return quality.plays;
+  }
+  assert.deepEqual(project([solo, { ...row, private: "secret" }]), [solo, row]);
+  assert.equal(project([row, row]), undefined);
+  assert.equal(project(undefined), undefined);
+  for (const fields of [{ starts: -1 }, { shots: 3.5 }, { level: 1.1 }, { level: null }, { controlled: 13 },
+    { size: 1 }, { assisted: 9 }, { advanced: 13 }, { shots: 9 }, { goals: 6 }]) {
+    assert.deepEqual(project([solo, { ...row, ...fields }]), [solo]);
+  }
+});
+
 test("v7 timing, pass follow-up and practice plans validate independently and expose no private setups", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
@@ -256,6 +277,10 @@ test("v7 timing, pass follow-up and practice plans validate independently and ex
     assert.equal(project(q => Object.assign(q.buttons.rows[0], fields)).buttons, undefined);
   for (const fields of [{ level: 2 }, { followed: 8 }, { retained: 6 }, { intercepted: 8 }, { tracked: 10 }])
     assert.equal(project(q => Object.assign(q.joint[0], fields)).joint, undefined);
+  const next = { continued: 4, cushioned: 1, carried: 2, shot: 2, onward: 1, converted: 1 };
+  assert.deepEqual(project(q => Object.assign(q.joint[0], next, { hidden: 123 })).joint, [{ ...pass, ...next }]);
+  for (const fields of [{ continued: 8 }, { carried: 5 }, { converted: 3 }, { shot: 1.5 }, { onward: null }])
+    assert.deepEqual(project(q => Object.assign(q.joint[0], next, fields)).joint, [pass]);
   for (const fields of [{ resolved: 12 }, { retained: 11 }, { paired: 18 }, { corrected: 6 }, { focus: [mode.focus[0], mode.focus[0]] },
     { focus: [{ ...mode.focus[0], name: "secret" }] }, { focus: [{ ...mode.focus[0], recent: 1.1 }] }])
     assert.equal(project(q => Object.assign(q.curriculum[0], fields)).curriculum, undefined);

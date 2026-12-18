@@ -231,7 +231,7 @@ class Examples:
             after = [sim.neural_frame(i, 5 - (tick + 1) / 15) for i in ours]
             _, done = practice.step(sim, before, after, actions, goal or tick == 59)
             controlled = controlled + 1 if owns_ball(after[drill.outlet // 2]) else 0
-            if done:
+            if done or practice.followed:
                 if practice.receiver == drill.outlet // 2 and practice.retained and controlled >= 3:
                     for path in paths.values():
                         self._store(path)

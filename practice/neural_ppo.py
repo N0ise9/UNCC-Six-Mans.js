@@ -11,6 +11,7 @@ from neural_features import V3_WIDTH, commands
 from neural_model import imitation_loss, log_probs
 from neural_play import GAMMA
 from neural_replay_quality import IMITATE, SOURCE, TRAIN_COLUMNS, account, reconsider
+from neural_sequences import reinforce
 
 
 def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
@@ -114,6 +115,8 @@ def collect(agent, arenas, horizon, reset, check, noise=None):
         for arena in arenas:
             offset, count = len(rewards), arena.learner_count
             credit, terminal, targets = arena.act_team(controls[offset:offset + count])
+            for seat, age in getattr(arena, "confirmed", ()):
+                reinforce(history, offset + seat, age)
             for seat, age in getattr(arena, "setbacks", ()):
                 reconsider(history, offset + seat, age, arena.stats, arena.size)
             if len(credit) != count or len(targets) != count:

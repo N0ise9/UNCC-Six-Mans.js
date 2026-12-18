@@ -128,7 +128,13 @@ function fixture(before, after, fastRevision) {
                 })) },
                 joint: [{ size: 2, attempts: 18, received: 7,
                   ...(revision === 17 && { level: .2, tracked: 12, released: 9, intercepted: 2, completed: 5,
-                    followed: 4, retained: 1, pressured: 8, lowBoost: 2 }) }],
+                    followed: 4, retained: 1, pressured: 8, lowBoost: 2, continued: 3, cushioned: 1,
+                    carried: 1, onward: 1, shot: 2, converted: 1 }) }],
+                ...(revision === 17 && { plays: [
+                  { size: 2, starts: 25, controlled: 15, advanced: 16, assisted: 8, shots: 10, goals: 4, level: .45 },
+                  { size: 1, starts: 0, controlled: 0, advanced: 0, assisted: 0, shots: 0, goals: 0, level: 0 },
+                  { size: 3, starts: 50, controlled: 26, advanced: 27, assisted: 10, shots: 16, goals: 3, level: .3 },
+                ] }),
                 league: [{ size: 2, style: revision === 17 ? "mixed" : "recent", wins: 5, draws: 2, losses: 1 }],
                 ...(revision === 17 && { curriculum: [{ size: 2, anchors: 8, retries: 15, changed: 10,
                   resolved: 4, reviews: 7, retained: 5, unmatched: 1, focus: [
@@ -619,6 +625,8 @@ async function verify(firstVisit) {
       byId("aiQuality").open = true;
       check(visible("aiQuality") && byId("aiQualitySummary").textContent.includes("12 / 18 new presses matched") &&
         quality.textContent.includes("45 / 90") && quality.textContent.includes("30 / 90"), "Quality summary totals incorrect");
+      check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception"),
+        "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
       const buttonRows = [...quality.querySelectorAll("table")].slice(0, 2)
         .map(table => [...table.querySelectorAll("td")].map(cell => cell.textContent).join("|"));
@@ -643,6 +651,12 @@ async function verify(firstVisit) {
         "Timing window overwrote exact or held counts");
       check(updated.includes("7 / 18") && updated.includes("Received5 / 9") &&
         updated.includes("Kept control1 / 4") && updated.includes("Mixed styles"), "Pass follow-up denominators incorrect");
+      check(updated.includes("After reception2v2Receptions3Cushioned touch1Carried upfield1Passed again1Shot on target2Scored1"),
+        "Extended reception results mixed in legacy drills");
+      const attacks = () => [...quality.querySelectorAll("article")].find(box =>
+        box.querySelector("h3").textContent === "Building an attack")?.textContent ?? "";
+      check(attacks().includes("Drills2v2Difficulty45%Starts25Sustained carry15Completed pass8Advanced16") &&
+        attacks().includes("Shot on target10Scored4Goals per start16%"), "Incorrect 2v2 attack counts or conversion rate");
       check(updated.includes("Practice plan · 2v2") && updated.includes("Solved with new inputs4 / 10") &&
         updated.includes("Solved again in review5 / 7") && updated.includes("RecoveryReview65%") &&
         updated.includes("Ceiling Musty doublesPractice1%"), "Practice plan omitted review or focus details");
@@ -651,6 +665,11 @@ async function verify(firstVisit) {
       check(!quality.textContent.includes("Mixed styles") && !quality.textContent.includes("7 / 18") &&
         !quality.textContent.includes("Practice plan · 2v2"),
         "Another mode’s opponents or passing drills leaked into 1v1");
+      check(!attacks().includes("Completed pass") && attacks().includes("Goals per start—"),
+        "Duel with no starts invented a pass or a conversion rate");
+      change("aiQualityMode", "0");
+      check(attacks().includes("Drills1v12v23v3") && attacks().includes("Completed pass—810") &&
+        attacks().includes("Goals per start—16%6%"), "Attack mode breakdown incorrect");
       layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();
