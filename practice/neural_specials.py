@@ -11,7 +11,8 @@ _GROUND = ("bounce_dribble", "chip_shoot", "ground_air")
 _MUSTY = ("musty_wall", "musty_ceiling")
 SKILLS = (*_GROUND, "redirect", "wall_pinch", *_MUSTY, "ceiling_pinch",
           "ground_pinch", "chain_reset", "kuxir")
-DEMOS = ("bounce_dribble", "chip_shoot", "redirect", "wall_pinch", "ceiling_pinch", "ground_pinch")
+DEMOS = ("bounce_dribble", "chip_shoot", "redirect", "wall_pinch", "ceiling_pinch", "ground_pinch",
+         *_MUSTY, "ground_air")
 
 
 def demonstration(name, frame0, rng):
@@ -24,6 +25,11 @@ def demonstration(name, frame0, rng):
     if name == "chip_shoot":
         delay = rng.choice((0, 2, 5, 9))
         return [Controls(throttle=1, boost=i >= delay) for i in range(48)]
+    if name == "ground_air":
+        # Pop on takeoff, pitch up under the ball and arrest the rotation
+        # before chasing. Both subsequent touches must be earned in flight.
+        return [Controls(throttle=1, jump=2 <= i < 4, boost=i >= 3,
+                         pitch=1 if 2 <= i < 7 else -1 if i == 7 else 0) for i in range(40)]
     if name == "redirect":
         crossing = abs(frame0.ball[0] / frame0.velocity[0])
         delay = max(0, round(15 * crossing) - rng.randrange(4, 9))
@@ -31,6 +37,15 @@ def demonstration(name, frame0, rng):
     if name in ("wall_pinch", "ceiling_pinch", "ground_pinch"):
         delay = rng.choice((0, 0, 1, 2))
         return [Controls(boost=i >= delay) for i in range(14)]
+    if name in _MUSTY:
+        # Leave the surface, release jump and rotate the nose down before
+        # the backflip. Wall yaw changes sign with both team and wall.
+        wall = name == "musty_wall"
+        turn = frame0.me.direction * (1 if frame0.me.pos[0] > 0 else -1)
+        dodge, burn = (10, 4) if wall else (8, 6)
+        return [Controls(jump=i < 2 or i == dodge, boost=i < burn,
+                         yaw=turn if wall and i < dodge else 0,
+                         pitch=int(i == dodge or (not wall and i < dodge))) for i in range(dodge + 9)]
     raise ValueError("No proposal for this specialty drill")
 
 
@@ -59,6 +74,11 @@ def reset(sim, size, slot, skill, rng, level):
             z, vz = u(225, 310), u(-365, -280)
         elif skill == "chip_shoot":
             y, cy = y + 1980, cy + 1980
+        elif rng.random() < .6 * (1 - level):
+            # A slow, rising ball can be lifted on the first jump. An
+            # approach at full pace tends to knock a rolling ball away.
+            cx, cy, cvy = x, y - u(240, 248), u(699, 713)
+            z, vy, vz = u(124, 128), u(187, 195), u(100, 108)
         else:
             cvy += 360
         vx = level * u(-240, 240)
@@ -70,15 +90,21 @@ def reset(sim, size, slot, skill, rng, level):
         cx, cy, cz = shift, y - u(575, 720) - 260 * level, z + u(-120, -35) - 180 * level
         cvy, cvz = u(880, 1020), vz
         yaw += d * side * .43
-    elif skill == "musty_wall":
-        x, z = side * 3800, u(890, 1250)
-        vx, vz = -side * u(60, 240), u(240, 385)
-        cx, cy, cz = side * 4079, y - 305 - 220 * level, z - 60 + shift
-        roll, pitch = side * d * pi / 2, u(.15, .35)
-        cvz = cvy * sin(pitch)
-    elif skill == "musty_ceiling":
-        z, vz = u(1600, 1710) - 240 * level, u(-95, 100)
-        cz, roll = 2031, pi
+    elif skill in _MUSTY:
+        # A wall approach from only 305 units behind hits the ball before
+        # the nose can turn down. Start with a full run-up and a target
+        # just above the car's flight path when the dodge is available.
+        cvy, vy = u(1680, 1720) - 220 * level, u(205, 235)
+        vz = u(-125, 125) * level
+        if skill == "musty_wall":
+            x, z = side * (3805 + u(-95, 95) * level), u(915, 1330)
+            vx = -side * (70 + u(-50, 135) * level)
+            cx, cy, cz = side * 4079, y - u(1300, 1360) - 150 * level, z - 125 + shift
+            roll, pitch = side * d * pi / 2, u(-.16, .24) * level
+            cvz = cvy * sin(pitch)
+        else:
+            z, cz, roll = u(1790, 1810) - 235 * level, 2031, pi
+            cy = y - u(1140, 1180) - 160 * level
     elif skill in ("wall_pinch", "kuxir"):
         y = u(-2000, -1300) if skill == "wall_pinch" else u(-650, 420)
         x, z = side * 3990, u(490, 900)
@@ -232,6 +258,9 @@ class _Special:
                 return self._end()
         if self.first is None:
             if not fresh:
+                if (self.skill == "bounce_dribble" and self.bounced and self.active and car.grounded
+                        and 185 < gap < 470 and z < 200 and gap < dist(before.me.pos, before.ball)):
+                    return self._credit(.1 * (470 - gap) / 285)
                 return 0., False
             if (not before.me.grounded or before.ball[2] > 215 or forward < 220
                     or after.velocity[2] < 200 or (self.skill == "bounce_dribble" and not self.bounced)):
@@ -241,8 +270,20 @@ class _Special:
         if (self.skill != "chip_shoot" and gap > 780) or after.time - self.first.time > 3:
             return self._end()
         if not fresh:
-            if (self.skill == "bounce_dribble" and self.bounced) or (
-                    self.skill == "ground_air" and not car.grounded and car.pos[2] > 145 and gap < 360):
+            if (self.skill == "ground_air" and self.separated and not after.touched
+                    and not car.grounded and car.pos[2] > 135 and z > car.pos[2] + 25
+                    and 185 < gap < 355 and gap < dist(before.me.pos, before.ball)
+                    and forward > 260 and dist(car.vel, after.velocity) < 600):
+                # Close gently from below before the first and second
+                # airborne contacts. Approaching alone cannot finish.
+                return self._credit((.7 if self.count else .42) + .12 * (355 - gap) / 170)
+            if self.skill == "bounce_dribble" and self.bounced:
+                closing = car.direction * (car.vel[1] - after.velocity[1])
+                if (car.grounded and z < 230 and self.separated and 185 < gap < 520
+                        and 80 < closing < 720 and gap < dist(before.me.pos, before.ball)):
+                    return self._credit(.4 + .22 * (520 - gap) / 335)
+                return self._credit(.4)
+            if self.skill == "ground_air" and not car.grounded and car.pos[2] > 145 and gap < 360:
                 return self._credit(.4)
             return 0., False
         progress = car.direction * (after.ball[1] - self.first.ball[1])
@@ -282,7 +323,13 @@ class _Special:
             elif state.has_flipped:
                 return self._end()
             else:
-                return self._credit(.25 if nose_down and dist(m.pos, after.ball) < 430 else 0.)
+                gap = dist(m.pos, after.ball)
+                if nose_down and gap < 430:
+                    return self._credit(.25)
+                if (after.flip_available and gap < dist(old.pos, before.ball)
+                        and (command.pitch or command.yaw) and m.pitch < -.28):
+                    return self._credit(.11 + .11 * min(1., -sin(m.pitch)) * max(0., 1 - gap / 1100))
+                return 0., False
         if after.time - self.dodge > .54:
             return self._end()
         if fresh:
@@ -308,4 +355,15 @@ class _Special:
             return self._credit(.46)
         if self.flight.closed:
             return self._end()
+        if self.count and self.dodge is not None:
+            if reward:
+                # A separate post-dodge touch can guide the approach, but
+                # only RocketSim's native wheel reset can finish the chain.
+                return self._credit(.86)
+            car = after.me
+            gap = dist(car.pos, after.ball)
+            if (self.flight.separated and not after.touched and not car.grounded
+                    and 150 < gap < 380 and gap < dist(before.me.pos, before.ball)
+                    and after.ball[2] > car.pos[2] + .6 * gap and cos(car.pitch) * cos(car.roll) < -.6):
+                return self._credit(.62 + .18 * (380 - gap) / 230)
         return self._credit(.12 if reward else 0.)

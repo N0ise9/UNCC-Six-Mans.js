@@ -8,7 +8,7 @@ from arena import Controls
 
 _TOUCHES = {"double_touch": 2, "triple_touch": 3, "quad_touch": 4}
 SKILLS = ("air_dribble", "flip_reset", *_TOUCHES, "backboard")
-DEMOS = ("backboard", "flip_reset")
+DEMOS = SKILLS
 
 
 def reset(sim, size, slot, skill, rng, level):
@@ -41,6 +41,25 @@ def reset(sim, size, slot, skill, rng, level):
         shift *= .48
         roll = pi + rng.choice((-1, 1)) * (u(.62, .91) + u(1.1, 2.15) * level)
         pitch = u(-1, 1) * (.06 + .45 * level)
+    elif rng.random() < .6 * (1 - level):
+        # Practise boost timing before adding a lateral correction. Start
+        # farther from the board for each extra touch. The same separation,
+        # wall reversal and finish checks apply on both sets of starts.
+        vx = shift = roll = 0.
+        yaw = d * pi / 2
+        if skill == "double_touch":
+            y, z = u(3558, 3570), u(725, 785)
+            gap, rise, pitch = 257, 88, .083
+            vy, vz, speed, climb = 576, 257, 1088, 446
+        else:
+            gap, rise = 246, 93
+            vy, vz, speed, climb = 815, 230, 1236, 261
+            if skill == "triple_touch":
+                y, z, pitch = u(2864, 2876), u(880, 930), .31
+            elif skill == "quad_touch":
+                y, z, pitch = u(2220, 2320), u(1030, 1130), .273
+            else:
+                y, z, pitch = u(-800, 550), u(620, 1100), .265
     else:
         carry = skill == "air_dribble"
         y = u(-500, 500) if carry else u(2100, 2550) - 540 * (_TOUCHES[skill] - 2)
@@ -79,6 +98,12 @@ def demonstration(name, frame0, rng):
     if name == "backboard":
         delay = rng.randrange(10)
         return [Controls(boost=i >= delay) for i in range(26)]
+    if name in _TOUCHES or name == "air_dribble":
+        # Let the initial contact separate, then close again. On the
+        # longer chains, release boost before meeting the rebound.
+        delay = 0 if name == "double_touch" else 4
+        burn = 20 if name in ("double_touch", "quad_touch") else 21
+        return [Controls(boost=delay <= i < burn) for i in range(38)]
     raise ValueError("No scripted proposal for this aerial drill")
 
 
@@ -164,6 +189,21 @@ class _Flight:
             # Only reward actually approaching the returning ball there.
             progress = max(0., 1 - gap / 700)
             return self._credit((.46 if required > 1 else 0.) + .11 * progress)
+        if required > 1 and self.count and self.separated and not after.touched:
+            if self.count >= required - 1:
+                # Reward a plausible backboard setup only after the
+                # required independent hits. The rebound still has to happen.
+                vx, vy, vz = after.velocity
+                forward = vy * car.direction
+                if forward > 500:
+                    x, y, z = after.ball
+                    eta = (5020 - car.direction * y) / forward
+                    if 0 < eta < 1.4 and abs(x + eta*vx) < 2700 and 740 < z + eta*(vz - 325*eta) < 1760:
+                        return self._credit(.46)
+            elif 185 < gap < 390 and gap < dist(before.ball, before.me.pos):
+                # Closing the gap after a genuine separation is distinct
+                # from sitting on the ball or collecting another touch.
+                return self._credit(.42 * (self.count + .4) / (required - 1))
         return 0., False
 
     def _carry(self, frame, gap, fresh):
@@ -183,6 +223,11 @@ class _Flight:
                     and (frame.ball[1] - self.first[1]) * car.direction >= 300):
                 return self._credit(1.2, True)
             return self._credit(.2 * min(3, self.count))
+        elif (self.count and self.separated and not frame.touched and 185 < gap < 370
+              and frame.ball[2] > car.pos[2] + 35 and frame.velocity[1] * car.direction > 250):
+            closing = sum((p - q) * (v - w) for p, q, v, w in zip(frame.ball, car.pos, car.vel, frame.velocity))
+            if 0 < closing / gap < 420 and dist(frame.velocity, car.vel) < 530:
+                return self._credit(.2 * min(3, self.count) + .1 * (370 - gap) / 185)
         return 0., False
 
     def _flip(self, sim, before, after, command, gap, fresh):

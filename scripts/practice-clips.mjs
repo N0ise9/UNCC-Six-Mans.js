@@ -63,13 +63,13 @@ function continuous(a, b, elapsed) {
     a.cars.every((car, i) => gap(car.p, b.cars[i].p) <= 80 + 2.6 * elapsed);
 }
 
-export function replayClips(game, size, source, random = Math.random) {
+export function replayClips(game, size, source, random = Math.random, maxSlices = 12) {
   const seats = replaySeats(game, size, source);
   if (!seats) return [];
   const frames = game.frames, clips = [];
   // One random window per time slice. Overlapping clips from the same
   // possession would give long uninterrupted plays disproportionate weight.
-  const slices = Math.min(12, Math.max(1, Math.floor(frames.length / (4 * ticks))));
+  const slices = Math.min(maxSlices, Math.max(1, Math.floor(frames.length / (4 * ticks))));
   for (let i = 0; i < slices; i++) {
     const end = Math.floor((i + 1) * frames.length / slices);
     const window = [];

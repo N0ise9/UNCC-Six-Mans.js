@@ -5,6 +5,8 @@ from unittest import TestCase
 
 from arena import Controls
 from neural_drills import Attempt
+from neural_examples import Examples
+from neural_features import CHANNELS, commands, labels
 import neural_ground as ground
 from simulation import Simulation
 
@@ -67,6 +69,50 @@ class GroundTests(TestCase):
         for variant in ground.FLICKS[1:]:
             for n in (0, 2, 3):
                 self.assertFalse(self.attempt(variant, n))
+
+    def test_specialist_flicks_need_a_real_launch_after_the_turn_or_delay(self):
+        for name in ground.FLICKS[1:]:
+            self.assertIn(name, ground.DEMOS)
+            for slot in (0, 1):
+                with self.subTest(name=name, slot=slot):
+                    rng = Random(6)
+                    sim = Simulation(412)
+                    task = ground.reset(sim, 1, slot, name, rng, .1)
+                    trial = Attempt(task)
+                    before = sim.neural_frame(slot)
+                    progress = False
+                    for guide in ground.demonstration(name, before, rng):
+                        action = commands(labels({k: getattr(guide, k) for k in CHANNELS}))
+                        pair = [Controls(), Controls()]
+                        pair[slot] = action
+                        goal = sim.step_neural(*pair)
+                        after = sim.neural_frame(slot)
+                        self.assertAlmostEqual(after.time - before.time, 1 / 15)
+                        _, won = trial.step(sim, before, after, action, goal)
+                        if task.angle is None and task.paid > .48:
+                            self.assertFalse(won)
+                            progress = True
+                        if won:
+                            break
+                        before = after
+                    self.assertTrue(progress)
+                    self.assertTrue(won)
+                    self.assertTrue(after.touched)
+                    self.assertGreater(after.velocity[2], 240)
+                    self.assertGreater(after.velocity[1] * after.me.direction, 1150)
+                    self.assertGreater(ground.dist(after.velocity, before.velocity), 400)
+                    if name == "flick_90":
+                        self.assertTrue(1.31 <= task.angle <= 1.83)
+                    elif name == "flick_45":
+                        self.assertTrue(.51 <= task.angle < 1.05)
+                    else:
+                        self.assertGreaterEqual(task.delay, .4)
+
+    def test_verified_flicks_reach_the_demonstration_pool(self):
+        for name in ground.FLICKS[1:]:
+            examples = Examples(25)
+            self.assertTrue(any(examples.specialist(name) for _ in range(15)), name)
+            self.assertGreater(examples.count, 0)
 
     def test_holding_boost_cannot_win_conservation_and_idle_does_not_score(self):
         for seed in (1, 2):

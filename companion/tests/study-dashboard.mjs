@@ -88,11 +88,13 @@ function fixture(before, after, fastRevision) {
           generations,
           continuous: revision < 6 || revision === 10,
           versions: revision === 1 ? null : versions,
-          neuralLive: [12, 13].includes(revision) ? {
-            generation: revision === 12 ? 12 : null, updated: at + revision * 30000,
+          neuralLive: [12, 13, 15, 16].includes(revision) ? {
+            generation: [12, 16].includes(revision) ? 12 : null, updated: at + revision * 30000,
             exhibition: {
               generation: 12,
-              cars: Array.from({ length: 6 }, (_, i) => ({ number: i + 1, team: i % 2, neural: i < 3 })),
+              cars: Array.from({ length: 6 }, (_, i) => ({
+                number: i + 1, team: i % 2, neural: revision === 16 || (revision !== 15 && i < 3),
+              })),
             },
           } : revision === 14 ? {
             size: 2, generation: 13, updated: at + revision * 30000,
@@ -104,6 +106,11 @@ function fixture(before, after, fastRevision) {
             phase: paused ? "paused" : ({ 2: "warming", 4: "testing", 8: "error", 10: "paused", 11: "waiting" })[revision] ?? "learning",
             rate: 1025, generation: revision, steps: 5432100, episodes: 972, updates: 838,
             imitation: 1456300, teacher: 798300, clips: 272, heldClips: 42, validation: revision === 2 ? null : 0.73,
+            ...([6, 10].includes(revision) && { library: {
+              phase: "learning", pass: 2, scanned: 123, trained: 45, held: 10, duplicates: 2,
+              unmatched: 1, invalid: 1, rows: 1234, pro: 1, ssl: 25, elite: 19, heldRows: 12,
+              heldCorrect: 15, heldControls: 20, eligible: 266709,
+            } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
             ...(revision === 14 && { champions: { 1: 8, 2: 13 } }),
             ...(revision === 5 && { timing: { rolloutMs: 310, updateMs: 545, totalMs: 900, workers: 1 } }),
@@ -346,6 +353,7 @@ async function verify(firstVisit) {
         check(byId("aiNeuralStatus").textContent === "Warming up · GPU" &&
           byId("aiNeuralTotals").querySelectorAll("dd")[2].textContent === "—", "Missing warmup or invented input score");
         check(byId("aiNeuralTiming").hidden, "Legacy neural report invented timings");
+        check(byId("aiNeuralLibrary").hidden, "Legacy report invented library training");
         check(byId("aiGPUPractice").hidden && byId("aiGPUTeam").hidden, "Legacy neural report invented GPU practice");
         check(byId("aiBuilds").textContent.includes("Unknown"), "Older driver guessed a version");
         check(byId("aiSpawnList").childElementCount === 1, "Unconfirmed components claimed as updates");
@@ -564,6 +572,16 @@ async function verify(firstVisit) {
         byId("aiNeuralDirect").querySelectorAll("tbody tr").length === 3 &&
         byId("aiNeuralModes").querySelectorAll("tbody tr").length === 6, "Mode result and head-to-head games were mixed");
       layout();
+      window.fastRevision = 15;
+      await until(() => byId("aiNeuralLive").textContent.includes("All rule-based"), "Missing rule-only lineup");
+      check(!byId("aiNeuralHandoff").textContent.includes("Waiting for neural") &&
+        byId("aiNeuralHandoff").textContent.includes("0 neural · 6 rule-based") &&
+        roster.querySelectorAll(".row .sub").length === 6, "A rule-only match expected neural inputs");
+      layout();
+      window.fastRevision = 16;
+      await until(() => byId("aiNeuralHandoff").textContent.includes("6 neural · 0 rule-based"), "Missing neural-only lineup");
+      check(roster.querySelectorAll(".row .violet").length === 6, "Neural-only lineup missing cars");
+      layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();
       await until(() => visible("overview"), "No return to overview");
@@ -696,6 +714,12 @@ async function verify(firstVisit) {
         byId("aiNeuralMatchNote").textContent.includes("same opponents separately"), "Misleading baseline comparison");
       check(byId("aiNeuralSources").textContent.includes((1456300).toLocaleString()) &&
         byId("aiNeuralSources").textContent.includes((798300).toLocaleString()), "Missing source counts");
+      const library = byId("aiNeuralLibrary");
+      check(visible("aiNeuralLibrary") && ["Replay library · Pass 2", "Learning", "45 games used for training",
+        "123 files scanned", "55 of " + (266709).toLocaleString() + " imported games covered",
+        "Professional 1 (100% weight)", "SSL 25 (95% weight)", "GC and other high-level 19 (65% weight)",
+        "10 games held out", "75% agreement on 20 recorded inputs"].every(text => library.textContent.includes(text)),
+        "Replay pass combined training and evaluation or lost source weights");
       check(byId("aiTeams").querySelector(".blue").textContent === "Blue 2", "Blue copies missing");
       check(byId("aiTeams").querySelector(".amber").textContent === "Orange 2", "Orange copies missing");
       check(byId("aiSelfGoals").textContent === "7 self-play goals total", "Self-play totals missing");
@@ -739,6 +763,7 @@ async function verify(firstVisit) {
       byId("refresh").click();
       await until(() => byId("aiStatus").textContent === "Latest simulation loaded", "Missed model promotion");
       check(byId("aiNeuralTiming").hidden, "Missing timing sample retained stale generation");
+      check(library.hidden && !library.textContent, "Missing library sample retained stale replay progress");
       check(!visible("aiDrills") && !byId("aiDrillRows").childElementCount, "Missing drill report retained previous results");
       check(gpu.hidden && gpuTeam.hidden && !byId("aiNeuralTotals").textContent.includes("coordinated team decisions"),
         "Missing GPU report retained stale activity");

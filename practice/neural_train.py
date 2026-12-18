@@ -21,6 +21,7 @@ from neural_evaluation import DRILLS, LEGACY_GAMES, MODES, approved_checkpoint, 
 from neural_examples import Examples
 from neural_features import VERSION
 from neural_live import load_approved
+from neural_library import Library
 from neural_model import Agent, load_tensors, save_tensors
 from neural_play import frozen_teacher
 from neural_practice import Practice, metrics
@@ -138,6 +139,7 @@ class Trainer:
         self.approved_modes = {}
         self.last_report = 0
         self.data = None
+        self.library = None
         self.stamp = None
         self.publish("warming")
         self.agent = Agent().to(device)
@@ -145,8 +147,10 @@ class Trainer:
         self.actor = Agent().eval()
         self.optimizer = torch.optim.Adam(self.agent.parameters(), lr=2e-4, eps=1e-5, fused=device == "cuda")
         self.checkpoint = self.root / "training.pt"
+        library_state = None
         if self.checkpoint.exists():
             saved = load_tensors(self.checkpoint)
+            library_state = saved.get("library")
             self.agent.load_state_dict(saved["agent"])
             for group in saved["optimizer"]["param_groups"]:
                 group.update(fused=device == "cuda", foreach=None)
@@ -160,6 +164,8 @@ class Trainer:
         self.examples = Examples()
         self.seeded = False
         self.data = ReplayData(home / "neural-replays.json")
+        if library_state or (home / "bot-home.txt").is_file():
+            self.library = Library(home, library_state)
         self.context = None
         self.rollouts = Rollouts(fields, workers, device)
         self.publish("warming")
@@ -178,6 +184,10 @@ class Trainer:
                       drills=neural_drills.report(c),
                       skills=[{"name": s, "attempts": c[s], "successes": c[s + "_won"]} for s in SKILLS],
                       clips=self.data.clips if self.data else 0, heldClips=self.data.held_clips if self.data else 0)
+        if self.library:
+            status["library"] = self.library.metrics()
+            if phase == "paused":
+                status["library"]["phase"] = "paused"
         save_snapshot(self.root / "status.json", status)
         self.last_report = monotonic()
 
@@ -202,7 +212,10 @@ class Trainer:
     def save(self):
         gen = self.counts["generation"]
         state = {"generation": gen, "agent": self.agent.state_dict()}
-        save_tensors(self.checkpoint, dict(state, optimizer=self.optimizer.state_dict(), counts=dict(self.counts)))
+        training = dict(state, optimizer=self.optimizer.state_dict(), counts=dict(self.counts))
+        if self.library:
+            training["library"] = self.library.state
+        save_tensors(self.checkpoint, training)
         if gen == 2 or gen % 25 == 0:
             save_tensors(self.root / "candidate.pt", state)
             if (self.root / "exhibition.enabled").is_file():
@@ -230,7 +243,7 @@ class Trainer:
             self.counts["calibrated"] = CALIBRATION_REVISION
         # Demonstrations use separate starts and never inflate the policy's
         # drill counters. Keep most of the ring for general driving and recovery.
-        if refill or self.counts["generation"] % 6 == 0:
+        if refill or self.counts["generation"] % 3 == 1:
             for _ in range(12 if refill else 1):
                 self.check()
                 name = neural_drills.SPECIALISTS[self.counts["proposals"] % len(neural_drills.SPECIALISTS)]
@@ -320,6 +333,8 @@ class Trainer:
 
         def prepare():
             nonlocal search_start, tactics, worlds
+            if self.library:
+                self.library.refresh(self.agent, self.device)
             self.prepare_searches()
             search_start = perf_counter()
             if self.team_practice:
@@ -352,9 +367,11 @@ class Trainer:
         # experience batch or half-tested controller can be promoted.
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
-                                   examples=self.examples)
+                                   examples=self.examples, library=self.library)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
+        if self.library:
+            self.library.accept(imitation)
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
         if refreshed or gen % 25 == 0 or self.intent is None:
             self.intent = intent_accuracy(self.agent, self.data, self.device)
@@ -384,7 +401,7 @@ def main():
     parser.add_argument("--watch", action="store_true", help="Keep learning and evaluating independently.")
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--exhibition", choices=("on", "off"),
-                        help="Randomize three neural cars in local six-Norm self-play at the next match.")
+                        help="Randomly assign zero to six neural cars per six-Norm LAN match.")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
@@ -430,6 +447,8 @@ def main():
             trainer.publish("error")
             raise
         finally:
+            if trainer.library:
+                trainer.library.close()
             trainer.rollouts.close()
             if evaluator and evaluator.poll() is None and stopped():
                 try:

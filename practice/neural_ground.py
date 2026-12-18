@@ -9,7 +9,7 @@ from neural_trials import _car
 FLICKS = ("flick", "flick_45", "flick_90", "delayed_flick")
 SKILLS = ("control", "ground_dribble", "pacing", "speed", "boost", "pathing",
           "direction", "placement", "save", "car_control", *FLICKS, "powerslide")
-DEMOS = ("ground_dribble", "pacing", "flick", "powerslide", "control", "boost")
+DEMOS = ("ground_dribble", "pacing", *FLICKS, "powerslide", "control", "boost")
 
 
 def resource_control(before, after, command, controlled=False):
@@ -167,6 +167,18 @@ def demonstration(name, frame0, rng):
         dodge = release + rng.choice((3, 4, 4))
         return [Controls(throttle=int(i % 5 == 0), jump=i in (release, dodge),
                          pitch=-1 if release <= i <= dodge else 0) for i in range(20)]
+    if name in ("flick_45", "flick_90", "delayed_flick"):
+        # Settle the carry, then lift with the ball for three decisions.
+        # Yaw away from its lateral offset and dodge back through it.
+        side = 1 if frame0.ball[0] > frame0.me.pos[0] else -1
+        turn = side * frame0.me.direction if name != "delayed_flick" else 0
+        lift = 8
+        dodge = lift + (9 if name == "flick_90" else 7)
+        pitch = 1 if name == "flick_90" else -1
+        return [Controls(throttle=int(i % 5 == 0), jump=lift <= i < lift + 3 or i == dodge,
+                         boost=lift <= i < lift + 3, pitch=pitch if i == dodge else 0,
+                         yaw=turn if lift <= i < dodge else -turn if i == dodge else 0)
+                for i in range(dodge + 6)]
     if name == "powerslide":
         turn = 1 if cos(frame0.me.yaw) * frame0.me.direction > 0 else -1
         release = rng.choice((6, 7, 8))
@@ -322,6 +334,19 @@ class _Ground:
                                     and dist(frame.velocity, before.velocity) > 400)
                         return self._credit(.65 if variant else .48, launched and variant)
                     return self._credit(.55 if variant else .48)
+                elif gap < 100 and 80 < frame.ball[2] - car.pos[2] < 180:
+                    # Give feedback while there is still time to choose the
+                    # dodge. Turning under a lost ball earns no extra credit.
+                    if skill == "delayed_flick":
+                        readiness = min(1., (frame.time - self.released) / .4)
+                    elif skill in ("flick_45", "flick_90"):
+                        target = pi / 4 if skill == "flick_45" else pi / 2
+                        turn = car.yaw - self.start.me.yaw
+                        angle = abs(atan2(sin(turn), cos(turn)))
+                        readiness = max(0., 1. - abs(angle - target) / target)
+                    else:
+                        readiness = 0.
+                    return self._credit(.48 + .06 * readiness)
                 return self._credit(.48)
         if frame.touched:
             self.last_touch = frame.time

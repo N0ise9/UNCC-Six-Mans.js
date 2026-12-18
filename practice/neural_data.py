@@ -14,6 +14,9 @@ from simulation import _replay_car
 
 _MAX_BYTES = 32_000_000
 _LIMITS = {"train": 1000, "check": 250}
+# The importer groups GC and other high-level recordings without a
+# confirmed pro or all-SSL roster under "elite".
+REPLAY_WEIGHTS = {"pro": 1., "ssl": .95, "elite": .65}
 
 
 def _snapshot(path, previous=None):
@@ -120,13 +123,14 @@ def _other_targets(frame, movements):
     return (*mates, *([-1] * (2 - len(mates))), *rivals, *([-1] * (3 - len(rivals))))
 
 
-def _compile(clips):
+def _compile(clips, weighted=False):
     inputs, targets, future = [], [], []
     used = 0
     for clip in clips:
         scenes = _scenes(clip)
         if not scenes:
             continue
+        weight = (REPLAY_WEIGHTS[clip["source"]],) if weighted else ()
         before = len(inputs)
         previous = None
         for tick, scene in enumerate(scenes[:-2]):
@@ -151,7 +155,8 @@ def _compile(clips):
                 targets.append(target)
                 # The later measurement is a target only. Never carry history
                 # across clips, change seats, or include controls in the state.
-                future.append((*_future(scenes[tick + 2], slot, car.direction), *_other_targets(frame, movements)))
+                future.append((*_future(scenes[tick + 2], slot, car.direction),
+                               *_other_targets(frame, movements), *weight))
             previous = current
         used += len(inputs) > before
     if not inputs:
@@ -175,19 +180,30 @@ class ReplayData:
         if snapshot is None:
             return False
         stamp, data = snapshot
-        train = _compile(data["train"])
+        train = _compile(data["train"], weighted=True)
         check = _compile(data["check"])
         self.clips, self._train = train
         self.held_clips, self._check = check
         self._stamp = stamp
         return True
 
-    def sample(self, n, rng, *, held=False):
-        table = self._check if held else self._train
+    @staticmethod
+    def _draw(table, n, rng):
         if table is None or n <= 0:
             return None
         indices = rng.choices(range(len(table[0])), k=n)
         return tuple(column[indices] for column in table)
+
+    def training_sample(self, n, rng):
+        """The last target column scales supervision and is never a policy input."""
+        return self._draw(self._train, n, rng)
+
+    def sample(self, n, rng, *, held=False):
+        sample = self._draw(self._check if held else self._train, n, rng)
+        if sample is None:
+            return None
+        x, y, future = sample
+        return x, y, future[:, :14]
 
     def intent_check(self):
         """All held-out observations and targets, never sampled training rows."""

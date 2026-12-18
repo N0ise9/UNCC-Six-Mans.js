@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from arena import Car, Controls, Frame
-from neural_air import SKILLS, _Flight, reset
+from neural_air import SKILLS, _Flight, demonstration, reset
 from simulation import Simulation
 
 
@@ -110,6 +110,30 @@ class AirTests(unittest.TestCase):
                     break
                 before = after
             self.assertEqual(successes, int(bool(roll) or skill == "backboard"))
+
+    def test_real_chains_require_timed_boost_and_all_separate_contacts(self):
+        sim = Simulation(42)
+        for skill, count in (("air_dribble", 3), ("double_touch", 1), ("triple_touch", 2), ("quad_touch", 3)):
+            for active in (False, True):
+                with self.subTest(skill=skill, active=active):
+                    rng = Random(0)
+                    drill = reset(sim, 1, 0, skill, rng, 0.)
+                    before = sim.neural_frame(0)
+                    total = 0.
+                    for proposal in demonstration(skill, before, rng):
+                        control = proposal if active else Controls()
+                        done = sim.step_neural(control, Controls())
+                        after = sim.neural_frame(0)
+                        reward, success = drill.step(sim, before, after, control, done)
+                        total += reward
+                        if drill.closed:
+                            break
+                        before = after
+                    self.assertEqual(success, active)
+                    if active:
+                        self.assertEqual(drill.count, count)
+                        self.assertEqual(drill.rebound, skill != "air_dribble")
+                        self.assertAlmostEqual(total, 1.2)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
 import yauzl from "yauzl";
-import { archiveSampler } from "../../scripts/practice-archives.mjs";
+import { archiveSampler, walkReplayFiles } from "../../scripts/practice-archives.mjs";
 
 function setup(t) {
   const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "norm-sample-"));
@@ -133,4 +133,92 @@ test("the byte limit applies to decompressed data across all sources", async t =
   const batch = await sample();
   assert.equal(batch.length, 2);
   assert.equal(batch.reduce((n, b) => n + b.length, 0), 2 * bytes.length);
+});
+
+test("exhaustive passes visit every member and loose replay once, beyond the sampling limit", async t => {
+  const { home, drop, source } = setup(t);
+  fs.mkdirSync(drop);
+  fs.writeFileSync(path.join(drop, "Sources.txt"), [source, source].join("\r\n"));
+  fs.writeFileSync(path.join(drop, "local.REPLAY"), "local");
+  fs.writeFileSync(path.join(source, "Sources.txt"), home);
+  fs.writeFileSync(path.join(home, "outside.replay"), "never");
+  const dir = path.join(source, "deep");
+  fs.mkdirSync(dir);
+  const rows = Array.from({ length: 1030 }, (_, i) => [i + ".replay", String(i), { store: true }]);
+  fs.writeFileSync(path.join(dir, "many.ZIP"), zip(rows));
+  const results = await Array.fromAsync(walkReplayFiles(home));
+  assert.equal(results.length, rows.length + 1);
+  assert.deepEqual(new Set(results.map(r => r.bytes.toString())), new Set(["local", ...rows.map(r => r[1])]));
+  assert.equal(new Set(results.map(r => JSON.stringify(r.cursor))).size, results.length);
+  assert.deepEqual(fs.readdirSync(dir), ["many.ZIP"]);
+});
+
+test("resume skips prior ZIPs and never reinflates an acknowledged member", async t => {
+  const { home, drop } = setup(t);
+  fs.mkdirSync(drop);
+  for (const letter of ["a", "b"]) {
+    fs.writeFileSync(path.join(drop, letter + ".zip"), zip([
+      ["info.json", "ignored"], ["one.replay", letter + "1"], ["two.replay", letter + "2"],
+    ]));
+  }
+  const seen = [];
+  for await (const row of walkReplayFiles(home)) {
+    seen.push(row);
+    if (seen.length === 3) break;
+  }
+  const cursor = JSON.parse(JSON.stringify(seen[2].cursor));
+  assert.deepEqual(Object.keys(cursor).sort(), ["entry", "file", "version"]);
+  assert.match(cursor.file, /^[0-9a-f]{64}$/);
+  assert.match(cursor.version, /^[0-9a-f]{64}$/);
+  assert.equal(cursor.entry, 2);
+  const index = t.mock.method(yauzl.ZipFile.prototype, "eachEntry");
+  const inflate = t.mock.method(yauzl.ZipFile.prototype, "openReadStreamPromise");
+  const pending = await Array.fromAsync(walkReplayFiles(home, cursor));
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].bytes.toString(), seen[2].bytes.toString()[0] + "2");
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(inflate.mock.callCount(), 1);
+  assert.deepEqual(await Array.fromAsync(walkReplayFiles(home, pending[0].cursor)), []);
+  assert.equal(inflate.mock.callCount(), 1);
+});
+
+test("damaged members advance individually, cancellation keeps the last accepted cursor", async t => {
+  const { home, drop } = setup(t);
+  fs.mkdirSync(drop);
+  const archive = path.join(drop, "pass.zip");
+  fs.writeFileSync(archive, zip([
+    ["__MACOSX/unused.replay", "ignore"], ["bad.replay", "bad", { corrupt: true }],
+    ["empty.replay", ""], ["link.replay", "bad", { link: true }],
+    ["large.replay", "bad", { size: 32 * 1024 ** 2 + 1 }], ["locked.replay", "bad", { encrypted: true }],
+    ["first.replay", "one"], ["second.replay", "two"],
+  ]));
+  let stop = false;
+  const items = [];
+  for await (const row of walkReplayFiles(home, null, () => stop)) {
+    items.push(row);
+    if (row.bytes) stop = true;
+  }
+  assert.equal(items.length, 6);
+  assert.ok(items.slice(0, 5).every(r => r.skipped && !r.bytes));
+  assert.equal(items[5].bytes.toString(), "one");
+  const remaining = await Array.fromAsync(walkReplayFiles(home, items[5].cursor));
+  assert.deepEqual(remaining.map(r => r.bytes.toString()), ["two"]);
+  fs.writeFileSync(archive, zip([["new.replay", "replacement"]]));
+  const replaced = await Array.fromAsync(walkReplayFiles(home, remaining[0].cursor));
+  assert.deepEqual(replaced.map(r => r.bytes.toString()), ["replacement"]);
+});
+
+test("unavailable sources, broken archives and invalid cursors cannot silently finish a pass", async t => {
+  const { home, drop, source } = setup(t);
+  fs.mkdirSync(drop);
+  const folder = path.join(source, "not-yet-mounted");
+  fs.writeFileSync(path.join(drop, "Sources.txt"), folder);
+  await assert.rejects(Array.fromAsync(walkReplayFiles(home)), /source unreadable/i);
+  fs.mkdirSync(folder);
+  const file = path.join(folder, "broken.zip");
+  fs.writeFileSync(file, "not a ZIP");
+  await assert.rejects(Array.fromAsync(walkReplayFiles(home)), /source unreadable/i);
+  fs.writeFileSync(file, zip([["usable.replay", "ok"]]));
+  assert.equal((await Array.fromAsync(walkReplayFiles(home))).length, 1);
+  await assert.rejects(Array.fromAsync(walkReplayFiles(home, { entry: -1 })), /invalid replay cursor/i);
 });

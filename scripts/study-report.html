@@ -190,14 +190,14 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralPrevious,#aiNeuralRevision{display:block;margin-top:8px}
 #aiNeuralRevision b{color:var(--violet)}
 #aiGPUDrills{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));gap:12px}
-#aiNeuralTiming,#aiGPUDrills>div{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
-#aiNeuralTiming .row,#aiGPUDrills .row{gap:3px 14px;font-size:14px}
+#aiNeuralTiming,#aiNeuralLibrary,#aiGPUDrills>div{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
+#aiNeuralTiming .row,#aiNeuralLibrary .row,#aiGPUDrills .row{gap:3px 14px;font-size:14px}
 #aiNeuralTiming .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
 #aiNeuralTiming .inline{font-size:13px;gap:4px 16px}
 #aiNeuralTiming .inline span:before{content:"";display:inline-block;background:currentColor;width:8px;height:8px;margin-right:6px;border-radius:2px}
 #aiNeuralTiming small{display:block;margin-top:6px}
-#aiGPUDrills .inline{gap:3px 16px;font-size:13px;margin:5px 0}
-#aiGPUDrills small{display:block}
+#aiGPUDrills .inline,#aiNeuralLibrary .inline{gap:3px 16px;font-size:13px;margin:5px 0}
+#aiGPUDrills small,#aiNeuralLibrary small{display:block}
 #aiNeuralStats{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
 #aiNeuralStats:has(#aiNeuralAssessed:not([hidden])){grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
 #aiNeuralStats h3{font-size:15px;margin-bottom:6px}
@@ -468,6 +468,7 @@ footer{margin:20px 3px;max-width:1030px}
       <details id="aiNeuralDetails" hidden>
         <summary>Training time, skills, replay examples and offline tests</summary>
         <div id="aiNeuralTiming" hidden></div>
+        <div id="aiNeuralLibrary" hidden></div>
         <div id="aiGPUDrills">
           <div id="aiGPUTeam" hidden></div>
           <div id="aiGPUPractice" hidden></div>
@@ -1145,9 +1146,11 @@ footer{margin:20px 3px;max-width:1030px}
     roster.hidden=!match;
     if(match){
       const gen='Gen '+fmt(match.generation);
-      live.textContent='LAN exhibition · '+gen;
+      const count=match.cars.filter(c=>c.neural).length;
+      live.textContent='LAN exhibition · '+(count?gen:'All rule-based');
       live.className='tag amber';
-      $('aiNeuralHandoff').textContent=(active===match.generation?'Neural inputs confirmed. ':
+      $('aiNeuralHandoff').textContent=count+' neural · '+(match.cars.length-count)+' rule-based. '+
+        (!count?'':active===match.generation?'Neural inputs confirmed. ':
         'Lineup assigned. Waiting for neural inputs. ')+'Exhibition play does not grant approval.';
       for(const team of [0,1]){
         const group=el('section');
@@ -1172,6 +1175,28 @@ footer{margin:20px 3px;max-width:1030px}
       'Norm checks the approved model for this mode at the next kickoff or new play.';
   }
   const duration=ms=>ms>=1000?fmt(ms/1000,2)+' s':ms>0&&ms<0.1?'<0.1 ms':fmt(ms,1)+' ms';
+  function showLibraryPass(n){
+    const box=list('aiNeuralLibrary'),lib=n?.library;
+    box.hidden=!lib;
+    if(!lib)return;
+    const states={starting:'Starting',learning:'Learning',retrying:'Retrying',complete:'Complete',paused:'Paused'};
+    const state=neuralRunning(n)||lib.phase==='complete'?states[lib.phase]:n.phase==='paused'?'Paused':'Inactive';
+    const title=el('div',null,'row'),summary=el('div',null,'inline'),sources=el('div',null,'inline');
+    title.append(el('b','Replay library · Pass '+fmt(lib.pass)),
+      el('span',state,state==='Retrying'?'amber':['Learning','Complete'].includes(state)?'mint':'sub'));
+    summary.append(el('b',fmt(lib.trained)+' games used for training','blue'),
+      el('span',fmt(lib.rows)+' training examples'),el('span',fmt(lib.scanned)+' files scanned'));
+    const covered=lib.trained+lib.held;
+    if(lib.eligible&&covered<=lib.eligible)summary.append(el('span',
+      fmt(covered)+' of '+fmt(lib.eligible)+' imported games covered'));
+    sources.append(el('b','Training games by source'),
+      el('span','Professional '+fmt(lib.pro)+' (100% weight)'),
+      el('span','SSL '+fmt(lib.ssl)+' (95% weight)'),
+      el('span','GC and other high-level '+fmt(lib.elite)+' (65% weight)'));
+    const held=[fmt(lib.held)+' games held out',fmt(lib.heldRows)+' evaluation examples'];
+    if(lib.heldControls)held.push(pc(lib.heldCorrect,lib.heldControls)+' agreement on '+fmt(lib.heldControls)+' recorded inputs');
+    box.append(title,summary,sources,el('small',held.join(' · ')));
+  }
   function showGPUPractice(n,team){
     const box=list(team?'aiGPUTeam':'aiGPUPractice'),gpu=team?n?.gpuTeam:n?.gpuPractice;
     box.hidden=!gpu;
@@ -1359,6 +1384,7 @@ footer{margin:20px 3px;max-width:1030px}
     showAssessedSkills(n);
     showMovementForecast(n?.intent);
     showNeuralTiming(n);
+    showLibraryPass(n);
     showGPUPractice(n,true);
     showGPUPractice(n,false);
     const previous=$('aiNeuralPrevious');
@@ -1385,7 +1411,7 @@ footer{margin:20px 3px;max-width:1030px}
     $('aiNeuralSources').textContent='The challenger learns from simulated outcomes using PPO. It has sampled '+
       fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' examples from Norm’s driver. '+
       (number(n.demonstrated)?'It has collected '+fmt(n.demonstrated)+' successful simulated demonstrations. ':'')+
-      fmt(n.clips)+' clips are available for training. Input agreement measures how often the challenger matches recorded controller inputs in held-back clips. Unrecorded inputs are excluded.';
+      fmt(n.clips)+' clips are in the rotating training cache. Input agreement measures how often the challenger matches recorded controller inputs in held-back clips. Unrecorded inputs are excluded.';
     const skills=list('aiNeuralSkills'),modes=list('aiNeuralModes'),direct=list('aiNeuralDirect');
     const headToHead=test?.direct?.some(row=>row.wins+row.losses+row.draws)?test:n.previous;
     direct.hidden=!headToHead?.direct;

@@ -160,6 +160,9 @@ class NormBot(Bot):
             return self.stop_play()
 
         scores = (teams[0], teams[1])
+        if phase == Phase.Ended and self.neural and self.fleet:
+            # Rematches can keep the same six identities and game clock.
+            self.neural.approved.exhibition.ended = True
         previous = self.previous
         if previous is not None:
             # A score may arrive after the goal explosion, when there is no

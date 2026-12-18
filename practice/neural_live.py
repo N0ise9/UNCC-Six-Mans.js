@@ -129,23 +129,34 @@ class Exhibition:
         self.roster = self.model = None
         self.selected = frozenset()
         self.time = None
+        self.ended = self.drawn = False
 
     def configure(self, roster, now, scores):
         # Each ID and side is verified against the live custom-bot config by
         # the caller. Keep the draw and the snapshot across goals and demos.
-        restart = self.time is not None and now < self.time - 1 and now < 15 and scores == (0, 0)
+        restart = self.ended or (self.time is not None and now < self.time - 1 and now < 15 and scores == (0, 0))
         self.time = now
         if roster == self.roster and not restart:
             return
+        if restart:
+            self.ended = self.drawn = False
         self.roster = roster
         self.model, self.selected = None, frozenset()
-        if roster is None:
+        # Losing the verified lineup ends the trial for this game. A guest
+        # leaving or seats being replaced must not trigger another draw.
+        if roster is None or self.drawn:
             return
+        self.drawn = True
         try:
             if not (self.folder / "exhibition.enabled").is_file():
                 return
             self.model = load_approved(self.folder / "exhibition.npz")
-            self.selected = frozenset(SystemRandom().sample([r[0] for r in roster], 3))
+            # Draw the count first so each of the seven splits has the same
+            # chance. Keep the trial snapshot even for an all-rule lineup to
+            # prevent the approved-model fallback from taking those seats.
+            rng = SystemRandom()
+            count = rng.randint(0, len(roster))
+            self.selected = frozenset(rng.sample([r[0] for r in roster], count))
         except Exception:
             self.model = None
 

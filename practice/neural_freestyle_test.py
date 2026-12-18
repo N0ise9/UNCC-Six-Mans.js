@@ -37,7 +37,46 @@ class FreestyleTests(TestCase):
         for name in DEMOS:
             for slot in (0, 1):
                 with self.subTest(name=name, slot=slot):
-                    self.assertTrue(any(self.run_trick(name, slot, seed) for seed in (2, 4, 8)))
+                    # Curved wall contacts vary with the starting point.
+                    # Try a range of starts, requiring a full native success.
+                    seeds = range(64) if name == "turtle" else (2, 4, 8)
+                    self.assertTrue(any(self.run_trick(name, slot, seed) for seed in seeds))
+
+    def test_partial_progress_is_bounded_and_never_completes_the_trick(self):
+        forward = Controls(throttle=1)
+        tilt = Controls(throttle=1, pitch=1)
+        jump = Controls(throttle=1, pitch=1, jump=True)
+        starts = {
+            "horse_dash": [jump, tilt] + [forward] * 15,
+            "hel_jump": [jump] + [tilt] * 3 + [forward] * 16,
+            "lix_jump": [forward] * 10,
+            "shuffle": [Controls(throttle=1, roll=1)] * 12,
+            "ceiling_musty_double": [tilt] * 8 + [forward] * 22,
+            "sonic_flip": [forward] * 7 + [jump, forward, Controls(throttle=1, jump=True, pitch=-1)] + [forward] * 20,
+        }
+        for name, path in starts.items():
+            with self.subTest(name=name):
+                drill = Attempt(reset(self.sim, 1, 0, name, Random(2), 0.))
+                before = self.sim.neural_frame(0)
+                paid = 0.
+                for action in path:
+                    done = self.sim.step_neural(action, Controls())
+                    after = self.sim.neural_frame(0)
+                    reward, success = drill.step(self.sim, before, after, action, done)
+                    self.assertFalse(success)
+                    self.assertGreaterEqual(reward, 0)
+                    paid += reward
+                    if done or drill.task.closed:
+                        break
+                    before = after
+                self.assertGreater(paid, 0)
+                self.assertLessEqual(paid, .45001)
+
+    def test_easy_starts_still_require_deliberate_control(self):
+        for slot in (0, 1):
+            for name in ("sonic_flip", "two_wheel_drift", "turtle"):
+                for seed in (2, 4, 8):
+                    self.assertFalse(self.run_trick(name, slot, seed, Controls(throttle=1)), (name, slot, seed))
 
     def test_straight_driving_cannot_complete_tricks(self):
         for name in SKILLS:

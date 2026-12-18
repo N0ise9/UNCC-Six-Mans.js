@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { replayClips, updateClips } from "../../scripts/practice-clips.mjs";
 import { replayScenes, splitReplayFiles } from "../../scripts/practice-scenes.mjs";
+import { decodeGroup, gameIndex } from "../../scripts/practice-library.mjs";
 
 function game(size = 2, length = 8) {
   const players = Array.from({ length: size * 2 }, (_, i) => ({ id: "seat" + i, team: +(i >= size) }));
@@ -18,6 +20,41 @@ function game(size = 2, length = 8) {
   }));
   return { size, players, frames, sampleMs: 125 };
 }
+
+test("library pass deduplicates, holds entire matches out and resumes from the model's index prefix", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "practice-clips-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "library.keys");
+  const files = ["a", "b", "a", "c", "d", "e"].map((s, i) => ({ bytes: Buffer.from(s), cursor: { entry: i + 1 } }));
+  const rows = ["a", "b", "c", "e"].map((s, i) => ({
+    file_sha256: createHash("sha256").update(s).digest("hex"),
+    game_key: ["1", "5", "2", "3"][i].padStart(8, "0").padEnd(64, "0"),
+    team_size: 2, training_source: ["ssl", "pro", "elite", "ssl"][i],
+  }));
+  const db = { query: async () => ({ rows }) };
+  async function read(count, start, pass) {
+    const index = gameIndex(file, count);
+    try {
+      const output = [];
+      for await (const rec of decodeGroup(files.slice(start), db, index, pass, bytes => {
+        if (bytes.toString() === "e") throw Object.assign(Error("large"), {code:"ERR_CHILD_PROCESS_STDIO_MAXBUFFER"});
+        return game(2, 1600);
+      })) output.push(rec);
+      return output;
+    } finally { index.close(); }
+  }
+  const first = await read(0, 0, 1);
+  assert.deepEqual(first.map(r => r.kind), ["train", "held", "duplicates", "train", "unmatched", "invalid"]);
+  assert.equal(first[0].clips.length, 32);
+  assert.equal(first[0].clips[0].source, "ssl");
+  assert.equal(first[1].clips[0].source, "pro");
+  assert.deepEqual(first.map(r => r.cursor.seen), [1, 2, 2, 3, 3, 4]);
+  assert.deepEqual(await read(first[0].cursor.seen, 1, 1), first.slice(1));
+  assert.notDeepEqual((await read(0, 0, 2))[0].clips, first[0].clips);
+  assert.equal(fs.statSync(file).size, 4 * 32);
+  assert.throws(() => gameIndex(file, 5), /Incomplete/);
+  assert.doesNotMatch(JSON.stringify(first), /game_key|file_sha256|seat|\.replay/);
+});
 
 test("one read-only query assigns whole games to separate cohorts and drops unverified recordings", async () => {
   let queried = 0;

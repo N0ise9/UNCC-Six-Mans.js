@@ -259,7 +259,7 @@ class NeuralDrivingTests(TestCase):
         for bot in cars:
             self.assertEqual(bot.get_output(team_packet(2, (1, 0), Phase.Kickoff)).throttle, -1)
 
-    def test_exhibition_is_all_bot_only_and_randomizes_by_identity_once_per_match(self):
+    def exhibition(self):
         self.export(22)
         (self.path.parent / "exhibition.enabled").touch()
         self.path.rename(self.path.with_name("exhibition.npz"))
@@ -280,20 +280,49 @@ class NeuralDrivingTests(TestCase):
             for bot in reversed(cars):
                 bot.get_output(packet)
             return [i for i, bot in enumerate(cars) if bot.drove_neural]
+        return cars, play
 
-        with patch("neural_live.SystemRandom.sample", side_effect=[[100, 101, 105], [101, 103, 105]]) as draw:
-            self.assertEqual(play(12), [0, 1, 5])
+    def test_exhibition_is_all_bot_only_and_randomizes_by_identity_once_per_match(self):
+        cars, play = self.exhibition()
+        with patch("neural_live.SystemRandom.randint", side_effect=[5, 2]) as count, \
+                patch("neural_live.SystemRandom.sample", side_effect=[[100, 101, 102, 103, 105], [101, 103]]) as draw:
+            self.assertEqual(play(12), [0, 1, 2, 3, 5])
             self.assertEqual(play(12.1, (1, 0), phase=Phase.GoalScored), [])
-            self.assertEqual(play(20, (1, 0), phase=Phase.Kickoff), [0, 1, 5])
+            self.assertEqual(play(20, (1, 0), phase=Phase.Kickoff), [0, 1, 2, 3, 5])
             self.assertEqual(draw.call_count, 1)
+            self.assertEqual(draw.call_args.args[1], 5)
             roster = cars[0].neural.approved.exhibition.receipt()
             self.assertEqual(22, roster["generation"])
-            self.assertEqual([c["number"] for c in roster["cars"] if c["neural"]], [1, 2, 6])
-            self.assertEqual(play(.1), [1, 3, 5])
+            self.assertEqual([c["number"] for c in roster["cars"] if c["neural"]], [1, 2, 3, 4, 6])
+            self.assertEqual(play(.1), [1, 3])
             self.assertEqual(draw.call_count, 2)
+            self.assertEqual(draw.call_args.args[1], 2)
             self.assertEqual(play(.2, guest=True), [])
             self.assertIsNone(cars[0].neural.approved.exhibition.receipt())
+            self.assertEqual(play(.3), [])
+            self.assertEqual(count.call_count, 2)
             self.assertFalse(self.path.exists())
+
+    def test_every_exhibition_split_survives_kickoffs_without_approved_model_substitution(self):
+        cars, play = self.exhibition()
+        self.export(33, size=3)
+        with patch("neural_live.SystemRandom.randint", side_effect=range(7)) as draw:
+            for count in range(7):
+                now = 32 + count * 5
+                actual = play(now, phase=Phase.Kickoff)
+                draw.assert_called_with(0, 6)
+                self.assertEqual(draw.call_count, count + 1)
+                self.assertEqual(len(actual), count)
+                self.assertEqual(play(now + .1), actual)
+                self.assertEqual(play(now + .2, phase=Phase.Countdown), [])
+                self.assertEqual(play(now + 2, phase=Phase.Kickoff), actual)
+                self.assertEqual([bot.neural.model[0] for bot in cars if bot.drove_neural], [22] * count)
+                receipt = self.telemetry._queue.call_args.args[1]
+                self.assertEqual(receipt["generation"], 22 if count else None)
+                roster = receipt["exhibition"]["cars"]
+                self.assertEqual([c["number"] - 1 for c in roster if c["neural"]], actual)
+                self.assertEqual(play(now + 2.1, phase=Phase.Ended), [])
+            self.assertEqual(draw.call_count, 7)
 
     def test_exhibition_does_not_affect_normal_approved_seats(self):
         self.export(22)

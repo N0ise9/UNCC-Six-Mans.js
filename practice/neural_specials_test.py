@@ -46,7 +46,7 @@ class SpecialtyTests(unittest.TestCase):
 
     def test_verified_examples_exist(self):
         sim = Simulation(42)
-        for name, seed in zip(DEMOS, (75, 0, 4, 1, 3, 2), strict=True):
+        for name, seed in zip(DEMOS, (75, 0, 4, 1, 3, 2, 0, 1, 2), strict=True):
             slot, rng = seed % 2, Random(seed)
             drill = reset(sim, 1, slot, name, rng, 0.)
             before = sim.neural_frame(slot)
@@ -60,6 +60,11 @@ class SpecialtyTests(unittest.TestCase):
                     break
                 before = after
             self.assertTrue(ok, name)
+            if name.startswith("musty"):
+                self.assertTrue(drill.departed)
+                self.assertIsNotNone(drill.dodge)
+            if name == "ground_air":
+                self.assertEqual(drill.count, 2)
 
     def test_pace_a_real_bounce_dribble(self):
         sim = Simulation(42)
@@ -148,18 +153,25 @@ class SpecialtyTests(unittest.TestCase):
                 before = after
 
     def test_chain_requires_two_resets_with_dodge_and_separation(self):
-        for spend in (True, False):
+        for spend, native in ((True, True), (False, True), (True, False)):
             drill = _Special("chain_reset", 0)
             drill.flight = _Flight(0, "flip_reset")
             car = replace(self.first.me, pos=(0, 0, 650), grounded=False, roll=pi)
             before = replace(self.first, me=car, flip_available=False)
-            for i in range(5):
-                hit = i in (1, 4)
-                after = replace(before, time=(i + 1)/15, ball=(0, 0, 755 if hit else 870),
+            total = 0.
+            for i in range(6):
+                hit = i in (1, 5)
+                self.state.got_flip_reset = lambda: native or i < 5
+                z = 755 if hit else 825 if i == 4 else 870
+                after = replace(before, time=(i + 1)/15, ball=(0, 0, z),
                                 touched=hit, flip_available=hit)
-                _, ok = drill.step(self.sim, before, after, Controls(jump=spend and i == 2), False)
-                self.assertEqual(ok, spend and i == 4)
+                reward, ok = drill.step(self.sim, before, after, Controls(jump=spend and i == 2), False)
+                total += reward
+                self.assertEqual(ok, spend and native and i == 5)
+                if spend and i == 4:
+                    self.assertGreater(reward, 0.)
                 before = after
+            self.assertAlmostEqual(total, 1.2 if spend and native else .86 if spend else .46)
 
 
 if __name__ == "__main__":

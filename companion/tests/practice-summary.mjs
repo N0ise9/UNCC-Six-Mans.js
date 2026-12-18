@@ -103,6 +103,28 @@ test("neural reports project only counters and track the trainer independently o
   assert.equal(load().neural, null);
 });
 
+test("neural replay passes keep only aggregate training and evaluation counters", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(library) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, library });
+    const neural = practiceReader(root, pid => pid === 37)().neural;
+    assert.deepEqual(neural.assessment, neuralReport.assessment);
+    return neural.library;
+  }
+  const data = { phase: "learning", pass: 2, scanned: 123, trained: 45, held: 10, duplicates: 2,
+    unmatched: 1, invalid: 1, rows: 1234, pro: 1, ssl: 25, elite: 19, heldRows: 12, heldCorrect: 10,
+    heldControls: 23, eligible: 266709 };
+  for (const phase of ["starting", "learning", "retrying", "complete", "paused"]) {
+    assert.deepEqual(sample({ ...data, phase, cursor: "private", path: "secret" }), { ...data, phase });
+  }
+  for (const bad of [{ pass: 0 }, { phase: "invalid" }, { pro: -1 }, { heldCorrect: 24 }, { scanned: 54 },
+    { ssl: 26 }, { unmatched: 1.5 }, { eligible: "private" }, { rows: 2 ** 53 }, { heldRows: undefined }]) {
+    assert.equal(sample({ ...data, ...bad }), undefined);
+  }
+  assert.equal(sample(undefined), undefined);
+});
+
 test("movement forecasts expose only valid held-out counts for each sampled side", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
@@ -286,10 +308,15 @@ test("live exhibition assignments require six distinct Norms and expire with the
     cars: [...cars].reverse().map(car => ({ ...car, name: "private", id: 44 })) }),
     { updated: now, generation: null, exhibition });
   assert.deepEqual(sample(exhibition, 20), { updated: now, generation: 20, exhibition });
+  for (let count = 0; count <= 6; count++) {
+    const roster = { generation: 20, cars: cars.map((car, i) => ({ ...car, neural: i < count })) };
+    const generation = count ? 20 : null;
+    assert.deepEqual(sample(roster, generation), { updated: now, generation, exhibition: roster });
+  }
   assert.equal(sample(exhibition, 20, now - 5001), null);
   for (const generation of [0, "20", -1, 1.5]) assert.equal(sample({ generation, cars }), null);
   for (const field of [{ number: 2 }, { number: 0 }, { number: 7 }, { number: 1.5 },
-    { team: 1 }, { team: "0" }, { neural: false }, { neural: 1 }]) {
+    { team: 1 }, { team: "0" }, { neural: null }, { neural: 1 }]) {
     assert.equal(sample({ ...exhibition, cars: [{ ...cars[0], ...field }, ...cars.slice(1)] }), null);
   }
   for (const roster of [cars.slice(1), [...cars, cars[0]], [null, ...cars.slice(1)], null]) {

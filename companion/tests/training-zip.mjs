@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
 import { importProReplays } from "../../scripts/import-pro-replays.mjs";
+import { walkReplayFiles } from "../../scripts/practice-archives.mjs";
 import { zipReplays } from "../../scripts/training-zip.mjs";
 
 // Small ZIP64 fixtures use wide directory offsets and sizes even for short
@@ -61,6 +62,23 @@ function fixture(t, rows) {
   fs.writeFileSync(file, zip64(rows));
   return { file, root, entries: () => zipReplays(file, fs.statSync(file, { bigint: true })) };
 }
+
+test("neural replay passes resume at ZIP64 members and ignore trailing metadata", async t => {
+  const { root, file } = fixture(t, [
+    ["duels/a.replay", "first"], ["standard/b.replay", "second", false, true],
+    ["metadata.json", "ignored"],
+  ]);
+  const home = path.join(root, "bot"), drop = path.join(home, "Replay Training");
+  fs.mkdirSync(drop, { recursive: true });
+  fs.copyFileSync(file, path.join(drop, "games.zip"));
+  const walk = walkReplayFiles(home);
+  const { value } = await walk.next();
+  assert.equal(value.bytes.toString(), "first");
+  await walk.return();
+  const pending = await Array.fromAsync(walkReplayFiles(home, value.cursor));
+  assert.deepEqual(pending.map(row => row.bytes.toString()), ["second"]);
+  assert.equal(pending[0].cursor.entry, 2);
+});
 
 const id = "12345678-1234-4432-1234-567812345678";
 const player = id => ({ id: { platform: "steam", id }, rank: { id: "supersonic-legend" } });

@@ -280,7 +280,7 @@ function exhibitionRoster(data) {
     cars.push({ number: car.number, team: car.team, neural: car.neural });
   }
   if (new Set(cars.map(car => car.number)).size !== 6 ||
-      cars.filter(car => car.team === 0).length !== 3 || cars.filter(car => car.neural).length !== 3) return null;
+      cars.filter(car => car.team === 0).length !== 3) return null;
   return { generation: data.generation, cars: cars.sort((a, b) => a.number - b.number) };
 }
 
@@ -325,6 +325,16 @@ function gpuPractice(sample, keys) {
     if (Number.isFinite(ms) && ms >= 0 && ms <= Number.MAX_SAFE_INTEGER) metrics[key] = ms;
   }
   return metrics;
+}
+
+function libraryPass(data) {
+  const fields = ["pass", "scanned", "trained", "held", "duplicates", "unmatched", "invalid",
+    "rows", "pro", "ssl", "elite", "heldRows", "heldCorrect", "heldControls", "eligible"];
+  if (!record(data) || !["starting", "learning", "retrying", "complete", "paused"].includes(data.phase) ||
+      !fields.every(key => valid(data[key])) || data.pass < 1 ||
+      data.pro + data.ssl + data.elite !== data.trained || data.trained + data.held > data.scanned ||
+      data.heldCorrect > data.heldControls) return null;
+  return { phase: data.phase, ...counts(data, fields) };
 }
 
 function movementForecast(data) {
@@ -375,6 +385,7 @@ function neural(data) {
   const timing = neuralTiming(data.timing);
   const gpu = gpuPractice(data.gpuPractice, ["branches", "used", "batches"]);
   const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
+  const library = libraryPass(data.library);
   const intent = movementForecast(data.intent);
   const { trainingRevision, revisionStart } = data;
   const champions = {};
@@ -390,6 +401,7 @@ function neural(data) {
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
     ...(gpuTeam && { gpuTeam }),
+    ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),
     ...(valid(trainingRevision) && trainingRevision > 0 && { trainingRevision }),

@@ -69,6 +69,7 @@ class Examples:
         self.launch = np.zeros(capacity, dtype=np.bool_)
         self.kickoff = np.zeros(capacity, dtype=np.bool_)
         self.count = self.index = 0
+        self.specialists = {}
 
     def attempt(self, weights):
         rng = self.rng
@@ -197,7 +198,14 @@ class Examples:
                 strike = getattr(drill.task, "strike_at", None)
                 if strike is not None:
                     del path[round(strike * 15):]
+                if not path:
+                    return None
                 self._store(path)
+                # Retain one independently verified path per skill. A rare
+                # sequence would otherwise disappear as basic drills refill
+                # the ring. Never store attempts which only earned progress.
+                self.specialists[name] = (np.stack([np.concatenate((now, prior)) for now, prior, _ in path]),
+                                          np.asarray([y for _, _, y in path], dtype=np.int64))
                 return name
             if goal or after.me.demolished or drill.finished:
                 break
@@ -219,6 +227,13 @@ class Examples:
         if len(kickoffs) >= 40:
             ids[3::11] = self.rng.choices(kickoffs, k=len(ids[3::11]))
         x, y = self.x[ids], self.y[ids]
+        if len(self.specialists) >= 4:
+            # Preserve launch and kickoff slots. Give each available skill
+            # the same chance regardless of how long its demonstration is.
+            paths = self.rng.choices(list(self.specialists.values()), k=len(ids[6::11]))
+            for i, (states, targets) in zip(range(6, n, 11), paths, strict=True):
+                j = self.rng.randrange(len(states))
+                x[i], y[i] = states[j], targets[j]
         # Recorded clips omit clock, flip status and pad state. Present
         # successful behaviour with both input conventions so these missing
         # values cannot identify the source of all competent play.

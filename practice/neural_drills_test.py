@@ -4,6 +4,8 @@ from random import Random
 from unittest import TestCase
 from unittest.mock import patch
 
+import numpy as np
+
 from arena import Controls
 import neural_drills as drills
 from neural_examples import Examples
@@ -13,6 +15,30 @@ from simulation import Simulation
 
 
 class DrillTests(TestCase):
+    def test_every_drill_reaches_terminal_credit_in_every_mode(self):
+        weights = {"live": {}, "prior": {}, "timing": {}, "replays": {}}
+        shortened = set()
+        for size in (1, 2, 3):
+            arena = Arena(size, Random(42 + size), "mechanics")
+            for name in drills.MODULES:
+                with self.subTest(size=size, name=name):
+                    with patch.object(arena.schedule, "next", return_value=name):
+                        arena.reset(weights, [], [], {})
+                    for tick in range(90):
+                        reward, done, target = arena.act(Controls(throttle=1., jump=tick == 2, boost=tick < 10))
+                        self.assertTrue(np.isfinite(reward))
+                        self.assertEqual(target, [-1] * 8)
+                        if arena.drill.finished:
+                            self.assertTrue(done)
+                        if done:
+                            break
+                    self.assertTrue(done)
+                    self.assertEqual(arena.stats[f"drill_{name}_{size}"], 1)
+                    if tick < 89:
+                        shortened.add(drills.MODULES[name])
+        self.assertIn(drills.neural_freestyle, shortened)
+        self.assertIn(drills.neural_air, shortened)
+
     def test_guaranteed_coverage_without_displacing_core_episodes(self):
         rng = Random(5)
         self.assertEqual(len(drills.MODULES), 76)
@@ -100,8 +126,14 @@ class DrillTests(TestCase):
         with patch.object(drills.Attempt, "step", return_value=(.4, False)):
             self.assertIsNone(examples.specialist("wave_dash"))
         self.assertEqual(examples.count, 0)
+        self.assertFalse(examples.specialists)
         for name in ("wave_dash", "speed_flip", "half_flip", "flip_reset", "stall", "ground_dribble"):
             self.assertTrue(any(examples.specialist(name) for _ in range(15)), name)
         self.assertGreater(examples.count, 30)
         self.assertTrue((examples.y[:examples.count] >= 0).all())
         self.assertFalse(examples.kickoff.any() or examples.launch.any())
+        self.assertEqual(len(examples.specialists), 6)
+        examples.y.fill(-1)  # Simulate the original sequences leaving the ring.
+        _, targets = examples.sample(257)
+        self.assertTrue((targets[6::11] >= 0).all())
+        self.assertTrue((targets[::11] == -1).all())

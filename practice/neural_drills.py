@@ -58,11 +58,10 @@ class Attempt:
 
     @property
     def finished(self):
-        """Stop a focus attempt before unrelated play can dilute the result."""
-        name = getattr(self.task, "skill", None)
-        if name == "pass_play":
-            return self.task.success or self.task.failed
-        return name in FOCUS and self.task.closed
+        """End credit when the exercise has made its final decision."""
+        if hasattr(self.task, "closed"):
+            return self.task.closed
+        return self.task.success or self.task.failed
 
     def step(self, sim, before, after, command, done):
         if not self.active:

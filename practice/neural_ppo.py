@@ -162,11 +162,20 @@ def optimize(agent, optimizer, loss):
 
 
 def replay_loss(logits, targets, forecast, future):
-    # The policy sees predicted movement probabilities, never future labels.
-    # Preserve the original quarter-second velocity supervision separately.
-    motion = F.smooth_l1_loss(forecast[:, :9], future[:, :9])
-    intent = imitation_loss(forecast[:, 9:].reshape(-1, 5, 3), future[:, 9:].long())
-    return imitation_loss(logits, targets) + .4 * motion + .55 * intent
+    # Keep the original denominator of observed labels so a batch from
+    # just one source still receives that source's full discount.
+    if future.size(1) not in (14, 15):
+        raise ValueError("Expected 14 replay labels and an optional source weight")
+    weight = future[:, 14:15] if future.size(1) == 15 else 1.
+
+    def classification(scores, labels):
+        loss = F.cross_entropy(scores.reshape(-1, 3), labels.flatten(), ignore_index=-1, reduction="none")
+        return (loss.view_as(labels) * weight).sum() / (labels >= 0).sum().clamp_min(1)
+
+    controls = classification(logits, targets)
+    motion = (F.smooth_l1_loss(forecast[:, :9], future[:, :9], reduction="none") * weight).mean()
+    intent = classification(forecast[:, 9:], future[:, 9:14].long())
+    return controls + .4 * motion + .55 * intent
 
 
 @torch.inference_mode()
@@ -198,9 +207,10 @@ def intent_accuracy(agent, data, device):
 
 def warm_start(agent, optimizer, data, rng, device, check, batches=48):
     count = 0
+    sample = data.training_sample if hasattr(type(data), "training_sample") else data.sample
     for _ in range(batches):
         check()
-        samples = data.sample(256, rng)
+        samples = sample(256, rng)
         if samples is None:
             break
         x, targets, future = (torch.as_tensor(a, device=device) for a in samples)
@@ -313,7 +323,7 @@ class CudaGradients(_GradientGraph):
 
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
-          practice=None, gradients=None, examples=None):
+          practice=None, gradients=None, examples=None, library=None):
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     if isinstance(rollout, Experience):
@@ -328,7 +338,10 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     demos = examples.sample(64 * batches) if examples is not None else None
     if demos is not None:
         paths, controls = (torch.as_tensor(a, device=device) for a in demos)
-    samples = data.sample(128 * batches, rng)
+    sample = data.training_sample if hasattr(type(data), "training_sample") else data.sample
+    samples = sample(128 * batches, rng)
+    if library is not None:
+        samples = library.mix(samples, 128 * batches)
     if samples is not None:
         replay, targets, future = (torch.as_tensor(a, device=device) for a in samples)
     verified_count = 0
@@ -358,7 +371,7 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
                 inputs = torch.cat((inputs, paths[rows]))
                 teachers = torch.cat((teachers, controls[rows]))
             labels = prediction = None
-            if samples is not None:
+            if samples is not None and imitated < len(replay):
                 rows = slice(imitated, imitated + 128)
                 inputs = torch.cat((inputs, replay[rows]))
                 labels, prediction = targets[rows], future[rows]
