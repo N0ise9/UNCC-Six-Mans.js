@@ -99,8 +99,8 @@ class Practice:
         if self.rows is not None:
             # Compare the same two axes under a common throttle, with no
             # jumps or slides. Neither policy's live game is modified.
-            controls = actor(torch.from_numpy(self.rows))[0].argmax(-1)
-            self.baseline = (2 * controls[:, 1] + controls[:, 6]).numpy()
+            controls = actor.action_logits(torch.as_tensor(self.rows, device="cuda")).argmax(-1)
+            self.baseline = (2 * controls[:, 1] + controls[:, 6]).cpu().numpy()
             self.search.begin(self.rows, self.window * .93)
 
     def finish(self, rollout, elapsed):

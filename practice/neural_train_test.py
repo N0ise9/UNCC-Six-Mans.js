@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 import numpy as np
@@ -86,6 +86,27 @@ class TrainingTests(TestCase):
         with self.assertRaises((OSError, EOFError, RuntimeError)):
             trainer.generation()
         self.assertEqual(trainer.checkpoint.read_bytes(), saved)
+
+    @skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_cuda_owner_prepares_searches_during_remote_rollouts(self):
+        trainer = Trainer(self.home, "cuda", lambda: False, fields=6, horizon=12, workers=2)
+        self.addCleanup(trainer.rollouts.close)
+        trainer.counts["calibrated"] = 2
+        trainer.seeded = True
+        self.assertIsNone(trainer.rollouts.local)
+        with patch.object(trainer, "prepare_searches", wraps=trainer.prepare_searches) as prepare:
+            trainer.generation()
+            trainer.generation()
+            self.assertEqual(prepare.call_count, 2)
+        self.assertEqual(len(trainer.rollouts.children), 2)
+        self.assertTrue(all(p.is_alive() for p, _ in trainer.rollouts.children))
+        self.assertEqual(trainer.counts["steps"], 144)
+        self.assertGreater(trainer.counts["updates"], 0)
+        self.assertTrue(trainer.search_enabled)
+        if trainer.practice is not None:  # Optional below 2 GiB of free VRAM.
+            self.assertGreater(trainer.counts["searches"], 0)
+        self.assertEqual(trainer.counts["updates"], int(next(iter(trainer.optimizer.state.values()))["step"]))
+        self.assertTrue(all(torch.isfinite(p).all() for p in trainer.agent.parameters()))
 
     def test_balances_cars_and_bounds_memory_and_parallelism(self):
         self.assertEqual(partition(12, 4), [[1, 2, 3]] * 4)

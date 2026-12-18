@@ -24,6 +24,25 @@ def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
     return result
 
 
+def device_advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
+    """Parallel backward credit scan over time, independently for every seat."""
+    live = (~terminals).to(values.dtype) * gamma
+    following = torch.cat((values[1:], bootstrap.unsqueeze(0)))
+    trace = torch.addcmul(rewards - values, live, following)
+    # Each block maps the remaining credit to trace + carry * remaining.
+    # Join adjacent blocks, doubling their span. A reset anywhere in the
+    # first block zeroes its carry, cutting off the second block entirely.
+    carry = live[:-1] * decay
+    span = 1
+    while span < len(trace):
+        joined = torch.addcmul(trace[:-span], carry, trace[span:])
+        trace = torch.cat((joined, trace[-span:]))
+        if 2 * span < len(trace):
+            carry = carry[:-span] * carry[span:]
+        span *= 2
+    return trace
+
+
 @dataclass
 class Rollout:
     states: np.ndarray
@@ -34,8 +53,37 @@ class Rollout:
     teacher: np.ndarray
 
 
+@dataclass
+class Experience:
+    """Raw decisions while the trainer still owns the unchanged policy."""
+    states: np.ndarray
+    actions: np.ndarray
+    logits: np.ndarray
+    rewards: np.ndarray
+    terminals: np.ndarray
+    teacher: np.ndarray
+    last: np.ndarray
+
+    @torch.no_grad()
+    def targets(self, agent, x, actions):
+        # Use the exact sampling logits even if CPU and CUDA matmuls differ.
+        logits = torch.as_tensor(self.logits, device=x.device)
+        old = logits.log_softmax(-1).gather(-1, actions.unsqueeze(-1)).squeeze(-1).sum(-1)
+        # No optimizer step is allowed between sampling and this batched
+        # critic pass. Bootstrap each field from its own final observation.
+        last = torch.as_tensor(self.last, device=x.device)
+        states = torch.cat((x, last))
+        values = agent.value(agent.trunk(states)).squeeze(-1)
+        seats = len(last)
+        rewards = torch.as_tensor(self.rewards, device=x.device).view(-1, seats)
+        done = torch.as_tensor(self.terminals, device=x.device).view_as(rewards)
+        adv = device_advantages(rewards, values[:-seats].view_as(rewards), done, values[-seats:]).flatten()
+        std, mean = torch.std_mean(adv, correction=0)
+        return old, adv + values[:-seats], (adv - mean) / (std + 1e-6)
+
+
 @torch.inference_mode()
-def collect(agent, arenas, horizon, reset, check):
+def collect(agent, arenas, horizon, reset, check, noise=None):
     """One immutable policy for the entire rollout, including all parallel fields."""
     history = []
     seats = sum(arena.learner_count for arena in arenas)
@@ -47,12 +95,19 @@ def collect(agent, arenas, horizon, reset, check):
         if tick % 8 == 0:
             check()
         states = observe_all()
-        logits, values, _ = agent(torch.from_numpy(states))
-        # One batched forward pass per worker. The same immutable actor
-        # controls every learner, but each seat samples independently.
-        log = F.log_softmax(logits, dim=-1)
-        actions = (log - torch.empty_like(log).exponential_().log_()).argmax(-1)
-        old_logp = log.gather(-1, actions.unsqueeze(-1)).squeeze(-1).sum(-1)
+        if noise is not None:
+            # Subtracting logsumexp cannot change the argmax. The trainer
+            # drew independent log-exponentials for every seat and tick.
+            logits = agent.action_logits(torch.from_numpy(states)).numpy()
+            actions = (logits - noise[tick]).argmax(-1)
+            record = (logits,)
+        else:
+            logits, values, _ = agent(torch.from_numpy(states))
+            log = F.log_softmax(logits, dim=-1)
+            sampled = (log - torch.empty_like(log).exponential_().log_()).argmax(-1)
+            old_logp = log.gather(-1, sampled.unsqueeze(-1)).squeeze(-1).sum(-1)
+            actions = sampled.numpy()
+            record = old_logp.numpy(), values.numpy()
         controls = [commands(a) for a in actions.tolist()]
         rewards, done, teachers = [], [], []
         for arena in arenas:
@@ -65,7 +120,10 @@ def collect(agent, arenas, horizon, reset, check):
             teachers.extend(targets)
             if terminal:
                 reset(arena)
-        history.append((states, actions.numpy(), old_logp.numpy(), values.numpy(), rewards, done, teachers))
+        history.append((states, actions, *record, rewards, done, teachers))
+    if noise is not None:
+        states, actions, logits, rewards, done, teacher = map(np.concatenate, zip(*history))
+        return Experience(states, actions, logits, rewards.astype(np.float32), done, teacher, observe_all())
     last = torch.from_numpy(observe_all())
     _, bootstrap, _ = agent(last)
     states, actions, logp, values, rewards, done, teacher = map(np.concatenate, zip(*history))
@@ -79,11 +137,15 @@ def combine(batches, horizon):
     """Rejoin independent fields in time-major order. Normalize only once."""
     def join(name):
         rows = [getattr(batch, name) for batch in batches]
+        if name == "last":
+            return np.concatenate(rows)
         if len(rows) == 1:
             return rows[0]
         grid = [row.reshape(horizon, -1, *row.shape[1:]) for row in rows]
         return np.concatenate(grid, axis=1).reshape(-1, *rows[0].shape[1:])
 
+    if isinstance(batches[0], Experience):
+        return Experience(*(join(field.name) for field in fields(Experience)))
     result = Rollout(*(join(field.name) for field in fields(Rollout)))
     adv = result.advantage
     result.advantage = (adv - adv.mean()) / (adv.std() + 1e-6)
@@ -182,13 +244,13 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
         loss = loss + weights[1] * expert
     if verified is not None:
         # A bounded auxiliary loss only. Never replace on-policy actions,
-        # old probabilities, returns or advantages.
-        weight = .04 * min(1., len(verified) / 12)
-        loss = loss + weight * imitation_loss(policy[-len(verified):], verified)
+        # old probabilities, returns or advantages. The weight counts the
+        # actual verified rows, excluding any ignored CUDA padding.
+        loss = loss + weights[2] * imitation_loss(policy[-len(verified):], verified)
     return loss, drift
 
 
-class CudaGradients:
+class _GradientGraph:
     """Capture repeated fixed-size gradient work. Keep optimizer decisions outside."""
     def __init__(self, agent):
         self.agent = agent
@@ -230,8 +292,8 @@ class CudaGradients:
         else:
             for dst, src in zip(self.inputs, inputs, strict=True):
                 dst.copy_(src)
-            # Variable-sized supervision may have used eager backward since
-            # the previous replay. Restore the captured output buffers.
+            # Another graph or an eager update may have replaced these
+            # gradients since the previous replay. Restore the output buffers.
             for param, grad in zip(self.agent.parameters(), self.grads, strict=True):
                 param.grad = grad
         self.graph.replay()
@@ -241,11 +303,24 @@ class CudaGradients:
         return drift
 
 
+class CudaGradients(_GradientGraph):
+    """Keep the ordinary and verified minibatches in separate fixed graphs."""
+    VERIFIED_ROWS = 20  # Up to 16 ground and four team proposals per generation.
+
+    def __init__(self, agent):
+        super().__init__(agent)
+        self.verified = _GradientGraph(agent)
+
+
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
           practice=None, gradients=None, examples=None):
-    x, action, old, returns, adv, teacher = (torch.as_tensor(a, device=device) for a in
-                                            (rollout.states, rollout.actions, rollout.old_logp,
-                                             rollout.returns, rollout.advantage, rollout.teacher))
+    x, action, teacher = (torch.as_tensor(a, device=device) for a in
+                          (rollout.states, rollout.actions, rollout.teacher))
+    if isinstance(rollout, Experience):
+        old, returns, adv = rollout.targets(agent, x, action)
+    else:
+        old, returns, adv = (torch.as_tensor(a, device=device) for a in
+                             (rollout.old_logp, rollout.returns, rollout.advantage))
     steps = imitated = 0
     # Upload replay rows in one batch. LayerNorm acts per example, so
     # simulated and recorded observations can share one forward pass.
@@ -256,13 +331,24 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     samples = data.sample(128 * batches, rng)
     if samples is not None:
         replay, targets, future = (torch.as_tensor(a, device=device) for a in samples)
+    verified_count = 0
     if practice is not None:
         approaches, verified = (torch.as_tensor(a, device=device) for a in practice)
+        verified_count = len(verified)
+        if len(approaches) != verified_count:
+            raise ValueError("Each verified approach needs one target")
+        if gradients is not None and 0 < verified_count < gradients.VERIFIED_ROWS:
+            # LayerNorm is per row. Ignore all controls for the extra rows so
+            # neither the imitation numerator nor its denominator changes.
+            padding = (0, 0, 0, gradients.VERIFIED_ROWS - verified_count)
+            approaches = F.pad(approaches, padding)
+            verified = F.pad(verified, padding, value=-1)
     # Keep rare human mechanics and reliable steering in the mix even
     # after thousands of generations of noisy exploration.
     teacher_weight = max(.16, .22 / (1 + generation / 150))
     replay_weight = max(.08, .18 / (1 + generation / 500))
-    weights = torch.tensor((teacher_weight, replay_weight), device=device)
+    verified_weight = .04 * min(1., verified_count / 12)
+    weights = torch.tensor((teacher_weight, replay_weight, verified_weight), device=device)
     for _ in range(epochs):
         for index, ids in enumerate(torch.randperm(len(x), device=device).split(minibatch)):
             check()
@@ -276,17 +362,21 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
                 rows = slice(imitated, imitated + 128)
                 inputs = torch.cat((inputs, replay[rows]))
                 labels, prediction = targets[rows], future[rows]
-            teach = practice is not None and index == 0
+            teach = verified_count > 0 and index == 0
             if teach:
                 inputs = torch.cat((inputs, approaches))
             batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teachers, labels, prediction, weights)
+            if teach:
+                batch += (verified,)
             drift = None
-            if (gradients is not None and not gradients.disabled and not teach
-                    and len(ids) == 256 and labels is not None and len(labels) == 128):
-                drift = gradients.run(batch)
+            if (gradients is not None and len(ids) == 256 and labels is not None and len(labels) == 128
+                    and (not teach or verified_count <= gradients.VERIFIED_ROWS)):
+                graph = gradients.verified if teach else gradients
+                if not graph.disabled:
+                    drift = graph.run(batch)
             captured = drift is not None
             if not captured:
-                loss, drift = objective(agent, *batch, verified if teach else None)
+                loss, drift = objective(agent, *batch)
             # Stop the update if this rollout has become too stale.
             if steps and drift > .045:
                 return steps, imitated

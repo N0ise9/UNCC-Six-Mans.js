@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 from neural_features import observe
-from neural_team_gpu import (BATCH, ROOTS, STEPS, WORLDS, TeamSearch, eligible, metrics, noise,
+from neural_team_gpu import (BATCH, ROOTS, STEPS, WORLDS, TeamSearch, _rank, eligible, metrics, noise,
                              select, simulate)
 from simulation import Simulation
 
@@ -22,6 +22,15 @@ def starts():
                 samples.append(np.tile(observe(sim.neural_frame(seat)), 2))
     rows = np.stack(samples)
     return rows[eligible(rows)]
+
+
+def reference_rank(scores, baseline):
+    """Independent NumPy implementation of the paired advantage criteria."""
+    gain = scores - scores[np.arange(len(scores)), baseline, None, :]
+    robust = .65 * gain.mean(-1) + .35 * np.quantile(gain, .25, axis=-1)
+    robust[(gain > .01).mean(-1) < .62] = -np.inf
+    robust[~np.isfinite(scores).all(axis=(1, 2))] = -np.inf
+    return np.stack((robust.max(-1), robust.argmax(-1)), axis=1)
 
 
 class TeamGPUTests(TestCase):
@@ -72,6 +81,24 @@ class TeamGPUTests(TestCase):
         checker.verify.side_effect = [False] * 3
         self.assertIsNone(select(rows, scores, np.full(6, 2), checker))
 
+    def test_rank_matches_paired_quantile_and_rejects_unreliable_worlds(self):
+        rng = np.random.default_rng(15)
+        scores = rng.normal(size=(ROOTS, 6, WORLDS)).astype(np.float32)
+        baseline = rng.integers(0, 6, ROOTS)
+        scores += rng.normal(size=(ROOTS, 6, 1))
+        scores[:4], baseline[:4] = 0., 2
+        scores[0, 3, :39] = 1.
+        scores[1, 3, :40] = 1.
+        scores[2, 0, 0] = np.nan
+        scores[2, 1] = 1.
+        scores[3, 4:] = np.arange(1, WORLDS + 1)
+        expected = reference_rank(scores, baseline)
+        self.assertTrue(np.isneginf(expected[[0, 2], 0]).all())
+        self.assertEqual(expected[[1, 3], 1].tolist(), [3, 4])
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            actual = _rank(torch.from_numpy(scores).to(device), torch.from_numpy(baseline).to(device))
+            np.testing.assert_allclose(actual.cpu().numpy(), expected, atol=1e-6, rtol=1e-5)
+
     @skipUnless(torch.cuda.is_available(), "CUDA unavailable")
     def test_actual_cuda_team_rollouts_match_cpu_and_refresh(self):
         batch = np.resize(self.rows, (ROOTS, self.rows.shape[1]))
@@ -93,6 +120,12 @@ class TeamGPUTests(TestCase):
             b = search.finish()
             self.assertFalse(np.array_equal(a, b))
             self.assertTrue(np.isfinite(b).all())
+            for baseline in (np.arange(ROOTS) % 6, np.full(ROOTS, 3)):
+                search.begin(batch, baseline)
+                ranked = search.finish()
+                self.assertEqual(ranked.shape, (ROOTS, 2))
+                expected = reference_rank(search.scores.cpu().numpy(), baseline)
+                np.testing.assert_allclose(ranked, expected, atol=1e-6, rtol=1e-5)
         counts = Counter(team_worlds=BATCH, team_gpu_steps=BATCH*STEPS)
         self.assertEqual(metrics(counts, None)["steps"], BATCH*STEPS)
         self.assertFalse(metrics(counts, None)["active"])

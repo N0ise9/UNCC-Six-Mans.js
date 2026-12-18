@@ -64,6 +64,10 @@ class Agent(nn.Module):
         policy = self.actor(torch.cat((hidden, context), -1))
         return policy.view(-1, 8, 3) + self.prior, self.value(hidden).squeeze(-1), future
 
+    def action_logits(self, x):
+        # Traced rollout actors can drop the unused critic and replay outputs.
+        return self.forward(x)[0]
+
 
 def log_probs(logits, actions):
     log = F.log_softmax(logits, -1)
@@ -95,7 +99,7 @@ class NeuralTeam:
                 previous = last = current
             self.history[frame.me.id] = (last, current)
             rows.append(np.concatenate((current, previous)))
-        logits, _, _ = self.agent(torch.from_numpy(np.stack(rows)))
+        logits = self.agent.action_logits(torch.from_numpy(np.stack(rows)))
         return [commands(a) for a in logits.argmax(-1).tolist()]
 
 

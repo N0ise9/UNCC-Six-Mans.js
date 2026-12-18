@@ -161,7 +161,7 @@ class Trainer:
         self.seeded = False
         self.data = ReplayData(home / "neural-replays.json")
         self.context = None
-        self.rollouts = Rollouts(fields, workers)
+        self.rollouts = Rollouts(fields, workers, device)
         self.publish("warming")
 
     def publish(self, phase):
@@ -264,6 +264,26 @@ class Trainer:
             else:
                 self.approved_modes[key] = gen
 
+    def prepare_searches(self):
+        """Run on the CUDA owner while workers use the same policy on CPU."""
+        if self.team_enabled:
+            try:
+                if self.team_practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
+                    self.team_practice = TeamPractice()
+                if self.team_practice:
+                    self.team_practice.begin(self.agent, self.data)
+            except (RuntimeError, MemoryError) as error:
+                self.disable_team_search(error)
+        if self.search_enabled:
+            try:
+                if self.practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
+                    self.practice = Practice()
+                if self.practice:
+                    self.practice.begin(self.agent, self.data)
+            except (RuntimeError, MemoryError) as error:
+                self.disable_search(error)
+        self.check()
+
     def generation(self):
         self.check()
         started = perf_counter()
@@ -295,36 +315,31 @@ class Trainer:
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
         levels.update(neural_drills.levels(self.counts))
         self.actor.load_state_dict(self.agent.state_dict())
-        if self.team_enabled:
-            try:
-                if self.team_practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
-                    self.team_practice = TeamPractice()
-                if self.team_practice:
-                    self.team_practice.begin(self.actor, self.data)
-            except (RuntimeError, MemoryError) as error:
-                self.disable_team_search(error)
-        if self.search_enabled:
-            try:
-                if self.practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
-                    self.practice = Practice()
-                if self.practice:
-                    self.practice.begin(self.actor, self.data)
-            except (RuntimeError, MemoryError) as error:
-                self.disable_search(error)
-        self.check()
-        start = perf_counter()
-        rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes, self.check)
-        collected = perf_counter()
         tactics, worlds = None, 0
+        search_start = start = perf_counter()
+
+        def prepare():
+            nonlocal search_start, tactics, worlds
+            self.prepare_searches()
+            search_start = perf_counter()
+            if self.team_practice:
+                try:
+                    tactics, worlds = self.team_practice.finish()
+                except (RuntimeError, MemoryError) as error:
+                    self.disable_team_search(error)
+
+        rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes,
+                                           self.check, prepare=prepare)
+        collected = perf_counter()
         if self.team_practice:
             try:
-                tactics, worlds = self.team_practice.finish(rollout)
+                self.team_practice.remember(rollout.states)
             except (RuntimeError, MemoryError) as error:
                 self.disable_team_search(error)
         examples, searches = None, 0
         if self.practice:
             try:
-                examples, searches = self.practice.finish(rollout, (collected - start) * 1000)
+                examples, searches = self.practice.finish(rollout, (collected - search_start) * 1000)
             except (RuntimeError, MemoryError) as error:
                 self.disable_search(error)
         verified_ground = len(examples[0]) if examples is not None else 0

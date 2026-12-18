@@ -116,7 +116,11 @@ class GroundSearchTests(TestCase):
             self.assertEqual(learn(agent, optimizer, batch, data, Random(19), 8, "cpu", lambda: None,
                                    epochs=1, practice=examples), (1, 128))
             return agent.actor.bias.grad.clone()
-        self.assertLess(run((x, targets))[5], run(None)[5])
+        without = run(None)
+        self.assertLess(run((x, targets))[5], without[5])
+        torch.testing.assert_close(run((x[:0], targets[:0])), without)
+        with self.assertRaisesRegex(ValueError, "one target"):
+            run((x, targets[:1]))
         for before, after in zip(initial, vars(batch).values(), strict=True):
             np.testing.assert_array_equal(before, after)
 
@@ -130,7 +134,7 @@ class GroundSearchTests(TestCase):
         graph = CudaGradients(fast)
         optimizers = [torch.optim.Adam(model.parameters(), lr=2e-5, fused=True) for model in (eager, fast)]
         data = Mock()
-        for generation in (123, 321):
+        for generation, count in ((123, 0), (124, 1), (125, 20), (126, 4), (127, 21), (321, 5)):
             x = rng.normal(size=(768, INPUTS)).astype(np.float32)
             action = torch.zeros(768, 8, dtype=torch.int64, device="cuda")
             with torch.no_grad():
@@ -140,7 +144,10 @@ class GroundSearchTests(TestCase):
                             rng.normal(size=768).astype(np.float32), np.ones((768, 8), np.int64))
             future = np.concatenate((rng.normal(size=(768, 9)), rng.integers(-1, 3, (768, 5))), axis=1)
             data.sample.return_value = (x, np.zeros((768, 8), np.int64), future.astype(np.float32))
-            practice = (x[:5], np.zeros((5, 8), np.int64))
+            labels = np.full((count, 8), -1, np.int64)
+            labels[:, 1] = 2
+            labels[1::2, 6] = 1
+            practice = (x[:count], labels)
             demos = Mock() if generation == 321 else None
             if demos:
                 demos.sample.return_value = (x[:384], np.ones((384, 8), np.int64))
@@ -150,6 +157,18 @@ class GroundSearchTests(TestCase):
                                        lambda: None, epochs=2, practice=practice, gradients=capture,
                                        examples=demos), (6, 768))
             self.assertIsNotNone(graph.graph)
+            if count == 0:
+                self.assertIsNone(graph.verified.graph)
+            elif count == 1:
+                verified_graph = graph.verified.graph
+                self.assertIsNotNone(verified_graph)
+            elif demos is None:
+                # A larger-than-budget set uses eager updates without
+                # discarding or resizing the verified graph.
+                self.assertIs(graph.verified.graph, verified_graph)
+            else:
+                self.assertIsNotNone(graph.verified.graph)
+                self.assertIsNot(graph.verified.graph, verified_graph)
             for regular, accelerated in zip(eager.parameters(), fast.parameters(), strict=True):
                 torch.testing.assert_close(regular, accelerated, atol=1e-6, rtol=1e-5)
 

@@ -158,6 +158,24 @@ def simulate(rows, variation):
              + .23*cover - .26*crowd/STEPS - .002*(initial - tank[..., :1]))
     return torch.where(result != 0, 5*result, value).squeeze(-1)
 
+
+def _rank(scores, baseline):
+    """Compare each action to the actor in the same perturbed worlds."""
+    reference = scores.gather(1, baseline[:, None, None].expand(-1, 1, scores.size(-1)))
+    gain = scores - reference
+    # Fixed indices let the CUDA graph compute the interpolated lower quartile
+    # without torch.quantile synchronizing the stream to check its arguments.
+    worlds = scores.size(-1)
+    lower, remainder = divmod(worlds - 1, 4)
+    ordered = gain.sort(dim=-1).values
+    quartile = torch.lerp(ordered[..., lower], ordered[..., lower + int(remainder > 0)], remainder / 4)
+    robust = .65 * gain.mean(-1) + .35 * quartile
+    reliable = (gain > .01).sum(-1) >= .62 * worlds
+    valid = torch.isfinite(scores).all(dim=(-2, -1))
+    margin, choices = robust.masked_fill(~(reliable & valid[:, None]), -torch.inf).max(-1)
+    return torch.stack((margin, choices), dim=-1)
+
+
 class TeamSearch:
     """Replay the same physics graph with fresh states and paired noise each time."""
     def __init__(self):
@@ -166,20 +184,27 @@ class TeamSearch:
         self.start = torch.cuda.Event(enable_timing=True)
         self.end = torch.cuda.Event(enable_timing=True)
         self.input = torch.zeros((ROOTS, INPUTS), device="cuda")
+        self.baseline = torch.zeros(ROOTS, dtype=torch.long, device="cuda")
         self.stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.stream):
             self.run()
         self.stream.synchronize()
         with torch.cuda.graph(self.graph, stream=self.stream):
-            self.scores = self.run()
+            self.scores, self.ranked = self.run()
         self.ms = 0.
 
     def run(self):
-        return simulate(self.input, noise(ROOTS, WORLDS, self.input.device))
+        scores = simulate(self.input, noise(ROOTS, WORLDS, self.input.device))
+        return scores, _rank(scores, self.baseline)
 
-    def begin(self, rows):
+    def begin(self, rows, baseline=None):
         with torch.cuda.stream(self.stream):
             self.input.copy_(torch.from_numpy(rows))
+            # Raw scores remain available for physics diagnostics. Training
+            # downloads only one margin and action per start.
+            self.output = self.scores if baseline is None else self.ranked
+            if baseline is not None:
+                self.baseline.copy_(torch.from_numpy(baseline))
             self.start.record()
             self.graph.replay()
             self.end.record()
@@ -187,24 +212,23 @@ class TeamSearch:
     def finish(self):
         self.end.synchronize()
         self.ms = self.start.elapsed_time(self.end)
-        return self.scores.cpu().numpy()
+        return self.output.cpu().numpy()
 
 
 def select(rows, scores, baseline, verifier, limit=4):
     """Require a robust paired advantage and a separate full-physics win."""
-    gain = scores - scores[np.arange(len(rows)), baseline, None, :]
-    # Compare each proposal with the current action in exactly the same
-    # worlds. Discard advantages that depend on one lucky collision.
-    robust = .65 * gain.mean(-1) + .35 * np.quantile(gain, .25, axis=-1)
-    robust[(gain > .01).mean(-1) < .62] = -np.inf
-    choices = robust.argmax(-1)
-    margin = robust.max(-1)
+    ranked = _rank(torch.as_tensor(scores), torch.as_tensor(baseline, dtype=torch.long))
+    return _verify(rows, ranked.numpy(), baseline, verifier, limit)
+
+
+def _verify(rows, ranked, baseline, verifier, limit=4):
+    margin, choices = ranked.T
     tested = set()
     x, y = [], []
     for i in np.argsort(-margin):
         if len(tested) >= limit:
             break
-        if not np.isfinite(scores[i]).all() or margin[i] < .04:
+        if not np.isfinite(margin[i]) or margin[i] < .04:
             continue
         key = rows[i, 9:26].tobytes()
         if key in tested:
@@ -258,7 +282,7 @@ class TeamPractice:
         if not pool:
             return
         x = np.stack(pool)
-        actions = actor(torch.from_numpy(x))[0].argmax(-1).numpy()
+        actions = actor.action_logits(torch.as_tensor(x, device="cuda")).argmax(-1).cpu().numpy()
         valid = (actions[:, 0] == 2) & (actions[:, 5] == 0) & (actions[:, 7] == 0)
         groups = [np.flatnonzero(valid & (x[:, 4] == f)).tolist() for f in (.5, 1.)]
         groups = [g for g in groups if g]
@@ -272,13 +296,12 @@ class TeamPractice:
                 ids.extend(self.rng.choices(group, k=remaining - len(group)))
         self.rows = x[ids]
         self.baseline = 2*actions[ids, 1] + actions[ids, 6]
-        self.search.begin(self.rows)
+        self.search.begin(self.rows, self.baseline)
 
-    def finish(self, rollout):
-        self.remember(rollout.states)
+    def finish(self):
         if self.rows is None:
             return None, 0
-        return select(self.rows, self.search.finish(), self.baseline, self.check), BATCH
+        return _verify(self.rows, self.search.finish(), self.baseline, self.check), BATCH
 
 
 def metrics(counts, team):

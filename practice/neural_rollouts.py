@@ -1,5 +1,6 @@
 """Persistent CPU fields. One trainer owns the GPU, optimizer and snapshots."""
 from collections import Counter
+from copy import deepcopy
 from functools import partial
 import multiprocessing
 from random import Random
@@ -8,6 +9,7 @@ from time import monotonic
 import psutil
 import torch
 
+from neural_features import INPUTS
 from neural_model import Agent, NeuralTeam
 from neural_play import Arena
 from neural_ppo import collect, combine
@@ -66,6 +68,24 @@ def restore(agent, weights):
     return agent.eval()
 
 
+def rollout_actor():
+    """Compile only the latency-sensitive CPU work, leaving weights mutable."""
+    actor = Agent().eval()
+    try:
+        return torch.jit.trace_module(actor, {"action_logits": torch.zeros(2, INPUTS)}, check_trace=False)
+    except (AttributeError, RuntimeError):
+        # The eager policy has the same interface on builds without tracing.
+        return actor
+
+
+def exploration(groups, lanes, horizon, device):
+    """One independent draw per action, shared with workers in a single transfer."""
+    sizes = [sum(n if lane in ("matches", "situations") else 1 for n, lane in zip(group, row, strict=True))
+             for group, row in zip(groups, lanes, strict=True)]
+    noise = torch.empty((sum(sizes), horizon, 8, 3), device=device).exponential_().log_().cpu()
+    return [part.transpose(0, 1).numpy() for part in noise.split(sizes)]
+
+
 class Fields:
     def __init__(self, sizes, lanes=None):
         if lanes is None:
@@ -73,10 +93,12 @@ class Fields:
             lanes = curriculum([sizes])[0]
         self.arenas = [Arena(size, Random(), lane=lane) for size, lane in zip(sizes, lanes, strict=True)]
 
-    def run(self, actor, horizon, levels, context, scenes, check):
+    def run(self, actor, horizon, levels, context, scenes, check, noise=None):
         if context is not None:
             self.teacher, pool = context
-            self.opponents = [partial(NeuralTeam, restore(Agent(), weights)) for weights in pool]
+            # A game can outlive a trainer snapshot. Every opponent keeps
+            # its own frozen weights, including across pool refreshes.
+            self.opponents = [partial(NeuralTeam, restore(deepcopy(actor), weights)) for weights in pool]
         if scenes is not None:
             self.scenes = scenes
 
@@ -86,7 +108,7 @@ class Fields:
         for arena in self.arenas:
             if arena.frame is None:
                 reset(arena)
-        batch = collect(actor, self.arenas, horizon, reset, check)
+        batch = collect(actor, self.arenas, horizon, reset, check, noise)
         counts = Counter()
         for arena in self.arenas:
             counts.update(arena.stats)
@@ -94,12 +116,13 @@ class Fields:
         return batch, counts
 
 
-def _worker(channel, sizes, lanes, cancelled):
+def _worker(channel, sizes, lanes, cancelled, batched):
     if psutil.WINDOWS:
         psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    fields, actor = Fields(sizes, lanes), Agent()
+    fields = Fields(sizes, lanes)
+    actor = rollout_actor() if batched else Agent()
 
     def check():
         if cancelled.is_set():
@@ -108,9 +131,9 @@ def _worker(channel, sizes, lanes, cancelled):
     try:
         channel.send(None)
         while not cancelled.is_set():
-            weights, options = channel.recv()
+            weights, options, noise = channel.recv()
             check()
-            result = fields.run(restore(actor, weights), *options, check)
+            result = fields.run(restore(actor, weights), *options, check, noise)
             channel.send(result)
     except (EOFError, BrokenPipeError, InterruptedError):
         pass
@@ -120,19 +143,24 @@ def _worker(channel, sizes, lanes, cancelled):
 
 class Rollouts:
     """Each pipe owns a fixed group of fields, including in-progress games."""
-    def __init__(self, fields, workers):
+    def __init__(self, fields, workers, device="cpu"):
         self.groups = partition(fields, workers)
         self.lanes = curriculum(self.groups)
-        self.local = Fields(self.groups[0], self.lanes[0])
+        # Leave the CUDA owner free to launch searches and verify proposals
+        # while all field groups are advancing. Keep one-process mode local.
+        self.device = device
+        self.local = None if device == "cuda" and workers > 1 else Fields(self.groups[0], self.lanes[0])
         self.children = []
         self.context = self.scenes = None
         self.process = multiprocessing.get_context("spawn")
         self.cancelled = self.process.Event() if workers > 1 else None
 
     def start(self, check):
-        for group, lanes in zip(self.groups[1:], self.lanes[1:], strict=True):
+        offset = int(self.local is not None)
+        for group, lanes in zip(self.groups[offset:], self.lanes[offset:], strict=True):
             channel, remote = self.process.Pipe()
-            child = self.process.Process(target=_worker, args=(remote, group, lanes, self.cancelled), daemon=True)
+            args = remote, group, lanes, self.cancelled, self.device == "cuda"
+            child = self.process.Process(target=_worker, args=args, daemon=True)
             child.start()
             remote.close()
             self.children.append((child, channel))
@@ -148,19 +176,26 @@ class Rollouts:
                 raise RuntimeError("Neural simulation worker stopped responding")
         return channel.recv()
 
-    def run(self, actor, horizon, levels, context, scenes, check):
+    def run(self, actor, horizon, levels, context, scenes, check, prepare=None):
         if len(self.groups) > 1 and not self.children:
             self.start(check)
         # Reuse the last teacher, opponent pool and scene bank until they
         # change. Send a fresh immutable policy for every generation.
         options = (horizon, levels, context if context is not self.context else None,
                    scenes if scenes is not self.scenes else None)
+        noise = (exploration(self.groups, self.lanes, horizon, self.device) if self.device == "cuda"
+                 else [None] * len(self.groups))
         if self.children:
             weights = arrays(actor.state_dict())
-            for _, channel in self.children:
-                channel.send((weights, options))
-        batch, stats = self.local.run(actor, *options, check)
-        batches = [batch]
+            offset = int(self.local is not None)
+            for (_, channel), draws in zip(self.children, noise[offset:], strict=True):
+                channel.send((weights, options, draws))
+        if prepare is not None:
+            prepare()
+        batches, stats = [], Counter()
+        if self.local is not None:
+            batch, stats = self.local.run(actor, *options, check, noise[0])
+            batches.append(batch)
         for child, channel in self.children:
             extra, counts = self.receive(child, channel, check)
             batches.append(extra)
