@@ -18,7 +18,8 @@ def driver(skill, drill, frame, tick):
         return max(-1., min(1., 2.8 * angle - .2 * me.angular[2]))
 
     if skill == "demo":
-        return Controls(1., boost=True)
+        target = min((c for c in frame.others if c.team != me.team), key=lambda c: dist(c.pos, me.pos))
+        return Controls(1., steer(target.pos[0], target.pos[1] + .25 * target.vel[1]), boost=True)
     if skill == "avoid_demo":
         return Controls(.35, jump=7 <= tick <= 10)
     if skill == "fake":
@@ -38,13 +39,13 @@ def driver(skill, drill, frame, tick):
 
 
 class AwarenessTests(unittest.TestCase):
-    def play(self, sim, slot, skill, level, idle=False):
+    def play(self, sim, slot, skill, level, override=None):
         rng = Random(5)
         drill = reset(sim, len(sim._cars) // 2, slot, skill, rng, level)
         total = 0.
         for tick in range(90):
             before = sim.frame(slot)
-            command = Controls() if idle else driver(skill, drill, before, tick)
+            command = override or driver(skill, drill, before, tick)
             controls = [Controls()] * len(sim._cars)
             controls[slot] = command
             original = controls.copy()
@@ -69,12 +70,13 @@ class AwarenessTests(unittest.TestCase):
                     with self.subTest(size=size, slot=slot, skill=skill):
                         self.assertTrue(self.play(sim, slot, skill, 0.))
 
-    def test_idle_never_succeeds(self):
+    def test_unresponsive_controls_never_succeed(self):
         sim = Simulation(3)
         for level in (0., .5, 1.):
             for skill in SKILLS:
-                with self.subTest(level=level, skill=skill):
-                    self.assertFalse(self.play(sim, 1, skill, level, idle=True))
+                for fixed in (Controls(), Controls(1.), Controls(1., boost=True), Controls(1., jump=True)):
+                    with self.subTest(level=level, skill=skill, controls=fixed):
+                        self.assertFalse(self.play(sim, 1, skill, level, fixed))
 
     def test_demolition_by_ally_excluded_and_callback_released(self):
         sim = Simulation(7, 2)
@@ -85,7 +87,7 @@ class AwarenessTests(unittest.TestCase):
         ally.set_state(start)
         sim._observe()
         for tick in range(30):
-            controls = [Controls(), Controls(), Controls(1., boost=True), Controls()]
+            controls = [Controls(), Controls(), driver("demo", drill, sim.frame(2), tick), Controls()]
             before = sim.frame(0)
             drill.override(sim, controls, tick)
             sim.step_neural(*controls)

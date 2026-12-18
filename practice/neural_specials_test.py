@@ -37,20 +37,50 @@ class SpecialtyTests(unittest.TestCase):
         self.assertLessEqual(successes, 1)
         return bool(successes)
 
-    def test_real_physics(self):
+    def test_previously_pre_aligned_shots_fail_without_aiming(self):
         sim = Simulation(42)
         for skill in ("chip_shoot", "wall_pinch", "ceiling_pinch", "ground_pinch"):
             with self.subTest(skill=skill):
-                self.assertTrue(self.drive(sim, 1, skill, 0., 17, 0))
-        self.assertTrue(self.drive(sim, 0, "redirect", 0., 0, 4))
+                self.assertFalse(self.drive(sim, 1, skill, 0., 17, 0))
+        self.assertFalse(self.drive(sim, 0, "redirect", 0., 0, 4))
+
+    def test_mirrored_aim_and_release_not_just_a_tap_or_wiggle(self):
+        sim = Simulation(42)
+        for name, seed in zip(("chip_shoot", "wall_pinch", "ceiling_pinch", "ground_pinch", "redirect"),
+                              (0, 1, 3, 2, 4)):
+            for mistake in ("reverse", "tap", "wiggle"):
+                rng = Random(seed)
+                slot = seed % 2
+                sim.fresh_cars()
+                task = reset(sim, 1, slot, name, rng, 0.)
+                before = sim.neural_frame(slot)
+                for i, proposed in enumerate(demonstration(name, before, rng)):
+                    action = replace(proposed, yaw=-proposed.yaw, steer=-proposed.steer)
+                    if mistake == "tap":
+                        action = Controls(roll=int(i == 0), throttle=int(i == 0))
+                    elif mistake == "wiggle":
+                        turn = 1 if i % 2 else -1
+                        action = Controls(throttle=1, yaw=turn, steer=turn)
+                    actions = [Controls(), Controls()]
+                    actions[slot] = action
+                    done = sim.step_neural(*actions)
+                    after = sim.neural_frame(slot)
+                    _, ok = task.step(sim, before, after, action, done)
+                    self.assertFalse(ok, (name, mistake))
+                    if done or task.closed:
+                        break
+                    before = after
 
     def test_verified_examples_exist(self):
         sim = Simulation(42)
-        for name, seed in zip(DEMOS, (75, 0, 4, 1, 3, 2, 0, 1, 2), strict=True):
+        for name, seed in zip(DEMOS, (75, 0, 4, 1, 3, 2, 0, 2, 4, 20, 20), strict=True):
             slot, rng = seed % 2, Random(seed)
+            sim.fresh_cars()
             drill = reset(sim, 1, slot, name, rng, 0.)
             before = sim.neural_frame(slot)
             for action in demonstration(name, before, rng):
+                if callable(action):
+                    action = action(before)
                 commands = [Controls(), Controls()]
                 commands[slot] = action
                 done = sim.step_neural(*commands)
@@ -65,6 +95,20 @@ class SpecialtyTests(unittest.TestCase):
                 self.assertIsNotNone(drill.dodge)
             if name == "ground_air":
                 self.assertEqual(drill.count, 2)
+            if name == "chain_reset":
+                self.assertEqual(drill.count, 2)
+                self.assertIsNotNone(drill.dodge)
+                self.assertTrue(sim._cars[slot].get_state().got_flip_reset())
+            if name == "kuxir":
+                self.assertLess(drill.strike_at, after.time)
+                self.assertEqual(after.scores[slot % 2], 1)
+
+    def test_chain_and_kuxir_demonstrations_reach_specialist_training(self):
+        from neural_examples import Examples
+        examples = Examples(78)
+        for name in ("kuxir", "chain_reset"):
+            self.assertTrue(any(examples.specialist(name) for _ in range(64)), name)
+            self.assertTrue(examples.specialists.get(name))
 
     def test_pace_a_real_bounce_dribble(self):
         sim = Simulation(42)
@@ -145,10 +189,11 @@ class SpecialtyTests(unittest.TestCase):
             for i, (height, hit) in enumerate(((107, False), (144, True), (240, False),
                                                (299, True), (358, False), (428, True))):
                 gap = 120 if hit or (i == 4 and not separated) else 225
-                car = replace(before.me, grounded=i < 2, pos=(0, i * 100 - gap, height - 90))
+                car = replace(before.me, grounded=i < 2, pos=(0, i * 100 - gap, height - 90),
+                              boost=70 - i, pitch=.5 if i >= 2 else 0.)
                 after = replace(before, me=car, ball=(0, i * 100, height), velocity=(0, 840, 330),
                                 touched=hit, time=(i + 1)/15)
-                _, ok = drill.step(self.sim, before, after, Controls(boost=True), False)
+                _, ok = drill.step(self.sim, before, after, Controls(boost=True, jump=i == 2), False)
                 self.assertEqual(ok, separated and i == 5)
                 before = after
 
@@ -156,16 +201,18 @@ class SpecialtyTests(unittest.TestCase):
         for spend, native in ((True, True), (False, True), (True, False)):
             drill = _Special("chain_reset", 0)
             drill.flight = _Flight(0, "flip_reset")
-            car = replace(self.first.me, pos=(0, 0, 650), grounded=False, roll=pi)
+            car = replace(self.first.me, pos=(0, 0, 650), grounded=False, roll=2.)
             before = replace(self.first, me=car, flip_available=False)
             total = 0.
             for i in range(6):
                 hit = i in (1, 5)
                 self.state.got_flip_reset = lambda: native or i < 5
-                z = 755 if hit else 825 if i == 4 else 870
-                after = replace(before, time=(i + 1)/15, ball=(0, 0, z),
+                z = 755 if hit else 825 if i == 4 else 850
+                car = replace(car, roll=2. if i in (2, 3) else pi)
+                after = replace(before, me=car, time=(i + 1)/15, ball=(0, 0, z),
                                 touched=hit, flip_available=hit)
-                reward, ok = drill.step(self.sim, before, after, Controls(jump=spend and i == 2), False)
+                command = Controls(jump=spend and i == 2, roll=int(i in (0, 4)))
+                reward, ok = drill.step(self.sim, before, after, command, False)
                 total += reward
                 self.assertEqual(ok, spend and native and i == 5)
                 if spend and i == 4:

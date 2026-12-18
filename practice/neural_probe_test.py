@@ -40,10 +40,12 @@ class ProbeTests(unittest.TestCase):
 
     def test_terminal_contact_in_actual_run_skill_loop(self):
         play = trials._play
-        self.probe.play = lambda *args: iter([(4, False, [True, False, False, True])])
+        self.probe.play = lambda *args, **kw: iter([(4, False, [True, False, False, True])])
         with (patch.object(trials, "Simulation", return_value=self.sim), patch.object(trials, "reset_skill"),
               patch.object(trials, "_play", self.probe.watch)):
-            self.assertTrue(trials.run_skill(2, 1, 3, "ground", self.probe, None))
+            # The diagnostic records a contact even if the trial has no
+            # evidence of steering or a clean, uncontested shot.
+            self.assertFalse(trials.run_skill(2, 1, 3, "ground", self.probe, None))
         self.assertIs(play, trials._play)
         self.assertEqual(self.rows, Counter(first=1, touch=1, first_shot=1))
 

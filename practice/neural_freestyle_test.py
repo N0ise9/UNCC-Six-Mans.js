@@ -16,6 +16,8 @@ class FreestyleTests(TestCase):
         self.sim = Simulation(61)
 
     def run_trick(self, name, slot, seed, action=None):
+        if name in STAGED:
+            self.sim.fresh_cars()
         drill = Attempt(reset(self.sim, 1, slot, name, Random(seed), 0.))
         frame = self.sim.neural_frame(slot)
         path = demonstration(name, frame, Random(seed)) if action is None else []
@@ -54,7 +56,7 @@ class FreestyleTests(TestCase):
             "horse_dash": [jump, tilt] + [forward] * 15,
             "hel_jump": [jump] + [tilt] * 3 + [forward] * 16,
             "lix_jump": [forward] * 10,
-            "shuffle": [Controls(throttle=1, roll=1)] * 12,
+            "shuffle": [Controls(throttle=1, roll=1, steer=-1)] * 12,
             "ceiling_musty_double": [tilt] * 8 + [forward] * 22,
             "sonic_flip": [forward] * 7 + [jump, forward, Controls(throttle=1, jump=True, pitch=-1)] + [forward] * 20,
         }
@@ -135,6 +137,29 @@ class FreestyleTests(TestCase):
     def test_straight_driving_cannot_complete_tricks(self):
         for name in SKILLS:
             self.assertFalse(self.run_trick(name, 0, 4, Controls(throttle=1.)), name)
+
+    def test_passive_bounce_roll_tap_and_driving_on_the_edge_are_not_completions(self):
+        for name in ("pogo", "pancake", "two_wheel_drift", "turtle", "ceiling_musty_double"):
+            for seed in (0, 2, 7):
+                self.sim.fresh_cars()
+                task = reset(self.sim, 1, 0, name, Random(seed), 0.)
+                before = self.sim.neural_frame(0)
+                path = demonstration(name, before, Random(seed))
+                for i in range(50):
+                    action = Controls(roll=int(not i), throttle=int(not i))
+                    if name == "two_wheel_drift":
+                        action = path[0]  # never straighten out to drive away
+                    elif name == "ceiling_musty_double":
+                        action = path[i] if i < 13 else Controls()
+                    elif name == "turtle":
+                        action = Controls(boost=True)
+                    done = self.sim.step_neural(action, Controls())
+                    after = self.sim.neural_frame(0)
+                    _, ok = task.step(self.sim, before, after, action, done)
+                    self.assertFalse(ok, (name, seed))
+                    if done or task.closed:
+                        break
+                    before = after
 
     def test_regular_dodge_and_neutral_jump_are_not_stalls(self):
         for move in (Controls(jump=True), Controls(jump=True, yaw=1., roll=1.)):

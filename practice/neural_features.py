@@ -13,11 +13,39 @@ CHANNELS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handb
 LEGACY_WIDTH = 9 + 10 + 6 * 19 + 8
 V2_WIDTH = LEGACY_WIDTH + 24
 V3_WIDTH = V2_WIDTH + 32
-WIDTH = V3_WIDTH + 27
+V4_WIDTH = V3_WIDTH + 27
+WIDTH = V4_WIDTH + 32
 INPUTS = 2 * WIDTH
-VERSION = 4
-FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, VERSION: WIDTH}
-_EMPTY = (0.,) * (WIDTH - V3_WIDTH)
+VERSION = 5
+FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, VERSION: WIDTH}
+_EMPTY = (0.,) * (V4_WIDTH - V3_WIDTH)
+
+# Two one-hot fields identify a practice family and a task within that family.
+# Stable positions are part of the model format. No outcome, drill seed or
+# difficulty is exposed. Match play and ordinary replay observations use zeros.
+_OBJECTIVES = (
+    ("ground", "aerial", "wall", "recovery", "defense", "kickoff"),
+    ("control", "ground_dribble", "pacing", "catch", "bounce_dribble", "ground_air"),
+    ("speed", "pathing", "positioning", "car_control", "powerslide"),
+    ("boost", "boost_steal", "small_pads"),
+    ("air_control", "air_dribble", "fast_aerial", "reverse_aerial", "air_roll_shot"),
+    ("flick", "flick_45", "flick_90", "delayed_flick", "musty_wall", "musty_ceiling"),
+    ("wave_dash", "speed_flip", "half_flip", "diagonal_flip", "dodge", "double_jump"),
+    ("trajectory", "backboard", "double_touch", "triple_touch", "quad_touch", "ceiling_musty_double"),
+    ("direction", "placement", "power_shot", "flip_shot", "hook_shot", "chip_shoot", "doomsee"),
+    ("save", "reaction", "low_boost_save", "squishy_save", "corner_clear", "backboard_clear"),
+    ("fake", "demo", "avoid_demo", "challenge", "fake_challenge", "air_bump"),
+    ("pass_play", "joint_pass", "receive_pass", "support_pass", "redirect"),
+    ("flip_reset", "chain_reset", "ceiling_shot", "wall_shot"),
+    ("wall_pinch", "ceiling_pinch", "ground_pinch", "kuxir", "pancake"),
+    ("shuffle", "horse_dash", "hel_jump", "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump"),
+)
+OBJECTIVES = {name: (V4_WIDTH + group, V4_WIDTH + 16 + index)
+              for group, names in enumerate(_OBJECTIVES) for index, name in enumerate(names)}
+
+
+def pass_role(drill, slot):
+    return "joint_pass" if slot == drill.slot else "receive_pass" if slot == drill.outlet else "support_pass"
 _HORIZON = .5
 # Five other-car slots follow the learner. Use the current frame's final
 # two flags in each 19-value slot, in teammate then rival order.
@@ -117,9 +145,10 @@ def _controls(command):
 
 class History:
     """One car's causal context. Record only actions from completed decisions."""
-    __slots__ = ("frames", "jump", "fresh")
+    __slots__ = ("frames", "jump", "fresh", "objective")
 
-    def __init__(self):
+    def __init__(self, objective=None):
+        self.objective = OBJECTIVES[objective] if objective else ()
         self.frames = deque(maxlen=10)
         self.jump = 0.
         self.fresh = True
@@ -146,6 +175,8 @@ class History:
             elapsed = abs(self.jump) if self.jump * held > 0 else 0.
             self.jump = held * min(_HORIZON, elapsed + (now - last.time))
             result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON))
+        for index in self.objective:
+            result[index] = 1.
         frames.append(frame)
         return result
 
@@ -222,6 +253,7 @@ def observe(frame: Frame, *, past=None, controls=None):
         data.extend(change(me.pos, past.me.pos, 2300 * _HORIZON))
         data.extend(change(me.vel, past.me.vel, 4600))
         data.extend(progress)
+    data.extend((0.,) * (WIDTH - V4_WIDTH))
     return np.asarray(data, dtype=np.float32)
 
 

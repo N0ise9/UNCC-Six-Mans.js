@@ -87,13 +87,13 @@ class CreditTests(TestCase):
             field = self.field("fundamentals")
             field.skill = "defense"
             field.ticks = field.length - 2
-            value = field.value
-            with patch("neural_play.skill_success", return_value=success):
+            field.trial.success = success
+            with patch.object(field.trial, "step"):
                 first, done, _ = field.act(Controls())
                 self.assertFalse(done)
                 second, done, _ = field.act(Controls())
             self.assertTrue(done)
-            self.assertAlmostEqual(first + value + .995 * second, .9 if success else -.995 * .18)
+            self.assertAlmostEqual(first + .995 * second, .9 if success else -.995 * .18)
             self.assertEqual(field.stats["defense_won"], int(success))
 
 
@@ -116,7 +116,7 @@ class ExampleTests(TestCase):
     def test_only_successful_controls_survive_and_masking_preserves_history(self):
         examples = Examples(42, capacity=32)
         self.assertIsNone(examples.sample(4))
-        with patch("neural_examples.skill_success", return_value=False):
+        with patch("neural_trials.skill_success", return_value=False):
             self.assertIsNone(examples.attempt(TEACHER))
             self.assertEqual(examples.count, 0)
         for _ in range(35):

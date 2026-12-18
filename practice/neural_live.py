@@ -33,7 +33,10 @@ def driver_path(path):
 
 def _preferred(path):
     current = driver_path(path)
-    return current if current.exists() else path
+    if current.exists():
+        return current
+    prior = path.with_suffix(".v4.npz")
+    return prior if prior.exists() else path
 
 
 def controller_files(folder, shape, self_play=False):
@@ -82,15 +85,16 @@ def load_approved(path, size=None):
     # Validate the embedded team size even if someone renamed a valid export.
     # The trainer supplies it explicitly while verifying a temporary file.
     named_size = next((n for n, name in MODE_FILES.items()
-                       if path.name in (name, driver_path(path.with_name(name)).name)), None)
+                       if path.name in (name, driver_path(path.with_name(name)).name,
+                                        path.with_name(name).with_suffix(".v4.npz").name)), None)
     if size is None:
         size = named_size
     elif type(size) is not int or size not in MODE_FILES or named_size not in (None, size):
         raise ValueError("Invalid controller mode")
     shapes = SHAPES if size is None else {**SHAPES, "size": ()}
     with path.open("rb") as file:
-        raw = file.read(800_001)
-    if not 0 < len(raw) <= 800_000:
+        raw = file.read(900_001)
+    if not 0 < len(raw) <= 900_000:
         raise ValueError("Invalid controller size")
     weights = {}
     projections = {}
@@ -272,10 +276,11 @@ def team_shape(cars):
 class NeuralSeat:
     """One 15 Hz input history per assigned car. Hold its last command between decisions."""
 
-    def __init__(self, live):
+    def __init__(self, live, objective=None):
         if not hasattr(live, "approved"):
             live.approved = Approved(live)
         self.approved = live.approved
+        self.objective = objective
         self.model = self.size = self.shape = None
         self.preview = False
         self.boundary = True
@@ -285,7 +290,7 @@ class NeuralSeat:
     def reset(self, boundary=False):
         self.boundary |= boundary
         self.history = self.controls = self.due = None
-        self.memory = History()
+        self.memory = History(self.objective)
         self.touched = False
 
     def step(self, frame, player_id=None):

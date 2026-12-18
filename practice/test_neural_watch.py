@@ -77,7 +77,7 @@ class WatchTests(TestCase):
                 self.assertEqual(watch._training_level(skill, 2, self.folder, Random(0)),
                                  (Random(0).uniform(0., .2), {}))
 
-    def test_same_start_changes_outcome_with_the_selected_export(self):
+    def test_same_start_changes_motion_but_unsteered_ground_shots_do_not_pass(self):
         self.export("exhibition.npz", 17)
         self.export("approved-1.npz", 8, throttle=0, size=np.int64(1))
         preview = self.run_drill("ground", 1)
@@ -85,8 +85,11 @@ class WatchTests(TestCase):
         approved = self.run_drill("ground", 1)
         self.assertEqual(preview["frames"][0], approved["frames"][0])
         self.assertEqual(preview["frames"][0], watch.setup("ground", 1, seed=44, level=0.))
-        self.assertEqual((preview["preview"], preview["generation"], preview["success"]), (True, 17, True))
+        self.assertEqual((preview["preview"], preview["generation"], preview["success"]), (True, 17, False))
         self.assertEqual((approved["preview"], approved["generation"], approved["success"]), (False, 8, False))
+        for clip, throttle in ((preview, 1.), (approved, -1.)):
+            self.assertEqual([a["t"] for a in clip["inputs"]], [f["t"] for f in clip["frames"][:-1:4]])
+            self.assertTrue(all(a["throttle"] == throttle and not a["steer"] for a in clip["inputs"]))
         self.assertGreater(preview["frames"][4]["cars"][0]["v"][1], approved["frames"][4]["cars"][0]["v"][1])
 
     def test_advanced_and_joint_drills_end_at_training_decisions_without_writes(self):
@@ -95,13 +98,11 @@ class WatchTests(TestCase):
         files = {p: p.read_bytes() for p in self.folder.iterdir()}
         for skill, size in (("direction", 2), ("joint_pass", 3)):
             clip = self.run_drill(skill, size)
-            self.assertTrue(clip["success"])
+            self.assertFalse(clip["success"], "A constant throttle controller cannot demonstrate this mechanic")
             self.assertFalse(clip["preview"])
             self.assertEqual(clip["duration"], clip["frames"][-1]["t"])
-            self.assertLess(clip["duration"], 5.)
-            self.assertTrue(any(f["cars"][0]["touched"] for f in clip["frames"]))
-            if skill == "joint_pass":
-                self.assertTrue(any(f["cars"][2]["touched"] for f in clip["frames"]))
+            self.assertLessEqual(clip["duration"], 5. if skill == "joint_pass" else 6.)
+            self.assertGreater(clip["duration"], 0.)
             for tick, frame in enumerate(clip["frames"]):
                 self.assertEqual(frame["t"], tick / 60)
             self.assertEqual(json.loads(json.dumps(clip, allow_nan=False)), clip)
@@ -109,9 +110,9 @@ class WatchTests(TestCase):
 
     def test_recording_uses_the_same_physics_and_contact_intervals_as_training(self):
         watched, trained = (watch._start("ground", 1, 44, 0.)[0] for _ in range(2))
-        actions = [Controls(throttle=1.), Controls()]
         frames = []
-        for _ in range(15):
+        for tick in range(15):
+            actions = [Controls(throttle=1., steer=-1. if tick < 3 else 0.), Controls()]
             self.assertEqual(watch._advance(watched, actions, frames), trained.step_neural(*actions))
             for seat in (0, 1):
                 self.assertEqual(watched.neural_frame(seat), trained.neural_frame(seat))

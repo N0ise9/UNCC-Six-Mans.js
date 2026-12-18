@@ -66,6 +66,7 @@ class MovementTests(unittest.TestCase):
                 ("speed_flip", lambda i, c: replace(c, pitch=0.) if i > 2 else c),
                 ("half_flip", lambda i, c: replace(c, pitch=0.) if i > 2 else c),
                 ("half_flip", lambda i, c: replace(c, jump=i == 0)),
+                ("wave_dash", lambda i, c: replace(c, pitch=min(0, c.pitch))),
                 ("wave_dash", lambda i, c: Controls(jump=i == 1, pitch=-1 if i == 1 else 0)),
                 ("air_control", lambda i, c: replace(c, roll=0.))):
             with self.subTest(name=name):

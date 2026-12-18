@@ -42,9 +42,21 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 7
+TRAINING_REVISION = 8
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
+
+
+def mechanics_revision(counts):
+    """Retain historical counts without using pre-v8 wins to set difficulty."""
+    if counts.get("mechanics_revision", 0) >= 8:
+        return
+    core = {*SKILLS, *(s + "_won" for s in SKILLS)}
+    for key in tuple(counts):
+        if key in core or key.startswith(("drill_", "practice_", "cycle_", "level_", "joint_", "verified_")):
+            counts["legacy7_" + key] = counts.pop(key)
+    counts["mechanics_revision"] = 8
+    counts["mechanics_start"] = counts["generation"] + 1
 
 
 def report_file(path):
@@ -164,6 +176,7 @@ class Trainer:
             self.counts.update(saved["counts"])
             if self.counts["generation"] != saved["generation"]:
                 raise ValueError("Invalid neural training checkpoint")
+        mechanics_revision(self.counts)
         if self.counts["revision"] != TRAINING_REVISION:
             self.counts["revision"] = TRAINING_REVISION
             self.counts["revision_start"] = self.counts["generation"] + 1
@@ -260,11 +273,14 @@ class Trainer:
         # Demonstrations use separate starts and never inflate the policy's
         # drill counters. Keep most of the ring for general driving and recovery.
         if refill or self.counts["generation"] % 3 == 1:
-            for _ in range(12 if refill else 1):
+            # Seed every available specialist when the scoring rules change.
+            # Unverified earlier sequences cannot teach the new objectives.
+            empty = refill and not self.examples.specialists
+            for _ in range(len(neural_drills.SPECIALISTS) if empty else 12 if refill else 1):
                 self.check()
                 name = neural_drills.SPECIALISTS[self.counts["proposals"] % len(neural_drills.SPECIALISTS)]
                 self.counts["proposals"] += 1
-                if self.examples.specialist(name):
+                if any(self.examples.specialist(name) for _ in range(5 if empty else 1)):
                     self.counts["demonstrated"] += 1
                     self.counts["verified_" + name] += 1
         # Additional verified examples, independent of the full specialist rotation.

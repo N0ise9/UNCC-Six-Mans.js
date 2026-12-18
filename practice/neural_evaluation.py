@@ -126,7 +126,7 @@ def _begin(home, root):
     champion = root / "champion.pt"
     if progress.exists():
         state = _read(progress)
-        if (state.get("version") not in (1, 2) or state["testing"] != _digest(testing)
+        if (state.get("version") not in (1, 2, 3) or state["testing"] != _digest(testing)
                 or state["context"] != _digest(context)):
             raise ValueError("Evaluation inputs changed while paused")
         candidate, policy = _checkpoint(testing)
@@ -152,7 +152,7 @@ def _begin(home, root):
             return None
         save_tensors(testing, candidate)
         save_snapshot(context, {"teacher": frozen_teacher(), "starts": _starts(home, generation)})
-        state = {"version": 2, "generation": generation, "testing": _digest(testing), "incumbents": incumbents,
+        state = {"version": 3, "generation": generation, "testing": _digest(testing), "incumbents": incumbents,
                  "context": _digest(context), "incumbent": _digest(champion), "games": [], "skills": []}
         save_snapshot(progress, state)
     frozen = _read(context)
@@ -161,7 +161,7 @@ def _begin(home, root):
 
 def _validate(state):
     games, skills = state["games"], state["skills"]
-    if (type(state["version"]) is not int or state["version"] not in (1, 2)
+    if (type(state["version"]) is not int or state["version"] not in (1, 2, 3)
             or type(state["generation"]) is not int or state["generation"] < 1
             or not isinstance(games, list) or len(games) > len(_schedule(state))
             or any(not isinstance(score, list) or len(score) != 2
@@ -341,7 +341,8 @@ def assess(home, stop=lambda: False):
             seed = _seed(generation, size, skill, index)
             rng = Random(_seed(generation, size, skill + "-opposition", index))
             hit = run_skill(size, seed, index % (2 * size), skill, teams[size][new],
-                            opponents[rng.choice(RIVALS)], difficulty=rng.uniform(.1, 1.), stop=cancelled)
+                             opponents[rng.choice(RIVALS)], difficulty=rng.uniform(.1, 1.), stop=cancelled,
+                             legacy=state["version"] < 3)
             skills.append(hit)
             if len(skills) % 8 == 0:
                 publish()

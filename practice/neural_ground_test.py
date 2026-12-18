@@ -11,37 +11,24 @@ import neural_ground as ground
 from simulation import Simulation
 
 
-def drive(i, drill):
-    name = drill.skill
-    turn = -drill.side * drill.start.me.direction
-    if name in ground.FLICKS:
-        return Controls(throttle=int(i % 5 == 0), jump=i in (7, 11), pitch=-1 if 7 <= i <= 11 else 0)
-    if name == "ground_dribble":
-        return Controls(throttle=int(i % 2 == 0))
-    if name == "pacing":
-        return Controls(throttle=-1 if i < 3 else 1)
-    if name == "pathing":
-        return Controls(throttle=1., steer=turn if i == 0 else 0.)
-    if name in ("powerslide", "car_control"):
-        release, counter, handbrake = (7, 3, 12) if name == "powerslide" else (6, 0, 2)
-        steer = turn if i < release else -turn if i < release + counter else 0
-        return Controls(throttle=1., steer=steer, handbrake=i < handbrake, boost=i >= release)
-    return Controls(throttle=1., boost=name in ("speed", "placement", "direction"))
-
-
 class GroundTests(TestCase):
     def setUp(self):
         self.sim = Simulation(412)
 
-    def attempt(self, name, seed, slot=0, controls=drive):
+    def attempt(self, name, seed, slot=0, controls=None, demonstration=None):
         sim = self.sim
-        drill = ground.reset(sim, 1, slot, name, Random(seed), 0.)
+        rng = Random(seed)
+        drill = ground.reset(sim, 1, slot, name, rng, 0.)
         before = sim.neural_frame(slot)
+        plan = ground.demonstration(demonstration or name, before, rng) if controls is None else None
         total = 0.
         success = False
-        for i in range(90):
+        for i in range(len(plan) if plan else 90):
             actions = [Controls(), Controls()]
-            actions[slot] = controls(i, drill)
+            if plan:
+                actions[slot] = plan[i](before) if callable(plan[i]) else plan[i]
+            else:
+                actions[slot] = controls(i, drill)
             done = sim.step_neural(*actions) or i == 89
             frame = sim.neural_frame(slot)
             bonus, ok = drill.step(sim, before, frame, actions[slot], done)
@@ -63,12 +50,12 @@ class GroundTests(TestCase):
                 if name in ground.FLICKS[1:]:
                     continue
                 with self.subTest(slot=slot, name=name):
-                    self.assertTrue(any(self.attempt(name, n, slot) for n in (2, 0, 1, 4, 9)))
+                    self.assertTrue(any(self.attempt(name, n, slot) for n in range(16)))
 
     def test_plain_flick_is_not_a_delayed_or_angled_one(self):
         for variant in ground.FLICKS[1:]:
             for n in (0, 2, 3):
-                self.assertFalse(self.attempt(variant, n))
+                self.assertFalse(self.attempt(variant, n, demonstration="flick"))
 
     def test_specialist_flicks_need_a_real_launch_after_the_turn_or_delay(self):
         for name in ground.FLICKS[1:]:
@@ -114,12 +101,13 @@ class GroundTests(TestCase):
             self.assertTrue(any(examples.specialist(name) for _ in range(15)), name)
             self.assertGreater(examples.count, 0)
 
-    def test_holding_boost_cannot_win_conservation_and_idle_does_not_score(self):
+    def test_unsteered_drives_and_launch_pulses_cannot_substitute_for_a_mechanic(self):
         for seed in (1, 2):
             for name in ground.SKILLS:
-                self.assertFalse(self.attempt(name, seed, controls=lambda *_: Controls()), name)
-            self.assertFalse(self.attempt("boost", seed, controls=lambda *_: Controls(throttle=1., boost=True)))
-            self.assertFalse(self.attempt("pacing", seed, controls=lambda *_: Controls(throttle=1.)))
+                for policy in (lambda *_: Controls(), lambda *_: Controls(throttle=1.),
+                               lambda *_: Controls(throttle=1., boost=True),
+                               lambda i, _: Controls(throttle=int(i < 2))):
+                    self.assertFalse(self.attempt(name, seed, controls=policy), name)
 
     def test_focus_demonstrations_are_reachable_and_end_on_success(self):
         for slot in (0, 1):
@@ -151,10 +139,10 @@ class GroundTests(TestCase):
             drill = ground.reset(self.sim, 1, 0, "boost", Random(0), 0.)
             before = drill.start
             for i in range(24):
-                command = Controls(throttle=1, boost=i < burst)
+                command = Controls(throttle=1, boost=i < burst, steer=-int(i < 2))
                 fuel = before.me.boost - (20 / 9 if command.boost else 0) + (12 if i == 2 else 0)
                 x, y, z = before.me.pos
-                car = replace(before.me, pos=(x, y + 78, z), boost=fuel)
+                car = replace(before.me, pos=(x, y + 78, z), boost=fuel, angular=(0, 0, -int(i < 2)))
                 after = replace(before, time=(i + 1) / 15, me=car, touched=i == 23, velocity=(0, 900, 0))
                 _, won = drill.step(self.sim, before, after, command, False)
                 self.assertGreater(car.boost, 18)
@@ -176,7 +164,7 @@ class GroundTests(TestCase):
         for i in range(65):
             x, y, z = before.me.pos
             car = replace(before.me, pos=(x, y + 50, z), vel=(0, 750, 0))
-            after = replace(before, me=car, time=(i + 1) / 15, touched=i in (0, 37),
+            after = replace(before, me=car, time=(i + 1) / 15, touched=i in (0, 37, 50),
                             ball=(x, y + 80, 93 if i == 11 else 150), velocity=(0, 750, 0))
             # Let the first ball settle on the hood before the first throttle input.
             _, won = task.step(self.sim, before, after, Controls(throttle=int(i % 2)), False)

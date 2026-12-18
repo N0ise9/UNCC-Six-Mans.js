@@ -10,11 +10,11 @@ import neural_joint
 import neural_tactics
 from arena import Controls
 from neural_coordination import owns_ball
-from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels
+from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, V4_WIDTH, WIDTH, commands, labels, pass_role
 from neural_freestyle import STAGED, prerequisite
 from neural_kickoff import kickoff_target
 from neural_play import ScriptedTeam
-from neural_trials import _play, reset_skill, skill_success
+from neural_trials import _play, reset_skill, CoreAttempt
 from simulation import Simulation
 
 
@@ -143,13 +143,14 @@ class Examples:
         skill = rng.choices(("ground", "defense", "recovery", "aerial", "wall", "kickoff"),
                             (10, 5, 2, 3, 3, 2))[0]
         sim = self.arenas[size]
+        sim.fresh_cars()
         reset_skill(sim, size, seat, skill, rng, rng.random())
         start = sim.frame(seat)
         starts = [sim.frame(i) for i in range(seat % 2, 2 * size, 2)] if skill == "kickoff" else None
         instructor = ScriptedTeam("current", weights=weights)
         rival = ScriptedTeam(rng.choice(("aggressive", "defensive", "control")))
         path = []
-        history = History()
+        history = History(skill)
 
         def record(frames, reset):
             issued = instructor(frames, reset)
@@ -170,36 +171,19 @@ class Examples:
 
         teams = (rival, record) if seat % 2 else (record, rival)
         clock = rng.choice((300, 300, rng.randint(300, 18000)))
-        contact = None
-        for _, goal, hits in _play(sim, size, teams, None, 180, regulation=clock):
+        trial = CoreAttempt(skill, start)
+        for _, goal, hits in _play(sim, size, teams, None, 180, regulation=clock, trial=trial, slot=seat):
             if -1 in path[-1][2]:
                 break
-            end = sim.frame(seat)
-            success = skill_success(skill, start, end, hits[seat])
-            if starts:
-                # Require the designated taker to win the initial challenge
-                # and retain forward progress through the opponent's reply.
-                if contact is None:
-                    if not success:
-                        if goal or any(hits) or end.me.demolished:
-                            break
-                        continue
-                    contact = len(path)
-                if not goal and len(path) - contact < 6:
-                    continue
-                if end.ball[1] * end.me.direction <= 0 or end.me.demolished:
-                    break
-                # Only teach the verified kickoff, never the generic driver's
-                # follow-up controls used to check the outcome.
-                del path[contact:]
-                success = True
-            if success:
+            if trial.success:
+                if starts:
+                    del path[round(trial.contact * 15):]
                 # A launch is a short sequence of presses, release and a
                 # second jump. Keep its timing, including the neutral frames.
                 takeoff = skill == "aerial" and start.me.grounded
                 self._store(path, takeoff, bool(starts))
                 return skill
-            if goal or hits[seat] or sim.frame(seat).me.demolished:
+            if goal or trial.closed:
                 break
         return None
 
@@ -216,6 +200,7 @@ class Examples:
     def passing(self, size):
         """Verify both halves of an outlet pass against reactive opponents."""
         rng, sim = self.rng, self.arenas[size]
+        sim.fresh_cars()
         slot = rng.randrange(2 * size)
         drill = neural_tactics.reset(sim, size, slot, "pass_play", rng, rng.choice((0., .02, .06)), joint=True)
         practice = neural_joint.Pass(drill)
@@ -223,8 +208,8 @@ class Examples:
         ours = range(slot % 2, size * 2, 2)
         theirs = range(1 - slot % 2, size * 2, 2)
         paths = {seat: [] for seat in (slot, drill.outlet)}
-        memories = {seat: History() for seat in paths}
-        launch = rng.randrange(6, 12)
+        memories = {seat: History(pass_role(drill, seat)) for seat in paths}
+        launch = rng.randrange(13, 21)
         controlled = 0
         before = [sim.neural_frame(i, 5.) for i in ours]
         for tick in range(60):
@@ -232,7 +217,7 @@ class Examples:
             for seat, path in paths.items():
                 # Slow the passer after release. Let the receiver wait for
                 # the ball before accelerating into a controlled touch.
-                control = Controls(throttle=float(not practice.released if seat == slot else tick >= launch))
+                control = neural_tactics.pass_controls(drill, seat == slot, tick, launch, before[seat // 2])
                 actions[seat // 2] = control
                 if seat == slot and practice.released and tick / 15 - drill.first >= .27:
                     continue
@@ -271,11 +256,10 @@ class Examples:
         seat = rng.randrange(2 * size)
         sim = self.arenas[size]
         module = neural_drills.MODULES[name]
-        if name in STAGED:
-            sim.fresh_cars()
-        # Give the student clean two-touch demonstrations before the same
-        # technique is contested on a live practice field.
-        solo_setup = name in ("chip_shoot", "bounce_dribble")
+        sim.fresh_cars()
+        # Teach the touch sequence or scoring trajectory in clear space
+        # before the same technique is contested on a live practice field.
+        solo_setup = name in ("chip_shoot", "bounce_dribble", "kuxir")
         level = 0. if solo_setup else rng.uniform(0, .04 if setup or name in ("flick", "pacing", "powerslide", "pogo") else .2)
         if name in ("control", "boost", "ground_dribble") and rng.random() < .5:
             level = rng.uniform(.2, 1.)
@@ -283,7 +267,7 @@ class Examples:
         before = sim.neural_frame(seat, 6.)
         proposal = (prerequisite if setup else module.demonstration)(name, before, rng)
         path = []
-        history = History()
+        history = History(name)
         opponents = ScriptedTeam("aggressive")
         allies = ScriptedTeam("control")
         for i, command in enumerate(proposal):
@@ -383,6 +367,9 @@ class Examples:
         # successful behaviour with both input conventions so these missing
         # values cannot identify the source of all competent play.
         for start in (0, WIDTH):
+            # Also teach verified movement without a drill prompt, as in
+            # ordinary match play. Mask both observation slices together.
+            x[1::4, start + V4_WIDTH:start + WIDTH] = 0
             x[::4, start + 1:start + 3] = 0
             x[::4, start + 6:start + 8] = 0
             x[::4, start + LEGACY_WIDTH - 8:start + LEGACY_WIDTH] = 0

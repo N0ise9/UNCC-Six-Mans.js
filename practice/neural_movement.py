@@ -32,9 +32,10 @@ def reset(sim, size, slot, skill, rng, level):
                                       y + d * (u(690, 760) + 270 * level), z + 140 + 185 * level),
                             vel=rs.Vec(vx + level * u(-260, 260), d * u(270, 335), vz - 72))
     elif skill == "wave_dash":
-        # A spent first jump and a short window before rear-wheel contact.
-        z, vz = u(89, 91) + 210 * level, u(-246, -234) + 140 * level
-        pitch, roll = .25 + u(-.57, .42) * level, u(-.65, .65) * level
+        # Recover from a nose-down descent. A correctly timed dodge alone
+        # cannot substitute for bringing the rear wheels down first.
+        z, vz = u(122, 150) + 165 * level, u(-246, -234) + 140 * level
+        pitch, roll = u(-.12, -.04) + u(-.4, .06) * level, u(-.65, .65) * level
         boost = 0.
     elif skill == "half_flip":
         yaw -= d * pi
@@ -73,7 +74,8 @@ def demonstration(name, frame0, rng):
         # Estimate when the rear wheels arrive, then sample nearby timings.
         when = round(15 * (vz + (vz*vz + 1300 * (z - 29)) ** .5) / 650)
         when += rng.choice((0, 0, 0, -1, 1))
-        return [Controls(throttle=1, jump=i == when, pitch=-1 if i == when else 0)
+        lift = 3 if frame0.me.pitch < -.2 else 2
+        return [Controls(throttle=1, jump=i == when, pitch=1 if i < lift else -1 if i == when else 0)
                 for i in range(when + 4)]
     if name not in ("half_flip", "speed_flip"):
         raise ValueError("Unknown movement demonstration")
@@ -93,6 +95,7 @@ class _Move:
         self.skill, self.slot, self.speed = skill, slot, speed
         self.jump = self.flip = None
         self.closed = self.cancel = self.fast = False
+        self.pitched_up = self.corrected_roll = False
         self.boosted = self.stable = 0
         self.paid = 0.
 
@@ -116,6 +119,8 @@ class _Move:
         if state.car_contact_cooldown_timer > 0:
             return self._miss()
         if self.skill == "air_control":
+            if command.roll and abs(m.roll) < abs(before.me.roll) - .03:
+                self.corrected_roll = True
             return self._air(sim, state, after, command)
         if after.touched:
             return self._miss()
@@ -124,7 +129,9 @@ class _Move:
         if self.skill == "wave_dash":
             if self.flip is None:
                 old = before.me
-                if (command.jump and before.flip_available and not old.grounded
+                if command.pitch > .5 and m.pitch > old.pitch + .02 and not m.grounded:
+                    self.pitched_up = True
+                if (self.pitched_up and command.jump and before.flip_available and not old.grounded
                         and old.pos[2] < 57 and old.vel[2] < -40 and old.pitch > .08
                         and command.pitch < -.5 and torque.y > .7
                         and speed > old.direction * old.vel[1] + 290):
@@ -132,7 +139,8 @@ class _Move:
                 elif m.grounded or state.has_flipped or not after.flip_available:
                     return self._miss()
                 else:
-                    return 0., False
+                    ready = self.pitched_up and .08 < m.pitch < .52 and abs(m.roll) < .35
+                    return self._credit(.12 if ready else 0.)
             if after.time - self.flip > .2 or speed < self.speed + 235:
                 return self._miss()
             return self._land(m, speed, .35)
@@ -204,7 +212,7 @@ class _Move:
             return self._miss()
         gap = dist(frame.ball, m.pos)
         aim = sum((a - b) * v for a, b, v in zip(frame.ball, m.pos, state.rot_mat.forward.as_tuple()))
-        if abs(m.roll) < .45 and hypot(*m.angular) < 2.75 and aim > .93 * gap:
+        if self.corrected_roll and abs(m.roll) < .45 and hypot(*m.angular) < 2.75 and aim > .93 * gap:
             self.stable += 1
             if command.boost and m.boost > 0:
                 self.boosted += 1

@@ -203,7 +203,6 @@ class FormationTests(TestCase):
             with patch.object(arena.schedule, "next", return_value=name):
                 arena.reset({"live": {}, "prior": {}, "replays": {}, "timing": {}},
                             [], [], dict.fromkeys(SKILLS, .2))
-            old = arena.value
             task = arena.drill.task
             if name == "pass_play":
                 task.failed = True
@@ -213,6 +212,6 @@ class FormationTests(TestCase):
                 reward, done, _ = arena.act(Controls(throttle=1.))
             self.assertTrue(done)
             self.assertEqual(arena.value, 0.)
-            self.assertAlmostEqual(reward + old, .17)
+            self.assertAlmostEqual(reward, .17)
             self.assertEqual(arena.stats[f"drill_{name}_2"], 1)
             self.assertEqual(arena.stats[f"drill_{name}_2_won"], 0)

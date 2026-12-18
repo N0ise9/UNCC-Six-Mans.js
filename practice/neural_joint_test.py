@@ -9,7 +9,7 @@ from unittest.mock import patch
 from arena import Controls
 import neural_joint as joint
 from neural_examples import Examples
-from neural_tactics import reset
+from neural_tactics import pass_controls, reset
 from simulation import Simulation
 
 
@@ -82,14 +82,19 @@ class JointPassTests(TestCase):
             self.assertGreater(pressured[1], pressured[0] + 20)
 
     def play(self, *, mode="retain"):
-        # A straight RocketSim pass to a receiver who delays their run until
-        # the ball is on the way and then controls it after the first touch.
+        # The sender turns onto the passing line. The receiver delays the run
+        # until the ball is on the way and controls it after the first touch.
         sim = Simulation(137, 2)
         practice = joint.Pass(reset(sim, 2, 0, "pass_play", Random(0), 0., joint=True))
         before = [sim.frame(i) for i in (0, 2)]
         credits = []
         for tick in range(75):
-            commands = [Controls(float(tick < 7)), Controls(float(tick >= 9))]
+            commands = [pass_controls(practice.drill, i == 0, tick, 19, frame)
+                        for i, frame in enumerate(before)]
+            if mode in ("stationary", "idle"):
+                commands[1] = Controls()
+            if mode in ("idle", "straight"):
+                commands[0] = Controls(float(mode == "straight"))
             end = sim.step_neural(commands[0], Controls(), commands[1], Controls())
             frames = [sim.frame(i) for i in (0, 2)]
             rival = mode == "cut" and practice.released or mode == "lose" and practice.receiver is not None
@@ -105,6 +110,14 @@ class JointPassTests(TestCase):
                 return joint.report(stats)[0], credits
             before = frames
         self.fail("Pass did not end")
+
+    def test_coasting_and_parked_receivers_earn_no_credit(self):
+        for mode in ("idle", "straight", "stationary"):
+            metrics, credits = self.play(mode=mode)
+            self.assertEqual(metrics["released"], int(mode == "stationary"))
+            self.assertEqual(metrics["completed"], 0)
+            self.assertTrue(all(reward[1] == 0 for reward in credits))
+            self.assertLessEqual(sum(row[0] for row in credits), 0)
 
     def test_open_lane_reward_is_once_and_retention_requires_follow_up(self):
         metrics, credits = self.play()

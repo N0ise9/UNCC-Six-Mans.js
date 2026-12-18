@@ -41,7 +41,8 @@ function fixture() {
           v: [0, 1000, 0], r: [0, Math.PI / 2, 0], boost: 60 - i * 10, touched: i === 1,
         })),
       }));
-      const attempt = { skill, size, generation: 57, preview: size === 3, success: size === 3, level: .54, duration, frames };
+      const inputs = [{ t: 0 }, { t: duration / 2, jump: true, steer: -1, boost: true }];
+      const attempt = { skill, size, generation: 57, preview: size === 3, success: size === 3, level: .54, duration, frames, inputs };
       return { ok: true, json: () => ({ attempt }) };
     }
     if (action === "game") window.session = {
@@ -119,6 +120,7 @@ async function verify(skills) {
     scrub(2);
     check($("watchPlay").textContent === "Play" && $("watchBoost").textContent === "50%", "Did not pause on seek");
     check($("watchVelocity").textContent === "36 km/h" && $("watchBallZ").textContent === "3 m", "Wrong telemetry units");
+    check($("watchInputs").textContent === "Steer left · Jump · Boost", "Controller timeline out of sync");
     const context = $("watchField").getContext("2d");
     const ball = (x, y) => context.getImageData(x, y, 1, 1).data[0] === 255;
     check(ball(600, 430) && ball(600, 1070), "Incorrect ball projections");
@@ -127,6 +129,7 @@ async function verify(skills) {
     check($("watchPlay").textContent === "Replay", "Missing replay");
     $("watchPlay").click();
     check($("watchSeek").value === "0" && $("watchPlay").textContent === "Pause", "Did not replay");
+    check($("watchInputs").textContent === "No input", "Previous controls leaked into restart");
     $("watchPlay").click();
     $("refresh").click();
     await until(() => !$("refresh").disabled, "Refresh failed");

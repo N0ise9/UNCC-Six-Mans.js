@@ -1,5 +1,5 @@
 """Ball setups, timed dodges and pinches in the ordinary RocketSim field."""
-from math import atan2, cos, dist, hypot, pi, sin
+from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -11,8 +11,36 @@ _GROUND = ("bounce_dribble", "chip_shoot", "ground_air")
 _MUSTY = ("musty_wall", "musty_ceiling")
 SKILLS = (*_GROUND, "redirect", "wall_pinch", *_MUSTY, "ceiling_pinch",
           "ground_pinch", "chain_reset", "kuxir")
+_PINCH = ("wall_pinch", "ground_pinch", "ceiling_pinch", "kuxir")
 DEMOS = ("bounce_dribble", "chip_shoot", "redirect", "wall_pinch", "ceiling_pinch", "ground_pinch",
-         *_MUSTY, "ground_air")
+         *_MUSTY, "ground_air", "chain_reset", "kuxir")
+
+
+def _chain_proposal(frame0, rng):
+    """Acquire, spend the first reset on a stall, then recenter the wheels."""
+    side = 1 if frame0.me.roll > 0 else -1
+    delay = rng.choice((3, 4, 5)) / 15
+    spent = available = None
+
+    def balance(frame):
+        nonlocal spent, available
+        me = frame.me
+        if frame.flip_available and available is None:
+            available = frame.time
+        if available is not None and spent is None and frame.time - available >= delay - 1e-5:
+            spent = frame.time
+            return Controls(jump=True, roll=side, yaw=-side)
+        # Damp the post-impact rotation in the car's own axes. A stall
+        # arrests the descent without sending the car sideways.
+        wx, wy, _ = me.angular
+        spin = wx * cos(me.yaw) + wy * sin(me.yaw)
+        tilt = wx * sin(me.yaw) - wy * cos(me.yaw)
+        roll = remainder(pi - me.roll, tau) + .09 * spin
+        pitch = (1 if cos(me.roll) < 0 else -1) * (me.pitch + .16 * tilt)
+        return Controls(roll=int(roll > .12) - int(roll < -.12),
+                        pitch=int(pitch > .12) - int(pitch < -.12))
+
+    return [Controls(roll=side)] * 3 + [Controls(roll=-side)] * 2 + [balance] * 49
 
 
 def demonstration(name, frame0, rng):
@@ -24,7 +52,8 @@ def demonstration(name, frame0, rng):
                 for i in range(55)]
     if name == "chip_shoot":
         delay = rng.choice((0, 2, 5, 9))
-        return [Controls(throttle=1, boost=i >= delay) for i in range(48)]
+        steer = neural_air.Approach(frame0.me.direction * pi / 2).turn(frame0.me)
+        return [Controls(throttle=1, steer=steer if i < 2 else 0, boost=i >= delay) for i in range(48)]
     if name == "ground_air":
         # Pop on takeoff, pitch up under the ball and arrest the rotation
         # before chasing. Both subsequent touches must be earned in flight.
@@ -33,10 +62,17 @@ def demonstration(name, frame0, rng):
     if name == "redirect":
         crossing = abs(frame0.ball[0] / frame0.velocity[0])
         delay = max(0, round(15 * crossing) - rng.randrange(4, 9))
-        return [Controls(boost=i >= delay) for i in range(19)]
+        heading = frame0.me.direction * (pi / 2 + (.43 if frame0.ball[0] > 0 else -.43))
+        return neural_air.line_up(frame0, heading, [Controls(boost=i >= delay) for i in range(19)])
+    if name == "chain_reset":
+        return _chain_proposal(frame0, rng)
+    if name == "kuxir":
+        heading = atan2(frame0.me.vel[1], frame0.me.vel[0])
+        return neural_air.line_up(frame0, heading, [Controls(boost=4 <= i < 9) for i in range(90)])
     if name in ("wall_pinch", "ceiling_pinch", "ground_pinch"):
         delay = rng.choice((0, 0, 1, 2))
-        return [Controls(boost=i >= delay) for i in range(14)]
+        heading = atan2(frame0.me.vel[1], frame0.me.vel[0])
+        return neural_air.line_up(frame0, heading, [Controls(boost=i >= delay) for i in range(14)])
     if name in _MUSTY:
         # Leave the surface, release jump and rotate the nose down before
         # the backflip. Wall yaw changes sign with both team and wall.
@@ -56,6 +92,23 @@ def reset(sim, size, slot, skill, rng, level):
         raise ValueError("Invalid specialty drill")
     if skill == "chain_reset":
         first = neural_air.reset(sim, size, slot, "flip_reset", rng, level)
+        if level <= .2:
+            # Initially keep the ball above the car long enough for the
+            # stall. Both resets still start with the wheels off target.
+            car = sim._cars[slot].get_state()
+            ball = sim._arena.ball.get_state()
+            d = 1 if slot % 2 == 0 else -1
+            side = 1 if car.rot_mat.as_angle().roll > 0 else -1
+            u = rng.uniform
+            car.pos = rs.Vec(ball.pos.x + d * side * u(2.7, 4.7), ball.pos.y - d * u(9.4, 11.4),
+                             ball.pos.z - u(269, 271))
+            car.vel = rs.Vec(ball.vel.x, ball.vel.y, u(668, 670))
+            ball.vel = rs.Vec(ball.vel.x, ball.vel.y, u(211, 213))
+            car.rot_mat = rs.Angle(yaw=d*pi/2 + u(-.01, .01), pitch=u(-.04, -.02),
+                                   roll=side * u(2.1, 2.12)).as_rot_mat()
+            sim._cars[slot].set_state(car)
+            sim._arena.ball.set_state(ball)
+            sim._observe()
         drill = _Special(skill, slot)
         drill.flight = first
         return drill
@@ -111,6 +164,13 @@ def reset(sim, size, slot, skill, rng, level):
         vx, vy, vz = side * u(15, 55), u(110, 320), u(-80, 180)
         cx, cy, cz = side * (3420 - 360 * level), y - 435 - 240 * level, z + shift
         cvx, cvy, cvz = side * u(1200, 1480), u(965, 1170), vz
+        if skill == "kuxir" and level <= .2:
+            # A ball near the side wall with a line to the far post.
+            # The first stage isolates aiming and timing the boost burst.
+            x, y, z = side * u(3979, 3981), u(-740, -570), u(677, 687)
+            vx, vy, vz = side * u(38, 40), u(174, 176), u(15, 17)
+            cx, cy, cz = x - side * u(576, 578), y - u(405, 407), z + u(6, 8)
+            cvx, cvy, cvz = side * u(1600, 1602), u(1143, 1145), vz
         yaw = atan2(d * cvy, cvx)
     else:
         ceiling = skill == "ceiling_pinch"
@@ -122,10 +182,24 @@ def reset(sim, size, slot, skill, rng, level):
         pitch = atan2(cvz, cvy)
     grounded = skill in _GROUND or skill in _MUSTY
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz)))
+    drill = _Special(skill, slot)
+    heading = yaw if skill == "musty_wall" else yaw + level * u(-.25, .25)
+    rotation = rs.Angle(yaw=heading, pitch=pitch, roll=roll).as_rot_mat()
+    if skill == "chip_shoot":
+        # Start approaching across the ball's line. Accelerating straight
+        # into a prealigned ball cannot supply both the chip and the shot.
+        drill.approach = neural_air.Approach(yaw)
+        rotation = rs.Angle(yaw=yaw + side * (.27 + .23 * level)).as_rot_mat()
+    elif skill in _PINCH or skill == "redirect":
+        # Require aiming into the narrow contact line before the impact
+        # can convert starting momentum into a shot.
+        drill.approach = neural_air.Approach(yaw)
+        spread = max(0., level - .2) if skill == "kuxir" else level
+        rotation = neural_air.off_axis(rs.Angle(yaw=yaw, pitch=pitch).as_rot_mat(),
+                                       (1 if shift > 0 else -1) * (.162 + .24 * spread))
     sim._cars[slot].set_state(rs.CarState(
         pos=rs.Vec(cx, d * cy, cz), vel=rs.Vec(cvx, d * cvy, cvz),
-        rot_mat=rs.Angle(yaw=yaw if skill == "musty_wall" else yaw + level * u(-.25, .25),
-                         pitch=pitch, roll=roll).as_rot_mat(),
+        rot_mat=rotation,
         boost=u(85, 100) - 26 * level, is_on_ground=grounded, wheels_with_contact=(grounded,) * 4,
         has_jumped=not grounded, air_time_since_jump=0. if grounded else .25))
     lanes = iter((-1, 1)), iter((0, -1, 1))
@@ -139,7 +213,7 @@ def reset(sim, size, slot, skill, rng, level):
         car.set_state(rs.CarState(pos=rs.Vec(px, py, 17), boost=u(25, 80),
                                   rot_mat=rs.Angle(yaw=facing).as_rot_mat()))
     sim._observe()
-    return _Special(skill, slot)
+    return drill
 
 
 def _floor_bounce(before, after):
@@ -171,6 +245,8 @@ class _Special:
         self.closed = self.separated = self.bounced = self.departed = False
         self.active = False
         self.first = self.dodge = None
+        self.approach = None
+        self.jumped = self.follow = self.lifted = False
         self.paid = 0.
         self.count = 0
 
@@ -207,7 +283,22 @@ class _Special:
             self.separated = False
         elif gap > 185:
             self.separated = True
+        if self.approach and self.first is None:
+            credit = self.approach.correct(before, after, command)
+            if not after.touched:
+                if self.skill != "chip_shoot" and after.me.grounded:
+                    return self._end()
+                return self._credit(credit)
+            if not self.approach.aligned:
+                return self._end()
         if self.skill in _GROUND:
+            if command.jump and before.me.grounded and not after.me.grounded:
+                self.jumped = True
+            if self.first and not after.touched:
+                self.follow |= command.throttle > 0 or command.boost and before.me.boost > 0
+                if self.skill == "ground_air":
+                    self.lifted |= (self.jumped and not after.me.grounded and after.me.pitch > .25
+                                    and command.boost and after.me.boost < before.me.boost)
             return self._setup(before, after, fresh, gap)
         state = sim._cars[self.slot].get_state()
         if self.skill in _MUSTY:
@@ -215,7 +306,8 @@ class _Special:
         if self.skill == "kuxir" and self.first is not None:
             # Low pinches can skim the floor. Let physics confirm a goal
             # instead of guessing how the first bounce will affect the shot.
-            if fresh:
+            if (after.touched or after.velocity[1] * after.me.direction < 0
+                    or (abs(after.ball[0]) > 2600 and abs(after.ball[1]) > 3900)):
                 return self._end()
             if after.scores[after.me.team] > before.scores[after.me.team]:
                 return self._end(True)
@@ -241,9 +333,9 @@ class _Special:
             if d * after.velocity[1] < 1700:
                 self.closed = True
                 return self._credit(.38)
-            if not neural_air._on_target(after):
-                self.first = after
-                return self._credit(.5)
+            self.first = after
+            self.strike_at = after.time
+            return self._credit(.5)
         elif d * after.velocity[1] < 1200:
             self.closed = True
             return self._credit(.42)
@@ -288,11 +380,11 @@ class _Special:
             return 0., False
         progress = car.direction * (after.ball[1] - self.first.ball[1])
         if self.skill == "chip_shoot":
-            return self._end(progress > 165 and forward > 1150 and neural_air._on_target(after))
+            return self._end(self.follow and progress > 165 and forward > 1150 and neural_air._on_target(after))
         if self.skill == "bounce_dribble":
-            return self._end(self.bounced and progress > 180 and z < 230 and car.grounded
+            return self._end(self.bounced and self.follow and progress > 180 and z < 230 and car.grounded
                              and after.velocity[2] > 185 and 230 < forward < 1800)
-        if (car.grounded or car.pos[2] < 135 or z < car.pos[2] + 25 or forward < 260
+        if (not self.lifted or car.grounded or car.pos[2] < 135 or z < car.pos[2] + 25 or forward < 260
                 or dist(car.vel, after.velocity) > 950):
             return self._end()
         self.count += 1
@@ -304,7 +396,7 @@ class _Special:
         m = after.me
         if not self.departed:
             source = abs(before.me.pos[0]) > 4040 if self.skill == "musty_wall" else before.me.pos[2] > 2000
-            if not before.me.grounded or not source:
+            if not before.me.grounded or not source or after.touched:
                 return self._end()
             if not m.grounded:
                 self.departed = True
@@ -320,7 +412,7 @@ class _Special:
             if (command.jump and command.pitch > .5 and before.flip_available and state.has_flipped
                     and state.flip_rel_torque.y < -.6 and nose_down):
                 self.dodge = after.time
-            elif state.has_flipped:
+            elif state.has_flipped or after.touched:
                 return self._end()
             else:
                 gap = dist(m.pos, after.ball)
@@ -356,7 +448,7 @@ class _Special:
         if self.flight.closed:
             return self._end()
         if self.count and self.dodge is not None:
-            if reward:
+            if reward and after.touched:
                 # A separate post-dodge touch can guide the approach, but
                 # only RocketSim's native wheel reset can finish the chain.
                 return self._credit(.86)

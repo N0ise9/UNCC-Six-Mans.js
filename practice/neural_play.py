@@ -18,11 +18,11 @@ from arena import Controls
 from controller import Controller
 from driver import Driver
 from neural_coordination import clear_lane, outlet, owns_ball, rotate_to, support_lane
-from neural_features import CHANNELS, History, labels
+from neural_features import CHANNELS, History, labels, pass_role
 from neural_intercept import HORIZON, intercepts
 from neural_kickoff import kickoff_target
 from neural_outcomes import FollowUp
-from neural_trials import skill_success
+from neural_trials import CoreAttempt
 from policy import MATCH, PROMOTED, Model, Policy, arrival
 from replay_prior import ReplayBook
 from simulation import Simulation
@@ -244,10 +244,10 @@ def guidance(frame, role, target, tactic, lane=None):
 
 class _Seat:
     """A car owns its history and reward estimates even when its role changes."""
-    def __init__(self, slot, frame, role):
+    def __init__(self, slot, frame, role, objective=None):
         self.slot = slot
         self.start = self.frame = frame
-        self.history = History()
+        self.history = History(objective)
         self.previous = self.last = self.now = self.history.observe(frame)
         self.follow = None
         self.role, self.lane = role, _lane(frame, role)
@@ -424,8 +424,10 @@ class Arena:
         self.ally_slots = [i for i in ours if i != self.slot] if self.learner_count == 1 else []
         slots = [self.slot] if self.learner_count == 1 else ours
         frames = [self.read(i) for i in slots]
-        self.learners = [_Seat(i, frame, role) for i, frame, role in zip(slots, frames, rotation(frames), strict=True)]
+        self.learners = [_Seat(i, frame, role, pass_role(joint, i) if joint else self.skill or self.exercise)
+                         for i, frame, role in zip(slots, frames, rotation(frames), strict=True)]
         self.best_gap = self.initial_gap = max(180., dist(self.frame.me.pos, self.frame.ball))
+        self.trial = CoreAttempt(self.skill, self.frame) if self.skill else None
         self.touch_budget = .65
         self.risk_budget = .32
         self.passer = None
@@ -454,7 +456,9 @@ class Arena:
 
     def _targets(self, before, roles):
         teachers = [[-1] * len(CHANNELS) for _ in self.learners]
-        if self.exercise or self.joint or self.skill in ("aerial", "wall"):
+        # Mechanic lessons come from sequences verified by the same task.
+        # A generic challenge or shot teacher can conflict with that task.
+        if self.exercise or self.joint or self.skill:
             return teachers
         scripted = None
         for i, (seat, frame) in enumerate(zip(self.learners, before, strict=True)):
@@ -462,13 +466,13 @@ class Arena:
                 continue
             target = kickoff_target(frame, seat.start, frame.time - seat.start.time) if frame.kickoff else None
             if target is None:
-                if not frame.me.grounded and self.skill != "recovery":
+                if not frame.me.grounded:
                     continue
                 if scripted is None:
                     scripted = self.teacher(before, self.first_target)
                     self.first_target = False
                 target = scripted[i]
-                plan = seat.pressure(self.ticks) if not self.skill else None
+                plan = seat.pressure(self.ticks)
                 if plan is not None:
                     # Mask ambiguous escapes instead of imitating a default
                     # challenge into a defender with no clearly safer route.
@@ -478,7 +482,7 @@ class Arena:
                     # Its missing axes and buttons are not deliberate releases.
                     teachers[i] = labels(dict(throttle=plan.throttle, steer=plan.steer, boost=plan.boost))
                     continue
-                elif self.learner_count > 1 or (not self.skill and seat.lane is not None):
+                elif self.learner_count > 1 or seat.lane is not None:
                     target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
             if target is not None:
                 teachers[i] = labels({key: getattr(target, key) for key in CHANNELS})
@@ -546,18 +550,19 @@ class Arena:
         if self.succeeded:
             return 0.
         reward = 0.
-        if self.skill in ("ground", "wall", "aerial", "kickoff") and not self.frame.me.demolished:
+        if (self.skill in ("ground", "wall", "aerial", "kickoff") and not self.frame.me.demolished
+                and (self.trial.adjusted or self.trial.launched or self.trial.accelerated)):
             # Measure against the previous location to exclude waiting.
             gap = max(180., dist(self.frame.me.pos, self.frame.ball))
             approach = dist(before.me.pos, before.ball) - dist(self.frame.me.pos, before.ball)
             improved = max(0., min(approach, self.best_gap - gap))
             reward += .17 * improved / self.initial_gap
             self.best_gap = min(self.best_gap, gap)
-        if skill_success(self.skill, self.learners[0].start, self.frame, self.frame.touched):
+        if self.trial.success:
             self.succeeded = True
-            # Keep contact as a milestone while leaving room for the result
-            # of an aerial or wall touch to distinguish good approaches.
-            reward += .55 if self.skill in ("aerial", "wall") else .9
+            reward += .9
+            if self.skill in ("aerial", "wall"):
+                reward += min(.25, touch_quality(before, self.frame))
         elif done:
             reward -= .18
         return reward
@@ -597,9 +602,13 @@ class Arena:
                 done = True
         if self.joint:
             pass_rewards, done = self.passing.step(self.sim, before, after, commands, done)
-        free_play = not goal and not self.skill and not self.exercise and not self.joint
-        follow = not self.exercise and not self.joint and self.skill != "recovery"
-        rival_hits = () if goal or not (follow or free_play) else tuple(
+        if self.trial:
+            other = any(f.touched for i, f in enumerate(self.sim._frames) if i != self.slot)
+            self.trial.step(after[0], commands[0], other)
+            done |= self.trial.closed
+        follow = not (self.exercise or self.joint or self.skill)
+        free_play = not goal and follow
+        rival_hits = () if not free_play else tuple(
             r.me.id for i in self.rival_slots if (r := self.sim.frame(i)).touched)
         contacts = sum(frame.touched for frame in after)
         if follow and self.ally_slots:
@@ -612,12 +621,16 @@ class Arena:
         transitions = zip(self.learners, before, after, rotation(after), commands, strict=True)
         for seat, prior, frame, role, command in transitions:
             reward = seat.advance(frame, done or goal, role, controls[seat.slot])
+            if self.exercise or self.joint or self.skill:
+                # The match potential favours going straight at the ball,
+                # even during a catch, recovery, fake or pad route.
+                reward = 0.
             teammate_hit = contacts > int(frame.touched)
             if free_play:
                 if seat.challenge is not None:
                     reward += seat.escape_result(prior, self.ticks, rival_hits, teammate_hit)
                 reward += seat.control(prior, command, self.ticks, bool(rival_hits) or teammate_hit)
-            if seat.frame.touched and not self.exercise and not self.joint:
+            if seat.frame.touched and follow:
                 # Share one per-play budget. Never attribute a teammate's
                 # individual shot or save to the other cars.
                 value = min(self.touch_budget, touch_quality(prior, seat.frame))
@@ -654,8 +667,7 @@ class Arena:
             elif not goal:
                 self._cooperate(before, roles, rewards, bool(rival_hits))
         elif self.exercise:
-            # A first touch is not always useful. Let the exercise judge the
-            # sequence, while preserving goal rewards and potential shaping.
+            # Only the exercise can pay for this sequence.
             rewards[0] += drill_reward
         elif self.ally_slots and not self.skill and not goal and not self.frame.touched:
             learner = self.learners[0]
@@ -671,7 +683,10 @@ class Arena:
         if goal:
             scores = self.sim.frame(self.slot).scores
             self.scores = tuple(a + b for a, b in zip(self.scores, scores))
-            shared += 3 * (scores[self.team] - scores[1 - self.team])
+            if self.exercise or self.joint or self.skill:
+                shared -= .25 * scores[1 - self.team]
+            else:
+                shared += 3 * (scores[self.team] - scores[1 - self.team])
             if not done:
                 self.sim.reset("kickoff")
                 self.new_play()

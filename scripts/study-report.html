@@ -349,6 +349,8 @@ details[open] .topic:before{transform:rotate(90deg)}
 #watchField{display:block;width:100%;max-height:54vh;object-fit:contain;background:#0b151e;border:1px solid var(--line);border-radius:12px}
 #watchStats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(124px,100%),1fr))}
 #watchStats dd{font-weight:650;font-size:18px}
+#watchInputBox{grid-column:1/-1}
+#watchStats #watchInputs{font-size:14px;line-height:1.4;min-height:2.8em;color:var(--mint)}
 #watchTimeline{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 #watchSeek{flex:1 1 140px;margin:0;min-width:0;cursor:pointer;accent-color:var(--mint)}
 #watchClock{color:var(--muted);font-size:13px}
@@ -502,6 +504,7 @@ footer{margin:20px 3px;max-width:1030px}
               <div><dt>Boost</dt><dd id="watchBoost"></dd></div>
               <div><dt>Car height</dt><dd id="watchCarZ"></dd></div>
               <div><dt>Ball height</dt><dd id="watchBallZ"></dd></div>
+              <div id="watchInputBox" hidden><dt>Norm’s controller inputs</dt><dd id="watchInputs"></dd></div>
             </dl>
           </div>
           <div id="watchTimeline">
@@ -1588,7 +1591,8 @@ footer{margin:20px 3px;max-width:1030px}
     const adaptive=n.drills.some(d=>d.byMode.some(m=>number(m.level)));
     $('aiDrillGuide').textContent=(adaptive?(size?'Stages show intermediate steps since tracking began. ':
       'Difficulty shows the average across modes. Pick a mode to see its difficulty and practice stages. '):'')+
-      'Success includes only full drill completions across all attempts. Drills do not count toward approval.';
+      (n.trainingRevision>=8?'Rates count fresh starts under the stricter mechanics tests. Only a completed move passes. ':
+      'Success includes only full drill completions across all attempts. ')+'Drills do not count toward approval.';
     $('aiFreestyleNote').hidden=true;
     let total=0;
     for(const [group,labels] of Object.entries(drillGroups)){
@@ -2188,6 +2192,19 @@ footer{margin:20px 3px;max-width:1030px}
       if(next===index)return;
       index=next;
       const {ball,cars:[car]}=frames[index];
+      const input=attempt.inputs?.findLast(a=>a.t<=frames[index].t);
+      $('watchInputBox').hidden=!input;
+      if(input){
+        const held=[];
+        for(const [axis,negative,positive] of [
+          ['throttle','Brake / reverse','Throttle'],['steer','Steer left','Steer right'],
+          ['pitch','Nose down','Nose up'],['yaw','Yaw left','Yaw right'],['roll','Roll left','Roll right']
+        ])if(input[axis])held.push(input[axis]<0?negative:positive);
+        if(input.jump)held.push('Jump');
+        if(input.boost)held.push('Boost');
+        if(input.handbrake)held.push('Powerslide');
+        $('watchInputs').textContent=held.join(' · ')||'No input';
+      }
       paintWatchField(frames,index);
       $('watchVelocity').textContent=car.demolished?'Out of play':fmt(Math.hypot(...car.v)*.036)+' km/h';
       $('watchBoost').textContent=car.demolished?'—':fmt(car.boost)+'%';

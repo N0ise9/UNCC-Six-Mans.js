@@ -11,6 +11,7 @@ import neural_tactics
 import neural_trials
 from neural_live import NeuralSeat, controller_files, load_approved
 from neural_play import ScriptedTeam
+from neural_features import CHANNELS, pass_role
 from policy import HOME
 from simulation import Simulation
 
@@ -32,10 +33,10 @@ def controller(size, folder=FOLDER):
 
 class Driver:
     """Run the regular 15 Hz seat logic with one in-memory model for the whole play."""
-    def __init__(self, weights):
+    def __init__(self, weights, objective=None):
         pinned = SimpleNamespace(exhibition=SimpleNamespace(model=None),
                                  select=lambda *args: ((None, weights), False))
-        self.seat = NeuralSeat(SimpleNamespace(approved=pinned))
+        self.seat = NeuralSeat(SimpleNamespace(approved=pinned), objective)
 
     def step(self, frame):
         action = self.seat.step(frame)
@@ -131,7 +132,7 @@ def _training_level(skill, size, folder, rng):
     return rng.uniform(0, .2), {}
 
 
-def _start(skill, size, seed, level, folder=FOLDER):
+def _start(skill, size, seed, level, folder=FOLDER, *, arena=None):
     if (skill not in SKILLS or type(size) is not int or size not in (1, 2, 3)
             or (skill == "joint_pass" and size == 1)):
         raise ValueError("Unsupported drill or team size.")
@@ -145,7 +146,7 @@ def _start(skill, size, seed, level, folder=FOLDER):
     if not _unit(level):
         raise ValueError("Invalid difficulty.")
     rng = Random(seed)
-    sim = Simulation(seed, size)
+    sim = arena or Simulation(seed, size)
     drill = passing = None
     if skill == "joint_pass":
         passing = neural_joint.Pass(neural_tactics.reset(sim, size, 0, "pass_play", rng, level, joint=True))
@@ -165,9 +166,11 @@ def setup(skill, size, *, folder=FOLDER, seed=None, level=None):
 def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
     sim, drill, passing, seed, level, rng = _start(skill, size, seed, level, folder)
     generation, weights, preview = controller(size, folder)
-    blue = [Driver(weights) for _ in range(size)]
+    blue = [Driver(weights, pass_role(passing.drill, slot) if passing else skill if slot == 0 else None)
+            for slot in range(0, size * 2, 2)]
     rivals = ScriptedTeam(rng.choice(("control", "aggressive", "defensive")))
     frames = [_snapshot(sim)]
+    inputs = []
     length = 90 if drill else 75
     success = False
 
@@ -175,13 +178,14 @@ def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
         return [sim.neural_frame(i, (length - tick) / 15) for i in range(2 * size)]
 
     before = observe(0)
-    start = before[0]
+    trial = neural_trials.CoreAttempt(skill, before[0]) if not drill and not passing else None
     for tick in range(length):
         controls = [None] * (2 * size)
         controls[::2] = [driver.step(frame) for driver, frame in zip(blue, before[::2])]
         controls[1::2] = rivals(before[1::2], tick == 0)
         if drill and drill.override:
             drill.override(sim, controls, tick)
+        inputs.append(dict(t=before[0].time, **{key: getattr(controls[0], key) for key in CHANNELS}))
         goal = _advance(sim, controls, frames)
         done = goal or tick + 1 == length
         after = observe(tick + 1)
@@ -193,12 +197,13 @@ def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
             _, done = passing.step(sim, before[::2], after[::2], controls[::2], done)
             success = passing.drill.success
         else:
-            success |= neural_trials.skill_success(skill, start, after[0], after[0].touched)
+            success = trial.step(after[0], controls[0], any(f.touched for f in after[1:]))
+            done |= trial.closed
         if done:
             break
         before = after
     return dict(skill=skill, size=size, generation=generation, preview=preview, level=level,
-                seed=seed, success=bool(success), duration=frames[-1]["t"], frames=frames)
+                seed=seed, success=bool(success), duration=frames[-1]["t"], frames=frames, inputs=inputs)
 
 
 if __name__ == "__main__":

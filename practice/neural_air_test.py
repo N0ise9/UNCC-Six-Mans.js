@@ -1,4 +1,4 @@
-from math import dist
+from math import dist, pi
 from random import Random
 from types import SimpleNamespace
 import unittest
@@ -21,15 +21,15 @@ class AirTests(unittest.TestCase):
         self.tick()
 
     def tick(self, hit=False, *, y=None, z=790, speed=1000, vz=0, gap=None, flip=False,
-             grounded=False, jump=False):
+             grounded=False, jump=False, roll=0., turn=0.):
         if y is None:
             y = self.last.ball[1] + speed / 15
         if gap is None:
             gap = 120 if hit else 240
-        car = Car(1, 0, (0, y-gap, z-85), (0, 900, 0), 0, 70, grounded)
+        car = Car(1, 0, (0, y-gap, z-85), (0, 900, 0), 0, 70, grounded, roll=roll)
         frame = Frame(self.last.time + 1/15, car, (), (0, y, z), (0, speed, vz),
                       touched=hit, flip_available=flip)
-        reward, success = self.drill.step(self.sim, self.last, frame, Controls(jump=jump), False)
+        reward, success = self.drill.step(self.sim, self.last, frame, Controls(jump=jump, roll=turn), False)
         self.last = frame
         self.total += reward
         self.assertGreaterEqual(reward, 0.)
@@ -67,10 +67,12 @@ class AirTests(unittest.TestCase):
                 self.assertFalse(self.tick(True))
 
     def test_reset_requires_native_confirmation_and_new_flip(self):
-        for case in ("native", "missing", "already", "no_contact"):
+        for case in ("native", "missing", "already", "no_contact", "no_turn"):
             self.start("flip_reset")
             self.state.got_flip_reset = lambda: case != "missing"
-            self.tick(flip=case == "already")
+            if case == "already":
+                self.tick(flip=True)
+            self.tick(flip=case == "already", gap=170, roll=pi, turn=int(case != "no_turn"))
             self.assertEqual(self.tick(case != "no_contact", flip=True), case == "native")
             if case == "native":
                 self.tick(flip=True)
@@ -95,13 +97,15 @@ class AirTests(unittest.TestCase):
     def test_real_wheel_reset_and_backboard_read(self):
         sim = Simulation(42)
         for skill, seed, roll in (("flip_reset", 1, 1), ("flip_reset", 2, -1),
-                                  ("flip_reset", 2, 0), ("backboard", 9, 0)):
+                                  ("flip_reset", 2, 0), ("backboard", 11, 0)):
             slot = seed % 2
-            drill = reset(sim, 1, slot, skill, Random(seed), 0.)
+            rng = Random(seed)
+            drill = reset(sim, 1, slot, skill, rng, 0.)
             before = sim.neural_frame(slot)
+            path = demonstration(skill, before, rng)
             successes = 0
             for step in range(24):
-                command = Controls(roll=roll if step < 3 else 0., boost=skill == "backboard")
+                command = path[step] if skill == "backboard" else Controls(roll=roll if step < 3 else 0.)
                 done = sim.step_neural(command, command)
                 after = sim.neural_frame(slot)
                 _, ok = drill.step(sim, before, after, command, done)
@@ -110,6 +114,24 @@ class AirTests(unittest.TestCase):
                     break
                 before = after
             self.assertEqual(successes, int(bool(roll) or skill == "backboard"))
+
+    def test_incoming_ball_is_not_a_read_and_a_roll_tap_is_not_a_reset(self):
+        sim = Simulation(42)
+        for name in SKILLS:
+            for control in (Controls(), Controls(boost=True), Controls(roll=1)):
+                for seed in (0, 1, 2, 11):
+                    sim.fresh_cars()
+                    task = reset(sim, 1, 0, name, Random(seed), 0.)
+                    before = sim.neural_frame(0)
+                    for i in range(45):
+                        action = control if not i or not control.roll else Controls()
+                        done = sim.step_neural(action, Controls())
+                        after = sim.neural_frame(0)
+                        _, success = task.step(sim, before, after, action, done)
+                        self.assertFalse(success, (name, seed, control))
+                        if done or task.closed:
+                            break
+                        before = after
 
     def test_real_chains_require_timed_boost_and_all_separate_contacts(self):
         sim = Simulation(42)

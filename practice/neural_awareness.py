@@ -15,7 +15,14 @@ def demonstration(name, frame0, rng):
     me, ball = frame0.me, frame0.ball
     d = me.direction
     if name == "demo":
-        return [Controls(1., boost=i < 17) for i in range(26)]
+        def intercept(frame):
+            target = min((c for c in frame.others if c.team != frame.me.team),
+                         key=lambda c: dist(frame.me.pos, c.pos))
+            dx = target.pos[0] - frame.me.pos[0]
+            dy = target.pos[1] - frame.me.pos[1] + .25 * target.vel[1]
+            turn = _aim(frame.me, dx, dy) - .07 * frame.me.angular[2]
+            return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0., boost=True)
+        return [intercept] * 26
     if name == "avoid_demo":
         jump = rng.randint(5, 8)
         return [Controls(1., jump=jump <= i < jump + 4) for i in range(37)]
@@ -34,10 +41,15 @@ def demonstration(name, frame0, rng):
         turn = rng.randint(6, 10)
         return [Controls(0. if 7 <= i < cue else 1., steer if cue <= i < cue + turn else 0.,
                          jump=cue + 5 <= i < cue + 8) for i in range(30)]
-    if name in ("positioning", "trajectory"):
-        # Turn into the shot or bank lane, then straighten for the clearance.
+    if name == "positioning":
+        def cover(frame):
+            dx = frame.ball[0] + .5 * frame.velocity[0] - frame.me.pos[0]
+            turn = _aim(frame.me, dx, frame.ball[1] - frame.me.pos[1]) - .07 * frame.me.angular[2]
+            return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0.)
+        return [cover] * 35
+    if name == "trajectory":
         steering = -d if ball[0] > 0 else d
-        turn = rng.randint(2, 4) if name == "trajectory" else 2
+        turn = rng.randint(2, 4)
         return [Controls(1., steering if i < turn else 0.) for i in range(35)]
     raise ValueError("Unknown awareness demonstration")
 
@@ -61,6 +73,7 @@ class Drill:
         self.progress = 0.
         self.cue = self.response = self.touch = None
         self.hold = 0.
+        self.evaded = self.braked = self.turned = False
 
     def override(self, sim, controls, tick):
         """Drive one opponent during the setup. Other seats play normally."""
@@ -105,15 +118,19 @@ class Drill:
             return 0.
         if self.cue is None and closing > 800 and 0 < gap < closing * .9:
             miss = lateral + (me.vel[0] - rival.vel[0]) * gap / closing
-            if abs(miss) < 85 and rival.vel[1] * d > 2180:
+            if abs(miss) < 85 and rival.vel[1] * d > 2180 and me.grounded:
                 self.cue = after.time
+                self.threat_x = lateral
+                return 0.
         if self.cue is None:
             return 0.
         if self.response is None:
+            self.evaded |= ((command.jump and before.me.grounded and not me.grounded)
+                            or (abs(command.steer) > .25 and abs(me.vel[0]) > 100))
             if after.time - self.cue > 1.1:
                 self.failed = True
-            elif (gap < -110 and rival.vel[1] * d > 2100 and
-                  (me.pos[2] > 75 or abs(lateral) > 100)):
+            elif (self.evaded and gap < -110 and rival.vel[1] * d > 2100 and
+                  (me.pos[2] > 75 or abs(lateral) > 100 and abs(lateral - self.threat_x) > 80)):
                 self.response = after.time
             return 0.
         # Recover in play instead of just fleeing the danger.
@@ -131,7 +148,8 @@ class Drill:
         if after.time - self.cue > 1.6:
             self.failed = True
         if self.response is None:
-            if me.vel[1] * d < self.speed - 260 and not rival.grounded:
+            self.braked |= command.throttle < -.25 or command.handbrake
+            if self.braked and me.vel[1] * d < self.speed - 260 and not rival.grounded:
                 self.response = after.time
             return .10
         if (after.touched and rival.pos[2] > 160 and after.velocity[1] * d > 450
@@ -148,8 +166,12 @@ class Drill:
         if self.cue is None:
             # Start the clock from the actual deflection, excluding the
             # learner's command that was already in flight at impact.
-            if sim.frame(self.rival).touched and abs(after.velocity[0] - before.velocity[0]) > 320:
+            if after.touched:
+                self.failed = True
+            elif sim.frame(self.rival).touched and abs(after.velocity[0] - before.velocity[0]) > 320:
                 self.cue, self.steer = after.time, command.steer
+                self.cue_vx = after.me.vel[0]
+                self.side = 1 if after.velocity[0] > 0 else -1
             return 0.
         me, d = after.me, after.me.direction
         age = after.time - self.cue
@@ -157,14 +179,16 @@ class Drill:
             if age > .60 - .26 * self.level:
                 self.failed = True
                 return 0.
-            toward = -d * (1 if before.velocity[0] > 0 else -1)
+            toward = -d * self.side
             if command.steer * toward > .25 and (command.steer - self.steer) * toward > .25:
                 self.response = after.time
             return 0.
         if age > 2.6:
             self.failed = True
-        if after.touched and after.velocity[1] * d > 100:
-            return 1.
+        if after.touched:
+            if after.velocity[1] * d > 100 and self.side * (before.me.vel[0] - self.cue_vx) > 90:
+                return 1.
+            self.failed = True
         return .15 if me.vel[0] * after.velocity[0] > 80000 else 0.
 
     def _trajectory(self, sim, before, after, command, rival):
@@ -175,7 +199,7 @@ class Drill:
             elif (abs(before.ball[0]) > 3800 and before.velocity[0] * side > 500
                   and after.velocity[0] * side < -300):
                 # Require movement into the rebound lane before it reverses.
-                if before.me.vel[0] * side < 100:
+                if not self.turned or before.me.vel[0] * side < 100:
                     self.failed = True
                 self.cue = after.time
             return 0.
@@ -193,7 +217,7 @@ class Drill:
         depth = (after.ball[1] - me.pos[1]) * d
         lane = after.ball[0] * (5120 + me.pos[1] * d) / max(1., 5120 + after.ball[1] * d)
         if self.cue is None:
-            if (800 < depth < 2750 and abs(me.pos[0] - lane) < 560 - 210 * self.level
+            if (self.turned and 800 < depth < 2750 and abs(me.pos[0] - lane) < 560 - 210 * self.level
                     and me.grounded and me.vel[1] * d > 180
                     and all(c.team != me.team or c.demolished or dist(me.pos, c.pos) > 650
                             for c in after.others)):
@@ -214,20 +238,23 @@ class Drill:
             return 0., self.success
         value = 0.
         rival = sim.frame(self.rival).me
+        if before.me.grounded and abs(command.steer) > .2 and abs(after.me.angular[2]) > .2:
+            self.turned = True
         if after.me.demolished or after.scores[1 - after.me.team]:
             self.failed = True
         elif self.skill == "demo":
-            self.success = after.time <= 2.2 and (after.me.id, rival.id) in self.demos
+            self.success = self.turned and after.time <= 2.2 and (after.me.id, rival.id) in self.demos
             self.failed = rival.demolished and not self.success
             if after.time > 2.2:
                 self.failed = True
             if not self.failed and not self.success:
                 gap = dist(after.me.pos, rival.pos)
-                value = .20 * max(0., 1 - gap / 1100) if hypot(*after.me.vel) >= 2180 else 0.
+                if self.turned and hypot(*after.me.vel) >= 2180:
+                    value = .20 * max(0., 1 - gap / 1100)
         else:
             # A teammate or another opponent changing the setup invalidates
             # an unassisted read. The cue in reaction is itself a rival hit.
-            if self.skill in ("trajectory", "fake", "reaction"):
+            if self.skill in ("trajectory", "fake", "reaction", "positioning"):
                 for i in range(len(sim._cars)):
                     if i != self.slot and sim.frame(i).touched:
                         if not (self.skill == "reaction" and i == self.rival and self.cue is None):
@@ -266,7 +293,7 @@ def reset(sim, size, slot, skill, rng, level):
     if skill in ("demo", "avoid_demo"):
         if skill == "demo":
             gap = 1050 + 460 * level
-            speed, offset = 1920 - 450 * level, side * level * rng.uniform(160, 420)
+            speed, offset = 1650 - 380 * level, side * (210 + level * rng.uniform(160, 420))
             sim._arena.set_car_demo_callback(_demo, drill.demos)
         else:
             gap = 1400 - 570 * level
@@ -293,7 +320,9 @@ def reset(sim, size, slot, skill, rng, level):
         vx, vy = -x * .19, -d * (710 + 480 * level)
         learner = _car(x * .44 - side * (120 + 500 * level), y - d * 2900,
                        17, yaw, 440, boost)
-        rival = _car(x, y + d * 880, 17, -yaw, 760 + level * 450, 60)
+        # Leave room to establish cover before the chaser can change the
+        # original shot. A second attack invalidates this unassisted read.
+        rival = _car(x, y + d * (2120 - 620 * level), 17, -yaw, 620 + level * 450, 60)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     sim._cars[slot].set_state(learner)
     sim._cars[drill.rival].set_state(rival)

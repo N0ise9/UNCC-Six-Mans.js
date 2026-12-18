@@ -1,5 +1,5 @@
 """Aerial chains. Score only events observed during one uninterrupted flight."""
-from math import atan2, dist, pi
+from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -9,6 +9,73 @@ from arena import Controls
 _TOUCHES = {"double_touch": 2, "triple_touch": 3, "quad_touch": 4}
 SKILLS = ("air_dribble", "flip_reset", *_TOUCHES, "backboard")
 DEMOS = SKILLS
+
+
+class Approach:
+    """Track the turn onto an impact line before the collision can rotate the car."""
+    def __init__(self, heading):
+        self.heading = heading
+        self.gain = self.initial = 0.
+        self.aligned = self.turning = False
+
+    def correct(self, before, after, command):
+        if after.touched:
+            return 0.
+        old = remainder(self.heading - before.me.yaw, tau)
+        error = abs(remainder(self.heading - after.me.yaw, tau))
+        if before.time == 0:
+            self.initial = abs(old)
+        steer = command.steer if before.me.grounded else command.yaw
+        if steer * old > 0:
+            self.gain += max(0., abs(old) - error)
+            # Alternating controls can accumulate a tiny same-direction
+            # drift without ever committing to an actual turn.
+            self.turning |= abs(remainder(after.me.yaw - before.me.yaw, tau)) > .04
+        # Count only improvement from the actual starting angle. Drifting
+        # off line and back, or tapping roll on an inbound car, earns nothing.
+        made = min(self.gain, max(0., self.initial - error))
+        self.aligned = self.turning and made >= .065 and error < .16
+        return .08 * min(1., made / .12)
+
+    def turn(self, car):
+        return 1 if remainder(self.heading - car.yaw, tau) > 0 else -1
+
+
+def off_axis(rotation, angle):
+    """Yaw about the car's up axis even when diving or pitching up."""
+    c, s = cos(angle), sin(angle)
+    axes = tuple(zip(rotation.forward.as_tuple(), rotation.right.as_tuple()))
+    return rs.RotMat(rs.Vec(*(a*c + b*s for a, b in axes)),
+                     rs.Vec(*(b*c - a*s for a, b in axes)), rotation.up)
+
+
+def line_up(frame, heading, controls):
+    # Quantized yaw to face the intercept, then brake the rotation. The
+    # demonstration must still produce the right trajectory in RocketSim.
+    turn = Approach(heading).turn(frame.me)
+    return [Controls(yaw=turn if i < 2 else -turn, boost=control.boost) if i < 4 else control
+            for i, control in enumerate(controls)]
+
+
+def _run_up(state, *, ball=False):
+    """Start four decisions earlier in flight so there is time to steer."""
+    t = 4 / 15
+    x, y, z = state.pos.as_tuple()
+    vx, vy, vz = state.vel.as_tuple()
+    # Undo the free-flight gravity steps. The ball also has drag.
+    if ball:
+        k = .97 ** (1 / 120)
+        decay = k ** 32
+        terminal = -650 / (120 * (1 - k))
+        scale = k * (1 - decay) / ((1 - k) * 120)
+        vx, vy, vz = vx / decay, vy / decay, (vz - terminal) / decay + terminal
+        z -= terminal * t + (vz - terminal) * scale
+    else:
+        scale = t
+        vz += 650 * t
+        z -= vz * t - 325 * t * (t + 1 / 120)
+    state.vel = rs.Vec(vx, vy, vz)
+    state.pos = rs.Vec(x - vx * scale, y - vy * scale, z)
 
 
 def reset(sim, size, slot, skill, rng, level):
@@ -24,6 +91,7 @@ def reset(sim, size, slot, skill, rng, level):
     vx = u(-1, 1) * (55 + 310 * level)
     shift = u(-1, 1) * (30 + 330 * level)
     yaw = d * pi / 2 + u(-1, 1) * (.06 + .4 * level)
+    side = 1 if yaw > d * pi / 2 else -1
     roll = u(-.45, .45) * level
     if skill == "backboard":
         # Pass above the crossbar. Approach from underneath or alongside
@@ -39,7 +107,7 @@ def reset(sim, size, slot, skill, rng, level):
         speed, climb = vy + u(-100, 100) * level, vz + u(340, 480)
         # Progress from nearly wheels-up to requiring an air roll.
         shift *= .48
-        roll = pi + rng.choice((-1, 1)) * (u(.62, .91) + u(1.1, 2.15) * level)
+        roll = pi + rng.choice((-1, 1)) * (u(.95, 1.16) + u(.85, 1.9) * level)
         pitch = u(-1, 1) * (.06 + .45 * level)
     elif rng.random() < .6 * (1 - level):
         # Practise boost timing before adding a lateral correction. Start
@@ -68,13 +136,24 @@ def reset(sim, size, slot, skill, rng, level):
         gap, rise = u(235, 270) + 310 * level, u(104, 129) + 145 * level
         speed = vy + (u(265, 370) if carry else u(430, 650))
         climb, pitch = vz + 90, u(.34, .62)
-    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz)))
-    sim._cars[slot].set_state(rs.CarState(
+    ball = rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz))
+    car = rs.CarState(
         pos=rs.Vec(x + shift, d * (y - gap), z - rise),
         vel=rs.Vec(vx * (1 - level), d * speed, climb),
         rot_mat=rs.Angle(yaw=yaw, pitch=pitch, roll=roll).as_rot_mat(),
         boost=u(90 - level * 38, 100), is_on_ground=False, wheels_with_contact=(False,) * 4,
-        has_jumped=True, has_double_jumped=True))
+        has_jumped=True, has_double_jumped=True)
+    drill = _Flight(slot, skill)
+    if skill != "flip_reset":
+        if skill != "backboard":
+            _run_up(car)
+            _run_up(ball, ball=True)
+        heading = atan2(d * speed, vx * (1 - level) - shift)
+        drill.approach = Approach(heading)
+        facing = rs.Angle(yaw=heading, pitch=pitch, roll=roll).as_rot_mat()
+        car.rot_mat = off_axis(facing, side * (.162 + .26 * level))
+    sim._arena.ball.set_state(ball)
+    sim._cars[slot].set_state(car)
     allies, rivals = iter((-1, 1)), iter((0, -1, 1))
     for i, car in enumerate(sim._cars):
         if i == slot:
@@ -86,7 +165,7 @@ def reset(sim, size, slot, skill, rng, level):
         car.set_state(rs.CarState(pos=rs.Vec(cx, cy, 17), boost=u(25, 85),
                                   rot_mat=rs.Angle(yaw=facing).as_rot_mat()))
     sim._observe()
-    return _Flight(slot, skill)
+    return drill
 
 
 def demonstration(name, frame0, rng):
@@ -94,16 +173,19 @@ def demonstration(name, frame0, rng):
     if name == "flip_reset":
         direction = 1 if frame0.me.roll > 0 else -1
         steps = rng.choice((2, 3, 3, 4))
-        return [Controls(roll=direction if i < steps else 0) for i in range(17)]
+        brake = 1 if steps >= 3 else 0
+        return [Controls(roll=direction if i < steps else -direction if i < steps + brake else 0)
+                for i in range(17)]
     if name == "backboard":
-        delay = rng.randrange(10)
-        return [Controls(boost=i >= delay) for i in range(26)]
+        delay = rng.randrange(7)
+        return line_up(frame0, frame0.me.direction * pi / 2, [Controls(boost=i >= delay) for i in range(26)])
     if name in _TOUCHES or name == "air_dribble":
         # Let the initial contact separate, then close again. On the
         # longer chains, release boost before meeting the rebound.
         delay = 0 if name == "double_touch" else 4
         burn = 20 if name in ("double_touch", "quad_touch") else 21
-        return [Controls(boost=delay <= i < burn) for i in range(38)]
+        return line_up(frame0, frame0.me.direction * pi / 2,
+                       [Controls()] * 4 + [Controls(boost=delay <= i < burn) for i in range(38)])
     raise ValueError("No scripted proposal for this aerial drill")
 
 
@@ -135,6 +217,9 @@ class _Flight:
         self.paid = 0.
         self.acquired = self.contact = self.dodge = -10.
         self.reset = False
+        self.approach = None
+        self.follow = self.inverted = 0.
+        self.settled = False
 
     def _credit(self, value, success=False):
         # Only pay a new high-water mark, including after a near miss.
@@ -168,6 +253,21 @@ class _Flight:
         if car.grounded:
             self.closed = True
             return 0., False
+        if self.approach:
+            # Getting a setup touch is only the start. The next touch
+            # requires powered pursuit between the separated contacts.
+            if (self.count or self.skill == "backboard") and not after.touched and command.boost:
+                self.follow += max(0., before.me.boost - car.boost)
+            if not self.count and not self.rebound:
+                credit = self.approach.correct(before, after, command)
+                if not self.approach.aligned:
+                    self.closed |= after.touched
+                    return self._credit(credit)
+                if not after.touched and not _rebounded(before, after):
+                    return self._credit(credit)
+            if fresh and (self.count or self.rebound) and self.follow < 3:
+                self.closed = True
+                return 0., False
         if self.skill == "air_dribble":
             return self._carry(after, gap, fresh)
         required = _TOUCHES.get(self.skill, 1)
@@ -183,6 +283,8 @@ class _Flight:
                 self.closed = True
                 return 0., False
             self.count += 1
+            if self.count < required - 1:
+                self.follow = 0.
             return self._credit(.42 * min(1., self.count / (required - 1)))
         if self.rebound:
             # A wall bounce needs no learner input in the read drill.
@@ -219,6 +321,7 @@ class _Flight:
             if not self.count:
                 self.first = frame.time, frame.ball[1]
             self.count += 1
+            self.follow = 0.
             if (self.count >= 3 and frame.time - self.first[0] >= .48
                     and (frame.ball[1] - self.first[1]) * car.direction >= 300):
                 return self._credit(1.2, True)
@@ -240,17 +343,27 @@ class _Flight:
             self.closed = True
             return 0., False
         if not self.reset:
+            if not after.touched and not car.grounded and (command.roll or command.pitch):
+                # The wheels must turn toward the ball before contact,
+                # independent of any rotation caused by the collision.
+                old = cos(before.me.roll) * cos(before.me.pitch)
+                new = cos(car.roll) * cos(car.pitch)
+                self.inverted += max(0., old - new)
+            if not after.touched and gap < 210 and self.inverted >= .18:
+                self.settled |= cos(car.roll) * cos(car.pitch) < -.7 and hypot(*car.angular) < 3.9
             if fresh:
                 self.contact = after.time
             if before.flip_available is False and after.flip_available is True and gap < 205:
                 self.acquired = after.time
-            if (after.flip_available and not car.grounded
+            if (after.flip_available and not car.grounded and self.settled
                     and after.time - min(self.acquired, self.contact) < .14
                     and sim._cars[self.slot].get_state().got_flip_reset()):
                 self.reset = True
                 return self._credit(.86, True)
             if fresh:
-                return self._credit(.14)
+                return self._credit(.14 if self.inverted >= .18 else 0.)
+            if 185 < gap < 430 and cos(car.roll) * cos(car.pitch) < -.6:
+                return self._credit(.09 * min(1., self.inverted / .35))
         else:
             if (command.jump and before.flip_available and after.flip_available is False
                     and sim._cars[self.slot].get_state().has_flipped):

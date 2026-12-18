@@ -9,6 +9,7 @@ from simulation import Simulation
 
 class AttackTests(unittest.TestCase):
     def run_play(self, sim, slot, name, change=None):
+        sim.fresh_cars()
         n = len(sim._cars)
         task = reset(sim, n // 2, slot, name, Random(1), 0.)
         before = sim.neural_frame(slot)
@@ -18,6 +19,8 @@ class AttackTests(unittest.TestCase):
         touched = False
         for tick, suggested in enumerate(moves):
             controls = [Controls()] * n
+            if callable(suggested):
+                suggested = suggested(before)
             command = change(tick, suggested) if change else suggested
             controls[slot] = command
             goal = sim.step_neural(*controls)
@@ -57,9 +60,10 @@ class AttackTests(unittest.TestCase):
                 won, touched, reward, _ = self.run_play(sim, 0, name, lambda i, c: Controls())
                 self.assertFalse(won)
                 self.assertLess(reward, 1.2)
-                if name in ("air_roll_shot", "reverse_aerial", "flip_shot", "power_shot", "catch",
-                            "ceiling_shot", "wall_shot"):
+                if name in ("air_roll_shot", "reverse_aerial", "flip_shot", "ceiling_shot", "catch"):
                     self.assertTrue(touched)
+                elif name in ("wall_shot", "power_shot"):
+                    self.assertFalse(touched)
         for name in ("diagonal_flip", "dodge"):
             # A forward flip has a similar launch and landing but no lateral dodge impulse.
             won, *_ = self.run_play(sim, 0, name, lambda i, c: Controls(1., jump=c.jump, pitch=-1 if i == 2 else 0))
@@ -68,6 +72,16 @@ class AttackTests(unittest.TestCase):
         self.assertTrue(touched)
         self.assertEqual(end.scores[0], 1)
         self.assertFalse(won, "scoring without air roll cannot satisfy an air roll shot")
+
+    def test_previously_prepared_shots_need_corrected_flight_and_takeoff(self):
+        sim = Simulation(101)
+        for name in ("reverse_aerial", "air_roll_shot", "power_shot", "wall_shot", "catch"):
+            for fixed in (Controls(1.), Controls(1., boost=True), Controls(boost=True, roll=1.),
+                          Controls(1., boost=True, jump=True)):
+                with self.subTest(skill=name, inputs=fixed):
+                    self.assertFalse(self.run_play(sim, 0, name, lambda *_: fixed)[0])
+        # A short throttle pulse used to settle even a completely unattended rebound.
+        self.assertFalse(self.run_play(sim, 0, "catch", lambda i, _: Controls(throttle=int(i < 2)))[0])
 
     def test_random_starts_and_invalid_requests(self):
         sim = Simulation(101, 3)

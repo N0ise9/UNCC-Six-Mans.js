@@ -80,23 +80,17 @@ class KickoffTests(TestCase):
         demos = Examples(47)
         observed = []
 
-        def returned(sim, *args, **kwargs):
-            touched = False
-            original = sim.frame
-            for row in _play(sim, *args, **kwargs):
-                if touched:
-                    def away(i):
-                        frame = original(i)
-                        return replace(frame, ball=(0., -500. * frame.me.direction, 93.))
-                    observed.append(True)
-                    with patch.object(sim, "frame", side_effect=away):
-                        yield row
-                else:
-                    touched = any(row[-1])
-                    yield row
+        from neural_trials import CoreAttempt
+        step = CoreAttempt.step
+
+        def returned(trial, frame, *args):
+            if trial.contact is not None:
+                observed.append(True)
+                frame = replace(frame, ball=(0., -500. * frame.me.direction, 93.))
+            return step(trial, frame, *args)
 
         with patch.object(demos.rng, "choices", return_value=["kickoff"]), \
-                patch("neural_examples._play", returned):
+                patch.object(CoreAttempt, "step", returned):
             self.assertIsNone(demos.attempt(TEACHER))
         self.assertEqual(len(observed), 6)
         self.assertEqual(demos.count, 0)
@@ -104,7 +98,7 @@ class KickoffTests(TestCase):
     def test_only_verified_sequences_are_sampled_with_release_timing(self):
         demos = Examples(921)
         with patch.object(demos.rng, "choices", return_value=["kickoff"]):
-            with patch("neural_examples.skill_success", return_value=False):
+            with patch("neural_trials.skill_success", return_value=False):
                 self.assertIsNone(demos.attempt(TEACHER))
                 self.assertEqual(demos.count, 0)
             for _ in range(12):

@@ -62,30 +62,47 @@ class QualityTests(TestCase):
             self.assertEqual(w.advance(lost, HORIZON, False, True, 0, False, threat)[0], "neutral")
 
     def test_joint_pass_requires_the_actual_receiver_and_no_opponent(self):
+        from neural_tactics import pass_controls, reset
+        from neural_trials import _car
+
         for size in (2, 3):
             arena = Arena(size, Random(11), "situations")
-            for interrupted in (False, True):
+            for mode in ("complete", "interrupted", "sender_idle", "receiver_idle"):
                 with patch.object(arena.rng, "random", return_value=.75):
                     arena.reset(dict(live={}, prior={}, replays={}, timing={}), [], [], dict.fromkeys(SKILLS, .2))
                 sender = arena.sender
-                receiver = (sender + 1) % size
-                slot = arena.learners[receiver].slot
-                arena.joint.first = -1.
-                arena.joint.origin = (0, -2000, 93)
-                arena.joint.receivers = {arena.learners[receiver].frame.me.id}
-                hit = [replace(arena.sim.frame(i), touched=(i == slot or (i == slot ^ 1 and interrupted)))
-                       for i in range(2 * size)]
-                with patch.object(arena.sim, "step_neural", return_value=False), \
-                        patch.object(arena.sim, "frame", side_effect=hit.__getitem__):
-                    rewards, done, teachers = arena.act_team([Controls(throttle=1.)] * size)
+                slot = arena.learners[sender].slot
+                joint = reset(arena.sim, size, slot, "pass_play", Random(0), 0., joint=True)
+                receiver = joint.outlet // 2
+                if mode == "interrupted":
+                    # Put an airborne blocker in the actual passing lane.
+                    frame = arena.sim.frame(slot)
+                    x, y, _ = frame.ball
+                    rival = _car(x, y + 490 * frame.me.direction, 17, -frame.me.yaw, 0, 60)
+                    arena.sim._cars[slot ^ 1].set_state(rival)
+                    arena.sim._observe()
+                arena.new_play(joint)
+                totals = Counter()
+                for tick in range(75):
+                    jump = mode == "interrupted" and 10 <= tick <= 12
+                    arena.rivals = lambda frames, first: [Controls(jump=jump and i == sender) for i in range(size)]
+                    actions = [Controls()] * size
+                    for i in (sender, receiver):
+                        if mode != ("sender_idle" if i == sender else "receiver_idle"):
+                            actions[i] = pass_controls(joint, i == sender, tick, 19, arena.learners[i].frame)
+                    rewards, done, teachers = arena.act_team(actions)
+                    self.assertTrue(all(k == -1 for row in teachers for k in row))
+                    for i, credit in enumerate(rewards):
+                        totals[i] += credit
+                    if done:
+                        break
                 self.assertTrue(done)
-                self.assertTrue(all(k == -1 for row in teachers for k in row))
-                self.assertEqual(arena.joint.success, not interrupted)
-                if not interrupted:
-                    self.assertGreater(rewards[sender], .2)
-                    self.assertGreater(rewards[receiver], .2)
+                self.assertEqual(arena.joint.success, mode == "complete")
+                self.assertEqual(arena.passing.intercepted, mode == "interrupted")
+                self.assertEqual(totals[sender] > .2, mode == "complete")
+                self.assertEqual(totals[receiver] > .2, mode == "complete")
             self.assertEqual(arena.stats[f"joint_{size}_won"], 1)
-            self.assertEqual(arena.stats[f"joint_{size}"], 2)
+            self.assertEqual(arena.stats[f"joint_{size}"], 4)
 
     def test_weaknesses_are_per_mode_and_long_term_opponents_are_distinct(self):
         counts, stats = Counter(), Counter()

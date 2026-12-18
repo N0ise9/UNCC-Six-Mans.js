@@ -65,6 +65,9 @@ class Pass:
         self.released = self.intercepted = False
         self.followed = self.retained = False
         self.ticks = self.control = 0
+        self.outlets = {}
+        self.paid = False
+        self.actions = [0] * drill.size
 
     def _follow(self, frames, blocked, rewards, done):
         self.ticks += 1
@@ -77,7 +80,7 @@ class Pass:
             self.followed = True
             rewards[self.receiver] -= .1
             return True
-        self.control = self.control + 1 if any(owns_ball(frame) for frame in frames) else 0
+        self.control = self.control + 1 if owns_ball(frames[self.receiver]) else 0
         if self.ticks < 12:
             return done
         self.followed = True
@@ -94,6 +97,19 @@ class Pass:
         blocked = any(sim.frame(i).touched for i in range(1 - drill.slot % 2, 2 * drill.size, 2))
         if self.receiver is not None:
             return rewards, self._follow(frames, blocked, rewards, done)
+        # A parked receiver in a straight passing lane used to earn full
+        # credit. Require a controlled run, turn or brake during the pass.
+        for i, (origin, _) in self.outlets.items():
+            car = frames[i].me
+            if car.demolished:
+                drill.responded.discard(car.id)
+                continue
+            command = commands[i]
+            if (abs(command.throttle) > .2 or abs(command.steer) > .2 or command.jump or command.boost):
+                self.actions[i] += 1
+            if (self.actions[i] >= 2 and dist(car.pos, origin.pos) > 55
+                    and dist(before[i].me.vel, origin.vel) > 120):
+                drill.responded.add(car.id)
         rewards[sender], received = drill.step(sim, before[sender], frames[sender], commands[sender], done)
         if drill.failed:
             # Ambiguous simultaneous contacts do not prove an interception.
@@ -108,12 +124,15 @@ class Pass:
             return rewards, done or not follow
         if not self.released and drill.first is not None:
             self.released = True
-            # A teammate creating a safe outlet gets a small one-time bonus.
-            # Credit one outlet even when there are two cars in the same lane.
-            open_cars = [i for i, f in enumerate(frames) if f.me.id in drill.receivers and _open(f)]
-            if open_cars:
-                closest = min(open_cars, key=lambda i: dist(frames[i].me.pos, frames[i].ball))
-                rewards[closest] += .07
+            self.outlets = {i: (f.me, _open(f)) for i, f in enumerate(frames) if f.me.id in drill.receivers}
+        if not self.paid:
+            # No reward for spawning in the lane. Pay once when a teammate
+            # actually starts moving to receive a clean release.
+            for i, (_, available) in self.outlets.items():
+                if available and frames[i].me.id in drill.responded:
+                    rewards[i] += .07
+                    self.paid = True
+                    break
         return rewards, done
 
     def record(self, stats):
