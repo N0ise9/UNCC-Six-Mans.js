@@ -15,6 +15,7 @@ import { practiceReader } from "./practice-summary.mjs";
 import { loadHistory } from "./study-history.mjs";
 import { readLive } from "./study-live.mjs";
 import { listenForTraining, trainingCommands } from "./study-controls.mjs";
+import { watchCommands } from "./study-drills.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -456,7 +457,7 @@ async function main() {
     const paused = () => fs.existsSync(path.join(folder, "training.paused"));
     if (v.watch) {
       try {
-        controls = await listenForTraining(trainingCommands(folder, scan.readPractice));
+        controls = await listenForTraining(trainingCommands(folder, scan.readPractice), watchCommands());
       } catch {
         console.warn("Training controls unavailable. The study will continue.");
       }

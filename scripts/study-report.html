@@ -14,7 +14,7 @@ main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
 header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}
 header>div:first-child{flex:1 1 445px}
-#overview,#readiness,#practice{scroll-margin-top:100vh}
+#overview,#readiness,#practice,#watch{scroll-margin-top:100vh}
 h1,h2,h3,dl,dd,p,figure{margin:0}
 h1{font-size:clamp(28px,3.5vw,43px);line-height:1.22;letter-spacing:-.04em;margin:6px 0}
 h2{font-size:20px;letter-spacing:-.015em;line-height:1.25}
@@ -315,7 +315,65 @@ details[open] .topic:before{transform:rotate(90deg)}
   #aiFlow>div:last-child{border:0}
   #aiFlow>div:nth-child(2):before,#aiFlow>div:nth-child(3):before{display:none}
 }
-@media(max-width:490px){.tabs{gap:10px;justify-content:space-between}.tabs a{font-size:13px}}
+#watch{display:grid;grid-template-columns:minmax(260px,26%) minmax(0,1fr);gap:16px;align-items:start;margin-top:16px}
+#watchLibrary{padding:16px 12px}
+#watchLibrary>.row{margin:0 4px 12px}
+#watchLibrary input[type=search],#watchCategory{display:block;width:100%;margin:8px 0}
+#watchLibrary input[type=search]{padding:9px 12px;border:1px solid #354b61;border-radius:9px;font:inherit;font-size:14px;color:inherit;background:#0a151e}
+#watchLibrary input::placeholder{color:var(--muted)}
+#watchOptions{max-height:clamp(320px,55vh,660px);overflow:auto;scrollbar-color:#37495b transparent;padding:0 4px;scroll-padding:8px}
+#watchOptions .label{display:block;margin:14px 6px 6px}
+#watchOptions label{display:block;position:relative;cursor:pointer;padding:7px 10px;border-radius:8px;border:1px solid transparent;font-size:14px}
+#watchOptions label:hover{background:#1b2937}
+#watchOptions label:has(:checked){background:#1c413b;color:var(--mint);border-color:#367568;font-weight:650}
+#watchOptions label:has(:checked):after{content:'✓';float:right}
+#watchOptions label:has(:focus-visible){outline:2px solid var(--mint);outline-offset:1px}
+#watchOptions input{position:absolute;opacity:0;pointer-events:none}
+#watchStage{min-width:0}
+#watchHeading{font-size:clamp(22px,2vw,28px);margin-top:4px}
+#watchModes{gap:5px}
+#watchGameBox{border-color:#295350;background:linear-gradient(118deg,#163935,#132530 85%)}
+#watchActions{margin:16px 0 8px;gap:8px}
+#watchStart{background:var(--mint);color:#09211a;border-color:transparent}
+#watchStart:enabled:hover{background:#acf9df}
+#watchStop{color:var(--amber)}
+#watchSession{margin-top:14px;padding-top:12px;border-top:1px solid #345154}
+#watchGameStatus,#watchPreviewStatus{font-size:14px;overflow-wrap:anywhere}
+#watchGameStatus{margin:4px 0 0}
+#watchPreviewStatus{margin:10px 0 0}
+#watchPreviewBox>.row>div{flex:1 1 220px}
+#watchPreviewBox h3{margin-bottom:4px}
+#watchPlayer{margin-top:14px}
+#watchPlayer .row{gap:6px}
+#watchTelemetry{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,23%);gap:14px;align-items:center;margin:12px 0}
+#watchField{display:block;width:100%;max-height:54vh;object-fit:contain;background:#0b151e;border:1px solid var(--line);border-radius:12px}
+#watchStats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(124px,100%),1fr))}
+#watchStats dd{font-weight:650;font-size:18px}
+#watchTimeline{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#watchSeek{flex:1 1 140px;margin:0;min-width:0;cursor:pointer;accent-color:var(--mint)}
+#watchClock{color:var(--muted);font-size:13px}
+#watchPlay{min-width:80px}
+#watchLegend{font-size:13px;margin-top:12px}
+@media(max-width:990px){
+  #watchTelemetry{grid-template-columns:1fr}
+  #watchStats{grid-template-columns:repeat(4,1fr);gap:6px}
+  #watchStats dd{font-size:15px}
+}
+@media(max-width:770px){
+  #watch{grid-template-columns:minmax(0,1fr);gap:10px}
+  #watchOptions{max-height:155px}
+  #watchLibrary{padding:12px}
+  #watchLibrary>.row{margin-bottom:8px}
+  #watchModes button{padding:6px 9px}
+  #watchField{max-height:none}
+}
+@media(max-width:540px){
+  .tabs{display:grid;grid-template-columns:auto auto;gap:0 10px;text-align:center}
+  .tabs a{font-size:14px;padding:8px 0}
+  #watchStats{grid-template-columns:1fr 1fr}
+  #watchSeek{order:-1;flex-basis:100%}
+  #watchClock{margin-right:auto}
+}
 footer{margin:20px 3px;max-width:1030px}
 [hidden]{display:none!important}
 @media(max-width:810px){
@@ -335,7 +393,6 @@ footer{margin:20px 3px;max-width:1030px}
   .meter strong{display:block}
   .windows .meter strong{display:flex}
   .meter strong span:first-child{display:block}
-  .tabs{gap:10px}.tabs a{font-size:clamp(12px,3.6vw,15px)}
 }
 @media(max-width:990px){
   .grid{grid-template-columns:minmax(0,1fr)}
@@ -392,12 +449,80 @@ footer{margin:20px 3px;max-width:1030px}
 <p id="notice" role="status" hidden></p>
 <div id="report" hidden>
   <div class="tabs" role="navigation" aria-label="Study pages">
-    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a><a href="#practice">Practice AI</a>
+    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a><a href="#practice">Practice AI</a><a href="#watch">Watch Norm</a>
   </div>
   <nav id="studyNav" aria-label="Study views">
     <div id="modes" class="inline" role="group" aria-label="Filter by game mode"></div>
     <div id="jumps" class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
   </nav>
+  <div id="watch" hidden>
+    <section id="watchLibrary">
+      <div class="row"><h2>Choose a drill</h2><small id="watchCount" role="status"></small></div>
+      <input type="search" id="watchSearch" placeholder="Search drills" aria-label="Search drills">
+      <select id="watchCategory" aria-label="Drill category"><option value="">All categories</option></select>
+      <div id="watchOptions" role="radiogroup" aria-label="Drills"></div>
+    </section>
+    <div id="watchStage">
+      <section id="watchGameBox">
+        <div class="row">
+          <div><div class="label mint" id="watchGroup"></div><h2 id="watchHeading"></h2></div>
+          <div class="inline" id="watchModes" role="group" aria-label="Drill mode">
+            <button value="1">1v1</button><button value="2">2v2</button><button value="3">3v3</button>
+          </div>
+        </div>
+        <p id="watchTeam" hidden>Coordinated passes need a teammate. Choose 2v2 or 3v3.</p>
+        <div id="watchActions" class="inline">
+          <button id="watchStart" disabled>Watch in Rocket League</button>
+          <button id="watchStop" hidden>Stop watching</button>
+        </div>
+        <p>Start from the offline main menu or leave the game closed with Steam running. Rocket League plays back 10 fresh simulations in a private exhibition. Follow <b>Norm Watch</b> with the spectator camera.</p>
+        <div id="watchSession">
+          <b id="watchGameTitle"></b>
+          <p id="watchGameStatus" role="status"></p>
+        </div>
+      </section>
+      <section id="watchPreviewBox" class="block">
+        <div class="row">
+          <div>
+            <h3>Dashboard preview</h3>
+            <p>Watch one new attempt without opening Rocket League. Watching leaves training results unchanged.</p>
+          </div>
+          <button id="watchPreview">Preview here</button>
+        </div>
+        <p id="watchPreviewStatus" role="status" hidden></p>
+        <div id="watchPlayer" hidden>
+          <div class="row">
+            <b id="watchModel"></b>
+            <span id="watchOutcome" class="tag" role="status"></span>
+          </div>
+          <div id="watchTelemetry">
+            <canvas id="watchField" width="1200" height="1120" role="img" aria-label="Attempt from above with a side view underneath. Norm attacks to the right."></canvas>
+            <dl id="watchStats">
+              <div><dt>Norm’s speed</dt><dd id="watchVelocity"></dd></div>
+              <div><dt>Boost</dt><dd id="watchBoost"></dd></div>
+              <div><dt>Car height</dt><dd id="watchCarZ"></dd></div>
+              <div><dt>Ball height</dt><dd id="watchBallZ"></dd></div>
+            </dl>
+          </div>
+          <div id="watchTimeline">
+            <button id="watchPlay">Pause</button>
+            <input id="watchSeek" type="range" min="0" step="0.001" value="0" aria-label="Attempt position">
+            <span id="watchClock"></span>
+            <label class="auto"><input type="checkbox" id="watchLoop">Loop</label>
+            <select id="watchSpeed" aria-label="Playback speed">
+              <option value=".25">0.25×</option><option value=".5">0.5×</option>
+              <option value="1" selected>1×</option><option value="2">2×</option>
+            </select>
+          </div>
+          <div class="inline" id="watchLegend">
+            <b class="mint">▲ Norm</b><span class="blue" id="watchMates"></span>
+            <span class="amber" id="watchOpponents"></span><span>● Ball</span>
+          </div>
+          <p>Norm attacks to the right against scripted opponents. The lower view shows height. A ring flashes on contact with the ball.</p>
+        </div>
+      </section>
+    </div>
+  </div>
   <div id="practice" hidden>
     <section id="aiControls" class="block row" aria-label="Local training">
       <div>
@@ -1831,8 +1956,8 @@ footer{margin:20px 3px;max-width:1030px}
     $('enabled').textContent=collecting?'Study enabled':'Study paused';
     $('enabled').className='tag '+(collecting?'mint':'amber');
   }
-  // A restarted watcher gets a new port and token. Only load them on a
-  // button press, and never follow a redirect with the local credential.
+  // A restarted watcher gets a new port and token. Read them for each local
+  // request and never follow a redirect with the local credential.
   function trainingEndpoint(){
     return new Promise((resolve,reject)=>{
       const file=document.createElement('script');
@@ -1849,6 +1974,14 @@ footer{margin:20px 3px;max-width:1030px}
       document.head.append(file);
     });
   }
+  async function localPost(action,timeout=40000){
+    if(location.protocol!=='file:')throw Error();
+    const {port,token}=await trainingEndpoint();
+    return fetch('http://127.0.0.1:'+port+'/'+action,{
+      method:'POST',headers:{'X-Norm-Token':token},credentials:'omit',redirect:'error',
+      referrerPolicy:'no-referrer',signal:AbortSignal.timeout(timeout)
+    });
+  }
   async function changeTraining(action){
     if(trainingRequest)return;
     $('aiTrainingError').textContent='';
@@ -1856,12 +1989,7 @@ footer{margin:20px 3px;max-width:1030px}
     showTrainingControls();
     let failure='Training controls unavailable. Run Start Norm Practice on this PC, then try again.';
     try{
-      if(location.protocol!=='file:')throw Error();
-      const {port,token}=await trainingEndpoint();
-      const response=await fetch('http://127.0.0.1:'+port+'/'+action,{
-        method:'POST',headers:{'X-Norm-Token':token},credentials:'omit',redirect:'error',
-        referrerPolicy:'no-referrer',signal:AbortSignal.timeout(40000)
-      });
+      const response=await localPost(action);
       failure='Could not '+action+' training. Check the local practice logs and try again.';
       if(!response.ok)throw Error();
       const {state}=await response.json();
@@ -1978,21 +2106,312 @@ footer{margin:20px 3px;max-width:1030px}
     showReadiness(games,feeds);
     showPractice();
   }
+  // Display recorded RocketSim positions in two orthographic views. Blue
+  // attacks +Y, so the horizontal axis is shared by the field and height strip.
+  function paintWatchField(frames,index){
+    const canvas=$('watchField'),c=canvas.getContext('2d'),frame=frames[index];
+    const x=p=>600+p[1]/10,top=p=>430+p[0]/10,side=p=>1100-p[2]/10;
+    const blue='#83c8ff',orange='#ffbb76',mint='#7be8c1',ink='#0b151e',white='#fff';
+    function circle(cx,cy,r,fill,line,width=4){
+      c.beginPath();c.arc(cx,cy,r,0,Math.PI*2);
+      if(fill){c.fillStyle=fill;c.fill();}
+      c.lineWidth=width;c.strokeStyle=line;c.stroke();
+    }
+    c.clearRect(0,0,canvas.width,canvas.height);
+    const field=c.createLinearGradient(88,0,1112,0);
+    field.addColorStop(0,'#183550');field.addColorStop(.5,'#112431');field.addColorStop(1,'#422f24');
+    c.fillStyle=field;c.strokeStyle='#506677';c.lineWidth=4;
+    c.beginPath();c.roundRect(88,20,1024,820,105);c.rect(88,895,1024,205);c.fill();c.stroke();
+    c.beginPath();c.moveTo(600,20);c.lineTo(600,840);c.moveTo(600,895);c.lineTo(600,1100);c.stroke();
+    circle(600,430,90,null,'#506677');
+    for(const [left,color] of [[4,blue],[1112,orange]]){
+      c.fillStyle=field;c.strokeStyle=color;
+      c.fillRect(left,341,84,178);c.strokeRect(left,341,84,178);c.strokeRect(left,1036,84,64);
+    }
+    let start=index;
+    while(start>0&&frame.t-frames[start-1].t<=.65)start--;
+    function trail(get,color,axis){
+      c.beginPath();c.strokeStyle=color;c.lineWidth=6;
+      for(let i=start;i<=index;i++){
+        const item=get(frames[i]);
+        if(item.demolished)c.beginPath();
+        else c.lineTo(x(item.p),axis(item.p));
+      }
+      c.stroke();
+    }
+    for(const axis of [top,side]){
+      trail(f=>f.ball,'#ffffff60',axis);
+      trail(f=>f.cars[0],'#7be8c180',axis);
+    }
+    for(let slot=frame.cars.length-1;slot>=0;slot--){
+      const car=frame.cars[slot];
+      if(car.demolished)continue;
+      const color=slot===0?mint:slot%2?orange:blue;
+      const cx=x(car.p),cy=top(car.p);
+      for(let i=index;i>=start&&frame.t-frames[i].t<=.2;i--){
+        if(frames[i].cars[slot].touched){circle(cx,cy,46,null,white,6);break;}
+      }
+      c.save();
+      c.translate(cx,cy);c.rotate(Math.PI/2-car.r[1]);
+      c.beginPath();c.moveTo(39,0);c.lineTo(-24,24);c.lineTo(-14,0);c.lineTo(-24,-24);c.closePath();
+      c.fillStyle=color;c.fill();c.strokeStyle=ink;c.lineWidth=5;c.stroke();c.restore();
+      circle(cx,side(car.p),slot===0?17:13,color,ink);
+    }
+    for(const axis of [top,side])circle(x(frame.ball.p),axis(frame.ball.p),16,white,ink);
+  }
+  function watchPlayback(){
+    let attempt,position=0,index=-1,animation,last;
+    const play=$('watchPlay'),seek=$('watchSeek'),loop=$('watchLoop'),speed=$('watchSpeed');
+    let changedLoop=false,changedSpeed=false;
+    loop.onchange=()=>{changedLoop=true;};
+    speed.onchange=()=>{changedSpeed=true;};
+    function pause(){
+      cancelAnimationFrame(animation);animation=null;
+      play.textContent=attempt&&position>=attempt.duration?'Replay':'Play';
+    }
+    function show(t){
+      const {frames,duration,success}=attempt;
+      position=Math.min(duration,t);
+      seek.value=String(position);
+      $('watchClock').textContent=position.toFixed(2)+' / '+duration.toFixed(2)+' s';
+      const done=position>=duration;
+      const label=done||loop.checked?(success?'Drill passed':'Drill missed'):'In progress';
+      if($('watchOutcome').textContent!==label){
+        $('watchOutcome').textContent=label;
+        $('watchOutcome').className='tag '+(done||loop.checked?(success?'mint':'amber'):'');
+      }
+      if(done)pause();
+      let next=Math.max(0,index);
+      while(next>0&&frames[next].t>position)next--;
+      while(next+1<frames.length&&frames[next+1].t<=position)next++;
+      if(done)next=frames.length-1;
+      if(next===index)return;
+      index=next;
+      const {ball,cars:[car]}=frames[index];
+      paintWatchField(frames,index);
+      $('watchVelocity').textContent=car.demolished?'Out of play':fmt(Math.hypot(...car.v)*.036)+' km/h';
+      $('watchBoost').textContent=car.demolished?'—':fmt(car.boost)+'%';
+      $('watchCarZ').textContent=car.demolished?'—':fmt(car.p[2]/100,1)+' m';
+      $('watchBallZ').textContent=fmt(ball.p[2]/100,1)+' m';
+    }
+    function tick(now){
+      const next=position+Math.max(now-last,0)*Number(speed.value)/1000;
+      show(loop.checked?next%attempt.duration:next);
+      last=now;
+      if(animation!=null)animation=requestAnimationFrame(tick);
+    }
+    function resume(){
+      if(position>=attempt.duration)show(0);
+      play.textContent='Pause';
+      last=performance.now();animation=requestAnimationFrame(tick);
+    }
+    play.onclick=()=>animation==null?resume():pause();
+    seek.oninput=()=>{show(Number(seek.value));pause();};
+    function clear(){
+      pause();attempt=null;
+      $('watchPlayer').hidden=true;
+    }
+    function load(next,name){
+      clear();
+      attempt=next;index=-1;seek.max=String(next.duration);
+      // Very short drills can finish in a fraction of a second.
+      if(!changedLoop)loop.checked=next.duration<1;
+      if(!changedSpeed)speed.value=next.duration<1?'.25':'1';
+      $('watchModel').textContent=name+' · '+format(next.size)+' · Gen '+fmt(next.generation)+(next.preview?' · Candidate':' · Approved')+
+        (number(next.level)?' · Difficulty '+pc(next.level,1):'');
+      $('watchMates').hidden=next.size===1;
+      $('watchMates').textContent=next.size===2?'▲ Teammate':'▲ 2 teammates';
+      $('watchOpponents').textContent=next.size===1?'▲ Opponent':'▲ '+next.size+' opponents';
+      $('watchPlayer').hidden=false;
+      show(0);
+      // Keep the field and scrubber visible before starting a short attempt.
+      // If the viewer moved away while it loaded, leave it on the first frame.
+      const box=$('watchPreviewBox'),button=$('watchPreview').getBoundingClientRect();
+      if(!$('watch').hidden&&!document.hidden&&button.bottom>0&&button.top<innerHeight){
+        (box.offsetHeight>innerHeight?$('watchPlayer'):box).scrollIntoView({block:'nearest'});
+        if(!matchMedia('(prefers-reduced-motion: reduce)').matches){resume();return;}
+      }
+      pause();
+    }
+    return {load,clear,pause};
+  }
+  function configureWatch(){
+    const groups={'Core drills':skillNames,'Team coordination':{joint_pass:'Coordinated passes'},...drillGroups};
+    const names=Object.assign({},...Object.values(groups));
+    const category=$('watchCategory'),search=$('watchSearch'),options=$('watchOptions'),modes=$('watchModes');
+    const start=$('watchStart'),stop=$('watchStop'),preview=$('watchPreview'),status=$('watchGameStatus');
+    const player=watchPlayback();
+    let selection={size:2},loading=false,command=false,session=null,poll,sequence=0;
+    function controls(){
+      const busy=['pending','starting','playing','stopping'].includes(session?.state);
+      start.disabled=command||busy||!session||!selection.skill;
+      stop.hidden=!busy;
+      stop.disabled=command||session?.state==='stopping';
+      preview.disabled=loading||!selection.skill;
+    }
+    function select(skill,group,size){
+      const joint=skill==='joint_pass';
+      if(joint&&size===1)size=2;
+      if(selection.skill===skill&&selection.size===size)return;
+      selection={skill,group,size};
+      $('watchGroup').textContent=group||'Drill library';
+      $('watchHeading').textContent=names[skill]||'No drills found';
+      $('watchTeam').hidden=!joint;
+      for(const button of modes.children){
+        button.disabled=joint&&button.value==='1';
+        button.setAttribute('aria-pressed',String(Number(button.value)===size));
+      }
+      player.clear();
+      preview.textContent='Preview here';
+      $('watchPreviewStatus').hidden=!loading;
+      if(loading)$('watchPreviewStatus').textContent='Finishing the previous preview…';
+      controls();
+    }
+    function filter(){
+      const clean=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+      const needle=clean(search.value);
+      options.replaceChildren();
+      let first,current,count=0;
+      for(const [group,skills] of Object.entries(groups)){
+        if(category.value&&category.value!==group)continue;
+        const matches=Object.entries(skills).filter(([key,name])=>clean(name).includes(needle)||clean(key).includes(needle));
+        if(!matches.length)continue;
+        options.append(el('span',group,'label'));
+        for(const [key,name] of matches){
+          const label=el('label'),radio=el('input');
+          radio.type='radio';radio.name='watchSkill';radio.value=key;
+          radio.onchange=()=>select(key,group,selection.size);
+          label.append(radio,name);options.append(label);
+          first??=radio;
+          if(key===selection.skill)current=radio;
+          count++;
+        }
+      }
+      $('watchCount').textContent=count+' of '+Object.keys(names).length;
+      if(!count){
+        empty(options,'Try another search or choose All categories.');
+        select(null,null,selection.size);
+      }else{
+        const selected=current||first;
+        selected.checked=true;
+        selected.onchange();
+        options.scrollTop=0;
+      }
+    }
+    for(const group of Object.keys(groups))category.add(new Option(group,group));
+    search.oninput=category.onchange=filter;
+    for(const button of modes.children)button.onclick=()=>select(selection.skill,selection.group,Number(button.value));
+    filter();
+    const active=()=>!$('watch').hidden&&!document.hidden;
+    const unavailable='Cannot reach local controls. Run Start Norm Practice on this PC and try again.';
+    async function request(path,timeout){
+      const response=await localPost('watch/'+path,timeout);
+      const result=await response.json();
+      if(!response.ok&&!['blocked','error'].includes(result?.state))throw Error();
+      return result;
+    }
+    // Command responses take precedence over an earlier status request. A
+    // refresh or tab change must never launch or stop an exhibition.
+    async function game(action){
+      clearTimeout(poll);
+      const ticket=++sequence;
+      const path=action==='game'?'game/'+selection.size+'/'+selection.skill:action;
+      command=action!=='status';
+      if(command){
+        status.textContent=action==='stop'?'Stopping exhibition…':'Requesting an exhibition…';
+        status.className='';
+        controls();
+      }
+      try{
+        const result=await request(path,command?40000:6500);
+        if(ticket!==sequence)return;
+        const {state,message,skill,size,generation,attempts,success}=result;
+        const states={idle:'Rocket League',pending:'Requested',starting:'Starting',playing:'Playing',stopping:'Stopping',
+          stopped:'Stopped',blocked:'Unable to start',error:'Exhibition unavailable'};
+        if(!Object.hasOwn(states,state))throw Error();
+        const title=[states[state]];
+        if(Object.hasOwn(names,skill))title.push(names[skill]);
+        if(size)title.push(format(size));
+        if(number(generation))title.push('Gen '+fmt(generation));
+        if(number(attempts)&&attempts>0)title.push(fmt(attempts)+(attempts===1?' attempt':' attempts'));
+        if(typeof success==='boolean')title.push(success?'Drill passed':'Drill missed');
+        $('watchGameTitle').textContent=title.join(' · ');
+        status.className=['blocked','error'].includes(state)?'amber':'';
+        if(status.textContent!==message)status.textContent=message||'';
+        session=result;
+      }catch{
+        if(ticket!==sequence)return;
+        status.className='amber';
+        status.textContent=unavailable;
+        $('watchGameTitle').textContent='Exhibition status unknown';
+      }finally{
+        if(ticket===sequence){
+          command=false;controls();
+          if(active())poll=setTimeout(()=>game('status'),2000);
+        }
+      }
+    }
+    start.onclick=()=>game('game');
+    stop.onclick=()=>game('stop');
+    preview.onclick=async()=>{
+      const choice=selection;
+      const note=$('watchPreviewStatus');
+      loading=true;controls();player.clear();
+      note.hidden=false;note.className='mint';
+      note.textContent='Simulating a new attempt…';
+      try{
+        const {attempt,message}=await request('preview/'+choice.size+'/'+choice.skill,120000);
+        if(choice!==selection)return;
+        if(!attempt){
+          note.className='amber';note.textContent=message||'No attempt available. Try again.';
+          return;
+        }
+        if(attempt.skill!==choice.skill||attempt.size!==choice.size||!number(attempt.duration)||attempt.duration<=0||
+          typeof attempt.success!=='boolean'||!Array.isArray(attempt.frames)||!attempt.frames.length||
+          !attempt.frames.every(f=>number(f.t)&&f.ball?.p&&f.cars?.length===choice.size*2))throw Error();
+        note.hidden=true;
+        player.load(attempt,names[choice.skill]);
+        preview.textContent='Try again';
+      }catch{
+        if(choice!==selection)return;
+        player.clear();
+        note.hidden=false;note.className='amber';
+        note.textContent='Preview unavailable. Check that Start Norm Practice is running and try again.';
+      }finally{
+        loading=false;controls();
+        if(choice!==selection)note.hidden=true;
+      }
+    };
+    function visibility(){
+      clearTimeout(poll);
+      if(!active())player.pause();
+      else if(!command)game('status');
+    }
+    document.addEventListener('visibilitychange',visibility);
+    return visible=>{
+      if($('watch').hidden===visible){
+        $('watch').hidden=!visible;
+        visibility();
+      }
+    };
+  }
+  const showWatch=configureWatch();
   function showSavedTime(){
     const ai=location.hash==='#practice'&&practiceSnapshot;
     $('updated').textContent=ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
   }
   function switchView(){
-    const ready=location.hash==='#readiness',practice=location.hash==='#practice';
+    const ready=location.hash==='#readiness',practice=location.hash==='#practice',watch=location.hash==='#watch';
     $('refreshLabel').textContent=practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
     showSavedTime();
     $('practice').hidden=!practice;
-    $('studyNav').hidden=practice;
+    showWatch(watch);
+    $('studyNav').hidden=practice||watch;
     $('readiness').hidden=!ready;
-    $('overview').hidden=ready||practice;
+    $('overview').hidden=ready||practice||watch;
     $('jumps').hidden=ready;
     for(const a of document.querySelectorAll('.tabs a')){
-      if(a.hash===(practice?'#practice':ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
+      if(a.hash===(watch?'#watch':practice?'#practice':ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
       else a.removeAttribute('aria-current');
     }
   }
@@ -2137,7 +2556,7 @@ footer{margin:20px 3px;max-width:1030px}
   window.addEventListener('hashchange',()=>{
     switchView();
     refreshPreference();
-    if(['#readiness','#overview','#practice'].includes(location.hash))scrollTo(0,0);
+    if(['#readiness','#overview','#practice','#watch'].includes(location.hash))scrollTo(0,0);
     else if(['#feeds','#learning','#patterns','#matches'].includes(location.hash))$(location.hash.slice(1)).scrollIntoView();
   });
   applyData(window.STUDY);

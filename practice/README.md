@@ -18,6 +18,17 @@ The watcher checks the current game log for the offline mode and controller endp
 
 The launcher remembers the folder containing the bot’s existing configuration in `%LOCALAPPDATA%\Norm Practice\bot-home.txt`. It saves only the folder path. If the installation moves, put the new folder on one line in that file or set `NORM_HOME`. See `%LOCALAPPDATA%\Norm Practice\logs` for worker logs.
 
+### Watch Norm attempt a drill
+
+Open **Watch Norm** in the local study dashboard. Search the six core skills, 76 advanced drills and coordinated passing. Choose 1v1, 2v2 or 3v3. Coordinated passing needs a teammate.
+
+* **Preview here** runs a new attempt and shows the field from above and from the side. Scrub, loop or slow it down to check a touch. This works during a LAN match and while training is paused.
+* **Watch in Rocket League** plays ten new attempts in a private offline spectator exhibition. Start at the offline RLBot main menu or close the game and sign in to Steam so the dashboard can launch it. Stay at the menu until the exhibition loads. Follow **Norm Watch** with the spectator camera. Short plays run in slow motion. **Stop watching** ends playback early. Return to the main menu before choosing another session.
+
+Each attempt uses RocketSim and a saved Neural Norm controller. Blue uses the newest compatible exhibition candidate or falls back to an approved controller. Orange uses practice opponents and drill-specific behavior. Difficulty follows the trainer's published levels when available, with easier starts if the report is missing. Attempts include misses. Watching never updates the neural model, qualification results or drill counters.
+
+The game view uses [RLBot game state](https://wiki.rlbot.org/v5/botmaking/manipulating-game-state/) to reproduce the simulated ball and car movement. Rocket League handles camera movement, collisions and visual effects, which can differ from the simulation. The dashboard reports the simulator's result. The controller checks the offline menu before requesting a new game, then checks the arena, connection and session-specific roster before playback. A blocked request expires immediately. It will never start automatically after a LAN match. The dashboard watcher owns the controller, which exits when the watcher closes.
+
 ### Start and stop training
 
 Use **Practice AI → Stop training** to request a checkpoint and pause Neural Norm, its evaluator, replay sampling and the local study. The current match keeps running. The trainer saves completed generations, optimizer state and replay position. The evaluator saves the candidate, opponents, starting situations and completed tests. An interrupted test can run again.

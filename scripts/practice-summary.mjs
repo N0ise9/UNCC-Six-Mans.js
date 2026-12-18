@@ -193,6 +193,7 @@ const neuralDrills = [
   "delayed_flick", "kuxir", "pancake", "shuffle", "horse_dash", "ceiling_musty_double", "hel_jump",
   "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump",
 ];
+export const watchSkills = Object.freeze([...neuralSkills, ...neuralDrills, "joint_pass"]);
 const neuralCounters = ["generation", "steps", "episodes", "updates", "imitation", "teacher", "clips", "heldClips"];
 const matchCounters = ["wins", "losses", "draws", "goalsFor", "goalsAgainst"];
 
