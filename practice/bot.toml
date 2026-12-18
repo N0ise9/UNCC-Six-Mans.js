@@ -7,5 +7,5 @@ run_command = '.local\test311\Scripts\python.exe bot.py'
 [details]
 developer = "Norm"
 language = "Python"
-description = "A local practice agent that learns tactical choices during exhibition matches."
-tags = ["1v1"]
+description = "Neural Norm plays local practice matches using a trained controller."
+tags = ["1v1", "2v2", "3v3"]

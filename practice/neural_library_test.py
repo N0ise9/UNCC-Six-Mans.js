@@ -16,6 +16,7 @@ from neural_features import INPUTS
 from neural_library import Library, compile_record
 from neural_model import Agent, load_tensors, log_probs, save_tensors
 from neural_ppo import Rollout, learn
+from neural_replay_quality import SOURCE, TRAIN_COLUMNS
 
 
 def game(kind="train", entry=1, size=3, source="pro"):
@@ -60,7 +61,7 @@ class LibraryTests(TestCase):
         self.assertEqual(len(lib.active["data"][0]), 240)
         def mixed(lib):
             cache = tuple(np.zeros(shape, dtype=dtype) for shape, dtype in (
-                ((512, INPUTS), np.float32), ((512, 8), np.int64), ((512, 15), np.float32)))
+                ((512, INPUTS), np.float32), ((512, 8), np.int64), ((512, TRAIN_COLUMNS), np.float32)))
             return lib.mix(cache, 512)
         x, y, future = mixed(lib)
         self.assertTrue(np.all(future[:64, 14] == 1.))
@@ -103,9 +104,9 @@ class LibraryTests(TestCase):
         lib.receive(game(entry=5, size=1, source="elite"), None, None)
         self.assertEqual(lib.state["scanned"], 0)
         cache = (np.zeros((768, INPUTS), np.float32), np.zeros((768, 8), np.int64),
-                 np.zeros((768, 15), np.float32))
+                 np.zeros((768, TRAIN_COLUMNS), np.float32))
         _, _, future = lib.mix(cache, 768)
-        weights = future[:, -1].reshape(-1, 128)
+        weights = future[:, SOURCE].reshape(-1, 128)
         self.assertFalse(weights[:, 64:].any())
         np.testing.assert_allclose(weights[:, :64].flatten(),
                                    [1.] * 80 + [.95] * 160 + [.65] * 80 + [0.] * 64)
@@ -120,7 +121,7 @@ class LibraryTests(TestCase):
         resumed.receive(game(entry=4, size=2, source="ssl"), None, None)
         resumed.receive(game(entry=5, size=1, source="elite"), None, None)
         _, _, future = resumed.mix(None, 1024)
-        np.testing.assert_allclose(future[:, -1], [.95] * 48 + [.65] * 80)
+        np.testing.assert_allclose(future[:, SOURCE], [.95] * 48 + [.65] * 80)
         resumed.accept(128)
         self.assertEqual(resumed.state["rows"], 320)
         self.assertIsNone(resumed.state["pending"])

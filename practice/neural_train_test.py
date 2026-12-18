@@ -11,7 +11,7 @@ import torch
 
 from neural_evaluation import DRILLS, GAMES, LEGACY_GAMES, _finish
 from neural_features import INPUTS, labels
-from neural_live import load_approved, logits
+from neural_live import driver_path, load_approved, logits
 from neural_model import Agent, imitation_loss, log_probs, save_tensors
 from neural_ppo import Rollout, advantages, combine, intent_accuracy, learn, replay_loss
 from neural_rollouts import partition, worker_limit
@@ -46,11 +46,11 @@ class TrainingTests(TestCase):
         self.assertEqual(trainer.counts["steps"], 72)
         self.assertEqual(trainer.counts["calibration_updates"], 180)
         status = json.loads((self.root / "status.json").read_bytes())
-        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (5, 1))
+        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (6, 1))
         self.assertEqual(len(status["drills"]), 76)
         self.assertGreater(trainer.counts["updates"], 0)
         self.assertTrue((self.root / "candidate.pt").exists())
-        self.assertFalse((self.root / "approved.npz").exists())
+        self.assertFalse(driver_path(self.root / "approved.npz").exists())
         paused = True
         saved = trainer.checkpoint.read_bytes()
         with self.assertRaises(InterruptedError):
@@ -223,14 +223,17 @@ class TrainingTests(TestCase):
         trainer = Trainer(self.home, "cpu", lambda: False, fields=3, horizon=8)
         self.addCleanup(trainer.rollouts.close)
         trainer.save()
-        self.assertFalse((self.root / "exhibition.npz").exists())
+        self.assertEqual(load_approved(driver_path(self.root / "exhibition.npz"))[0], 25)
         self.assertEqual(export_exhibition(self.root), 25)
-        self.assertFalse((self.root / "exhibition.enabled").exists())
-        (self.root / "exhibition.enabled").touch()
+        flag = self.root / "exhibition.disabled"
+        flag.touch()
         trainer.counts["generation"] = 50
         trainer.save()
-        self.assertEqual(load_approved(self.root / "exhibition.npz")[0], 50)
-        self.assertFalse((self.root / "approved.npz").exists())
+        self.assertEqual(load_approved(driver_path(self.root / "exhibition.npz"))[0], 25)
+        flag.unlink()
+        trainer.save()
+        self.assertEqual(load_approved(driver_path(self.root / "exhibition.npz"))[0], 50)
+        self.assertFalse(driver_path(self.root / "approved.npz").exists())
         self.assertFalse((self.root / "champion.pt").exists())
         trainer.generation()
         self.assertEqual(trainer.counts["revision_start"], 26)
@@ -240,10 +243,9 @@ class TrainingTests(TestCase):
         trainer = Trainer(self.home, "cuda" if torch.cuda.is_available() else "cpu",
                           lambda: False, fields=3, horizon=8)
         self.addCleanup(trainer.rollouts.close)
-        (self.root / "exhibition.enabled").touch()
         trainer.counts["generation"] = 25
         trainer.save()
-        path = self.root / "exhibition.npz"
+        path = driver_path(self.root / "exhibition.npz")
         generation, weights = load_approved(path)
         self.assertEqual(generation, 25)
         for name, tensor in trainer.agent.state_dict().items():
@@ -271,9 +273,9 @@ class TrainingTests(TestCase):
         save_snapshot(receipt, good)
         trainer.publish_modes()
         self.assertEqual(trainer.approved_modes, {"2": 42})
-        self.assertEqual(load_approved(self.root / "approved-2.npz")[0], 42)
-        self.assertFalse((self.root / "approved-1.npz").exists())
-        self.assertFalse((self.root / "approved.npz").exists())
+        self.assertEqual(load_approved(driver_path(self.root / "approved-2.npz"))[0], 42)
+        self.assertFalse(driver_path(self.root / "approved-1.npz").exists())
+        self.assertFalse(driver_path(self.root / "approved.npz").exists())
 
     def test_export_requires_intact_approved_results_for_each_mode_and_identical_weights(self):
         agent = Agent().eval()
@@ -283,7 +285,7 @@ class TrainingTests(TestCase):
         _finish(self.root, state, candidate, lambda: False)
         receipt = self.root / "champions" / "42.json"
         good = json.loads(receipt.read_bytes())
-        export = self.root / "approved.npz"
+        export = driver_path(self.root / "approved.npz")
         for change in ({"championSha256": "bad"}, {"completed": 1}, {"skillTrials": 0},
                        {"checks": [good["checks"][0]] * 3}, {"passed": False}):
             save_snapshot(receipt, good | change)

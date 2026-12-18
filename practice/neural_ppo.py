@@ -10,6 +10,7 @@ from torch.nn import functional as F
 from neural_features import commands
 from neural_model import imitation_loss, log_probs
 from neural_play import GAMMA
+from neural_replay_quality import IMITATE, SOURCE, TRAIN_COLUMNS, account
 
 
 def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
@@ -164,17 +165,20 @@ def optimize(agent, optimizer, loss):
 def replay_loss(logits, targets, forecast, future):
     # Keep the original denominator of observed labels so a batch from
     # just one source still receives that source's full discount.
-    if future.size(1) not in (14, 15):
-        raise ValueError("Expected 14 replay labels and an optional source weight")
-    weight = future[:, 14:15] if future.size(1) == 15 else 1.
+    if future.size(1) not in (14, 15, TRAIN_COLUMNS):
+        raise ValueError("Expected replay labels with optional source and decision weights")
+    weight = future[:, SOURCE:SOURCE + 1] if future.size(1) > SOURCE else 1.
 
-    def classification(scores, labels):
+    def classification(scores, labels, scale):
         loss = F.cross_entropy(scores.reshape(-1, 3), labels.flatten(), ignore_index=-1, reduction="none")
-        return (loss.view_as(labels) * weight).sum() / (labels >= 0).sum().clamp_min(1)
+        return (loss.view_as(labels) * scale).sum() / (labels >= 0).sum().clamp_min(1)
 
-    controls = classification(logits, targets)
+    # A bad decision is still a valid example of how players and the ball
+    # actually move. Only the controller loss sees the imitation discount.
+    trust = future[:, IMITATE:IMITATE + 1] if future.size(1) == TRAIN_COLUMNS else 1.
+    controls = classification(logits, targets, weight * trust)
     motion = (F.smooth_l1_loss(forecast[:, :9], future[:, :9], reduction="none") * weight).mean()
-    intent = classification(forecast[:, 9:], future[:, 9:14].long())
+    intent = classification(forecast[:, 9:], future[:, 9:14].long(), weight)
     return controls + .4 * motion + .55 * intent
 
 
@@ -323,7 +327,7 @@ class CudaGradients(_GradientGraph):
 
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
-          practice=None, gradients=None, examples=None, library=None):
+          practice=None, gradients=None, examples=None, library=None, replay_metrics=None):
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     if isinstance(rollout, Experience):
@@ -362,6 +366,11 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     replay_weight = max(.08, .18 / (1 + generation / 500))
     verified_weight = .04 * min(1., verified_count / 12)
     weights = torch.tensor((teacher_weight, replay_weight, verified_weight), device=device)
+    def completed():
+        if samples is not None:
+            account(replay_metrics, samples[2], imitated)
+        return steps, imitated
+
     for _ in range(epochs):
         for index, ids in enumerate(torch.randperm(len(x), device=device).split(minibatch)):
             check()
@@ -392,7 +401,7 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
                 loss, drift = objective(agent, *batch)
             # Stop the update if this rollout has become too stale.
             if steps and drift > .045:
-                return steps, imitated
+                return completed()
             if captured:
                 optimizer.step()
             else:
@@ -403,7 +412,7 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
             if labels is not None:
                 imitated += len(labels)
             steps += 1
-    return steps, imitated
+    return completed()
 
 
 @torch.inference_mode()

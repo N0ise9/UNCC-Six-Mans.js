@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from arena import Car, Frame
-from neural_features import INPUTS, LEGACY_WIDTH, V2_WIDTH, VERSION, WIDTH, observe
+from neural_features import FRAME_WIDTHS, INPUTS, LEGACY_WIDTH, V2_WIDTH, V3_WIDTH, VERSION, WIDTH, observe
 from neural_live import load_approved, logits
 from neural_model import Agent, load_tensors, motion_prior, save_tensors
 
@@ -22,13 +22,14 @@ class MechanicsTests(TestCase):
         rival = replace(me, id=1, team=1, pos=(600, 0, 17))
         frame = Frame(0., me, (rival, mate), (900, 0, 100), (0, 160, 0))
         actual = observe(frame)
-        self.assertEqual(actual.shape, (197,))
+        self.assertEqual(actual.shape, (WIDTH,))
         self.assertTrue(np.isfinite(actual).all())
         with patch("neural_features.awareness", return_value=range(32)) as extract:
             tagged = observe(frame)
         extract.assert_called_once_with(frame, [mate], [rival])
         np.testing.assert_array_equal(actual[:V2_WIDTH], tagged[:V2_WIDTH])
-        np.testing.assert_array_equal(tagged[V2_WIDTH:], np.arange(32))
+        np.testing.assert_array_equal(tagged[V2_WIDTH:V3_WIDTH], np.arange(32))
+        np.testing.assert_array_equal(tagged[V3_WIDTH:], 0.)
 
     def test_motionless_diagonal_kickoffs_have_no_slip_angle(self):
         blue = Car(0, 0, (-2048, -2560, 17), (0., 0., 0.), pi / 4, 33.)
@@ -52,7 +53,7 @@ class MechanicsTests(TestCase):
         out = replace(rival, id=3, pos=(900, 0, 17), demolished=True)
         frame = Frame(0., me, (mate, rival, out), (900, 0, 100), (0, 160, 0))
         features = observe(frame)
-        self.assertEqual((VERSION, LEGACY_WIDTH, V2_WIDTH, WIDTH, INPUTS), (3, 141, 165, 197, 394))
+        self.assertEqual((VERSION, LEGACY_WIDTH, V2_WIDTH, V3_WIDTH, WIDTH, INPUTS), (4, 141, 165, 197, 224, 448))
         self.assertEqual(features.shape, (WIDTH,))
         extra = features[LEGACY_WIDTH:]
         self.assertEqual(extra[1], 0.)  # straight ahead now
@@ -85,10 +86,14 @@ class LegacyAgent(Agent):
     def __init__(self, width):
         super().__init__()
         self.trunk[0] = torch.nn.Linear(2 * width, 256)
+        if width == V3_WIDTH:
+            return
         self.actor = torch.nn.Linear(128, 24)
         self.future = torch.nn.Linear(128, 9)
 
     def forward(self, x):
+        if self.trunk[0].in_features == V3_WIDTH * 2:
+            return super().forward(x)
         hidden = self.trunk(x)
         return self.actor(hidden).view(-1, 8, 3) + self.prior, self.value(hidden).squeeze(-1), self.future(hidden)
 
@@ -104,7 +109,7 @@ class UpgradeTests(TestCase):
         self.x[:, 55:133:19] = 0.
 
     def prepare(self, version):
-        self.width = {1: 141, 2: 165}[version]
+        self.width = FRAME_WIDTHS[version]
         self.old = LegacyAgent(self.width)
         self.legacy = self.x.reshape(5, 2, WIDTH)[:, :, :self.width].reshape(5, 2 * self.width)
 
@@ -113,6 +118,8 @@ class UpgradeTests(TestCase):
             current = new.reshape(256, 2, WIDTH)
             self.assertTrue(torch.equal(current[:, :, :self.width], old.reshape(256, 2, self.width)))
             self.assertEqual(torch.count_nonzero(current[:, :, self.width:]).item(), 0)
+        elif self.width == V3_WIDTH:
+            self.assertTrue(torch.equal(new, old))
         elif key == "actor.weight":
             self.assertTrue(torch.equal(new[:, :128], old))
             self.assertEqual(torch.count_nonzero(new[:, 128:]).item(), 0)
@@ -175,7 +182,7 @@ class UpgradeTests(TestCase):
         np.testing.assert_allclose(live_prior(x[0].numpy()), estimates.numpy(), atol=1e-6)
 
     def test_upgrade_keeps_outputs_and_adam_state_and_resumes_learning(self):
-        for version in (1, 2):
+        for version in (1, 2, 3):
             with self.subTest(version=version):
                 self.prepare(version)
                 self.check_resume(version)
@@ -216,8 +223,11 @@ class UpgradeTests(TestCase):
                 self.assert_extended(key, before[name], after[name])
         with torch.no_grad():
             scores, value, forecast = agent(self.x)
-            torch.testing.assert_close((scores, value, forecast[:, :9]), self.old(self.legacy))
-            torch.testing.assert_close(forecast[:, 9:], motion_prior(self.x).flatten(1))
+            if version == 3:
+                torch.testing.assert_close((scores, value, forecast), self.old(self.legacy))
+            else:
+                torch.testing.assert_close((scores, value, forecast[:, :9]), self.old(self.legacy))
+                torch.testing.assert_close(forecast[:, 9:], motion_prior(self.x).flatten(1))
         scores, value, forecast = agent(self.x)
         (scores[:, :5].sum() + value.square().mean() + forecast[:, 9:].sum()).backward()
         resumed.step()
@@ -230,7 +240,7 @@ class UpgradeTests(TestCase):
         self.assertTrue(torch.equal(load_tensors(path)["agent"]["trunk.0.weight"], agent.trunk[0].weight))
 
     def test_approved_and_exhibition_exports_keep_their_logits(self):
-        for version in (1, 2):
+        for version in (1, 2, 3):
             self.prepare(version)
             tensors = {k: v.numpy() for k, v in self.old.state_dict().items()}
             expected = self.old(self.legacy)[0].detach().numpy()
@@ -249,11 +259,11 @@ class UpgradeTests(TestCase):
     def test_reject_unknown_versions_and_mismatched_input_dimensions(self):
         checkpoint, export = self.root / "model.pt", self.root / "approved.npz"
         current = Agent().state_dict()
-        for actual in (1, 2, VERSION):
+        for actual in (1, 2, 3, VERSION):
             if actual != VERSION:
                 self.prepare(actual)
             state = current if actual == VERSION else self.old.state_dict()
-            for version in (0, VERSION + 1, 1, 2, VERSION, True, 1.0):
+            for version in (0, VERSION + 1, 1, 2, 3, VERSION, True, 1.0):
                 if type(version) is int and version == actual:
                     continue
                 with self.subTest(actual=actual, version=version):

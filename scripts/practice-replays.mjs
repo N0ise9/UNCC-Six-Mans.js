@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { addGame, modes, pairs, reader, save, syncLibrary } from "./practice-corpus.mjs";
+import { addGame, modes, pairs, save } from "./practice-corpus.mjs";
 import { fitReplayMotion, poolReplayMotion } from "./practice-motion.mjs";
 import { sceneRefresh } from "./practice-scenes.mjs";
 
@@ -82,98 +82,53 @@ export function fitReplays(snapshot, games = [], duplicates = new Set()) {
   return { version: 1, library: snapshot.scanned - snapshot.skipped, skipped: snapshot.skipped, local, models };
 }
 
-async function overlap(db, games, latest) {
-  // Check equal start and mode only when the library actually overlaps the
-  // study. No private replay bytes or player identifiers are sent.
-  const list = games.filter(g => g?.at <= latest && modes.includes(g.size));
-  if (!list.length) return new Set();
-  const { rows } = await db.query(`SELECT t.n, t.ms FROM unnest($1::int[],$2::bigint[]) AS t(n,ms)
-    WHERE EXISTS (SELECT 1 FROM norm_stats.pro_replay_training p
-      WHERE p.team_size=t.n AND p.model_version IN (1,2)
-      AND p.started_at=to_timestamp(t.ms/1000.0))`, [list.map(g => g.size), list.map(g => g.at)]);
-  return new Set(rows.map(row => row.n + "/" + row.ms));
-}
-
-async function refresh(home, root, stopped) {
-  const db = reader(home);
-  db.on("error", () => {});
-  try {
-    await db.connect();
-    const state = await syncLibrary(db, path.join(root, "replay-totals.json"), console.log, stopped);
-    if (!state || stopped()) return;
-    const file = path.join(process.env.LOCALAPPDATA, "Norm Replay Study", "model.json");
-    const study = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { version: 1, games: [] };
-    if (study.version !== 1 || !Array.isArray(study.games) || study.games.length > 720)
-      throw Error("Invalid local study.");
-    const duplicates = await overlap(db, study.games, state.latest);
-    if (stopped()) return;
-    const model = fitReplays(state, study.games, duplicates);
-    const output = path.join(root, "replays.json");
-    if (fs.existsSync(output) && fs.readFileSync(output, "utf8") === JSON.stringify(model)) return false;
-    save(output, model);
-    console.log(`Updated from ${model.library} library games and ${model.local} local games.`);
-    for (const [size, m] of Object.entries(model.models))
-      console.log(`${size}v${size}: ${m.metrics.decisions} decisions, ${m.metrics.movements} movements, ` +
-        `${m.metrics.validated} tactical and ${m.metrics.forecast.validatedContexts} movement contexts passed ` +
-        `(${m.metrics.forecast.transferredContexts} learned across modes)`);
-    return true;
-  } finally {
-    await db.end().catch(() => {});
-  }
-}
-
 const practiceDir = fileURLToPath(new URL("../practice/", import.meta.url));
 
-function trainer(dir, env, args, launch, optional = false) {
-  const python = path.join(dir, ".local", env, "Scripts", "python.exe");
-  if (optional) {
-    try {
-      if (![python, path.join(dir, args[0])].every(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile()))
-        return null;
-    } catch { return null; }
-  }
+export function neuralTrainer(dir = practiceDir, launch = spawn, watch = true) {
+  const python = path.join(dir, ".local", "neural311", "Scripts", "python.exe");
+  const args = ["-u", "neural_train.py"];
+  if (watch) args.push("--watch");
+  try {
+    if (![python, path.join(dir, "neural_train.py")].every(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile()))
+      return null;
+  } catch { return null; }
   return () => new Promise((resolve, reject) => {
-    const worker = launch(python, ["-u", ...args], { cwd: dir, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
+    const worker = launch(python, args, { cwd: dir, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
     worker.once("error", reject);
-    worker.once("exit", code => code === 0 ? resolve() : reject(Error("Trainer unavailable.")));
+    worker.once("exit", code => code === 0 ? resolve() : reject(Error("Neural trainer unavailable.")));
   });
 }
 
-export function neuralTrainer(dir = practiceDir, launch = spawn) {
-  return trainer(dir, "neural311", ["neural_train.py", "--watch"], launch, true);
-}
-
-// A replay scan can last longer than a generation. Let the next simulation
-// use the last complete snapshots while the scanner publishes new ones.
-export async function runLearner({ watch, train, scan, collect, simulate, neural, stopped, wait = sleep, warn = console.warn }) {
+// Only the neural worker consumes these snapshots. Keep the older rule
+// fitting helpers importable for archived data without running them here.
+export async function runLearner({ watch, train, collect, neural, stopped, wait = sleep, warn = console.warn }) {
+  if (train && !neural) {
+    throw Object.assign(Error("Neural training requires neural311 and neural_train.py."), { code: "ENEURAL" });
+  }
   if (!watch) {
-    await scan();
-    if (train && collect && !stopped()) {
-      try { await collect(stopped); }
-      catch (err) { warn("Replay starts unavailable. Keeping previous starts.", err.code ?? ""); }
+    if (stopped()) return;
+    try { await collect(stopped); }
+    catch (err) {
+      if (!train) throw err;
+      warn("Replay starts unavailable. Keeping previous starts.", err.code ?? "");
     }
-    if (train && !stopped()) await simulate();
+    if (train && !stopped()) await neural();
     return;
   }
   async function repeat(work, pause, label) {
     while (!stopped()) {
-      let seconds = pause;
       try {
         await work();
       } catch (error) {
         warn(label + " interrupted. Keeping saved progress and retrying.", error.code ?? "");
-        seconds = pause || 30;
       }
-      for (let i = 0; i < seconds && !stopped(); i++) await wait(1000);
+      for (let i = 0; i < pause && !stopped(); i++) await wait(1000);
     }
   }
   await Promise.all([
-    repeat(scan, 120, "Replay update"),
-    train && repeat(simulate, 0, "Simulation"),
-    train && collect && repeat(() => collect(stopped), 120, "Replay sampling"),
-    // This worker runs across generations. Wait for its final save on stop,
-    // and back off even after an unexpected exit with code zero.
-    train && neural && repeat(neural, 30, "Neural training"),
+    repeat(() => collect(stopped), 120, "Replay sampling"),
+    // Wait for its final save on stop and back off after early exits.
+    train && repeat(neural, 30, "Neural training"),
   ]);
 }
 
@@ -212,9 +167,8 @@ async function main() {
     const home = path.resolve(v["bot-home"]);
     const stopped = () => fs.existsSync(stop);
     await runLearner({ watch: v.watch, train: v.train, stopped,
-      simulate: trainer(practiceDir, "test311", ["run.py", "train", "--episodes", "1000", "--background"], spawn),
-      neural: v.watch && v.train && neuralTrainer(),
-      scan: () => refresh(home, root, stopped), collect: v.train && sceneRefresh(home, root) });
+      neural: v.train && neuralTrainer(practiceDir, spawn, Boolean(v.watch)),
+      collect: sceneRefresh(home, root) });
   } finally {
     fs.rmSync(continuous, { force: true });
     fs.rmSync(lock, { force: true });
@@ -223,6 +177,7 @@ async function main() {
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)
   main().catch(err => {
-    console.error("Replay training could not finish. Check --bot-home and the stats connection.", err.code ?? "");
+    if (err.code === "ENEURAL") console.error(err.message);
+    else console.error("Replay training could not finish. Check --bot-home and the stats connection.", err.code ?? "");
     process.exitCode = 1;
   });

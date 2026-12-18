@@ -1,4 +1,4 @@
-"""Local control learner with separate approval and opt-in exhibition exports."""
+"""Local control learner with separate approval and latest-candidate exports."""
 import argparse
 from collections import Counter
 from hashlib import sha256
@@ -16,12 +16,16 @@ import psutil
 import torch
 
 import neural_drills
+import neural_league
 import neural_native
+import neural_outcomes
+from neural_quality import button_counts
+from neural_replay_quality import metrics as replay_quality_metrics
 from neural_data import ReplayData
 from neural_evaluation import DRILLS, LEGACY_GAMES, MODES, approved_checkpoint, mode_champions
 from neural_examples import Examples
 from neural_features import VERSION
-from neural_live import load_approved
+from neural_live import driver_path, load_approved
 from neural_library import Library
 from neural_model import Agent, load_tensors, save_tensors
 from neural_play import frozen_teacher
@@ -36,7 +40,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 5
+TRAINING_REVISION = 6
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -80,6 +84,7 @@ def export_champion(root):
 
 
 def export_driver(destination, gen, state, size=None):
+    destination = driver_path(destination)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as f:
         temp = Path(f.name)
     try:
@@ -94,7 +99,7 @@ def export_driver(destination, gen, state, size=None):
 
 
 def export_exhibition(root):
-    """Opt-in spectator trial only. This file never serves as an approval."""
+    """Publish the latest candidate separately from approved controllers."""
     record = load_tensors(root / "candidate.pt")
     agent = Agent()
     agent.load_state_dict(record["agent"], strict=True)
@@ -104,23 +109,20 @@ def export_exhibition(root):
 
 def historical(root, rng):
     """Sample older policies independently of the active evaluation snapshot."""
-    pool = list((root / "opponents").glob("*.pt"))
-    selection = rng.sample(pool, min(len(pool), 3))
-    if (root / "champion.pt").exists():
-        selection.append(root / "champion.pt")
     try:
-        selection.extend(root / "champions" / f"{gen}.pt" for gen in sorted(set(mode_champions(root).values())))
+        approved = mode_champions(root)
     except (OSError, ValueError):
-        pass  # Optional sparring partners never block ordinary practice.
-    opponents = []
-    for path in selection:
+        approved = {}
+    labels, opponents = [], []
+    for name, weights in neural_league.snapshots(root, rng, approved):
         try:
             agent = Agent()
-            agent.load_state_dict(load_tensors(path)["agent"])
+            agent.load_state_dict(weights)
             opponents.append(arrays(agent.state_dict()))
+            labels.append(name)
         except Exception as error:
             print(f"Skipping unavailable sparring partner ({type(error).__name__}).", flush=True)
-    return opponents
+    return labels, opponents
 
 
 class Trainer:
@@ -137,6 +139,7 @@ class Trainer:
         self.search_enabled = self.team_enabled = device == "cuda"
         self.team_practice = None
         self.validation = self.champion = self.exported = self.intent = None
+        self.buttons = self.panel = self.examples = None
         self.approved_modes = {}
         self.last_report = 0
         self.data = None
@@ -162,7 +165,7 @@ class Trainer:
         if self.counts["revision"] != TRAINING_REVISION:
             self.counts["revision"] = TRAINING_REVISION
             self.counts["revision_start"] = self.counts["generation"] + 1
-        self.examples = Examples()
+        self.examples = Examples(root=self.root)
         self.seeded = False
         self.data = ReplayData(home / "neural-replays.json")
         if library_state or (home / "bot-home.txt").is_file():
@@ -175,7 +178,7 @@ class Trainer:
         c = self.counts
         assessment = report_file(self.root / "assessment.json")
         status = {k: c[k] for k in ("generation", "steps", "episodes", "updates", "imitation", "teacher")}
-        status.update(version=1, pid=os.getpid(), updated=time_ns() // 1_000_000,
+        status.update(version=1, neuralOnly=True, pid=os.getpid(), updated=time_ns() // 1_000_000,
                       nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
                       demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
@@ -190,6 +193,11 @@ class Trainer:
             status["library"] = self.library.metrics()
             if phase == "paused":
                 status["library"]["phase"] = "paused"
+        status["quality"] = dict(buttons=self.buttons, outcomes=neural_outcomes.report(c),
+                                 replay=replay_quality_metrics(c), league=neural_league.report(c),
+                                 demonstrations=self.examples.metrics() if self.examples else None,
+                                 joint=[dict(size=n, attempts=c[f"joint_{n}"], received=c[f"joint_{n}_won"])
+                                        for n in (2, 3)], panel=self.panel)
         save_snapshot(self.root / "status.json", status)
         self.last_report = monotonic()
 
@@ -218,9 +226,13 @@ class Trainer:
         if self.library:
             training["library"] = self.library.state
         save_tensors(self.checkpoint, training)
+        self.examples.save()
+        if gen % 2500 == 0 or gen == self.counts["revision_start"]:
+            # A separate, bounded rotation survives churn in the recent pool.
+            save_tensors(self.root / "league" / f"{(gen // 2500) % 6}.pt", state)
         if gen == 2 or gen % 25 == 0:
             save_tensors(self.root / "candidate.pt", state)
-            if (self.root / "exhibition.enabled").is_file():
+            if not (self.root / "exhibition.disabled").exists():
                 try:
                     export_driver(self.root / "exhibition.npz", gen, state["agent"])
                 except (OSError, RuntimeError, ValueError, TypeError) as error:
@@ -261,6 +273,8 @@ class Trainer:
             if self.examples.specialist(name, team_only=name == "pass_play"):
                 self.counts["demonstrated"] += 1
                 self.counts["verified_" + name] += 1
+        elif self.counts["generation"] % 3 == 2:
+            self.examples.prerequisite()
 
     def publish_modes(self):
         try:
@@ -269,7 +283,7 @@ class Trainer:
             return
         for key, gen in index.items():
             path = self.root / f"approved-{key}.npz"
-            if gen == self.approved_modes.get(key) and path.exists():
+            if gen == self.approved_modes.get(key) and driver_path(path).exists():
                 continue
             try:
                 record, _ = approved_checkpoint(self.root, int(key), gen)
@@ -312,7 +326,8 @@ class Trainer:
                                                    self.device, self.check)
             self.counts["warmed"] = 1
         if self.context is None or gen % 10 == 0:
-            self.context = frozen_teacher(), historical(self.root, self.rng)
+            labels, opponents = historical(self.root, self.rng)
+            self.context = frozen_teacher() | {"league": labels}, opponents
         self.rehearse()
         file = self.home / "replay-scenes.json"
         stamp = file.stat().st_mtime_ns if file.exists() else 0
@@ -332,6 +347,7 @@ class Trainer:
         self.publish_modes()
         levels = {s: (self.counts[s + "_won"] + 1) / (self.counts[s] + 8) for s in SKILLS}
         levels.update(neural_drills.levels(self.counts))
+        levels.update(neural_league.levels(self.counts))
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
         examples, searches = None, 0
@@ -392,7 +408,7 @@ class Trainer:
         # experience batch or half-tested controller can be promoted.
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
-                                   examples=self.examples, library=self.library)
+                                   examples=self.examples, library=self.library, replay_metrics=self.counts)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         if self.library:
@@ -400,8 +416,11 @@ class Trainer:
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
         if refreshed or gen % 25 == 0 or self.intent is None:
             self.intent = intent_accuracy(self.agent, self.data, self.device)
+            self.buttons = button_counts(self.agent, self.data, self.device, gen + 1)
+            self.panel = report_file(self.root / "quality-panel.json")
         updated = perf_counter()
         neural_drills.adapt(self.counts, stats)
+        neural_league.adapt(self.counts, stats)
         self.counts.update(stats)
         self.counts.update(paths=searches * PATHS, searches=searches,
                            verified=verified_ground if updates else 0,
@@ -426,21 +445,26 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--watch", action="store_true", help="Keep learning and evaluating independently.")
     parser.add_argument("--cpu", action="store_true")
+    parser.add_argument("--episodes", type=int, help="Minimum completed episodes for a manual run.")
+    parser.add_argument("--workers", type=int, choices=range(1, 7))
     parser.add_argument("--exhibition", choices=("on", "off"),
-                        help="Randomly assign zero to six neural cars per six-Norm LAN match.")
+                        help="Allow the latest neural candidate on LAN (default) or use only approved models.")
     args = parser.parse_args()
+    if args.episodes is not None and (args.episodes <= 0 or args.watch):
+        parser.error("--episodes must be positive and used without --watch")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if args.exhibition:
         root = HOME / "neural"
-        flag = root / "exhibition.enabled"
+        flag = root / "exhibition.disabled"
         if args.exhibition == "on":
             generation = export_exhibition(root)
-            flag.touch()
-            print(f"Six-car exhibition enabled for the next local 3v3. Candidate generation {generation}.")
-        else:
             flag.unlink(missing_ok=True)
-            print("Mixed exhibitions disabled for the next match.")
+            print(f"Latest Neural Norm enabled for self-play and unapproved modes. Generation {generation}.")
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+            flag.touch()
+            print("Only approved Neural Norm controllers can join the next match.")
         return
     if psutil.WINDOWS:
         psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
@@ -456,7 +480,8 @@ def main():
             return
         if not neural_native.ensure_native():
             print("Using Python interception forecasts. Native build unavailable.", flush=True)
-        trainer = Trainer(HOME, device, stopped, workers=worker_limit(device))
+        trainer = Trainer(HOME, device, stopped, workers=min(args.workers or 6, worker_limit(device)))
+        initial_episodes = trainer.counts["episodes"]
         # Initial calibration requires a complete snapshot. Subsequent cache
         # rebuilds can run independently while the previous tables stay valid.
         trainer.data.background = args.watch
@@ -469,7 +494,8 @@ def main():
                                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     retry = monotonic() + 60
                 trainer.generation()
-                if not args.watch:
+                if not args.watch and (args.episodes is None or
+                                       trainer.counts["episodes"] - initial_episodes >= args.episodes):
                     break
             trainer.publish("paused")
         except InterruptedError:
@@ -482,6 +508,7 @@ def main():
             if trainer.library:
                 trainer.library.close()
             trainer.rollouts.close()
+            trainer.examples.save(force=True)
             if evaluator and evaluator.poll() is None and stopped():
                 try:
                     evaluator.wait(timeout=12)

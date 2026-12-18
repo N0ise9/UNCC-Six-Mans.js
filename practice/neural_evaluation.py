@@ -386,9 +386,22 @@ def main():
 
     try:
         with _owner(HOME / "neural"):
+            diagnose = args.watch
             while not stop():
+                if diagnose:
+                    # Independent of approval. A failed or interrupted panel
+                    # never changes the frozen match schedule or its results.
+                    try:
+                        from neural_quality import measure_panel
+                        measure_panel(HOME / "neural", stop)
+                    except InterruptedError:
+                        return
+                    except Exception as error:
+                        print(f"Follow-up diagnostics deferred ({type(error).__name__}).", flush=True)
+                    diagnose = False
                 try:
                     assessed = assess(HOME, stop)
+                    diagnose = assessed
                 except InterruptedError:
                     return
                 except Exception as error:

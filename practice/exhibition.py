@@ -14,6 +14,7 @@ from rlbot.managers import MatchManager
 
 from lan import LanLog, game_log, hosting
 from lan_stats import StatsObserver
+from neural_live import ready
 from policy import HOME
 
 ROOT = Path(__file__).resolve().parent
@@ -55,7 +56,7 @@ def match(*, epic=False, spawn=False, host_team=None, bot_team=None):
 def lan_match(teams, host_team=None):
     """One process launches all the independent clients for this configuration."""
     if (host_team not in (None, 0, 1) or any(team not in (0, 1) for team in teams)
-            or any(teams.count(t) + (host_team == t) > 4 for t in (0, 1))
+            or any(teams.count(t) + (host_team == t) > 3 for t in (0, 1))
             or (len(teams) > 1 and host_team is not None)):
         raise ValueError("Invalid LAN lineup.")
     game = config.load_match_config(ROOT / "rlbot.toml")
@@ -169,6 +170,9 @@ class LanSession:
         if self.ready_since is None:
             self.ready_since = now
         elif now - self.ready_since >= 0.4:
+            teams = tuple(team for _, _, team in lineup.players) + (lineup.slot,)
+            if not ready(HOME / "neural", teams):
+                return
             config = match(spawn=True, host_team=lineup.host, bot_team=lineup.slot)
             # Check again after reading the match configuration. A new guest,
             # team switch, filled slot or room change cancels this attempt.
@@ -300,17 +304,20 @@ class SelfPlay:
             if max(counts) > size:
                 return
             side = 0 if counts[0] <= counts[1] else 1
+            def can_join():
+                return ready(HOME / "neural", tuple(team for _, team in people) + (side,))
+
             if self.active or self.pending:
                 # Until a connecting peer picks a side either team must be
                 # available. Rebalance once their choice is visible.
-                keep = people and counts[side] < size and not other_bots
+                keep = people and counts[side] < size and not other_bots and can_join()
                 return Change((side,) if keep else (), local)
             if bots:
                 if self.joining and self.humans <= self.reserved and sum(counts) == 2 * size - 1:
                     return Change((), local)
                 return
             if (people and counts[side] < size and (self.awaiting_side or (not packet and local is not None))
-                    and frame.stable_seconds >= 1 and (not self.joining or self.awaiting_side)):
+                    and frame.stable_seconds >= 1 and (not self.joining or self.awaiting_side) and can_join()):
                 return Change((side,), local)
             return
         if (other_bots or self.pending or self.active or now < self.wait_until
@@ -318,7 +325,11 @@ class SelfPlay:
                 or (occupants and not packet)):
             return
         first = bots[0][1] if bots else 0
-        return Change((first, 1 - first) * size, None)
+        # In a larger room leave spare seats open. The neural controller
+        # observes at most two teammates and three opponents per car.
+        teams = (first, 1 - first) * min(size, 3)
+        if ready(HOME / "neural", teams, self_play=True):
+            return Change(teams, None)
 
     def sent(self, change):
         self.pending = len(change.teams) > 1
@@ -557,6 +568,8 @@ def launch(*, host, epic):
     if any((p.info["name"] or "").lower() in ("rocketleague.exe", "rlbotserver.exe")
            for p in psutil.process_iter(["name"])):
         raise RuntimeError("Rocket League or RLBot is already open. Left the running session alone.")
+    if not ready(HOME / "neural", (0, 1)):
+        raise RuntimeError("No usable 1v1 neural controller is available yet.")
     verify_server()
     manager = MatchManager(SERVER)
     try:

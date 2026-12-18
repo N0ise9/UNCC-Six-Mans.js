@@ -1,9 +1,12 @@
 """Windows command line for Norm's local practice car."""
 import argparse
 from contextlib import contextmanager
-from secrets import randbits
+import json
+from pathlib import Path
+import subprocess
+import time
 
-from policy import HOME, MATCH, PROMOTED, TRAINING, Model
+from policy import HOME
 
 
 @contextmanager
@@ -21,38 +24,27 @@ def exclusive(task):
 
 
 def status():
-    from replay_prior import ReplayBook
-    book = ReplayBook().data
-    if book:
-        print(f"Replay evidence | {book['library']:,} library games | {book['local']:,} study games")
-        for size, mode in book["models"].items():
-            m = mode["metrics"]
-            print(f"  {size}v{size} | {m['decisions']:,} decisions, {m['movements']:,} movements | "
-                  f"{len(mode['tactics'])} tactical and {len(mode['motion'])} movement contexts passed")
-    for name, file in [("Simulation", TRAINING), ("Accepted simulation", PROMOTED), ("RLBot", MATCH)]:
-        model = Model.load(file)
-        c = model.counts
-        print(f"{name} | {c['updates']:,} updates | {len(model.values)} situation/action pairs | "
-              f"credited goals {c['scored']} for, {c['conceded']} against"
-              + (f" | {c['drills']:,} drills" if file != MATCH else ""))
-        if c["projected"] or c["comparisons"]:
-            print(f"  Replay use | {c['projected']:,} motion estimates | "
-                  f"{c['comparisons']:,} tactical comparisons | {c['adjustments']:,} choices changed")
-        if file == MATCH:
-            print(f"  Self-play | {c['self_play_goals']:,} goals across both teams")
-            print(f"  Simulation use | {c['sim_comparisons']:,} comparisons | {c['sim_changes']:,} choices changed")
-            print(f"  Timing use | {c['touch_uses']:,} ground intercepts | {c['read_uses']:,} closing estimates")
-        else:
-            for size, row in model.simulation_modes().items():
-                if row["drills"]:
-                    print(f"  {size}v{size} | {row['drills']:,} drills | {row['updates']:,} updates | "
-                          f"{len(model.tuning.get(size, {}))} timing adjustments")
-        if model.skills:
-            def observations(prefix):
-                return sum(row[0] + row[3] for k, row in model.skills.items() if k.startswith(prefix))
-            print(f"  Shared samples | {observations('touch/'):,} ground approaches | "
-                  f"{observations('read/'):,} other cars")
-    print(f"Saved locally in {HOME}")
+    folder = HOME / "neural"
+    print(f"Neural Norm | {folder}")
+    try:
+        report = json.loads((folder / "status.json").read_bytes())
+    except FileNotFoundError:
+        print("No training report yet.")
+        return
+    age = max(0, int(time.time() - report.get("updated", 0) / 1000))
+    print(f"Last report {age:,} seconds ago | {report.get('phase', 'unknown')} | "
+          f"{report.get('device', 'unknown')} | generation {report.get('generation', 0):,} | "
+          f"{report.get('steps', 0):,} decisions")
+    library = report.get("library") or {}
+    print(f"Replay pass {library.get('pass', 1)} | {library.get('trained', 0):,} trained | "
+          f"{library.get('held', 0):,} held out")
+    assessment = report.get("assessment") or {}
+    if assessment.get("generation"):
+        print(f"Testing generation {assessment['generation']:,} | "
+              f"{assessment.get('completed', 0)}/{assessment.get('total', 0)} games | "
+              f"{assessment.get('skillTrials', 0)}/{assessment.get('skillTotal', 0)} skill trials")
+    for size, generation in (report.get("champions") or {}).items():
+        print(f"Approved for {size}v{size} | generation {generation:,}")
 
 
 def main():
@@ -65,26 +57,23 @@ def main():
     commands.add_parser("stop-host", help="Stop waiting for LAN matches without closing the game.")
     commands.add_parser("setup", help="Install the verified RLBot server locally.")
     commands.add_parser("status", help="Show saved training progress.")
-    training = commands.add_parser("train", help="Run simulated plays with no game or login.")
-    training.add_argument("--episodes", type=int, default=1000)
-    training.add_argument("--seed", type=int)
+    training = commands.add_parser("train", help="Run Neural Norm in RocketSim without starting a game.")
+    training.add_argument("--episodes", type=int, help="Minimum completed episodes. Default is one generation.")
     training.add_argument("--workers", type=int, choices=range(1, 7), help="Simulation process limit (default automatic).")
-    training.add_argument("--background", action="store_true", help="Yield CPU time to interactive apps on Windows.")
+    training.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
     if args.command == "train":
-        if args.episodes <= 0:
+        if args.episodes is not None and args.episodes <= 0:
             parser.error("--episodes must be positive")
-        if args.background:
-            import psutil
-            if psutil.WINDOWS:
-                psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
-        from train import train
-        from workers import worker_limit
-        with exclusive("training"):
-            train(args.episodes, args.seed if args.seed is not None else randbits(63),
-                  stop=HOME / "replays.stop" if args.background else None, background=args.background,
-                  workers=args.workers or worker_limit(HOME / "neural" / "status.json" if args.background else None))
-        status()
+        root = Path(__file__).resolve().parent
+        command = [root / ".local" / "neural311" / "Scripts" / "python.exe", "-u", root / "neural_train.py"]
+        if args.episodes:
+            command.extend(("--episodes", str(args.episodes)))
+        if args.workers:
+            command.extend(("--workers", str(args.workers)))
+        if args.cpu:
+            command.append("--cpu")
+        raise SystemExit(subprocess.call(command, cwd=root))
     elif args.command == "setup":
         from exhibition import verify_server
         verify_server(install=True)

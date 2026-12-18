@@ -21,6 +21,15 @@ def packet(tick, *, bot=False, phase=flat.MatchPhase.Active, score=0, team=0):
 
 
 class LauncherTests(TestCase):
+    def setUp(self):
+        self.ready = self.enterContext(patch("exhibition.ready", return_value=True))
+
+    def test_no_controller_leaves_human_room_untouched(self):
+        self.ready.return_value = False
+        manager = self.sequence(*(packet(i) for i in range(10)))
+        self.ready.assert_called()
+        manager.start_match.assert_not_called()
+
     def test_existing_session_is_never_launched_over(self):
         for name in ("RocketLeague.exe", "RLBotServer.exe"):
             with patch("exhibition.psutil.process_iter", return_value=[SimpleNamespace(info={"name": name})]), \

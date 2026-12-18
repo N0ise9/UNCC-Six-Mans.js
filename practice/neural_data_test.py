@@ -10,7 +10,7 @@ import numpy as np
 
 from arena import Car, Frame
 from neural_data import ReplayData, _movement, held_scenes
-from neural_features import INPUTS, WIDTH, observe
+from neural_features import History, INPUTS, WIDTH
 from scenes import valid_scene
 
 
@@ -79,11 +79,12 @@ class ReplayDataTests(TestCase):
             np.testing.assert_array_equal(y[0], [2, 0, -1, -1, -1, 1, 0, -1])
             np.testing.assert_allclose(future[0, :9], [0.5 * direction, -0.25 * direction, 0.1] * 3)
             np.testing.assert_array_equal(future[0, 9:], [-1, -1, 1, -1, -1])
+            history = History()
             for tick, values in [(0, x[0, WIDTH:]), (1, x[0, :WIDTH])]:
                 cars = [Car(i, i, (500 * (i + 1), tick, 17), (100, tick, 0), 0, 20 + i) for i in (0, 1)]
                 frame = Frame(tick / 8, cars[slot], (cars[1-slot],), (0, 20 * tick, 200),
                               (0, 160, 0), spin=(1, 2, 3))
-                np.testing.assert_array_equal(values, observe(frame))
+                np.testing.assert_array_equal(values, history.observe(frame))
 
     def test_changing_future_motion_only_changes_the_auxiliary_target(self):
         clip = recording(3, 5)

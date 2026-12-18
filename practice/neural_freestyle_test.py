@@ -4,7 +4,7 @@ from unittest import TestCase
 
 from arena import Controls
 from neural_drills import Attempt
-from neural_freestyle import DEMOS, SKILLS, demonstration, reset
+from neural_freestyle import DEMOS, SKILLS, STAGED, demonstration, prerequisite, reset
 from simulation import Simulation
 
 
@@ -77,6 +77,24 @@ class FreestyleTests(TestCase):
             for name in ("sonic_flip", "two_wheel_drift", "turtle"):
                 for seed in (2, 4, 8):
                     self.assertFalse(self.run_trick(name, slot, seed, Controls(throttle=1)), (name, slot, seed))
+
+    def test_real_prerequisites_do_not_grant_the_full_skill(self):
+        for name in STAGED:
+            for slot in (0, 1):
+                rng = Random(7)
+                drill = Attempt(reset(self.sim, 1, slot, name, rng, 0.), name, 1)
+                before = self.sim.neural_frame(slot)
+                for action in prerequisite(name, before, rng):
+                    path = [Controls(), Controls()]
+                    path[slot] = action
+                    done = self.sim.step_neural(*path)
+                    after = self.sim.neural_frame(slot)
+                    _, complete = drill.step(self.sim, before, after, action, done)
+                    self.assertFalse(complete, (slot, name))
+                    before = after
+                    if drill.reached == 2 or done or drill.finished:
+                        break
+                self.assertEqual(drill.reached, 2, (slot, name))
 
     def test_straight_driving_cannot_complete_tricks(self):
         for name in SKILLS:

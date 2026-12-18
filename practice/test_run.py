@@ -1,0 +1,42 @@
+"""Manual practice commands must use the same learner as the dashboard."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+import run
+
+
+class PracticeCommands(TestCase):
+    def test_manual_training_uses_neural_environment_and_propagates_exit_code(self):
+        root = Path(run.__file__).resolve().parent
+        for args in ([], ["--episodes", "125", "--workers", "2", "--cpu"]):
+            with self.subTest(args=args), patch("sys.argv", ["run.py", "train", *args]), \
+                    patch.object(run.subprocess, "call", return_value=7) as launch, \
+                    self.assertRaises(SystemExit) as result:
+                run.main()
+            self.assertEqual(result.exception.code, 7)
+            launch.assert_called_once_with(
+                [root / ".local/neural311/Scripts/python.exe", "-u", root / "neural_train.py", *args],
+                cwd=root)
+
+    def test_status_reports_neural_progress_even_with_archived_rule_data(self):
+        with TemporaryDirectory() as folder, patch.object(run, "HOME", Path(folder)):
+            (run.HOME / "training.json").write_text('{"generation": 9999}')
+            out = StringIO()
+            with redirect_stdout(out):
+                run.status()
+            self.assertIn("No training report", out.getvalue())
+            (run.HOME / "neural").mkdir()
+            data = dict(generation=125, steps=7000, phase="learning", device="cuda",
+                        champions={"2": 100}, library=dict(trained=37, held=8))
+            (run.HOME / "neural/status.json").write_text(json.dumps(data))
+            out = StringIO()
+            with redirect_stdout(out):
+                run.status()
+            for label in ("generation 125", "7,000 decisions", "37 trained", "8 held out", "2v2"):
+                self.assertIn(label, out.getvalue())
+            self.assertNotIn("9999", out.getvalue())

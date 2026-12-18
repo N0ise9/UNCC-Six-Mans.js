@@ -8,22 +8,27 @@ from neural_features import INPUTS
 from simulation import Simulation
 
 
-def _decode(row):
+def _decode(row, *, replay=False):
     """Restore one complete normalized team start. The learner attacks +Y."""
     if (not isinstance(row, np.ndarray) or row.shape != (INPUTS,) or row.dtype.kind != "f"
             or not np.isfinite(row).all()):
         return None
     r = row[:133].tolist()
-    if r[3] or r[8] or r[4] not in (.5, 1.) or r[18] not in (0., 1.):
+    sizes = (0., .5, 1.) if replay else (.5, 1.)
+    if r[3] or r[8] or r[4] not in sizes or r[18] not in (0., 1.):
         return None
-    size = 2 if r[4] == .5 else 3
-    if abs(r[5] - size/3) > 1e-6 or (size == 2 and (r[75] or r[132])):
+    size = 1 + int(2 * r[4])
+    if (abs(r[5] - size/3) > 1e-6 or (size <= 2 and (r[75] or r[132]))
+            or (size == 1 and (r[56] or r[113]))):
         return None
     origin = tuple(5200*v for v in r[19:22])
     bx, by, bz = (a + v*5200 for a, v in zip(origin, r[9:12]))
     velocity = tuple(v*6000 for v in r[12:15])
     spin = tuple(v*6 for v in r[15:18])
-    if (abs(bx) >= 3650 or abs(by) >= 4630 or not 75 < bz < 140 or abs(velocity[2]) > 210
+    # The approximate GPU ground search requires a rolling ball. Replay
+    # comparisons run both low bounces and rolls entirely inside RocketSim.
+    height, vertical = (450, 850) if replay else (140, 210)
+    if (abs(bx) >= 3650 or abs(by) >= 4630 or not 75 < bz < height or abs(velocity[2]) > vertical
             or hypot(*velocity) > 3301 or hypot(*spin) > 6.01 or (not r[18] and hypot(*velocity) > 50)):
         return None
     ball = rs.BallState(pos=rs.Vec(bx, by, bz), vel=rs.Vec(*velocity), ang_vel=rs.Vec(*spin))
@@ -111,14 +116,14 @@ def _valid(action):
 
 class TeamVerifier:
     """Reuse isolated pitches. Both alternatives have the same reactive policies."""
-    def __init__(self):
+    def __init__(self, sizes=(2, 3)):
         self.fields = {}
-        for size in (2, 3):
+        for size in sizes:
             sim = Simulation(0, size, reference=True)
             self.fields[size] = sim, sim._arena.get_boost_pads()
         self.inactive = rs.BoostPadState(cooldown=4., is_active=False)
 
-    def _trial(self, state, action):
+    def _trial(self, state, action, first_ticks=24):
         cars, ball = state
         sim, pads = self.fields[len(cars)//2]
         arena = sim._arena
@@ -147,7 +152,7 @@ class TeamVerifier:
                     else:
                         controls = _respond(cars[i], ball, 1 - 2*side, role, times[i])
                     sim._cars[i].set_controls(controls)
-            arena.step(24)
+            arena.step(first_ticks if turn == 0 else 24)
             if arena.blue_score != sim._scores[0]:
                 return 1, 0., 0.
             if arena.orange_score != sim._scores[1]:

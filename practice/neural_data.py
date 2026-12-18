@@ -10,7 +10,8 @@ from time import monotonic
 import numpy as np
 
 from arena import Car, Frame
-from neural_features import labels, observe
+from neural_features import History, labels
+from neural_replay_quality import compare_training_rows, supervision
 from scenes import valid_scene
 from simulation import _replay_car
 
@@ -136,14 +137,15 @@ def _other_targets(frame, movements):
 
 def _compile(clips, weighted=False):
     inputs, targets, future = [], [], []
+    protected = []
     used = 0
     for clip in clips:
         scenes = _scenes(clip)
         if not scenes:
             continue
-        weight = (REPLAY_WEIGHTS[clip["source"]],) if weighted else ()
         before = len(inputs)
         previous = None
+        histories = [History() for _ in scenes[0]["cars"]]
         for tick, scene in enumerate(scenes[:-2]):
             cars = tuple(_car(i, row) for i, row in enumerate(scene["cars"]))
             # The last two eligible control rows still have the quarter-second
@@ -156,7 +158,10 @@ def _compile(clips, weighted=False):
             for slot, car in enumerate(cars):
                 frame = Frame(tick / 8, car, cars[:slot] + cars[slot + 1:], tuple(scene["ball"]),
                               tuple(scene["ballVelocity"]), spin=tuple(scene["ballSpin"]))
-                current.append(observe(frame))
+                # Only the previous replicated controls are available at
+                # this decision. Keep the target and future strictly hidden.
+                prior = clip["frames"][tick - 1]["cars"][slot].get("controls") if tick else None
+                current.append(histories[slot].observe(frame, prior))
                 if previous is None:
                     continue
                 target = labels(clip["frames"][tick]["cars"][slot].get("controls", {}))
@@ -164,16 +169,23 @@ def _compile(clips, weighted=False):
                     continue
                 inputs.append(np.concatenate((current[slot], previous[slot])))
                 targets.append(target)
-                # The later measurement is a target only. Never carry history
-                # across clips, change seats, or include controls in the state.
+                # The later measurement is a target only.
+                weight = ()
+                if weighted:
+                    confidence, comparison, success = supervision(scenes, tick, slot, target)
+                    protected.append(success)
+                    weight = (REPLAY_WEIGHTS[clip["source"]], confidence, comparison)
                 future.append((*_future(scenes[tick + 2], slot, car.direction),
                                *_other_targets(frame, movements), *weight))
             previous = current
         used += len(inputs) > before
     if not inputs:
         return 0, None
-    return used, (np.asarray(inputs, dtype=np.float32), np.asarray(targets, dtype=np.int64),
-                  np.asarray(future, dtype=np.float32))
+    table = (np.asarray(inputs, dtype=np.float32), np.asarray(targets, dtype=np.int64),
+             np.asarray(future, dtype=np.float32))
+    if weighted:
+        compare_training_rows(*table, protected, used)
+    return used, table
 
 
 def _prepare_tables(path, previous):
@@ -251,7 +263,7 @@ class ReplayData:
         return tuple(column[indices] for column in table)
 
     def training_sample(self, n, rng):
-        """The last target column scales supervision and is never a policy input."""
+        """Rank and comparison labels remain targets, never policy inputs."""
         return self._draw(self._train, n, rng)
 
     def sample(self, n, rng, *, held=False):

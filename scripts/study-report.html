@@ -156,6 +156,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiSelfPlay .amber{background:#34271e;border-color:#62442b}
 #aiVersionStatus:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:7px;vertical-align:1px}
 #aiVersionBody{display:grid;grid-template-columns:minmax(225px,1fr) 1.65fr minmax(246px,1fr);gap:18px;margin-top:15px}
+@media(min-width:1000px){#aiVersionBody:has(#aiModelUpdates[hidden]){grid-template-columns:1fr 1.65fr}}
 #aiVersionBody>div+div{border-left:1px solid var(--line);padding-left:18px}
 #aiVersionBody h3{font-size:15px;margin-bottom:8px}
 #aiVersionBody .pair{margin:0 0 6px}
@@ -209,6 +210,14 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeural th,#aiNeural td{border-top:1px solid var(--line);padding:5px 2px}
 #aiNeural th{font-weight:500;color:var(--muted)}
 #aiNeural th:first-child{text-align:left}
+#aiQuality .row{margin-top:8px;font-size:14px;gap:5px}
+#aiQualityGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:12px;margin-top:12px}
+#aiQualityGrid>article{background:#0c1722;border-radius:9px;padding:12px;overflow-wrap:anywhere;min-width:0}
+#aiQualityGrid h3{font-size:15px}
+#aiQualityGrid small,#aiDrillRows small{display:block;margin-top:6px}
+#aiQualityGrid table{margin-top:8px;font-variant-numeric:tabular-nums}
+#aiQualityGrid th,#aiQualityGrid td{max-width:115px}
+#aiDrillRows small{color:var(--muted);text-align:left}
 #aiDrills .row{margin:10px 0 12px}
 #aiDrills p{flex:1 1 440px}
 #aiDrillRows{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;gap:16px 20px}
@@ -393,7 +402,7 @@ footer{margin:20px 3px;max-width:1030px}
     <section id="aiControls" class="block row" aria-label="Local training">
       <div>
         <b id="aiTrainingState" role="status"></b>
-        <p id="aiTrainingScope">Start and stop rule-based simulations, replay learning, local study and the optional neural trainer together. LAN learning follows when the updated driver spawns.</p>
+        <p id="aiTrainingScope">Start or pause practice, replay learning and local study together.</p>
         <p id="aiTrainingError" class="amber" role="alert"></p>
       </div>
       <div id="aiTrainingButtons" role="group" aria-label="Training controls" aria-describedby="aiTrainingScope">
@@ -431,12 +440,12 @@ footer{margin:20px 3px;max-width:1030px}
       <details id="aiBuildDetails" hidden>
         <summary>Compare build IDs</summary>
         <div id="aiBuildRows"></div>
-        <p>Norm loads code when a new driver starts. Simulation and replay models can refresh during a match. A dash means no version was reported.</p>
+        <p>Norm loads code when a new driver starts. A dash means no version was reported.</p>
       </details>
     </section>
     <section class="block" id="aiNeural">
       <div class="row">
-        <h2>Neural challenger</h2>
+        <h2>Neural training</h2>
         <div class="inline">
           <small id="aiNeuralUpdated"></small>
           <span id="aiNeuralStatus" class="tag" role="status"></span>
@@ -452,10 +461,21 @@ footer{margin:20px 3px;max-width:1030px}
       <dl id="aiNeuralTotals"></dl>
       <small id="aiNeuralRevision" hidden></small>
       <small id="aiNeuralPrevious" hidden></small>
+      <details id="aiQuality" hidden>
+        <summary>Training quality <span id="aiQualitySummary" class="sub"></span></summary>
+        <div class="row">
+          <p>Compare held-out tests and inspect what Norm practices.</p>
+          <select id="aiQualityMode" aria-label="Training quality mode">
+            <option value="0">All modes</option><option value="1">1v1</option>
+            <option value="2">2v2</option><option value="3">3v3</option>
+          </select>
+        </div>
+        <div id="aiQualityGrid"></div>
+      </details>
       <details id="aiDrills" hidden>
         <summary>Advanced drills <span id="aiDrillSummary" class="sub"></span></summary>
         <div class="row">
-          <p>Starts vary around a difficulty shared across modes. Success rates include all past attempts. They don’t measure mastery or count toward approval.</p>
+          <p id="aiDrillGuide">Success rates include all past attempts. Drills do not count toward approval.</p>
           <select id="aiDrillGroup" aria-label="Advanced drill category"><option value="">All skills</option></select>
           <select id="aiDrillMode" aria-label="Advanced drill mode">
             <option value="0">All modes</option><option value="1">1v1</option>
@@ -473,7 +493,7 @@ footer{margin:20px 3px;max-width:1030px}
           <div id="aiGPUTeam" hidden></div>
           <div id="aiGPUPractice" hidden></div>
         </div>
-        <p>Each mode has its own match and skill checks. Norm checks for approved updates between plays. A LAN exhibition can test a candidate before approval. The rule-based driver covers uneven teams, larger modes and modes without an approved model.</p>
+        <p id="aiNeuralPolicy"></p>
         <p id="aiNeuralSources"></p>
         <div id="aiNeuralStats">
           <div id="aiNeuralAssessed" hidden>
@@ -523,7 +543,7 @@ footer{margin:20px 3px;max-width:1030px}
         <p id="aiGenDates"></p>
       </details>
     </section>
-    <section class="block">
+    <section class="block" id="aiRuleSimulation">
       <div class="row">
         <h2>Simulation and live play</h2>
         <div class="inline">
@@ -550,7 +570,7 @@ footer{margin:20px 3px;max-width:1030px}
       <p>Norm uses drills and matches from all team sizes to learn when to meet the ball on the ground and how fast other cars close in. He tests the adjustments separately in each mode. Rotations stay specific to each mode.</p>
       <div id="aiSkills" class="modes"></div>
     </section>
-    <div class="row block">
+    <div class="row block" id="aiRuleLibrary">
       <h2>Replay learning</h2>
       <div class="inline"><small id="aiUpdated"></small><span class="tag" id="aiWatching"></span></div>
     </div>
@@ -1088,8 +1108,9 @@ footer{margin:20px 3px;max-width:1030px}
     }else teams.append(el('b','Self-play history'));
     $('aiSelfGoals').textContent=count(goals)?fmt(goals)+(goals===1?' self-play goal':' self-play goals')+' total':'';
   }
-  function showVersions(v){
+  function showVersions(v,only){
     const status=$('aiVersionStatus');
+    $('aiModelUpdates').hidden=only;
     $('aiVersionBody').hidden=$('aiBuildDetails').hidden=!v;
     status.className='tag'+(v?.active?' mint':'');
     status.textContent=!v?'Awaiting version report':v.active?'Driver running':'Driver offline';
@@ -1117,7 +1138,7 @@ footer{margin:20px 3px;max-width:1030px}
       current?'All five components match the ready build.':
       v.legacy?'This older driver does not report build IDs. Only confirmed changes are listed.':
       unknown?'Some running versions could not be verified.':'';
-    for(const [label,model] of [['Simulation',v.simulation],['Replay evidence',v.replays]]){
+    for(const [label,model] of only?[]:[['Simulation',v.simulation],['Replay evidence',v.replays]]){
       const live=v.active&&model?.live,ready=model?.ready,loaded=live&&live===ready;
       const state=!ready?'Unavailable':!v.active?'Ready':!live?'Unconfirmed':loaded?'Loaded':'Update ready';
       const row=el('div',null,'row');
@@ -1130,6 +1151,7 @@ footer{margin:20px 3px;max-width:1030px}
   const neuralRunning=n=>n?.active&&['warming','learning','testing'].includes(n.phase);
   function showNeuralBridge({neural,neuralLive,versions}){
     const active=neuralLive?.generation,mode=neuralLive?.size;
+    const only=neural?.neuralOnly===true;
     const approved=neural?.champions?.[mode]??neural?.champion;
     const driver=versions?.components?.find(c=>c.key==='driver');
     const offline=versions?.active===false&&!neuralLive;
@@ -1139,7 +1161,7 @@ footer{margin:20px 3px;max-width:1030px}
     if(neural?.champions){
       for(const size of [1,2,3]){
         const gen=neural.champions[size]??neural.champion;
-        ready.append(el('span',format(size)+(gen?' approved · Gen '+fmt(gen):' · Rule-based'),'tag'+(gen?' blue':'')));
+        ready.append(el('span',format(size)+(gen?' approved · Gen '+fmt(gen):only?' · No approval':' · Rule-based'),'tag'+(gen?' blue':'')));
       }
     }else ready.append(el('span',approved?'Approved · Gen '+fmt(approved):'No approval reported','tag'+(approved?' blue':'')));
     const roster=list('aiExhibition'),match=neuralLive?.exhibition;
@@ -1147,9 +1169,11 @@ footer{margin:20px 3px;max-width:1030px}
     if(match){
       const gen='Gen '+fmt(match.generation);
       const count=match.cars.filter(c=>c.neural).length;
-      live.textContent='LAN exhibition · '+(count?gen:'All rule-based');
+      live.textContent='LAN exhibition · '+(count?gen:only?'Awaiting neural model':'All rule-based');
       live.className='tag amber';
-      $('aiNeuralHandoff').textContent=count+' neural · '+(match.cars.length-count)+' rule-based. '+
+      const lineup=only?count+' of '+match.cars.length+' cars assigned to neural Norm. ':
+        count+' neural · '+(match.cars.length-count)+' rule-based. ';
+      $('aiNeuralHandoff').textContent=lineup+
         (!count?'':active===match.generation?'Neural inputs confirmed. ':
         'Lineup assigned. Waiting for neural inputs. ')+'Exhibition play does not grant approval.';
       for(const team of [0,1]){
@@ -1158,17 +1182,19 @@ footer{margin:20px 3px;max-width:1030px}
         for(const car of match.cars.filter(c=>c.team===team)){
           const row=el('div',null,'row');
           row.append(el('b',car.number===1?'Norm':'Norm '+car.number),
-            el('span',car.neural?'Neural · '+gen:'Rule-based',car.neural?'violet':'sub'));
+            el('span',car.neural?'Neural · '+gen:only?'Older driver':'Rule-based',car.neural?'violet':'sub'));
           group.append(row);
         }
         roster.append(group);
       }
       return;
     }
-    live.textContent=active?'Driving '+(mode?format(mode)+' ':'')+'· Gen '+fmt(active):offline?'Driver offline':
+    live.textContent=active?(neuralLive.preview?'LAN preview ':'Driving ')+(mode?format(mode)+' ':'')+'· Gen '+fmt(active):offline?'Driver offline':
       neuralLive?'No active neural model':'Live use unconfirmed';
-    live.className='tag'+(active?' mint':'');
-    $('aiNeuralHandoff').textContent=active&&active===approved?'The latest approved generation is driving.':
+    live.className='tag'+(neuralLive?.preview?' amber':active?' mint':'');
+    $('aiNeuralHandoff').textContent=neuralLive?.preview?'A candidate is driving. This does not grant approval.':
+      active&&active===approved?'The latest approved generation is driving.':
+      only&&!active?'Norm waits for a compatible neural model. Unsupported team sizes stay idle.':
       spawn?'The next driver spawn will check for an approved neural model.':
       approved&&(!active||active<approved)?'Norm checks for Gen '+fmt(approved)+' at the next kickoff or new play.':
       active?'The driver confirmed this generation. Waiting for the trainer’s latest approval report.':
@@ -1297,6 +1323,94 @@ footer{margin:20px 3px;max-width:1030px}
     if(successes<attempts&&(attempts-successes)*1000<attempts)return '>'+pc(999,1000);
     return pc(successes,attempts);
   }
+  function showQuality(n){
+    const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality;
+    panel.hidden=!q;
+    summary.textContent='';
+    if(!q)return;
+    const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
+    const selected=rows=>(rows??[]).filter(row=>!size||row.size===size);
+    const pair=(a,b)=>fmt(a)+' / '+fmt(b);
+    const card=title=>{
+      const box=el('article');
+      box.append(el('h3',title));
+      grid.append(box);
+      return box;
+    };
+    const buttons=selected(q.buttons?.rows).filter(row=>row.observed);
+    if(buttons.length){
+      const box=card('Button choices · Gen '+fmt(q.buttons.generation));
+      const table=(title,human,norm,match)=>{
+        const rows=[];
+        for(const [key,name] of Object.entries({jump:'Jump',boost:'Boost',powerslide:'Powerslide'})){
+          const samples=buttons.filter(row=>row.button===key);
+          if(!samples.length)continue;
+          const actual=sum(samples,r=>r[human]),predicted=sum(samples,r=>r[norm]),both=sum(samples,r=>r[match]);
+          rows.push([name,pair(both,actual),fmt(actual-both),fmt(predicted-both)]);
+        }
+        aiTable(box,[title,'Matched','Missed','Extra'],rows);
+      };
+      table('New press','starts','predictedStarts','timed');
+      table('Button down','active','predicted','matched');
+      box.append(el('small','Matched shows correct presses out of recorded presses. Extra counts presses Norm added. A new press follows a recorded release. Powerslide uses ground samples only.'));
+      const starts=sum(buttons,r=>r.starts);
+      if(starts)summary.textContent=' · '+scope+' · '+pair(sum(buttons,r=>r.timed),starts)+' new presses matched';
+    }
+    if(q.panel){
+      const {generation,rows,previous}=q.panel,box=card('Same starts · '+scope);
+      const good=r=>r.scored+r.saved+r.received+r.retained+r.recovered;
+      const current=selected(rows),before=selected(previous?.rows);
+      const score=rows=>pair(sum(rows,good),6*rows.length);
+      const table=[];
+      for(const skill of ['ground','wall','aerial','defense','kickoff']){
+        const use=r=>r.skill===skill;
+        table.push([skillNames[skill],score(current.filter(use)),previous?score(before.filter(use)):'—']);
+      }
+      table.push(['Total',score(current),previous?score(before):'—']);
+      aiTable(box,['Positive','Gen '+fmt(generation),previous?'Gen '+fmt(previous.generation):'Prior'],table);
+      box.append(el('small','Positive results include a goal, save, completed pass, possession gain upfield or recovery after a shot. Each trial follows the play for up to two seconds after contact.'),
+        el('small','This test included '+fmt(sum(current,r=>r.missed))+' misses, '+
+          fmt(sum(current,r=>r.conceded+r.danger+r.turnover))+' setbacks and '+
+          fmt(sum(current,r=>r.neutral+r.interrupted))+' neutral or interrupted plays. These checks do not grant approval.'));
+      if(!summary.textContent)summary.textContent=' · '+scope+' · '+score(current)+' positive results';
+    }
+    const opponents=selected(q.league);
+    if(opponents.length){
+      const names={current:'Reference',aggressive:'Aggressive',defensive:'Defensive',control:'Control',
+        recent:'Recent models',archive:'Older models',champion:'Approved models'};
+      const box=card('Practice opponents · '+scope),rows=[];
+      for(const [style,label] of Object.entries(names)){
+        const matches=opponents.filter(r=>r.style===style);
+        if(matches.length)rows.push([label,...['wins','draws','losses'].map(key=>fmt(sum(matches,r=>r[key])))]);
+      }
+      aiTable(box,['Opponent','Wins','Draws','Losses'],rows);
+      box.append(el('small','Training games across generations. Tougher opponents appear more often.'));
+    }
+    const joint=selected(q.joint);
+    if(joint.length){
+      const box=card('Two-player passing drills');
+      aiTable(box,['Mode','Received','Rate'],joint.map(r=>[format(r.size),pair(r.received,r.attempts),pc(r.received,r.attempts)]));
+      box.append(el('small','Both passer and receiver practice together. Each drill counts once.'));
+    }
+    if(!grid.childElementCount)empty(grid,'Waiting for quality checks in '+scope.toLowerCase()+'.');
+    if(q.outcomes){
+      const box=card('After a training touch · All modes');
+      const names={scored:'Goal',received:'Pass received',retained:'Kept possession upfield',saved:'Save',
+        recovered:'Shot recovery',conceded:'Goal against',danger:'Danger near goal',turnover:'Turnover',
+        neutral:'Neutral',interrupted:'Interrupted'};
+      for(const [key,label] of Object.entries(names))box.append(aiRow(label,fmt(q.outcomes[key])));
+      box.append(el('small','One result per tracked touch across training, up to two seconds later.'));
+    }
+    if(q.replay||q.demonstrations){
+      const box=card('Learning examples · All modes'),r=q.replay,d=q.demonstrations;
+      if(r)box.append(aiRow('Replay samples used',fmt(r.rows)),aiRow('Given less weight',fmt(r.downweighted)),
+        aiRow('Compared in simulation',fmt(r.pairs)),aiRow('Choice confirmed',fmt(r.confirmed)),aiRow('Choice changed',fmt(r.corrected)),
+        el('small','Samples can repeat. Norm tests steering or boost alternatives on a subset. Some comparisons are inconclusive.'));
+      if(d)box.append(aiRow('Completed examples kept',fmt(d.paths)),aiRow('Skills represented',fmt(d.skills)),
+        aiRow('Setup examples kept',fmt(d.prerequisites)));
+    }
+  }
+  $('aiQualityMode').onchange=()=>showQuality(practiceSnapshot?.practice?.neural);
   function showDrills(n){
     const panel=$('aiDrills'),box=list('aiDrillRows'),summary=$('aiDrillSummary');
     panel.hidden=!n?.drills?.length;
@@ -1304,22 +1418,37 @@ footer{margin:20px 3px;max-width:1030px}
     if(panel.hidden)return;
     const size=Number($('aiDrillMode').value);
     const category=$('aiDrillGroup').value;
+    const adaptive=n.drills.some(d=>d.byMode.some(m=>number(m.level)));
+    $('aiDrillGuide').textContent=(adaptive?(size?'Stages show intermediate steps since tracking began. ':
+      'Difficulty shows the average across modes. Pick a mode to see its difficulty and practice stages. '):'')+
+      'Success includes only full drill completions across all attempts. Drills do not count toward approval.';
     $('aiFreestyleNote').hidden=true;
     let total=0;
     for(const [group,labels] of Object.entries(drillGroups)){
       if(category&&category!==group)continue;
-      const rows=[];
+      const rows=[],targets=[];
       for(const [name,label] of Object.entries(labels)){
         const drill=n.drills.find(d=>d.name===name);
         if(!drill)continue;
-        const {attempts,successes}=size?drill.byMode.find(m=>m.size===size):drill;
+        const selected=size?drill.byMode.find(m=>m.size===size):drill;
+        const {attempts,successes,stage,milestones,stagedAttempts}=selected;
+        const level=!size&&drill.byMode.every(m=>number(m.level))?
+          sum(drill.byMode,m=>m.level)/drill.byMode.length:selected.level??drill.level;
         total+=attempts;
-        rows.push([name==='pass_play'&&size===1?'Self-passes':label,drillRate(successes,attempts),fmt(attempts),pc(drill.level,1)]);
+        if(stage)targets.push({index:rows.length,stage,milestones,stagedAttempts});
+        rows.push([name==='pass_play'&&size===1?'Self-passes':label,drillRate(successes,attempts),fmt(attempts),pc(level,1)]);
       }
       if(!rows.length)continue;
       if(group==='Freestyle')$('aiFreestyleNote').hidden=false;
       aiTable(box,['Drill','Success','Attempts','Difficulty'],rows);
       box.lastChild.createCaption().textContent=group;
+      const body=box.lastChild.tBodies[0];
+      for(const {index,stage,milestones,stagedAttempts} of targets.reverse()){
+        const cell=body.insertRow(index+1).insertCell();
+        cell.colSpan=4;
+        cell.append(el('small','Stage '+stage+' of 3 · '+(milestones[stage-1]?.name??'complete the full drill')));
+        for(const m of milestones)cell.append(el('small',fmt(m.reached)+' / '+fmt(stagedAttempts)+' · '+m.name));
+      }
     }
     summary.textContent='· '+(size?format(size):'All modes')+' · '+fmt(total)+(total===1?' attempt':' attempts');
   }
@@ -1377,9 +1506,13 @@ footer{margin:20px 3px;max-width:1030px}
     const help=$('aiNeuralHelp');
     help.hidden=!!n&&n.phase!=='error';
     help.textContent=help.hidden?'':n?'Check training.log for the neural trainer error.':
-      'Start Norm Practice launches both trainers when installed. If the first neural report never appears, check the neural setup and training.log.';
+      'Run Start Norm Practice. If the first neural report never appears, check the neural setup and training.log.';
     $('aiNeuralDetails').hidden=!n;
+    $('aiNeuralPolicy').textContent=n?.neuralOnly?
+      'LAN self-play prioritizes the latest candidate. With people on the field, Norm tries approved models first, then the candidate if available. Without a compatible neural model, Norm waits.':
+      'Each mode has its own match and skill checks. Norm checks for approved updates between plays. A LAN exhibition can test a candidate before approval.';
     showTrainingRevision(n);
+    showQuality(n);
     showDrills(n);
     showAssessedSkills(n);
     showMovementForecast(n?.intent);
@@ -1408,8 +1541,8 @@ footer{margin:20px 3px;max-width:1030px}
       desc('Input agreement',number(n.validation)?pc(n.validation,1):'—',fmt(n.heldClips)+' clips held back'),
       desc(stage+(test?' · Gen '+fmt(test.generation):''),result,
         drills?'Match checks complete':trials||matches||'Match and skill checks',!test||pending?'':test.passed?'mint':test.approvedModes?.length?'blue':'amber'));
-    $('aiNeuralSources').textContent='The challenger learns from simulated outcomes using PPO. It has sampled '+
-      fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' examples from Norm’s driver. '+
+    $('aiNeuralSources').textContent='Norm learns from simulated outcomes using PPO. It has sampled '+
+      fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' simulated examples. '+
       (number(n.demonstrated)?'It has collected '+fmt(n.demonstrated)+' successful simulated demonstrations. ':'')+
       fmt(n.clips)+' clips are in the rotating training cache. Input agreement measures how often the challenger matches recorded controller inputs in held-back clips. Unrecorded inputs are excluded.';
     const skills=list('aiNeuralSkills'),modes=list('aiNeuralModes'),direct=list('aiNeuralDirect');
@@ -1641,7 +1774,10 @@ footer{margin:20px 3px;max-width:1030px}
       trainingRequest=null;
     }
     const state=trainingRequest?.state??reported, status=$('aiTrainingState');
-    const label=state==='running'&&reported==='running'&&neuralRunning(ai?.neural)?'Both trainers running':trainingLabels[state];
+    const only=ai?.neural?.neuralOnly===true;
+    const label=only&&['running','replays','idle'].includes(state)?
+      (neuralRunning(ai.neural)?'Neural trainer running':state==='idle'?'Training idle':'Waiting for neural trainer'):
+      state==='running'&&reported==='running'&&neuralRunning(ai?.neural)?'Both trainers running':trainingLabels[state];
     if(status.textContent!==label){
       status.textContent=label;
       if(!trainingRequest)$('aiTrainingError').textContent='';
@@ -1712,16 +1848,21 @@ footer{margin:20px 3px;max-width:1030px}
   $('aiStart').onclick=()=>changeTraining('start');
   $('aiStop').onclick=()=>changeTraining('stop');
   function showPractice(ai=practiceSnapshot?.practice,previous){
-    if(!previous||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions);
+    const only=ai?.neural?.neuralOnly===true;
+    const switched=only!==(previous?.neural?.neuralOnly===true);
+    if(!previous||switched||JSON.stringify(ai?.versions)!==JSON.stringify(previous.versions))showVersions(ai?.versions,only);
     showNeuralBridge(ai??{});
     if(!previous||JSON.stringify(ai?.neural)!==JSON.stringify(previous.neural))showNeural(ai?.neural);
-    if(!previous||JSON.stringify(ai?.generations)!==JSON.stringify(previous.generations))showGenerations(ai?.generations);
     showSelfPlay(ai??{});
+    showTrainingControls(ai);
+    $('aiGenerations').hidden=$('aiRuleSimulation').hidden=$('aiRuleLibrary').hidden=$('aiTraining').hidden=
+      $('aiUse').closest('section').hidden=$('aiEvidence').closest('section').hidden=only;
+    if(only)return;
+    if(!previous||switched||JSON.stringify(ai?.generations)!==JSON.stringify(previous.generations))showGenerations(ai?.generations);
     showSimulation(ai??{});
     showSkills(ai?.skills);
     const training=list('aiTraining'),use=list('aiUse');
     const modes=Array.isArray(ai?.modes)?ai.modes:[];
-    showTrainingControls(ai);
     $('aiWatching').className='tag '+(ai?.watching&&!ai.stopping?'mint':'');
     $('aiWatching').textContent=ai?.stopping?'Replay learner stopping':ai?.watching?'Replay learner running':'Replay learner stopped';
     $('aiUpdated').textContent=ai?.updated?'Replay model saved '+date(ai.updated):'';
@@ -1749,7 +1890,7 @@ footer{margin:20px 3px;max-width:1030px}
       }else empty(box,label==='Simulation'?'No saved drills yet.':'No saved RLBot decisions yet.');
       use.append(box);
     }
-    if(previous&&JSON.stringify(previous.modes)===JSON.stringify(modes))return;
+    if(previous&&!switched&&JSON.stringify(previous.modes)===JSON.stringify(modes))return;
     const buttons=list('aiModes'),evidence=list('aiEvidence');
     if(!modes.length){empty(evidence,'No validated replay results are available yet.');return;}
     if(!modes.some(m=>m.size===aiMode))aiMode=0;

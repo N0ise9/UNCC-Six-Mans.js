@@ -1,4 +1,4 @@
-"""Coordinate several independent RLBot clients learning in one process."""
+"""Coordinate independent RLBot clients in one process."""
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
@@ -37,7 +37,7 @@ class Fleet:
 
     def __init__(self, live=None):
         self.lock = Lock()
-        self.live = live or LiveLearning()
+        self.live = live or LiveLearning(observations_only=True)
         self.seats = {}
         self.playing = set()
         self.goals = set()
@@ -87,7 +87,7 @@ class Fleet:
             self.live.model.counts["self_play_goals"] += 1
 
     def finished(self, driver):
-        # Wait for the other clients' terminal rewards before checkpointing.
+        # Wait for the other clients to acknowledge the goal before saving.
         self.playing.discard(driver)
         self.live.dirty = True
         if not self.playing:

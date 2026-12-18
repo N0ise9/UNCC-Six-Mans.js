@@ -1,16 +1,16 @@
-"""Run approved models or an opt-in all-bot exhibition without a training runtime."""
+"""Select and run local neural controllers without a training runtime."""
 import os
 from dataclasses import replace
 from io import BytesIO
 from math import prod
-from random import SystemRandom
+from functools import lru_cache
 from time import time_ns
 from zipfile import ZIP_STORED, ZipFile
 
 import numpy as np
 
 from neural_features import (ACTOR_INPUTS, DEMOLISHED, FORECASTS, FRAME_WIDTHS, INPUTS, PRESENT,
-                             VERSION, commands, expand_projection, observe, projection_shapes)
+                             VERSION, History, commands, expand_projection, projection_shapes)
 
 
 # Match neural_model.Agent, including its training-only value head. No unrecognized
@@ -26,10 +26,63 @@ for _prefix, _shape in (
 MODE_FILES = {size: f"approved-{size}.npz" for size in (1, 2, 3)}
 
 
+def driver_path(path):
+    """Leave legacy exports available to already running LAN drivers."""
+    return path.with_suffix(f".v{VERSION}.npz")
+
+
+def _preferred(path):
+    current = driver_path(path)
+    return current if current.exists() else path
+
+
+def controller_files(folder, shape, self_play=False):
+    """Approved first with humans, newest candidate first in verified self-play."""
+    if not shape or min(shape) < 1 or max(shape) > 3:
+        return
+    allow_preview = not (folder / "exhibition.disabled").exists()
+    if self_play and allow_preview:
+        yield _preferred(folder / "exhibition.npz"), True
+    if shape[0] == shape[1]:
+        yield _preferred(folder / MODE_FILES[shape[0]]), False
+    yield _preferred(folder / "approved.npz"), False
+    if not self_play and allow_preview:
+        yield _preferred(folder / "exhibition.npz"), True
+
+
+def _stamp(path):
+    stat = path.stat()
+    return path, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=12)
+def _valid_export(stamp):
+    try:
+        load_approved(stamp[0])
+        return True
+    except Exception:
+        return False
+
+
+def ready(folder, teams, self_play=False):
+    """Validate a controller before occupying a slot. Never block a release."""
+    if not teams:
+        return True
+    shape = tuple(teams.count(t) for t in (0, 1))
+    for path, _ in controller_files(folder, shape, self_play):
+        try:
+            if _valid_export(_stamp(path)):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def load_approved(path, size=None):
     # Validate the embedded team size even if someone renamed a valid export.
     # The trainer supplies it explicitly while verifying a temporary file.
-    named_size = next((n for n, name in MODE_FILES.items() if path.name == name), None)
+    named_size = next((n for n, name in MODE_FILES.items()
+                       if path.name in (name, driver_path(path.with_name(name)).name)), None)
     if size is None:
         size = named_size
     elif type(size) is not int or size not in MODE_FILES or named_size not in (None, size):
@@ -123,48 +176,34 @@ def logits(weights, inputs):
 
 
 class Exhibition:
-    """A local six-Norm match may opt into a separate, unapproved checkpoint."""
+    """Pin one snapshot for every seat of a verified all-Norm match."""
     def __init__(self, folder):
         self.folder = folder
         self.roster = self.model = None
-        self.selected = frozenset()
         self.time = None
-        self.ended = self.drawn = False
+        self.ended = False
 
     def configure(self, roster, now, scores):
         # Each ID and side is verified against the live custom-bot config by
-        # the caller. Keep the draw and the snapshot across goals and demos.
+        # the caller. Keep the snapshot across goals and demos.
         restart = self.ended or (self.time is not None and now < self.time - 1 and now < 15 and scores == (0, 0))
         self.time = now
         if roster == self.roster and not restart:
             return
-        if restart:
-            self.ended = self.drawn = False
+        self.ended = False
         self.roster = roster
-        self.model, self.selected = None, frozenset()
-        # Losing the verified lineup ends the trial for this game. A guest
-        # leaving or seats being replaced must not trigger another draw.
-        if roster is None or self.drawn:
+        self.model = None
+        if roster is None or (self.folder / "exhibition.disabled").exists():
             return
-        self.drawn = True
         try:
-            if not (self.folder / "exhibition.enabled").is_file():
-                return
-            self.model = load_approved(self.folder / "exhibition.npz")
-            # Draw the count first so each of the seven splits has the same
-            # chance. Keep the trial snapshot even for an all-rule lineup to
-            # prevent the approved-model fallback from taking those seats.
-            rng = SystemRandom()
-            count = rng.randint(0, len(roster))
-            self.selected = frozenset(rng.sample([r[0] for r in roster], count))
+            self.model = load_approved(_preferred(self.folder / "exhibition.npz"))
         except Exception:
-            self.model = None
+            pass  # An approved neural export can still drive these seats.
 
     def receipt(self):
         if self.model is not None:
             return {"generation": self.model[0],
-                    "cars": [dict(number=n, team=t, neural=pid in self.selected)
-                             for pid, t, n in self.roster]}
+                    "cars": [dict(number=n, team=t, neural=True) for _, t, n in self.roster]}
 
 
 class Approved:
@@ -175,65 +214,59 @@ class Approved:
         self.folder = live.path.parent / "neural"
         self.exhibition = Exhibition(self.folder)
         self.stamp = self.model = None
-        self.size = None
+        self.shape = None
         self.scores, self.joined = None, set()
         self.seats = {}
         self.reported = None
         self.report_at = None
 
-    def select(self, seat, frame, size):
+    def select(self, seat, frame, shape):
         # The trainer could publish between two cars' kickoff packets. Pin
         # one selection (including fallback) for all seats in the same play.
-        if (self.size == size and self.scores == frame.scores and seat not in self.joined
+        if (self.shape == shape and self.scores == frame.scores and seat not in self.joined
                 and frame.time >= self.started - 0.5):
             self.joined.add(seat)
             return self.selection
-        self.size = size
+        self.shape = shape
         self.scores, self.started, self.joined = frame.scores, frame.time, {seat}
-        try:
-            path = self.folder / MODE_FILES[size]
+        self.selection = None, False
+        for path, preview in controller_files(self.folder, shape):
             try:
-                stat = path.stat()
-            except FileNotFoundError:
-                # A pre-upgrade global approval already passed all modes.
-                path = self.folder / "approved.npz"
-                stat = path.stat()
-            stamp = path, stat.st_ino, stat.st_mtime_ns, stat.st_size
-            if stamp != self.stamp:
-                model = load_approved(path)
-                self.model, self.stamp = model, stamp
-            self.selection = self.model
-        except Exception:
-            # A missing or unreadable optional export always leaves this play
-            # to the existing driver. Try again at the next safe boundary.
-            self.selection = None
+                stamp = _stamp(path)
+                if stamp != self.stamp:
+                    self.model, self.stamp = load_approved(path), stamp
+                self.selection = self.model, preview
+                break
+            except Exception:
+                continue  # Try only other compatible neural exports.
         return self.selection
 
     def report(self, seat, generation, now):
         if generation is None:
             self.seats.pop(seat, None)
         else:
-            self.seats[seat] = (seat.size if seat.trial is None else None, generation)
+            self.seats[seat] = (seat.size if seat.trial is None else None, generation, seat.preview)
         generations = set(self.seats.values())
-        current = next(iter(generations)) if len(generations) == 1 else (None, None)
+        current = next(iter(generations)) if len(generations) == 1 else (None, None, False)
         if (self.report_at is not None and self.reported == current
                 and -0.5 <= now - self.report_at < 1):
             return
         self.report_at, self.reported = now, current
         if self.live.telemetry:
-            size, generation = current
+            size, generation, preview = current
             trial = self.exhibition.receipt()
             self.live.telemetry._queue(self.folder / "live.json", {
                 "version": 1, "pid": os.getpid(), "generation": generation, "updated": time_ns() // 1_000_000,
                 **({"size": size} if size is not None and not trial else {}),
+                **({"preview": True} if preview and not trial else {}),
                 **({"exhibition": trial} if trial else {}),
             })
 
 
-def balanced_size(cars):
-    size = len(cars) // 2
-    if len(cars) in (2, 4, 6) and all(sum(c.team == t for c in cars) == size for t in (0, 1)):
-        return size
+def team_shape(cars):
+    counts = tuple(sum(c.team == t for c in cars) for t in (0, 1))
+    if sum(counts) == len(cars) and 1 <= min(counts) <= max(counts) <= 3:
+        return counts
 
 
 class NeuralSeat:
@@ -243,7 +276,8 @@ class NeuralSeat:
         if not hasattr(live, "approved"):
             live.approved = Approved(live)
         self.approved = live.approved
-        self.model = self.size = None
+        self.model = self.size = self.shape = None
+        self.preview = False
         self.boundary = True
         self.trial = None
         self.reset()
@@ -251,35 +285,35 @@ class NeuralSeat:
     def reset(self, boundary=False):
         self.boundary |= boundary
         self.history = self.controls = self.due = None
+        self.memory = History()
         self.touched = False
 
     def step(self, frame, player_id=None):
         exhibition = self.approved.exhibition
-        if self.trial is not exhibition.model:
+        shape = team_shape((frame.me, *frame.others))
+        if self.trial is not exhibition.model or shape != self.shape:
             self.trial = exhibition.model
+            # A changed lineup invalidates held inputs and per-car history.
             self.reset(boundary=True)
         if self.boundary:
-            self.size = balanced_size((frame.me, *frame.others))
-            if self.size is None:
+            self.shape = shape
+            self.size = shape[0] if shape and shape[0] == shape[1] else None
+            self.preview = False
+            if not shape:
                 self.model = None
             elif self.trial is not None:
-                self.model = self.trial if player_id in exhibition.selected else None
+                self.model = self.trial if any(pid == player_id for pid, _, _ in exhibition.roster) else None
             else:
-                self.model = self.approved.select(self, frame, self.size)
+                self.model, self.preview = self.approved.select(self, frame, shape)
             self.boundary = False
-        elif self.model is not None and self.size != balanced_size((frame.me, *frame.others)):
-            # A player can join mid-play. Never run weights for the wrong
-            # lineup, even for a held command between two inference ticks.
-            self.model = None
-            self.reset()
         if self.model is None:
             return None
         self.touched |= frame.touched
         if self.due is not None and frame.time + 0.0001 < self.due:
             return self.controls
         try:
-            current = observe(replace(frame, touched=self.touched))
-            previous, last = self.history or (current, current)
+            current = self.memory.observe(replace(frame, touched=self.touched), self.controls)
+            previous, last = (current, current) if self.memory.fresh else self.history
             action = logits(self.model[1], np.concatenate((current, previous))).argmax(-1)
             if np.any(action[5:] > 1):
                 raise ValueError("Invalid button")

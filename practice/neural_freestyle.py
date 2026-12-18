@@ -11,6 +11,7 @@ from neural_trials import _car
 SKILLS = ("pancake", "shuffle", "horse_dash", "ceiling_musty_double", "hel_jump",
           "turtle", "sonic_flip", "two_wheel_drift", "stall", "pogo", "lix_jump")
 DEMOS = ("stall", "pancake", "pogo", "sonic_flip", "two_wheel_drift", "turtle")
+STAGED = ("shuffle", "horse_dash", "hel_jump", "lix_jump", "ceiling_musty_double", "sonic_flip")
 
 
 def reset(sim, size, slot, skill, rng, level):
@@ -26,6 +27,12 @@ def reset(sim, size, slot, skill, rng, level):
     ball, motion = (x, d * (y + 3550), 100), (0, d * 300, 0)
     if skill in ("shuffle", "ceiling_musty_double"):
         learner = _car(x, d * y, 2026, yaw, 1300, 100, roll=pi + side * .09)
+        if skill == "shuffle" and level < .2:
+            # Approach the surface on a slight tilt. Starting flat with
+            # all four wheels planted leaves almost no time to swap sides
+            # before gravity peels the car off the ceiling.
+            learner = _car(x, d * y, 2010, yaw, 1300, 100, roll=pi + side * .2, airborne=True)
+            learner.vel = rs.Vec(side * d * 300, d * 1300, 120)
         if skill == "ceiling_musty_double":
             ball, motion = (x, d * (y + 850), 1430), (0, d * 920, 20)
     elif skill == "pancake":
@@ -75,6 +82,32 @@ def reset(sim, size, slot, skill, rng, level):
     return _Trick(skill, slot, sim.frame(slot))
 
 
+def prerequisite(name, frame0, rng):
+    """Propose short setups. Each must pass the real drill's milestone check."""
+    if name == "shuffle":
+        side = 1 if frame0.me.roll > 0 else -1
+        return [Controls(throttle=1, roll=side if i < 2 else -side) for i in range(10)]
+    if name == "horse_dash":
+        side, tilt, dodge = rng.choice((-1, 1)), rng.choice((1, 2)), rng.choice((14, 15))
+        return [Controls(throttle=1, jump=i in (0, dodge),
+                         pitch=side if i < tilt else -side if i == dodge else 0) for i in range(20)]
+    if name == "hel_jump":
+        tilt = rng.choice((2, 3))
+        return [Controls(throttle=1, jump=i == 0, pitch=int(i < tilt)) for i in range(22)]
+    if name == "lix_jump":
+        turn = frame0.me.direction * (1 if frame0.me.pos[0] < 0 else -1)
+        jump = rng.choice((11, 12))
+        return [Controls(throttle=1, jump=i in (jump, jump + 2),
+                         yaw=turn if i == jump + 2 else 0) for i in range(20)]
+    if name == "ceiling_musty_double":
+        dodge = rng.choice((14, 15))
+        return [Controls(throttle=1, jump=i == dodge, pitch=int(i < 8 or i == dodge),
+                         boost=i < 9) for i in range(17)]
+    if name == "sonic_flip":
+        return demonstration(name, frame0, rng)
+    raise ValueError("Unknown freestyle prerequisite")
+
+
 def demonstration(name, frame0, rng):
     if name == "sonic_flip":
         # Release jump before each dodge. Pitch up after the second
@@ -106,6 +139,7 @@ class _Trick:
         self.closed = self.jump = self.departed = self.rolled = self.bounced = False
         self.guided = False
         self.dash = self.last_side = self.chain = 0
+        self.milestone = 0
         self.flip = self.touch = -10.
 
     def _pay(self, progress, success=False):
@@ -157,6 +191,8 @@ class _Trick:
                         self.chain += 1
                     self.last_side = side
                 self.duration += dt
+                if side and abs(command.roll) > .5:
+                    self.milestone = max(self.milestone, 2 if self.chain else 1)
             # Reward each real side transfer before demanding the full hold.
             progress = self.duration * .4 + min(self.chain, 2) * .08
             return self._pay(progress, self.duration > .65 and self.chain >= 2)
@@ -214,6 +250,8 @@ class _Trick:
             closing = gap < dist(before.ball, old.pos)
             setup = (self.departed and after.flip_available and me.pitch < -.7 and closing and gap < 650
                      and (after.ball[1] - y) * me.direction > 0)
+            if self.departed and old.pitch < -.7 and (before.flip_available or self.rolled):
+                self.milestone = max(self.milestone, 2 if self.rolled else 1)
             lined_up = self.rolled and elapsed - self.flip < .55 and closing and gap < 280
             return self._pay(.4 if self.bounced else .29 if self.chain else .23 if lined_up
                              else .18 if self.rolled else .12 if setup
@@ -226,6 +264,8 @@ class _Trick:
                 self.rolled = True
             if self.rolled and abs(x) > 3990 and count:
                 self.bounced = True
+            if self.departed:
+                self.milestone = 2 if self.bounced else 1
             climbing = (abs(x) > 3780 and 40 < z < 560 and me.vel[2] > 180 and count and command.throttle > 0)
             airborne = self.departed and not count and after.flip_available and abs(x) > 3860
             return self._pay(.35 if self.bounced else .24 if self.rolled else .17 if airborne
@@ -238,6 +278,8 @@ class _Trick:
             if self.departed and z < 100 and count in (1, 2, 3) and me.pitch > .08:
                 self.rolled = True
             approach = self.departed and 35 < z < 125 and me.vel[2] < -70 and .15 < me.pitch < 1.2
+            if approach or self.rolled:
+                self.milestone = 2 if self.rolled else 1
             rising = self.rolled and command.boost and me.pitch > .50 and me.vel[2] > 0
             return self._pay(.4 if rising and not native.has_jumped and after.flip_available and not me.grounded
                              else .32 if rising else .17 if self.rolled else .1 if approach else .05 if self.departed else 0.,
@@ -254,6 +296,8 @@ class _Trick:
                 self.rolled = True
             if self.rolled and pressed and old.grounded:
                 self.bounced = True
+            if self.departed:
+                self.milestone = 2 if self.bounced else 1
             if self.bounced and flip and command.pitch < -.5 and z < 95 and old.vel[2] < 50:
                 self.chain = 1
             return self._pay(.38 if self.chain else .28 if self.bounced else .17 if self.rolled
@@ -279,5 +323,7 @@ class _Trick:
             self.departed = True
         ready = (self.departed and not command.jump and not me.grounded and after.flip_available
                  and z < 95 and me.vel[2] < -40 and .08 < abs(me.pitch) < .7)
+        if ready or self.bounced:
+            self.milestone = 2 if self.bounced else max(1, self.milestone)
         progress = .13 * self.chain + .04 * self.bounced if self.chain else .08 if ready else 0.
         return self._pay(progress, self.chain >= 3 and self.bounced)

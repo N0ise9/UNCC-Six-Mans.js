@@ -14,54 +14,56 @@ function folder(t) {
   return root;
 }
 
-test("generations run serially while a replay scan is blocked or the library is unchanged", async () => {
-  let active = 0, scans = 0, samples = 0, drills = 0;
+test("continuous training runs only the neural worker while scene sampling is blocked", async () => {
+  let samples = 0, generations = 0;
   const done = Promise.withResolvers();
   await runLearner({
-    watch: true, train: true, stopped: () => drills === 3, wait: assert.fail,
-    async scan() { scans++; await done.promise; return false; },
+    watch: true, train: true, stopped: () => generations === 3, wait: assert.fail, warn: assert.fail,
+    scan: assert.fail, simulate: assert.fail,
     async collect() { samples++; await done.promise; },
-    async simulate() {
-      assert.equal(++active, 1);
-      await Promise.resolve();
-      active--;
-      if (++drills === 3) done.resolve();
+    async neural() {
+      while (generations < 3) { await Promise.resolve(); generations++; }
+      done.resolve();
     },
   });
-  assert.equal(scans, 1);
   assert.equal(samples, 1);
-  assert.equal(drills, 3);
+  assert.equal(generations, 3);
 });
 
-test("scan failures do not stop simulations and worker failures back off", async () => {
+test("sampling failures keep the neural worker running and retries back off", async () => {
   let runs = 0, warnings = 0, waits = 0;
   await runLearner({
     watch: true, train: true, stopped: () => runs === 2, warn() { warnings++; },
-    scan() { throw Error("offline"); },
+    collect() { throw Error("offline"); },
     async wait(ms) { assert.equal(ms, 1000); waits++; },
-    async simulate() { if (++runs === 1) throw Error("busy"); },
+    async neural() { if (++runs === 1) throw Error("busy"); },
   });
   assert.equal(warnings, 2);
   assert.ok(waits >= 30);
 });
 
-test("one-off and scan-only commands never accidentally start continuous training", async () => {
+test("one-off training runs one neural generation and scan-only only samples scenes", async () => {
   const calls = [];
   const jobs = {
-    scan: () => calls.push("scan"), simulate: () => calls.push("train"), neural: () => calls.push("neural"),
-    stopped: () => false,
+    scan: assert.fail, simulate: assert.fail, collect: () => calls.push("scenes"),
+    neural: () => calls.push("neural"), stopped: () => false,
   };
   await runLearner({ ...jobs, train: true });
   await runLearner(jobs);
   await runLearner({ ...jobs, watch: true, stopped: () => calls.length === 4 });
-  assert.deepEqual(calls, ["scan", "train", "scan", "scan"]);
+  assert.deepEqual(calls, ["scenes", "neural", "scenes", "scenes"]);
+  for (const watch of [true, false]) {
+    await assert.rejects(runLearner({ ...jobs, watch, train: true, neural: null }), /neural311/);
+  }
+  await runLearner({ ...jobs, train: true, stopped: () => true });
+  assert.equal(calls.length, 4);
 });
 
-test("only the installed neural environment and trainer launch, hidden and beside the other trainer", async t => {
+test("hidden neural launches use the installed environment and only continuous jobs request watch", async t => {
   const dir = folder(t), child = new EventEmitter(), calls = [];
   const python = path.join(dir, ".local", "neural311", "Scripts", "python.exe");
   const script = path.join(dir, "neural_train.py");
-  const worker = () => neuralTrainer(dir, (...args) => { calls.push(args); return child; });
+  const worker = watch => neuralTrainer(dir, (...args) => { calls.push(args); return child; }, watch);
   assert.equal(worker(), null);
   fs.mkdirSync(path.dirname(python), { recursive: true });
   fs.writeFileSync(python, "");
@@ -83,40 +85,35 @@ test("only the installed neural environment and trainer launch, hidden and besid
   const unavailable = train();
   child.emit("error", Error("missing interpreter"));
   await assert.rejects(unavailable, /missing interpreter/);
+  const once = worker(false)();
+  assert.deepEqual(calls.at(-1)[1], ["-u", "neural_train.py"]);
+  child.emit("exit", 0);
+  await once;
 });
 
-test("the neural worker spans generations and keeps the watcher alive while both trainers save", async () => {
-  const stop = Promise.withResolvers(), simSaved = Promise.withResolvers(), neuralSaved = Promise.withResolvers();
-  let ended = false, stopping = false, generations = 0, neuralRuns = 0;
+test("the neural watcher waits for the final neural checkpoint", async () => {
+  const stop = Promise.withResolvers(), saved = Promise.withResolvers();
+  let ended = false, stopping = false, runs = 0;
   const run = runLearner({
     watch: true, train: true, stopped: () => stopping, wait: assert.fail, warn: assert.fail,
-    scan: () => stop.promise, collect: () => stop.promise,
-    async simulate() {
-      if (++generations !== 3) return;
-      stopping = true;
-      stop.resolve();
-      await simSaved.promise;
-    },
-    async neural() { neuralRuns++; await neuralSaved.promise; },
+    collect: () => stop.promise,
+    async neural() { runs++; await saved.promise; },
   }).then(() => { ended = true; });
-  await stop.promise;
-  assert.equal(neuralRuns, 1);
-  simSaved.resolve();
+  stopping = true;
+  stop.resolve();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ended, false);
-  neuralSaved.resolve();
+  saved.resolve();
   await run;
-  assert.equal(generations, 3);
-  assert.equal(neuralRuns, 1);
+  assert.equal(runs, 1);
 });
 
-test("early neural exits and launch errors back off independently without blocking simulation", async () => {
-  let runs = 0, ticks = 0, generations = 0;
+test("early neural exits and launch errors back off independently of sampling", async () => {
+  let runs = 0, ticks = 0;
   const ended = Promise.withResolvers(), retries = [], warnings = [];
   await runLearner({
     watch: true, train: true, stopped: () => runs === 3,
-    scan: () => ended.promise,
-    async simulate() { if (++generations === 5) await ended.promise; },
+    collect: () => ended.promise,
     neural() {
       retries.push(ticks);
       if (++runs === 1) throw Error("interrupted");
@@ -126,7 +123,6 @@ test("early neural exits and launch errors back off independently without blocki
     warn(message) { warnings.push(message); },
   });
   assert.deepEqual(retries, [0, 30, 60]);
-  assert.equal(generations, 5);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /Neural training/);
 });

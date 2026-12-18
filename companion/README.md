@@ -149,11 +149,11 @@ Use the mechanics list to jump to a flight, recovery, carry, wall play or turn. 
 
 ### Studying successive matches on one Windows PC
 
-After [setting up practice](../practice/README.md#after-a-restart), double-click **Start Norm Practice.cmd** in the project folder to resume the study, replay training, simulations and LAN watcher together. **Practice AI** opens when the report is ready. During self-play it shows how many copies are active on each team. They share one live model. Self-play goals count once across both teams.
+After [setting up practice](../practice/README.md#after-a-restart), double-click **Start Norm Practice.cmd** in the project folder to resume the study, Neural Norm training, replay sampling and the LAN watcher. **Practice AI** opens when the report is ready. During self-play, the dashboard shows the neural generation driving the cars. All copies use the same controller with independent observations.
 
-Use [AI progress by generation](../practice/README.md#comparing-generations) to compare the approved tactics entering each training cycle with that cycle’s challenger. Choose the last 5, 10, 25 or all recorded generations and filter by team size. Higher scores mean more net goals per 100 simulated plays. The first complete test sets a baseline. The adoption labels show which changes passed separate tests.
+Use [the quality checks](../practice/README.md#checking-progress) to compare the same simulated starts across measured generations. Review [qualification results](../practice/README.md#qualifying-for-approval) for independent tests against reference opponents and the incumbent in each mode. A LAN preview can be newer than the last approved model.
 
-The **Practice AI** tab shows how the [local driving bot](../practice/README.md#learning-from-replays) uses replays, simulation and live experience. It shows training progress, timing and tactics tests by mode, the live and next-spawn builds, and how often simulation evidence changed a live choice. It checks `practice-data.js` every second by default and respects an explicit opt-out. The local study can run independently of the practice car.
+The **Practice AI** tab shows how [Neural Norm](../practice/README.md#neural-training) uses replays and simulations. It reports training progress, post-touch outcomes, joint passing and difficulty by mode. It checks `practice-data.js` every second by default and respects an explicit opt-out. The local study can run independently of the practice car.
 
 From the same source checkout, run `npm run review:study -- --watch` while playing to study the selected Companion account. The study reads Companion files and saved replays on this PC. It runs separately from the game and Companion. It cannot tell who is driving or read another program's internal predictions. Normal recordings, stats, sync and personal learning keep working. The study adds no Windows startup entry.
 

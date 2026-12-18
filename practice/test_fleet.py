@@ -10,13 +10,14 @@ from threading import Barrier, get_ident
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
+import numpy as np
 from rlbot import flat
 
 from bot import AGENT_ID, NormBot, Phase, main
 from driver import LiveLearning
 from fleet import Fleet, driving_lock
 from policy import Model
-from replay_prior import ReplayBook
+from test_bot import tensors
 
 
 LOCAL = {"RLBOT_SERVER_IP": "127.0.0.1", "RLBOT_SERVER_PORT": "23234", "RLBOT_AGENT_ID": AGENT_ID}
@@ -44,14 +45,14 @@ class FleetTests(TestCase):
         self.home = Path(directory.name)
         self.matches = self.home / "matches.json"
         self.output = Mock()
-        self.book = ReplayBook(self.home / "replays.json")
-        self.fleet = Fleet(LiveLearning(self.matches, self.book, self.output))
+        self.fleet = Fleet(LiveLearning(self.matches, telemetry=self.output, observations_only=True))
+        (self.home / "neural").mkdir()
+        np.savez(self.home / "neural" / "approved.npz", **tensors(7))
 
     def assign(self, bot, slot):
         bot.match_config = flat.MatchConfiguration(game_mode=flat.GameMode.Soccar)
         bot.index, bot.team, bot.player_id = slot, slot % 2, 100 + slot
         bot.initialize()
-        bot.driver.policy.explore = 0
         return bot
 
     def bot(self, slot):
@@ -76,40 +77,30 @@ class FleetTests(TestCase):
         blue.retire()
         self.assertEqual(self.fleet.copies(), (0, 0))
 
-    def test_three_concurrent_clients_one_goal_three_returns_and_one_save(self):
+    def test_three_concurrent_neural_clients_one_goal_no_rule_updates_and_one_save(self):
         model = self.fleet.live.model
         model.counts["scored"] = 9
         bots = [self.bot(i) for i in (0, 1, 2)]
         for bot in bots:
-            self.assertIs(bot.driver.policy.model, model)
-            self.assertIs(bot.driver.reader.book, self.book)
-            bot.driver.policy.observe = Mock(wraps=bot.driver.policy.observe)
-        for field in ("controls", "reader", "policy"):
-            self.assertEqual(len({id(getattr(bot.driver, field)) for bot in bots}), 3)
-        for field in ("history", "rng"):
-            self.assertEqual(len({id(getattr(bot.driver.policy, field)) for bot in bots}), 3)
-
+            self.assertIs(bot.live.model, model)
+            self.assertIsNone(bot.live.book)
+        self.assertEqual(len({id(bot.neural.memory) for bot in bots}), 3)
         with patch.object(model, "save", wraps=model.save) as saved, ThreadPoolExecutor(3) as workers:
             for t, scores, phase in [(0, (0, 0), Phase.Active), (0.4, (0, 0), Phase.Active),
                                      (0.45, (1, 0), Phase.GoalScored), (0.55, (1, 0), Phase.Replay)]:
                 list(workers.map(lambda bot: bot.get_output(packet(t, scores, phase)), bots))
             saved.assert_called_once_with(self.matches)
             self.assertEqual(self.output.publish.call_args.kwargs["copies"], (2, 1))
-            for bot in bots:
-                _, reward, following = bot.driver.policy.observe.call_args.args
-                self.assertIsNone(following)
-                self.assertGreater(reward if bot.team == 0 else -reward, 0)
             list(workers.map(lambda bot: bot.retire(), bots))
             self.assertEqual(saved.call_count, 1)
         resumed = Model.load(self.matches)
         self.assertEqual(resumed.counts["self_play_goals"], 1)
         self.assertEqual((resumed.counts["scored"], resumed.counts["conceded"]), (9, 0))
-        self.assertEqual(resumed.counts["updates"], 6)
-        reads = sum(row[0] + row[3] for key, row in resumed.skills.items() if key.startswith("read/"))
-        self.assertEqual(reads, 4)  # one per observed player, even from three perspectives
+        self.assertEqual(resumed.counts["updates"], 0)
+        self.assertFalse(resumed.skills or resumed.values)
         self.assertEqual(LiveLearning(self.matches).model, resumed)
 
-    def test_all_cars_receive_the_same_promoted_model_and_keep_individual_history(self):
+    def test_all_cars_ignore_rules_and_share_neural_weights_with_individual_history(self):
         bots = [self.bot(i) for i in (0, 1)]
         for bot in bots:
             bot.get_output(packet(0))
@@ -119,15 +110,17 @@ class FleetTests(TestCase):
         for i in range(1, 26):
             for bot in bots:
                 bot.get_output(packet(i * 0.4))
-        self.assertIs(bots[0].driver.policy.prior, bots[1].driver.policy.prior)
-        self.assertEqual(bots[1].driver.policy.prior, prior)
-        self.assertTrue(all(bot.driver.policy.history for bot in bots))
+        self.assertIs(bots[0].neural.model, bots[1].neural.model)
+        self.assertEqual(bots[0].neural.model[0], 7)
+        self.assertTrue(all(bot.neural.history for bot in bots))
+        self.assertIsNot(bots[0].neural.memory, bots[1].neural.memory)
+        self.assertIsNone(self.fleet.live.sim_stamp)
         bots[0].retire()
         partial = Model.load(self.matches)
         bots[1].get_output(packet(10.1, (0, 1), Phase.GoalScored))
         bots[1].retire()
         saved = Model.load(self.matches)
-        self.assertGreater(saved.counts["updates"], partial.counts["updates"])
+        self.assertEqual(saved.counts["updates"], partial.counts["updates"])
         self.assertEqual(saved.counts["self_play_goals"], 1)
 
     def test_repeated_scores_on_a_new_clock_and_retirement(self):
@@ -139,7 +132,7 @@ class FleetTests(TestCase):
                 bot.get_output(packet(clock + 0.1, (1, 0), Phase.GoalScored))
                 bot.get_output(packet(clock + 0.15, (1, 0), Phase.GoalScored))
         self.assertEqual(Model.load(self.matches).counts["self_play_goals"], 2)
-        self.assertEqual(Model.load(self.matches).counts["updates"], 4)
+        self.assertEqual(Model.load(self.matches).counts["updates"], 0)
 
     def test_default_invocation_runs_one_regular_client(self):
         with patch.dict(os.environ, LOCAL), patch.object(NormBot, "run", autospec=True) as run, \

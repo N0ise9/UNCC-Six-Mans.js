@@ -12,7 +12,7 @@ from telemetry import dashboard
 class LiveLearning:
     """One set of learned values, replay evidence and checkpoints per process."""
 
-    def __init__(self, path=None, book=None, telemetry=None):
+    def __init__(self, path=None, book=None, telemetry=None, *, observations_only=False):
         self.path = MATCH if path is None else path
         self.model = Model.load(self.path)
         self.prior = Model()
@@ -22,9 +22,9 @@ class LiveLearning:
         self.reported_at = self.reported_copies = None
         self.simulation = PROMOTED if self.path == MATCH else self.path.with_name(PROMOTED.name)
         self.sim_stamp = None
-        self.live_skills = fit(self.model.skills)
-        self.live_book = self.path == MATCH and book is None
-        self.report_runtime = path is None and self.live_book and self.telemetry is not None
+        self.live_skills = None if observations_only else fit(self.model.skills)
+        self.live_book = not observations_only and self.path == MATCH and book is None
+        self.report_runtime = path is None and (observations_only or self.live_book) and self.telemetry is not None
         self.book = ReplayBook() if self.live_book else book
         self.dirty = False
         self.saved = self.model.counts["updates"]

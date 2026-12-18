@@ -24,6 +24,7 @@ def roster(config, *people, skip=(), extra=()):
 
 class SelfPlayTests(TestCase):
     def setUp(self):
+        self.ready = self.enterContext(patch("exhibition.ready", return_value=True))
         self.log = SimpleNamespace(guest_joins=0, host_name="Local", team_size=2, arena="arena_p",
                                    bots_off=True, webport=49126, port=7777, practice_mode=lambda *_: True)
         self.plan = SelfPlay(self.log)
@@ -149,6 +150,7 @@ class SelfPlayTests(TestCase):
             self.log.team_size = size
             self.plan = SelfPlay(self.log)
             self.assertIsNone(self.choose(stable=29.99))
+            size = min(size, 3)
             change = self.choose()
             self.assertEqual(change, Change((0, 1) * size, None))
             self.plan.sent(change)
@@ -161,6 +163,15 @@ class SelfPlayTests(TestCase):
             self.assertEqual([bool(bot.run_command) for bot in clients], [True] + [False] * (size * 2 - 1))
             env = {v.name: v.value for v in clients[0].environment}
             self.assertEqual(env["NORM_CARS"], str(size * 2))
+
+    def test_no_controller_leaves_slots_open_and_existing_fleet_can_still_yield(self):
+        self.ready.return_value = False
+        self.assertIsNone(self.choose(stable=70))
+        self.assertIsNone(self.choose(roster(self.config)))
+        joined = roster(self.config, ("Local", 1), skip=(1,))
+        self.assertEqual(self.choose(joined), Change((), 1))
+        with self.assertRaises(ValueError):
+            lan_match((0, 1) * 4)
 
     def test_keep_first_bot_team_when_host_spectates_and_never_use_a_name_alone(self):
         one = lan_match((1,))

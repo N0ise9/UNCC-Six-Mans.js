@@ -8,7 +8,7 @@ import numpy as np
 
 from arena import Car, Frame
 from neural_contested import attack
-from neural_features import WIDTH, observe
+from neural_features import WIDTH, V3_WIDTH, observe
 from neural_intercept import intercepts
 from neural_play import _lane
 from neural_pressure import plan, protection, read_play
@@ -58,7 +58,7 @@ class PressureTests(TestCase):
             self.assertEqual(read_play(supported).first, mate.id)
             self.assertIsNone(protection(supported, "last"))
             self.assertEqual(observe(supported).shape, (WIDTH,))
-            self.assertGreater(observe(supported)[-6], .1)
+            self.assertGreater(observe(supported)[V3_WIDTH - 6], .1)
 
     def test_contested_estimate_does_not_teach_the_first_player_to_back_off(self):
         me = Car(1, 0, (0, -1200, 17), (0, 1200, 0), pi/2, 50)

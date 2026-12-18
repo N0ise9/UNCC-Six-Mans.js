@@ -272,24 +272,26 @@ function previousAssessment(data) {
 // which controller is assigned to each car.
 function exhibitionRoster(data) {
   if (!record(data) || !valid(data.generation) || !data.generation ||
-      !Array.isArray(data.cars) || data.cars.length !== 6) return null;
+      !Array.isArray(data.cars) || ![2, 4, 6].includes(data.cars.length)) return null;
   const cars = [];
   for (const car of data.cars) {
-    if (!record(car) || !valid(car.number) || car.number < 1 || car.number > 6 ||
+    if (!record(car) || !valid(car.number) || car.number < 1 || car.number > data.cars.length ||
         ![0, 1].includes(car.team) || typeof car.neural !== "boolean") return null;
     cars.push({ number: car.number, team: car.team, neural: car.neural });
   }
-  if (new Set(cars.map(car => car.number)).size !== 6 ||
-      cars.filter(car => car.team === 0).length !== 3) return null;
+  if (new Set(cars.map(car => car.number)).size !== cars.length ||
+      cars.filter(car => car.team === 0).length !== cars.length / 2 ||
+      (cars.length < 6 && cars.some(car => !car.neural))) return null;
   return { generation: data.generation, cars: cars.sort((a, b) => a.number - b.number) };
 }
 
 // The driver can retain exhibition assignments during a replay even when
 // no generation is currently supplying control inputs.
-function neuralReceipt({ pid, generation, updated, exhibition, size }) {
+function neuralReceipt({ pid, generation, updated, exhibition, size, preview }) {
   if (!valid(pid) || !pid || !valid(updated) || (generation !== null && (!valid(generation) || !generation))) return null;
   const receipt = { pid, generation, updated };
   if (generation && !exhibition && sizes.includes(size)) receipt.size = size;
+  if (generation && !exhibition && preview === true) receipt.preview = true;
   if (exhibition != null) {
     receipt.exhibition = exhibitionRoster(exhibition);
     if (!receipt.exhibition) return null;
@@ -302,7 +304,8 @@ function neuralLive(receipt, owner, alive) {
   const { updated, generation, exhibition } = receipt;
   const age = Date.now() - updated;
   if (age < -500 || age >= 5000 || (owner?.started && updated < Date.parse(owner.started))) return null;
-  return { generation, updated, ...(receipt.size && { size: receipt.size }), ...(exhibition && { exhibition }) };
+  return { generation, updated, ...(receipt.size && { size: receipt.size }), ...(receipt.preview && { preview: true }),
+    ...(exhibition && { exhibition }) };
 }
 
 function neuralTiming(timing) {
@@ -350,6 +353,29 @@ function movementForecast(data) {
   return Object.keys(rows).length ? rows : null;
 }
 
+// Only these training prompts may cross the local dashboard boundary.
+const milestoneLabels = new Set([
+  "balance on one side", "transfer wheel contact", "descend with a dodge", "land the first dash",
+  "pitch down off the ceiling", "backflip toward the ball", "descend nose up", "touch down on partial wheels",
+  "complete a forward dodge", "land and jump again", "jump off the wall", "dodge back to the wall",
+  "cushion the first touch", "connect the second touch", "lift the ball", "get the first airborne touch",
+  "pop the ball", "follow the next bounce", "earn the first reset", "use the first dodge",
+  "load the carry", "lift under the ball", "leave the surface", "time the nose-down dodge",
+  "get the first touch", "reach the backboard rebound",
+]);
+
+function drillMode({ size, attempts, successes, level, stage, stagedAttempts, milestones }) {
+  const mode = { size, attempts, successes };
+  if (Number.isFinite(level) && level >= 0 && level <= 1) mode.level = level;
+  if ([1, 2, 3].includes(stage) && valid(stagedAttempts) && stagedAttempts <= attempts &&
+      Array.isArray(milestones) && milestones.length === 2 &&
+      milestones.every(m => milestoneLabels.has(m?.name) && valid(m.reached) && m.reached <= stagedAttempts) &&
+      milestones[1].reached <= milestones[0].reached) {
+    Object.assign(mode, { stage, stagedAttempts, milestones: milestones.map(({ name, reached }) => ({ name, reached })) });
+  }
+  return mode;
+}
+
 function practiceDrills(rows) {
   if (!Array.isArray(rows)) return [];
   const drills = [];
@@ -364,9 +390,72 @@ function practiceDrills(rows) {
         modes.reduce((n, row) => n + row.attempts, 0) !== attempts ||
         modes.reduce((n, row) => n + row.successes, 0) !== successes) continue;
     drills.push({ name, attempts, successes, level,
-      byMode: modes.map(({ size, attempts, successes }) => ({ size, attempts, successes })) });
+      byMode: modes.map(drillMode) });
   }
   return drills;
+}
+
+const outcomeFields = ["scored", "conceded", "received", "retained", "saved", "danger",
+  "turnover", "recovered", "neutral", "interrupted"];
+const panelSkills = ["ground", "wall", "aerial", "defense", "kickoff"];
+const leagueStyles = ["current", "aggressive", "defensive", "control", "recent", "archive", "champion"];
+
+function qualityTotals(row, fields) {
+  if (record(row) && fields.every(key => valid(row[key]))) return counts(row, fields);
+}
+
+// Reject duplicate slices rather than double counting when combining modes.
+function qualityRows(rows, key, labels, fields, check) {
+  if (!Array.isArray(rows) || rows.length > labels.length * sizes.length) return [];
+  const slices = new Set();
+  const result = [];
+  for (const row of rows) {
+    const totals = qualityTotals(row, fields);
+    if (!totals || !sizes.includes(row.size) || (key && !labels.includes(row[key])) || !check(row)) continue;
+    const slice = row.size + "/" + (key ? row[key] : "");
+    if (slices.has(slice)) return [];
+    slices.add(slice);
+    result.push({ size: row.size, ...(key && { [key]: row[key] }), ...totals });
+  }
+  return result;
+}
+
+function qualityPanel(panel, generation) {
+  if (!valid(panel?.generation) || panel.generation > generation) return null;
+  const fields = [...outcomeFields, "missed"];
+  const rows = qualityRows(panel.rows, "skill", panelSkills, fields,
+    row => fields.reduce((sum, key) => sum + row[key], 0) === 6);
+  // A fixed set of 90 starts is needed for a fair generation comparison.
+  return rows.length === sizes.length * panelSkills.length ? { generation: panel.generation, rows } : null;
+}
+
+function qualityReport(data, generation) {
+  if (!record(data)) return null;
+  const quality = {};
+  const outcomes = qualityTotals(data.outcomes, outcomeFields);
+  if (outcomes) quality.outcomes = outcomes;
+  const replay = qualityTotals(data.replay, ["rows", "downweighted", "pairs", "confirmed", "corrected"]);
+  if (replay && replay.downweighted <= replay.rows && replay.pairs <= replay.rows &&
+      replay.confirmed + replay.corrected <= replay.pairs) quality.replay = replay;
+  const demos = qualityTotals(data.demonstrations, ["paths", "skills", "prerequisites"]);
+  if (demos && demos.skills <= demos.paths) quality.demonstrations = demos;
+  const league = qualityRows(data.league, "style", leagueStyles, ["wins", "draws", "losses"], () => true);
+  if (league.length) quality.league = league;
+  const joint = qualityRows(data.joint, null, [null], ["attempts", "received"],
+    r => r.size > 1 && r.received <= r.attempts);
+  if (joint.length) quality.joint = joint;
+  const { buttons } = data;
+  if (valid(buttons?.generation) && buttons.generation <= generation) {
+    const rows = qualityRows(buttons.rows, "button", ["jump", "boost", "powerslide"],
+      ["observed", "active", "predicted", "matched", "starts", "timed", "predictedStarts"],
+      r => r.matched <= Math.min(r.active, r.predicted) && r.active + r.predicted - r.matched <= r.observed &&
+        r.timed <= Math.min(r.starts, r.predictedStarts, r.matched) &&
+        r.starts - r.timed <= r.active - r.matched && r.predictedStarts - r.timed <= r.predicted - r.matched);
+    if (rows.length) quality.buttons = { generation: buttons.generation, rows };
+  }
+  const panel = data.panel?.version === 1 && qualityPanel(data.panel, generation);
+  if (panel) quality.panel = { ...panel, previous: qualityPanel(data.panel.previous, panel.generation - 1) };
+  return Object.keys(quality).length ? quality : null;
 }
 
 function neural(data) {
@@ -387,6 +476,7 @@ function neural(data) {
   const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
   const library = libraryPass(data.library);
   const intent = movementForecast(data.intent);
+  const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
   const champions = {};
   if (record(data.champions)) {
@@ -397,6 +487,8 @@ function neural(data) {
   }
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
+    ...(data.neuralOnly === true && { neuralOnly: true }),
+    ...(quality && { quality }),
     ...(drills.length && { drills }),
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
@@ -515,17 +607,20 @@ export function practiceReader(studyRoot, alive) {
   }
   return () => {
     // A promotion or a process exit can change status without another driver write.
-    const accepted = read("validated", simulation);
-    const training = read("training", simulation);
-    const loaded = read("driver", driver);
+    const challenger = read("neural/status", neural);
+    const trainer = challenger && { ...challenger.metrics, active: alive(challenger.pid) };
+    // Leave archived rule-based results on disk. In particular, avoid sending
+    // a thousand retired comparisons on every one-second dashboard update.
+    const archived = trainer?.neuralOnly === true;
+    const accepted = archived ? null : read("validated", simulation);
+    const training = archived ? null : read("training", simulation);
+    const loaded = archived ? null : read("driver", driver);
     const receipt = read("runtime", runtimeReceipt);
     const runtime = receipt && alive(receipt.pid) ? receipt : null;
     const current = loaded && (!runtime || loaded.pid === runtime.pid) && alive(loaded.pid) ? loaded : null;
     const live = latest(read("matches", matches), read("live", telemetry), runtime ?? loaded, alive);
-    const replay = read("replays", replaySnapshot);
-    const progress = read("batch", batch);
-    const challenger = read("neural/status", neural);
-    const trainer = challenger && { ...challenger.metrics, active: alive(challenger.pid) };
+    const replay = archived ? null : read("replays", replaySnapshot);
+    const progress = archived ? null : read("batch", batch);
     if (trainer) {
       const completed = read("neural/last-result", previousAssessment);
       if (completed && completed.generation <= trainer.generation) {
@@ -549,9 +644,9 @@ export function practiceReader(studyRoot, alive) {
       training: training?.metrics ?? null,
       validated: accepted?.metrics ?? null,
       matches: live?.metrics ?? null,
-      skills: skillReport(training, live, accepted),
-      evaluation: read("evaluation", evaluation),
-      generations: read("generations", generations) ?? [],
+      skills: archived ? null : skillReport(training, live, accepted),
+      evaluation: archived ? null : read("evaluation", evaluation),
+      generations: archived ? [] : read("generations", generations) ?? [],
       driver: loaded && {
         ...loaded.metrics,
         active: !!current,

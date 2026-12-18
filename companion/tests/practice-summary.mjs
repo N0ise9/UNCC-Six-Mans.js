@@ -164,6 +164,16 @@ test("advanced practice publishes only consistent drill counts and shared diffic
   const mechanics = ["car_control", "air_control", "flick", "wave_dash", "speed_flip", "powerslide", "half_flip"]
     .map(name => ({ ...drill, name, level: 1 }));
   assert.deepEqual(load(mechanics), mechanics);
+  const shuffle = { ...drill, name: "shuffle", byMode: byMode.map(mode => ({ ...mode,
+    level: mode.size / 4, stage: 2, stagedAttempts: 2, milestones: [
+      { name: "balance on one side", reached: 2 }, { name: "transfer wheel contact", reached: 1 },
+    ] })) };
+  assert.deepEqual(load([shuffle]), [shuffle]);
+  const invalid = structuredClone(shuffle);
+  invalid.byMode[0].milestones[0].name = "secret";
+  invalid.byMode[1].milestones[1].reached = 3;
+  invalid.byMode[2].stage = -1;
+  assert.deepEqual(load([invalid])[0].byMode, byMode.map(mode => ({ ...mode, level: mode.size / 4 })));
   assert.deepEqual(load([empty, { ...drill, weights: "secret",
     byMode: byMode.map(mode => ({ ...mode, private: true })).reverse() },
     { ...drill, name: "secret" }, { ...drill, name: "ground" }]), [drill, empty]);
@@ -174,6 +184,48 @@ test("advanced practice publishes only consistent drill counts and shared diffic
     { byMode: null }, { byMode: byMode.slice(1) }, { byMode: byMode.map(row => ({ ...row, size: 2 })) },
     { byMode: byMode.map(row => ({ ...row, successes: row.size === 1 ? 6 : 0 })) },
   ]) assert.deepEqual(load([{ ...drill, ...change }, empty]), [empty]);
+});
+
+test("quality snapshots keep only consistent counters, unique mode slices and complete fixed panels", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const outcomes = { scored: 1, conceded: 0, received: 1, saved: 0, retained: 1,
+    danger: 0, turnover: 0, recovered: 0, neutral: 1, interrupted: 1 };
+  const panel = generation => ({ generation, rows: [1, 2, 3].flatMap(size =>
+    ["ground", "wall", "aerial", "defense", "kickoff"].map(skill => ({ size, skill, missed: 1, ...outcomes }))) });
+  const button = { size: 2, button: "jump", observed: 20, active: 9, predicted: 8, matched: 6,
+    starts: 4, predictedStarts: 4, timed: 3 };
+  const quality = {
+    outcomes, panel: { ...panel(10), previous: panel(8) },
+    buttons: { generation: 11, rows: [button] },
+    replay: { rows: 20, downweighted: 6, pairs: 8, confirmed: 2, corrected: 1 },
+    demonstrations: { paths: 8, skills: 4, prerequisites: 3 },
+    joint: [{ size: 2, attempts: 32, received: 12 }],
+    league: [{ size: 3, style: "champion", wins: 7, losses: 6, draws: 2 }],
+  };
+  function project(data) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, neuralOnly: true, quality: data });
+    const neural = practiceReader(root, () => true)().neural;
+    assert.equal(neural.neuralOnly, true);
+    assert.deepEqual(neural.assessment, neuralReport.assessment);
+    return neural.quality;
+  }
+  const data = structuredClone(quality);
+  data.panel.version = 1;
+  data.panel.rows[0].private = "secret";
+  data.buttons.rows.push({ ...button, size: 3, predictedStarts: 6 }, { ...button, button: "secret" });
+  data.joint.push({ size: 1, attempts: 1, received: 1 });
+  data.league.push({ ...quality.league[0], style: "secret" });
+  data.replay.private = "secret";
+  assert.deepEqual(project(data), quality);
+  data.panel.previous.generation = data.panel.generation;
+  assert.equal(project(data).panel.previous, null);
+  data.panel.rows.pop();
+  data.buttons.rows.push(button);
+  data.replay.confirmed = 8;
+  data.demonstrations.paths = 0;
+  assert.deepEqual(project(data), { outcomes, joint: quality.joint, league: quality.league });
+  assert.equal(project({ outcomes: { ...outcomes, neutral: -1 }, buttons: { generation: 12, rows: [button] } }), undefined);
 });
 
 test("neural generation timing accepts fractional milliseconds and omits invalid samples without losing the report", (t) => {
@@ -293,7 +345,7 @@ test("a neural generation is driving only with a fresh receipt from the live dri
   }
 });
 
-test("live exhibition assignments require six distinct Norms and expire with the driver receipt", (t) => {
+test("live exhibition assignments require balanced distinct Norms and expire with the driver receipt", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
   const now = Date.now();
@@ -308,6 +360,14 @@ test("live exhibition assignments require six distinct Norms and expire with the
     cars: [...cars].reverse().map(car => ({ ...car, name: "private", id: 44 })) }),
     { updated: now, generation: null, exhibition });
   assert.deepEqual(sample(exhibition, 20), { updated: now, generation: 20, exhibition });
+  for (const n of [2, 4]) {
+    const small = { generation: 20, cars: cars.slice(0, n).map(car => ({ ...car, neural: true })) };
+    assert.deepEqual(sample(small, 20), { updated: now, generation: 20, exhibition: small });
+    small.cars[0].neural = false;
+    assert.equal(sample(small, 20), null);
+  }
+  write("neural/live.json", { version: 1, pid: 37, updated: now, generation: 20, size: 3, preview: true });
+  assert.deepEqual(practiceReader(root, () => true)().neuralLive, { updated: now, generation: 20, size: 3, preview: true });
   for (let count = 0; count <= 6; count++) {
     const roster = { generation: 20, cars: cars.map((car, i) => ({ ...car, neural: i < count })) };
     const generation = count ? 20 : null;
@@ -530,6 +590,25 @@ test("incomplete, malformed and non-increasing generations cannot distort the co
     write("generations.json", broken);
     assert.deepEqual(read().generations, []);
   }
+});
+
+test("neural-only refreshes omit archived trainers and preserve the original files", (t) => {
+  const { root, folder, write } = setup(t);
+  const read = practiceReader(root, () => false);
+  fs.mkdirSync(path.join(folder, "neural"));
+  write("generations.json", { version: 1, benchmark: 1, rows: [generation(37)] });
+  write("training.json", summary);
+  const old = read();
+  assert.equal(old.generations.length, 1);
+  assert.ok(old.training);
+  write("neural/status.json", { version: 1, pid: 37, ...neuralReport, neuralOnly: true });
+  const current = read();
+  assert.equal(current.neural.neuralOnly, true);
+  assert.deepEqual(current.generations, []);
+  assert.equal(current.training, null);
+  fs.unlinkSync(path.join(folder, "neural/status.json"));
+  assert.deepEqual(read().generations, old.generations);
+  assert.deepEqual(read().training, old.training);
 });
 
 test("generation history caches only the latest thousand comparisons in ascending order", (t) => {

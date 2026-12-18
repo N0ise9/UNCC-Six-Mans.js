@@ -21,6 +21,46 @@ MECHANICS = tuple(name for name in MODULES if name not in FOUNDATIONS)
 LANES = {"fundamentals": FOUNDATIONS, "mechanics": MECHANICS, "mixed": tuple(MODULES)}
 FOCUS = ("control", "ground_dribble", "boost", "pass_play")
 
+# Both milestones must happen during one play. The third target is always
+# the original exercise's full completion test, including its timing limits.
+PREREQUISITES = {
+    "shuffle": ("balance on one side", "transfer wheel contact"),
+    "horse_dash": ("descend with a dodge", "land the first dash"),
+    "ceiling_musty_double": ("pitch down off the ceiling", "backflip toward the ball"),
+    "hel_jump": ("descend nose up", "touch down on partial wheels"),
+    "sonic_flip": ("complete a forward dodge", "land and jump again"),
+    "lix_jump": ("jump off the wall", "dodge back to the wall"),
+    "air_dribble": ("cushion the first touch", "connect the second touch"),
+    "ground_air": ("lift the ball", "get the first airborne touch"),
+    "bounce_dribble": ("pop the ball", "follow the next bounce"),
+    "chain_reset": ("earn the first reset", "use the first dodge"),
+    **{k: ("load the carry", "lift under the ball") for k in neural_ground.FLICKS},
+    **{k: ("leave the surface", "time the nose-down dodge") for k in ("musty_wall", "musty_ceiling")},
+    **{k: ("get the first touch", "reach the backboard rebound")
+       for k in ("double_touch", "triple_touch", "quad_touch")},
+}
+
+
+def _milestone(name, task, after):
+    """Read the physical events already tracked by the full exercise."""
+    if name in neural_freestyle.STAGED:
+        return task.milestone
+    if name in neural_ground.FLICKS:
+        lifting = (task.released is not None and not after.me.grounded
+                   and 80 < after.ball[2] - after.me.pos[2] < 180)
+        return 2 if lifting else int(task.loaded)
+    if name in ("musty_wall", "musty_ceiling"):
+        return 2 if task.dodge is not None else int(task.departed)
+    if name == "chain_reset":
+        return 2 if task.dodge is not None else int(task.count > 0)
+    if name == "ground_air":
+        return 2 if task.count else int(task.first is not None)
+    if name == "bounce_dribble":
+        return 2 if task.first is not None and task.bounced and task.paid > .4 else int(task.first is not None)
+    if name == "air_dribble":
+        return min(task.count, 2)
+    return 2 if task.rebound else int(task.count > 0)
+
 
 class Schedule:
     """Alternate core and specialist work, with extra attempts on priority skills."""
@@ -51,10 +91,13 @@ class Schedule:
 
 class Attempt:
     """Guard against a pre-aligned spawn completing the exercise by inertia."""
-    def __init__(self, task):
+    def __init__(self, task, name=None, target=3):
         self.task = task
         self.override = getattr(task, "override", None)
         self.active = self.passive_finish = False
+        self.name = name
+        self.target, self.reached = target, 0
+        self.advance = 0.
 
     @property
     def finished(self):
@@ -76,23 +119,53 @@ class Attempt:
             self.passive_finish = True
         if not self.active or self.passive_finish:
             return 0., False
+        if self.name in PREREQUISITES:
+            # Front-load a small share of later credit at the learner's
+            # current bottleneck. A complete path retains the same total.
+            repaid = min(self.advance, max(0., reward))
+            reward -= repaid
+            self.advance -= repaid
+            progress = 3 if success else _milestone(self.name, self.task, after)
+            if self.reached < self.target <= progress and not self.finished and not success:
+                self.advance = .12
+                reward += self.advance
+            self.reached = max(self.reached, progress)
         return reward, bool(success)
 
 
 def start(name, levels, sim, size, slot, rng):
     # Vary individual starts around the current stage. Retain occasional
     # easier examples and challenges independent of recent results.
-    level = levels.get(name, 0.)
+    level = levels.get(f"{name}_{size}", levels.get(name, 0.))
     if not isfinite(level) or not 0 <= level <= 1:
         raise ValueError("Invalid practice level")
-    difficulty = rng.random() if rng.random() < .15 else min(1., max(0., level + rng.uniform(-.12, .12)))
-    return Attempt(MODULES[name].reset(sim, size, slot, name, rng, difficulty))
+    target = levels.get(f"stage_{name}_{size}", 3)
+    if rng.random() < .15:
+        difficulty = rng.random()
+    else:
+        difficulty = min(1., max(0., level + rng.uniform(-.12, .12)))
+        # Build consistency on simpler setups first, then reintroduce
+        # lateral and timing variation before independent full attempts.
+        if target < 3:
+            difficulty = min(difficulty, .04 if target == 1 else .2)
+    return Attempt(MODULES[name].reset(sim, size, slot, name, rng, difficulty), name, target)
 
 
-def record(stats, name, size, success):
+def record(stats, name, size, success, drill=None):
     key = f"drill_{name}_{size}"
     stats[key] += 1
     stats[key + "_won"] += int(success)
+    if name in PREREQUISITES and drill is not None:
+        stats[key + "_staged"] += 1
+        for step in (1, 2):
+            stats[f"{key}_reached_{step}"] += int(drill.reached >= step)
+
+
+def _adjust(counts, key, completed, trials, factor=16000):
+    # Store integer basis points, smoothing over roughly 40 starts.
+    weight = 1 - .975 ** trials
+    target = factor * completed / trials
+    counts[key] = max(0, min(10000, round(counts[key] + weight * (target - counts[key]))))
 
 
 def adapt(counts, stats):
@@ -101,26 +174,58 @@ def adapt(counts, stats):
         keys = [f"drill_{name}_{size}" for size in (1, 2, 3)]
         trials = sum(stats[k] for k in keys)
         if trials:
-            rate = sum(stats[k + "_won"] for k in keys) / trials
-            # Integer basis points so the existing checkpoint retains integer counts.
-            # Smooth over roughly 40 attempts and aim for ~60% success at full difficulty.
-            key = "level_" + name
-            weight = 1 - .975 ** trials
-            counts[key] = max(0, min(10000, round(counts[key] + weight * (rate * 16000 - counts[key]))))
+            # Preserve the historical aggregate for existing readers only.
+            _adjust(counts, "level_" + name, sum(stats[k + "_won"] for k in keys), trials)
+            for size, key in enumerate(keys, 1):
+                if not stats[key]:
+                    continue
+                level = f"level_{name}_{size}"
+                counts.setdefault(level, _initial(counts, key))
+                _adjust(counts, level, stats[key + "_won"], stats[key])
+                if stats[key + "_staged"]:
+                    for step in (1, 2):
+                        _adjust(counts, f"{key}_rate_{step}", stats[f"{key}_reached_{step}"],
+                                stats[key + "_staged"], 10000)
+
+
+def _initial(counts, key):
+    # Pre-curriculum checkpoints have attempts by mode but a combined
+    # difficulty. Reconstruct the initial mode value from its own history.
+    return min(10000, round(16000 * counts[key + "_won"] / counts[key])) if counts[key] else 0
+
+
+def _stage(counts, key):
+    return next((i for i in (1, 2) if counts[f"{key}_rate_{i}"] < 5000), 3)
 
 
 def levels(counts):
-    return {name: counts["level_" + name] / 10000 for name in MODULES}
+    result = {name: counts["level_" + name] / 10000 for name in MODULES}
+    for name in MODULES:
+        for size in (1, 2, 3):
+            mode = f"{name}_{size}"
+            key = "drill_" + mode
+            level = counts.get("level_" + mode)
+            result[mode] = (_initial(counts, key) if level is None else level) / 10000
+            if name in PREREQUISITES:
+                result["stage_" + mode] = _stage(counts, key)
+    return result
 
 
 def report(counts):
     rows = []
-    for name, level in levels(counts).items():
+    current = levels(counts)
+    for name in MODULES:
         modes = []
         for size in (1, 2, 3):
             key = f"drill_{name}_{size}"
-            modes.append(dict(size=size, attempts=counts[key], successes=counts[key + "_won"]))
-        rows.append(dict(name=name, level=level, byMode=modes,
+            mode = dict(size=size, attempts=counts[key], successes=counts[key + "_won"],
+                        level=current[f"{name}_{size}"])
+            if name in PREREQUISITES:
+                mode.update(stage=_stage(counts, key), stagedAttempts=counts[key + "_staged"],
+                            milestones=[dict(name=label, reached=counts[f"{key}_reached_{i}"])
+                                        for i, label in enumerate(PREREQUISITES[name], 1)])
+            modes.append(mode)
+        rows.append(dict(name=name, level=current[name], byMode=modes,
                          attempts=sum(m["attempts"] for m in modes),
                          successes=sum(m["successes"] for m in modes)))
     return rows

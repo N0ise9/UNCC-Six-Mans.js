@@ -2,14 +2,26 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import numpy as np
 from rlbot import config, flat
 
 from arena import Controls
 from bot import AGENT_ID, NormBot, Phase, output
-from driver import Driver
+from driver import LiveLearning
 from policy import Model
+from neural_features import VERSION
+from neural_live import SHAPES
+
+
+def tensors(generation=1, throttle=2):
+    weights = {k: np.zeros(shape, dtype=np.float32) for k, shape in SHAPES.items() if shape}
+    weights["trunk.1.weight"].fill(1)
+    weights["prior"][5:, 2] = -1e9
+    for i, channel in enumerate((throttle, 1, 1, 1, 1, 1, 0, 1)):
+        weights["actor.bias"][3 * i + channel] = 1
+    return dict(weights, version=np.int64(VERSION), generation=np.int64(generation))
 
 
 def packet(time, phase=Phase.Active, scores=(0, 0), *, ball=True, **car):
@@ -29,9 +41,11 @@ class BotTests(TestCase):
         self.bot = NormBot(AGENT_ID)
         self.bot.match_config = config.load_match_config(Path(__file__).with_name("rlbot.toml"))
         self.bot.index, self.bot.team, self.bot.player_id = 1, 0, 99
-        with patch("bot.Driver"):
+        with patch("bot.LiveLearning"), patch("bot.NeuralSeat"):
             self.bot.initialize()
-        self.driver = self.bot.driver
+        self.bot.finish_play = Mock(wraps=self.bot.finish_play)
+        self.driver = self.bot.neural
+        self.driver.shape = (1, 1)
         self.driver.step.return_value = Controls(1, -0.5, -1, 0.25, 0.5, True, True, True)
 
     def test_exhibition_config(self):
@@ -73,15 +87,15 @@ class BotTests(TestCase):
         for p in [packet(1.01, Phase.GoalScored, ball=False), packet(1.05, Phase.GoalScored, (0, 1), ball=False),
                   packet(1.12, Phase.Replay, (0, 1)), packet(4, Phase.Countdown, (0, 1))]:
             self.assertEqual(self.bot.get_output(p).pack(), flat.ControllerState().pack())
-        self.driver.finish.assert_called_once_with((0, 1))
+        self.bot.finish_play.assert_called_once_with((0, 1))
         self.driver.step.assert_called_once()
         self.bot.get_output(packet(8, Phase.Kickoff, (0, 1)))
         self.bot.get_output(packet(8.1, Phase.Ended, (0, 1)))
         self.bot.get_output(packet(8.2, Phase.Ended, (0, 1)))
-        self.assertEqual(self.driver.finish.call_count, 2)
-        self.driver.finish.assert_called_with((0, 1))
+        self.assertEqual(self.bot.finish_play.call_count, 2)
+        self.bot.finish_play.assert_called_with((0, 1))
         self.bot.retire()
-        self.driver.save.assert_called_once()
+        self.bot.live.save.assert_called_once()
 
     def test_only_assigned_bot_in_active_play(self):
         for p in (packet(1, Phase.Paused), packet(1, demolished_timeout=1), packet(1, ball=False),
@@ -94,13 +108,13 @@ class BotTests(TestCase):
         for p in (packet(1), packet(1.01, Phase.Paused), packet(2), packet(4, scores=(2, 0)),
                   packet(0), packet(0.1, demolished_timeout=1)):
             self.bot.get_output(p)
-        self.driver.finish.assert_not_called()
+        self.bot.finish_play.assert_not_called()
         self.assertEqual(self.driver.reset.call_count, 4)
 
-    def test_exhibition_packets_drive_learn_and_resume(self):
+    def test_exhibition_packets_observe_goals_without_updating_the_rule_model(self):
         with TemporaryDirectory() as folder, patch("driver.PROMOTED", Path(folder) / "prior.json"):
             path = Path(folder) / "match.json"
-            self.bot.driver = Driver(path=path)
+            self.bot.live = LiveLearning(path=path, observations_only=True)
             start = flat.Physics(location=flat.Vector3(0, -4608, 17), rotation=flat.Rotator(yaw=1.571))
             first = self.bot.get_output(packet(0, Phase.Kickoff, physics=start, boost=33))
             self.assertGreater(first.throttle, 0)
@@ -110,5 +124,5 @@ class BotTests(TestCase):
             self.bot.get_output(packet(1.22, Phase.Replay, (1, 0)))
             saved = Model.load(path)
             self.assertEqual(saved.counts["scored"], 1)
-            self.assertGreater(saved.counts["updates"], 1)
-            self.assertEqual(Driver(path=path).policy.model.values, saved.values)
+            self.assertEqual(saved.counts["updates"], 0)
+            self.assertFalse(saved.values or saved.skills)

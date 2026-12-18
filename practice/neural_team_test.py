@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from arena import Car, Controls, Frame
-from neural_features import WIDTH, observe
+from neural_features import V3_WIDTH, WIDTH, observe
 from neural_model import Agent, log_probs
 from neural_play import Arena, guidance, rotation, support_quality
 from neural_rollouts import Fields, curriculum, partition
@@ -48,7 +48,8 @@ class TeamArenaTests(TestCase):
                 self.assertEqual(step.call_count, 2)
             now = np.stack(arena.observations())
             np.testing.assert_array_equal(now[:, WIDTH:], expected)
-            np.testing.assert_array_equal(now[:, :WIDTH], [observe(arena.read(i)) for i in seats])
+            np.testing.assert_array_equal(now[:, :V3_WIDTH], [observe(arena.read(i))[:V3_WIDTH] for i in seats])
+            np.testing.assert_array_equal(now[:, V3_WIDTH], [-1., 0., 1.])
             self.assertEqual(arena.stats["team_steps"], 6)
             with self.assertRaises(ValueError):
                 arena.act_team(commands[:2])

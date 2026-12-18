@@ -8,7 +8,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from neural_features import (ACTOR_INPUTS, DEMOLISHED, FORECASTS, FRAME_WIDTHS, INPUTS, PRESENT,
-                             VERSION, commands, expand_projection, observe, projection_shapes)
+                             VERSION, History, commands, expand_projection, projection_shapes)
 from policy import publish_checkpoint
 
 
@@ -91,16 +91,20 @@ class NeuralTeam:
     def __call__(self, frames, reset):
         if reset:
             self.history.clear()
-        rows = []
+        rows, contexts = [], []
         for frame in frames:
-            current = observe(frame)
-            previous, last = self.history.get(frame.me.id, (current, current))
-            if frame.me.demolished:
+            saved = self.history.get(frame.me.id)
+            memory, previous, last, control = saved or (History(), None, None, None)
+            current = memory.observe(frame, control)
+            if memory.fresh:
                 previous = last = current
-            self.history[frame.me.id] = (last, current)
+            contexts.append((frame.me.id, memory, last, current))
             rows.append(np.concatenate((current, previous)))
         logits = self.agent.action_logits(torch.from_numpy(np.stack(rows)))
-        return [commands(a) for a in logits.argmax(-1).tolist()]
+        actions = [commands(a) for a in logits.argmax(-1).tolist()]
+        self.history = {slot: (memory, last, current, control)
+                        for (slot, memory, last, current), control in zip(contexts, actions, strict=True)}
+        return actions
 
 
 def save_tensors(path: Path, data):
@@ -128,7 +132,7 @@ def load_tensors(path: Path):
         if not isinstance(layer, torch.Tensor) or layer.shape != shape:
             raise ValueError("Invalid neural projection")
     if version != VERSION:
-        # v1/v2 Adam used a single group in Agent.parameters() order.
+        # Previous formats used a single Adam group in Agent.parameters() order.
         # Positions are fixed by the historical format, not by which
         # parameters happened to receive their first gradient first.
         optimizer = record.get("optimizer")

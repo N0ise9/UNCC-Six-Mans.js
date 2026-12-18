@@ -4,9 +4,11 @@ from random import Random
 
 import numpy as np
 
+import neural_demonstrations as archive
 import neural_drills
 from arena import Controls
-from neural_features import CHANNELS, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels, observe
+from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels
+from neural_freestyle import STAGED, prerequisite
 from neural_kickoff import kickoff_target
 from neural_play import ScriptedTeam
 from neural_trials import _play, reset_skill, skill_success
@@ -61,7 +63,7 @@ PROPOSALS = {"aerial": aerial, "wall": wall}
 
 class Examples:
     """Keep a bounded ring of verified controls from independent practice starts."""
-    def __init__(self, seed=None, capacity=8192):
+    def __init__(self, seed=None, capacity=8192, *, root=None):
         self.rng = Random(seed)
         self.arenas = {n: Simulation(self.rng.getrandbits(63), n) for n in (1, 2, 3)}
         self.x = np.empty((capacity, INPUTS), dtype=np.float32)
@@ -69,7 +71,35 @@ class Examples:
         self.launch = np.zeros(capacity, dtype=np.bool_)
         self.kickoff = np.zeros(capacity, dtype=np.bool_)
         self.count = self.index = 0
-        self.specialists = {}
+        self.specialists, self.setups = {}, {}
+        self.pending = []
+        self.file = root / "specialist-demonstrations.bin" if root is not None else None
+        self.dirty, self.age = False, 0
+        if self.file:
+            try:
+                self.specialists, self.setups = archive.load(self.file)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                print("Rebuilding the specialist demonstration archive from practice.", flush=True)
+
+    def metrics(self):
+        return dict(paths=sum(map(len, self.specialists.values())), skills=len(self.specialists),
+                    prerequisites=sum(map(len, self.setups.values())))
+
+    def save(self, force=False):
+        if not self.file or not self.dirty:
+            return
+        self.age += 1
+        if not force and self.age < 128:
+            return
+        self.age = 0
+        try:
+            archive.save(self.file, (self.specialists, self.setups))
+        except OSError:
+            print("Specialist archive save deferred. Continuing practice.", flush=True)
+        else:
+            self.dirty = False
 
     def attempt(self, weights):
         rng = self.rng
@@ -86,6 +116,7 @@ class Examples:
         instructor = ScriptedTeam("current", weights=weights)
         rival = ScriptedTeam(rng.choice(("aggressive", "defensive", "control")))
         path = []
+        history = History()
 
         def record(frames, reset):
             issued = instructor(frames, reset)
@@ -99,7 +130,7 @@ class Examples:
             # sequence before keeping it, including releases between jumps.
             if -1 not in target:
                 issued[seat // 2] = commands(target)
-            current = observe(frame)
+            current = history.observe(frame, commands(path[-1][2]) if path else None)
             previous = path[-2][0] if len(path) >= 2 else path[0][0] if path else current
             path.append((current, previous, target))
             return issued
@@ -151,6 +182,16 @@ class Examples:
 
     def specialist(self, name, *, team_only=False):
         """Rehearse a difficult sequence only if it works at the driver's actual action rate."""
+        return self._propose(name, team_only, False)
+
+    def prerequisite(self):
+        """Generate a separate short lesson ending at the second milestone."""
+        if not self.pending:
+            self.pending = list(STAGED)
+            self.rng.shuffle(self.pending)
+        return self._propose(self.pending.pop(), False, True)
+
+    def _propose(self, name, team_only, setup):
         rng = self.rng
         size = rng.randrange(2 if team_only else 1, 4)
         seat = rng.randrange(2 * size)
@@ -159,13 +200,14 @@ class Examples:
         # Give the student clean two-touch demonstrations before the same
         # technique is contested on a live practice field.
         solo_setup = name in ("chip_shoot", "bounce_dribble")
-        level = 0. if solo_setup else rng.uniform(0, .04 if name in ("flick", "pacing", "powerslide", "pogo") else .2)
+        level = 0. if solo_setup else rng.uniform(0, .04 if setup or name in ("flick", "pacing", "powerslide", "pogo") else .2)
         if name in ("control", "boost", "ground_dribble") and rng.random() < .5:
             level = rng.uniform(.2, 1.)
-        drill = neural_drills.Attempt(module.reset(sim, size, seat, name, rng, level))
+        drill = neural_drills.Attempt(module.reset(sim, size, seat, name, rng, level), name)
         before = sim.neural_frame(seat, 6.)
-        proposal = module.demonstration(name, before, rng)
+        proposal = (prerequisite if setup else module.demonstration)(name, before, rng)
         path = []
+        history = History()
         opponents = ScriptedTeam("aggressive")
         allies = ScriptedTeam("control")
         for i, command in enumerate(proposal):
@@ -189,11 +231,16 @@ class Examples:
             goal = sim.step_neural(*controls)
             after = sim.neural_frame(seat, 6 - (i + 1) / 15)
             _, success = drill.step(sim, before, after, controls[seat], goal or i + 1 == len(proposal))
-            current = observe(before)
+            current = history.observe(before, commands(path[-1][2]) if path else None)
             # The deployed policy sees the current frame and the one two decisions ago.
             previous = path[-2][0] if len(path) >= 2 else path[0][0] if path else current
             path.append((current, previous, target))
-            if success:
+            # Prerequisite examples have a separate bank and sampler. A
+            # milestone never enters the full-success ring or its counters.
+            if setup and drill.reached >= 2 and not goal and not after.me.demolished:
+                self._retain(self.setups, name, path)
+                return name
+            if success and not setup:
                 # Do not imitate the waiting time used to verify that the ball went in.
                 strike = getattr(drill.task, "strike_at", None)
                 if strike is not None:
@@ -201,16 +248,30 @@ class Examples:
                 if not path:
                     return None
                 self._store(path)
-                # Retain one independently verified path per skill. A rare
-                # sequence would otherwise disappear as basic drills refill
-                # the ring. Never store attempts which only earned progress.
-                self.specialists[name] = (np.stack([np.concatenate((now, prior)) for now, prior, _ in path]),
-                                          np.asarray([y for _, _, y in path], dtype=np.int64))
+                self._retain(self.specialists, name, path)
                 return name
             if goal or after.me.demolished or drill.finished:
                 break
             before = after
         return None
+
+    def _retain(self, bank, name, path):
+        x = np.stack([np.concatenate((now, prior)) for now, prior, _ in path])
+        y = np.asarray([y for _, _, y in path], dtype=np.int64)
+        self.dirty |= archive.retain(bank, name, x, y)
+
+    def _rehearse(self, bank, x, y):
+        # Sample short runs, including jump presses and releases, while
+        # preserving the actual input history preceding each decision.
+        choices = list(bank.values())
+        i = 0
+        while i < len(x):
+            states, controls = self.rng.choice(self.rng.choice(choices))
+            length = min(len(x) - i, 5, len(states))
+            j = self.rng.randrange(len(states) - length + 1)
+            x[i:i+length] = states[j:j+length]
+            y[i:i+length] = controls[j:j+length]
+            i += length
 
     def sample(self, n):
         if not self.count:
@@ -227,13 +288,12 @@ class Examples:
         if len(kickoffs) >= 40:
             ids[3::11] = self.rng.choices(kickoffs, k=len(ids[3::11]))
         x, y = self.x[ids], self.y[ids]
-        if len(self.specialists) >= 4:
+        if self.specialists:
             # Preserve launch and kickoff slots. Give each available skill
             # the same chance regardless of how long its demonstration is.
-            paths = self.rng.choices(list(self.specialists.values()), k=len(ids[6::11]))
-            for i, (states, targets) in zip(range(6, n, 11), paths, strict=True):
-                j = self.rng.randrange(len(states))
-                x[i], y[i] = states[j], targets[j]
+            self._rehearse(self.specialists, x[6::11], y[6::11])
+        if self.setups:
+            self._rehearse(self.setups, x[9::22], y[9::22])
         # Recorded clips omit clock, flip status and pad state. Present
         # successful behaviour with both input conventions so these missing
         # values cannot identify the source of all competent play.

@@ -257,7 +257,7 @@ class Drill:
         return self.progress - previous, self.success
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, joint=False):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != 2 * size
             or type(slot) is not int or not 0 <= slot < 2 * size
             or skill not in SKILLS or not 0 <= level <= 1):
@@ -316,7 +316,15 @@ def reset(sim, size, slot, skill, rng, level):
     else:
         learner = _car(x - shift * .45, y - d * 640, 17, yaw, 730, 70)
         receiver = (slot + 2) % (size * 2)
-        sim._cars[receiver].set_state(_car(x + shift, y + d * 1390, 17, yaw, 240, 40))
+        if joint:
+            # Begin with a short pass to a waiting car, then require leading
+            # a moving receiver. Leave both controllers entirely to the team.
+            lead = rng.uniform(920, 1200) + 420 * level
+            angle = yaw + side * rng.uniform(-.4, .4) * level
+            target = _car(x + shift, y + d * lead, 17, angle, 400 * level, 40)
+        else:
+            target = _car(x + shift, y + d * 1390, 17, yaw, 240, 40)
+        sim._cars[receiver].set_state(target)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     sim._cars[slot].set_state(learner)
     sim._cars[drill.rival].set_state(rival)

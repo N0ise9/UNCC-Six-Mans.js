@@ -1,4 +1,4 @@
-"""Run one independent driver per car assigned by the local RLBot v5 server."""
+"""Run a neural controller for each car assigned by the local RLBot v5 server."""
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -10,9 +10,9 @@ from rlbot.interface import RLBOT_SERVER_IP, RLBOT_SERVER_PORT
 from rlbot.managers import Bot
 
 from arena import Car, Controls, Frame, Vec
-from driver import Driver, LiveLearning
+from driver import LiveLearning
 from fleet import Fleet, driving_lock
-from neural_live import NeuralSeat, balanced_size
+from neural_live import NeuralSeat, team_shape
 from telemetry import dashboard
 
 AGENT_ID = "norm/practice"
@@ -67,18 +67,19 @@ def output(controls: Controls) -> flat.ControllerState:
 
 
 def exhibition_roster(configuration, players):
-    """Require exactly six of our local custom bots, with no guests or other bots."""
-    if (len(players) != 6 or len(configuration.player_configurations) != 6
-            or sum(p.team == 0 for p in players) != 3 or sum(p.team == 1 for p in players) != 3):
+    """Verify a balanced, exclusively local lineup by agent, ID and side."""
+    count = len(players)
+    shape = team_shape(players)
+    if not shape or shape[0] != shape[1] or len(configuration.player_configurations) != count:
         return None
-    names = {"Norm" if n == 1 else f"Norm {n}": n for n in range(1, 7)}
+    names = {"Norm" if n == 1 else f"Norm {n}": n for n in range(1, count + 1)}
     expected = {}
     for p in configuration.player_configurations:
         bot = p.variety
         if not isinstance(bot, flat.CustomBot) or bot.agent_id != AGENT_ID or bot.name not in names:
             return None
         expected[p.player_id, p.team] = names[bot.name]
-    if (len({p.player_id for p in players}) != 6 or set(expected.values()) != set(names.values())
+    if (len({p.player_id for p in players}) != count or set(expected.values()) != set(names.values())
             or any(not p.is_bot or (p.player_id, p.team) not in expected for p in players)):
         return None
     return tuple(sorted((pid, team, n) for (pid, team), n in expected.items()))
@@ -91,9 +92,8 @@ class NormBot(Bot):
 
     def initialize(self):
         with self.fleet.lock if self.fleet else nullcontext():
-            self.driver = Driver(fleet=self.fleet) if self.fleet else Driver()
-            live = self.driver.live
-            self.neural = NeuralSeat(live) if isinstance(live, LiveLearning) else None
+            self.live = self.fleet.live if self.fleet else LiveLearning(observations_only=True)
+            self.neural = NeuralSeat(self.live)
         self.drove_neural = False
         self.previous: Frame | None = None
         self.last_touch = None
@@ -101,25 +101,21 @@ class NormBot(Bot):
 
     def stop_play(self, boundary=False):
         if self.fleet:
-            self.fleet.playing.discard(self.driver)
-        if self.neural:
-            if self.drove_neural:
-                self.neural.approved.report(self.neural, None, self.previous.time)
-            self.neural.reset(boundary)
+            self.fleet.playing.discard(self)
+        if self.drove_neural:
+            self.neural.approved.report(self.neural, None, self.previous.time)
+        self.neural.reset(boundary)
         self.drove_neural = False
-        if self.previous is not None:
-            self.driver.reset()
-            self.previous = None
+        self.previous = None
         self.last_touch = None
         return flat.ControllerState()
 
     def finish_play(self, scores):
         if not self.drove_neural:
-            self.driver.finish(scores)
             return
         # Keep actual goal counts. Never update scripted decisions or their
         # rewards for actions selected by the separate neural controller.
-        live = self.driver.live
+        live = self.live
         live.check_pause()
         if live.paused:
             return
@@ -131,12 +127,12 @@ class NormBot(Bot):
                 live.model.counts["scored" if own else "conceded"] += 1
             live.dirty = True
         if self.fleet:
-            self.fleet.finished(self.driver)
+            self.fleet.finished(self)
         else:
-            self.driver.save()
+            live.save()
 
     def get_output(self, packet: flat.GamePacket) -> flat.ControllerState:
-        if not hasattr(self, "driver"):
+        if not hasattr(self, "neural"):
             return flat.ControllerState()
         # Socket reads, packet decoding and sending controls stay independent.
         with self.fleet.lock if self.fleet else nullcontext():
@@ -151,17 +147,17 @@ class NormBot(Bot):
                 or not 0 <= self.index < len(players) or self.team not in (0, 1)
                 or len(packet.teams) != 2 or teams.keys() != {0, 1}):
             if self.fleet:
-                self.fleet.remove(self.driver)
+                self.fleet.remove(self)
             return self.stop_play()
         player = players[self.index]
         if not player.is_bot or player.player_id != self.player_id or player.team != self.team:
             if self.fleet:
-                self.fleet.remove(self.driver)
+                self.fleet.remove(self)
             return self.stop_play()
 
         scores = (teams[0], teams[1])
-        if phase == Phase.Ended and self.neural and self.fleet:
-            # Rematches can keep the same six identities and game clock.
+        if phase == Phase.Ended and self.fleet:
+            # Rematches can keep the same identities and game clock.
             self.neural.approved.exhibition.ended = True
         previous = self.previous
         if previous is not None:
@@ -176,7 +172,7 @@ class NormBot(Bot):
             elif phase == Phase.GoalScored and 0 <= elapsed <= 1:
                 return flat.ControllerState()
             elif phase == Phase.Ended:
-                self.driver.save()
+                self.live.save()
             elif (elapsed < 0 or elapsed > 0.5 or delta != (0, 0)
                   or (phase == Phase.Kickoff and not previous.kickoff)):
                 self.stop_play(boundary=elapsed < 0 or delta != (0, 0) or phase == Phase.Kickoff)
@@ -185,10 +181,10 @@ class NormBot(Bot):
                 or player.demolished_timeout > 0):
             return self.stop_play(boundary=phase in (Phase.Countdown, Phase.Replay, Phase.Ended))
         if self.previous is not None and self.previous.time == now:
-            if self.drove_neural and self.neural.size != balanced_size(players):
-                return self.stop_play()
+            if self.neural.shape != team_shape(players):
+                return self.stop_play(boundary=True)
             return self.last_output
-        if self.fleet and not self.fleet.confirm(self.driver, players, self.index, now, scores):
+        if self.fleet and not self.fleet.confirm(self, players, self.index, now, scores):
             return self.stop_play()
 
         # latest_touch persists across packets and can predate kickoff.
@@ -208,36 +204,36 @@ class NormBot(Bot):
                       phase == Phase.Kickoff, prediction(self.ball_prediction, now),
                       spin=vector(ball.angular_velocity), flip_available=flip(player),
                       pads=pads(self.field_info, packet), remaining=remaining)
-        if self.neural and self.fleet:
+        if self.fleet:
             trial = self.neural.approved.exhibition
-            if len(players) == 6 or trial.roster is not None:
-                trial.configure(exhibition_roster(self.match_config, players), now, scores)
-        choice = self.neural.step(frame, self.player_id) if self.neural else None
+            trial.configure(exhibition_roster(self.match_config, players), now, scores)
+        choice = self.neural.step(frame, self.player_id)
         if choice is None:
-            choice = self.driver.step(frame)
+            # Invalid or unavailable neural controls must never enable a
+            # scripted controller or repeat the preceding play's command.
+            self.last_output = flat.ControllerState()
             self.drove_neural = False
         else:
-            live = self.driver.live
+            self.last_output = output(choice)
+            live = self.live
             live.check_pause(now)
             if not self.drove_neural and live.report_runtime:
                 live.telemetry.runtime(None)
             live.publish(now, self.fleet.copies() if self.fleet else None)
             self.drove_neural = True
-        self.last_output = output(choice)
-        if self.neural:
-            generation = self.neural.model[0] if self.drove_neural else None
-            self.neural.approved.report(self.neural, generation, now)
+        generation = self.neural.model[0] if self.drove_neural else None
+        self.neural.approved.report(self.neural, generation, now)
         self.previous = frame
         return self.last_output
 
     def retire(self):
-        if hasattr(self, "driver"):
+        if hasattr(self, "neural"):
             with self.fleet.lock if self.fleet else nullcontext():
                 if self.drove_neural:
                     self.neural.approved.report(self.neural, None, self.previous.time)
                 if self.fleet:
-                    self.fleet.remove(self.driver)
-                self.driver.save()
+                    self.fleet.remove(self)
+                self.live.save()
 
 
 def main():
@@ -251,8 +247,8 @@ def main():
     if os.getenv("RLBOT_AGENT_ID", AGENT_ID) != AGENT_ID:
         raise SystemExit("Unexpected RLBot agent ID.")
     requested = os.getenv("NORM_CARS", "1")
-    if len(requested) != 1 or requested not in "12345678":
-        raise SystemExit("NORM_CARS must be between 1 and 8.")
+    if len(requested) != 1 or requested not in "123456":
+        raise SystemExit("NORM_CARS must be between 1 and 6.")
     count = int(requested)
     with driving_lock():
         fleet = Fleet() if count > 1 else None
@@ -271,7 +267,7 @@ def main():
         finally:
             # Retire normally saves on disconnect. Also flush after every
             # worker exits before a new process can acquire the model lock.
-            live = fleet.live if fleet else getattr(getattr(bots[0], "driver", None), "live", None)
+            live = fleet.live if fleet else getattr(bots[0], "live", None)
             if live:
                 live.save()
                 if live.telemetry:

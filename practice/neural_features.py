@@ -1,5 +1,6 @@
 """Normalized controller observations shared by offline and LAN inference."""
-from math import atan2, cos, hypot, pi, sin
+from collections import deque
+from math import atan2, cos, dist, hypot, pi, sin
 
 import numpy as np
 
@@ -11,10 +12,13 @@ CHANNELS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handb
 # nearest small and large pad. Masks distinguish unknowns from observed zeros.
 LEGACY_WIDTH = 9 + 10 + 6 * 19 + 8
 V2_WIDTH = LEGACY_WIDTH + 24
-WIDTH = V2_WIDTH + 32
+V3_WIDTH = V2_WIDTH + 32
+WIDTH = V3_WIDTH + 27
 INPUTS = 2 * WIDTH
-VERSION = 3
-FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, VERSION: WIDTH}
+VERSION = 4
+FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, VERSION: WIDTH}
+_EMPTY = (0.,) * (WIDTH - V3_WIDTH)
+_HORIZON = .5
 # Five other-car slots follow the learner. Use the current frame's final
 # two flags in each 19-value slot, in teammate then rival order.
 DEMOLISHED = slice(38 + 17, 133, 19)
@@ -26,9 +30,9 @@ FORECASTS = 9 + 5 * 3
 def projection_shapes(version):
     """The only tensors that changed dimensions across controller formats."""
     width = FRAME_WIDTHS[version]
-    forecasts = FORECASTS if version == VERSION else 9
+    forecasts = FORECASTS if version >= 3 else 9
     return {"trunk.0.weight": (256, 2 * width),
-            "actor.weight": (24, ACTOR_INPUTS if version == VERSION else 128),
+            "actor.weight": (24, ACTOR_INPUTS if version >= 3 else 128),
             "future.weight": (forecasts, 128), "future.bias": (forecasts,)}
 
 
@@ -96,7 +100,57 @@ def mechanics(frame, mates, rivals):
             clip((ty - y) * d / 1000), clip((fx * gx + fy * gy) / max(1., hypot(gx, gy))))
 
 
-def observe(frame: Frame):
+def _controls(command):
+    # A known released button is -1, held is +1 and unknown is zero. Axes
+    # use separate masks so observed neutral and missing are distinguishable.
+    if isinstance(command, Controls):
+        return (command.throttle, command.steer, command.pitch, command.yaw, command.roll,
+                2 * command.jump - 1, 2 * command.boost - 1, 2 * command.handbrake - 1,
+                1., 1., 1.)
+    if not command:
+        return _EMPTY[:11]
+    values = labels(command)
+    axes = [v - 1 if v >= 0 else 0 for v in values[:5]]
+    buttons = [2 * v - 1 if v >= 0 else 0 for v in values[5:]]
+    return (*axes, *buttons, values[0] >= 0, values[1] >= 0, min(values[2:5]) >= 0)
+
+
+class History:
+    """One car's causal context. Record only actions from completed decisions."""
+    __slots__ = ("frames", "jump", "fresh")
+
+    def __init__(self):
+        self.frames = deque(maxlen=10)
+        self.jump = 0.
+        self.fresh = True
+
+    def observe(self, frame, command=None):
+        frames, now = self.frames, frame.time
+        if frames:
+            last = frames[-1]
+            if (not 0 < now - last.time <= .2 or frame.me.demolished or last.me.demolished
+                    or frame.me.id != last.me.id or frame.me.team != last.me.team
+                    or frame.scores != last.scores or (frame.kickoff and not last.kickoff)):
+                frames.clear()
+        self.fresh = not frames
+        if self.fresh:
+            self.jump = 0.
+            result = observe(frame)
+        else:
+            while now - frames[0].time > _HORIZON + 1e-6:
+                frames.popleft()
+            inputs = _controls(command)
+            # Signed duration since the last jump transition. Lose the
+            # timer if a replay does not report the button on this tick.
+            held = inputs[5]
+            elapsed = abs(self.jump) if self.jump * held > 0 else 0.
+            self.jump = held * min(_HORIZON, elapsed + (now - last.time))
+            result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON))
+        frames.append(frame)
+        return result
+
+
+def observe(frame: Frame, *, past=None, controls=None):
     me = frame.me
     d = me.direction
 
@@ -129,10 +183,24 @@ def observe(frame: Frame):
                      car.boost / 100, car.grounded, car.demolished, 1))
 
     player(me)
+    if past is not None:
+        earlier = {car.id: car for car in past.others if not car.demolished}
+        progress = []
     for cars, slots in ((mates, 2), (rivals, 3)):
         for car in sorted(cars, key=distance)[:slots]:
             player(car)
+            if past is not None:
+                # Sort by current distance, then align the old positions by
+                # identity. Crossing players must not inherit each other's run.
+                old = earlier.get(car.id)
+                if old is None or car.demolished or car.team != old.team:
+                    progress.append(0.)
+                else:
+                    delta = dist(old.pos, past.ball) - dist(car.pos, past.ball)
+                    progress.append(max(-1., min(1., delta / (2300 * _HORIZON))))
         data.extend([0.] * (19 * max(0, slots - len(cars))))
+        if past is not None:
+            progress.extend([0.] * max(0, slots - len(cars)))
     for big in (False, True):
         pad = min((p for p in frame.pads if p[2] == big),
                   key=lambda p: (p[0]-me.pos[0])**2 + (p[1]-me.pos[1])**2, default=None)
@@ -142,6 +210,18 @@ def observe(frame: Frame):
             data.extend((0, 0, 0, 0))
     data.extend(mechanics(frame, mates, rivals))
     data.extend(awareness(frame, mates, rivals))
+    if past is None:
+        data.extend(_EMPTY)
+    else:
+        def change(a, b, scale):
+            return vec((a[0] - b[0], a[1] - b[1], a[2] - b[2]), scale)
+
+        data.extend(controls)
+        data.append((frame.time - past.time) / _HORIZON)
+        data.extend(change(frame.ball, past.ball, 6000 * _HORIZON))
+        data.extend(change(me.pos, past.me.pos, 2300 * _HORIZON))
+        data.extend(change(me.vel, past.me.vel, 4600))
+        data.extend(progress)
     return np.asarray(data, dtype=np.float32)
 
 

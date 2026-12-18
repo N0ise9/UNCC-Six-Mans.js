@@ -42,6 +42,12 @@ function fixture(before, after, fastRevision) {
     after: {drills:128, scored:15, conceded:6, with_touch:96},
   };
   const legacy = revision < 6;
+  const outcomes = { scored: 1, saved: 1, received: 0, retained: 0, recovered: 0, conceded: 0,
+    neutral: 0, danger: 0, interrupted: 1, turnover: 1 };
+  const panel = generation => ({ generation, rows: [1, 2, 3].flatMap(size =>
+    ["ground", "wall", "aerial", "kickoff", "defense"].map(skill => ({
+      ...outcomes, size, skill, retained: generation === 15 ? 1 : 0, missed: generation === 15 ? 1 : 2,
+    }))) });
   const paused = window.trainingSnapshot?.paused && !window.trainingSnapshot?.stopping;
   const skill = (simulated, live, uses, counts) => ({
     samples: simulated + live, simulated, live, uses,
@@ -86,7 +92,7 @@ function fixture(before, after, fastRevision) {
         models: revision < 5 ? before : after,
         practice: {
           generations,
-          continuous: revision < 6 || revision === 10,
+          continuous: revision < 6 || revision === 10 || [16, 17].includes(revision),
           versions: revision === 1 ? null : versions,
           neuralLive: [12, 13, 15, 16].includes(revision) ? {
             generation: [12, 16].includes(revision) ? 12 : null, updated: at + revision * 30000,
@@ -96,7 +102,8 @@ function fixture(before, after, fastRevision) {
                 number: i + 1, team: i % 2, neural: revision === 16 || (revision !== 15 && i < 3),
               })),
             },
-          } : revision === 14 ? {
+          } : revision === 17 ? { generation: 15, size: 3, preview: true, updated: at + revision * 30000 }
+            : revision === 14 ? {
             size: 2, generation: 13, updated: at + revision * 30000,
           } : [7, 9, 10, 11].includes(revision) ? {
             generation: revision === 7 ? 4 : revision === 11 ? null : 6, updated: at + revision * 30000,
@@ -112,6 +119,22 @@ function fixture(before, after, fastRevision) {
               heldCorrect: 15, heldControls: 20, eligible: 266709,
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
+            ...([16, 17].includes(revision) && { neuralOnly: true, champion: null, champions: { 2: 13 },
+              quality: { outcomes, panel: { ...panel(15), previous: panel(12) },
+                buttons: { generation: 14, rows: [1, 2, 3].map(size => ({
+                  size, button: "jump", observed: 100, active: 18, predicted: 22, matched: 14,
+                  starts: 6, predictedStarts: 7, timed: 4,
+                })) },
+                joint: [{ size: 2, attempts: 18, received: 7 }],
+                league: [{ size: 2, style: "recent", wins: 5, draws: 2, losses: 1 }],
+                replay: { rows: 110, downweighted: 49, pairs: 8, confirmed: 1, corrected: 5 },
+                demonstrations: { paths: 13, skills: 9, prerequisites: 4 } },
+              drills: [{ name: "shuffle", level: 0.1, attempts: 30, successes: 0,
+                byMode: [1, 2, 3].map(size => ({ size, attempts: 10, successes: 0, stage: 2,
+                  stagedAttempts: 8, level: size / 4, milestones: [
+                    { name: "balance on one side", reached: 6 }, { name: "transfer wheel contact", reached: 2 },
+                  ] })) }],
+            }),
             ...(revision === 14 && { champions: { 1: 8, 2: 13 } }),
             ...(revision === 5 && { timing: { rolloutMs: 310, updateMs: 545, totalMs: 900, workers: 1 } }),
             ...(revision === 6 && { timing: { rolloutMs: 1700, updateMs: 230, totalMs: 2000, workers: 8 } }),
@@ -269,7 +292,7 @@ async function verify(firstVisit) {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");
     check(!auto.checked && !window.controlLoads, "Training controls should only connect on demand");
     check(start.disabled && !stop.disabled && state.textContent === "Both trainers running", "Wrong running state");
-    check(byId("aiTrainingScope").textContent.includes("optional neural trainer") &&
+    check(byId("aiTrainingScope").textContent.includes("replay learning and local study") &&
       byId("aiTrainingButtons").getAttribute("aria-describedby") === "aiTrainingScope", "Control scope is unclear");
     const calls = [];
     window.fetch = async (url, options) => {
@@ -579,8 +602,37 @@ async function verify(firstVisit) {
         roster.querySelectorAll(".row .sub").length === 6, "A rule-only match expected neural inputs");
       layout();
       window.fastRevision = 16;
-      await until(() => byId("aiNeuralHandoff").textContent.includes("6 neural · 0 rule-based"), "Missing neural-only lineup");
+      await until(() => byId("aiNeuralHandoff").textContent.includes("6 of 6 cars assigned to neural Norm"), "Missing neural-only lineup");
       check(roster.querySelectorAll(".row .violet").length === 6, "Neural-only lineup missing cars");
+      check(!visible("aiModelUpdates") && !visible("aiGenerations") && !visible("aiUse") && !visible("aiEvidence") &&
+        !visible("aiFlow") && byId("aiTrainingState").textContent === "Neural trainer running" &&
+        byId("aiNeuralApproved").textContent.includes("3v3 · No approval"), "Legacy trainer still shown");
+      const quality = byId("aiQualityGrid");
+      byId("aiQuality").open = true;
+      check(visible("aiQuality") && byId("aiQualitySummary").textContent.includes("12 / 18 new presses matched") &&
+        quality.textContent.includes("45 / 90") && quality.textContent.includes("30 / 90"), "Quality summary totals incorrect");
+      change("aiQualityMode", "2");
+      const buttonRows = [...quality.querySelectorAll("table")].slice(0, 2)
+        .map(table => [...table.querySelectorAll("td")].map(cell => cell.textContent).join("|"));
+      check(buttonRows.join("/") === "4 / 6|2|3/14 / 18|4|8", "Held buttons or onset counts incorrect");
+      check(quality.textContent.includes("15 / 30") && quality.textContent.includes("10 / 30") &&
+        quality.textContent.includes("7 / 18") && quality.textContent.includes("Recent models") &&
+        quality.textContent.includes("Choice changed5") && quality.textContent.includes("Setup examples kept4"),
+        "Mode quality, replay or demonstration counts missing");
+      byId("aiDrills").open = true;
+      change("aiDrillGroup", "Freestyle");
+      change("aiDrillMode", "3");
+      check(byId("aiDrillRows").textContent.includes("75%") &&
+        byId("aiDrillRows").textContent.includes("Stage 2 of 3 · transfer wheel contact") &&
+        byId("aiDrillRows").textContent.includes("6 / 8 · balance on one side"), "Missing mode-specific stages");
+      layout();
+      window.fastRevision = 17;
+      await until(() => byId("aiNeuralLive").textContent.includes("LAN preview 3v3 · Gen 15"), "Missing LAN preview");
+      check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
+        byId("aiQualitySummary").textContent.includes("4 / 6 new presses matched"), "Lost quality mode on refresh");
+      change("aiQualityMode", "1");
+      check(!quality.textContent.includes("Recent models") && !quality.textContent.includes("7 / 18"),
+        "Another mode’s opponents or passing drills leaked into 1v1");
       layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();

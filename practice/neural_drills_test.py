@@ -1,6 +1,9 @@
 """Exercise scheduling, real physics, attribution and checkpoint reporting."""
 from collections import Counter
+from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -75,9 +78,73 @@ class DrillTests(TestCase):
         report = {e["name"]: e for e in drills.report(Counter(dict(c)))}
         row = report["wave_dash"]
         self.assertEqual((row["attempts"], row["successes"]), (120, 60))
-        self.assertEqual(row["byMode"], [dict(size=k, attempts=40, successes=20) for k in (1, 2, 3)])
+        levels = drills.levels(c)
+        self.assertEqual(row["byMode"], [dict(size=k, attempts=40, successes=20,
+                                              level=levels[f"wave_dash_{k}"]) for k in (1, 2, 3)])
         self.assertEqual(report["demo"]["attempts"], 0)
         self.assertEqual(report["demo"]["level"], 0.)
+
+    def test_old_counts_seed_mode_difficulty_and_new_drills_stay_independent(self):
+        c = Counter(level_pass_play=3000, drill_pass_play_1=20, drill_pass_play_1_won=10,
+                    drill_pass_play_2=20, drill_pass_play_2_won=1)
+        self.assertEqual(drills.levels(c)["pass_play_1"], .8)
+        self.assertEqual(drills.levels(c)["pass_play_2"], .08)
+        stats = Counter()
+        for _ in range(80):
+            drills.record(stats, "pass_play", 1, True)
+        drills.adapt(c, stats)
+        c.update(stats)
+        levels = drills.levels(c)
+        self.assertEqual(levels["pass_play_1"], 1.)
+        self.assertEqual(levels["pass_play_2"], .08)
+        self.assertEqual(levels["pass_play_3"], 0.)
+
+    def test_stages_advance_and_back_off_without_awarding_completions(self):
+        c = Counter()
+        for milestone, stage in ((1, 2), (2, 3), (0, 1)):
+            stats = Counter()
+            for _ in range(48):
+                drills.record(stats, "horse_dash", 2, False, SimpleNamespace(reached=milestone))
+            drills.adapt(c, stats)
+            c.update(stats)
+            levels = drills.levels(c)
+            self.assertEqual(levels["stage_horse_dash_2"], stage)
+            self.assertEqual(levels["stage_horse_dash_3"], 1)
+        row = next(r for r in drills.report(c) if r["name"] == "horse_dash")["byMode"][1]
+        self.assertEqual((row["attempts"], row["stagedAttempts"], row["successes"]), (144, 144, 0))
+        self.assertEqual([m["reached"] for m in row["milestones"]], [96, 48])
+
+    def test_setup_paths_are_separate_and_completed_paths_survive_a_reload(self):
+        with TemporaryDirectory() as root:
+            demos = Examples(80, root=Path(root))
+            for _ in range(30):
+                demos.prerequisite()
+            self.assertEqual(set(demos.setups), set(drills.neural_freestyle.STAGED))
+            self.assertFalse(demos.specialists)
+            self.assertEqual(demos.count, 0)
+            for _ in range(25):
+                demos.specialist("stall")
+            self.assertEqual(len(demos.specialists["stall"]), 3)
+            self.assertTrue(all(len(paths) <= 3 for paths in demos.setups.values()))
+            demos.save(force=True)
+            restored = Examples(92, root=Path(root))
+            self.assertEqual(restored.metrics(), demos.metrics())
+            for (x, y), (a, b) in zip(demos.specialists["stall"], restored.specialists["stall"], strict=True):
+                np.testing.assert_array_equal(x, a)
+                np.testing.assert_array_equal(y, b)
+            # Restore only verified paths. The general ring still starts empty.
+            self.assertEqual(restored.count, 0)
+            restored.count = 5
+            restored.x[:5] = 0
+            restored.y[:5] = -1
+            _, targets = restored.sample(128)
+            self.assertTrue((targets[6::11] >= 0).all())
+            self.assertTrue((targets[9::22] >= 0).all())
+            self.assertTrue((targets[::11] == -1).all())
+            data = restored.file.read_bytes()
+            restored.file.write_bytes(data[:-2])
+            broken = Examples(7, root=Path(root))
+            self.assertFalse(broken.specialists or broken.setups)
 
     def test_no_idle_or_passive_finishes_and_no_nonfinite_signals(self):
         rng = Random(30)

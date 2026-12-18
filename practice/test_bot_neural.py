@@ -10,24 +10,15 @@ import numpy as np
 from rlbot import flat
 
 from bot import AGENT_ID, NormBot, Phase, flip
-from driver import Driver, LiveLearning
+from driver import LiveLearning
 from fleet import Fleet
 from exhibition import lan_match
 from neural_features import WIDTH, VERSION
-from neural_live import SHAPES, load_approved, logits
+from neural_live import driver_path, load_approved, logits, ready
 from policy import Model
 from telemetry import LiveCounters
-from test_bot import packet
+from test_bot import packet, tensors
 from test_fleet import packet as team_packet
-
-
-def tensors(generation=1, throttle=2):
-    weights = {k: np.zeros(shape, dtype=np.float32) for k, shape in SHAPES.items() if shape}
-    weights["trunk.1.weight"].fill(1)
-    weights["prior"][5:, 2] = -1e9
-    for i, channel in enumerate((throttle, 1, 1, 1, 1, 1, 0, 1)):
-        weights["actor.bias"][3 * i + channel] = 1
-    return dict(weights, version=np.int64(VERSION), generation=np.int64(generation))
 
 
 class NeuralDrivingTests(TestCase):
@@ -54,8 +45,8 @@ class NeuralDrivingTests(TestCase):
         client.match_config = flat.MatchConfiguration(game_mode=flat.GameMode.Soccar)
         client.index = index
         client.team, client.player_id = (index % 2, 100 + index) if fleet else (0, 99)
-        driver = Driver(fleet=fleet, path=self.matches, telemetry=output or self.telemetry)
-        with patch("bot.Driver", return_value=driver):
+        live = LiveLearning(path=self.matches, telemetry=output or self.telemetry, observations_only=True)
+        with patch("bot.LiveLearning", return_value=live):
             client.initialize()
         return client
 
@@ -78,9 +69,9 @@ class NeuralDrivingTests(TestCase):
             load_approved(self.path)
         self.path.write_bytes(b"broken")
         bot = self.bot()
-        bot.get_output(packet(1))
+        self.assertEqual(bot.get_output(packet(1)).pack(), flat.ControllerState().pack())
         self.assertFalse(bot.drove_neural)
-        self.assertIsNotNone(bot.driver.start)
+        self.assertFalse(hasattr(bot, "driver"))
 
     def test_approved_only_at_new_play_and_safe_fallback(self):
         bot = self.bot()
@@ -127,7 +118,7 @@ class NeuralDrivingTests(TestCase):
                 np.savez(path, **tensors(), **metadata)
                 load_approved(path)
 
-    def test_mode_change_drops_held_command_and_waits_for_play_boundary(self):
+    def test_mode_change_drops_held_command_and_selects_only_compatible_controller(self):
         def play(t, size, phase=Phase.Active):
             game = packet(t, phase)
             others = [flat.PlayerInfo(team=i % 2) for i in range(2 * (size - 1))]
@@ -139,11 +130,9 @@ class NeuralDrivingTests(TestCase):
         bot = self.bot()
         self.assertEqual(bot.get_output(play(0, 1)).throttle, 1)
         self.assertEqual(self.telemetry._queue.call_args.args[1]["size"], 1)
-        bot.get_output(play(.01, 2))
-        self.assertFalse(bot.drove_neural)
-        self.assertIsNone(bot.neural.controls)
-        bot.get_output(play(.2, 2))
-        self.assertFalse(bot.drove_neural)
+        self.assertEqual(bot.get_output(play(.01, 2)).throttle, -1)
+        self.assertTrue(bot.drove_neural)
+        self.assertEqual(bot.neural.model[0], 19)
         self.assertEqual(bot.get_output(play(.3, 2, Phase.Kickoff)).throttle, -1)
         receipt = self.telemetry._queue.call_args.args[1]
         self.assertEqual((receipt["generation"], receipt["size"]), (19, 2))
@@ -160,7 +149,7 @@ class NeuralDrivingTests(TestCase):
         self.assertEqual(bot.get_output(play(.7, 2)).pack(), flat.ControllerState().pack())
         self.assertFalse(bot.drove_neural)
 
-    def test_missing_mode_uses_global_approval_but_corrupt_mode_uses_rules(self):
+    def test_missing_or_corrupt_mode_can_use_valid_global_approval(self):
         self.export(4)
         self.export(9, throttle=0, size=2)
         bot = self.bot()
@@ -172,9 +161,8 @@ class NeuralDrivingTests(TestCase):
         os.replace(self.path.with_name("approved-2.npz"), self.path.with_name("approved-1.npz"))
         bot.get_output(packet(.2))
         self.assertEqual(bot.neural.model[0], 7)
-        bot.get_output(packet(.3, Phase.Kickoff))
-        self.assertFalse(bot.drove_neural)
-        self.assertNotIn("size", self.telemetry._queue.call_args.args[1])
+        self.assertEqual(bot.get_output(packet(.3, Phase.Kickoff)).throttle, 1)
+        self.assertEqual(bot.neural.model[0], 4)
 
     def test_decision_rate_history_and_short_touches_between_decisions(self):
         self.export()
@@ -193,7 +181,7 @@ class NeuralDrivingTests(TestCase):
             row = run.call_args.args[1]
             np.testing.assert_array_equal(row[:WIDTH], row[WIDTH:])
 
-    def test_physics_inputs_and_balanced_mode_check(self):
+    def test_physics_inputs_and_controller_capacity(self):
         self.export()
         bot = self.bot()
         bot.field_info = flat.FieldInfo(boost_pads=[
@@ -216,14 +204,15 @@ class NeuralDrivingTests(TestCase):
         self.assertEqual(frame.pads, ((10, 20, False, 2.5), (30, 40, True, 5.)))
         self.assertEqual((frame.remaining, frame.spin, frame.flip_available), (85, (2, 3, 4), True))
         bot.get_output(play(2, 1))
-        self.assertFalse(bot.drove_neural)
+        self.assertTrue(bot.drove_neural)
+        self.assertIsNone(bot.neural.size)
 
     def test_real_dashboard_receipt_and_no_scripted_learning_from_neural_inputs(self):
         self.export(9)
         telemetry = LiveCounters(self.home / "live.json")
         self.addCleanup(telemetry.close)
         bot = self.bot(output=telemetry)
-        with patch.object(bot.driver, "step", wraps=bot.driver.step) as scripted:
+        with patch("driver.Driver") as scripted:
             for t in [1, 1.4, 1.8]:
                 bot.get_output(packet(t))
             scripted.assert_not_called()
@@ -259,13 +248,12 @@ class NeuralDrivingTests(TestCase):
         for bot in cars:
             self.assertEqual(bot.get_output(team_packet(2, (1, 0), Phase.Kickoff)).throttle, -1)
 
-    def exhibition(self):
+    def exhibition(self, count=6):
         self.export(22)
-        (self.path.parent / "exhibition.enabled").touch()
-        self.path.rename(self.path.with_name("exhibition.npz"))
+        self.path.replace(self.path.with_name("exhibition.npz"))
         fleet = Fleet(LiveLearning(self.matches, telemetry=self.telemetry))
-        cars = [self.bot(fleet, i) for i in range(6)]
-        config = lan_match((0, 1, 0, 1, 0, 1))
+        cars = [self.bot(fleet, i) for i in range(count)]
+        config = lan_match((0, 1) * (count // 2))
         for i, entry in enumerate(config.player_configurations):
             entry.player_id = 100 + i
         for bot in cars:
@@ -273,8 +261,8 @@ class NeuralDrivingTests(TestCase):
 
         def play(now, scores=(0, 0), guest=False, phase=Phase.Active):
             packet = flat.GamePacket(match_info=flat.MatchInfo(seconds_elapsed=now, match_phase=phase),
-                                     players=[flat.PlayerInfo(player_id=i+100, is_bot=not (guest and i == 5),
-                                                              team=i % 2) for i in range(6)],
+                                     players=[flat.PlayerInfo(player_id=i+100, is_bot=not (guest and i == count - 1),
+                                                              team=i % 2) for i in range(count)],
                                      teams=[flat.TeamInfo(i, scores[i]) for i in (0, 1)],
                                      balls=[flat.BallInfo(physics=flat.Physics(location=flat.Vector3(0, 0, 93)))])
             for bot in reversed(cars):
@@ -282,56 +270,85 @@ class NeuralDrivingTests(TestCase):
             return [i for i, bot in enumerate(cars) if bot.drove_neural]
         return cars, play
 
-    def test_exhibition_is_all_bot_only_and_randomizes_by_identity_once_per_match(self):
+    def test_versioned_exhibition_is_preferred_and_pinned_for_the_current_match(self):
         cars, play = self.exhibition()
-        with patch("neural_live.SystemRandom.randint", side_effect=[5, 2]) as count, \
-                patch("neural_live.SystemRandom.sample", side_effect=[[100, 101, 102, 103, 105], [101, 103]]) as draw:
-            self.assertEqual(play(12), [0, 1, 2, 3, 5])
-            self.assertEqual(play(12.1, (1, 0), phase=Phase.GoalScored), [])
-            self.assertEqual(play(20, (1, 0), phase=Phase.Kickoff), [0, 1, 2, 3, 5])
-            self.assertEqual(draw.call_count, 1)
-            self.assertEqual(draw.call_args.args[1], 5)
-            roster = cars[0].neural.approved.exhibition.receipt()
-            self.assertEqual(22, roster["generation"])
-            self.assertEqual([c["number"] for c in roster["cars"] if c["neural"]], [1, 2, 3, 4, 6])
-            self.assertEqual(play(.1), [1, 3])
-            self.assertEqual(draw.call_count, 2)
-            self.assertEqual(draw.call_args.args[1], 2)
-            self.assertEqual(play(.2, guest=True), [])
-            self.assertIsNone(cars[0].neural.approved.exhibition.receipt())
-            self.assertEqual(play(.3), [])
-            self.assertEqual(count.call_count, 2)
-            self.assertFalse(self.path.exists())
+        path = driver_path(self.path.with_name("exhibition.npz"))
+        np.savez(path, **tensors(40))
+        self.assertEqual(len(play(6)), 6)
+        self.assertEqual({c.neural.model[0] for c in cars}, {40})
+        np.savez(path, **tensors(41))
+        play(7, (1, 0), phase=Phase.Kickoff)
+        self.assertEqual({c.neural.model[0] for c in cars}, {40})
+        play(8, phase=Phase.Ended)
+        play(.1, phase=Phase.Kickoff)
+        self.assertEqual({c.neural.model[0] for c in cars}, {41})
 
-    def test_every_exhibition_split_survives_kickoffs_without_approved_model_substitution(self):
-        cars, play = self.exhibition()
-        self.export(33, size=3)
-        with patch("neural_live.SystemRandom.randint", side_effect=range(7)) as draw:
-            for count in range(7):
-                now = 32 + count * 5
-                actual = play(now, phase=Phase.Kickoff)
-                draw.assert_called_with(0, 6)
-                self.assertEqual(draw.call_count, count + 1)
-                self.assertEqual(len(actual), count)
-                self.assertEqual(play(now + .1), actual)
-                self.assertEqual(play(now + .2, phase=Phase.Countdown), [])
-                self.assertEqual(play(now + 2, phase=Phase.Kickoff), actual)
-                self.assertEqual([bot.neural.model[0] for bot in cars if bot.drove_neural], [22] * count)
-                receipt = self.telemetry._queue.call_args.args[1]
-                self.assertEqual(receipt["generation"], 22 if count else None)
-                roster = receipt["exhibition"]["cars"]
-                self.assertEqual([c["number"] - 1 for c in roster if c["neural"]], actual)
-                self.assertEqual(play(now + 2.1, phase=Phase.Ended), [])
-            self.assertEqual(draw.call_count, 7)
+    def test_all_assigned_cars_use_latest_in_verified_self_play_and_yield_to_humans(self):
+        for size in (1, 2, 3):
+            with self.subTest(size=size):
+                cars, play = self.exhibition(size * 2)
+                self.export(10, throttle=0, size=size)
+                seats = list(range(2 * size))
+                self.assertEqual(play(12), seats)
+                self.assertEqual(play(12.1, (1, 0), phase=Phase.GoalScored), [])
+                self.assertEqual(play(20, (1, 0), phase=Phase.Kickoff), seats)
+                roster = cars[0].neural.approved.exhibition.receipt()
+                self.assertEqual(roster["generation"], 22)
+                self.assertEqual([c["number"]-1 for c in roster["cars"] if c["neural"]], seats)
+                self.assertEqual(play(20.1, (1, 0), guest=True), seats[:-1])
+                self.assertIsNone(cars[0].neural.approved.exhibition.receipt())
+                self.assertEqual({c.neural.model[0] for c in cars if c.drove_neural}, {10})
 
-    def test_exhibition_does_not_affect_normal_approved_seats(self):
+    def test_human_games_prefer_approved_and_report_preview_when_unapproved(self):
         self.export(22)
         self.path.rename(self.path.with_name("exhibition.npz"))
-        (self.path.parent / "exhibition.enabled").touch()
         bot = self.bot()
         bot.get_output(packet(1))
-        self.assertFalse(bot.drove_neural)
+        self.assertTrue(bot.drove_neural)
+        self.assertTrue(self.telemetry._queue.call_args.args[1]["preview"])
         self.export(12)
         bot.get_output(packet(1.2, Phase.Replay))
         bot.get_output(packet(1.4))
         self.assertEqual(bot.neural.model[0], 12)
+        self.assertNotIn("preview", self.telemetry._queue.call_args.args[1])
+
+    def test_preflight_ignores_missing_corrupt_oversized_and_wrong_mode_models(self):
+        root = self.path.parent
+        self.assertFalse(ready(root, (0, 1)))
+        self.path.write_bytes(b"broken")
+        self.assertFalse(ready(root, (0, 1)))
+        self.path.write_bytes(bytes(800_001))
+        self.assertFalse(ready(root, (0, 1)))
+        self.export(10, size=1)
+        self.assertTrue(ready(root, (0, 1)))
+        self.assertFalse(ready(root, (0, 0, 1)))
+        self.assertFalse(ready(root, (0, 1) * 3, True))
+        self.export(12)
+        self.path.rename(root / "exhibition.npz")
+        self.assertTrue(ready(root, (0, 0, 1)))
+        self.assertTrue(ready(root, (0, 1) * 3, True))
+        self.assertFalse(ready(root, (0, 1) * 4, True))
+        (root / "exhibition.disabled").touch()
+        self.assertFalse(ready(root, (0, 0, 1)))
+        self.assertFalse(ready(root, (0, 1) * 3, True))
+        self.assertTrue(ready(root, (0, 1), True))
+        self.assertTrue(ready(root, ()))
+
+    def test_approved_only_mode_uses_approval_even_in_self_play(self):
+        cars, play = self.exhibition()
+        (self.path.parent / "exhibition.disabled").touch()
+        self.assertEqual(play(1), [])
+        self.export(10, size=3)
+        self.assertEqual(play(2, phase=Phase.Kickoff), list(range(6)))
+        self.assertEqual({c.neural.model[0] for c in cars}, {10})
+
+    def test_invalid_output_never_invokes_rule_controller(self):
+        self.export()
+        bot = self.bot()
+        self.assertEqual(bot.get_output(packet(1)).throttle, 1)
+        with patch("driver.Driver") as scripted, patch("neural_live.logits", side_effect=ValueError()):
+            self.assertEqual(bot.get_output(packet(1.1)).pack(), flat.ControllerState().pack())
+            self.assertFalse(bot.drove_neural)
+            bot.get_output(packet(1.2, Phase.GoalScored, (1, 0)))
+            scripted.assert_not_called()
+        self.assertFalse(self.matches.exists())
