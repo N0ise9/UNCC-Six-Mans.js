@@ -1,0 +1,135 @@
+"""Successful, independently generated sequences for practising basic controls."""
+from math import atan2, cos, hypot, sin, sqrt
+from random import Random
+
+import numpy as np
+
+from arena import Controls
+from neural_features import CHANNELS, INPUTS, LEGACY_WIDTH, WIDTH, commands, labels, observe
+from neural_play import ScriptedTeam
+from neural_trials import _play, reset_skill, skill_success
+from simulation import Simulation
+
+
+def axis(error, dead_zone):
+    return float((error > dead_zone) - (error < -dead_zone))
+
+
+def wall(frame):
+    """Estimate a contact along the wall under acceleration and gravity."""
+    car = frame.me
+    d = car.direction
+    x, y, z = car.pos
+    gap = d * (frame.ball[1] - y)
+    vy, vz = d * frame.velocity[1], frame.velocity[2]
+    speed = max(200, d * car.vel[1] - vy)
+    t = (sqrt(speed ** 2 + 3000 * max(0, gap - 90)) - speed) / 1500
+    angle = atan2(frame.ball[2] - z + (vz - 325*t)*t, max(100, gap + vy*t))
+    steer = axis(angle - car.pitch, .10) * (-1 if x*d > 0 else 1)
+    return Controls(throttle=1., boost=True, steer=steer, jump=t < .28 and abs(frame.ball[0]) < 3960)
+
+
+def aerial(frame):
+    """Propose a launch or steer an existing flight toward a moving ball."""
+    car = frame.me
+    dx, dy, dz = (b - a for a, b in zip(car.pos, frame.ball))
+    vx, vy, vz = (b - a for a, b in zip(car.vel, frame.velocity))
+    # The ball and airborne car experience the same gravity. Find the
+    # first estimated time boost can close their relative separation.
+    t = .07
+    while t < 1.8 and hypot(dx + vx*t, dy + vy*t, dz + vz*t) > 80 + 500*t*t:
+        t += .04
+    tx, ty, tz = dx + vx*t, dy + vy*t, dz + vz*t
+    fx, fy = cos(car.yaw), sin(car.yaw)
+    wx, wy, wz = car.angular
+    pitch = atan2(tz, hypot(tx, ty)) - car.pitch
+    yaw = atan2(fx*ty - fy*tx, fx*tx + fy*ty)
+    steer = axis(yaw - .21*wz, .08)
+    if frame.time < .32 and (car.grounded or frame.flip_available):
+        # Center rotation on the second jump to avoid a directional dodge.
+        launch = frame.time < .19
+        return Controls(throttle=1., boost=True, jump=launch or frame.time > .23,
+                        pitch=1. if launch else 0., yaw=steer if launch else 0.)
+    return Controls(throttle=1., boost=True, pitch=axis(pitch - .19*(wx*fy - wy*fx), .07),
+                    yaw=steer)
+
+
+def kickoff(frame):
+    car = frame.me
+    x, y, _ = car.pos
+    t = hypot(x, y) / max(1300, hypot(*car.vel[:2]))
+    fx, fy = cos(car.yaw), sin(car.yaw)
+    error = atan2(fy*x - fx*y, -fx*x - fy*y) - .055 * car.angular[2]
+    return Controls(throttle=1., steer=axis(error, .08), boost=True,
+                    jump=t < .085 or .15 < t < .22, pitch=-1. if t < .085 else 0.)
+
+
+PROPOSALS = {"aerial": aerial, "wall": wall, "kickoff": kickoff}
+
+
+class Examples:
+    """Keep a bounded ring of verified controls from independent practice starts."""
+    def __init__(self, seed=None, capacity=8192):
+        self.rng = Random(seed)
+        self.arenas = {n: Simulation(self.rng.getrandbits(63), n) for n in (1, 2, 3)}
+        self.x = np.empty((capacity, INPUTS), dtype=np.float32)
+        self.y = np.empty((capacity, 8), dtype=np.int64)
+        self.count = self.index = 0
+
+    def attempt(self, weights):
+        rng = self.rng
+        size = rng.randrange(1, 4)
+        seat = rng.randrange(2 * size)
+        skill = rng.choices(("ground", "defense", "recovery", "aerial", "wall", "kickoff"),
+                            (10, 5, 2, 3, 3, 4))[0]
+        sim = self.arenas[size]
+        reset_skill(sim, size, seat, skill, rng, rng.random())
+        start = sim.frame(seat)
+        instructor = ScriptedTeam("current", weights=weights)
+        rival = ScriptedTeam(rng.choice(("aggressive", "defensive", "control")))
+        path = []
+
+        def record(frames, reset):
+            issued = instructor(frames, reset)
+            frame = frames[seat // 2]
+            command = PROPOSALS[skill](frame) if skill in PROPOSALS else issued[seat // 2]
+            target = labels({key: getattr(command, key) for key in CHANNELS})
+            # The student has discrete axes. Verify the actual discretized
+            # sequence before keeping it, including releases between jumps.
+            if -1 not in target:
+                issued[seat // 2] = commands(target)
+            current = observe(frame)
+            previous = path[-2][0] if len(path) >= 2 else path[0][0] if path else current
+            path.append((current, previous, target))
+            return issued
+
+        teams = (rival, record) if seat % 2 else (record, rival)
+        clock = rng.choice((300, 300, rng.randint(300, 18000)))
+        for _, goal, hits in _play(sim, size, teams, None, 180, regulation=clock):
+            if -1 in path[-1][2]:
+                break
+            if skill_success(skill, start, sim.frame(seat), hits[seat]):
+                for current, previous, target in path:
+                    self.x[self.index, :WIDTH] = current
+                    self.x[self.index, WIDTH:] = previous
+                    self.y[self.index] = target
+                    self.index = (self.index + 1) % len(self.x)
+                self.count = min(len(self.x), self.count + len(path))
+                return skill
+            if goal or hits[seat] or sim.frame(seat).me.demolished:
+                break
+        return None
+
+    def sample(self, n):
+        if not self.count:
+            return None
+        ids = self.rng.choices(range(self.count), k=n)
+        x, y = self.x[ids], self.y[ids]
+        # Recorded clips omit clock, flip status and pad state. Present
+        # successful behaviour with both input conventions so these missing
+        # values cannot identify the source of all competent play.
+        for start in (0, WIDTH):
+            x[::4, start + 1:start + 3] = 0
+            x[::4, start + 6:start + 8] = 0
+            x[::4, start + LEGACY_WIDTH - 8:start + LEGACY_WIDTH] = 0
+        return x, y

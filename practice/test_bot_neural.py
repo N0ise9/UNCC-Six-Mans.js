@@ -12,7 +12,7 @@ from rlbot import flat
 from bot import AGENT_ID, NormBot, Phase, flip
 from driver import Driver, LiveLearning
 from fleet import Fleet
-from neural_features import WIDTH
+from neural_features import WIDTH, VERSION
 from neural_live import SHAPES, load_approved, logits
 from policy import Model
 from telemetry import LiveCounters
@@ -26,7 +26,7 @@ def tensors(generation=1, throttle=2):
     weights["prior"][5:, 2] = -1e9
     for i, channel in enumerate((throttle, 1, 1, 1, 1, 1, 0, 1)):
         weights["actor.bias"][3 * i + channel] = 1
-    return dict(weights, version=np.int64(1), generation=np.int64(generation))
+    return dict(weights, version=np.int64(VERSION), generation=np.int64(generation))
 
 
 class NeuralDrivingTests(TestCase):
@@ -56,7 +56,7 @@ class NeuralDrivingTests(TestCase):
 
     def test_reject_corrupt_oversized_unexpected_and_nonfinite_exports(self):
         for key, value in [
-            ("version", np.int64(2)), ("generation", np.int64(0)), ("version", np.float32(1)),
+            ("version", np.int64(VERSION + 1)), ("generation", np.int64(0)), ("version", np.float32(1)),
             ("trunk.0.weight", np.zeros(1)), ("prior", np.zeros((8, 3), dtype=object)),
             ("prior", np.full((8, 3), np.nan, dtype=np.float32)), ("extra", np.zeros(3)),
             ("actor.bias", np.zeros((3, 8), dtype=np.float32)),

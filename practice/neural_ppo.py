@@ -106,6 +106,17 @@ def warm_start(agent, optimizer, data, rng, device, check, batches=48):
     return count
 
 
+def calibrate(agent, optimizer, examples, device, check, batches=180):
+    for step in range(batches):
+        check()
+        sample = examples.sample(256)
+        if sample is None:
+            return step
+        x, y = (torch.as_tensor(a, device=device) for a in sample)
+        optimize(agent, optimizer, imitation_loss(agent(x)[0], y))
+    return batches
+
+
 def objective(agent, inputs, action, old, returns, adv, teacher, targets, future, weights, verified=None):
     policy, values, forecasts = agent(inputs)
     count = len(action)
@@ -115,11 +126,15 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
     ratio = change.exp()
     drift = ((ratio - 1) - change).mean()
     surrogate = torch.minimum(ratio * adv, ratio.clamp(.8, 1.2) * adv).mean()
-    actor = -surrogate - .003 * entropy.mean()
+    actor = -surrogate - .0008 * entropy.mean()
     critic = .5 * F.mse_loss(values[:count], returns)
-    loss = actor + critic + weights[0] * imitation_loss(logits, teacher)
+    loss = actor + critic + weights[0] * imitation_loss(logits, teacher[:count])
+    # Successful trajectories are off-policy. Give them no advantage,
+    # return, value target or vote in the policy drift estimate.
+    if len(teacher) > count:
+        loss = loss + .32 * imitation_loss(policy[count:len(teacher)], teacher[count:])
     if targets is not None:
-        block = slice(count, count + len(targets))
+        block = slice(len(teacher), len(teacher) + len(targets))
         expert = replay_loss(policy[block], targets, forecasts[block], future)
         loss = loss + weights[1] * expert
     if verified is not None:
@@ -159,6 +174,8 @@ class CudaGradients:
         self.graph = graph
 
     def run(self, inputs):
+        if self.graph is not None and any(a.shape != b.shape for a, b in zip(self.inputs, inputs, strict=True)):
+            self.graph = None
         if self.graph is None:
             try:
                 self.capture(inputs)
@@ -182,26 +199,35 @@ class CudaGradients:
 
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
-          practice=None, gradients=None):
+          practice=None, gradients=None, examples=None):
     x, action, old, returns, adv, teacher = (torch.as_tensor(a, device=device) for a in
                                             (rollout.states, rollout.actions, rollout.old_logp,
                                              rollout.returns, rollout.advantage, rollout.teacher))
     steps = imitated = 0
     # Upload replay rows in one batch. LayerNorm acts per example, so
     # simulated and recorded observations can share one forward pass.
-    samples = data.sample(128 * epochs * ((len(x) + minibatch - 1) // minibatch), rng)
+    batches = epochs * ((len(x) + minibatch - 1) // minibatch)
+    demos = examples.sample(64 * batches) if examples is not None else None
+    if demos is not None:
+        paths, controls = (torch.as_tensor(a, device=device) for a in demos)
+    samples = data.sample(128 * batches, rng)
     if samples is not None:
         replay, targets, future = (torch.as_tensor(a, device=device) for a in samples)
     if practice is not None:
         approaches, verified = (torch.as_tensor(a, device=device) for a in practice)
-    # Gradually let the policy depart from both human inputs and its scripted teacher.
-    teacher_weight = .22 / (1 + generation / 150)
-    replay_weight = .18 / (1 + generation / 500)
+    # Keep rare human mechanics and reliable steering in the mix even
+    # after thousands of generations of noisy exploration.
+    teacher_weight = max(.16, .22 / (1 + generation / 150))
+    replay_weight = max(.08, .18 / (1 + generation / 500))
     weights = torch.tensor((teacher_weight, replay_weight), device=device)
     for _ in range(epochs):
         for index, ids in enumerate(torch.randperm(len(x), device=device).split(minibatch)):
             check()
-            inputs = x[ids]
+            inputs, teachers = x[ids], teacher[ids]
+            if demos is not None:
+                rows = slice(64 * steps, 64 * (steps + 1))
+                inputs = torch.cat((inputs, paths[rows]))
+                teachers = torch.cat((teachers, controls[rows]))
             labels = prediction = None
             if samples is not None:
                 rows = slice(imitated, imitated + 128)
@@ -210,7 +236,7 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
             teach = practice is not None and index == 0
             if teach:
                 inputs = torch.cat((inputs, approaches))
-            batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teacher[ids], labels, prediction, weights)
+            batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teachers, labels, prediction, weights)
             drift = None
             if (gradients is not None and not gradients.disabled and not teach
                     and len(ids) == 256 and labels is not None and len(labels) == 128):

@@ -17,18 +17,22 @@ import torch
 
 from neural_data import ReplayData
 from neural_evaluation import DRILLS, GAMES, MODES
+from neural_examples import Examples
 from neural_features import VERSION
 from neural_live import load_approved
 from neural_model import Agent, load_tensors, save_tensors
 from neural_play import frozen_teacher
 from neural_practice import Practice, metrics
-from neural_ppo import CudaGradients, agreement, learn, warm_start
+from neural_ppo import CudaGradients, agreement, calibrate, learn, warm_start
 from neural_rollouts import Rollouts, arrays, worker_limit
 from neural_search import PATHS
 from neural_trials import SKILLS
 from policy import HOME, publish_checkpoint, save_snapshot
 from run import exclusive
 from scenes import load_scenes
+
+
+TRAINING_REVISION = 2
 
 
 def report_file(path):
@@ -126,6 +130,11 @@ class Trainer:
             self.counts.update(saved["counts"])
             if self.counts["generation"] != saved["generation"]:
                 raise ValueError("Invalid neural training checkpoint")
+        if self.counts["revision"] != TRAINING_REVISION:
+            self.counts["revision"] = TRAINING_REVISION
+            self.counts["revision_start"] = self.counts["generation"] + 1
+        self.examples = Examples()
+        self.seeded = False
         self.data = ReplayData(home / "neural-replays.json")
         self.context = None
         self.rollouts = Rollouts(fields, workers)
@@ -136,6 +145,8 @@ class Trainer:
         assessment = report_file(self.root / "assessment.json")
         status = {k: c[k] for k in ("generation", "steps", "episodes", "updates", "imitation", "teacher")}
         status.update(version=1, pid=os.getpid(), updated=time_ns() // 1_000_000,
+                      trainingRevision=c["revision"], revisionStart=c["revision_start"],
+                      demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
                       timing=self.timing, gpuPractice=metrics(c, self.practice),
                       phase=phase, device=self.device, rate=self.rate, validation=self.validation,
                       champion=self.champion, assessment=assessment or None,
@@ -166,6 +177,21 @@ class Trainer:
             # Twelve rotating sparring partners. Passed champions live separately.
             save_tensors(self.root / "opponents" / f"{(gen // 25) % 12}.pt", state)
 
+    def rehearse(self):
+        initial = self.counts["calibrated"] != TRAINING_REVISION
+        # Refill a small in-memory sample on resume. The calibration itself
+        # happens only once per revision and resumes the same Adam state.
+        attempts = 360 if initial else 60
+        for _ in range(1 if self.seeded else attempts):
+            self.check()
+            if self.examples.attempt(self.context[0]):
+                self.counts["demonstrated"] += 1
+        self.seeded = True
+        if initial and self.examples.count >= 512:
+            steps = calibrate(self.agent, self.optimizer, self.examples, self.device, self.check)
+            self.counts.update(calibration_updates=steps, updates=steps)
+            self.counts["calibrated"] = TRAINING_REVISION
+
     def generation(self):
         self.check()
         started = perf_counter()
@@ -177,6 +203,7 @@ class Trainer:
             self.counts["warmed"] = 1
         if self.context is None or gen % 10 == 0:
             self.context = frozen_teacher(), historical(self.root, self.rng)
+        self.rehearse()
         file = self.home / "replay-scenes.json"
         stamp = file.stat().st_mtime_ns if file.exists() else 0
         if self.stamp != stamp:
@@ -217,7 +244,8 @@ class Trainer:
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
-                                   gen, self.device, lambda: None, practice=examples, gradients=self.gradients)
+                                   gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
+                                   examples=self.examples)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)

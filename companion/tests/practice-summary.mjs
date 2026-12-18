@@ -242,6 +242,41 @@ test("invalid neural snapshots and incomplete tests cannot claim a passing chall
     assert.equal(sample(invalid), null);
 });
 
+test("the last completed skill assessment retains paired counts across modes and training revisions", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const scores = [1, 2, 3].map(size => ({ size, before: size, after: 5 - size, trials: 5 + size }));
+  const checks = scores.map(({ size, ...score }) => ({
+    size, skills: { aerial: { ...score, private: "secret" }, ground: { ...score, trials: 1 }, secret: score },
+  })).reverse();
+  const archive = { ...neuralReport.assessment, generation: 8, checks, passed: false };
+  const sample = (assessment, fields = {}) => {
+    write("neural/status.json", { version: 1, ...neuralReport, pid: 83, trainingRevision: 2, revisionStart: 9, demonstrated: 27,
+      assessment, ...fields });
+    return practiceReader(root, () => true)().neural;
+  };
+  write("neural/last-result.json", archive);
+  const expected = { generation: 8, skills: [{ name: "aerial", before: 6, after: 9, trials: 21, byMode: scores }] };
+  const done = sample(archive);
+  assert.equal(done.trainingRevision, 2);
+  assert.equal(done.demonstrated, 27);
+  assert.equal(done.revisionStart, 9);
+  assert.deepEqual(done.lastSkills, expected);
+  assert.equal(done.previous, undefined);
+  const ongoing = { ...archive, generation: 10, completed: 8, total: 27 };
+  assert.deepEqual(sample(ongoing).lastSkills, expected);
+  assert.deepEqual(sample(ongoing).previous, { generation: 8, passed: false });
+  assert.deepEqual(sample(null).lastSkills, expected);
+  const invalid = sample(archive, { trainingRevision: 1.5, revisionStart: 17 });
+  assert.equal(invalid.trainingRevision, undefined);
+  assert.equal(invalid.revisionStart, undefined);
+  for (const change of [{ checks: [checks[0], checks[0], checks[1]] }, { checks: checks.slice(1) },
+    { skillTotal: 24, skillTrials: 16 }, { generation: 15 }, { checks: null }]) {
+    write("neural/last-result.json", { ...archive, ...change });
+    assert.equal(sample(ongoing).lastSkills, undefined);
+  }
+});
+
 test("continuous training requires both receipts to identify the same active learner", (t) => {
   const { root, folder, write } = setup(t);
   let running = true;

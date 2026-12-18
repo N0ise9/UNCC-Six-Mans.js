@@ -1,5 +1,5 @@
 """Normalized controller observations shared by offline and LAN inference."""
-from math import cos, sin
+from math import atan2, cos, hypot, pi, sin
 
 import numpy as np
 
@@ -8,9 +8,71 @@ from arena import Controls, Frame
 CHANNELS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handbrake")
 # Score, clock, kickoff, roster, flip availability, ball, six cars and the
 # nearest small and large pad. Masks distinguish unknowns from observed zeros.
-WIDTH = 9 + 10 + 6 * 19 + 8
+LEGACY_WIDTH = 9 + 10 + 6 * 19 + 8
+WIDTH = LEGACY_WIDTH + 24
 INPUTS = 2 * WIDTH
-VERSION = 1
+VERSION = 2
+
+
+def expand_inputs(matrix):
+    """Preserve both time slices when upgrading an existing input projection."""
+    if matrix.shape != (256, LEGACY_WIDTH * 2):
+        raise ValueError("Invalid legacy input layer")
+    result = np.zeros((256, INPUTS), dtype=matrix.dtype)
+    result[:, :LEGACY_WIDTH] = matrix[:, :LEGACY_WIDTH]
+    result[:, WIDTH:WIDTH + LEGACY_WIDTH] = matrix[:, LEGACY_WIDTH:]
+    return result
+
+
+def mechanics(frame, mates, rivals):
+    """Signed angles in the car's frame. All estimates use this observation alone."""
+    car = frame.me
+    d = car.direction
+    x, y, _ = car.pos
+    bx, by, z = frame.ball
+    vx, vy, _ = frame.velocity
+    fx, fy = cos(car.yaw), sin(car.yaw)
+    forward = fx * car.vel[0] + fy * car.vel[1]
+    lateral = fx * car.vel[1] - fy * car.vel[0]
+    wx, wy, wz = car.angular
+    gap = hypot(bx - x, by - y)
+
+    def angle(dx, dy):
+        if hypot(dx, dy) < 1:
+            return 0.
+        cross = fx * dy - fy * dx
+        return atan2(0. if abs(cross) < 1e-4 else cross, fx * dx + fy * dy)
+
+    def clip(v):
+        return max(-1., min(1., v))
+
+    # Estimate horizontal lead and a point behind the projected contact
+    # along the shooting lane. Close-range precision matters at high speeds.
+    pace = max(800., forward + min(800., 400 + 10 * car.boost))
+    t = min(1.4, max(0., gap - 120) / pace)
+    tx, ty = bx + vx * t, by + vy * t
+    t = min(1.4, max(0., hypot(tx - x, ty - y) - 120) / pace)
+    tx = min(3940., max(-3940., bx + vx * t))
+    ty = min(4980., max(-4980., by + vy * t))
+    gx, gy = -tx, 5120 * d - ty
+    offset = min(700., .20 * hypot(tx - x, ty - y)) / max(1., hypot(gx, gy))
+    direct = angle(bx - x, by - y)
+    lead = angle(tx - x, ty - y)
+    shot = angle(tx - x - gx * offset, ty - y - gy * offset)
+    home = angle(-x, -d * 4600 - y)
+    def nearest(cars):
+        return min((hypot(c.pos[0] - bx, c.pos[1] - by)
+                    for c in cars if not c.demolished), default=11000.)
+
+    return (direct / pi, clip(4 * direct), clip(4 * lead), clip(4 * shot),
+            clip(5 * lead - .26 * wz), clip(5 * shot - .26 * wz),
+            clip(gap / 1600), clip((gap - 180) / 500), t / 1.4, clip((z - 100) / 350),
+            forward / 2300, lateral / 2300, angle(*car.vel[:2]) / pi,
+            car.pitch * 2 / pi, car.roll / pi, (wx * fy - wy * fx) / 6,
+            (-(wx * fx + wy * fy) * cos(car.pitch) - wz * sin(car.pitch)) / 6,
+            clip((nearest(mates) - gap) / 1200), clip((nearest(rivals) - gap) / 1200),
+            clip(d * (by - y) / 1500), home / pi, clip(3 * home),
+            clip((ty - y) * d / 1000), clip((fx * gx + fy * gy) / max(1., hypot(gx, gy))))
 
 
 def observe(frame: Frame):
@@ -57,6 +119,7 @@ def observe(frame: Frame):
             data.extend((d * (pad[0]-me.pos[0])/5200, d * (pad[1]-me.pos[1])/5200, pad[3]/10, 1))
         else:
             data.extend((0, 0, 0, 0))
+    data.extend(mechanics(frame, mates, rivals))
     return np.asarray(data, dtype=np.float32)
 
 

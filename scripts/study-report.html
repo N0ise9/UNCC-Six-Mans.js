@@ -182,7 +182,8 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralTotals>div{overflow-wrap:anywhere}
 #aiNeuralTotals dd{font-weight:650;font-size:23px}
 #aiNeuralTotals small{display:block}
-#aiNeuralPrevious{display:block;margin-top:10px}
+#aiNeuralPrevious,#aiNeuralRevision{display:block;margin-top:8px}
+#aiNeuralRevision b{color:var(--violet)}
 #aiNeuralTiming,#aiGPUPractice{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
 #aiNeuralTiming .row,#aiGPUPractice .row{gap:3px 14px;font-size:14px}
 #aiNeuralTiming .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
@@ -192,7 +193,12 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiGPUPractice .inline{gap:3px 16px;font-size:13px;margin:5px 0}
 #aiGPUPractice small{display:block}
 #aiNeuralStats{display:grid;grid-template-columns:1fr 1fr;gap:12px 24px}
+#aiNeuralStats:has(#aiNeuralAssessed:not([hidden])){grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
 #aiNeuralStats h3{font-size:15px;margin-bottom:6px}
+#aiNeuralAssessed .row{gap:4px;margin-bottom:6px}
+#aiNeuralAssessed .row h3{margin-bottom:0}
+#aiNeuralSkillMode{font-size:12px;min-height:30px;padding:3px 7px}
+#aiNeuralStats small{display:block;margin-top:6px}
 #aiNeuralStats table{width:100%;border-collapse:collapse;font-size:13px;text-align:right}
 #aiNeuralStats th,#aiNeuralStats td{border-top:1px solid var(--line);padding:5px 2px}
 #aiNeuralStats th{font-weight:500;color:var(--muted)}
@@ -200,7 +206,6 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralModes .paired tbody tr:nth-child(even){color:var(--muted)}
 #aiNeuralModes .paired tbody tr:nth-child(even)>*{border:0;padding-top:0}
 #aiNeuralModes .paired tbody tr:nth-child(odd) th{color:var(--violet);font-weight:600}
-#aiNeuralMatchNote{display:block;margin-top:6px}
 @media(max-width:840px){
   #aiNeuralTotals{grid-template-columns:repeat(2,minmax(0,1fr))}
   #aiNeuralTotals small{font-size:12px}
@@ -425,6 +430,7 @@ footer{margin:20px 3px;max-width:1030px}
       </div>
       <p id="aiNeuralHelp" hidden></p>
       <dl id="aiNeuralTotals"></dl>
+      <small id="aiNeuralRevision" hidden></small>
       <small id="aiNeuralPrevious" hidden></small>
       <details id="aiNeuralDetails" hidden>
         <summary>Training time, skills, replay examples and offline tests</summary>
@@ -433,9 +439,22 @@ footer{margin:20px 3px;max-width:1030px}
         <p>Neural control requires match and skill checks in 1v1, 2v2 and 3v3. Norm checks for approved updates between plays. The rule-based driver handles uneven teams, larger modes and unavailable models.</p>
         <p id="aiNeuralSources"></p>
         <div id="aiNeuralStats">
-          <div><h3>Practice skills</h3><div id="aiNeuralSkills"></div></div>
+          <div id="aiNeuralAssessed" hidden>
+            <div class="row">
+              <h3 id="aiNeuralAssessedTitle"></h3>
+              <select id="aiNeuralSkillMode" aria-label="Skill assessment mode">
+                <option value="0">All modes</option><option value="1">1v1</option>
+                <option value="2">2v2</option><option value="3">3v3</option>
+              </select>
+            </div>
+            <div id="aiNeuralSkillScores"></div>
+            <small>Successful attempts in the last independent assessment. Both controllers faced the same starting situations.</small>
+          </div>
           <div><h3 id="aiNeuralTest"></h3><div id="aiNeuralModes"></div>
             <small id="aiNeuralMatchNote"></small>
+          </div>
+          <div><h3>Exploratory training</h3><div id="aiNeuralSkills"></div>
+            <small>Practice attempts vary in difficulty. They train the challenger and do not count toward approval.</small>
           </div>
         </div>
       </details>
@@ -1132,6 +1151,35 @@ footer{margin:20px 3px;max-width:1030px}
       'This trainer runs on the CPU.';
     box.append(title,bar,legend,el('small',summary+device));
   }
+  const skillNames={ground:'Ground',aerial:'Aerial',wall:'Wall',recovery:'Recovery',defense:'Defense',kickoff:'Kickoff'};
+  function showAssessedSkills(n){
+    const latest=n?.lastSkills,box=$('aiNeuralAssessed'),scores=list('aiNeuralSkillScores');
+    box.hidden=!latest?.skills?.length;
+    if(box.hidden)return;
+    $('aiNeuralAssessedTitle').textContent='Skill check · Gen '+fmt(latest.generation);
+    const size=Number($('aiNeuralSkillMode').value);
+    aiTable(scores,['Skill','Baseline','Challenger','Change'],latest.skills.map(skill=>{
+      const {before,after,trials}=size?skill.byMode.find(mode=>mode.size===size):skill;
+      const hits=count=>fmt(count)+' / '+fmt(trials);
+      return [skillNames[skill.name],hits(before),hits(after),signed(after-before)];
+    }));
+    for(const row of scores.firstChild.tBodies[0].rows){
+      const change=row.lastChild;
+      change.className=change.textContent.startsWith('+')?'mint':change.textContent.startsWith('-')?'amber':'';
+    }
+  }
+  $('aiNeuralSkillMode').onchange=()=>showAssessedSkills(practiceSnapshot?.practice?.neural);
+  function showTrainingRevision(n){
+    const line=list('aiNeuralRevision');
+    line.hidden=!number(n?.trainingRevision)&&!number(n?.revisionStart);
+    if(line.hidden)return;
+    const version=number(n.trainingRevision)?' v'+fmt(n.trainingRevision):'';
+    line.append(el('b','Training rules'+version));
+    if(!n.revisionStart)return;
+    line.append(' · Starting with Gen '+fmt(n.revisionStart));
+    const result=n.lastSkills?.generation??n.previous?.generation??n.assessment?.generation;
+    if(result<n.revisionStart)line.append(' · Gen '+fmt(result)+' used earlier rules.');
+  }
   function showNeural(n){
     const totals=list('aiNeuralTotals'),status=$('aiNeuralStatus');
     const phases={warming:'Warming up',learning:'Learning',testing:'Testing',paused:'Paused',waiting:'Waiting',error:'Trainer error'};
@@ -1146,6 +1194,8 @@ footer{margin:20px 3px;max-width:1030px}
     help.textContent=help.hidden?'':n?'Check training.log for the neural trainer error.':
       'Start Norm Practice launches both trainers when installed. If the first neural report never appears, check the neural setup and training.log.';
     $('aiNeuralDetails').hidden=!n;
+    showTrainingRevision(n);
+    showAssessedSkills(n);
     showNeuralTiming(n);
     showGPUPractice(n);
     const previous=$('aiNeuralPrevious');
@@ -1169,11 +1219,11 @@ footer{margin:20px 3px;max-width:1030px}
         drills?'Match checks complete':trials||matches||'Match and skill checks',!test||pending?'':test.passed?'mint':'amber'));
     $('aiNeuralSources').textContent='The challenger learns from simulated outcomes using PPO. It has sampled '+
       fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' examples from Norm’s driver. '+
+      (number(n.demonstrated)?'It has collected '+fmt(n.demonstrated)+' successful simulated demonstrations. ':'')+
       fmt(n.clips)+' clips are available for training. Input agreement measures how often the challenger matches recorded controller inputs in held-back clips. Unrecorded inputs are excluded.';
     const skills=list('aiNeuralSkills'),modes=list('aiNeuralModes');
-    const names={ground:'Ground',aerial:'Aerial',wall:'Wall',recovery:'Recovery',defense:'Defense',kickoff:'Kickoff'};
     if(n.skills.length)aiTable(skills,['Skill','Successes','Attempts','Rate'],
-      n.skills.map(s=>[names[s.name],fmt(s.successes),fmt(s.attempts),pc(s.successes,s.attempts)]));
+      n.skills.map(s=>[skillNames[s.name],fmt(s.successes),fmt(s.attempts),pc(s.successes,s.attempts)]));
     else skills.append(el('small','Waiting for skill attempts.'));
     $('aiNeuralTest').textContent=['Offline test',test&&'Gen '+fmt(test.generation),
       drills?'Match checks complete':matches,trials].filter(Boolean).join(' · ');

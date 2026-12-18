@@ -43,6 +43,9 @@ class TrainingTests(TestCase):
         self.assertEqual([a.size for a in trainer.rollouts.local.arenas], [1, 2, 3])
         self.assertFalse(torch.equal(original, trainer.agent.actor.weight))
         self.assertEqual(trainer.counts["steps"], 72)
+        self.assertEqual(trainer.counts["calibration_updates"], 180)
+        status = json.loads((self.root / "status.json").read_bytes())
+        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (2, 1))
         self.assertGreater(trainer.counts["updates"], 0)
         self.assertTrue((self.root / "candidate.pt").exists())
         self.assertFalse((self.root / "approved.npz").exists())
@@ -59,6 +62,7 @@ class TrainingTests(TestCase):
             self.assertTrue(torch.equal(old["exp_avg"], new["exp_avg"]))
         resumed.generation()
         self.assertEqual(resumed.counts["steps"], 108)
+        self.assertEqual(resumed.counts["calibration_updates"], 180)
 
     def test_persistent_workers_resume_and_keep_one_optimizer(self):
         trainer = Trainer(self.home, "cpu", lambda: False, fields=6, horizon=10, workers=2)

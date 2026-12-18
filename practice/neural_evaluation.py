@@ -61,7 +61,7 @@ def _checkpoint(path):
             or not torch.equal(agent.prior, record["agent"]["prior"])):
         raise ValueError("Invalid neural controller format")
     agent.load_state_dict(record["agent"], strict=True)
-    return {"version": 1, "agent": agent.state_dict(), "generation": record["generation"]}, NeuralTeam(agent.eval())
+    return {"version": record["version"], "agent": agent.state_dict(), "generation": record["generation"]}, NeuralTeam(agent.eval())
 
 
 def _starts(home, generation):

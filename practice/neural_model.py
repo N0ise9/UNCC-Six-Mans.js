@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from neural_features import INPUTS, VERSION, commands, observe
+from neural_features import INPUTS, VERSION, commands, expand_inputs, observe
 from policy import publish_checkpoint
 
 
@@ -85,8 +85,23 @@ def load_tensors(path: Path):
     if not 0 < path.stat().st_size < 32_000_000:
         raise ValueError("Invalid neural checkpoint size")
     record = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(record, dict) or record.get("version") != VERSION:
+    if not isinstance(record, dict) or type(record.get("version")) is not int or record["version"] not in (1, VERSION):
         raise ValueError("Unrecognized neural checkpoint")
+    if record["version"] == 1:
+        # The original weights and Adam moments stay in their original
+        # columns. Only the new local measurements start with zero weights.
+        def extend(t):
+            return torch.from_numpy(expand_inputs(t.numpy()))
+        key = "trunk.0.weight"
+        record["agent"][key] = extend(record["agent"][key])
+        if "optimizer" in record:
+            optimizer = record["optimizer"]
+            first = optimizer["param_groups"][0]["params"][0]
+            state = optimizer["state"].get(first, {})
+            for name in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+                if name in state:
+                    state[name] = extend(state[name])
+        record["version"] = VERSION
     for t in record["agent"].values():
         if not torch.isfinite(t).all():
             raise ValueError("Invalid learned weights")

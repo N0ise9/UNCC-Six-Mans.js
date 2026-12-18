@@ -8,7 +8,7 @@ from zipfile import ZIP_STORED, ZipFile
 
 import numpy as np
 
-from neural_features import INPUTS, VERSION, commands, observe
+from neural_features import INPUTS, LEGACY_WIDTH, VERSION, commands, expand_inputs, observe
 
 
 # Match neural_model.Agent, including unused training heads. No unrecognized
@@ -31,6 +31,8 @@ def load_approved(path):
         if sorted(archive.namelist()) != sorted(key + ".npy" for key in SHAPES):
             raise ValueError("Invalid controller tensors")
         for key, shape in SHAPES.items():
+            if key == "trunk.0.weight" and int(weights["version"]) == 1:
+                shape = (256, 2 * LEGACY_WIDTH)
             dtype = np.dtype(np.float32 if shape else np.int64)
             size = prod(shape) * dtype.itemsize
             member = archive.getinfo(key + ".npy")
@@ -49,8 +51,11 @@ def load_approved(path):
                 raise ValueError("Nonfinite controller tensor")
             weights[key] = tensor
     generation = int(weights.pop("generation"))
-    if int(weights.pop("version")) != VERSION or not 1 <= generation < 2**53:
+    version = int(weights.pop("version"))
+    if version not in (1, VERSION) or not 1 <= generation < 2**53:
         raise ValueError("Invalid controller version")
+    if version == 1:
+        weights["trunk.0.weight"] = expand_inputs(weights["trunk.0.weight"])
     return generation, weights
 
 

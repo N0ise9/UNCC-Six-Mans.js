@@ -104,6 +104,17 @@ function fixture(before, after, fastRevision) {
               batches: 48, batchSize: 262144, horizonMs: 1450, elapsedMs: 261.7 } }),
             ...(revision === 9 && { gpuPractice: { active: true, branches: 0, batches: 0, elapsedMs: 0 } }),
             ...(revision === 10 && { previous: { generation: 8, passed: false } }),
+            ...(revision >= 6 && {
+              trainingRevision: revision >= 10 ? 2 : 1, revisionStart: revision >= 10 ? 9 : 1,
+              lastSkills: {
+                generation: revision >= 10 ? 8 : 6,
+                skills: ["ground", "aerial", "wall", "recovery", "defense", "kickoff"].map((name, i) => {
+                  const delta = 1 - i % 3;
+                  return { name, before: 6, after: 6 + 3 * delta, trials: 21, byMode: [1, 2, 3].map(size =>
+                    ({ size, before: size, after: size + delta, trials: 5 + size })) };
+                }),
+              },
+            }),
             skills: ["ground", "aerial", "wall", "recovery", "defense", "kickoff"].map((name, i) => ({
               name, attempts: i * 4, successes: i * 3,
             })),
@@ -401,6 +412,12 @@ async function verify(firstVisit) {
         byId("aiNeuralLive").textContent.includes("unconfirmed") && byId("aiNeuralHandoff").textContent.includes("next driver spawn"),
         "Older driver claimed approved controller or missed spawn guidance");
       check(byId("aiNeuralSkills").querySelectorAll("tbody tr").length === 6, "Missing skill results");
+      check(visible("aiNeuralAssessed") && byId("aiNeuralAssessedTitle").textContent.includes("Gen 6"),
+        "Missing completed skill assessment");
+      const skillRow = () => [...byId("aiNeuralSkillScores").querySelector("tbody tr").cells].map(cell => cell.textContent).join("|");
+      check(skillRow() === "Ground|6 / 21|9 / 21|+3", "Wrong pooled success counts");
+      change("aiNeuralSkillMode", "2");
+      check(skillRow() === "Ground|2 / 7|3 / 7|+1", "Wrong skill counts for doubles");
       check(byId("aiNeuralSkills").querySelector("tbody tr td:last-child").textContent === "—",
         "No attempts must not imply zero success");
       check(!visible("aiContinuous") && !byId("aiReplayDrills"), "Stale replay training indicators");
@@ -429,6 +446,10 @@ async function verify(firstVisit) {
         "Skill assessment progress missing on mobile");
       check(visible("aiNeuralPrevious") && byId("aiNeuralPrevious").textContent.includes("Gen 8 did not pass"),
         "Last decision disappeared during the next assessment");
+      check(byId("aiNeuralRevision").textContent.includes("Training rules v2 · Starting with Gen 9") &&
+        byId("aiNeuralRevision").textContent.includes("Gen 8 used earlier rules."), "Previous skill scores credited to new rules");
+      check(byId("aiNeuralAssessedTitle").textContent.includes("Gen 8") && byId("aiNeuralSkillMode").value === "2" &&
+        skillRow() === "Ground|2 / 7|3 / 7|+1", "New assessment reset the last skill mode");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 6"), "Pausing training hid the live neural model");
       check(visible("aiContinuous") && byId("aiBatch").textContent.includes("Waiting for next training report"),
         "Continuous mode appeared stopped between generations");
@@ -505,6 +526,7 @@ async function verify(firstVisit) {
       check(byId("aiNeuralTotals").textContent.includes("73%") &&
         byId("aiNeuralTotals").textContent.includes("Did not pass"), "Failed assessment or input agreement missing");
       byId("aiNeuralDetails").open = true;
+      check(!visible("aiNeuralAssessed") && !visible("aiNeuralRevision"), "Legacy report invented independent skill checks");
       check(byId("aiNeuralTiming").textContent.includes("1 simulation worker") &&
         byId("aiNeuralTiming").textContent.includes("Model update and validation took the most time") &&
         !byId("aiNeuralTiming").textContent.includes("GPU"), "CPU duration reported GPU training");
@@ -526,6 +548,11 @@ async function verify(firstVisit) {
       await pause(1200);
       check(window.polls === 1 && window.fixtureRevision === 5, "Did not use a lightweight one-second poll");
       const neuralModes = byId("aiNeuralModes").querySelectorAll("tbody tr");
+      check(visible("aiNeuralAssessed") && byId("aiNeuralStats").textContent.includes("Exploratory training") &&
+        byId("aiNeuralSkillScores").querySelectorAll("tbody tr").length === 6, "Combined practice and independent trials");
+      check(byId("aiNeuralSkillScores").querySelector("tbody tr:nth-child(3) td:last-child").textContent === "-3",
+        "Skill regressions were hidden");
+      check(!byId("aiNeuralRevision").textContent.includes("used earlier rules"), "Current assessment marked as older");
       const timing = byId("aiNeuralTiming");
       check(timing.textContent.includes("Gen 6 took 2 s") && timing.textContent.includes("230 ms") &&
         timing.textContent.includes("70 ms") && timing.textContent.includes("CPU simulation and decisions took the most time"),

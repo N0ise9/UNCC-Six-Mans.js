@@ -215,9 +215,31 @@ function neuralAssessment(test, generation) {
   return result;
 }
 
+function assessedSkills(checks) {
+  if (!Array.isArray(checks) || checks.length !== sizes.length) return [];
+  const modes = sizes.map((size) => checks.find((row) => row?.size === size)?.skills);
+  if (!modes.every(record)) return [];
+  const skills = [];
+  for (const name of neuralSkills) {
+    const rows = modes.map((mode) => mode[name]);
+    // Never present totals for fewer than three modes as an all-mode result.
+    if (!rows.every((row) => valid(row?.trials) && row.trials > 0 && valid(row.before) && valid(row.after) &&
+        row.before <= row.trials && row.after <= row.trials)) continue;
+    const totals = { before: 0, after: 0, trials: 0 };
+    const byMode = rows.map((row, i) => {
+      for (const key of Object.keys(totals)) totals[key] += row[key];
+      return { size: sizes[i], before: row.before, after: row.after, trials: row.trials };
+    });
+    if (valid(totals.trials)) skills.push({ name, ...totals, byMode });
+  }
+  return skills;
+}
+
 function previousAssessment(data) {
   const result = neuralAssessment(data, data.generation);
-  return typeof result?.passed === "boolean" ? { generation: result.generation, passed: result.passed } : null;
+  return typeof result?.passed === "boolean"
+    ? { generation: result.generation, passed: result.passed, skills: assessedSkills(data.checks) }
+    : null;
 }
 
 // This receipt belongs to the LAN driver, independently of the trainer.
@@ -268,10 +290,14 @@ function neural(data) {
       skills.push({ name, attempts: row.attempts, successes: row.successes });
   }
   const timing = neuralTiming(data.timing), gpu = gpuPractice(data.gpuPractice);
+  const { trainingRevision, revisionStart } = data;
   return { pid, metrics: {
     updated, phase, device, rate, ...counts(data, neuralCounters), skills,
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
+    ...(valid(trainingRevision) && trainingRevision > 0 && { trainingRevision }),
+    ...(valid(data.demonstrated) && { demonstrated: data.demonstrated }),
+    ...(valid(revisionStart) && revisionStart > 0 && revisionStart <= generation + 1 && { revisionStart }),
     validation: Number.isFinite(validation) && validation >= 0 && validation <= 1 ? validation : null,
     champion: valid(champion) && champion > 0 && champion <= generation ? champion : null,
     assessment: neuralAssessment(data.assessment, generation),
@@ -390,9 +416,14 @@ export function practiceReader(studyRoot, alive) {
     const progress = read("batch", batch);
     const challenger = read("neural/status", neural);
     const trainer = challenger && { ...challenger.metrics, active: alive(challenger.pid) };
-    if (trainer?.assessment?.passed === null) {
-      const previous = read("neural/last-result", previousAssessment);
-      if (previous && previous.generation < trainer.assessment.generation) trainer.previous = previous;
+    if (trainer) {
+      const completed = read("neural/last-result", previousAssessment);
+      if (completed && completed.generation <= trainer.generation) {
+        const { generation, passed, skills } = completed;
+        if (trainer.assessment?.passed === null && generation < trainer.assessment.generation)
+          trainer.previous = { generation, passed };
+        if (skills.length) trainer.lastSkills = { generation, skills };
+      }
     }
     const pid = readPid("replays.pid");
     const watching = pid !== null && alive(pid);

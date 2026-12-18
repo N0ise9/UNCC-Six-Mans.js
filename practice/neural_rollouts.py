@@ -32,6 +32,23 @@ def partition(fields, workers):
     return [sorted(group) for group in groups]
 
 
+def curriculum(groups):
+    """Allocate each mode across the entire trainer before spawning workers."""
+    lanes = ("fundamentals", "mechanics", "situations", "matches")
+    totals = Counter(size for group in groups for size in group)
+    assigned = Counter()
+    result = []
+    for group in groups:
+        row = []
+        for size in group:
+            # Stagger modes so a worker with one of each runs different drills.
+            index = (assigned[size] + size - 1) % len(lanes)
+            row.append(lanes[index] if totals[size] >= len(lanes) else "mixed")
+            assigned[size] += 1
+        result.append(row)
+    return result
+
+
 def arrays(weights):
     return {key: t.detach().cpu().numpy() for key, t in weights.items()}
 
@@ -42,8 +59,11 @@ def restore(agent, weights):
 
 
 class Fields:
-    def __init__(self, sizes):
-        self.arenas = [Arena(size, Random()) for size in sizes]
+    def __init__(self, sizes, lanes=None):
+        if lanes is None:
+            sizes = list(sizes)
+            lanes = curriculum([sizes])[0]
+        self.arenas = [Arena(size, Random(), lane=lane) for size, lane in zip(sizes, lanes, strict=True)]
 
     def run(self, actor, horizon, levels, context, scenes, check):
         if context is not None:
@@ -66,12 +86,12 @@ class Fields:
         return batch, counts
 
 
-def _worker(channel, sizes, cancelled):
+def _worker(channel, sizes, lanes, cancelled):
     if psutil.WINDOWS:
         psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    fields, actor = Fields(sizes), Agent()
+    fields, actor = Fields(sizes, lanes), Agent()
 
     def check():
         if cancelled.is_set():
@@ -94,16 +114,17 @@ class Rollouts:
     """Each pipe owns a fixed group of fields, including in-progress games."""
     def __init__(self, fields, workers):
         self.groups = partition(fields, workers)
-        self.local = Fields(self.groups[0])
+        self.lanes = curriculum(self.groups)
+        self.local = Fields(self.groups[0], self.lanes[0])
         self.children = []
         self.context = self.scenes = None
         self.process = multiprocessing.get_context("spawn")
         self.cancelled = self.process.Event() if workers > 1 else None
 
     def start(self, check):
-        for group in self.groups[1:]:
+        for group, lanes in zip(self.groups[1:], self.lanes[1:], strict=True):
             channel, remote = self.process.Pipe()
-            child = self.process.Process(target=_worker, args=(remote, group, self.cancelled), daemon=True)
+            child = self.process.Process(target=_worker, args=(remote, group, lanes, self.cancelled), daemon=True)
             child.start()
             remote.close()
             self.children.append((child, channel))

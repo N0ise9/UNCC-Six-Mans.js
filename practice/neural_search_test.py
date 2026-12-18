@@ -140,10 +140,14 @@ class GroundSearchTests(TestCase):
                             rng.normal(size=768).astype(np.float32), np.ones((768, 8), np.int64))
             data.sample.return_value = (x, np.zeros((768, 8), np.int64), rng.normal(size=(768, 9)).astype(np.float32))
             practice = (x[:5], np.zeros((5, 8), np.int64))
+            demos = Mock() if generation == 321 else None
+            if demos:
+                demos.sample.return_value = (x[:384], np.ones((384, 8), np.int64))
             for model, optimizer, capture in zip((eager, fast), optimizers, (None, graph), strict=True):
                 torch.manual_seed(generation)
                 self.assertEqual(learn(model, optimizer, batch, data, Random(), generation, "cuda",
-                                       lambda: None, epochs=2, practice=practice, gradients=capture), (6, 768))
+                                       lambda: None, epochs=2, practice=practice, gradients=capture,
+                                       examples=demos), (6, 768))
             self.assertIsNotNone(graph.graph)
             for regular, accelerated in zip(eager.parameters(), fast.parameters(), strict=True):
                 torch.testing.assert_close(regular, accelerated, atol=1e-6, rtol=1e-5)
