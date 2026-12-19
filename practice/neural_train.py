@@ -43,9 +43,11 @@ from neural_trials import SKILLS
 from policy import HOME, save_snapshot
 from run import exclusive
 from scenes import load_scenes
+from neural_data import _scenes, _snapshot
+from neural_pro_replay import extract, KINDS, ready
 
 
-TRAINING_REVISION = 15
+TRAINING_REVISION = 16
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -154,7 +156,9 @@ class Trainer:
         self.last_report = 0
         self.data = None
         self.library = None
-        self.stamp = None
+        self.stamp = self.pro_stamp = None
+        self.pro_version = -1
+        self.pro_sample = {}
         self.publish("warming")
         self.agent = Agent().to(device)
         self.gradients = CudaGradients(self.agent) if device == "cuda" else None
@@ -213,6 +217,11 @@ class Trainer:
                                  joint=neural_joint.report(c), plays=neural_sequences.report(c),
                                  transfer=neural_transfer.report(c), practiceCheck=self.practice_check,
                                  races=Choices.report(c),
+                                 proReplay={f"{size}_{kind}": {k: c[f"pro_{size}_{kind}_{k}"]
+                                            for k in ("attempts", "stage", "completed")}
+                                            | {"starts": len(getattr(self, "scenes", {}).get("pro", {})
+                                                             .get(size, {}).get(kind, ()))}
+                                            for size in (1, 2, 3) for kind in KINDS},
                                  curriculum=neural_curriculum.report(c),
                                  panel=self.panel)
         save_snapshot(self.root / "status.json", status)
@@ -370,8 +379,23 @@ class Trainer:
         file = self.home / "replay-scenes.json"
         stamp = file.stat().st_mtime_ns if file.exists() else 0
         if self.stamp != stamp:
-            self.scenes = load_scenes(file)
+            self.scenes = load_scenes(file) | {"pro": getattr(self, "scenes", {}).get("pro", {})}
             self.stamp = stamp
+        if gen % 25 == 0 or self.pro_stamp is None:
+            replay = _snapshot(self.home / "neural-replays.json", self.pro_stamp)
+            if replay:
+                self.pro_stamp, data = replay
+                # The existing sampler partitions whole games; never use check clips here.
+                self.pro_sample = extract(data["train"], _scenes)
+                self.pro_version = -1
+        if self.library is not None and self.library.pro_version != self.pro_version:
+            self.pro_version = self.library.pro_version
+            streamed = self.library.pro_starts()
+            self.scenes = self.scenes | {"pro": {
+                size: ready(self.pro_sample.get(size, ()), streamed[size]) for size in (1, 2, 3)}}
+        elif self.library is None and self.pro_version == -1:
+            self.pro_version = 0
+            self.scenes = self.scenes | {"pro": {size: ready(rows, ()) for size, rows in self.pro_sample.items()}}
         champion = self.root / "champion.pt"
         if champion.exists() and self.exported != champion.stat().st_mtime_ns:
             revision = champion.stat().st_mtime_ns

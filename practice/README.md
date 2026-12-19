@@ -16,7 +16,7 @@ Open Rocket League in its [offline mods mode](https://www.epicgames.com/help/c-3
 
 The watcher checks the current game log for the offline mode and controller endpoint before subscribing and again before changing a lineup. A socket connection alone can be misleading. [RLBot can change a join into a match restart](https://github.com/RLBot/core/blob/v5.0.1/RLBotCS/ManagerTools/MatchStarter.cs#L72-L100) if it cannot recognize the running game. When the launcher reports that the game is already open, finish the current game, exit and use the desktop launcher again.
 
-The launcher remembers the folder containing the bot’s existing configuration in `%LOCALAPPDATA%\Norm Practice\bot-home.txt`. It saves only the folder path. If the installation moves, put the new folder on one line in that file or set `NORM_HOME`. See `%LOCALAPPDATA%\Norm Practice\logs` for worker logs.
+The launcher remembers the folder containing the botâ€™s existing configuration in `%LOCALAPPDATA%\Norm Practice\bot-home.txt`. It saves only the folder path. If the installation moves, put the new folder on one line in that file or set `NORM_HOME`. See `%LOCALAPPDATA%\Norm Practice\logs` for worker logs.
 
 ### Watch Norm attempt a drill
 
@@ -31,7 +31,7 @@ The game view uses [RLBot game state](https://wiki.rlbot.org/v5/botmaking/manipu
 
 ### Start and stop training
 
-Use **Practice AI → Stop training** to request a checkpoint and pause Neural Norm, its evaluator, replay sampling and the local study. The current match keeps running. The trainer saves completed generations, optimizer state and replay position. The evaluator saves the candidate, opponents, starting situations and completed tests. An interrupted test can run again.
+Use **Practice AI â†’ Stop training** to request a checkpoint and pause Neural Norm, its evaluator, replay sampling and the local study. The current match keeps running. The trainer saves completed generations, optimizer state and replay position. The evaluator saves the candidate, opponents, starting situations and completed tests. An interrupted test can run again.
 
 **Start training** and the Windows launcher resume neural training and the local study. The training supervisor never starts a second learner for the old driver, even if CUDA or the neural environment is missing. Training needs the neural setup above. The dashboard uses a loopback connection and a per-session token. A standalone HTML copy cannot control training. Neither dashboard button changes the LAN host, Discord bot or Companion.
 
@@ -59,7 +59,7 @@ Only `play` launches an exhibition. It uses Steam by default. Append `--epic` to
 
 Every Norm on LAN uses the neural driver. Each car maintains independent controls and movement history. Norms on the same team share frozen weights and report goals to the dashboard. A self-play goal counts once across the fleet. LAN play leaves the old tactical values and training counts unchanged.
 
-Use `stop-host` to stop watching without changing the match. The [RLBot LAN guide](https://wiki.rlbot.org/v5/miscellaneous/lan-setup/) explains host requirements. Follow [Rocket League’s mod rules](https://www.rocketleague.com/code-of-conduct).
+Use `stop-host` to stop watching without changing the match. The [RLBot LAN guide](https://wiki.rlbot.org/v5/miscellaneous/lan-setup/) explains host requirements. Follow [Rocket Leagueâ€™s mod rules](https://www.rocketleague.com/code-of-conduct).
 
 ### Choosing teams in the study dashboard
 
@@ -113,9 +113,9 @@ For a repeatable shortcut check, run `practice\.local\test311\Scripts\python.exe
 
 The adaptive schedule adjusts practice separately in 1v1, 2v2 and 3v3. After 20 fresh starts per skill and mode, the scheduler compares recent success with a slower moving average. A drop of more than 12 percentage points or repeated losses on previously solved starts earns extra practice. One in three advanced slots uses these priorities. Shuffled rounds and targeted work on possession, passing and boost continue. An exercise with no successes after 90 attempts keeps its rotation while the instructor works on prerequisite examples.
 
-On selected failed drills the learner tries the same physical start again. Opposing and supporting policies stay fixed for the pair and can react to different inputs. A changed start is excluded from paired results. For retention, the trainer saves setup seeds and difficulty with the optimizer. After a delay of at least 50 generations, it can revisit a previously solved setup with new opposition. **Practice AI → Training quality** counts a solution when the car completes the exercise without conceding. The raw drill table counts a mechanical completion even if the team concedes later. Retries and reviews are excluded from fresh attempts and from qualification.
+On selected failed drills the learner tries the same physical start again. Opposing and supporting policies stay fixed for the pair and can react to different inputs. A changed start is excluded from paired results. For retention, the trainer saves setup seeds and difficulty with the optimizer. After a delay of at least 50 generations, it can revisit a previously solved setup with new opposition. **Practice AI â†’ Training quality** counts a solution when the car completes the exercise without conceding. The raw drill table counts a mechanical completion even if the team concedes later. Retries and reviews are excluded from fresh attempts and from qualification.
 
-In **Practice AI → Advanced drills**, choose a category and a team size. Completions and attempts accumulate under the current scoring rules. Each fresh training episode adds one attempt and at most one success. Reviews and immediate retries have separate counters. Each mode adapts its difficulty using roughly 40 recent attempts. On fresh starts 30% of draws resample the full difficulty range, in addition to each exercise's usual mix of targeted and random practice. A falling percentage can reflect harder starts. Use independent match results to judge whether play has improved. Resuming a checkpoint retains the counters and optimizer state.
+In **Practice AI â†’ Advanced drills**, choose a category and a team size. Completions and attempts accumulate under the current scoring rules. Each fresh training episode adds one attempt and at most one success. Reviews and immediate retries have separate counters. Each mode adapts its difficulty using roughly 40 recent attempts. On fresh starts 30% of draws resample the full difficulty range, in addition to each exercise's usual mix of targeted and random practice. A falling percentage can reflect harder starts. Use independent match results to judge whether play has improved. Resuming a checkpoint retains the counters and optimizer state.
 
 The exercises follow the [Rocket League Help mechanics guide](https://www.rocketleague-help.com/mechanics-by-rank). Some cover a particular phase of a longer play.
 
@@ -130,7 +130,7 @@ The trainer proposes timed control sequences for advanced drills, including all 
 
 In each mode, 15% of starts on the situation fields mix in plays such as a rising ball, a ball rolling up the wall, a low ball or a defensive read. Norm plays for a good match outcome without being told which move to use. The replay library and full match fields continue separately. In parallel, the instructor tries a ground approach and a jump or climb against moving defenders. It repeats the comparison with only the ball velocity changed. Clear successes can become examples of when to leave the ground or stay low.
 
-**Practice AI → Training quality** separates these instructor comparisons from Norm's own attempts. Aerial and side-wall counts come from full simulated matches. They count at most one high touch per jump or climb. The extra reward requires a clean forward touch followed by progress or a scoring threat, or a goal. Jumping or climbing alone earns none of that bonus.
+**Practice AI â†’ Training quality** separates these instructor comparisons from Norm's own attempts. Aerial and side-wall counts come from full simulated matches. They count at most one high touch per jump or climb. The extra reward requires a clean forward touch followed by progress or a scoring threat, or a goal. Jumping or climbing alone earns none of that bonus.
 
 The same section compares the candidate with and without instructions on 120 fixed pairs across six skills in doubles and standard. Aerial and wall tests start on the floor. The evaluation worker checks at startup and after full evaluations, with at least 1,000 generations between reports. These fixtures stay out of training and qualification. To compare a candidate with a saved export, run `practice/.local/test311/Scripts/python.exe practice/neural_transfer_probe.py --skills aerial wall joint_pass powerslide ground_dribble air_dribble --pairs 10` and append `--previous` followed by the older `.npz` path.
 
@@ -246,11 +246,11 @@ Each mode qualifies independently after the complete assessment. The incumbent s
 
 Under approval rules v4, a win earns one point and a draw earns half a point. The candidate must gain points overall and at least tie the incumbent head-to-head. Against each scripted opponent it can give up at most two points per 32 games. Its overall goal difference per game can fall by at most 0.25.
 
-Each starting situation contributes one comparison across both colors and all opponents. The one-sided paired sign test excludes tied starts. A result of p ≤ 0.02 clears the match evidence requirement immediately. If the candidate meets the match safeguards and 0.02 < p ≤ 0.20, it gets one confirmation round of 16 fresh starts (160 games) in that mode. It must gain points in the new round, meet the safeguards across both rounds and achieve a combined p ≤ 0.03. Splitting the 5% threshold between these two tests limits the risk of a false positive for a single assessment in one mode. That limit does not apply across generations.
+Each starting situation contributes one comparison across both colors and all opponents. The one-sided paired sign test excludes tied starts. A result of p â‰¤ 0.02 clears the match evidence requirement immediately. If the candidate meets the match safeguards and 0.02 < p â‰¤ 0.20, it gets one confirmation round of 16 fresh starts (160 games) in that mode. It must gain points in the new round, meet the safeguards across both rounds and achieve a combined p â‰¤ 0.03. Splitting the 5% threshold between these two tests limits the risk of a false positive for a single assessment in one mode. That limit does not apply across generations.
 
 For each skill, both controllers get 32 attempts from identical setups. A net loss of more than two successes triggers another 32 paired attempts for that skill. If losses across skills add up to more than six, every declining skill gets a retest. The final check combines both rounds, scales each deficit to 32 attempts and applies the same limits. Improvements in other skills cannot cancel a deficit.
 
-The dashboard shows extra matches and skill retests as they run. Under **Practice AI → Approval decisions**, the most recent completed assessment shows the change in match points for each mode, improved, worse and tied starts, any allowed declines, and what held a candidate back. Match tables cover the initial games. The approval decision uses all scheduled evidence.
+The dashboard shows extra matches and skill retests as they run. Under **Practice AI â†’ Approval decisions**, the most recent completed assessment shows the change in match points for each mode, improved, worse and tied starts, any allowed declines, and what held a candidate back. Match tables cover the initial games. The approval decision uses all scheduled evidence.
 
 The local `neural` directory contains the resumable `training.pt`, rotating opponents, assessment progress, the latest completed result and passing models with their test records. The atomic `mode-champions.json` index identifies the approved generation and receipt digest for each mode. After checking the assessment and archived weights, the trainer atomically publishes `approved-1.v6.npz`, `approved-2.v6.npz` or `approved-3.v6.npz` with the team size embedded. A global `approved.v6.npz` can cover a missing per-mode file. Running drivers can finish with their existing exports. A newly launched driver prefers version 6 and can fall back to version 5, version 4 or original exports. When humans are playing, the driver checks for a compatible model at spawn, at play boundaries and when team sizes change. All cars share the selection for that play. No training runtime loads in the game process.
 
@@ -265,3 +265,25 @@ Held-out replay timing uses the model's own previous button predictions alongsid
 ### Storage
 
 Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. If this folder is a Windows directory junction, practice writes to its physical target. Run `npm run practice -- status` to see the storage location. The study dashboard and its separate replay study stay under `%LOCALAPPDATA%\Norm Replay Study`.
+
+### Pro replay outcome chains
+
+Some situation rollouts start just before a contested first touch or defensive recovery
+in a verified pro replay. The extractor uses consecutive physical samples and rejects
+ambiguous impacts, missing follow-through, and passive landings. The original trajectory
+is evidence for selecting a start, not a ghost driver or a prediction shown to Norm.
+Both teams react in RocketSim. A contested touch alone earns nothing: Norm must make a
+clean touch, avoid a turnover, establish possession for his side, then actively make the
+next play. A recovery requires getting back to cover, landing under control and moving
+on from it. A small progress reward requires sustained active control; only the completed chain
+is counted as success. The terminal reward is bounded and separate from match shaping,
+which is unchanged for other lanes. No specific flip, aerial or button sequence is required.
+
+The trainer uses the existing whole-match training split. A bounded pool grows as
+verified pro examples arrive from the replay stream, at most one per kind from a match.
+A bucket needs at least four distinct starts before it displaces regular situations. On these starts the trainer reports attempts,
+first stages and complete chains separately. Evaluate uncued transfer independently with
+`neural_pro_replay_probe.py --clips <frozen-split-file> --checkpoint <checkpoint.pt>`.
+Use the same frozen snapshot and opponents for comparisons. It reads only held-out clips
+and runs the policy and an idle-actor control on the same starts. A zero-start row is
+missing coverage, not failure. This probe does not change the match approval criteria.

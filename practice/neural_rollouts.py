@@ -181,7 +181,8 @@ class Fields:
             self.scenes = scenes
 
         def reset(arena):
-            arena.reset(self.teacher, self.scenes[arena.size], self.opponents, levels)
+            arena.reset(self.teacher, self.scenes[arena.size], self.opponents, levels,
+                        pro_cases=self.scenes.get('pro', {}).get(arena.size, ()))
 
         for arena in self.arenas:
             if arena.frame is None:

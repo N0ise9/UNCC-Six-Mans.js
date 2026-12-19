@@ -16,6 +16,7 @@ import neural_joint
 import neural_league
 import neural_pressure
 import neural_races
+import neural_pro_replay
 import neural_sequences
 import neural_tactics
 import neural_transfer
@@ -359,7 +360,7 @@ class Arena:
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
 
-    def reset(self, weights, scenes, opponents, levels):
+    def reset(self, weights, scenes, opponents, levels, *, pro_cases=(), pro_case=None):
         rng = self.rng
         self.slot = rng.randrange(2 * self.size)
         self.team = self.slot % 2
@@ -367,6 +368,7 @@ class Arena:
             self.slot = self.team  # full teams always run in simulator slot order
         self.skill = self.exercise = self.drill = None
         self.joint = None
+        self.pro = None
         self.succeeded = False
         self.scores = (0, 0)
         self.ticks = 0
@@ -380,10 +382,17 @@ class Arena:
         # Dedicated fields keep the 300-second games from taking over the
         # five-second drills. Small configurations approximate by duration.
         mixed = self.lane == "mixed"
-        practicing = self.lane in ("fundamentals", "mechanics") or (mixed and roll < .78)
+        practicing = pro_case is None and (self.lane in ("fundamentals", "mechanics") or (mixed and roll < .78))
         self.adaptive = practicing and "curriculum" in levels
         paired = None
-        if practicing:
+        if pro_case is not None or (self.lane == "situations" and pro_cases and .63 <= roll < .71):
+            # The pro's future and inputs are never part of the observation.
+            case = pro_case if pro_case is not None else rng.choice(rng.choice(tuple(pro_cases.values())))
+            self.slot, self.team = case.slot, case.slot % 2
+            self.sim.reset_scene(case.scene)
+            self.pro = neural_pro_replay.Outcome(case)
+            self.length = neural_pro_replay.HORIZON
+        elif practicing:
             paired = self.cycle.start(self, levels)
         elif self.lane == "matches" or (mixed and roll >= .994):
             self.sim.reset("kickoff")
@@ -451,7 +460,7 @@ class Arena:
             self.opposition = None
             self.rivals = (rng.choice(opponents)() if opponents and rng.random() < .35 else
                            ScriptedTeam(rng.choice(STYLES), weights=weights))
-        self.uncued = neural_transfer.choose(self, levels)
+        self.uncued = neural_transfer.choose(self, levels) if self.pro is None else None
         if self.transfer and not self.match and not practicing:
             self.clock = rng.uniform(16., 300.)
         self.new_play(self.joint)
@@ -507,6 +516,8 @@ class Arena:
         teachers = [[-1] * len(CHANNELS) for _ in self.learners]
         # Mechanic lessons come from sequences verified by the same task.
         # A generic challenge or shot teacher can conflict with that task.
+        if self.pro:
+            return teachers
         if self.joint:
             for i, target in self.passing.guidance(before):
                 teachers[i] = labels(target)
@@ -802,6 +813,22 @@ class Arena:
             if not done:
                 self.sim.reset("kickoff")
                 self.new_play(after_goal=True)
+        if self.pro:
+            frames = [self.read(i) for i in range(self.size * 2)]
+            actor = next(i for i, seat in enumerate(self.learners) if seat.slot == self.slot)
+            self.succeeded = self.pro.observe(frames, commands[actor], goal_diff)
+            # Only verified outcome chains score on these starts, not a first
+            # touch, generic approach shaping, or a teammate's unrelated goal.
+            rewards = [0.] * self.learner_count
+            # Give a small learning signal for sustained, active control
+            # short of the full chain; never count it as a success.
+            shared = (1. if self.succeeded else .10 if self.pro.stage and
+                      self.pro.streak >= 4 and not self.pro.lost and not goal else 0.) if done else 0.
+            if done:
+                key = f"pro_{self.size}_{self.pro.case.kind}_"
+                self.stats[key + "attempts"] += 1
+                self.stats[key + "stage"] += int(self.pro.stage)
+                self.stats[key + "completed"] += int(self.succeeded)
         if done:
             if self.opposition and not self.buildup and not self.opening and (self.match or goal):
                 neural_league.record(self.stats, self.size, self.opposition,
