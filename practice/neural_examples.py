@@ -4,6 +4,7 @@ from random import Random
 
 import numpy as np
 
+import neural_curriculum
 import neural_demonstrations as archive
 import neural_drills
 import neural_joint
@@ -104,6 +105,7 @@ class Examples:
         self.kickoff = np.zeros(capacity, dtype=np.bool_)
         self.count = self.index = 0
         self.specialists, self.setups = {}, {}
+        self.protected, self.form = {}, {}
         self.timing = None
         self.pending = []
         self.file = root / "specialist-demonstrations.bin" if root is not None else None
@@ -119,6 +121,9 @@ class Examples:
     def metrics(self):
         return dict(paths=sum(map(len, self.specialists.values())), skills=len(self.specialists),
                     prerequisites=sum(map(len, self.setups.values())))
+
+    def set_form(self, counts):
+        self.form = neural_curriculum.rehearsal_weights(counts)
 
     def save(self, force=False):
         if not self.file or not self.dirty:
@@ -182,6 +187,8 @@ class Examples:
                 # second jump. Keep its timing, including the neutral frames.
                 takeoff = skill == "aerial" and start.me.grounded
                 self._store(path, takeoff, bool(starts))
+                if skill in neural_curriculum.PROTECTED:
+                    self._retain(self.protected, (skill, size), path)
                 return skill
             if goal or trial.closed:
                 break
@@ -318,18 +325,19 @@ class Examples:
     def _retain(self, bank, name, path):
         x = np.stack([np.concatenate((now, prior)) for now, prior, _ in path])
         y = np.asarray([y for _, _, y in path], dtype=np.int64)
-        if archive.retain(bank, name, x, y):
+        if archive.retain(bank, name, x, y) and bank is not self.protected:
             self.dirty = True
             if bank is self.specialists:
                 self.timing = None
 
-    def _rehearse(self, bank, x, y):
+    def _rehearse(self, bank, x, y, weights=None):
         # Sample short runs, including jump presses and releases, while
         # preserving the actual input history preceding each decision.
         choices = list(bank)
         i = 0
         while i < len(x):
-            states, controls = self.rng.choice(self.rng.choice(choices))
+            paths = self.rng.choice(choices) if weights is None else self.rng.choices(choices, weights)[0]
+            states, controls = self.rng.choice(paths)
             length = min(len(x) - i, 5, len(states))
             j = self.rng.randrange(len(states) - length + 1)
             x[i:i+length] = states[j:j+length]
@@ -351,6 +359,14 @@ class Examples:
         if len(kickoffs) >= 40:
             ids[3::11] = self.rng.choices(kickoffs, k=len(ids[3::11]))
         x, y = self.x[ids], self.y[ids]
+        # Split one row in eleven equally between saves and kickoff starts.
+        # Each mode needs two distinct verified paths. Keep the short-lived
+        # bank in memory and leave specialist, takeoff and flip slots intact.
+        for name, offset in zip(neural_curriculum.PROTECTED, (4, 15), strict=True):
+            keys = [key for key, paths in self.protected.items() if key[0] == name and len(paths) >= 2]
+            if keys:
+                self._rehearse([self.protected[key] for key in keys], x[offset::22], y[offset::22],
+                               [self.form.get(key, 1.) for key in keys])
         if self.specialists:
             # Preserve launch and kickoff slots. Give each available skill
             # the same chance regardless of how long its demonstration is.

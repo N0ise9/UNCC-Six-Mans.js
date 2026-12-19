@@ -454,6 +454,24 @@ function validPlay(r) {
     (r.size > 1 || r.assisted === 0) && r.goals <= r.shots && r.shots <= r.advanced;
 }
 
+const teamFields = ["teamStarts", "possession", "available", "supported", "attempted", "received",
+  "short", "long", "back", "wall"];
+
+function playDetails(r) {
+  const detail = { level: r.level };
+  // Team tracking began after attack drills. Preserve the original totals
+  // even when these additional counters are absent or inconsistent.
+  if (r.size === 1 || !teamFields.every(key => valid(r[key])) || r.teamStarts > r.starts ||
+      r.possession > r.teamStarts || r.available > r.possession || r.supported > r.available ||
+      r.attempted > r.teamStarts || r.received > Math.min(r.attempted, r.assisted) ||
+      r.short + r.long + r.back + r.wall !== r.received) return detail;
+  if (r.size === 3) {
+    if (!valid(r.covered) || r.covered > r.teamStarts) return detail;
+    detail.covered = r.covered;
+  }
+  return { ...detail, ...counts(r, teamFields) };
+}
+
 function validButton(r) {
   if (r.matched > Math.min(r.active, r.predicted) || r.active + r.predicted - r.matched > r.observed ||
       r.timed > Math.min(r.starts, r.predictedStarts, r.matched) ||
@@ -501,7 +519,7 @@ function qualityReport(data, generation) {
   const joint = qualityRows(data.joint, null, [null], ["attempts", "received"], validPass, passDetails);
   if (joint.length) quality.joint = joint;
   const plays = qualityRows(data.plays, null, [null],
-    ["starts", "controlled", "advanced", "assisted", "shots", "goals"], validPlay, r => ({ level: r.level }));
+    ["starts", "controlled", "advanced", "assisted", "shots", "goals"], validPlay, playDetails);
   if (plays.length) quality.plays = plays;
   const curriculum = qualityRows(data.curriculum, null, [null],
     ["anchors", "retries", "changed", "resolved", "reviews", "retained", "unmatched"], validCurriculum,

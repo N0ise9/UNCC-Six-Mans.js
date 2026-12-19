@@ -10,6 +10,7 @@ import torch
 from arena import Car, Controls, Frame
 from neural_features import V3_WIDTH, WIDTH, observe
 from neural_model import Agent, log_probs
+from neural_passing import Release
 from neural_play import Arena, guidance, rotation, support_quality
 from neural_rollouts import Fields, curriculum, partition
 from neural_trials import SKILLS
@@ -80,13 +81,16 @@ class TeamArenaTests(TestCase):
 
     def test_kickoff_reset_clears_all_histories_and_pending_pass(self):
         arena = field(lane="matches")
-        arena.passer = (0, 0, arena.frame.ball, arena.frame.velocity)
+        attack = arena.attack
+        attack.owner = attack.last = 0
+        attack.release = Release(0, arena.learners[1].frame.me, (0, 0), (0, 1600), False)
         ending = [replace(arena.sim.frame(i), scores=(1, 0)) for i in range(6)]
         with patch.object(arena.sim, "step_neural", return_value=True), \
                 patch.object(arena.sim, "frame", side_effect=ending.__getitem__):
             _, done, _ = arena.act_team([Controls()] * 3)
         self.assertFalse(done)
-        self.assertIsNone(arena.passer)
+        self.assertIsNot(attack, arena.attack)
+        self.assertIsNone(arena.attack.release)
         self.assertTrue(arena.first)
         for row in arena.observations():
             np.testing.assert_array_equal(row[:WIDTH], row[WIDTH:])
@@ -122,16 +126,33 @@ class TeamArenaTests(TestCase):
         for interrupted in (True, False):
             arena = field(size=2)
             arena.ticks = 12
-            arena.passer = (0, 3, (0, 0, 93), (0, 1600, 0))
-            arena.learners[1].frame = replace(arena.learners[1].frame, ball=(0, 900, 93),
-                                               velocity=(0, 2000, 0), touched=True)
-            before = [seat.frame for seat in arena.learners]
+            attack = arena.attack
+            attack.owner = 0
+            attack.last = 3
+            car = Car(2, 0, (1450, 580, 17), (0, 600, 0), 1.57, 50.)
+            attack.release = Release(3, replace(car, pos=(1450, 360, 17), vel=(0, 0, 0)),
+                                     (1450, 0), (0, 1600), False)
+            attack.actions[1].extend([(1., 1., False, False)]*5)
+            before = [Frame(0, me, (), (1450, 800, 93), (0, 1600, 0))
+                      for me in (replace(car, id=0, pos=(1450, 0, 17)), car)]
+            for seat, frame in zip(arena.learners, before):
+                seat.frame = frame
+                seat.value = 0.
+            after = [replace(f, me=replace(f.me, pos=(1450, 780, 17)) if i else f.me,
+                             ball=(1450, 900, 93), velocity=(0, 2000, 0), touched=bool(i))
+                     for i, f in enumerate(before)]
             with patch.object(arena.sim, "frame", return_value=replace(before[0], touched=interrupted)), \
+                    patch.object(arena.sim, "step_neural", return_value=False), \
+                    patch.object(arena, "read", side_effect=lambda i: after[i//2]), \
+                    patch.object(arena, "rivals", return_value=[Controls()]*2), \
+                    patch.object(arena, "_targets", return_value=[]), \
+                    patch("neural_play.potential", return_value=0.), \
+                    patch("neural_play._Seat.control", return_value=0.), \
+                    patch("neural_play.touch_quality", return_value=0.), \
                     patch("neural_play.support_quality", return_value=0.):
-                rewards = [0., 0.]
-                arena._cooperate(before, ["last", "first"], rewards)
-            self.assertEqual(rewards, [0., 0.] if interrupted else [.10, .10])
-            self.assertAlmostEqual(arena.touch_budget, .65 if interrupted else .45)
+                rewards, _, _ = arena.act_team([Controls(1., steer=1.)]*2)
+            self.assertEqual(rewards, [0., 0.] if interrupted else [.125, .25])
+            self.assertAlmostEqual(arena.touch_budget, .65)
 
     def test_role_changes_and_ambiguous_actions(self):
         challenger = Car(2, 0, (0, -200, 17), (0, 0, 0), 1.57, 70)

@@ -15,19 +15,20 @@ def owns_ball(frame):
             and dist(car.vel, frame.velocity) < 470)
 
 
-def clear_lane(frame, end, seconds):
+def clear_lane(frame, end, seconds, *, start=None, delay=0.):
     """Closest simultaneous approach to a ground pass, including crossing rivals."""
-    x, y = frame.ball[:2]
+    x, y = frame.ball[:2] if start is None else start
     for car in frame.others:
         if car.team == frame.me.team or car.demolished:
             continue
-        dx, dy = car.pos[0] - x, car.pos[1] - y
+        dx = car.pos[0] + delay * car.vel[0] - x
+        dy = car.pos[1] + delay * car.vel[1] - y
         vx = car.vel[0] * seconds - (end[0] - x)
         vy = car.vel[1] * seconds - (end[1] - y)
         t = max(0., min(1., -(dx * vx + dy * vy) / max(1., vx * vx + vy * vy)))
         # Leave more margin at the far end where the defender can turn.
-        if hypot(dx + t * vx, dy + t * vy) < 260 + 360 * t * seconds:
-            dt = t * seconds
+        dt = delay + t * seconds
+        if hypot(dx + t * vx, dy + t * vy) < 260 + 360 * dt:
             if car.pos[2] + dt * (car.vel[2] - 325 * dt) < 350:
                 return False
     return True
@@ -59,7 +60,7 @@ def outlet(frame):
 def support_lane(frame, role):
     """Separate the receiving lane and central cover. Collapse to two roles after a demo."""
     me, d = frame.me, frame.me.direction
-    x, y, _ = frame.ball
+    x, y, z = frame.ball
     bx = max(-3800., min(3800., x + .32 * frame.velocity[0]))
     by = (y + .32 * frame.velocity[1]) * d
     side = 1 if bx > 0 or (bx == 0 and d == 1) else -1
@@ -68,7 +69,20 @@ def support_lane(frame, role):
             return -side * 650, -4650 * d, 0.
         allies = sum(c.team == me.team and not c.demolished for c in frame.others)
         if allies >= 2:
-            return .24 * bx, d * max(-4550, min(1550, by - 2800)), 0.
+            depth = 2800.
+            if d * y > 0 and z < 245:
+                # Stay close enough to collect a short clearance during
+                # an uncontested attack. Drop if a challenger is arriving.
+                close = any(c.team != me.team and not c.demolished and
+                            hypot(c.pos[0] + .55*c.vel[0] - bx,
+                                  c.pos[1] + .55*c.vel[1] - by*d) < 1300
+                            for c in frame.others)
+                if close or frame.velocity[1] * d < -150:
+                    depth = 3250.
+                elif any(c.team == me.team and not c.demolished and c.grounded
+                         and dist(c.pos, frame.ball) < 300 for c in frame.others):
+                    depth = 2350.
+            return .24 * bx, d * max(-4550, min(1550, by - depth)), 0.
         # In doubles the last player also has to be a viable outlet.
         return .38 * bx - side * 650, d * max(-4420, min(2350, by - 1870)), 0.
 

@@ -3,11 +3,13 @@ from collections import Counter
 from dataclasses import replace
 from random import Random
 from unittest import TestCase
+from unittest.mock import patch
 
 import neural_curriculum as curriculum
 import neural_drills as drills
 import neural_league as league
 from arena import Car, Controls, Frame
+from neural_examples import Examples
 from neural_play import Arena, ScriptedTeam
 from neural_trials import SKILLS
 
@@ -26,6 +28,47 @@ def learn(counts, stats):
 
 
 class CurriculumTests(TestCase):
+    def test_fresh_core_drills_cannot_be_starved_by_priority(self):
+        for lane, names in curriculum.CORE.items():
+            cycle = curriculum.Cycle()
+            weights = dict.fromkeys(names, 1.)
+            weights[names[0]] = 1e20
+            rng = Random(45)
+            draws = Counter(cycle._core(lane, rng, weights, levels(Counter())) for _ in range(4 * len(names)))
+            self.assertEqual(set(draws), set(names))
+            self.assertGreater(draws[names[0]], len(names))
+
+    def test_defense_and_kickoff_rehearse_verified_paths_by_mode_within_budget(self):
+        examples = Examples(42)
+        with patch("neural_trials.skill_success", return_value=False):
+            for _ in range(20):
+                examples.attempt(TEACHER)
+        self.assertFalse(examples.protected)
+        for _ in range(320):
+            examples.attempt(TEACHER)
+        self.assertEqual(len(examples.protected), 6)
+        self.assertTrue(all(2 <= len(paths) <= 3 for paths in examples.protected.values()))
+        self.assertFalse(examples.dirty)
+        counts = Counter(practice_3_kickoff=50, practice_3_kickoff_recent=4800,
+                         practice_1_defense=50, practice_1_defense_recent=8500,
+                         practice_1_defense_review=4, practice_1_defense_kept=4000,
+                         practice_2_defense=19, practice_2_defense_recent=0)
+        examples.set_form(counts)
+        self.assertEqual(examples.form["defense", 2], 1.)
+        self.assertEqual(examples.form["kickoff", 3], 3.)
+        examples.y.fill(-1)  # Original rows evicted from the general ring.
+        examples.rng.seed(32)
+        x, y = examples.sample(22 * 500)
+        self.assertEqual((y[:, 0] >= 0).sum(), 1000)
+        for offset, mode in ((4, 0.), (15, 1.)):
+            self.assertTrue((y[offset::22] >= 0).all())
+            sizes = Counter(x[offset::22, 4])
+            self.assertEqual(set(sizes), {0., .5, 1.})
+            self.assertGreater(sizes[mode], 225)
+        counts.update(practice_3_kickoff_recent=4000, practice_1_defense_kept=4500)
+        examples.set_form(counts)
+        self.assertEqual(set(examples.form.values()), {1.})
+
     def test_recent_decline_prioritizes_only_the_affected_mode(self):
         counts = Counter()
         for _ in range(90):

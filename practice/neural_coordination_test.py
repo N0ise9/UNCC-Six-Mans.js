@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from arena import Car, Controls, Frame
 from neural_coordination import clear_lane, outlet, rotate_to, support_lane
-from neural_play import Arena, _Seat, _lane, guidance, rotation, support_quality, touch_quality
+from neural_play import Arena, _Seat, _lane, guidance, rotation, support_quality, threat, touch_quality
 from neural_pressure import Plan
 from neural_trials import SKILLS
 
@@ -165,19 +165,21 @@ class FormationTests(TestCase):
     def test_clean_receiving_touch_can_retain_the_ball_without_booming_it(self):
         arena = field()
         first, _, last = formation()
-        arena.learners[0].frame = replace(first, touched=True, velocity=(1200, 0, 0))
-        arena.learners[1].frame = last
+        last = replace(last, me=replace(last.me, pos=(900, -130, 17), vel=(0, 0, 0)))
         rewards = [0., 0.]
-        with patch("neural_play.support_quality", return_value=0.):
-            arena._cooperate([first, last], ["first", "last"], rewards, False)
-            arena.ticks += 15
-            arena.learners[0].frame = first
-            caught = replace(last, touched=True, ball=(1200, 0, 93), velocity=(70, 150, 0),
-                             me=replace(last.me, pos=(1200, -130, 17), vel=(70, 150, 0)))
-            arena.learners[1].frame = caught
-            arena._cooperate([first, last], ["last", "first"], rewards, False)
-        self.assertEqual(rewards, [.10, .10])
-        self.assertIsNone(arena.passer)
+        commands = [Controls(1., steer=1.)]*2
+        for t in (1, 2):
+            arena.attack.step(t, [first, last], [first, last], commands, False, 0, rewards, threat)
+        sent = replace(first, touched=True, velocity=(1200, 0, 0))
+        arena.attack.step(3, [first, last], [sent, last], commands, False, 0, rewards, threat)
+        approach = replace(last, velocity=sent.velocity, me=replace(last.me, pos=(1170, -150, 17),
+                                                                  vel=(200, 150, 0)))
+        caught = replace(last, touched=True, ball=(1200, 0, 93), velocity=(70, 150, 0),
+                         me=replace(last.me, pos=(1200, -130, 17), vel=(70, 150, 0)))
+        arena.attack.step(18, [sent, approach], [replace(first, ball=caught.ball), caught],
+                          commands, False, 0, rewards, threat)
+        self.assertEqual(rewards, [.125, .25])
+        self.assertIsNone(arena.attack.release)
 
     def test_carry_requires_personal_contact_and_resets_on_interruption(self):
         first = formation()[0]

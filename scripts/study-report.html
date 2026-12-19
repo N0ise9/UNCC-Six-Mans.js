@@ -1566,6 +1566,28 @@ footer{margin:20px 3px;max-width:1030px}
       ]);
       box.append(el('small','Each drill counts once per row. Norm advances by carrying the ball upfield or completing a pass. Shots count after an advance, and goals count when those shots go in.'));
     }
+    const teams=plays.filter(r=>r.size>1&&r.teamStarts>0);
+    if(teams.length){
+      const box=card('Teamwork in attack');
+      const modes=teams.map(r=>format(r.size));
+      const row=(label,value)=>[label,...teams.map(value)];
+      const share=(count,total)=>total?pair(count,total):'—';
+      aiTable(box,['Attack drills',...modes],[
+        row('Tracked starts',r=>fmt(r.teamStarts)),
+        row('Gained control',r=>fmt(r.possession)),
+        row('Safe pass available',r=>share(r.available,r.possession)),
+        row('Created by teammate',r=>share(r.supported,r.available)),
+        row('Tried a pass',r=>fmt(r.attempted)),
+        row('Pass completed',r=>share(r.received,r.attempted)),
+        ...(teams.some(r=>r.size===3)?[row('Third car stayed goal-side',r=>r.size===3?fmt(r.covered):'—')]:[])
+      ]);
+      box.append(el('small','Only starts with team tracking count here, once per row. Norm checks for safe options while in control. Attempts also include first-touch passes.'));
+      if(teams.some(r=>r.received)){
+        const types={short:'Short',long:'Long',back:'Back pass',wall:'Wall pass'};
+        aiTable(box,['First completed pass',...modes],
+          Object.entries(types).map(([key,label])=>row(label,r=>fmt(r[key]))));
+      }
+    }
     for(const mode of selected(q.curriculum)){
       const box=card('Practice plan · '+format(mode.size));
       const names=Object.assign({},skillNames,...Object.values(drillGroups));

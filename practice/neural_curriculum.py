@@ -9,6 +9,7 @@ from neural_trials import SKILLS, reset_skill
 NAMES = (*SKILLS, *drills.MODULES)
 CORE = {"fundamentals": ("ground", "defense", "recovery"),
         "mechanics": ("aerial", "wall", "kickoff"), "mixed": SKILLS}
+PROTECTED = ("defense", "kickoff")
 
 
 def _key(name, size):
@@ -64,6 +65,23 @@ def _priority(c, key):
     return .4 + 1.8 * (1 - recent), "practice" if recent < .5 else "maintain"
 
 
+def rehearsal_weights(counts):
+    """Bias verified demonstrations toward weak modes using only training results."""
+    weights = {}
+    for name in PROTECTED:
+        for size in (1, 2, 3):
+            key = _key(name, size)
+            gap = 0.
+            if counts[key] >= 20:
+                recent = counts[key + "_recent"] / 10000
+                slow = counts[key + "_slow"] / 10000
+                gap = max(0., .8 - recent, slow - recent - .04)
+                if counts[key + "_review"] >= 3:
+                    gap = max(gap, .75 - counts[key + "_kept"] / 10000)
+            weights[name, size] = 1. + min(2., 10 * gap)
+    return weights
+
+
 def plan(counts):
     plans = {}
     for size in (1, 2, 3):
@@ -111,6 +129,19 @@ class Cycle:
     def __init__(self):
         self.pending = None
         self.fresh = 0
+        self.core_age = {}
+
+    def _core(self, lane, rng, priorities, levels):
+        # Keep the adaptive draw unless a skill has missed three rotations
+        # of fresh core starts. Reviews and retries never clear that debt.
+        choices = CORE[lane]
+        weights = [priorities.get(k, 1.) * (1.4 - levels[k]) for k in choices]
+        for skill, weight in zip(choices, weights):
+            self.core_age[skill] = self.core_age.get(skill, 0) + 1 if weight else 0
+        oldest = max(choices, key=self.core_age.get)
+        name = oldest if self.core_age[oldest] >= 3 * len(choices) else rng.choices(choices, weights=weights)[0]
+        self.core_age[name] = 0
+        return name
 
     def start(self, field, levels):
         rng, size, lane = field.rng, field.size, field.lane
@@ -132,8 +163,7 @@ class Cycle:
                 if name:
                     difficulty = drills.draw_level(name, levels, size, rng)
                 else:
-                    choices = CORE[lane]
-                    name = rng.choices(choices, weights=[priorities.get(k, 1.) * (1.4 - levels[k]) for k in choices])[0]
+                    name = self._core(lane, rng, priorities, levels)
                     # Blend recent per-mode results with the long-run level;
                     # random starts continue covering the full range.
                     level = (levels[name] + core.get(name, levels[name])) / 2

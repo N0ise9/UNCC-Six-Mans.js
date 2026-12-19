@@ -247,6 +247,19 @@ test("attacking drills expose distinct starts and consistent counts per mode", (
     { size: 1 }, { assisted: 9 }, { advanced: 13 }, { shots: 9 }, { goals: 6 }]) {
     assert.deepEqual(project([solo, { ...row, ...fields }]), [solo]);
   }
+  const team = { teamStarts: 8, possession: 5, available: 4, supported: 3, attempted: 6, received: 3,
+    short: 1, long: 0, back: 1, wall: 1 };
+  const doubles = { ...row, ...team };
+  const triples = { ...doubles, size: 3, covered: 6 };
+  assert.deepEqual(project([{ ...solo, ...team }, { ...doubles, covered: 0, private: "secret" }, triples]),
+    [solo, doubles, triples]);
+  const oneTimers = { ...doubles, possession: 0, available: 0, supported: 0 };
+  assert.deepEqual(project([oneTimers]), [oneTimers]);
+  for (const invalid of [{ teamStarts: 13 }, { possession: 9 }, { available: 6 }, { supported: 5 },
+    { attempted: 9 }, { attempted: 2 }, { received: 5, long: 2 }, { covered: 9 }, { covered: undefined },
+    { wall: -1, back: 3 }, { short: 2 }, { long: undefined }, { supported: .5 }]) {
+    assert.deepEqual(project([row, { ...triples, ...invalid }]), [row, { ...row, size: 3 }]);
+  }
 });
 
 test("v7 timing, pass follow-up and practice plans validate independently and expose no private setups", (t) => {

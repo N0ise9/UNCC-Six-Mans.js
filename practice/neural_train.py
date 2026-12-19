@@ -43,7 +43,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 10
+TRAINING_REVISION = 11
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -260,6 +260,7 @@ class Trainer:
             save_tensors(self.root / "opponents" / f"{(gen // 25) % 12}.pt", state)
 
     def rehearse(self):
+        self.examples.set_form(self.counts)
         initial = self.counts["calibrated"] != CALIBRATION_REVISION
         # Refill a small in-memory sample on resume. The calibration itself
         # happens only once per revision and resumes the same Adam state.

@@ -131,9 +131,13 @@ function fixture(before, after, fastRevision) {
                     followed: 4, retained: 1, pressured: 8, lowBoost: 2, continued: 3, cushioned: 1,
                     carried: 1, onward: 1, shot: 2, converted: 1 }) }],
                 ...(revision === 17 && { plays: [
-                  { size: 2, starts: 25, controlled: 15, advanced: 16, assisted: 8, shots: 10, goals: 4, level: .45 },
+                  { size: 2, starts: 25, controlled: 15, advanced: 16, assisted: 8, shots: 10, goals: 4, level: .45,
+                    teamStarts: 18, possession: 14, available: 11, supported: 9, attempted: 13, received: 6,
+                    short: 2, long: 1, back: 3, wall: 0 },
                   { size: 1, starts: 0, controlled: 0, advanced: 0, assisted: 0, shots: 0, goals: 0, level: 0 },
-                  { size: 3, starts: 50, controlled: 26, advanced: 27, assisted: 10, shots: 16, goals: 3, level: .3 },
+                  { size: 3, starts: 50, controlled: 26, advanced: 27, assisted: 10, shots: 16, goals: 3, level: .3,
+                    teamStarts: 9, possession: 0, available: 0, supported: 0, attempted: 4, received: 2,
+                    short: 0, long: 1, back: 0, wall: 1, covered: 5 },
                 ] }),
                 league: [{ size: 2, style: revision === 17 ? "mixed" : "recent", wins: 5, draws: 2, losses: 1 }],
                 ...(revision === 17 && { curriculum: [{ size: 2, anchors: 8, retries: 15, changed: 10,
@@ -653,10 +657,15 @@ async function verify(firstVisit) {
         updated.includes("Kept control1 / 4") && updated.includes("Mixed styles"), "Pass follow-up denominators incorrect");
       check(updated.includes("After reception2v2Receptions3Cushioned touch1Carried upfield1Passed again1Shot on target2Scored1"),
         "Extended reception results mixed in legacy drills");
-      const attacks = () => [...quality.querySelectorAll("article")].find(box =>
-        box.querySelector("h3").textContent === "Building an attack")?.textContent ?? "";
+      const qualityCard = title => [...quality.querySelectorAll("article")].find(box =>
+        box.querySelector("h3").textContent === title)?.textContent ?? "";
+      const attacks = () => qualityCard("Building an attack");
+      const teamwork = () => qualityCard("Teamwork in attack");
       check(attacks().includes("Drills2v2Difficulty45%Starts25Sustained carry15Completed pass8Advanced16") &&
         attacks().includes("Shot on target10Scored4Goals per start16%"), "Incorrect 2v2 attack counts or conversion rate");
+      check(teamwork().includes("Tracked starts18Gained control14Safe pass available11 / 14Created by teammate9 / 11") &&
+        teamwork().includes("Tried a pass13Pass completed6 / 13") && !teamwork().includes("Third car") &&
+        teamwork().includes("First completed pass2v2Short2Long1Back pass3Wall pass0"), "Team play included older attacks or mixed denominators");
       check(updated.includes("Practice plan · 2v2") && updated.includes("Solved with new inputs4 / 10") &&
         updated.includes("Solved again in review5 / 7") && updated.includes("RecoveryReview65%") &&
         updated.includes("Ceiling Musty doublesPractice1%"), "Practice plan omitted review or focus details");
@@ -665,11 +674,16 @@ async function verify(firstVisit) {
       check(!quality.textContent.includes("Mixed styles") && !quality.textContent.includes("7 / 18") &&
         !quality.textContent.includes("Practice plan · 2v2"),
         "Another mode’s opponents or passing drills leaked into 1v1");
-      check(!attacks().includes("Completed pass") && attacks().includes("Goals per start—"),
+      check(!attacks().includes("Completed pass") && attacks().includes("Goals per start—") && !teamwork(),
         "Duel with no starts invented a pass or a conversion rate");
+      change("aiQualityMode", "3");
+      check(teamwork().includes("Safe pass available—Created by teammate—Tried a pass4Pass completed2 / 4") &&
+        teamwork().includes("Third car stayed goal-side5"), "One-timers or 3v3 cover lost without settled possession");
       change("aiQualityMode", "0");
       check(attacks().includes("Drills1v12v23v3") && attacks().includes("Completed pass—810") &&
         attacks().includes("Goals per start—16%6%"), "Attack mode breakdown incorrect");
+      check(teamwork().includes("Attack drills2v23v3") && teamwork().includes("Third car stayed goal-side—5") &&
+        teamwork().includes("Short20Long11Back pass30Wall pass01"), "Team attack modes mixed in all-mode view");
       layout();
       auto.click();
       document.querySelector('a[href="#overview"]').click();

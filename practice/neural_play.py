@@ -385,7 +385,9 @@ class Arena:
             # policy, including the carrier, outlet and covering teammate.
             level = levels.get(f"build_{self.size}", 0.)
             level = rng.random() if rng.random() < .12 else max(0., min(1., level + rng.uniform(-.1, .1)))
-            neural_buildup.reset(self.sim, self.size, self.team, rng, level)
+            setup = (neural_buildup.reset_team if self.size > 1 and rng.random() < 2/3
+                     else neural_buildup.reset)
+            setup(self.sim, self.size, self.team, rng, level)
             self.buildup = True
         elif self.lane == "situations" and .8 <= roll < .9:
             neural_contested.attack(self.sim, self.size, self.slot, rng)
@@ -446,7 +448,6 @@ class Arena:
         self.trial = CoreAttempt(self.skill, self.frame) if self.skill else None
         self.touch_budget = .65
         self.risk_budget = .32
-        self.passer = None
 
     @property
     def frame(self):
@@ -513,9 +514,10 @@ class Arena:
                     if opening is not None:
                         teachers[i] = labels(opening)
                         continue
-                if self.buildup:
+                if self.attack is not None and seat.lane is not None and roles[i] in ("second", "last"):
                     outlet_run = neural_sequences.outlet_run(frame, roles[i])
-                    if outlet_run is not None:
+                    # Never supersede a predicted threat's covering assignment.
+                    if outlet_run is not None and seat.lane == support_lane(frame, roles[i]):
                         teachers[i] = labels(outlet_run)
                         continue
                 if self.learner_count > 1 or seat.lane is not None:
@@ -526,12 +528,11 @@ class Arena:
 
     def _cooperate(self, before, roles, rewards, rival_hit=None):
         # Check a teammate's challenge against the *preceding* support
-        # positions. Only credit completed, unbroken passes between cars.
+        # positions. Attack is the single scorer for pass completions.
         hits = [i for i, seat in enumerate(self.learners) if seat.frame.touched]
         if rival_hit is None:
             rival_hit = any(self.sim.frame(i).touched for i in self.rival_slots)
         if rival_hit:
-            self.passer = None
             for i, seat in enumerate(self.learners):
                 if (roles[i] != "last" or seat.assessed_cover or before[i].kickoff
                         or not threat(seat.frame, -seat.frame.me.direction)):
@@ -545,7 +546,6 @@ class Arena:
                 seat.assessed_cover = True
         if len(hits) != 1:
             if hits:
-                self.passer = None
                 # A simultaneous double commit used to escape the ordinary
                 # crowding check. Exclude kickoffs, 50s and emergency saves.
                 if not rival_hit and not before[0].kickoff and not threat(before[0], -before[0].me.direction):
@@ -561,26 +561,6 @@ class Arena:
                 bonus = support_quality(before[i], before[hitter].me, roles[i])
                 rewards[i] += bonus
                 seat.assessed_support = bool(bonus)
-        if self.passer is not None:
-            sender, tick, origin, velocity = self.passer
-            receiver = self.learners[hitter].frame
-            dx, dy = receiver.ball[0] - origin[0], receiver.ball[1] - origin[1]
-            distance = hypot(dx, dy)
-            toward = velocity[0] * dx + velocity[1] * dy
-            if (sender != hitter and 3 <= self.ticks - tick <= 36 and distance >= 600
-                    and toward > .6 * distance * hypot(*velocity[:2])
-                    and not receiver.me.demolished and not threat(receiver, -receiver.me.direction)
-                    and (receiver.velocity[1] * receiver.me.direction > 250
-                         or (owns_ball(receiver) and receiver.velocity[1] * receiver.me.direction >= 0))):
-                credit = min(.10, self.touch_budget / 2)
-                rewards[sender] += credit
-                rewards[hitter] += credit
-                self.touch_budget -= 2 * credit
-        sent = self.learners[hitter].frame
-        self.passer = None
-        if (not rival_hit and not before[hitter].kickoff and not sent.me.demolished
-                and hypot(*sent.velocity[:2]) > 650 and not threat(sent, -sent.me.direction)):
-            self.passer = hitter, self.ticks, sent.ball, sent.velocity
 
     def _drill(self, before, done):
         if self.succeeded:

@@ -1,12 +1,16 @@
 """Follow a team's play through actual RocketSim contacts, at 15 decisions/s."""
 from collections import deque
+from dataclasses import replace
 from math import dist, hypot
 
 from controller import _ground
 from neural_coordination import clear_lane, owns_ball
+from neural_passing import covering, launch, options, outlet_run
 
 
 STAGES = ("controlled", "advanced", "assisted", "shots", "goals")
+TEAM = ("teamStarts", "possession", "available", "supported", "attempted", "received",
+        "short", "long", "back", "wall")
 
 
 def levels(counts):
@@ -27,9 +31,16 @@ def adapt(counts, stats):
 
 
 def report(counts):
-    return [dict(size=n, level=levels(counts)[f"build_{n}"],
-                 **{k: counts.get(f"build_{n}_{k}", 0) for k in ("starts", *STAGES)})
-            for n in (1, 2, 3)]
+    rows = []
+    for n in (1, 2, 3):
+        metrics = ("starts", *STAGES)
+        if n > 1:
+            metrics += TEAM
+        if n == 3:
+            metrics += ("covered",)
+        rows.append(dict(size=n, level=levels(counts)[f"build_{n}"],
+                         **{k: counts.get(f"build_{n}_{k}", 0) for k in metrics}))
+    return rows
 
 
 def guidance(frame, role):
@@ -43,7 +54,7 @@ def guidance(frame, role):
     gap = dist(frame.ball, me.pos)
     if (role != "first" or me.demolished or not me.grounded or me.pos[2] > 55
             or not 120 < gap < 1450 or frame.kickoff or z > 185 or abs(frame.velocity[2]) > 400
-            or (y - me.pos[1]) * d < -30 or y * d < -1400 or abs(x) > 3550):
+            or y * d < -1400 or abs(x) > 3550):
         return None
     rivals = [r for r in frame.others if r.team != me.team and not r.demolished]
     if any(dist(c.pos, frame.ball) < gap + 260 for c in rivals):
@@ -52,7 +63,7 @@ def guidance(frame, role):
     net = dist(frame.ball[:2], goal)
     # Aim away from the closest goalkeeper, accounting for their momentum.
     target = None
-    if net < 3900 and (5120 - d*y) > .35 * net:
+    if (y - me.pos[1]) * d >= -30 and net < 3900 and (5120 - d*y) > .35 * net:
         def space(p):
             return min((hypot(p[0] - c.pos[0] - .35*c.vel[0], p[1] - c.pos[1] - .35*c.vel[1])
                         for c in rivals), default=6000) - .1 * abs(p[0])
@@ -60,56 +71,32 @@ def guidance(frame, role):
             if clear_lane(frame, p, dist(frame.ball[:2], p) / 2400):
                 target = p
                 break
-    if target is None and owns_ball(frame):
-        for ally in frame.others:
-            if ally.team != me.team or ally.demolished or not ally.grounded:
-                continue
-            p = tuple(a + .65 * v for a, v in zip(ally.pos[:2], ally.vel[:2]))
-            length = dist(frame.ball[:2], p)
-            if (750 < length < 1950 and abs(p[0]) < 3600 and abs(p[1]) < 4450
-                    and (p[1] - y) * d > 200 and dist(p, goal) < net - 450
-                    and clear_lane(frame, p, length / 1650)):
-                target = p
-                break
-    if target is None:
-        return None
-    # Lead the ball, then approach from the side opposite the target.
+    # Pick a lane early enough to approach the right side of the ball.
+    # Preserve an open shot. A reset needs pressure or an approach that
+    # already favours recycling the ball over turning towards goal.
     t = min(.50, max(0., gap - 150) / max(1050., hypot(*me.vel[:2])))
     bx, by = x + t * frame.velocity[0], y + t * frame.velocity[1]
+    shot = target is not None
+    if not shot:
+        for route in options(frame, delay=t):
+            dx, dy = route.aim[0] - bx, route.aim[1] - by
+            alignment = ((bx - me.pos[0]) * dx + (by - me.pos[1]) * dy) / max(
+                1., hypot(dx, dy) * hypot(bx - me.pos[0], by - me.pos[1]))
+            if alignment < (.25 if gap < 350 else -.10):
+                continue
+            if route.kind == "back" and not ((y - me.pos[1])*d < -30 or any(
+                    hypot(c.pos[0] + .5*c.vel[0] - bx, c.pos[1] + .5*c.vel[1] - by) < 1550
+                    for c in rivals)):
+                continue
+            target = route.aim
+            break
+    if target is None:
+        return None
     dx, dy = target[0] - bx, target[1] - by
-    if dy * d <= 0:
-        return None
-    offset = min(.35 * gap, 245.) / max(1., hypot(dx, dy))
-    shot = target[1] == goal[1]
+    offset = min(.40 * gap, 275.) / max(1., hypot(dx, dy))
     command = _ground(me, (bx - dx * offset, by - dy * offset, 17.),
-                      "strike" if shot else "control", 2200 if shot else 1450)
+                      "strike" if shot else "control", 2200 if shot else 1650)
     return dict(throttle=command.throttle, steer=command.steer, boost=command.boost)
-
-
-def outlet_run(frame, role):
-    """Stay available across the field when the carrier has space and cover."""
-    me, d = frame.me, frame.me.direction
-    if (role not in ("second", "last") or frame.kickoff or me.demolished
-            or not me.grounded or me.pos[2] > 50 or frame.ball[2] > 195):
-        return None
-    x, y, _ = frame.ball
-    if not -200 < d*y < 3300 or not 450 < d*(me.pos[1] - y) < 1600:
-        return None
-    allies = [c for c in frame.others if c.team == me.team and not c.demolished]
-    if not allies or (role == "last" and len(allies) > 1):
-        return None
-    carrier = min(allies, key=lambda c: dist(c.pos, frame.ball))
-    if (not carrier.grounded or dist(carrier.pos, frame.ball) > 340
-            or (y - carrier.pos[1])*d < 0 or d*frame.velocity[1] < -100
-            or any(r.team != me.team and not r.demolished and dist(r.pos, frame.ball) < 1050
-                   for r in frame.others)):
-        return None
-    wing = 1 if me.pos[0] > x else -1
-    p = (x + wing * 1150, y + d * 950)
-    if abs(p[0]) > 3300 or not clear_lane(frame, p, .9):
-        return None
-    command = _ground(me, (*p, 17.), "support", 1300)
-    return dict(throttle=command.throttle, steer=command.steer, boost=False)
 
 
 def reinforce(history, seat, age):
@@ -133,33 +120,19 @@ def reinforce(history, seat, age):
             row[-1][seat][channel] = int(action[channel])
 
 
-def _directed(release, receiver, prior):
-    """A teammate in the original ball path who actively moved into the play."""
-    _, ball, velocity, cars = release
-    car = receiver.me
-    old = cars[car.id]
-    dx, dy = receiver.ball[0] - ball[0], receiver.ball[1] - ball[1]
-    length = hypot(dx, dy)
-    speed = hypot(*velocity[:2])
-    t = length / max(speed, 1.)
-    return (length >= 600 and speed > 650 and dy * car.direction > -250
-            and dx * velocity[0] + dy * velocity[1] > .83 * length * speed
-            and not old.demolished and dist(old.pos, car.pos) > 90
-            and dist(old.vel, prior.me.vel) > 110
-            and hypot(old.pos[0] + t * old.vel[0] - receiver.ball[0],
-                      old.pos[1] + t * old.vel[1] - receiver.ball[1]) < 420 + 700 * t)
-
-
 class Attack:
     """One bonus per stage per kickoff or situation. No future observation is an input."""
     def __init__(self, size):
         self.size = size
         self.stages = set()
+        self.team = set()
+        self.recent = deque(maxlen=9)
         self.actions = [deque(maxlen=10) for _ in range(size)]
         self.confirmed = []
         self.break_chain()
 
     def break_chain(self):
+        self.recent.clear()
         self.owner = self.release = self.helper = self.shot = None
         self.streak = 0
         self.progress = False
@@ -175,6 +148,47 @@ class Attack:
             rewards[passer] += amount * .5
             self.confirmed.append((passer, tick - sent))
 
+    def _moving(self, i, frames):
+        inputs = self.actions[i]
+        return (len(self.recent) >= 5 and len(inputs) >= 5
+                and (len(set(inputs)) > 1 or any(a[1] for a in inputs))
+                and dist(self.recent[0][i].me.pos, frames[i].me.pos) > 185
+                and dist(self.recent[0][i].me.vel, frames[i].me.vel) > 110
+                and all(not row[i].me.demolished for row in self.recent))
+
+    def _support(self, frames, rewards):
+        self.team.add("possession")
+        if "supported" in self.team:
+            return
+        carrier = frames[self.owner]
+        for route in options(carrier):
+            self.team.add("available")
+            i = next(i for i, f in enumerate(frames) if f.me.id == route.receiver)
+            if not self._moving(i, frames):
+                continue
+            # Would this outlet still exist had the teammate simply coasted?
+            # Keep the ball, opponents and third player in their actual places.
+            old = self.recent[0][i].me
+            dt = (len(self.recent) - 1) / 15
+            coast = replace(old, pos=tuple(x + dt*v for x, v in zip(old.pos, old.vel)))
+            ghost = replace(carrier, others=tuple(coast if c.id == old.id else c for c in carrier.others))
+            if any(r.receiver == route.receiver for r in options(ghost)):
+                continue
+            self.team.add("supported")
+            rewards[i] += .045
+            break
+
+    def _cover(self, frames, rewards):
+        if self.size != 3 or "covered" in self.team:
+            return
+        for i, f in enumerate(frames):
+            if (i != self.owner and (self.helper is None or i != self.helper[0])
+                    and self._moving(i, frames) and covering(f.me, f.ball)
+                    and all(covering(row[i].me, row[i].ball) for row in self.recent)):
+                self.team.add("covered")
+                rewards[i] += .055
+                break
+
     def step(self, tick, before, frames, commands, rival_hit, goal, rewards, threat):
         self.confirmed.clear()
         hits = []
@@ -186,12 +200,26 @@ class Attack:
                 actions.append((command.throttle, command.steer, command.boost, command.jump))
             if frame.touched:
                 hits.append(i)
+        # A carry in a teammate's direction is not yet a release. Count a
+        # genuine separation even when a defender then intercepts the pass.
+        if self.release and "attempted" not in self.team:
+            sender = frames[self.owner]
+            if (not sender.me.demolished and dist(sender.me.pos, sender.ball) > 305
+                    and dist(self.release.start, sender.ball[:2]) > 270):
+                self.team.add("attempted")
         if (rival_hit or len(hits) > 1 or frames[0].kickoff or goal < 0
                 or (self.owner is not None and frames[self.owner].me.demolished)):
             self.break_chain()
             return
         if self.owner is not None and tick - self.last > 36 and self.shot is None:
             self.break_chain()
+        if self.size > 1:
+            self.recent.append(frames)
+        if self.release:
+            if any(f.me.demolished and f.me.id == self.release.car.id for f in frames):
+                self.release = None
+            elif not hits:
+                self.release.observe(before[0], frames[0])
         if hits:
             i = hits[0]
             frame, prior = frames[i], before[i]
@@ -204,16 +232,25 @@ class Attack:
                 return
             impulse = dist(prior.velocity, frame.velocity)
             if self.owner != i:
-                passed = (self.release and adjusted and 3 <= tick - self.release[0] <= 36
-                          and impulse > 95 and _directed(self.release, frame, prior)
-                          and (owns_ball(frame) or frame.velocity[1] * d > 250))
-                helper = (self.owner, self.release[0]) if passed else None
-                self.break_chain()
+                passed = (self.release and adjusted and impulse > 95
+                          and (owns_ball(frame) or frame.velocity[1] * d > 250)
+                          and self.release.reception(frame, prior, tick))
                 if passed:
-                    self.helper = helper
+                    self.helper = self.owner, self.release.tick
+                    self.owner = i
                     self.progress = True
-                    self.stages.add("assisted")
+                    self.shot = None
+                    self.streak = 0
+                    # A carrying advance must never consume the pass bonus.
+                    if "assisted" not in self.stages:
+                        self.team.update(("attempted", "received", passed))
+                        self._award("assisted", rewards, i, .12, tick, tick)
                     self._award("advanced", rewards, i, .13, tick, tick)
+                    self._cover(frames, rewards)
+                else:
+                    self.break_chain()
+                    if self.size > 1:
+                        self.recent.append(frames)
                 if impulse < 70:
                     return
                 self.owner, self.start, self.origin = i, tick, frame.ball
@@ -225,10 +262,9 @@ class Attack:
             on_target = frame.velocity[1] * d > 850 and threat(frame, d) > .17
             if not on_target:
                 self.shot = None
-            if impulse > 80:
-                self.release = None
-                if self.adjusted and impulse > 160:
-                    self.release = (tick, frame.ball, frame.velocity, {f.me.id: f.me for f in frames})
+            self.release = None
+            if self.size > 1 and adjusted and impulse > 160:
+                self.release = launch(tick, frame, frames)
             if (self.shot is None and self.progress and adjusted and impulse > 160 and on_target
                     and threat(frame, d) > threat(prior, d) + .04):
                 self.shot = tick
@@ -247,6 +283,8 @@ class Attack:
         if goal or not owns_ball(frame):
             self.streak = 0
             return
+        if self.size > 1 and self.adjusted:
+            self._support(frames, rewards)
         self.streak += 1
         self.last = tick
         if self.streak < 5 or not self.adjusted:
@@ -256,9 +294,12 @@ class Attack:
         if not self.progress and dist(self.origin[:2], net) - dist(frame.ball[:2], net) > 420:
             self.progress = True
             self._award("advanced", rewards, i, .13, tick, self.start)
+            self._cover(frames, rewards)
 
     def record(self, stats):
         key = f"build_{self.size}_"
         stats[key + "starts"] += 1
-        for stage in self.stages:
+        if self.size > 1:
+            stats[key + "teamStarts"] += 1
+        for stage in self.stages | self.team:
             stats[key + stage] += 1
