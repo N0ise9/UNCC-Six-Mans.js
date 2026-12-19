@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from arena import Car, Controls, Frame
-from neural_air import SKILLS, _Flight, demonstration, reset
+from neural_air import SKILLS, _Flight, carry_follow, demonstration, reset
 from simulation import Simulation
 
 
@@ -155,6 +155,36 @@ class AirTests(unittest.TestCase):
                 if seed in (1, 2):
                     self.assertTrue(native, (seed, brake))
                 self.assertEqual(success, brake, seed)
+
+    def test_verified_adaptive_air_carry_creates_more_lessons_than_fixed_timing(self):
+        sim = Simulation(42)
+        results = {kind: set() for kind in ("fixed", "adaptive", "blind")}
+        # Same held-out starts for all three controls, alternate both sides.
+        for seed in range(101, 161):
+            for kind in results:
+                rng = Random(seed)
+                sim.fresh_cars()
+                slot = seed % 2
+                drill = reset(sim, 1, slot, "air_dribble", rng, (seed % 5) * .04)
+                before = sim.neural_frame(slot)
+                for action in demonstration("air_dribble", before, rng):
+                    if kind == "adaptive" and drill.count:
+                        action = carry_follow(before)
+                    elif kind == "blind":
+                        action = Controls(boost=True)
+                    moves = [Controls(), Controls()]
+                    moves[slot] = action
+                    done = sim.step_neural(*moves)
+                    after = sim.neural_frame(slot)
+                    _, success = drill.step(sim, before, after, action, done)
+                    if success:
+                        self.assertEqual(drill.count, 3)
+                        results[kind].add(seed)
+                    if done or drill.closed:
+                        break
+                    before = after
+        self.assertFalse(results["blind"], results)
+        self.assertTrue(results["adaptive"] - results["fixed"], results)
 
     def test_real_chains_require_timed_boost_and_all_separate_contacts(self):
         sim = Simulation(42)

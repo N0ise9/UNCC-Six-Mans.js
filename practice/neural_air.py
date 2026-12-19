@@ -198,6 +198,13 @@ def demonstration(name, frame0, rng):
     raise ValueError("No scripted proposal for this aerial drill")
 
 
+def carry_follow(frame):
+    """Match the ball after a verified first touch, rather than holding boost."""
+    gap = dist(frame.me.pos, frame.ball)
+    closing = (frame.me.vel[1] - frame.velocity[1]) * frame.me.direction
+    return Controls(boost=gap > 175 and closing < 220)
+
+
 def _rebounded(before, after):
     # A clean reversal above the crossbar, near the flat end wall. Reject
     # corners, ceiling ramps, car hits and turns too far from the wall.

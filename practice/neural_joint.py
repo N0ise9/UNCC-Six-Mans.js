@@ -28,8 +28,8 @@ def adapt(counts, stats):
         attempts = stats.get(key + "_tracked", 0)
         if not attempts:
             continue
-        score = (.1 * stats.get(key + "_released", 0) + .55 * stats.get(key + "_completed", 0)
-                 + .2 * stats.get(key + "_retained", 0) + .15 * stats.get(key + "_built", 0))
+        score = (.05 * stats.get(key + "_released", 0) + .15 * stats.get(key + "_completed", 0)
+                 + .55 * stats.get(key + "_retained", 0) + .25 * stats.get(key + "_built", 0))
         old = counts.get("level_" + key, 0)
         counts["level_" + key] = min(10000, round(old + (1 - .975 ** attempts) * (16000 * score / attempts - old)))
 
@@ -85,7 +85,7 @@ class Pass:
         self.receiver = None
         self.released = self.intercepted = False
         self.followed = self.retained = False
-        self.ticks = self.control = 0
+        self.ticks = self.control = self.active_control = 0
         self.outlets = {}
         self.paid = False
         self.actions = [0] * drill.size
@@ -163,7 +163,7 @@ class Pass:
             rewards[self.receiver] += .3
             rewards[i] += .2
 
-    def _follow(self, before, frames, blocked, rewards, done):
+    def _follow(self, before, frames, commands, blocked, rewards, done):
         self.ticks += 1
         i = self.receiver
         frame = frames[i]
@@ -195,16 +195,21 @@ class Pass:
                 rewards[self.shooter] += .48
                 rewards[self.drill.slot // 2] += .12
             return True
-        self.control = self.control + 1 if owns_ball(frame) else 0
+        if not self.broken and owns_ball(frame):
+            self.control += 1
+            self.active_control += int(_active(commands[i]))
+        else:
+            self.control = self.active_control = 0
         if self.ticks == 12:
             self.followed = True
             # The curriculum uses this same flag. A passive rebound or
             # another player's touch cannot advance the possession level.
-            self.retained = self.control >= 3 and active and not self.broken
+            self.retained = self.control >= 3 and self.active_control >= 2 and active
             if self.retained:
-                rewards[i] += .2
-                rewards[self.drill.slot // 2] += .08
-        if not self.broken and active and self.control >= 3:
+                # Complete the reward only after consecutive controlled play.
+                rewards[i] += .45
+                rewards[self.drill.slot // 2] += .36
+        if active and self.control >= 3 and self.active_control >= 2:
             progress = (frame.ball[1] - self.origin[1]) * frame.me.direction
             if not self.cushioned and self.ticks <= 8 and progress > -50:
                 self.cushioned = True
@@ -227,7 +232,7 @@ class Pass:
                 else:
                     self.inactive[i] += 1
         if self.receiver is not None:
-            return rewards, self._follow(before, frames, blocked, rewards, done)
+            return rewards, self._follow(before, frames, commands, blocked, rewards, done)
         if not self.released and drill.first is not None:
             # A rollout starting in the middle of somebody else's pass has
             # no evidence for who released it or who ran into the lane.
@@ -256,8 +261,9 @@ class Pass:
                 drill.success, drill.failed = False, True
                 return [0.] * drill.size, True
             # Reserve most of the return for what the two players do next.
-            rewards[sender] = .38
-            rewards[hits[0]] += .35
+            # A single redirected touch is a milestone, not a useful pass.
+            rewards[sender] = .10
+            rewards[hits[0]] += .10
             if any(frames[sender].scores):
                 # The ball may have crossed before the reported contact.
                 # Do not infer a shot, assist or subsequent possession.
@@ -296,4 +302,4 @@ class Pass:
         stats[key + "_lowBoost"] += int(self.drill.low_boost)
         for name in _NEXT:
             stats[key + "_" + name] += int(getattr(self, name))
-        stats[key + "_built"] += int(self.carried or self.shot or self.onward)
+        stats[key + "_built"] += int(self.carried or self.onward or self.converted)

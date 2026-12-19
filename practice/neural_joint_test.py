@@ -40,7 +40,9 @@ class JointPassTests(TestCase):
                             joint_2_retained=15)
         joint.adapt(c, successes)
         skill = joint.levels(c)
-        self.assertGreater(skill["joint_2"], .5)
+        same_touches = Counter()
+        joint.adapt(same_touches, Counter(joint_2_tracked=40, joint_2_released=40, joint_2_completed=25))
+        self.assertGreater(skill["joint_2"], 2 * joint.levels(same_touches)["joint_2"])
         self.assertEqual(skill["joint_3"], 0.)
         joint.adapt(c, Counter(joint_2_tracked=40, joint_3_tracked=40, joint_3_released=40))
         self.assertLess(joint.levels(c)["joint_2"], skill["joint_2"])
@@ -138,8 +140,8 @@ class JointPassTests(TestCase):
     def test_open_lane_reward_is_once_and_retention_requires_follow_up(self):
         metrics, credits = self.play()
         self.assertEqual(sum(row[1] == .07 for row in credits), 1)
-        reception = credits.index([.38, .35])
-        self.assertEqual(credits[reception + 12], [.08, .2])
+        reception = credits.index([.10, .10])
+        self.assertEqual(credits[reception + 12], [.36, .45])
         self.assertEqual(len(credits) - reception - 1, 45)
         self.assertEqual(sum(row[1] == .14 for row in credits), 1)
         self.assertEqual(sum(row[1] == .25 for row in credits), 1)
@@ -152,7 +154,7 @@ class JointPassTests(TestCase):
 
     def test_speed_match_needs_active_driving_after_the_reception(self):
         metrics, credits = self.play(mode="coast")
-        reception = credits.index([.38, .35])
+        reception = credits.index([.10, .10])
         self.assertEqual(metrics["completed"], 1)
         self.assertEqual((metrics["cushioned"], metrics["carried"]), (0, 0))
         self.assertTrue(all(row == [0., 0.] for row in credits[reception + 1:]))
@@ -161,7 +163,7 @@ class JointPassTests(TestCase):
         result, credits = self.play(mode="pulse")
         self.assertTrue(result["released"])
         self.assertEqual(result["completed"], 0)
-        self.assertNotIn([.38, .35], credits)
+        self.assertNotIn([.10, .10], credits)
 
     def test_coasting_cannot_advance_retention_even_if_the_ball_stays_nearby(self):
         practice, sim, before, frames = self.play(mode="capture")
@@ -169,6 +171,22 @@ class JointPassTests(TestCase):
             for _ in range(12):
                 after = [replace(f, touched=False) for f in frames]
                 rewards, done = practice.step(sim, frames, after, [Controls(), Controls()], False)
+                self.assertEqual(rewards, [0., 0.])
+        self.assertTrue(practice.followed)
+        self.assertFalse(practice.retained)
+
+    def test_one_pulse_during_proximity_cannot_earn_retention_bonus(self):
+        practice, sim, before, frames = self.play(mode="capture")
+        # Prior activity and displacement alone cannot unlock the last
+        # three control samples; the receiver must still be driving.
+        practice.actions[1] = 4
+        practice.inactive[1] = 0
+        with patch.object(joint, "owns_ball", side_effect=lambda frame: practice.ticks >= 10):
+            for index in range(12):
+                after = [replace(f, touched=False) for f in frames]
+                after[1] = replace(after[1], me=replace(after[1].me, pos=(100, 300, 17), vel=(220, 0, 0)))
+                controls = [Controls(), Controls(throttle=float(index == 9))]
+                rewards, _ = practice.step(sim, after, after, controls, False)
                 self.assertEqual(rewards, [0., 0.])
         self.assertTrue(practice.followed)
         self.assertFalse(practice.retained)
@@ -206,7 +224,7 @@ class JointPassTests(TestCase):
             self.assertEqual(row["completed"], int(mode == "goal_at_reception"))
             for name in ("continued", "shot", "converted", "followed", "retained"):
                 self.assertEqual(row[name], 0)
-            self.assertLessEqual(credits[-1][1], .35 if mode == "goal_at_reception" else 0.)
+            self.assertLessEqual(credits[-1][1], .10 if mode == "goal_at_reception" else 0.)
 
     def test_do_not_inherit_an_existing_shot_or_credit_a_deflection(self):
         practice, sim, before, frames = self.play(mode="capture")

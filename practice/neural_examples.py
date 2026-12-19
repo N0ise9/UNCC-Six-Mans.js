@@ -397,6 +397,21 @@ class Examples:
         level = 0. if solo_setup else rng.uniform(0, .04 if setup or name in ("flick", "pacing", "powerslide", "pogo") else .2)
         if name in ("control", "boost", "ground_dribble") and rng.random() < .5:
             level = rng.uniform(.2, 1.)
+        if name != "air_dribble" or setup:
+            return self._verify_specialist(name, size, seat, sim, module, level, rng, setup, solo_setup=solo_setup)
+        # On the identical physics start, keep a full verified fixed-timing
+        # example if reactive pursuit cannot finish the carry, and vice versa.
+        seed = rng.getrandbits(63)
+        first = rng.random() < .5
+        for adaptive in (first, not first):
+            sim.fresh_cars()
+            lesson = self._verify_specialist(name, size, seat, sim, module, level, Random(seed),
+                                             setup, adaptive_carry=adaptive)
+            if lesson:
+                return lesson
+        return None
+
+    def _verify_specialist(self, name, size, seat, sim, module, level, rng, setup, *, adaptive_carry=False, solo_setup=False):
         drill = neural_drills.Attempt(module.reset(sim, size, seat, name, rng, level), name)
         before = sim.neural_frame(seat, 6.)
         proposal = (prerequisite if setup else module.demonstration)(name, before, rng)
@@ -409,6 +424,8 @@ class Examples:
             # touch. Verify the exact quantized commands in either case.
             if callable(command):
                 command = command(before)
+            if adaptive_carry and drill.task.count:
+                command = module.carry_follow(before)
             target = labels({key: getattr(command, key) for key in CHANNELS})
             if -1 in target:
                 return None

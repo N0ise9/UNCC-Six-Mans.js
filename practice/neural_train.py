@@ -45,7 +45,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 13
+TRAINING_REVISION = 14
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
