@@ -49,6 +49,15 @@ def off_axis(rotation, angle):
                      rs.Vec(*(b*c - a*s for a, b in axes)), rotation.up)
 
 
+def controlled_exit(car, command):
+    """Recover the dodge without spinning out through wheel separation."""
+    wx, wy, wz = car.angular
+    spin = (wx * cos(car.yaw) + wy * sin(car.yaw)) * cos(car.pitch) + wz * sin(car.pitch)
+    # Positive local roll input accelerates negative angular velocity.
+    # Let the car coast or use counter-roll to check the rotation.
+    return hypot(wx, wy, wz) < 3.6 and command.roll * spin >= 0.
+
+
 def line_up(frame, heading, controls):
     # Quantized yaw to face the intercept, then brake the rotation. The
     # demonstration must still produce the right trajectory in RocketSim.
@@ -219,6 +228,7 @@ class _Flight:
         self.reset = False
         self.approach = None
         self.follow = self.inverted = 0.
+        self.initial_up = None
         self.settled = False
 
     def _credit(self, value, success=False):
@@ -343,21 +353,28 @@ class _Flight:
             self.closed = True
             return 0., False
         if not self.reset:
-            if not after.touched and not car.grounded and (command.roll or command.pitch):
-                # The wheels must turn toward the ball before contact,
-                # independent of any rotation caused by the collision.
+            # Freeze the last free-flight sample. The wheel impulse can
+            # arrest an uncontrolled roll before a body hit is reported.
+            native = sim._cars[self.slot].get_state()
+            if (not after.touched and not car.grounded and not after.flip_available
+                    and self.contact < 0 and self.acquired < 0
+                    and not any(native.wheels_with_contact)):
                 old = cos(before.me.roll) * cos(before.me.pitch)
                 new = cos(car.roll) * cos(car.pitch)
-                self.inverted += max(0., old - new)
-            if not after.touched and gap < 210 and self.inverted >= .18:
-                self.settled |= cos(car.roll) * cos(car.pitch) < -.7 and hypot(*car.angular) < 3.9
+                if self.initial_up is None:
+                    self.initial_up = old
+                if command.roll or command.pitch:
+                    self.inverted += max(0., old - new)
+                # Wiggling around the initial angle cannot build up a turn.
+                self.inverted = min(self.inverted, max(0., self.initial_up - new))
+                self.settled = gap < 210 and self.inverted >= .18 and new < -.7 and hypot(*car.angular) < 3.9
             if fresh:
                 self.contact = after.time
             if before.flip_available is False and after.flip_available is True and gap < 205:
                 self.acquired = after.time
             if (after.flip_available and not car.grounded and self.settled
                     and after.time - min(self.acquired, self.contact) < .14
-                    and sim._cars[self.slot].get_state().got_flip_reset()):
+                    and native.got_flip_reset() and controlled_exit(car, command)):
                 self.reset = True
                 return self._credit(.86, True)
             if fresh:

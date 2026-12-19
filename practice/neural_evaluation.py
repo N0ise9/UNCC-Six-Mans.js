@@ -158,7 +158,7 @@ def _begin(home, root):
         save_snapshot(context, {"teacher": frozen_teacher(), "starts": _starts(home, generation)})
         state = {"version": 4, "generation": generation, "testing": _digest(testing), "incumbents": incumbents,
                  "context": _digest(context), "incumbent": _digest(champion), "games": [], "skills": [],
-                 "extraGames": [], "extraSkills": []}
+                 "extraGames": [], "extraSkills": [], "skillRules": 2}
         save_snapshot(progress, state)
     frozen = _read(context)
     return state, frozen, candidate, policy
@@ -178,6 +178,8 @@ def _validate(state):
     if (type(state["version"]) is not int or state["version"] not in (1, 2, 3, 4)
             or type(state["generation"]) is not int or state["generation"] < 1):
         raise ValueError("Invalid evaluation progress")
+    if "skillRules" in state and (state["version"] != 4 or state["skillRules"] != 2):
+        raise ValueError("Unknown skill scoring rules")
     _validate_rows(state["games"], state["skills"], len(_schedule(state)), len(DRILLS))
     if state["version"] == 4:
         games, drills = _confirmation(state)
@@ -234,6 +236,8 @@ def _report(root, state, gates=None):
     legacy = state["version"] == 1
     if state["version"] == 4:
         report["approvalVersion"] = 4
+        if "skillRules" in state:
+            report["skillRules"] = state["skillRules"]
         follow, retests = _confirmation(state)
         if follow or retests:
             report["confirmation"] = dict(
@@ -420,7 +424,7 @@ def assess(home, stop=lambda: False):
             rng = Random(_seed(generation, size, skill + "-opposition", index))
             hit = run_skill(size, seed, index % (2 * size), skill, teams[size][new],
                              opponents[rng.choice(RIVALS)], difficulty=rng.uniform(.1, 1.), stop=cancelled,
-                             legacy=state["version"] < 3)
+                             legacy=state["version"] < 3, strict=state.get("skillRules") == 2)
             hits.append(hit)
             if len(hits) % 8 == 0:
                 publish()

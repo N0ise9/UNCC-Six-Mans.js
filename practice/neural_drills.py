@@ -101,7 +101,12 @@ class Attempt:
     def __init__(self, task, name=None, target=3):
         self.task = task
         self.override = getattr(task, "override", None)
-        self.active = self.passive_finish = False
+        self.inputs = 0
+        # A stall is itself a single simultaneous jump and axis combination.
+        # Its scorer verifies the native dodge and cancelled angular impulse.
+        self.required_inputs = 1 if (name or getattr(task, "name", None)) == "stall" else 2
+        self.pending = 0.
+        self.passive_finish = False
         self.name = name
         self.target, self.reached = target, 0
         self.advance = 0.
@@ -114,18 +119,23 @@ class Attempt:
         return self.task.success or self.task.failed
 
     def step(self, sim, before, after, command, done):
-        if not self.active:
-            if before.me.grounded:
-                self.active = bool(command.throttle or command.steer or command.handbrake)
-            else:
-                self.active = bool(command.pitch or command.yaw or command.roll)
-            self.active |= bool(command.jump or (command.boost and before.me.boost > 0))
+        if self.inputs < self.required_inputs:
+            axes = ((command.throttle, command.steer) if before.me.grounded
+                    else (command.pitch, command.yaw, command.roll))
+            jump = command.jump and (before.me.grounded or before.flip_available)
+            if jump or (command.boost and before.me.boost > 0) or any(abs(x) > .1 for x in axes):
+                self.inputs += 1
         # Always process native event lifetimes, even when withholding credit.
         reward, success = self.task.step(sim, before, after, command, done)
-        if not self.active and success:
-            self.passive_finish = True
-        if not self.active or self.passive_finish:
+        # A single pulse must not unlock a whole coast, including milestone
+        # credit and examples. Keep the first real action's shaping in escrow.
+        if self.inputs < self.required_inputs or self.passive_finish:
+            self.passive_finish |= bool(success)
+            if self.inputs:
+                self.pending += reward
             return 0., False
+        reward += self.pending
+        self.pending = 0.
         if self.name in PREREQUISITES:
             # Front-load a small share of later credit at the learner's
             # current bottleneck. A complete path retains the same total.

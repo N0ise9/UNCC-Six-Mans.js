@@ -45,20 +45,23 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 12
+TRAINING_REVISION = 13
+MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
 
 def mechanics_revision(counts):
-    """Retain historical counts without using pre-v8 wins to set difficulty."""
-    if counts.get("mechanics_revision", 0) >= 8:
+    """Archive obsolete drill evidence without changing weights or lifetime training stats."""
+    old = counts.get("mechanics_revision", 7)
+    if old >= MECHANICS_REVISION:
         return
     core = {*SKILLS, *(s + "_won" for s in SKILLS)}
     for key in tuple(counts):
-        if key in core or key.startswith(("drill_", "practice_", "cycle_", "level_", "joint_", "verified_")):
-            counts["legacy7_" + key] = counts.pop(key)
-    counts["mechanics_revision"] = 8
+        if key in core or key.startswith(("drill_", "practice_", "cycle_", "level_", "joint_", "verified_",
+                                         "transfer_")):
+            counts[f"legacy{old}_" + key] = counts.pop(key)
+    counts["mechanics_revision"] = MECHANICS_REVISION
     counts["mechanics_start"] = counts["generation"] + 1
 
 

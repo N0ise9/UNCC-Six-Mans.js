@@ -66,48 +66,50 @@ def reset(sim, size, slot, skill, rng, level):
         # Arrive under a falling ball, then balance it through fresh contacts.
         gap, offset = u(66, 88) + 32 * level, side * u(0, 6 + 20 * level)
         z = 206 + level * 60
-        vx, vy = u(-56, 56) * level, d * (speed - 125 - 90 * level)
+        vx, vy = -side * u(105, 150 + 90 * level), d * (speed - 125 - 90 * level)
     elif skill in ("control", "pacing"):
-        gap = 360 + 450 * level
+        # Even the easiest ball drifts across the approach. A fixed throttle
+        # rhythm used to keep both bodies aligned from spawn to completion.
+        gap = 360 + (260 if skill == "control" else 450) * level
         vy = d * (u(350, 650) if skill == "control" else u(750, 950))
         speed = abs(vy) + (250 if skill == "control" else 650)
-        vx = u(-240, 240) * level
-        if skill == "control":
-            gap = 360 + 260 * level
-            offset *= .5
-            vx *= .65
+        vx = -side * u(110, 165 + 125 * level)
+        offset *= .5
     elif skill in ("speed", "boost", "pathing"):
         gap = 1940 + 610 * level
         speed = 820 if skill == "speed" else 960
-        if skill in ("boost", "speed"):
-            angle = d * side * u(.14, .21 + .2 * level)
+        if skill == "speed":
+            angle = d * side * u(.38, .48 + .12 * level)
         if skill == "boost":
+            angle = d * side * u(.14, .21 + .2 * level)
             boost = 32
             # Longer routes need more open space. Don't teach a driver to
             # save fuel when doing so guarantees losing the race.
             y -= d * 1400 * level
         if skill == "pathing":
             vx = side * (680 + 550 * level)
-            # The direct route to the ball now misses the intercept.
+            # Start facing away from the crossing lane. The previous
+            # approach pointed almost exactly at the future intercept.
             offset = -side * (90 + 310 * level)
-            angle = -side * d * .24
+            angle = side * d * u(.14, .27)
     elif skill in ("direction", "placement"):
         # An offset defender marks one lane. The opposite lane is open.
         x, y = -side * u(0, 150), d * (2700 if skill == "placement" else 200)
         vx, vy = u(-130, 130) * level, 80 * d
+        gap += u(220, 350)
         offset = -side * (u(245, 355) if skill == "direction" else u(100, 180)) + u(-350, 350) * level
         # The open lane must be aimed for. A straight drive misses the ball.
         angle = d * side * u(.30, .38 + .18 * level)
         speed = 920
     elif skill == "save":
-        x, y = u(-1050, 1050), -d * u(1950, 2400)
+        x, y = u(-1050, 1050), -d * u(1450, 1950)
         target = side * u(180, 650)
         vy = -d * (1450 + 1200 * level)
         vx = (target - x) * abs(vy) / (5120 - abs(y))
         vz = u(0, 450) * level
         gap, speed = 4540 - abs(y), 300
         # Start on the other side of the shot line from the intercept.
-        offset = (target - x) * .7 - side * u(490, 665 + 280 * level)
+        offset = (target - x) * .7 - side * u(490, 665 - 45 * level)
     elif skill in ("powerslide", "car_control"):
         gap, speed = 1050 + 620 * level, 1200
         angle = d * side * ((1.94 if skill == "powerslide" else .87) + .55 * level)
@@ -118,7 +120,8 @@ def reset(sim, size, slot, skill, rng, level):
     if skill in ("ground_dribble", "control") and rng.random() < .8:
         y -= d * (600 + 1500 * level)
     # A small initial offset should not point the car sideways under a carry.
-    yaw = (d * pi / 2 if skill in ("ground_dribble", *FLICKS) else atan2(d * gap, -offset)) + angle
+    yaw = (d * pi / 2 if skill in ("ground_dribble", "control", "pacing", *FLICKS)
+           else atan2(d * gap, -offset)) + angle
     if skill == "save":
         yaw = d * pi / 2 + d * side * .16
     learner = _car(x + offset, y - d * gap, 17, yaw, speed, boost)
@@ -138,6 +141,14 @@ def reset(sim, size, slot, skill, rng, level):
         car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 300, u(25, 75)))
     sim._observe()
     return _Ground(slot, skill, sim.frame(slot), side, level)
+
+
+def _track(frame):
+    """Match the ball's lateral drift and unwind the turn as the car catches up."""
+    car = frame.me
+    miss = frame.ball[0] - car.pos[0] + .35 * (frame.velocity[0] - car.vel[0])
+    error = -car.direction * miss / max(100., .35 * abs(car.vel[1])) - .09 * car.angular[2]
+    return int(error > .06) - int(error < -.06)
 
 
 def demonstration(name, frame0, rng):
@@ -160,7 +171,7 @@ def demonstration(name, frame0, rng):
             if name in ("direction", "placement"):
                 # Aim the nose through the chosen lane. Wider approaches
                 # need a cut across the ball rather than an extra turn.
-                dx += side * (-73 if name == "direction" else 27)
+                dx -= side * (73 if name == "direction" else 25)
                 dy -= car.direction * 120
             if name in ("pathing", "save"):
                 closing = max(1000, hypot(*car.vel[:2])) - car.direction * frame.velocity[1]
@@ -181,7 +192,8 @@ def demonstration(name, frame0, rng):
 
         def settle(frame):
             relative = (frame.me.vel[1] - frame.velocity[1]) * frame.me.direction
-            return Controls(throttle=-1 if relative > closing + 120 else int(relative < closing))
+            return Controls(throttle=-1 if relative > closing + 120 else int(relative < closing),
+                            steer=_track(frame))
 
         return [settle] * 40
     if name == "ground_dribble":
@@ -192,7 +204,8 @@ def demonstration(name, frame0, rng):
             # acceleration with coasting to keep the ball near the center.
             gap = frame.ball[1] - frame.me.pos[1]
             drift = frame.velocity[1] - frame.me.vel[1]
-            return Controls(throttle=int(frame.me.direction * (gap + .25 * drift) > target))
+            return Controls(throttle=int(frame.me.direction * (gap + .25 * drift) > target),
+                            steer=_track(frame))
 
         return [balance] * 36
     if name == "flick":
@@ -243,7 +256,7 @@ class _Ground:
         self.closed = self.contact = self.loaded = self.saving = False
         self.driving = 0.
         self.following = self.turn = 0.
-        self.rebalanced = False
+        self.rebalanced = self.tracking = False
         self.boosting, self.burn_until = False, start.time
         self.released = self.angle = None
         self.hold_start = self.safe_since = self.last_touch = self.strike_at = None
@@ -281,10 +294,16 @@ class _Ground:
             self.closed = True
             return 0., False
         first = after.touched and not self.contact
+        if skill in ("control", "pacing") and not self.contact and self.turn:
+            # A grazing hit can knock the ball back onto a straight driver's
+            # line. Look for a real reduction in sideways slip *before* impact.
+            approach = before if first else after
+            self.tracking |= abs(approach.me.vel[0] - approach.velocity[0]) < .65 * abs(self.start.velocity[0])
         if first and skill in ("control", "pacing"):
             # An uncontrolled initial smash cannot be turned into success by
             # chasing the hit and eventually catching up to it.
-            if dist(before.me.vel[:2], before.velocity[:2]) > (450 if skill == "pacing" else 490):
+            if (not self.tracking or
+                    dist(before.me.vel[:2], before.velocity[:2]) > (450 if skill == "pacing" else 490)):
                 self.closed = True
                 return 0., False
         self.path += dist(before.me.pos, car.pos)
@@ -306,6 +325,15 @@ class _Ground:
             if first and self.turn < .08:
                 self.closed = True
                 return 0., False
+            if first and skill in ("direction", "placement", "save"):
+                # A car spinning past the shot can get the same deflection
+                # as an aimed touch. Check the approach before impact.
+                approach = before.me
+                pace = hypot(*approach.vel[:2])
+                rolling = approach.vel[0] * cos(approach.yaw) + approach.vel[1] * sin(approach.yaw)
+                if (abs(rolling) < .7 * pace or abs(_aligned(approach, before.ball)) < .4):
+                    self.closed = True
+                    return 0., False
         forward = car.direction * after.velocity[1]
         if skill in ("control", "ground_dribble", "pacing", *FLICKS):
             return self._possession(sim, before, after, command, progress)
@@ -353,8 +381,10 @@ class _Ground:
             return self._credit(.24 if forward > 400 else .12, forward > 750 and .32 * forward < vx < forward)
         if forward < 600:
             return self._credit(.14)
-        speed = hypot(*car.vel[:2])
         if skill == "speed":
+            # A stronger hit transfers more of our speed to the ball.
+            # Measure the approach, before the collision slows the car.
+            speed = hypot(*before.me.vel[:2])
             success = speed >= 1850 + 300 * self.level and after.time <= 1.58 + .2 * self.level
         else:
             direct = dist(self.start.me.pos, car.pos)
@@ -452,6 +482,13 @@ class _Ground:
         fraction = min(fraction, self.following / .18)
         if carry and not self.rebalanced:
             fraction = min(fraction, .75)
+        if skill == "control" and fraction >= 1.:
+            # A glancing bump can stay close just long enough to pass even
+            # while the ball is escaping laterally. Require a playable next touch.
+            ahead = tuple((p - q) + .35 * (v - w) for p, q, v, w in
+                          zip(frame.ball[:2], car.pos[:2], frame.velocity[:2], car.vel[:2]))
+            if hypot(*ahead) > 260:
+                fraction = .85
         return self._credit(.18 + .50 * fraction, fraction >= 1)
 
     def _turn(self, before, frame, command, progress):

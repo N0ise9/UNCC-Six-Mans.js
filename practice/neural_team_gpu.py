@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from neural_features import INPUTS, V4_WIDTH, V5_WIDTH
-from neural_search import curvature
+from neural_search import curvature, ground_actions, single_change
 
 ROOTS, CHOICES, WORLDS, STEPS = 128, 6, 64, 24
 BATCH = ROOTS * CHOICES * WORLDS
@@ -173,6 +173,7 @@ def _rank(scores, baseline):
     quartile = torch.lerp(ordered[..., lower], ordered[..., lower + int(remainder > 0)], remainder / 4)
     robust = .65 * gain.mean(-1) + .35 * quartile
     reliable = (gain > .01).sum(-1) >= .62 * worlds
+    reliable &= single_change(torch.arange(CHOICES, device=scores.device), baseline[:, None])
     valid = torch.isfinite(scores).all(dim=(-2, -1))
     margin, choices = robust.masked_fill(~(reliable & valid[:, None]), -torch.inf).max(-1)
     return torch.stack((margin, choices), dim=-1)
@@ -290,7 +291,7 @@ def _verify(rows, ranked, baseline, verifier, limit=4):
 
 def _starts(x, actions, batches, rng):
     """Interleave both modes, preferring different plays over repeated starts."""
-    valid = (actions[:, 0] == 2) & (actions[:, 5] == 0) & (actions[:, 7] == 0)
+    valid = ground_actions(actions)
     groups = [np.flatnonzero(valid & (x[:, 4] == f)).tolist() for f in (.5, 1.)]
     # Replays are sampled with replacement. Do not spend extra batches on
     # copies of one play, even if its history or clock fields differ.

@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from neural_features import observe
-from neural_search import PATHS, ROOTS, STEPS, Search, eligible
+from neural_search import PATHS, ROOTS, STEPS, Search, eligible, ground_actions, single_change
 from neural_trials import reset_skill
 from neural_verify import GroundVerifier
 from simulation import Simulation
@@ -19,7 +19,10 @@ def metrics(counts, practice):
 
 def verified(rows, scores, baseline, verifier, limit=16):
     """Spend the verification budget on the largest predicted improvements."""
-    best = scores.argmax(axis=1)
+    # Keep the best isolated change even when a simultaneous turn and
+    # boost scores higher. One input could be masking a harmful second one.
+    isolated = single_change(np.arange(scores.shape[1]), baseline[:, None])
+    best = np.where(isolated, scores, -np.inf).argmax(axis=1)
     predicted = scores[np.arange(len(rows)), best]
     gain = predicted - scores[np.arange(len(rows)), baseline]
     accepted, targets = [], []
@@ -105,8 +108,7 @@ class Practice:
                 team_done.synchronize()
             # Compare the same two axes under a common throttle, with no
             # jumps or slides. Neither policy's live game is modified.
-            controls = actor.action_logits(torch.as_tensor(self.rows, device="cuda")).argmax(-1)
-            self.baseline = (2 * controls[:, 1] + controls[:, 6]).cpu().numpy()
+            self.controls = actor.action_logits(torch.as_tensor(self.rows, device="cuda")).argmax(-1).cpu().numpy()
             self.search.begin(self.rows, self.window * .93)
 
     def remember(self, rollout, elapsed):
@@ -117,4 +119,6 @@ class Practice:
         if self.rows is None:
             return None, 0
         scores = self.search.finish()
-        return verified(self.rows, scores, self.baseline, self.verifier), self.search.rounds
+        valid = ground_actions(self.controls)
+        baseline = 2 * self.controls[valid, 1] + self.controls[valid, 6]
+        return verified(self.rows[valid], scores[valid], baseline, self.verifier), self.search.rounds

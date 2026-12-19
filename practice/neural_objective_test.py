@@ -80,7 +80,7 @@ class ObjectiveTests(TestCase):
                 patch.object(arena.drill, "step", return_value=(0., False)):
             reward, done, teacher = arena.act(Controls())
         self.assertTrue(done)
-        self.assertEqual(reward, 0)
+        self.assertAlmostEqual(reward, -.12)  # Same failed attempt cost even if the team scored.
         self.assertFalse(arena.succeeded)
         self.assertEqual(teacher, [-1] * 8)
 

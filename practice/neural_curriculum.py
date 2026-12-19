@@ -198,7 +198,8 @@ class Cycle:
             field.sim._random = Random(seed)
             if name in SKILLS:
                 field.skill, field.length = name, 75
-                reset_skill(field.sim, size, field.slot, name, setup, level / 10000)
+                reset_skill(field.sim, size, field.slot, name, setup, level / 10000,
+                            approaches=seed > 1 << 40)
             else:
                 field.exercise, field.length = name, 90
                 field.drill = drills.start(name, levels, field.sim, size, field.slot, setup,

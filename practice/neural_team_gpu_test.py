@@ -29,6 +29,10 @@ def reference_rank(scores, baseline):
     """Independent NumPy implementation of the paired advantage criteria."""
     gain = scores - scores[np.arange(len(scores)), baseline, None, :]
     robust = .65 * gain.mean(-1) + .35 * np.quantile(gain, .25, axis=-1)
+    for row, current in enumerate(baseline):
+        for action in range(6):
+            if action // 2 != current // 2 and action % 2 != current % 2:
+                robust[row, action] = -np.inf
     robust[(gain > .01).mean(-1) < .62] = -np.inf
     robust[~np.isfinite(scores).all(axis=(1, 2))] = -np.inf
     return np.stack((robust.max(-1), robust.argmax(-1)), axis=1)
@@ -117,10 +121,12 @@ class TeamGPUTests(TestCase):
         rows = self.rows[:6]
         scores = np.zeros((6, 6, 64))
         scores[0, 0, 0] = 10 # one lucky perturbation
+        scores[0, 5] = 4. # changing both controls is insufficient for either label
         scores[1, 4] = .015
         scores[2, 1] = np.nan
         scores[3, 0] = .88
         scores[4, 4] = .7
+        scores[4, 5] = 2. # preserve the isolated steering improvement
         scores[5, 3] = .42
         checker = Mock()
         checker.verify.side_effect = [False, True, True]

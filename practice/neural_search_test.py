@@ -10,7 +10,7 @@ import torch
 from neural_features import INPUTS, WIDTH
 from neural_model import Agent, log_probs
 from neural_ppo import CudaGradients, Rollout, learn
-from neural_practice import Starts, metrics, verified
+from neural_practice import Practice, Starts, metrics, verified
 from neural_search import PATHS, ROOTS, Search, curvature, eligible, evaluate, parameters, randomize
 
 
@@ -85,7 +85,7 @@ class GroundSearchTests(TestCase):
         scores[1, 3] = 2.1
         scores[2, 4] = 2.2
         scores[3, 5] = np.nan
-        scores[4, 5] = 2.3  # declined by verifier
+        scores[4, 4] = 2.3  # declined by verifier
         scores[5, 0] = 2.4
         checker = Mock()
         checker.verify.side_effect = lambda row, *_: row[0] != 4
@@ -95,6 +95,33 @@ class GroundSearchTests(TestCase):
         self.assertEqual(targets[:, [1, 6]].tolist(), [[0, -1], [2, -1], [-1, 1]])
         self.assertTrue((targets[:, [0, 2, 3, 4, 5, 7]] == -1).all())
         self.assertFalse(metrics(Counter(), None)["active"])
+
+    def test_ground_verification_requires_one_isolated_change_to_a_forward_drive(self):
+        practice = Practice.__new__(Practice)
+        practice.rows = np.stack([approach()] * 6)
+        practice.rows[:, 0] = np.arange(6)
+        practice.controls = np.zeros((6, 8), np.int64)
+        practice.controls[:, 0] = 2
+        practice.controls[:, 1] = 1
+        practice.controls[0, 0] = 0  # brake
+        practice.controls[1, 0] = 1  # coast
+        practice.controls[2, 5] = 1  # jump
+        practice.controls[3, 7] = 1  # slide
+        scores = np.zeros((6, 6))
+        scores[:, 2] = 2.
+        scores[:, 5] = 4.  # simultaneous steering and boost
+        scores[:5, 4] = 3.  # steering alone works except on the last row
+        practice.search = Mock(rounds=2)
+        practice.search.finish.return_value = scores
+        practice.verifier = Mock()
+        (accepted, labels), rounds = practice.finish()
+        self.assertEqual(rounds, 2)
+        self.assertEqual(practice.verifier.verify.call_count, 1)
+        self.assertEqual(practice.verifier.verify.call_args.args[1:], ((1, False), (0, False)))
+        self.assertEqual(accepted[:, 0].tolist(), [4])
+        self.assertEqual(labels.tolist(), [[-1, 2, -1, -1, -1, -1, -1, -1]])
+        practice.controls[:, 5] = 1
+        self.assertEqual(practice.finish(), (None, 2))
 
     def test_supplemental_targets_change_gradient_without_relabeling_experience(self):
         agent = Agent()

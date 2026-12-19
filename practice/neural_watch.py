@@ -165,7 +165,7 @@ def _prepare(skill, size, seed, level, levels, sim):
     elif skill in neural_drills.MODULES:
         drill = neural_drills.start(skill, levels, sim, size, 0, rng, difficulty=level)
     else:
-        neural_trials.reset_skill(sim, size, 0, skill, rng, level)
+        neural_trials.reset_skill(sim, size, 0, skill, rng, level, approaches=True)
     return sim, drill, passing, seed, level, rng
 
 
@@ -226,7 +226,7 @@ def _play(skill, size, start, weights, *, cued, record):
                 done = False
             success = passing.drill.success
         else:
-            success = trial.step(after[0], controls[0], any(f.touched for f in after[1:]))
+            success = trial.observe(sim, 0, controls[0])
             done |= trial.closed
         if done:
             break

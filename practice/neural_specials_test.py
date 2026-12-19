@@ -136,7 +136,7 @@ class SpecialtyTests(unittest.TestCase):
 
     def setUp(self):
         self.state = SimpleNamespace(has_flipped=True, flip_rel_torque=rs.Vec(0, -1, 0),
-                                     got_flip_reset=lambda: True)
+                                     got_flip_reset=lambda: True, wheels_with_contact=(False,) * 4)
         self.sim = SimpleNamespace(_cars=[SimpleNamespace(get_state=lambda: self.state), None],
                                    frame=lambda i: SimpleNamespace(touched=False))
         self.first = Frame(0., Car(1, 0, (0, 0, 17), (0, 850, 0), pi/2, 70),
@@ -181,6 +181,21 @@ class SpecialtyTests(unittest.TestCase):
                 drill.step(self.sim, source, setup, Controls(jump=True), False)
                 _, ok = drill.step(self.sim, setup, strike, Controls(jump=True, pitch=1), False)
                 self.assertEqual(ok, pitched)
+
+    def test_passive_ceiling_drop_does_not_earn_a_musty_milestone(self):
+        from neural_drills import Attempt
+        sim = Simulation(42)
+        task = reset(sim, 1, 0, "musty_ceiling", Random(0), 0.)
+        drill = Attempt(task, "musty_ceiling", 1)
+        before = sim.neural_frame(0)
+        for _ in range(8):
+            command = Controls(handbrake=True)
+            done = sim.step_neural(command, Controls())
+            after = sim.neural_frame(0)
+            self.assertEqual(drill.step(sim, before, after, command, done), (0., False))
+            before = after
+        self.assertFalse(after.me.grounded)
+        self.assertEqual(drill.reached, 0)
 
     def test_ground_air_needs_pop_then_two_separate_air_contacts(self):
         for separated in (False, True):

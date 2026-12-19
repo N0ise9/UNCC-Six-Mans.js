@@ -12,7 +12,8 @@ class AirTests(unittest.TestCase):
     def start(self, skill):
         self.drill = _Flight(0, skill)
         self.other = SimpleNamespace(touched=False)
-        self.state = SimpleNamespace(got_flip_reset=lambda: True, has_flipped=True)
+        self.state = SimpleNamespace(got_flip_reset=lambda: True, has_flipped=True,
+                                     wheels_with_contact=(False,) * 4)
         self.sim = SimpleNamespace(_cars=[SimpleNamespace(get_state=lambda: self.state), None],
                                    frame=lambda i: self.other)
         self.last = Frame(0., Car(1, 0, (0, 0, 600), (0, 900, 0), 0, 70, False),
@@ -132,6 +133,28 @@ class AirTests(unittest.TestCase):
                         if done or task.closed:
                             break
                         before = after
+
+    def test_contact_cannot_stabilize_a_blind_spin_for_reset_credit(self):
+        sim = Simulation(42)
+        for seed, roll in ((1, 1), (2, -1), (3, -1)):
+            for brake in (True, False):
+                sim.fresh_cars()
+                task = reset(sim, 1, 0, "flip_reset", Random(seed), 0.)
+                before = sim.neural_frame(0)
+                native = success = False
+                for tick in range(15):
+                    action = Controls(roll=roll if tick < 3 or not brake else 0)
+                    done = sim.step_neural(action, Controls())
+                    after = sim.neural_frame(0)
+                    native |= sim._cars[0].get_state().got_flip_reset()
+                    _, ok = task.step(sim, before, after, action, done)
+                    success |= ok
+                    before = after
+                    if done or task.closed:
+                        break
+                if seed in (1, 2):
+                    self.assertTrue(native, (seed, brake))
+                self.assertEqual(success, brake, seed)
 
     def test_real_chains_require_timed_boost_and_all_separate_contacts(self):
         sim = Simulation(42)

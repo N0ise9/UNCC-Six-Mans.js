@@ -32,9 +32,12 @@ def demonstration(name, frame0, rng):
     """Short discrete-action candidates. Retain only physics-verified successes."""
     if name not in DEMOS:
         raise ValueError("Unknown tactical demonstration")
-    jump = {"challenge": (7, 10), "backboard_clear": (2, 5), "air_bump": (3, 4),
+    jump = {"challenge": (7, 10), "backboard_clear": (3, 5), "air_bump": (3, 4),
             "squishy_save": (2, 3), "fake_challenge": (10, 13)}.get(name)
     start = rng.randint(*jump) if jump else -4
+    # Try both a fast descent and a slower one. Timing depends on where
+    # the approaching ball will meet the car, and only clean clears survive.
+    descend_fast = name == "backboard_clear" and rng.random() < .7
     bank = name == "pass_play" and len(frame0.others) == 1
     def drive(frame):
         tick = round(frame.time * 15)
@@ -47,11 +50,20 @@ def demonstration(name, frame0, rng):
             steer = _steer(me, 0., me.pos[1] + d * 700)
         elif name == "low_boost_save":
             # Close the lateral gap before the shot reaches the box.
-            steer = _steer(me, x, me.pos[1] + d * 400)
-        elif name in ("corner_clear", "challenge") or name == "pass_play" and hypot(*frame.velocity) < 350:
+            steer = _steer(me, x, me.pos[1] + d * 220)
+        elif name in ("squishy_save", "backboard_clear"):
+            # Steering toward the shot from the goal roof is reversed
+            # relative to the same correction while descending the wall.
+            if tick < 2:
+                side = 1 if x > me.pos[0] else -1
+                steer = side * d * (1 if name == "squishy_save" else -1)
+        elif name == "corner_clear":
+            steer = _steer(me, x, y - d * 140)
+        elif name == "challenge" or name == "pass_play" and hypot(*frame.velocity) < 350:
             steer = _steer(me, x, y)
         brake = name == "fake_challenge" and 6 <= tick < 17
-        boost = (name == "backboard_clear" and tick < 8
+        boost = (descend_fast and tick < 8
+                 or name == "corner_clear" and tick >= 7
                  or name == "air_bump" and tick < 16
                  or bank and 9 <= tick < 19)
         hold = 2 if name == "air_bump" else 3
@@ -87,6 +99,7 @@ class Drill:
         self.first = self.other = self.cue = None
         self.rebound = self.retreated = self.launched = False
         self.braked = self.turned = False
+        self.lined_up = False
         self.responded = set()
 
     def override(self, sim, controls, tick):
@@ -113,8 +126,11 @@ class Drill:
                 distance = hypot(rival.pos[0] - px, rival.pos[1] - py)
                 approaching = ((px - rival.pos[0]) * rival.vel[0]
                                + (py - rival.pos[1]) * rival.vel[1]) > 0
+                # Race through the pad with usable momentum. A rival
+                # knocking us onto it or a backwards skid isn't a clean run.
+                moving = cos(me.yaw) * me.vel[0] + sin(me.yaw) * me.vel[1]
                 if (self.turned and distance < 1150 and approaching and not rival.demolished
-                        and hypot(*me.vel[:2]) > 950):
+                        and moving > 950 and not any(victim == me.id for _, victim in self.bumps)):
                     return 1.
                 self.failed = True
             if (rival.id, True, px, py) in self.pickups or after.time > 2.:
@@ -135,7 +151,7 @@ class Drill:
         self.failed = True
         return 0.
 
-    def _pass(self, before, after, hits):
+    def _pass(self, before, after, hits, command):
         # A partner must be in the lane at release and make the next touch.
         # In solo practice bank a self-pass off the side wall and play it again.
         me, d = after.me, after.me.direction
@@ -147,6 +163,8 @@ class Drill:
                     self.failed = True
                     return 0.
                 self.first, self.origin = after.time, after.ball
+                self.release = command
+                self.read_bank = False
                 vx, vy = after.velocity[:2]
                 self.receivers = set()
                 for car in after.others:
@@ -165,6 +183,13 @@ class Drill:
         if self.size == 1:
             if hits:
                 self.failed = True
+            # The second approach must involve a real adjustment after release.
+            # An unchanged drive can otherwise bounce the ball back into the car.
+            if not after.touched and before.me.grounded:
+                self.read_bank |= ((command.boost != self.release.boost and before.me.boost > 0)
+                                   or (not command.boost and abs(command.throttle - self.release.throttle) > .25)
+                                   or (abs(command.steer - self.release.steer) > .25 and
+                                       dist(before.me.vel, me.vel) > 40))
             # The curved lower side wall can redirect a bank upward
             # without reversing the horizontal velocity immediately.
             if (not after.touched and abs(before.ball[0]) > 3800
@@ -172,7 +197,7 @@ class Drill:
                     and abs(before.velocity[0]) - abs(after.velocity[0]) > 350):
                 self.rebound = True
             if after.touched:
-                if self.rebound and age > .30 and after.velocity[1] * d > 400:
+                if self.rebound and self.read_bank and age > .30 and after.velocity[1] * d > 400:
                     return 1.
                 self.failed = True
             return .25 if self.rebound else 0.
@@ -246,6 +271,14 @@ class Drill:
             return .20 if self.retreated and self.other else 0.
         if self.other:
             self.failed = True
+        if self.skill in ("squishy_save", "backboard_clear") and not self.launched:
+            # The launch must intercept an off-axis shot. A jump from the
+            # spawn or just falling through the shot line cannot qualify.
+            if (before.me.grounded and abs(command.steer) > .2
+                    and (before.ball[0] - before.me.pos[0]) * me.vel[0] > 0 and abs(me.vel[0]) > 80):
+                self.lined_up = True
+            if not self.lined_up:
+                return 0.
         if self.skill == "squishy_save":
             # Practice the exit from the inside goal ceiling. A passive
             # fall without launching from the inverted roof does not count.
@@ -266,16 +299,41 @@ class Drill:
                 return 0.
         if self.skill == "low_boost_save" and any(p[0] == me.id for p in self.pickups):
             self.failed = True
+        if self.skill == "corner_clear" and self.first is not None:
+            # Verify the ball actually escaped up the same wing. A hard hit
+            # that bounces straight into the box isn't a successful clear.
+            if (after.touched or self.origin[0] * after.ball[0] <= 0 or abs(after.ball[0]) < 1600
+                    or forward < 250):
+                self.failed = True
+            if after.time - self.first >= .33:
+                moving = cos(me.yaw) * me.vel[0] + sin(me.yaw) * me.vel[1]
+                if (after.ball[1] - self.origin[1]) * d > 220 and moving > 300 and abs(me.angular[2]) < 3.:
+                    return 1.
+                self.failed = True
+            return .25
         if after.touched:
             x, y, z = before.ball
             if self.skill == "corner_clear":
+                # Require a directed strike, not the rear of a spinning car
+                # clipping a shot that then happens to roll up the wall.
+                dx, dy = x - before.me.pos[0], y - before.me.pos[1]
+                aim = cos(before.me.yaw) * dx + sin(before.me.yaw) * dy
+                exit_x = after.ball[0] + .7 * after.velocity[0]
                 if (self.turned and abs(x) > 2500 and y * d < -3400 and forward > 850
-                        and abs(after.ball[0] + .7 * after.velocity[0]) > 1600):
-                    return 1.
+                        and aim > .45 * hypot(dx, dy) and abs(exit_x) > 1600 and exit_x * x > 0):
+                    self.first, self.origin = after.time, after.ball
+                    return .25
+                self.failed = True
             elif self.skill == "backboard_clear":
                 if y * d < -4660 and z > 680 and me.pos[2] > 520 and forward > 700:
                     return 1.
-            elif (self.launched or self.turned) and _on_target(before, -d) and forward > 400:
+            elif self.skill == "low_boost_save":
+                dx, dy = x - before.me.pos[0], y - before.me.pos[1]
+                aim = cos(before.me.yaw) * dx + sin(before.me.yaw) * dy
+                if self.turned and abs(aim) > .4 * hypot(dx, dy) and _on_target(before, -d) and forward > 400:
+                    return 1.
+                self.failed = True
+            elif self.launched and _on_target(before, -d) and forward > 400:
                 return 1.
         return .12 if self.launched else 0.
 
@@ -294,7 +352,7 @@ class Drill:
         else:
             hits = {car.id for i, car in enumerate(sim._cars) if i != self.slot and sim.frame(i).touched}
             if self.skill == "pass_play":
-                value = self._pass(before, after, hits)
+                value = self._pass(before, after, hits, command)
             elif self.skill == "air_bump":
                 value = self._aerial_bump(before, after, rival, hits)
             else:
@@ -303,7 +361,7 @@ class Drill:
         if done or self.success or self.failed:
             if self.skill in ("boost_steal", "small_pads", "low_boost_save"):
                 sim._arena.set_boost_pickup_callback(None)
-            if self.skill == "air_bump":
+            if self.skill in ("air_bump", "boost_steal"):
                 sim._arena.set_car_bump_callback(None)
             if not self.success:
                 self.failed = True
@@ -399,9 +457,11 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
     receiver = None
     if skill in ("boost_steal", "small_pads", "low_boost_save"):
         sim._arena.set_boost_pickup_callback(_pickup, drill.pickups)
+    if skill in ("air_bump", "boost_steal"):
+        sim._arena.set_car_bump_callback(_bump, drill.bumps)
     if skill == "boost_steal":
         px, py = drill.pad = side * 3072, d * 4096
-        learner = _car(px - lateral - side * 180, py - d * 1100, 17, yaw, 970, 15)
+        learner = _car(px - side * rng.uniform(560 + 70 * level, 675), py - d * 1100, 17, yaw, 970, 15)
         rival = _car(px - side * (1630 - 250 * level), py, 17, 0 if side > 0 else pi, 620, 5)
         x, y = side * 1650, d * 3650
     elif skill == "small_pads":
@@ -419,22 +479,24 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
     elif skill == "corner_clear":
         x, y = side * rng.uniform(2720, 3050), -d * 3760
         vy = -d * (160 + 510 * level)
-        learner = _car(x - lateral, -d * 4640, 17, yaw, 620, 45)
+        learner = _car(x - side * rng.uniform(400 - 60 * level, 445), -d * 4780, 17, yaw, 620, 45)
     elif skill == "backboard_clear":
         x, y, z = side * rng.uniform(340, 900), -d * 4330, 1030 + level * 110
         vy = -d * (1250 + 370 * level)
-        learner = _car(x - shift * .45, -d * 5103, 1570 + level * 120, yaw, 590, 70, pitch=-pi / 2)
+        line = rng.choice((-1, 1)) * rng.uniform(115, 145 + 25 * level)
+        learner = _car(x - line, -d * 5103, 1570 + level * 120, yaw, 590, 70, pitch=-pi / 2)
     elif skill in ("low_boost_save", "squishy_save"):
-        x = side * rng.uniform(260, 520)
+        x = side * (rng.uniform(455, 665) if skill == "low_boost_save" else rng.uniform(260, 520))
         if skill == "low_boost_save":
-            y, vy = -d * 2860, -d * (1630 + 780 * level)
+            y, vy = -d * rng.uniform(1650, 1810), -d * (1630 + 780 * level)
             vz = 280 * level
-            learner = _car(x - lateral, -d * 4650, 17, yaw, 250, rng.uniform(0, 9))
+            learner = _car(x - side * rng.uniform(355, 425), -d * 4650, 17, yaw + d * side * .16,
+                           250, rng.uniform(0, 9))
         else:
             y, vy, z, vz = -d * 3840, -d * (1650 + 440 * level), 420, 90
-            learner = _car(x - shift * .5, -d * 5670, 625, yaw, 1100, 50, roll=pi)
+            line = rng.choice((-1, 1)) * rng.uniform(105, 160 + 32 * level)
+            learner = _car(x - line, -d * 5670, 625, yaw, 1100, 50, roll=pi)
     elif skill == "air_bump":
-        sim._arena.set_car_bump_callback(_bump, drill.bumps)
         # A glancing touch can send the ball past the goalkeeper while
         # the attacking car continues into the defender's lane.
         x, y, z, vy, vz = -side * rng.uniform(200, 340), d * 3500, 300, d * 600, 300

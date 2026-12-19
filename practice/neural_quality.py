@@ -153,7 +153,7 @@ def measure_transfer(root, stop):
         prior = json.loads(path.read_bytes())
     except (OSError, ValueError):
         prior = None
-    if not (isinstance(prior, dict) and prior.get("version") == VERSION
+    if not (isinstance(prior, dict) and prior.get("version") == VERSION and prior.get("skillRules") == 2
             and type(prior.get("generation")) is int and isinstance(prior.get("rows"), list)):
         prior = None
     record = load_tensors(root / "training.pt")
@@ -168,5 +168,5 @@ def measure_transfer(root, stop):
             score, _ = _score(weights, skill, size, pairs, stop)
             rows.append(dict(size=size, skill=skill, pairs=pairs, **score))
     if not stop():
-        save_snapshot(path, dict(version=VERSION, generation=gen, rows=rows,
+        save_snapshot(path, dict(version=VERSION, skillRules=2, generation=gen, rows=rows,
                                  previous={k: prior[k] for k in ("generation", "rows")} if prior else None))

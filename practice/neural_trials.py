@@ -1,5 +1,6 @@
 """Mechanics practice and independent, paired tests for frozen team policies."""
 from dataclasses import replace
+from functools import cache
 from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin
 from random import Random
 from typing import Callable
@@ -7,7 +8,8 @@ from typing import Callable
 import RocketSim as rs
 
 from arena import Controls, Frame
-from simulation import Simulation
+from neural_air import controlled_exit
+from simulation import Simulation, _init_field
 
 
 SKILLS = ("ground", "aerial", "wall", "recovery", "defense", "kickoff")
@@ -27,13 +29,19 @@ def _car(x, y, z, yaw, speed, boost, *, pitch=0, roll=0, airborne=False):
 
 
 def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, difficulty: float, *,
-                legacy=False):
-    """Create a real physics start in the learner's half or attacking direction."""
+                legacy=False, approaches=False):
+    """Place the drill and return True for a full approach from the floor."""
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
             or skill not in SKILLS or not 0 <= difficulty <= 1):
         raise ValueError("Invalid mechanics drill")
     d = 1 if slot % 2 == 0 else -1
+    if approaches and skill in ("wall", "aerial") and rng.random() < .40:
+        # Include reading the developing play, steering through the ramp or
+        # choosing a takeoff point. Retain isolated in-flight practice too.
+        from neural_entries import reset
+        reset(sim, size, slot, rng, difficulty, kind=skill)
+        return True
     if skill == "kickoff":
         sim.reset("kickoff")
         # Assign the nearest spawn (left wins a tie) to the learner. Move
@@ -82,6 +90,10 @@ def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, 
         z = uniform(470, 630) + 520 * level
         vx, vz = -side * uniform(0, 130) * level, uniform(130, 330)
         pitch = uniform(.15, .4) if legacy else uniform(-.19, -.08)
+        if approaches:
+            # Start outside the ascent line. A steering pulse followed by
+            # a straight boost used to thread the same gap on both walls.
+            pitch = uniform(-.60, -.38)
         learner = _car(side * 4079, y - d * gap, z - 95 - 160 * level,
                        d * pi / 2, 500, boost, pitch=pitch, roll=side * d * pi / 2)
     elif skill == "recovery":
@@ -151,17 +163,45 @@ def skill_success(skill: str, start: Frame, end: Frame, touched: bool) -> bool:
             (forward > 700 and z < 560 and abs(x + vx * (5120 - y * car.direction) / forward) < 850))
 
 
+@cache
+def _shot_arena():
+    _init_field()
+    return rs.Arena(rs.GameMode.SOCCAR)
+
+
+def _on_target(frame):
+    """Follow the struck ball without further touches, including spin and bounces."""
+    arena = _shot_arena()
+    arena.reset_kickoff(0)
+    arena.ball.set_state(rs.BallState(pos=rs.Vec(*frame.ball), vel=rs.Vec(*frame.velocity),
+                                     ang_vel=rs.Vec(*(frame.spin or (0, 0, 0)))))
+    # Stop after the expected direct flight plus a small allowance for
+    # drag. A later ricochet from the opposite end is not a shot on target.
+    d = frame.me.direction
+    flight = max(0, (5120 - d * frame.ball[1]) / max(1, d * frame.velocity[1]))
+    blue, orange = arena.blue_score, arena.orange_score
+    arena.step(round(120 * min(6., flight * 1.2 + .25)))
+    return arena.blue_score > blue if d == 1 else arena.orange_score > orange
+
+
 class CoreAttempt:
     """Attribute a core result to the driving that preceded it, on either team."""
-    def __init__(self, skill, start):
+    def __init__(self, skill, start, *, strict=True):
         self.skill = skill
         self.start = self.before = start
         self.adjusted = self.launched = self.accelerated = False
         self.landing = self.contact = None
         self.righted = 0.
+        self.strict = strict
+        self.stable = self.aimed = False
+        self.peak_turn = self.peak_pitch = 0.
         self.closed = self.success = False
 
-    def step(self, frame, command, other_touch=False):
+    def observe(self, sim, slot, command):
+        others = [i for i, f in enumerate(sim._frames) if i != slot and f.touched]
+        return self.step(sim.neural_frame(slot), command, bool(others), any(i % 2 == slot % 2 for i in others))
+
+    def step(self, frame, command, other_touch=False, teammate_touch=False):
         if self.closed:
             return self.success
         prior, self.before = self.before, frame
@@ -176,6 +216,15 @@ class CoreAttempt:
         pitch = abs(car.pitch - old.pitch)
         roll = abs(sin(car.roll - old.roll))
         if skill == "recovery":
+            if (self.strict and not car.grounded and car.pos[2] < 95
+                    and cos(car.pitch) * cos(car.roll) < .65):
+                # An upside-down roof impact can precede the first reported
+                # wheel contact by many ticks and arrest an uncontrolled spin.
+                self.closed = True
+                return False
+            if not car.grounded:
+                self.stable = (cos(car.pitch) * cos(car.roll) > .92 and
+                               hypot(*car.angular[:2]) < 3. and controlled_exit(car, command))
             if (not old.grounded and not car.grounded and
                     ((abs(command.roll) > .25 and roll > .02) or
                      (abs(command.pitch) > .25 and pitch > .02))):
@@ -183,7 +232,8 @@ class CoreAttempt:
                 self.adjusted = self.righted >= .5
             if self.landing is None and car.grounded:
                 self.landing = t
-                if not self.adjusted or abs(car.pitch) > .35 or abs(car.roll) > .4:
+                if (not self.adjusted or abs(car.pitch) > .35 or abs(car.roll) > .4
+                        or (self.strict and not self.stable)):
                     self.closed = True
                     return False
             if self.landing is not None:
@@ -194,6 +244,11 @@ class CoreAttempt:
                     self.success = skill_success(skill, self.start, frame, False)
             return self.success
 
+        if skill == "kickoff" and self.strict and teammate_touch:
+            # An opponent's immediate reply tests the kickoff. A teammate
+            # taking over the ball cannot complete the taker's exercise.
+            self.closed = True
+            return False
         if skill == "kickoff" and self.contact is not None:
             if t - self.contact >= .39 or any(frame.scores):
                 self.closed = True
@@ -211,6 +266,13 @@ class CoreAttempt:
             self.closed = True
             return False
         if not frame.touched:
+            # Measure approach changes before impact. The collision itself
+            # can rotate a car and cannot establish a steering correction.
+            self.peak_turn = max(self.peak_turn, abs(sin(car.yaw - self.start.me.yaw)))
+            self.peak_pitch = max(self.peak_pitch, abs(car.pitch - self.start.me.pitch))
+            if skill == "aerial" and not old.grounded and t > .2:
+                self.aimed |= ((abs(command.yaw) > .25 and turn > .01) or
+                               (abs(command.pitch) > .25 and pitch > .01))
             return False
         self.closed = True
         if not skill_success(skill, self.start, frame, True):
@@ -224,14 +286,23 @@ class CoreAttempt:
             return False
         if skill == "aerial":
             self.success = (self.accelerated and (not self.start.me.grounded or self.launched)
+                            and (not self.strict or self.aimed or self.peak_turn > .12)
                             and frame.velocity[1] * car.direction > 300)
         elif skill == "defense":
             self.success = (prior.velocity[1] * car.direction < -600 and
                             abs(car.pos[0] - self.start.me.pos[0]) > 130)
         elif skill == "wall":
-            self.success = abs(old.pos[0]) > 3650 and old.pos[2] > 210
+            facing = ((old.vel[0] * cos(old.yaw) + old.vel[1] * sin(old.yaw)) * cos(old.pitch)
+                      + old.vel[2] * sin(old.pitch))
+            # A sliding side impact can move the ball upfield while the car
+            # spins away. Check control on the surface before that impact.
+            aligned = not old.grounded or facing > .6 * hypot(*old.vel)
+            self.success = (abs(old.pos[0]) > 3650 and old.pos[2] > 210 and
+                            (not self.strict or (aligned and (self.peak_pitch > .10 or self.peak_turn > .12))))
         else:
-            self.success = car.pos[2] < 160 and frame.ball[2] < 320
+            self.success = (car.pos[2] < 160 and frame.ball[2] < 320 and
+                            (not self.strict or (self.peak_turn > .06 and
+                             (frame.scores[car.team] > self.start.scores[car.team] or _on_target(frame)))))
         return self.success
 
 
@@ -270,7 +341,7 @@ def _play(sim, size, teams, stop, steps, elapsed=0, scores=(0, 0), regulation=30
                 if goal:
                     break
         if trial is not None:
-            trial.step(sim.frame(slot), actions[slot], any(hit for i, hit in enumerate(touched) if i != slot))
+            trial.observe(sim, slot, actions[slot])
         yield count, goal, touched
         if goal:
             return
@@ -314,16 +385,16 @@ def play_pair(size, seed, challenger, opponent, *, stop=None, scene=None):
     return blue - orange, away_orange - away_blue
 
 
-def run_skill(size, seed, slot, skill, team, opponent, *, stop=None, difficulty=.75, legacy=False):
+def run_skill(size, seed, slot, skill, team, opponent, *, stop=None, difficulty=.75, legacy=False, strict=True):
     """One held-out five-second start. The measured learner may be on either side."""
     _check_stop(stop)
     sim = Simulation(seed, size, reference=True)
-    reset_skill(sim, size, slot, skill, Random(seed), difficulty, legacy=legacy)
+    reset_skill(sim, size, slot, skill, Random(seed), difficulty, legacy=legacy, approaches=strict and not legacy)
     start = sim.frame(slot)
     teams = (opponent, team) if slot % 2 else (team, opponent)
     # Match the training observation cadence, including brief touches
     # between consecutive policy calls.
-    trial = None if legacy else CoreAttempt(skill, start)
+    trial = None if legacy else CoreAttempt(skill, start, strict=strict)
     for _, _, touched in _play(sim, size, teams, stop, 5 * 60, trial=trial, slot=slot):
         if trial is not None and trial.closed:
             return trial.success

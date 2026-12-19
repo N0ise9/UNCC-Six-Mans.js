@@ -24,7 +24,8 @@ class FreestyleTests(TestCase):
         total = 0.
         for i in range(90):
             commands = [Controls(), Controls()]
-            commands[slot] = action if action else path[i] if i < len(path) else Controls()
+            command = action if action else path[i] if i < len(path) else Controls()
+            commands[slot] = command(frame) if callable(command) else command
             done = self.sim.step_neural(*commands) or i == 89
             after = self.sim.neural_frame(slot)
             reward, ok = drill.step(self.sim, frame, after, commands[slot], done)
@@ -83,6 +84,19 @@ class FreestyleTests(TestCase):
             for name in ("sonic_flip", "two_wheel_drift", "turtle"):
                 for seed in (2, 4, 8):
                     self.assertFalse(self.run_trick(name, slot, seed, Controls(throttle=1)), (name, slot, seed))
+
+    def test_turtle_needs_an_adjustment_before_the_wall_touch(self):
+        # This fixed input used to ride the curve and complete the drill.
+        held = Controls(throttle=1, boost=True, pitch=-1)
+        for seed in (1, 2, 5, 6, 15, 20):
+            self.assertFalse(self.run_trick("turtle", 0, seed, held))
+        self.assertTrue(self.run_trick("turtle", 0, 1))
+
+    def test_blind_roll_reversal_cannot_spin_out_of_a_wheel_reset(self):
+        from drill_audit import EXTENDED, probe
+        for name, level in (("pancake", .5), ("flip_reset", 0.)):
+            for seed in range(3):
+                self.assertFalse(probe(name, 1, seed, level, EXTENDED["roll2"], arena=self.sim), (name, seed))
 
     def test_real_prerequisites_do_not_grant_the_full_skill(self):
         for name in STAGED:

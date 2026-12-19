@@ -243,6 +243,7 @@ class _Special:
     def __init__(self, skill, slot):
         self.skill, self.slot = skill, slot
         self.closed = self.separated = self.bounced = self.departed = False
+        self.left_surface = False
         self.active = False
         self.first = self.dodge = None
         self.approach = None
@@ -394,16 +395,27 @@ class _Special:
 
     def _musty(self, before, after, command, state, fresh):
         m = after.me
-        if not self.departed:
+        if not self.left_surface:
             source = abs(before.me.pos[0]) > 4040 if self.skill == "musty_wall" else before.me.pos[2] > 2000
             if not before.me.grounded or not source or after.touched:
                 return self._end()
             if not m.grounded:
-                self.departed = True
-                return self._credit(.11)
+                self.left_surface = True
+                if command.jump:
+                    self.departed = True
+                    return self._credit(.11)
             return 0., False
         if m.grounded or m.pos[2] < 185:
             return self._end()
+        # Falling off the ceiling can preserve the flip. Count this setup
+        # only once the learner starts turning its nose down in free flight.
+        if not self.departed:
+            if after.touched or state.has_flipped:
+                return self._end()
+            if (command.pitch or command.yaw) and m.pitch < before.me.pitch - .03 and m.pitch < -.08:
+                self.departed = True
+                return self._credit(.11)
+            return 0., False
         if self.dodge is None:
             # Capture the attitude immediately before the backflip. The
             # dodge has already started rotating the car by the next frame.

@@ -214,6 +214,7 @@ class FormationTests(TestCase):
                 reward, done, _ = arena.act(Controls(throttle=1.))
             self.assertTrue(done)
             self.assertEqual(arena.value, 0.)
-            self.assertAlmostEqual(reward, .17)
+            # A failed drill's terminal shaping must not become a reward.
+            self.assertLess(reward, 0.)
             self.assertEqual(arena.stats[f"drill_{name}_2"], 1)
             self.assertEqual(arena.stats[f"drill_{name}_2_won"], 0)

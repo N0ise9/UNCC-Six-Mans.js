@@ -4,7 +4,7 @@ from math import atan2, cos, dist, hypot, pi, sin
 import RocketSim as rs
 
 from arena import Controls
-from neural_air import _on_target, _rebounded
+from neural_air import _on_target, _rebounded, controlled_exit
 from neural_trials import _car
 
 
@@ -152,7 +152,9 @@ def demonstration(name, frame0, rng):
         return ([Controls(throttle=1, roll=lean, steer=-lean, yaw=-lean)] * 6
                 + [Controls(throttle=1, roll=-lean, steer=lean, yaw=lean)] * 10)
     if name == "turtle":
-        return [Controls(throttle=1, boost=True, pitch=-1)] * 21
+        def follow_ramp(frame):
+            return Controls(throttle=1, boost=True, pitch=-int(abs(frame.me.pos[0]) < 3750))
+        return [follow_ramp] * 24
     if name == "pogo":
         # Rotate the nose into the impact, check the spin and fly out.
         return [Controls(pitch=-1 if i < 2 or i >= 5 else int(i < 4), boost=i > 6) for i in range(20)]
@@ -231,7 +233,8 @@ class _Trick:
             self.guided |= wall and count >= 2 and dist(after.ball, me.pos) < 150
             return self._pay(.20 if self.guided and fresh else .09 if wall else 0.,
                              self.guided and wall and fresh and not me.grounded and native.got_flip_reset()
-                             and after.flip_available and abs(after.velocity[0]) < 420)
+                             and after.flip_available and abs(after.velocity[0]) < 420
+                             and controlled_exit(me, command))
         if name == "shuffle":
             if z < 1950 or command.jump or command.boost:
                 self.closed = True
@@ -279,9 +282,17 @@ class _Trick:
             if inverted and after.touched and abs(x) < 3750:
                 self.rolled = True
             carrying = self.guided and self.rolled and inverted and not count and dist(me.pos, after.ball) < 255
+            # Gravity and the curved ramp can deliver the whole play with
+            # pitch held down. Ease off while climbing and touch the ball
+            # again up the wall before it can count as a controlled carry.
+            if carrying and abs(x) > 3750 and me.vel[2] > 100:
+                if self.departed and after.touched and z > 155:
+                    self.chain = 1
+                self.departed |= command.pitch >= 0 and command.boost and old.boost > me.boost
             climbing = carrying and abs(x) > 3800 and me.vel[2] > 150 and after.ball[2] > 170
-            return self._pay(.34 if climbing else .22 if carrying else .09 if self.guided and self.rolled else 0.,
-                             carrying and abs(x) > 3800 and z > 355 and after.ball[2] > 410
+            return self._pay(.34 if climbing and self.departed else .22 if carrying
+                             else .09 if self.guided and self.rolled else 0.,
+                             carrying and self.chain > 0 and abs(x) > 3800 and z > 355 and after.ball[2] > 410
                              and elapsed - self.touch < .38)
         if name == "pogo":
             if me.grounded or count or elapsed > 1.8:

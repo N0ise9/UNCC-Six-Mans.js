@@ -63,22 +63,23 @@ class CreditTests(TestCase):
         return field
 
     def test_bounded_contacts_and_result_credit_on_both_sides(self):
-        for team in (0, 1):
+        for team, contested in ((0, False), (1, False), (0, True), (1, True)):
             field = self.field("matches")
             field.team = field.slot = team
             field.new_play()
             field.ticks = field.length - 1
             score = (0, 1) if team else (1, 0)
             victory = replace(field.frame, scores=score, touched=True)
+            other = replace(field.sim.frame(1-team), scores=score, touched=contested)
             field.touch_budget = .01
             with patch.object(field.sim, "step_neural", return_value=True), \
-                    patch.object(field.sim, "frame", return_value=victory), \
+                    patch.object(field.sim, "frame", side_effect=lambda slot: victory if slot == team else other), \
                     patch("neural_play.touch_quality", return_value=.55):
                 initial = field.value
                 value, done, _ = field.act(Controls())
                 self.assertTrue(done)
-                self.assertAlmostEqual(value + initial, 7.01)
-                self.assertEqual(field.touch_budget, 0.)
+                self.assertAlmostEqual(value + initial, 7.0 if contested else 7.01)
+                self.assertEqual(field.touch_budget, .01 if contested else 0.)
             field.new_play()
             self.assertEqual(field.touch_budget, .65)
 

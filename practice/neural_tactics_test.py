@@ -5,7 +5,8 @@ import unittest
 from RocketSim import Vec
 
 from arena import Controls
-from neural_tactics import SKILLS, _steer, reset
+from drill_audit import EXTENDED, probe
+from neural_tactics import SKILLS, _steer, demonstration, reset
 from simulation import Simulation
 
 
@@ -24,9 +25,11 @@ def example(skill, drill, tick, frame):
         braking = drill.cue is not None and drill.other is None
         return Controls(-1. if braking else 1., jump=11 <= tick <= 13)
     if skill == "squishy_save":
-        return Controls(1., jump=2 <= tick <= 4)
+        turn = me.direction if frame.ball[0] > me.pos[0] else -me.direction
+        return Controls(1., steer=turn if tick < 2 else 0, jump=2 <= tick <= 4)
     if skill == "backboard_clear":
-        return Controls(1., jump=3 <= tick <= 5, boost=True)
+        turn = -me.direction if frame.ball[0] > me.pos[0] else me.direction
+        return Controls(1., steer=turn if tick < 2 else 0, jump=3 <= tick <= 5, boost=True)
     if skill == "air_bump":
         return Controls(1., jump=3 <= tick <= 4, boost=tick < 16)
     if skill == "pass_play":
@@ -106,6 +109,56 @@ class TacticalTests(unittest.TestCase):
         for skill in ("boost_steal", "challenge", "fake_challenge", "air_bump"):
             with self.subTest(skill=skill):
                 self.assertFalse(self.play(sim, skill, 0, remove_rival=True).success)
+
+    def test_blind_opening_inputs_miss_the_shot_line_pad_or_clear(self):
+        tap = lambda i: Controls(1., steer=1. if i < 2 else 0., boost=True)
+        jump = lambda i: Controls(jump=i == 0)
+        flip = lambda i: Controls(1., boost=True, jump=4 <= i < 7 or i >= 8, pitch=-1. if i >= 8 else 0.)
+        drift = lambda i: Controls(1., steer=-1, boost=True, handbrake=True)
+        for name, command in (("squishy_save", jump), ("backboard_clear", flip),
+                              ("boost_steal", tap), ("corner_clear", tap), ("corner_clear", drift)):
+            for slot in (0, 1):
+                for level in (0., .5, 1.):
+                    with self.subTest(name=name, slot=slot, level=level):
+                        self.assertFalse(self.play(Simulation(17), name, slot, level, command).success)
+
+    def test_feedback_examples_remain_learnable_at_each_difficulty(self):
+        for name in ("squishy_save", "backboard_clear", "boost_steal", "corner_clear", "low_boost_save"):
+            for level in (0., .5, 1.):
+                with self.subTest(name=name, level=level):
+                    sim = Simulation(17)
+                    for seed in range(24):
+                        sim.fresh_cars()
+                        rng = Random(seed)
+                        drill = reset(sim, 1, 0, name, rng, level)
+                        proposal = demonstration(name, sim.frame(0), rng)
+                        for tick, action in enumerate(proposal):
+                            before = sim.frame(0)
+                            commands = [action(before), Controls()]
+                            drill.override(sim, commands, tick)
+                            done = sim.step_neural(*commands)
+                            after = sim.frame(0)
+                            drill.step(sim, before, after, commands[0], done or tick + 1 == len(proposal))
+                            if drill.success or drill.failed:
+                                break
+                        if drill.success:
+                            if name == "corner_clear":
+                                self.assertGreaterEqual(after.time - drill.first, .33)
+                            break
+                    self.assertTrue(drill.success)
+
+    def test_varied_starts_do_not_credit_a_shove_onto_a_pad_or_an_uncontrolled_spin(self):
+        def drift(tick):
+            return Controls(1., steer=-1, boost=True, handbrake=True)
+
+        def tap(tick):
+            return Controls(1., steer=1. if tick < 2 else 0., boost=True)
+
+        self.assertFalse(probe("boost_steal", 1, 42, 1., tap))
+        self.assertFalse(probe("boost_steal", 1, 23, 0., drift))
+        self.assertFalse(probe("corner_clear", 1, 7, 1., drift))
+        self.assertFalse(probe("low_boost_save", 1, 1, 0., tap))
+        self.assertFalse(probe("low_boost_save", 1, 1, .5, EXTENDED["turn"]))
 
 
 if __name__ == "__main__":

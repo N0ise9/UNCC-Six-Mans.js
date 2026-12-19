@@ -101,6 +101,22 @@ class TransferTests(TestCase):
                 self.assertEqual(row[mode+"Starts"], int(result not in ("ordinary drill","no launch")))
                 self.assertEqual(row[mode+"Touches"], int(result in ("good", "intercepted")))
 
+    def test_a_teammate_cannot_finish_someone_elses_air_entry(self):
+        start = Frame(0, Car(0, 0, (0, 0, 17), (0, 900, 0), 1.57, 70), (), (0, 200, 345), (0, 0, 0))
+        mate = replace(start, me=replace(start.me, id=2))
+        high = replace(start, me=replace(start.me, grounded=False, pos=(0, 160, 300)),
+                       velocity=(0, 900, 0), touched=True)
+        moves, stats, reward = Moves(2, True), Counter(), [0., 0.]
+        moves.step(1, [start, mate], [high, mate], [Controls(jump=True), Controls()],
+                   ["first", "last"], False, 0, reward, stats, threat)
+        self.assertIsNotNone(moves.pending)
+        moves.step(2, [high, mate], [replace(high, touched=False), replace(mate, touched=True)],
+                   [Controls(), Controls()], ["last", "first"], False, 1, reward, stats, threat)
+        self.assertIsNone(moves.pending)
+        self.assertIsNone(moves.confirmed)
+        self.assertFalse(moves.useful)
+        self.assertEqual(reward, [0., 0.])
+
     def test_changed_inputs_and_entry_credit_never_cross_a_reset_or_replace_a_rollout(self):
         rows = [(np.zeros((1, INPUTS)), np.ones((1,8), int), [False], [[-1]*8]) for _ in range(5)]
         rows[1][-2][0] = True

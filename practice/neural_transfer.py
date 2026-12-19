@@ -155,7 +155,9 @@ class Moves:
             seat, launch, sent, origin = self.pending
             own, ball = after[seat], after[seat].ball
             if (goal < 0 or rival or own.me.demolished or threat(own, -d) > .08
-                    or contacts > 1 or own.kickoff):
+                    or contacts > int(own.touched) or own.kickoff):
+                # Credit a teammate's reception through the pass scorer. Their
+                # shot or carry cannot turn our stalled entry into a success.
                 self.pending = None
             elif goal or tick - sent >= 12:
                 if goal > 0 or (ball[1]-origin[1])*d > 450 or threat(own, d) > .15:

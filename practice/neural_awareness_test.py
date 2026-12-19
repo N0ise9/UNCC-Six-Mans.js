@@ -5,7 +5,7 @@ import sys
 import unittest
 
 from arena import Controls
-from neural_awareness import SKILLS, _aim, reset
+from neural_awareness import SKILLS, _aim, demonstration, reset
 from simulation import Simulation
 
 
@@ -19,9 +19,11 @@ def driver(skill, drill, frame, tick):
 
     if skill == "demo":
         target = min((c for c in frame.others if c.team != me.team), key=lambda c: dist(c.pos, me.pos))
-        return Controls(1., steer(target.pos[0], target.pos[1] + .25 * target.vel[1]), boost=True)
+        return Controls(1., steer(target.pos[0] + .25 * target.vel[0], target.pos[1] + .25 * target.vel[1]), boost=True)
     if skill == "avoid_demo":
-        return Controls(.35, jump=7 <= tick <= 10)
+        if drill.response is None or not me.grounded:
+            return Controls(.35, jump=7 <= tick <= 10)
+        return Controls(1., steer(*ball[:2]))
     if skill == "fake":
         return Controls(-1. if drill.cue is not None and frame.time - drill.cue < .26 else 1.)
     if skill == "reaction":
@@ -39,13 +41,13 @@ def driver(skill, drill, frame, tick):
 
 
 class AwarenessTests(unittest.TestCase):
-    def play(self, sim, slot, skill, level, override=None):
-        rng = Random(5)
+    def play(self, sim, slot, skill, level, override=None, seed=5):
+        rng = Random(seed)
         drill = reset(sim, len(sim._cars) // 2, slot, skill, rng, level)
         total = 0.
         for tick in range(90):
             before = sim.frame(slot)
-            command = override or driver(skill, drill, before, tick)
+            command = override(before, tick) if callable(override) else override or driver(skill, drill, before, tick)
             controls = [Controls()] * len(sim._cars)
             controls[slot] = command
             original = controls.copy()
@@ -77,6 +79,48 @@ class AwarenessTests(unittest.TestCase):
                 for fixed in (Controls(), Controls(1.), Controls(1., boost=True), Controls(1., jump=True)):
                     with self.subTest(level=level, skill=skill, controls=fixed):
                         self.assertFalse(self.play(sim, 1, skill, level, fixed))
+
+    def test_blind_flip_and_single_turn_cannot_finish_tactical_drills(self):
+        from drill_audit import probe
+        for size in (1, 2, 3):
+            sim = Simulation(0, size)
+            for level in (0., .8):
+                for seed in range(4):
+                    with self.subTest(size=size, level=level, seed=seed):
+                        self.assertFalse(probe("avoid_demo", size, seed, level, lambda t:
+                            Controls(t % 2, jump=t in (3, 4, 8), pitch=-1 if t == 8 else 0), arena=sim))
+                        self.assertFalse(probe("positioning", size, seed, level, lambda t:
+                            Controls(1., boost=True, steer=int(t == 0)), arena=sim))
+
+    def test_teacher_reads_the_rush_and_establishes_cover_at_different_speeds(self):
+        sim = Simulation(0)
+        leaps = []
+        for skill in ("avoid_demo", "positioning"):
+            for level in (0., .8):
+                for seed in (0, 1):
+                    sim.fresh_cars()
+                    moves = []
+                    def follow(frame, tick):
+                        if tick == 0:
+                            moves.extend(demonstration(skill, frame, Random(seed)))
+                        command = moves[tick](frame)
+                        if command.jump and frame.me.grounded:
+                            leaps.append(tick)
+                        return command
+                    with self.subTest(skill=skill, level=level, seed=seed):
+                        self.assertTrue(self.play(sim, 0, skill, level, follow, seed))
+        self.assertGreater(len(set(leaps)), 1)
+
+    def test_avoidance_allows_a_swerve_but_requires_controlled_recovery(self):
+        sim = Simulation(0)
+        def swerve(frame, tick):
+            car = frame.me
+            dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
+            turn = _aim(car, dx, dy) - .15 * car.angular[2]
+            steer = 0 if tick < 5 else -1 if tick < 9 else 1 if turn > .05 else -1 if turn < -.05 else 0
+            return Controls(1., steer)
+        self.assertTrue(self.play(sim, 0, "avoid_demo", .8, swerve, 0))
+        self.assertFalse(self.play(sim, 0, "avoid_demo", 0., lambda _, t: Controls(.35, jump=7 <= t <= 10)))
 
     def test_demolition_by_ally_excluded_and_callback_released(self):
         sim = Simulation(7, 2)

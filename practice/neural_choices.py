@@ -41,7 +41,7 @@ def _trial(sim, slot, route, style, clock):
         if car.demolished or after.scores[1-side] or threat(after, -car.direction) > .08:
             return None
         if contact is not None:
-            if any(sim.frame(i).touched for i in range(1-side, 2*size, 2)):
+            if any(f.touched for i, f in enumerate(sim._frames) if i != slot):
                 return None
             if goal or tick - contact >= 7:
                 gain = (after.ball[1] - origin) * car.direction

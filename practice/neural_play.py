@@ -469,6 +469,7 @@ class Arena:
                       if self.transfer and self.attack else None)
         self.best_gap = self.initial_gap = max(180., dist(self.frame.me.pos, self.frame.ball))
         self.trial = CoreAttempt(self.skill, self.frame) if self.skill else None
+        self.drill_balance = 0.
         self.touch_budget = .65
         self.risk_budget = .32
 
@@ -612,6 +613,19 @@ class Arena:
             reward -= .18
         return reward
 
+    def _practice_reward(self, reward, done):
+        # Convert previous shaping to this tick's units. Even a late failure
+        # must repay early bonuses under the same discount used by PPO.
+        if not done:
+            self.drill_balance = (self.drill_balance + reward) / GAMMA
+        elif not self.succeeded:
+            # Keep useful progress better than no progress, without making
+            # a lucrative first stage worth repeating instead of finishing.
+            progress = max(0., self.drill_balance + reward)
+            loss = max(.02, .12 - .30 * progress)
+            reward = min(reward, -self.drill_balance - loss)
+        return reward
+
     def act_team(self, commands):
         self.setbacks.clear()
         self.confirmed.clear()
@@ -653,8 +667,7 @@ class Arena:
                 self.length = self.ticks + neural_joint.FOLLOW_TICKS
                 done = False
         if self.trial:
-            other = any(f.touched for i, f in enumerate(self.sim._frames) if i != self.slot)
-            self.trial.step(after[0], commands[0], other)
+            self.trial.observe(self.sim, self.slot, commands[0])
             done |= self.trial.closed
         follow = not (self.exercise or self.joint or self.skill)
         free_play = not goal and follow
@@ -684,6 +697,10 @@ class Arena:
                 # Share one per-play budget. Never attribute a teammate's
                 # individual shot or save to the other cars.
                 value = min(self.touch_budget, touch_quality(prior, seat.frame))
+                if rival_hits or teammate_hit:
+                    # A simultaneous contact does not identify who created
+                    # the shot or save. Keep shared outcomes and risk costs.
+                    value = min(0., value)
                 self.touch_budget -= max(0., value)
                 reward += value
             if follow:
@@ -738,6 +755,8 @@ class Arena:
                         break
         if self.skill:
             rewards[0] += self._drill(before[0], done)
+        if self.exercise or self.skill:
+            rewards[0] = self._practice_reward(rewards[0], done)
         shared = 0
         if goal:
             scores = self.sim.frame(self.slot).scores

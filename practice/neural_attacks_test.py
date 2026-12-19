@@ -8,10 +8,10 @@ from simulation import Simulation
 
 
 class AttackTests(unittest.TestCase):
-    def run_play(self, sim, slot, name, change=None):
+    def run_play(self, sim, slot, name, change=None, *, seed=1):
         sim.fresh_cars()
         n = len(sim._cars)
-        task = reset(sim, n // 2, slot, name, Random(1), 0.)
+        task = reset(sim, n // 2, slot, name, Random(seed), 0.)
         before = sim.neural_frame(slot)
         moves = demonstration(name, before, Random(1))
         self.assertLessEqual(len(moves), 90)
@@ -60,9 +60,9 @@ class AttackTests(unittest.TestCase):
                 won, touched, reward, _ = self.run_play(sim, 0, name, lambda i, c: Controls())
                 self.assertFalse(won)
                 self.assertLess(reward, 1.2)
-                if name in ("air_roll_shot", "reverse_aerial", "flip_shot", "ceiling_shot", "catch"):
+                if name in ("air_roll_shot", "reverse_aerial", "ceiling_shot", "catch"):
                     self.assertTrue(touched)
-                elif name in ("wall_shot", "power_shot"):
+                elif name in ("wall_shot", "power_shot", "flip_shot"):
                     self.assertFalse(touched)
         for name in ("diagonal_flip", "dodge"):
             # A forward flip has a similar launch and landing but no lateral dodge impulse.
@@ -82,6 +82,42 @@ class AttackTests(unittest.TestCase):
                     self.assertFalse(self.run_play(sim, 0, name, lambda *_: fixed)[0])
         # A short throttle pulse used to settle even a completely unattended rebound.
         self.assertFalse(self.run_play(sim, 0, "catch", lambda i, _: Controls(throttle=int(i < 2)))[0])
+
+    def test_shots_need_active_aim_before_contact_on_both_sides(self):
+        sim = Simulation(101)
+        for seed in (0, 1, 3, 5):
+            for slot in (0, 1):
+                for name, blind in (
+                    ("air_roll_shot", lambda i, _: Controls(1., roll=1 if i < 4 else -1)),
+                    ("air_roll_shot", lambda i, _: Controls(1., roll=1 if i < 4 else -1, boost=True)),
+                    ("wall_shot", lambda i, _: Controls(jump=i == 0)),
+                    ("wall_shot", lambda i, _: Controls(1., jump=i == 2, boost=True)),
+                    ("wall_shot", lambda i, _: Controls(1., jump=i in (0, 2), pitch=-1)),
+                ):
+                    self.assertFalse(self.run_play(sim, slot, name, blind, seed=seed)[0], (name, slot, seed))
+
+    def test_flip_shot_requires_correcting_the_approach_before_takeoff(self):
+        from drill_audit import EXTENDED, probe
+        sim = Simulation(101)
+        for seed in range(3):
+            for level in (0., .5, 1.):
+                for preset in ("flip", "flick", "spam"):
+                    self.assertFalse(probe("flip_shot", 1, seed, level, EXTENDED[preset], arena=sim),
+                                     (seed, level, preset))
+        for slot in (0, 1):
+            self.assertTrue(self.run_play(sim, slot, "flip_shot")[0])
+
+    def test_catch_reads_the_drop_and_matches_speed_through_the_return(self):
+        sim = Simulation(101)
+        for seed in range(8):
+            won, touched, _, _ = self.run_play(sim, 0, "catch", seed=seed)
+            self.assertTrue(won and touched, seed)
+            for pattern in (lambda i: i % 2 == 0, lambda i: i % 3 > 0):
+                won, *_ = self.run_play(sim, 0, "catch", lambda i, _: Controls(throttle=int(pattern(i))), seed=seed)
+                self.assertFalse(won, seed)
+            won, _, paid, _ = self.run_play(sim, 0, "catch", lambda *_: Controls(handbrake=True), seed=seed)
+            self.assertFalse(won)
+            self.assertEqual(paid, 0.)
 
     def test_random_starts_and_invalid_requests(self):
         sim = Simulation(101, 3)

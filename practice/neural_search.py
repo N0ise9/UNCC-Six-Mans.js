@@ -12,6 +12,16 @@ STEPS = 18
 PATHS = ROOTS * CHOICES * PLANS * WORLDS
 
 
+def ground_actions(actions):
+    """Both searches and the physics rechecks assume forward drive without jumps or slides."""
+    return (actions[:, 0] == 2) & (actions[:, 5] == 0) & (actions[:, 7] == 0)
+
+
+def single_change(choices, baseline):
+    """A paired result can attribute a gain to one changed input, not two independent labels."""
+    return ((choices // 2) != (baseline // 2)) ^ ((choices % 2) != (baseline % 2))
+
+
 def eligible(x):
     """Only uncontested, flat, forward approaches to a low rolling ball."""
     car = x[:, 19:22] * 5200

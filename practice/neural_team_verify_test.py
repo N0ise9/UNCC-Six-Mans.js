@@ -71,8 +71,19 @@ class TeamCheckTests(TestCase):
                 ((0, .6, .0), (0, .56, .0), False),
                 ((0, .6, .0), (1, 0., .0), False),
                 ((0, -.6, .0), (-1, 0., 1.), True)]:
-            with patch.object(self.verifier, "_trial", side_effect=[new, old]):
+            with patch.object(self.verifier, "_trial", side_effect=[new, old] * 2):
                 self.assertEqual(self.verifier.verify(row, (1, False), (-1, False)), expected)
+
+    def test_three_decision_advantage_that_reverses_at_one_decision_is_rejected(self):
+        row = shot(shift=-450)
+        state = _decode(row)
+        straight, turn = (0, True), (-1, True)
+        def difference(ticks):
+            return (self.verifier._trial(state, straight, ticks)[1]
+                    - self.verifier._trial(state, turn, ticks)[1])
+        self.assertGreater(difference(24), .10)
+        self.assertLess(difference(8), -.10)
+        self.assertFalse(self.verifier.verify(row, straight, turn))
 
     def test_declines_unreconstructible_starts_and_invalid_controls(self):
         row = shot()

@@ -18,14 +18,29 @@ def demonstration(name, frame0, rng):
         def intercept(frame):
             target = min((c for c in frame.others if c.team != frame.me.team),
                          key=lambda c: dist(frame.me.pos, c.pos))
-            dx = target.pos[0] - frame.me.pos[0]
-            dy = target.pos[1] - frame.me.pos[1] + .25 * target.vel[1]
+            lead = min(.45, dist(frame.me.pos, target.pos) / 1800)
+            dx = target.pos[0] - frame.me.pos[0] + lead * target.vel[0]
+            dy = target.pos[1] - frame.me.pos[1] + lead * target.vel[1]
             turn = _aim(frame.me, dx, dy) - .07 * frame.me.angular[2]
             return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0., boost=True)
         return [intercept] * 26
     if name == "avoid_demo":
-        jump = rng.randint(5, 8)
-        return [Controls(1., jump=jump <= i < jump + 4) for i in range(37)]
+        # Time the jump from the pursuer's closing speed, then steer back
+        # into the play after landing. A fixed countdown cannot read the rush.
+        pursuer = min((c for c in frame0.others if c.team != me.team),
+                      key=lambda c: dist(c.pos, me.pos))
+        def evade(frame):
+            car = frame.me
+            rival = next(c for c in frame.others if c.id == pursuer.id)
+            gap = (car.pos[1] - rival.pos[1]) * d
+            closing = (rival.vel[1] - car.vel[1]) * d
+            if gap > 0 or not car.grounded:
+                leap = 0 < gap < closing * .38
+                return Controls(float(leap or gap <= 0), jump=leap)
+            turn = _aim(car, frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1])
+            turn -= .15 * car.angular[2]
+            return Controls(1., steer=1. if turn > .05 else -1. if turn < -.05 else 0.)
+        return [evade] * 52
     if name == "fake":
         # Begin selling the shot, brake just as the challenge is drawn,
         # then get back on the throttle under the airborne challenger.
@@ -44,7 +59,9 @@ def demonstration(name, frame0, rng):
     if name == "positioning":
         def cover(frame):
             dx = frame.ball[0] + .5 * frame.velocity[0] - frame.me.pos[0]
-            turn = _aim(frame.me, dx, frame.ball[1] - frame.me.pos[1]) - .07 * frame.me.angular[2]
+            dy = frame.ball[1] - frame.me.pos[1]
+            lead = min(.45, abs(dy) / 2500)
+            turn = _aim(frame.me, dx, dy + lead * frame.velocity[1]) - .07 * frame.me.angular[2]
             return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0.)
         return [cover] * 35
     if name == "trajectory":
@@ -87,7 +104,9 @@ class Drill:
         elif self.skill == "avoid_demo":
             # Commit to the last line once too close to correct.
             dx, dy = me.pos[0] - rival.pos[0], me.pos[1] - rival.pos[1]
-            if dy * me.direction > -300:
+            # Follow through on a missed demo instead of instantly
+            # switching to a ball chase before the learner can land.
+            if dy * me.direction > -1450:
                 angle = _aim(rival, dx + me.vel[0] * .2, dy)
                 steer = max(-1., min(1., 2 * angle)) if dy * me.direction > 370 else 0.
                 controls[self.rival] = Controls(1., steer=steer, boost=True)
@@ -121,20 +140,34 @@ class Drill:
             if abs(miss) < 85 and rival.vel[1] * d > 2180 and me.grounded:
                 self.cue = after.time
                 self.threat_x = lateral
+                self.line = me.pos[0]
                 return 0.
         if self.cue is None:
             return 0.
         if self.response is None:
-            self.evaded |= ((command.jump and before.me.grounded and not me.grounded)
-                            or (abs(command.steer) > .25 and abs(me.vel[0]) > 100))
-            if after.time - self.cue > 1.1:
+            # Credit a timely departure from an actual collision course.
+            # A jump far in advance followed by an airborne flip is not a reaction.
+            if 0 < gap < .55 * closing:
+                self.evaded |= ((command.jump and before.me.grounded and not me.grounded)
+                                or (abs(command.steer) > .25 and abs(me.vel[0]) > 100))
+            if after.time - self.cue > 1.4:
                 self.failed = True
             elif (self.evaded and gap < -110 and rival.vel[1] * d > 2100 and
                   (me.pos[2] > 75 or abs(lateral) > 100 and abs(lateral - self.threat_x) > 80)):
                 self.response = after.time
             return 0.
-        # Recover in play instead of just fleeing the danger.
-        if (me.grounded and me.pos[2] < 45 and me.vel[1] * d > 400
+        # The ball starts off the collision line. Require a controlled
+        # return toward the live play, even if the pursuer moved the ball.
+        if after.time - self.response > 1.9:
+            self.failed = True
+            return 0.
+        dx, dy = after.ball[0] - me.pos[0], after.ball[1] - me.pos[1]
+        toward = (dx * me.vel[0] + dy * me.vel[1]) / max(1., hypot(dx, dy))
+        # Check the actual escape velocity. Pointing the nose toward the
+        # ball during a skid does not establish a viable return to play.
+        miss = abs(dx * me.vel[1] - dy * me.vel[0]) / max(1., hypot(*me.vel[:2]))
+        if (me.grounded and me.pos[2] < 45 and toward > 400 and self.turned and miss < 130
+                and abs(me.angular[2]) < 1.5 and abs(me.pos[0] - self.line) > 90 and abs(_aim(me, dx, dy)) < .35
                 and dist(me.pos, after.ball) < 1300 and after.time - self.response > .2):
             return 1.
         return .25
@@ -217,7 +250,11 @@ class Drill:
         depth = (after.ball[1] - me.pos[1]) * d
         lane = after.ball[0] * (5120 + me.pos[1] * d) / max(1., 5120 + after.ball[1] * d)
         if self.cue is None:
-            if (self.turned and 800 < depth < 2750 and abs(me.pos[0] - lane) < 560 - 210 * self.level
+            # A small steering tap does not establish cover. Move into
+            # the shooting lane from the assigned off-line starting point.
+            correction = abs(self.line - lane) - abs(me.pos[0] - lane)
+            if (self.turned and correction > 100 and 680 < depth < 2750
+                    and abs(me.pos[0] - lane) < 450 - 75 * self.level
                     and me.grounded and me.vel[1] * d > 180
                     and all(c.team != me.team or c.demolished or dist(me.pos, c.pos) > 650
                             for c in after.others)):
@@ -293,13 +330,16 @@ def reset(sim, size, slot, skill, rng, level):
     if skill in ("demo", "avoid_demo"):
         if skill == "demo":
             gap = 1050 + 460 * level
-            speed, offset = 1650 - 380 * level, side * (210 + level * rng.uniform(160, 420))
+            speed, offset = 1650 - 380 * level, side * (rng.uniform(280, 365) + level * rng.uniform(130, 315))
             sim._arena.set_car_demo_callback(_demo, drill.demos)
         else:
-            gap = 1400 - 570 * level
+            gap = rng.uniform(1150, 1700) - 380 * level
             speed, offset = 2230, side * rng.uniform(0, 50)
         attacker = _car(x + offset, y - d * gap, 17, yaw, speed, 100)
-        target = _car(x, y, 17, yaw, rng.uniform(510, 690), boost)
+        # A defender crossing the lane calls for leading the target.
+        # Vary that velocity independently of the initial chase distance.
+        heading = yaw + d * side * rng.uniform(.20, .42) if skill == "demo" else yaw
+        target = _car(x, y, 17, heading, rng.uniform(510, 690), boost)
         learner, rival = (attacker, target) if skill == "demo" else (target, attacker)
         x, y = x + side * (440 + 320 * level), y + d * 1900
     elif skill == "fake":
@@ -317,12 +357,13 @@ def reset(sim, size, slot, skill, rng, level):
         rival = _car(side * 1250, y + d * 2100, 17, -yaw, 540, 60)
     else:
         x, y = side * rng.uniform(400, 950), -d * rng.uniform(200, 800)
-        vx, vy = -x * .19, -d * (710 + 480 * level)
-        learner = _car(x * .44 - side * (120 + 500 * level), y - d * 2900,
-                       17, yaw, 440, boost)
+        vx, vy = -x * rng.uniform(.13, .25), -d * (710 + 480 * level)
+        drill.line = x * .44 - side * rng.uniform(350, 480)
+        yaw += d * side * rng.uniform(.04, .35)
+        learner = _car(drill.line, y - d * 2900, 17, yaw, 440, boost)
         # Leave room to establish cover before the chaser can change the
         # original shot. A second attack invalidates this unassisted read.
-        rival = _car(x, y + d * (2120 - 620 * level), 17, -yaw, 620 + level * 450, 60)
+        rival = _car(x, y + d * (2860 - 280 * level), 17, -d * pi / 2, 620 + level * 450, 60)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     sim._cars[slot].set_state(learner)
     sim._cars[drill.rival].set_state(rival)

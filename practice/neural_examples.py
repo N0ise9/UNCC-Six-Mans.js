@@ -8,6 +8,7 @@ import neural_buildup
 import neural_curriculum
 import neural_demonstrations as archive
 import neural_drills
+import neural_entries
 import neural_joint
 import neural_sequences
 import neural_tactics
@@ -207,7 +208,7 @@ class Examples:
                             (10, 5, 2, 3, 3, 2))[0]
         sim = self.arenas[size]
         sim.fresh_cars()
-        reset_skill(sim, size, seat, skill, rng, rng.random())
+        entry = reset_skill(sim, size, seat, skill, rng, rng.random(), approaches=True)
         start = sim.frame(seat)
         starts = [sim.frame(i) for i in range(seat % 2, 2 * size, 2)] if skill == "kickoff" else None
         instructor = ScriptedTeam("current", weights=weights)
@@ -221,7 +222,10 @@ class Examples:
             if starts and frame.kickoff:
                 for i, (mate, origin) in enumerate(zip(frames, starts, strict=True)):
                     issued[i] = kickoff_target(mate, origin, frame.time) or issued[i]
-            command = PROPOSALS[skill](frame) if skill in PROPOSALS else issued[seat // 2]
+            if entry:
+                command = neural_entries.pilot(skill, frame, len(path))
+            else:
+                command = PROPOSALS[skill](frame) if skill in PROPOSALS else issued[seat // 2]
             target = labels({key: getattr(command, key) for key in CHANNELS})
             # The student has discrete axes. Verify the actual discretized
             # sequence before keeping it, including releases between jumps.
@@ -253,8 +257,11 @@ class Examples:
         return None
 
     def _store(self, path, takeoff=False, kickoff=False):
+        # A floor approach may steer for several decisions before takeoff.
+        # Reserve launch rows from the first actual press through the second.
+        launch = next((i for i, row in enumerate(path) if row[2][5]), len(path)) if takeoff else len(path)
         for tick, (current, previous, target) in enumerate(path):
-            self.launch[self.index] = takeoff and tick < 6
+            self.launch[self.index] = launch <= tick < launch + 6 and launch + 6 <= len(path)
             self.kickoff[self.index] = kickoff and (tick <= 2 or 9 <= tick <= 15)
             self.x[self.index, :WIDTH] = current
             self.x[self.index, WIDTH:] = previous

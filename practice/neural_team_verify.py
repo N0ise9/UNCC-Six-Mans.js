@@ -171,10 +171,18 @@ class TeamVerifier:
         state = _decode(row)
         if state is None or ((proposal[1] or baseline[1]) and state[0][0].boost <= 0):
             return False
-        goal, value, danger = self._trial(state, proposal)
-        if goal < 0:
-            return False
-        old_goal, old_value, old_danger = self._trial(state, baseline)
-        if goal or old_goal:
-            return goal > old_goal
-        return danger <= old_danger + .03 and value > old_value + .10
+
+        def improves(ticks, margin):
+            goal, value, danger = self._trial(state, proposal, ticks)
+            if goal < 0:
+                return False
+            old_goal, old_value, old_danger = self._trial(state, baseline, ticks)
+            if goal or old_goal:
+                return goal > old_goal
+            return danger <= old_danger + .03 and value > old_value + margin
+
+        # The GPU holds a plan for three decisions. Supervision labels
+        # only one, so the gain must survive handing control back at 8 ticks.
+        # Require the full margin on the plan and a positive gain beyond
+        # the search's noise floor on the shorter, single-decision check.
+        return improves(24, .10) and improves(8, .01)

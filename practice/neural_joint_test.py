@@ -94,6 +94,8 @@ class JointPassTests(TestCase):
                         for i, frame in enumerate(before)]
             if mode in ("stationary", "idle"):
                 commands[1] = Controls()
+            if mode == "pulse":
+                commands[1] = Controls(float(practice.released and practice.actions[1] < 4))
             if mode == "coast" and practice.receiver is not None:
                 commands[1] = Controls()
             if mode in ("idle", "straight"):
@@ -154,6 +156,22 @@ class JointPassTests(TestCase):
         self.assertEqual(metrics["completed"], 1)
         self.assertEqual((metrics["cushioned"], metrics["carried"]), (0, 0))
         self.assertTrue(all(row == [0., 0.] for row in credits[reception + 1:]))
+
+    def test_a_short_launch_does_not_reserve_pass_credit_forever(self):
+        result, credits = self.play(mode="pulse")
+        self.assertTrue(result["released"])
+        self.assertEqual(result["completed"], 0)
+        self.assertNotIn([.38, .35], credits)
+
+    def test_coasting_cannot_advance_retention_even_if_the_ball_stays_nearby(self):
+        practice, sim, before, frames = self.play(mode="capture")
+        with patch.object(joint, "owns_ball", return_value=True):
+            for _ in range(12):
+                after = [replace(f, touched=False) for f in frames]
+                rewards, done = practice.step(sim, frames, after, [Controls(), Controls()], False)
+                self.assertEqual(rewards, [0., 0.])
+        self.assertTrue(practice.followed)
+        self.assertFalse(practice.retained)
 
     def test_reception_on_arena_deadline_still_gets_three_seconds(self):
         arena = Arena(2, Random(137), "situations")

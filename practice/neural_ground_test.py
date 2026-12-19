@@ -4,6 +4,7 @@ from random import Random
 from unittest import TestCase
 
 from arena import Controls
+from drill_audit import EXTENDED, probe
 from neural_drills import Attempt
 from neural_examples import Examples
 from neural_features import CHANNELS, commands, labels
@@ -51,6 +52,35 @@ class GroundTests(TestCase):
                     continue
                 with self.subTest(slot=slot, name=name):
                     self.assertTrue(any(self.attempt(name, n, slot) for n in range(16)))
+
+    def test_varied_starts_do_not_preselect_an_intercept_or_spin_into_a_shot(self):
+        for name, command, seed, level in (
+            ("speed", "lean", 2, 0.), ("speed", "turn_tap", 1, .5),
+            ("pathing", "lean", 1, .5), ("pathing", "wiggleboost", 0, 0.),
+            ("placement", "turn", 2, 0.), ("direction", "drift", 0, .5),
+            ("save", "drift", 0, 0.), ("save", "turn", 1, .5),
+        ):
+            with self.subTest(name=name, command=command):
+                self.assertFalse(probe(name, 1, seed, level, EXTENDED[command], arena=self.sim))
+
+    def test_full_speed_through_the_approach_counts_after_transferring_momentum(self):
+        for slot in (0, 1):
+            self.sim.fresh_cars()
+            rng = Random(0)
+            task = ground.reset(self.sim, 1, slot, "speed", rng, 1.)
+            for guide in ground.demonstration("speed", task.start, rng):
+                before = self.sim.frame(slot)
+                moves = [Controls(), Controls()]
+                moves[slot] = guide(before)
+                done = self.sim.step_neural(*moves)
+                after = self.sim.frame(slot)
+                _, won = task.step(self.sim, before, after, moves[slot], done)
+                if task.closed:
+                    break
+            self.assertTrue(won)
+            self.assertGreater(ground.hypot(*before.me.vel[:2]), 2150)
+            self.assertLess(ground.hypot(*after.me.vel[:2]), 2150)
+            self.assertGreater(after.velocity[1] * before.me.direction, 2400)
 
     def test_plain_flick_is_not_a_delayed_or_angled_one(self):
         for variant in ground.FLICKS[1:]:
@@ -108,6 +138,23 @@ class GroundTests(TestCase):
                                lambda *_: Controls(throttle=1., boost=True),
                                lambda i, _: Controls(throttle=int(i < 2))):
                     self.assertFalse(self.attempt(name, seed, controls=policy), name)
+
+    def test_drifting_balls_require_tracking_instead_of_a_fixed_throttle_rhythm(self):
+        for name in ("control", "ground_dribble", "pacing"):
+            for slot in (0, 1):
+                for seed in range(4):
+                    with self.subTest(name=name, slot=slot, seed=seed):
+                        for period in (2, 3, 5):
+                            self.assertFalse(self.attempt(name, seed, slot, controls=lambda i, _:
+                                                          Controls(throttle=int(i % period == 0))))
+                        # Even a good throttle controller can't just ignore the
+                        # lateral motion on the same starts.
+                        rng = Random(seed)
+                        task = ground.reset(self.sim, 1, slot, name, rng, 0.)
+                        guide = ground.demonstration(name, task.start, rng)[0]
+                        self.assertFalse(self.attempt(name, seed, slot, controls=lambda *_:
+                                                      replace(guide(self.sim.frame(slot)), steer=0)))
+                self.assertTrue(any(self.attempt(name, seed, slot) for seed in range(4)))
 
     def test_focus_demonstrations_are_reachable_and_end_on_success(self):
         for slot in (0, 1):

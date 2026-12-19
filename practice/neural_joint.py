@@ -197,11 +197,11 @@ class Pass:
             return True
         self.control = self.control + 1 if owns_ball(frame) else 0
         if self.ticks == 12:
-            # Keep historical retention comparable even when the receiver
-            # legitimately shot or passed. Neither is itself a carry.
             self.followed = True
-            self.retained = self.control >= 3
-            if self.retained and active and not self.broken:
+            # The curriculum uses this same flag. A passive rebound or
+            # another player's touch cannot advance the possession level.
+            self.retained = self.control >= 3 and active and not self.broken
+            if self.retained:
                 rewards[i] += .2
                 rewards[self.drill.slot // 2] += .08
         if not self.broken and active and self.control >= 3:
@@ -237,12 +237,14 @@ class Pass:
         # credit. Require a controlled run, turn or brake during the pass.
         for i, (origin, _) in self.outlets.items():
             car = frames[i].me
-            if car.demolished:
-                drill.responded.discard(car.id)
-                continue
-            if (self.actions[i] >= 2 and dist(car.pos, origin.pos) > 55
+            # Recheck through reception. A short launch pulse followed by
+            # a parked car used to leave its ID eligible indefinitely.
+            if (not car.demolished and self.actions[i] >= 2 and self.inactive[i] <= 3
+                    and dist(car.pos, origin.pos) > 55
                     and dist(before[i].me.vel, origin.vel) > 120):
                 drill.responded.add(car.id)
+            else:
+                drill.responded.discard(car.id)
         rewards[sender], received = drill.step(sim, before[sender], frames[sender], commands[sender], done)
         if drill.failed:
             # Ambiguous simultaneous contacts do not prove an interception.

@@ -4,6 +4,7 @@ from math import atan2, cos, dist, hypot, pi, sin
 import RocketSim as rs
 
 from arena import Controls
+from neural_air import Approach
 from neural_trials import _car
 
 
@@ -11,6 +12,11 @@ SKILLS = ("diagonal_flip", "dodge", "double_jump", "air_roll_shot", "power_shot"
           "reverse_aerial", "flip_shot", "wall_shot", "catch", "doomsee", "hook_shot",
           "fast_aerial", "ceiling_shot")
 DEMOS = SKILLS
+
+
+def _shot_heading(x, y, vx, vy, cx, cy):
+    # Aim at the moving ball's approach line before leaving the ground.
+    return atan2(y + .6 * vy - cy, x + .6 * vx - cx)
 
 
 def reset(sim, size, slot, skill, rng, level):
@@ -46,9 +52,10 @@ def reset(sim, size, slot, skill, rng, level):
             # Roll into inverted flight and stabilize before the hit.
             cy, roll = y - 1250 - 345 * level, side * u(.35, .55 + .45 * level)
         else:
-            # The ball is offset toward one corner of the hitbox. The car
-            # must bank into the shot to keep the shot on target.
+            # Vary the nose error independently of the striking corner.
+            # A memorized roll and boost cannot line up the approach.
             cx += side * u(43, 50)
+            yaw += rng.choice((-1, 1)) * u(.14, .18 + .15 * level)
     elif skill == "power_shot":
         y += 650
         # Approach across a rising pass. Launching straight up the pitch
@@ -59,6 +66,7 @@ def reset(sim, size, slot, skill, rng, level):
         vy = -280 - 390 * level
     elif skill == "flip_shot":
         cy, dy, vy = y - 740 - 290 * level, 990, 95
+        yaw = _shot_heading(x, d*y, vx, d*vy, cx, d*cy) + side * u(.26, .31 + .15 * level)
     elif skill == "wall_shot":
         # All four wheels on the side wall, nose pointing downfield.
         cx, cz, roll = side * 4079, 610 + 410 * level, d * side * pi / 2
@@ -66,11 +74,14 @@ def reset(sim, size, slot, skill, rng, level):
         x, y, z = side * (3890 - 85 * level), u(480, 560), cz + 15
         cy, dy, vy, vz = y - 740 - 370 * level, 1600, 130, 75
     elif skill == "catch":
-        # A falling pass must settle on the hood before the next move.
-        cy, dy, vy = y - u(185, 225) - 100 * level, 790, 560
-        # Increase catch difficulty through lateral motion. A very high,
-        # downward launch would always rebound out of a ground catch.
-        z, vz = 310 + 100 * level, -165 - 25 * level
+        # Vary incoming speed and drop timing even at the first stage.
+        # Keep the hood within reach of the projected landing point.
+        vy = u(430, 740)
+        closing = u(140, 280)
+        dy = vy + closing
+        z, vz = u(285, 325) + 100 * level, u(-190, -130) - 25 * level
+        fall = (vz + (vz * vz + 1300 * (z - 150)) ** .5) / 650
+        cy = y - closing * fall - u(55, 85) - 45 * level
         cx = x + u(-80, 80) * level
     elif skill == "doomsee":
         # Drive across the opponent's back wall toward the near post.
@@ -123,17 +134,27 @@ def demonstration(name, frame0, rng):
         return [Controls(1., boost=fast, jump=i < 3 or i == second,
                          pitch=1 if fast and i < second else 0) for i in range(23)]
     if name == "catch":
-        # Ease off into the falling pass, then adjust to its rebound.
-        drive = round((abs(frame0.ball[1] - m.pos[1]) - 95) / 23)
+        # Approach the projected drop, then match the ball's speed as
+        # it settles. Read the first contact instead of assuming its tick.
+        touched = False
         def settle(frame):
+            nonlocal touched
+            touched |= frame.touched
             gap = frame.ball[1] - frame.me.pos[1]
             slip = frame.velocity[1] - frame.me.vel[1]
-            return Controls(throttle=int(frame.me.direction * (gap + .25 * slip) > 25))
-        return [Controls(throttle=int(i < drive)) for i in range(8)] + [settle] * 23
+            vz = frame.velocity[2]
+            eta = .25 if touched else (vz + (vz*vz + 1300*max(0., frame.ball[2] - 150)) ** .5) / 650
+            return Controls(throttle=int(frame.me.direction * (gap + eta * slip) > 25))
+        return [settle] * 42
     if name == "hook_shot":
         return [Controls(1., steer=direction if i < 7 + drift else 0, boost=True) for i in range(41)]
     if name == "air_roll_shot":
-        return [Controls(roll=-direction if i < 4 + drift else 0, boost=True) for i in range(41)]
+        # Bank the striking corner toward the ball, then brake the spin.
+        hold = 3 + int(drift > 0)
+        aim = 1 if m.yaw < m.direction * pi / 2 else -1
+        return [Controls(roll=-direction if i < hold else direction if i == hold else 0,
+                         yaw=aim if i < 2 else -aim if i < 4 else 0, boost=True)
+                for i in range(41)]
     if name == "reverse_aerial":
         roll = 1 if m.roll > 0 else -1
         return [Controls(roll=roll if i < 6 + drift else 0, boost=True) for i in range(41)]
@@ -141,9 +162,15 @@ def demonstration(name, frame0, rng):
         return [Controls(1., steer=-direction if i < 2 else 0, boost=True, jump=i == 2)
                 for i in range(36)]
     if name == "wall_shot":
-        return [Controls(1., boost=True, jump=i == 2 + drift) for i in range(65)]
+        # The local roof faces infield on either wall. Pitch off the wall
+        # toward goal as the car launches, then hold the new heading.
+        jump = 2 + drift
+        return [Controls(1., boost=True, jump=i == jump, pitch=int(jump <= i <= jump + 1))
+                for i in range(65)]
     if name == "flip_shot":
-        return [Controls(1., boost=True, jump=i in (3 + drift, 5 + drift),
+        heading = _shot_heading(*frame0.ball[:2], *frame0.velocity[:2], *m.pos[:2])
+        turn = Approach(heading).turn(m)
+        return [Controls(1., steer=turn if i < 2 else 0, boost=True, jump=i in (3 + drift, 5 + drift),
                          pitch=-1 if i == 5 + drift else 0) for i in range(41)]
     if name == "doomsee":
         return [Controls(1., jump=i in (1, 8 + drift), pitch=-1 if i == 8 + drift else 0)
@@ -156,7 +183,12 @@ class _Attack:
     def __init__(self, slot, skill, start, side, level):
         self.slot, self.skill, self.start, self.side, self.level = slot, skill, start, side, level
         self.paid = self.roll = self.inverted = self.boosted = 0.
-        self.closed = self.wall = self.detached = self.followed = False
+        self.closed = self.wall = self.detached = False
+        self.turned_in = False
+        if skill == "flip_shot":
+            self.approach = Approach(_shot_heading(*start.ball[:2], *start.velocity[:2], *start.me.pos[:2]))
+        self.approaching = False
+        self.matched = self.corrections = 0
         self.jump = self.double = self.flip = self.strike_at = self.caught_at = None
         self.diagonal = self.lateral = self.forward = False
         self.landed = 0
@@ -189,6 +221,13 @@ class _Attack:
         state = sim._cars[self.slot].get_state()
         if state.car_contact_cooldown_timer > 0:
             return self._miss()
+        if skill == "flip_shot" and self.jump is None:
+            # Confirm the turn while still on the wheels. A forward dodge
+            # into a ball on the original path cannot supply the aim.
+            if m.grounded and not after.touched:
+                return self._credit(self.approach.correct(before, after, command))
+            if not self.approach.aligned:
+                return self._miss()
         if command.jump and old.grounded and not m.grounded and state.has_jumped and self.jump is None:
             self.jump = after.time
         if command.jump and not old.grounded and before.flip_available and not after.flip_available:
@@ -211,7 +250,7 @@ class _Attack:
                 self.inverted += dt
         if skill in ("double_jump", "fast_aerial"):
             return self._rise(after)
-        if skill in ("air_roll_shot", "reverse_aerial") and command.roll and not m.grounded:
+        if skill in ("air_roll_shot", "reverse_aerial") and command.roll and not m.grounded and not after.touched:
             axis = state.rot_mat.forward.as_tuple()
             self.roll += dt * sum(a * b for a, b in zip(axis, m.angular))
         if skill in ("air_roll_shot", "reverse_aerial") and m.grounded:
@@ -231,6 +270,9 @@ class _Attack:
                 self.wall = True
             if self.wall and not m.grounded and not state.has_jumped and after.flip_available:
                 self.detached = True
+            if (skill == "wall_shot" and not after.touched and self.jump is not None
+                    and not m.grounded and self.flip is None and command.pitch > .5):
+                self.turned_in |= self.side * (cos(old.yaw) - cos(m.yaw)) > .02
         return self._shot(before, after, state)
 
     def _landing(self, frame):
@@ -258,21 +300,27 @@ class _Attack:
         m = frame.me
         if self.caught_at is None:
             if not frame.touched:
+                self.approaching |= bool(command.throttle or command.steer or command.boost)
                 return self._miss() if frame.ball[2] < 125 else (0., False)
-            if before.velocity[2] > -220 or dist(before.me.vel[:2], before.velocity[:2]) > 450:
+            if not self.approaching or before.velocity[2] > -220 or dist(before.me.vel[:2], before.velocity[:2]) > 450:
                 return self._miss()
             self.caught_at = frame.time
         if (not m.grounded or m.pos[2] > 35 or not 125 <= frame.ball[2] <= 240
                 or dist(m.pos[:2], frame.ball[:2]) > 114 or dist(m.vel, frame.velocity) > 430):
             return self._miss()
         held = frame.time - self.caught_at
-        if held > 0 and (command.throttle or command.steer or command.boost):
-            self.followed = True
-        # A single collision followed by a mostly vertical rebound still
-        # looks near the hood for ~0.5 seconds. Require the settled return.
-        settled = (self.followed and held >= .48 and frame.touched and m.direction * m.vel[1] > 260
-                   and abs(frame.velocity[2]) < 185 and dist(m.vel[:2], frame.velocity[:2]) < 245)
-        return self._credit(.25 + (min(.33, held) if self.followed else 0.), settled)
+        slip = dist(m.vel[:2], frame.velocity[:2])
+        if held > 0:
+            if (not frame.touched and (command.throttle or command.steer or command.boost)
+                    and slip < dist(before.me.vel[:2], before.velocity[:2]) - 10):
+                self.corrections += 1
+            steady = slip < 65 and dist(m.pos[:2], frame.ball[:2]) < 40
+            self.matched = self.matched + 1 if steady else 0
+        # A passing rebound can briefly line up with the hood. Require
+        # sustained speed matching and actual corrections between touches.
+        settled = (self.corrections >= 2 and self.matched >= 6 and held >= .72 and frame.touched
+                   and m.direction * m.vel[1] > 260 and abs(frame.velocity[2]) < 115)
+        return self._credit(.25 + (min(.33, .06 * self.matched) if self.corrections else 0.), settled)
 
     def _rise(self, frame):
         m = frame.me
@@ -297,8 +345,16 @@ class _Attack:
             prepared = (self.jump is not None and not m.grounded and hypot(*before.me.vel) > 1450
                         and abs(m.pos[0] - self.start.me.pos[0]) > 65)
         elif skill == "air_roll_shot":
+            # A blind spin on the initial trajectory can still score. The
+            # learner must close under power, bank toward the correct side
+            # of the ball and check its spin before the collision.
+            car = before.me
+            lateral = ((before.ball[1] - car.pos[1]) * cos(car.yaw)
+                       - (before.ball[0] - car.pos[0]) * sin(car.yaw))
             prepared = (not m.grounded and m.pos[2] > 245 and abs(self.roll) > .55
-                        and .55 < abs(before.me.roll) < 2.55 and hypot(*before.me.angular) < 4.8)
+                        and self.boosted >= .13 and lateral * sin(car.roll) > 0
+                        and car.direction * sin(car.yaw) > .994
+                        and .55 < abs(car.roll) < 2.55 and hypot(*car.angular) < 2.5)
         elif skill == "reverse_aerial":
             prepared = (not m.grounded and m.pos[2] > 300 and self.inverted > .18 and state.rot_mat.up.z < -.65
                         and abs(self.roll) > 1 and hypot(*before.me.angular) < 4.8)
@@ -306,6 +362,7 @@ class _Attack:
             prepared = recent and self.forward and self.jump is not None
         elif skill == "wall_shot":
             prepared = (self.wall and self.jump is not None and not m.grounded and m.pos[2] > 245
+                        and self.turned_in and self.side * cos(before.me.yaw) < -.07
                         and abs(m.pos[0]) > 3550 and frame.time < 1.65)
         elif skill == "hook_shot":
             prepared = (m.grounded and m.pos[2] < 35 and self.jump is None and hypot(*m.vel[:2]) > 980

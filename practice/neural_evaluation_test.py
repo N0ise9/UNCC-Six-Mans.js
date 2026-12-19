@@ -139,6 +139,8 @@ class AssessmentTests(TestCase):
         with self.assertRaises(InterruptedError):
             evaluation.assess(self.home, lambda: self.skills.call_count == 3)
         self.assertEqual(self.report()["confirmation"]["skillTrials"], 3)
+        self.assertEqual(self.report()["skillRules"], 2)
+        self.assertTrue(self.skills.call_args.kwargs["strict"])
         self.assertFalse(evaluation.mode_champions(self.root))
         self.assertTrue(evaluation.assess(self.home))
         report = self.report()
@@ -156,10 +158,26 @@ class AssessmentTests(TestCase):
         with self.assertRaises(ValueError):
             evaluation._verify_confirmation(report)
 
+    def test_in_progress_v4_keeps_previous_skill_checks_after_upgrade(self):
+        self.record(67)
+        state, *_ = evaluation._begin(self.home, self.root)
+        state["skillRules"] = 42
+        with self.assertRaises(ValueError):
+            evaluation._validate(state)
+        del state["skillRules"]
+        state["games"] = [[0, 0] for _ in evaluation.GAMES]
+        state["skills"] = [True] * (len(evaluation.DRILLS) - 1)
+        save_snapshot(self.progress, state)
+        self.assertTrue(evaluation.assess(self.home))
+        self.assertFalse(self.skills.call_args.kwargs["strict"])
+        self.assertNotIn("skillRules", self.report())
+        self.assertEqual(self.report()["approvalVersion"], 4)
+
     def test_legacy_v3_finishes_strictly_even_with_one_missed_drill(self):
         self.record(65)
         state, *_ = evaluation._begin(self.home, self.root)
         state["version"] = 3
+        del state["skillRules"]
         del state["extraGames"], state["extraSkills"]
         state["games"] = [[int(new), 0] for _, _, _, new, _ in evaluation.GAMES]
         state["skills"] = [True] * len(evaluation.DRILLS)

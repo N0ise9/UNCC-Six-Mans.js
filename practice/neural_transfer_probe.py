@@ -33,7 +33,7 @@ def _trial(weights, skill, size, seed, level, cued):
     sim._arena.set_mutator_config(config)
     if skill in ("aerial", "wall"):
         # Include the choice to launch or climb in this independent check.
-        # The regular qualification and watch drills keep their original starts.
+        # Watch and qualification mix these with isolated practice starts.
         from neural_entries import reset
         rng = Random(seed)
         reset(sim, size, 0, rng, level, kind=skill)
