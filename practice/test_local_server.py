@@ -133,7 +133,7 @@ class WatcherRecoveryTests(TestCase):
         first, second = Mock(), Mock()
         self.manager.side_effect = [first, second]
 
-        def run_room(manager, game, log, configuration, process):
+        def run_room(manager, game, log, configuration, process, teams):
             if process is prior:
                 self.assertIs(manager, first)
                 self.clock += 1

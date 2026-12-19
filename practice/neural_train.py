@@ -8,13 +8,13 @@ from pathlib import Path
 from random import Random
 import subprocess
 import sys
-import tempfile
 from time import monotonic, perf_counter, time_ns
 
 import numpy as np
 import psutil
 import torch
 
+import lan_models
 import neural_curriculum
 from neural_choices import Choices
 import neural_drills
@@ -30,7 +30,7 @@ from neural_data import ReplayData
 from neural_evaluation import DRILLS, LEGACY_GAMES, MODES, approved_checkpoint, mode_champions
 from neural_examples import Examples
 from neural_features import EVENTS, PLAY, PLAYERS, TRAITS, VERSION
-from neural_live import driver_path, load_approved
+from neural_live import driver_path
 from neural_library import Library
 from neural_model import Agent, load_tensors, save_tensors
 from neural_play import frozen_teacher
@@ -40,7 +40,7 @@ from neural_rollouts import Rollouts, arrays, worker_limit
 from neural_search import PATHS
 from neural_team_gpu import STEPS as TEAM_HORIZON, TeamPractice, metrics as team_metrics
 from neural_trials import SKILLS
-from policy import HOME, publish_checkpoint, save_snapshot
+from policy import HOME, save_snapshot
 from run import exclusive
 from scenes import load_scenes
 
@@ -101,18 +101,8 @@ def export_champion(root):
 
 
 def export_driver(destination, gen, state, size=None):
-    destination = driver_path(destination)
-    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as f:
-        temp = Path(f.name)
-    try:
-        with temp.open("wb") as f:
-            np.savez(f, version=np.int64(VERSION), generation=np.int64(gen),
-                     **({"size": np.int64(size)} if size is not None else {}),
-                     **{key: value.detach().cpu().numpy() for key, value in state.items()})
-        load_approved(temp, size)
-        publish_checkpoint(temp, destination)
-    finally:
-        temp.unlink(missing_ok=True)
+    lan_models.save_export(driver_path(destination), gen,
+                           {key: value.detach().cpu().numpy() for key, value in state.items()}, size)
 
 
 def export_exhibition(root):
@@ -253,6 +243,10 @@ class Trainer:
         if gen % 2500 == 0 or gen == self.counts["revision_start"]:
             # A separate, bounded rotation survives churn in the recent pool.
             save_tensors(self.root / "league" / f"{(gen // 2500) % 6}.pt", state)
+            try:
+                lan_models.retain(self.root, gen, state["agent"])
+            except (OSError, RuntimeError, ValueError, TypeError) as error:
+                print(f"LAN milestone deferred ({type(error).__name__}).", flush=True)
         if gen == 2 or gen % 25 == 0:
             save_tensors(self.root / "candidate.pt", state)
             if not (self.root / "exhibition.disabled").exists():

@@ -35,17 +35,37 @@ export function trainingCommands(folder, status, launch = launchTraining) {
   };
 }
 
+// Keep file names, paths and commands out of the dashboard protocol. The
+// Python host resolves both opaque IDs against its own current catalog.
+const lanChoice = /^(?:norm(?:-[1-9][0-9]{0,14})?|b-[0-9a-f]{16})$/;
+export function parseLanRoute(url) {
+  if (url === "/lan/list") return ["list"];
+  if (!url.startsWith("/lan/save/")) return null;
+  const choices = url.slice("/lan/save/".length).split("/");
+  return choices.length === 2 && choices.every(id => lanChoice.test(id)) ? ["save", ...choices] : null;
+}
+
+export function lanCommands(run = promisify(execFile)) {
+  return async args => {
+    const { stdout } = await run(python, ["-B", "lan_lineup.py", ...args],
+      { cwd: practice, windowsHide: true, shell: false, timeout: 105000 });
+    return JSON.parse(stdout);
+  };
+}
+
 // The local file dashboard gets a new capability each time the watcher
-// starts. Only fixed actions and known drill/size pairs are accepted.
-export async function listenForTraining(command, watch = null) {
+// starts. LAN catalog scans and saves serialize independently of training.
+export async function listenForTraining(command, watch = null, lan = null) {
   const token = randomUUID();
-  let port, busy = false;
+  const busy = new Set();
+  let port;
   const server = createServer({ requestTimeout: 5000, headersTimeout: 5000 }, async (req, res) => {
     const end = code => res.writeHead(code).end();
     res.setHeader("Cache-Control", "no-store");
     const drill = watch && parseWatchRoute(req.url);
+    const lineup = lan && parseLanRoute(req.url);
     if (req.headers.host !== "127.0.0.1:" + port || req.headers.origin !== "null" ||
-        (!drill && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
+        (!lineup && !drill && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
         Number(req.headers["content-length"] ?? 0) !== 0) return end(403);
     res.setHeader("Access-Control-Allow-Origin", "null");
     if (req.method === "OPTIONS") {
@@ -57,15 +77,16 @@ export async function listenForTraining(command, watch = null) {
       return end(204);
     }
     if (req.method !== "POST" || req.headers["x-norm-token"] !== token) return end(403);
-    if (!drill && busy) return end(409);
-    if (!drill) busy = true;
+    const group = drill ? null : lineup ? "lan" : "training";
+    if (busy.has(group)) return end(409);
+    if (group) busy.add(group);
     try {
-      const result = drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
+      const result = lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
     } catch {
       end(503);
     } finally {
-      if (!drill) busy = false;
+      busy.delete(group);
     }
   });
   await new Promise((resolve, reject) => {

@@ -14,7 +14,7 @@ main{width:min(95%,1320px);margin:auto;padding:26px 0 50px}
 header,.row,.inline,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}
 header>div:first-child{flex:1 1 445px}
-#overview,#readiness,#practice,#watch{scroll-margin-top:100vh}
+#overview,#readiness,#practice,#watch,#lan{scroll-margin-top:100vh}
 h1,h2,h3,dl,dd,p,figure{margin:0}
 h1{font-size:clamp(28px,3.5vw,43px);line-height:1.22;letter-spacing:-.04em;margin:6px 0}
 h2{font-size:20px;letter-spacing:-.015em;line-height:1.25}
@@ -36,6 +36,26 @@ p,small,footer,.sub{font-size:13px;color:var(--muted)}
 .tabs a[aria-current]{color:var(--mint);border-color:var(--mint)}
 .tabs a:hover{color:white}
 .tabs+nav{margin-top:16px}
+#lan{overflow-wrap:anywhere}
+#lanHost{font-size:13px}
+#lanActive{margin-top:12px;font-size:15px}
+#lanSides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:16px 0}
+#lanSides article{border:1px solid var(--line);border-top:3px solid var(--side);background:linear-gradient(150deg,var(--tint),#0e1721 75%);border-radius:11px;padding:16px;min-width:0}
+#lanBlue{--side:var(--blue);--tint:#17314b}
+#lanOrange{--side:var(--amber);--tint:#382920}
+#lanSides h3{font-size:19px;color:var(--side)}
+#lanSides label{display:block;margin-top:12px;font-size:13px;font-weight:600}
+#lanSides select{display:block;margin-top:5px;width:100%;text-overflow:ellipsis;background:#0d1620}
+#lanSides select:enabled:hover{border-color:var(--side)}
+#lanSides p{margin-top:10px}
+#lanSave{background:var(--mint);color:#0a2823;min-height:42px}
+#lanSave:enabled:hover{background:#aeffdf}
+#lanControls{margin-top:16px}
+#lanControls button{font-size:13px}
+#lanMessage,#lanSaved{font-size:14px}
+#lanSaved{margin-top:3px}
+#lanNotice:not(:empty){margin:10px 0}
+#lan .separate{font-size:13px;color:var(--muted)}
 .mint,.pass{color:var(--mint)}.amber{color:var(--amber)}.blue{color:var(--blue)}
 a{color:var(--mint);text-underline-offset:3px;text-decoration-thickness:1px}
 a:hover{color:white}
@@ -369,9 +389,15 @@ details[open] .topic:before{transform:rotate(90deg)}
   #watchModes button{padding:6px 9px}
   #watchField{max-height:none}
 }
+@media(max-width:640px){
+  .tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:0 7px;text-align:center}
+  .tabs a{font-size:14px;padding:8px 0;grid-column:span 2}
+  .tabs a:nth-child(-n+2){grid-column:span 3}
+  #lanSides{grid-template-columns:minmax(0,1fr);gap:10px}
+  #lanSides article{padding:12px}
+  #lanSave{width:100%}
+}
 @media(max-width:540px){
-  .tabs{display:grid;grid-template-columns:auto auto;gap:0 10px;text-align:center}
-  .tabs a{font-size:14px;padding:8px 0}
   #watchStats{grid-template-columns:1fr 1fr}
   #watchSeek{order:-1;flex-basis:100%}
   #watchClock{margin-right:auto}
@@ -451,12 +477,51 @@ footer{margin:20px 3px;max-width:1030px}
 <p id="notice" role="status" hidden></p>
 <div id="report" hidden>
   <div class="tabs" role="navigation" aria-label="Study pages">
-    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a><a href="#practice">Practice AI</a><a href="#watch">Watch Norm</a>
+    <a href="#overview">Overview</a><a href="#readiness">Coaching readiness</a><a href="#practice">Practice AI</a><a href="#watch">Watch Norm</a><a href="#lan">LAN teams</a>
   </div>
   <nav id="studyNav" aria-label="Study views">
     <div id="modes" class="inline" role="group" aria-label="Filter by game mode"></div>
     <div id="jumps" class="inline"><a href="#learning">Learning</a><a href="#patterns">Decisions</a><a href="#matches">Replays</a><a href="#feeds">Companion</a></div>
   </nav>
+  <section id="lan" class="block" hidden aria-labelledby="lanTitle">
+    <div class="row">
+      <h2 id="lanTitle">Next LAN match</h2>
+      <span id="lanHost" class="tag" hidden></span>
+    </div>
+    <p>Host a LAN match and spectate with both teams empty for 30 seconds. Each bot fills its side, up to 3v3. Players who join take priority. Saving leaves the current match alone.</p>
+    <div id="lanActive" class="inline" hidden></div>
+    <div id="lanControls" class="row">
+      <div class="inline" role="group" aria-label="Team presets">
+        <button id="lanNexto" hidden>Norm vs Nexto</button>
+        <button id="lanReset" disabled>All Norm · latest</button>
+        <button id="lanSwap" disabled>Swap sides</button>
+      </div>
+      <button id="lanScan">Refresh bots</button>
+    </div>
+    <div id="lanSides">
+      <article id="lanBlue">
+        <h3>Blue team</h3>
+        <label>Bot<select id="lanBlueBot" aria-label="Blue team bot" disabled></select></label>
+        <label>Norm generation<select id="lanBlueModel" aria-label="Blue Norm generation" disabled></select></label>
+        <p id="lanBlueInfo"></p>
+      </article>
+      <article id="lanOrange">
+        <h3>Orange team</h3>
+        <label>Bot<select id="lanOrangeBot" aria-label="Orange team bot" disabled></select></label>
+        <label>Norm generation<select id="lanOrangeModel" aria-label="Orange Norm generation" disabled></select></label>
+        <p id="lanOrangeInfo"></p>
+      </article>
+    </div>
+    <div class="row">
+      <div>
+        <b id="lanMessage" role="status">Loading teams…</b>
+        <p id="lanSaved"></p>
+      </div>
+      <button id="lanSave" disabled>Save for next match</button>
+    </div>
+    <p id="lanNotice" class="amber" role="alert"></p>
+    <div class="separate">Only saved, compatible generations appear here. To add a trusted RLBot v5 bot, put its folder in <strong>LAN Bots</strong> in Norm’s AI data folder. Its <code>bot.toml</code> must point to a Windows <code>.exe</code> inside that folder. Install any requirements, then choose <strong>Refresh bots</strong>.</div>
+  </section>
   <div id="watch" hidden>
     <section id="watchLibrary">
       <div class="row"><h2>Choose a drill</h2><small id="watchCount" role="status"></small></div>
@@ -1294,6 +1359,13 @@ footer{margin:20px 3px;max-width:1030px}
     }else ready.append(el('span',approved?'Approved · Gen '+fmt(approved):'No approval reported','tag'+(approved?' blue':'')));
     const roster=list('aiExhibition'),match=neuralLive?.exhibition;
     roster.hidden=!match;
+    if(neuralLive?.assigned){
+      live.textContent='LAN · '+neuralLive.assigned.map((gen,i)=>gen?(i?'Orange':'Blue')+' Gen '+fmt(gen):'')
+        .filter(Boolean).join(' · ');
+      live.className='tag amber';
+      $('aiNeuralHandoff').textContent='Norm keeps these assignments through goals and demolitions. Choose teams for the next match in LAN teams.';
+      return;
+    }
     if(match){
       const gen='Gen '+fmt(match.generation);
       const count=match.cars.filter(c=>c.neural).length;
@@ -1769,7 +1841,7 @@ footer{margin:20px 3px;max-width:1030px}
       'Run Start Norm Practice. If the first neural report never appears, check the neural setup and training.log.';
     $('aiNeuralDetails').hidden=!n;
     $('aiNeuralPolicy').textContent=n?.neuralOnly?
-      'LAN self-play prioritizes the latest candidate. With people on the field, Norm tries approved models first, then the candidate if available. Without a compatible neural model, Norm waits.':
+      'Choose a spectator lineup in LAN teams. Neural Norm defaults to the latest generation and checks for an approved model when the candidate is unavailable or previews are disabled. Without a compatible neural model, Norm waits.':
       'Each mode has its own match and skill checks. Norm checks for approved updates between plays. A LAN exhibition can test a candidate before approval.';
     showTrainingRevision(n);
     showQuality(n);
@@ -2506,22 +2578,152 @@ footer{margin:20px 3px;max-width:1030px}
     };
   }
   const showWatch=configureWatch();
+  function configureLan(){
+    const sides=['Blue','Orange'].map(side=>({
+      bot:$('lan'+side+'Bot'),model:$('lan'+side+'Model'),info:$('lan'+side+'Info')
+    }));
+    const message=$('lanMessage'),scan=$('lanScan'),save=$('lanSave'),nexto=$('lanNexto');
+    const automatic={id:'norm',name:'Neural Norm',sizes:[1,2,3],
+      detail:'Uses the latest candidate at match start, or an approved model if previews are off or unavailable.'};
+    const names=sizes=>sizes.map(format).join(' · ');
+    const read=()=>sides.map(s=>s.bot.value==='norm'?s.model.value:s.bot.value);
+    let options=new Map(),saved=null,opponent,busy=false,available=false,warning='';
+    const changed=()=>saved&&read().some((id,i)=>id!==saved[i]);
+    function status(text,color=''){
+      message.textContent=text;
+      message.className=color;
+    }
+    function controls(){
+      const [blue,orange]=read().map(id=>options.get(id));
+      const shared=blue&&orange?blue.sizes.filter(n=>orange.sizes.includes(n)):[];
+      const locked=busy||!available;
+      scan.disabled=busy;
+      $('lanReset').disabled=nexto.disabled=locked;
+      $('lanSwap').disabled=locked||!blue||!orange||blue.id===orange.id;
+      save.disabled=locked||!shared.length||(!changed()&&!warning);
+      for(const s of sides){
+        s.bot.disabled=s.model.disabled=locked;
+        s.model.parentElement.hidden=s.bot.value!=='norm';
+        const option=options.get(s.bot.value==='norm'?s.model.value:s.bot.value);
+        s.info.textContent=option?[names(option.sizes),option.detail].filter(Boolean).join(' · '):
+          saved?'Unavailable on this PC. Choose another option.':'';
+      }
+      if(!locked){
+        if(!blue||!orange)status('One or more selections are unavailable.','amber');
+        else if(!shared.length)status('These teams have no match size in common.','amber');
+        else status((changed()?'Unsaved changes':warning?'Review lineup':'Saved for next match')+' · '+names(shared),
+          changed()||warning?'amber':'mint');
+      }
+    }
+    function choose(ids){
+      sides.forEach(({bot,model},i)=>{
+        const id=ids[i],norm=id==='norm'||id.startsWith('norm-');
+        if(!options.has(id)){
+          const label=norm?'Gen '+id.slice(5)+' unavailable':'Bot unavailable';
+          const missing=new Option(label,id);
+          missing.disabled=true;
+          (norm?model:bot).add(missing);
+        }
+        bot.value=norm?'norm':id;
+        model.value=norm?id:'norm';
+      });
+      controls();
+    }
+    function load(result,draft){
+      const {bots,generations,blue,orange,active,host}=result;
+      const sizes=xs=>Array.isArray(xs)&&xs.length&&xs.every(x=>automatic.sizes.includes(x));
+      if(!Array.isArray(bots)||!Array.isArray(generations)||typeof host!=='boolean'||
+         ![blue,orange].every(id=>typeof id==='string'&&/^(?:norm(?:-\d+)?|b-[a-f0-9]{16})$/.test(id)))throw Error();
+      const pack=bots.filter(b=>b&&typeof b.name==='string'&&/^b-[a-f0-9]{16}$/.test(b.id)&&sizes(b.sizes));
+      const models=generations.filter(g=>Number.isSafeInteger(g?.generation)&&g.generation>0&&sizes(g.sizes))
+        .sort((a,b)=>b.generation-a.generation).map(g=>({
+          id:'norm-'+g.generation,name:'Gen '+fmt(g.generation),generation:g.generation,sizes:g.sizes,
+          detail:Array.isArray(g.sources)?g.sources.join(' · '):''
+        }));
+      options=new Map([automatic,...pack,...models].map(o=>[o.id,o]));
+      saved=[blue,orange];
+      const title=id=>id==='norm'?'Norm (latest)':options.get(id)?.name??'Unavailable';
+      $('lanSaved').textContent='Saved lineup · Blue '+title(blue)+' / Orange '+title(orange);
+      $('lanHost').hidden=false;
+      $('lanHost').className='tag '+(host?'mint':'amber');
+      $('lanHost').textContent=host?'LAN watcher running · Checked '+new Date().toLocaleTimeString():
+        'LAN watcher offline · Run Start Norm Practice';
+      const live=list('lanActive');
+      live.hidden=!active;
+      if(active)live.append(el('b','Current '+format(active.size)),el('span','Blue · '+active.blue,'blue'),
+        el('span','Orange · '+active.orange,'amber'));
+      opponent=pack.find(b=>/^nexto\b/i.test(b.name));
+      nexto.hidden=!opponent;
+      for(const {bot,model} of sides){
+        bot.replaceChildren(...[automatic,...pack].map(b=>new Option(b.name,b.id)));
+        model.replaceChildren(new Option('Latest generation','norm'),
+          ...models.map(m=>new Option([m.generation,m.detail].filter(Boolean).join(' · '),m.id)));
+      }
+      choose(draft||saved);
+    }
+    async function request(write=false){
+      if(busy||write&&save.disabled)return;
+      const draft=changed()?read():null;
+      const route=write?'save/'+read().join('/'):'list';
+      busy=true;
+      controls();
+      status(write?'Saving teams…':'Checking bots and saved generations…');
+      $('lanNotice').textContent='';
+      let error;
+      try{
+        const response=await localPost('lan/'+route,120000);
+        const result=await response.json();
+        if(result?.error&&typeof result.error==='string'){error=result.error;throw Error();}
+        if(!response.ok)throw Error();
+        load(result,write?null:draft);
+        available=true;
+        warning=result.warning||'';
+        $('lanNotice').textContent=warning;
+      }catch{
+        if(!write){
+          available=false;
+          $('lanHost').hidden=$('lanActive').hidden=true;
+        }
+        error=error||(write?'Save unconfirmed. Refresh bots to check the saved lineup.':
+          'LAN controls unavailable. Run Start Norm Practice on this PC, then refresh bots.');
+      }finally{
+        busy=false;
+        controls();
+        if(error)status(error,'amber');
+      }
+    }
+    for(const {bot,model} of sides){
+      bot.onchange=()=>{model.value='norm';controls();};
+      model.onchange=controls;
+    }
+    $('lanSwap').onclick=()=>choose(read().reverse());
+    $('lanReset').onclick=()=>choose(['norm','norm']);
+    nexto.onclick=()=>choose(['norm',opponent.id]);
+    save.onclick=()=>request(true);
+    scan.onclick=()=>request();
+    return visible=>{
+      if(visible&&$('lan').hidden)request();
+      $('lan').hidden=!visible;
+    };
+  }
+  const showLan=configureLan();
   function showSavedTime(){
     const ai=location.hash==='#practice'&&practiceSnapshot;
     $('updated').textContent=ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
   }
   function switchView(){
-    const ready=location.hash==='#readiness',practice=location.hash==='#practice',watch=location.hash==='#watch';
+    const ready=location.hash==='#readiness',practice=location.hash==='#practice',watch=location.hash==='#watch',lan=location.hash==='#lan';
     $('refreshLabel').textContent=practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
     showSavedTime();
     $('practice').hidden=!practice;
     showWatch(watch);
-    $('studyNav').hidden=practice||watch;
+    showLan(lan);
+    $('studyNav').hidden=practice||watch||lan;
     $('readiness').hidden=!ready;
-    $('overview').hidden=ready||practice||watch;
+    $('overview').hidden=ready||practice||watch||lan;
     $('jumps').hidden=ready;
     for(const a of document.querySelectorAll('.tabs a')){
-      if(a.hash===(watch?'#watch':practice?'#practice':ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
+      if(a.hash===(lan?'#lan':watch?'#watch':practice?'#practice':ready?'#readiness':'#overview'))a.setAttribute('aria-current','page');
       else a.removeAttribute('aria-current');
     }
   }
@@ -2660,13 +2862,16 @@ footer{margin:20px 3px;max-width:1030px}
     try{localStorage.setItem(preference,autoChoice);}catch{/* Keep this tab's choice. */}
     schedule();
   };
-  $('refresh').onclick=refresh;
+  $('refresh').onclick=()=>{
+    if(location.hash==='#lan')$('lanScan').click();
+    refresh();
+  };
   $('situation').onchange=()=>{pages.decision=0;showPatterns();};
   $('source').onchange=()=>{pages.live=0;showLive();};
   window.addEventListener('hashchange',()=>{
     switchView();
     refreshPreference();
-    if(['#readiness','#overview','#practice','#watch'].includes(location.hash))scrollTo(0,0);
+    if(['#readiness','#overview','#practice','#watch','#lan'].includes(location.hash))scrollTo(0,0);
     else if(['#feeds','#learning','#patterns','#matches'].includes(location.hash))$(location.hash.slice(1)).scrollIntoView();
   });
   applyData(window.STUDY);

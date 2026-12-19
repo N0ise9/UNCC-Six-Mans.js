@@ -288,11 +288,13 @@ function exhibitionRoster(data) {
 
 // The driver can retain exhibition assignments during a replay even when
 // no generation is currently supplying control inputs.
-function neuralReceipt({ pid, generation, updated, exhibition, size, preview }) {
+function neuralReceipt({ pid, generation, updated, exhibition, size, preview, assigned }) {
   if (!valid(pid) || !pid || !valid(updated) || (generation !== null && (!valid(generation) || !generation))) return null;
   const receipt = { pid, generation, updated };
   if (generation && !exhibition && sizes.includes(size)) receipt.size = size;
   if (generation && !exhibition && preview === true) receipt.preview = true;
+  if (!exhibition && Array.isArray(assigned) && assigned.length === 2 && assigned.some(Boolean) &&
+      assigned.every(value => value === null || (valid(value) && value > 0))) receipt.assigned = assigned;
   if (exhibition != null) {
     receipt.exhibition = exhibitionRoster(exhibition);
     if (!receipt.exhibition) return null;
@@ -306,7 +308,7 @@ function neuralLive(receipt, owner, alive) {
   const age = Date.now() - updated;
   if (age < -500 || age >= 5000 || (owner?.started && updated < Date.parse(owner.started))) return null;
   return { generation, updated, ...(receipt.size && { size: receipt.size }), ...(receipt.preview && { preview: true }),
-    ...(exhibition && { exhibition }) };
+    ...(receipt.assigned && { assigned: receipt.assigned }), ...(exhibition && { exhibition }) };
 }
 
 function neuralTiming(timing) {

@@ -213,24 +213,36 @@ def logits(weights, inputs):
 
 
 class Exhibition:
-    """Pin one snapshot for every seat of a verified all-Norm match."""
+    """Hold a common latest snapshot, with optional team-specific generation pins."""
     def __init__(self, folder):
         self.folder = folder
         self.roster = self.model = None
         self.time = None
         self.ended = False
+        self.pins = {}
+        self.models = {}
+        self.size = None
 
-    def configure(self, roster, now, scores):
+    def configure(self, roster, now, scores, pins=None, size=None):
         # Each ID and side is verified against the live custom-bot config by
         # the caller. Keep the snapshot across goals and demos.
         restart = self.ended or (self.time is not None and now < self.time - 1 and now < 15 and scores == (0, 0))
         self.time = now
-        if roster == self.roster and not restart:
+        if roster == self.roster and not restart and self.pins == (pins or {}) and self.size == size:
             return
         self.ended = False
         self.roster = roster
         self.model = None
-        if roster is None or (self.folder / "exhibition.disabled").exists():
+        self.pins, self.models, self.size = pins or {}, {}, size
+        if roster is None:
+            return
+        for team, generation in self.pins.items():
+            try:
+                from lan_models import load_pinned
+                self.models[team] = load_pinned(self.folder, generation, size)
+            except Exception:
+                self.models[team] = None  # Never substitute another generation.
+        if (self.folder / "exhibition.disabled").exists() or all(t in self.pins for _, t, _ in roster):
             return
         try:
             self.model = load_approved(_preferred(self.folder / "exhibition.npz"))
@@ -238,9 +250,17 @@ class Exhibition:
             pass  # An approved neural export can still drive these seats.
 
     def receipt(self):
-        if self.model is not None:
+        if self.model is not None and not self.pins and len({t for _, t, _ in self.roster}) == 2:
             return {"generation": self.model[0],
                     "cars": [dict(number=n, team=t, neural=True) for _, t, n in self.roster]}
+
+    def assigned(self):
+        sides = [None, None]
+        for _, team, _ in self.roster or ():
+            model = self.models.get(team, self.model)
+            if model is not None:
+                sides[team] = model[0]
+        return sides if any(sides) else None
 
 
 class Approved:
@@ -267,7 +287,7 @@ class Approved:
         self.shape = shape
         self.scores, self.started, self.joined = frame.scores, frame.time, {seat}
         self.selection = None, False
-        for path, preview in controller_files(self.folder, shape):
+        for path, preview in controller_files(self.folder, shape, self_play=os.getenv("NORM_LAN_LATEST") == "1"):
             try:
                 stamp = _stamp(path)
                 if stamp != self.stamp:
@@ -292,11 +312,13 @@ class Approved:
         if self.live.telemetry:
             size, generation, preview = current
             trial = self.exhibition.receipt()
+            assigned = None if trial else self.exhibition.assigned()
             self.live.telemetry._queue(self.folder / "live.json", {
                 "version": 1, "pid": os.getpid(), "generation": generation, "updated": time_ns() // 1_000_000,
                 **({"size": size} if size is not None and not trial else {}),
                 **({"preview": True} if preview and not trial else {}),
                 **({"exhibition": trial} if trial else {}),
+                **({"assigned": assigned} if assigned else {}),
             })
 
 
@@ -338,8 +360,12 @@ class NeuralSeat:
     def step(self, frame, player_id=None):
         exhibition = self.approved.exhibition
         shape = team_shape((frame.me, *frame.others))
-        if self.trial is not exhibition.model or shape != self.shape:
-            self.trial = exhibition.model
+        choices = getattr(exhibition, "models", {})
+        trial = choices.get(frame.me.team, exhibition.model)
+        if frame.me.team in choices and trial is None:
+            return None
+        if self.trial is not trial or shape != self.shape:
+            self.trial = trial
             # A changed lineup invalidates held inputs and per-car history.
             self.reset(boundary=True, new_match=True)
         if self.boundary:

@@ -1,5 +1,6 @@
 """Run a neural controller for each car assigned by the local RLBot v5 server."""
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from ipaddress import ip_address
@@ -67,22 +68,33 @@ def output(controls: Controls) -> flat.ControllerState:
 
 
 def exhibition_roster(configuration, players):
-    """Verify a balanced, exclusively local lineup by agent, ID and side."""
+    """Only verified Norm seats can request a snapshot. A rival team can use its own agent."""
     count = len(players)
     shape = team_shape(players)
     if not shape or shape[0] != shape[1] or len(configuration.player_configurations) != count:
-        return None
-    names = {"Norm" if n == 1 else f"Norm {n}": n for n in range(1, count + 1)}
-    expected = {}
+        return None, {}
+    expected, selected, norm = set(), {}, []
+    other = set()
     for p in configuration.player_configurations:
         bot = p.variety
-        if not isinstance(bot, flat.CustomBot) or bot.agent_id != AGENT_ID or bot.name not in names:
-            return None
-        expected[p.player_id, p.team] = names[bot.name]
-    if (len({p.player_id for p in players}) != count or set(expected.values()) != set(names.values())
+        if not isinstance(bot, (flat.CustomBot, flat.PsyonixBot)):
+            return None, {}
+        expected.add((p.player_id, p.team))
+        if getattr(bot, "agent_id", None) != AGENT_ID:
+            other.add(p.team)
+            continue
+        match = re.fullmatch(r"Norm(?: ([2-6]))?(?: G([1-9][0-9]{0,14}))?", bot.name)
+        if not match:
+            return None, {}
+        gen = int(match[2]) if match[2] else None
+        if selected.setdefault(p.team, gen) != gen:
+            return None, {}
+        norm.append((p.player_id, p.team, int(match[1] or 1)))
+    if (not norm or other.intersection(selected) or len({p.player_id for p in players}) != count
+            or sorted(n for _, _, n in norm) != list(range(1, len(norm) + 1))
             or any(not p.is_bot or (p.player_id, p.team) not in expected for p in players)):
-        return None
-    return tuple(sorted((pid, team, n) for (pid, team), n in expected.items()))
+        return None, {}
+    return tuple(sorted(norm)), {team: gen for team, gen in selected.items() if gen}
 
 
 class NormBot(Bot):
@@ -205,9 +217,10 @@ class NormBot(Bot):
                       phase == Phase.Kickoff, prediction(self.ball_prediction, now),
                       spin=vector(ball.angular_velocity), flip_available=flip(player),
                       pads=pads(self.field_info, packet), remaining=remaining)
-        if self.fleet:
+        if self.fleet or os.getenv("NORM_LAN_LATEST") == "1":
             trial = self.neural.approved.exhibition
-            trial.configure(exhibition_roster(self.match_config, players), now, scores)
+            roster, pins = exhibition_roster(self.match_config, players)
+            trial.configure(roster, now, scores, pins, len(players) // 2)
         choice = self.neural.step(frame, self.player_id)
         if choice is None:
             # Invalid or unavailable neural controls must never enable a

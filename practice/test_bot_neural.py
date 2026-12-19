@@ -13,6 +13,7 @@ from bot import AGENT_ID, NormBot, Phase, flip
 from driver import LiveLearning
 from fleet import Fleet
 from exhibition import lan_match
+from lan_teams import seats
 from neural_features import WIDTH, VERSION
 from neural_live import driver_path, load_approved, logits, ready
 from policy import Model
@@ -282,6 +283,39 @@ class NeuralDrivingTests(TestCase):
         play(8, phase=Phase.Ended)
         play(.1, phase=Phase.Kickoff)
         self.assertEqual({c.neural.model[0] for c in cars}, {41})
+
+    def test_explicit_generations_follow_team_and_never_substitute_a_missing_pin(self):
+        cars, play = self.exhibition()
+        pins = self.path.parent / "lan" / "pins"
+        pins.mkdir(parents=True)
+        np.savez(pins / "41.npz", **tensors(41))
+        np.savez(pins / "42.npz", **tensors(42, throttle=0))
+        teams = (0, 1) * 3
+        for choices, expected in [(("norm-41", "norm-42"), [41, 42]),
+                                  (("norm-42", "norm"), [42, 22]),
+                                  (("norm", "norm-99"), [22, None])]:
+            cfg = lan_match(teams, players=seats(teams, choices))
+            for i, (bot, p) in enumerate(zip(cars, cfg.player_configurations)):
+                p.player_id = 100 + i
+                bot.match_config = cfg
+            play(6)
+            self.assertEqual([b.neural.model[0] if b.drove_neural else None for b in cars], expected * 3)
+            self.assertIsNone(cars[0].neural.approved.exhibition.receipt())
+            self.assertEqual(cars[0].neural.approved.exhibition.assigned(), expected)
+            play(7, phase=Phase.Ended)
+            self.assertEqual(cars[0].neural.approved.exhibition.assigned(), expected)
+
+    def test_lan_single_car_uses_latest_by_default_and_honors_exhibition_opt_out(self):
+        self.export(10)
+        np.savez(driver_path(self.path.with_name("exhibition.npz")), **tensors(31))
+        with patch.dict(os.environ, NORM_LAN_LATEST="1"):
+            car = self.bot()
+            car.get_output(packet(1))
+            self.assertEqual(car.neural.model[0], 31)
+            self.path.with_name("exhibition.disabled").touch()
+            car = self.bot()
+            car.get_output(packet(1))
+            self.assertEqual(car.neural.model[0], 10)
 
     def test_all_assigned_cars_use_latest_in_verified_self_play_and_yield_to_humans(self):
         for size in (1, 2, 3):

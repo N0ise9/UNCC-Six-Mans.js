@@ -472,6 +472,12 @@ test("live exhibition assignments require balanced distinct Norms and expire wit
     cars: [...cars].reverse().map(car => ({ ...car, name: "private", id: 44 })) }),
     { updated: now, generation: null, exhibition });
   assert.deepEqual(sample(exhibition, 20), { updated: now, generation: 20, exhibition });
+  for (const assigned of [[21, 25], [null, 14], [15, null], [8], [-2, 3], [1, "other"]]) {
+    write("neural/live.json", { version: 1, pid: 37, updated: now, generation: null, assigned });
+    const ok = assigned.length === 2 && assigned.every(g => g === null || Number.isSafeInteger(g) && g > 0);
+    assert.deepEqual(practiceReader(root, () => true)().neuralLive,
+      { updated: now, generation: null, ...(ok && { assigned }) });
+  }
   for (const n of [2, 4]) {
     const small = { generation: 20, cars: cars.slice(0, n).map(car => ({ ...car, neural: true })) };
     assert.deepEqual(sample(small, 20), { updated: now, generation: 20, exhibition: small });
