@@ -16,10 +16,12 @@ _HEADER = Struct("<8sHH")
 _ENTRY = Struct("<BBH")
 _SIGNATURE = _HEADER.pack(b"NORMSEQ1", VERSION, INPUTS)
 _V5 = _HEADER.pack(b"NORMSEQ1", 5, 2 * V5_WIDTH)
+_PAIRED = _HEADER.pack(b"NORMDUO1", VERSION, INPUTS)
+_PLAYS = tuple(f"{size}-{kind}" for size in (2, 3)
+               for kind in ("control", "short", "long", "back", "wall"))
 _LIMIT = 3
 _FRAMES = 90
-_MAX_BYTES = len(_SIGNATURE) + 32 + (_ENTRY.size + 32 + _FRAMES * (INPUTS * 4 + 8)) * (
-    _LIMIT * (len(SPECIALISTS) + len(neural_freestyle.STAGED)))
+_BANKS = (SPECIALISTS, neural_freestyle.STAGED)
 
 
 def retain(bank, name, x, y):
@@ -37,16 +39,35 @@ def retain(bank, name, x, y):
     return True
 
 
-def load(path):
+def retain_pair(banks, name, sender, receiver):
+    """Rotate both paths together. Losing one side invalidates the example."""
+    if name not in _PLAYS:
+        raise ValueError("Unknown team play")
+    paths = [bank.setdefault(name, []) for bank in banks]
+    if any(all(np.array_equal(x, a) and np.array_equal(y, b)
+               for (x, y), (a, b) in zip(pair, (sender, receiver)))
+           for pair in zip(*paths, strict=True)):
+        return False
+    for bank, example in zip(paths, (sender, receiver), strict=True):
+        if len(bank) == _LIMIT:
+            bank.pop(0)
+        bank.append(example)
+    return True
+
+
+def load(path, *, paired=False):
     # No executable serialization, compressed members or variable tensor
     # dimensions from a file. Entire archive is accepted or discarded.
     info = path.lstat()
-    if not S_ISREG(info.st_mode) or not len(_SIGNATURE) + 32 <= info.st_size <= _MAX_BYTES:
+    names = (_PLAYS, _PLAYS) if paired else _BANKS
+    limit = len(_SIGNATURE) + 32 + (_ENTRY.size + 32 + _FRAMES * (INPUTS * 4 + 8)) * (
+        _LIMIT * sum(map(len, names)))
+    if not S_ISREG(info.st_mode) or not len(_SIGNATURE) + 32 <= info.st_size <= limit:
         raise ValueError("Invalid sequence archive")
     with path.open("rb") as f:
         data = f.read(info.st_size + 1)
     end = len(data) - 32
-    if (not data.startswith((_SIGNATURE, _V5)) or len(data) != info.st_size
+    if (not data.startswith(_PAIRED if paired else (_SIGNATURE, _V5)) or len(data) != info.st_size
             or sha256(memoryview(data)[:end]).digest() != data[end:]):
         raise ValueError("Incompatible or incomplete sequence archive")
     columns = 2 * V5_WIDTH if data.startswith(_V5) else INPUTS
@@ -62,7 +83,7 @@ def load(path):
             raise ValueError("Invalid sequence dimensions")
         name = data[offset:offset+n].decode("ascii")
         offset += n
-        if name not in (SPECIALISTS, neural_freestyle.STAGED)[kind] or len(banks[kind].get(name, ())) >= _LIMIT:
+        if name not in names[kind] or len(banks[kind].get(name, ())) >= _LIMIT:
             raise ValueError("Unknown or excess sequence")
         x = np.frombuffer(data, "<f4", ticks * columns, offset).reshape(ticks, columns)
         offset += x.nbytes
@@ -77,11 +98,15 @@ def load(path):
         if (not np.isfinite(x).all() or np.abs(x).max() > 100 or
                 (actions[:, :5] > 2).any() or (actions[:, 5:] > 1).any()):
             raise ValueError("Invalid sequence data")
+        if paired and not np.all(x[:, 4] == (int(name[0]) - 1) / 2):
+            raise ValueError("Inconsistent team size")
         banks[kind].setdefault(name, []).append((x.copy(), actions.astype(np.int64)))
+    if paired and any(len(banks[0].get(k, ())) != len(banks[1].get(k, ())) for k in _PLAYS):
+        raise ValueError("Missing teammate path")
     return banks
 
 
-def save(path, banks):
+def save(path, banks, *, paired=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     digest = sha256()
     f = NamedTemporaryFile(dir=path.parent, delete=False)
@@ -92,7 +117,7 @@ def save(path, banks):
                 digest.update(data)
                 f.write(data)
 
-            write(_SIGNATURE)
+            write(_PAIRED if paired else _SIGNATURE)
             for kind, bank in enumerate(banks):
                 for name, paths in bank.items():
                     for x, actions in paths:

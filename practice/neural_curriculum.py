@@ -4,6 +4,7 @@ from random import Random
 
 import neural_drills as drills
 from neural_trials import SKILLS, reset_skill
+from neural_variation import vary
 
 
 NAMES = (*SKILLS, *drills.MODULES)
@@ -168,7 +169,16 @@ class Cycle:
                     # random starts continue covering the full range.
                     level = (levels[name] + core.get(name, levels[name])) / 2
                     difficulty = rng.random() if rng.random() < .25 else min(1., level + rng.uniform(0., .25))
-                code = (1 + rng.getrandbits(40)) * 10001 + round(difficulty * 10000)
+                seed = 1 + rng.getrandbits(40)
+                if levels.get("transfer"):
+                    # The extra bit distinguishes new varied starts from
+                    # previously saved anchors with their original geometry.
+                    seed += 1 << 40
+                    # Broaden the ordinary adaptive starts without removing
+                    # easier repetitions of rare prerequisite movements.
+                    if rng.random() < .3:
+                        difficulty = rng.uniform(0., 1.)
+                code = seed * 10001 + round(difficulty * 10000)
         self.key, self.code, self.name = _key(name, size), code, name
         self.retry = retry is not None
         self.track = bool(priorities) and not self.retry and not self.review and self.fresh % 4 == 2
@@ -193,6 +203,11 @@ class Cycle:
                 field.exercise, field.length = name, 90
                 field.drill = drills.start(name, levels, field.sim, size, field.slot, setup,
                                            difficulty=level / 10000)
+            if seed > 1 << 40:
+                vary(field.sim, field.slot, name, Random(seed ^ 392081), field.drill)
+                # Keep the same clock for retries. A fixed five seconds
+                # remaining would itself identify a drill during training.
+                field.clock = Random(seed ^ 129712).uniform(8., 300.)
         finally:
             field.sim._random = original
         if self.track:

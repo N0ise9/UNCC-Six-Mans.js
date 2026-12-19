@@ -12,6 +12,7 @@ from neural_model import imitation_loss, log_probs
 from neural_play import GAMMA
 from neural_replay_quality import IMITATE, SOURCE, TRAIN_COLUMNS, account, reconsider
 from neural_sequences import reinforce
+from neural_transfer import recover, reinforce_entry
 
 
 def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
@@ -117,8 +118,15 @@ def collect(agent, arenas, horizon, reset, check, noise=None):
             credit, terminal, targets = arena.act_team(controls[offset:offset + count])
             for seat, age in getattr(arena, "confirmed", ()):
                 reinforce(history, offset + seat, age)
+            if getattr(arena, "entry", None):
+                seat, launch, contact = arena.entry
+                reinforce_entry(history, offset + seat, launch, contact)
             for seat, age in getattr(arena, "setbacks", ()):
                 reconsider(history, offset + seat, age, arena.stats, arena.size)
+            if terminal and getattr(arena, "retry_actions", None):
+                changed = recover(history, offset, arena.retry_actions, arena.ticks,
+                                  (states[offset], actions[offset], targets[0]))
+                arena.stats[f"transfer_{arena.size}_retryRows"] += changed
             if len(credit) != count or len(targets) != count:
                 raise ValueError("Lost a learner in a team rollout")
             rewards.extend(credit)
@@ -349,7 +357,7 @@ class CudaGradients(_GradientGraph):
 
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
-          practice=None, gradients=None, examples=None, library=None, replay_metrics=None):
+          practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None):
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     if isinstance(rollout, Experience):
@@ -363,6 +371,8 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     batches = epochs * ((len(x) + minibatch - 1) // minibatch)
     demos = examples.sample(64 * batches) if examples is not None else None
     if demos is not None:
+        if choices is not None:
+            choices.mix(demos, rng)
         paths, controls = (torch.as_tensor(a, device=device) for a in demos)
     sample = data.training_sample if hasattr(type(data), "training_sample") else data.sample
     samples = sample(128 * batches, rng)

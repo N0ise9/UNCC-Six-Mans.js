@@ -1465,6 +1465,49 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    const transfer=selected(q.transfer);
+    if(transfer.length){
+      const box=card('Using skills in open play · '+scope);
+      const total=key=>sum(transfer,r=>r[key]);
+      const rate=(name,won,starts)=>[name,total(starts)?pair(total(won),total(starts)):'—',drillRate(total(won),total(starts))];
+      aiTable(box,['Simulation','Touches / starts','Rate'],[
+        rate('Aerials','airTouches','airStarts'),rate('Side walls','wallTouches','wallStarts')
+      ]);
+      box.append(el('small','Full simulated matches only. Jumps from the floor must reach 250 units high and side wall climbs must reach 225. A touch at that height counts once per jump or climb.'));
+      if(total('situations'))box.append(aiRow('Useful plays from mixed starts',pair(total('beneficial'),total('situations'))),
+        el('small','Norm chooses the move. A goal or useful follow-up without conceding counts as a success.'));
+      if(total('compared'))box.append(el('small','Of '+fmt(total('compared'))+' instructor comparisons, '+
+        fmt(total('selected'))+' favored flying or climbing and '+fmt(total('declined'))+' favored staying low. The rest were inconclusive.'));
+      if(total('guided')+total('independent')){
+        aiTable(box,['Training drills','Solved / tried','Rate'],[
+          rate('No cue','independentWon','independent'),rate('With cue','guidedWon','guided')
+        ]);
+        box.append(el('small','Fresh attempts vary in difficulty. The two groups use different starts.'));
+      }
+      if(total('retryRows'))box.append(aiRow('Retry decisions used as examples',fmt(total('retryRows'))));
+    }
+    const checks=selected(q.practiceCheck?.rows);
+    if(checks.length){
+      const {generation,previous}=q.practiceCheck,prior=selected(previous?.rows);
+      const modes=size?scope:'2v2 and 3v3';
+      const box=card('Same drills with and without cues · '+modes);
+      const names={joint_pass:'Passing',powerslide:'Powerslides',ground_dribble:'Ground dribbles',
+        air_dribble:'Air dribbles',aerial:'Aerials',wall:'Wall play'};
+      const result=(rows,key)=>pair(sum(rows,r=>r[key]),sum(rows,r=>r.pairs));
+      const row=(label,rows,old)=>[label,result(rows,'uncued'),result(rows,'cued'),...(previous?[result(old,'uncued')]:[])];
+      const table=Object.entries(names).map(([key,label])=>{
+        const match=r=>r.skill===key;
+        return row(label,checks.filter(match),prior.filter(match));
+      });
+      table.push(row('Total',checks,prior));
+      box.append(el('small','Gen '+fmt(generation)+' tried each start twice. A cue names the move or passing role. Aerials and wall play start on the floor.'+
+        (previous?' Prior shows gen '+fmt(previous.generation)+' without cues.':'')));
+      aiTable(box,['Skill','No cue','With cue',...(previous?['Prior']:[])],table);
+      box.append(el('small','Norm succeeded only with a cue on '+fmt(sum(checks,r=>r.cueOnly))+
+        ' starts and only without one on '+fmt(sum(checks,r=>r.uncuedOnly))+
+        '. These tests measure drill completion and do not grant match approval.'));
+      summary.textContent=' · '+modes+' · '+result(checks,'uncued')+' solved without cues';
+    }
     const buttons=selected(q.buttons?.rows).filter(row=>row.observed);
     if(buttons.length){
       const box=card('Button choices · Gen '+fmt(q.buttons.generation));
@@ -1488,7 +1531,7 @@ footer{margin:20px 3px;max-width:1030px}
         'Matched shows correct presses out of recorded presses. Extra counts presses Norm added. A new press follows a recorded release. Powerslide uses ground samples only.'));
       if(windowed)box.append(el('small','Norm uses his own prior button choices with recorded car and ball positions. Timing agreement alone cannot confirm a successful dodge or turn.'));
       const starts=sum(buttons,r=>r.starts);
-      if(starts)summary.textContent=' · '+scope+' · '+pair(sum(buttons,r=>windowed?r.near:r.timed),starts)+
+      if(starts&&!summary.textContent)summary.textContent=' · '+scope+' · '+pair(sum(buttons,r=>windowed?r.near:r.timed),starts)+
         (windowed?' presses within ±125 ms':' new presses matched');
     }
     if(q.panel){

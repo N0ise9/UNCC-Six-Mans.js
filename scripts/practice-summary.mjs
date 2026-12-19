@@ -399,6 +399,9 @@ function practiceDrills(rows) {
 const outcomeFields = ["scored", "conceded", "received", "retained", "saved", "danger",
   "turnover", "recovered", "neutral", "interrupted"];
 const panelSkills = ["ground", "wall", "aerial", "defense", "kickoff"];
+const checkSkills = ["joint_pass", "powerslide", "ground_dribble", "air_dribble", "aerial", "wall"];
+const transferFields = ["guided", "guidedWon", "independent", "independentWon", "retryRows",
+  "compared", "selected", "declined", "situations", "beneficial", "airStarts", "airTouches", "wallStarts", "wallTouches"];
 const leagueStyles = ["current", "aggressive", "defensive", "control", "mixed", "recent", "archive", "champion"];
 const focusSkills = new Set([...neuralSkills, ...neuralDrills]);
 
@@ -504,6 +507,24 @@ function qualityPanel(panel, generation) {
   return rows.length === sizes.length * panelSkills.length ? { generation: panel.generation, rows } : null;
 }
 
+function validTransfer(r) {
+  return r.guidedWon <= r.guided && r.independentWon <= r.independent &&
+    r.selected + r.declined <= r.compared && r.beneficial <= r.situations &&
+    r.airTouches <= r.airStarts && r.wallTouches <= r.wallStarts;
+}
+
+function practiceCheck(panel, generation, current = null) {
+  const expected = 2 * checkSkills.length;
+  if (!valid(panel?.generation) || !panel.generation || panel.generation > generation ||
+      !Array.isArray(panel.rows) || panel.rows.length !== expected) return null;
+  const fields = ["pairs", "cued", "uncued", "both", "cueOnly", "uncuedOnly", "neither"];
+  const rows = qualityRows(panel.rows, "skill", checkSkills, fields, r =>
+    r.size > 1 && r.pairs > 0 && r.cued === r.both + r.cueOnly && r.uncued === r.both + r.uncuedOnly &&
+    r.pairs === r.both + r.cueOnly + r.uncuedOnly + r.neither &&
+    (!current || current.rows.some(c => c.size === r.size && c.skill === r.skill && c.pairs === r.pairs)));
+  return rows.length === expected ? { generation: panel.generation, rows } : null;
+}
+
 function qualityReport(data, generation) {
   if (!record(data)) return null;
   const quality = {};
@@ -535,6 +556,11 @@ function qualityReport(data, generation) {
   }
   const panel = data.panel?.version === 1 && qualityPanel(data.panel, generation);
   if (panel) quality.panel = { ...panel, previous: qualityPanel(data.panel.previous, panel.generation - 1) };
+  const transfer = qualityRows(data.transfer, null, [null], transferFields, validTransfer);
+  if (transfer.length) quality.transfer = transfer;
+  const check = data.practiceCheck?.version === 1 && practiceCheck(data.practiceCheck, generation);
+  if (check) quality.practiceCheck = { ...check,
+    previous: practiceCheck(data.practiceCheck.previous, check.generation - 1, check) };
   return Object.keys(quality).length ? quality : null;
 }
 

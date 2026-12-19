@@ -36,49 +36,87 @@ def snapshots(root, rng, approved):
                 break
 
 
-def key(size, style):
-    return f"league_{size}_{style}"
+def key(size, style, *, match=False):
+    return f"league_{size}_{style}" + ("_match" if match else "")
 
 
-def select(rng, size, labels, levels):
+def _weights(size, snapshots, levels, match):
+    """Allocate matches by opponent family, independently of its snapshot count."""
+    styles = (*STYLES, "mixed") if size > 1 else STYLES
+
+    def difficulty(style):
+        full = levels.get(key(size, style, match=True), .5)
+        if match:
+            return full
+        # A matchup that beats us in full games also deserves shorter
+        # rehearsals. Easy goals in short scenarios cannot hide that weakness.
+        short = levels.get(key(size, style), .5)
+        return min(1., short + .6 * max(0., full - .5))
+
+    losses = {name: difficulty(name) for name in (*styles, *snapshots)}
+    neural = 0.
+    if snapshots:
+        # Rotate in more frozen policies as the learner masters scripts or
+        # loses to its own history. Retain both types even at the extremes.
+        script_loss = sum(losses[name] for name in styles) / len(styles)
+        neural_loss = sum(losses[name] for name in snapshots) / len(snapshots)
+        neural = max(.42, min(.60, .5 + .2 * (.5 - script_loss) + .08 * (neural_loss - .5)))
+
+    # Keep a minimum rotation of immediate challenges and disrupted plays.
+    # The remainder of each pool favours opponents we struggle to beat.
+    weights = {"aggressive": .10 if size == 3 else .07}
+    if size > 1:
+        weights["mixed"] = .06 if size == 3 else .04
+    for group, mass in ((styles, 1. - neural - sum(weights.values())), (snapshots, neural)):
+        total = sum(.35 + 1.3 * losses[name] for name in group)
+        for name in group:
+            weights[name] = weights.get(name, 0.) + mass * (.35 + 1.3 * losses[name]) / total
+    return weights
+
+
+def select(rng, size, labels, levels, *, match=False):
     """Give stronger opponents more play without starving familiar styles."""
     by_group = defaultdict(list)
     for index, label in enumerate(labels):
         by_group[label].append(index)
-    styles = (*STYLES, "mixed") if size > 1 else STYLES
-    choices = [*styles, *by_group]
-    weights = []
-    for name in choices:
-        # Aim for an even mix of scripts and neural snapshots at equal strength.
-        mass = 1 / (len(styles) if name in styles else len(by_group))
-        difficulty = levels.get(key(size, name), .5)
-        # Pressure gets a minimum rotation even before enough losses are
-        # recorded. A decline increases its share without crowding out rivals.
-        pressure = 1.55 if name == "aggressive" else 1.25 if name == "mixed" else 1.
-        weights.append(mass * pressure * (.35 + 1.3 * difficulty))
-    name = rng.choices(choices, weights=weights)[0]
+    weights = _weights(size, by_group, levels, match)
+    name = rng.choices(tuple(weights), weights=weights.values())[0]
     return name, rng.choice(by_group[name]) if name in by_group else None
 
 
-def record(stats, size, style, diff):
-    prefix = key(size, style)
-    stats[prefix + ("_wins" if diff > 0 else "_losses" if diff < 0 else "_draws")] += 1
+def record(stats, size, style, diff, *, match=False):
+    suffix = "_wins" if diff > 0 else "_losses" if diff < 0 else "_draws"
+    # Preserve the original dashboard totals. Only completed full games
+    # contribute to the separate full-match difficulty estimate.
+    stats[key(size, style) + suffix] += 1
+    if match:
+        stats[key(size, style, match=True) + suffix] += 1
 
 
 def adapt(counts, stats):
+    def update(prefix, n, losses, decay):
+        if n:
+            old = counts.get(prefix, 5000)
+            counts[prefix] = round(old + (1 - decay**n) * (10000 * losses / n - old))
+
     for size in (1, 2, 3):
         for style in GROUPS:
             prefix = key(size, style)
-            w, d, l = (stats.get(prefix + suffix, 0) for suffix in ("_wins", "_draws", "_losses"))
-            n = w + d + l
-            if n:
-                old = counts.get(prefix, 5000)
-                counts[prefix] = round(old + (1 - .94**n) * (10000 * (l + .5*d)/n - old))
+            full = key(size, style, match=True)
+            suffixes = ("_wins", "_draws", "_losses")
+            w, d, l = (stats.get(prefix + suffix, 0) for suffix in suffixes)
+            if w + d + l == 0:
+                continue
+            fw, fd, fl = (stats.get(full + suffix, 0) for suffix in suffixes)
+            matches = fw + fd + fl
+            update(full, matches, fl + .5 * fd, .90)
+            update(prefix, w + d + l - matches, l - fl + .5 * (d - fd), .94)
 
 
 def levels(counts):
-    return {key(size, style): counts.get(key(size, style), 5000) / 10000
-            for size in (1, 2, 3) for style in GROUPS}
+    return {name: counts.get(name, 5000) / 10000
+            for size in (1, 2, 3) for style in GROUPS
+            for name in (key(size, style), key(size, style, match=True))}
 
 
 def report(counts):
@@ -126,21 +164,31 @@ def disrupt(frame):
 class MixedTeam:
     """Independent rivals share a pitch. Each sees the complete roster."""
     def __init__(self, rng, size, make_script, opponents):
-        partner = rng.choice(opponents)() if opponents and rng.random() < .65 else make_script("control")
+        self.size = size
+        neural = bool(opponents) and rng.random() < .65
+        partner = rng.choice(opponents)() if neural else make_script("control")
         runner = make_script("aggressive")
-        self.policies = [runner, partner]
-        if size == 3:
-            self.policies.append(make_script(rng.choice(("defensive", "control", "aggressive"))))
-        rng.shuffle(self.policies)
-        self.runner = self.policies.index(runner)
+        seats = list(range(size))
+        rng.shuffle(seats)
+        self.runner = seats[0]
+        self.groups = [(runner, seats[:1])]
+        # A neural pair can respond to a scripted teammate's challenge or
+        # bump. Batch both seats so their histories survive kickoff resets
+        # and the extra car doesn't require another neural inference call.
+        if size == 3 and not (neural and rng.random() < .5):
+            third = make_script(rng.choice(("defensive", "control", "aggressive")))
+            self.groups.append((third, seats[2:]))
+            seats = seats[:2]
+        self.groups.append((partner, seats[1:]))
 
     def __call__(self, frames, reset):
-        actions = []
-        for i, (policy, frame) in enumerate(zip(self.policies, frames, strict=True)):
-            normal = policy([frame], reset)[0]
-            # Don't override neural controls, which would break the action
-            # history used to predict the next turn.
-            if i == self.runner:
-                normal = disrupt(frame) or normal
-            actions.append(normal)
+        if len(frames) != self.size:
+            raise ValueError("Expected one observation for each opposing car")
+        actions = [None] * len(frames)
+        for policy, seats in self.groups:
+            commands = policy([frames[i] for i in seats], reset)
+            for i, command in zip(seats, commands, strict=True):
+                actions[i] = command
+        # Only the scripted runner may abandon its initial challenge.
+        actions[self.runner] = disrupt(frames[self.runner]) or actions[self.runner]
         return actions

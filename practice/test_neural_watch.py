@@ -77,6 +77,20 @@ class WatchTests(TestCase):
                 self.assertEqual(watch._training_level(skill, 2, self.folder, Random(0)),
                                  (Random(0).uniform(0., .2), {}))
 
+    def test_preview_adds_seeded_training_variation_without_changing_fixed_fixtures(self):
+        for skill in ("ground", "wall_shot", "joint_pass"):
+            with self.subTest(skill=skill):
+                def fixture():
+                    start = watch._prepare(skill, 3, 61, .4, {}, watch.Simulation(61, 3))
+                    return watch._snapshot(start[0])
+
+                original = fixture()
+                preview = watch.setup(skill, 3, seed=61, level=.4, folder=self.folder)
+                self.assertEqual(original["ball"], preview["ball"])
+                self.assertNotEqual(original["cars"], preview["cars"])
+                self.assertEqual(original, fixture())
+                self.assertEqual(preview, watch.setup(skill, 3, seed=61, level=.4, folder=self.folder))
+
     def test_same_start_changes_motion_but_unsteered_ground_shots_do_not_pass(self):
         self.export("exhibition.npz", 17)
         self.export("approved-1.npz", 8, throttle=0, size=np.int64(1))

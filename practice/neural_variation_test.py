@@ -1,0 +1,115 @@
+"""The same retry is reproducible, but fresh opponents and pressure vary."""
+from math import dist, hypot
+from random import Random
+from unittest import TestCase
+
+from arena import Controls, Frame
+from neural_drills import MODULES, start
+from neural_tactics import reset as tactical
+from neural_trials import CoreAttempt, SKILLS, reset_skill
+from neural_variation import vary
+from simulation import Simulation
+
+
+def place(sim, name, slot, size, seed):
+    if name in SKILLS:
+        reset_skill(sim, size, slot, name, Random(seed), .35)
+    else:
+        return start(name, {}, sim, size, slot, Random(seed), difficulty=.35)
+
+
+class PracticeVariationTests(TestCase):
+    def test_every_mode_and_exercise_keeps_its_initial_contact_and_task(self):
+        for size in (1, 2, 3):
+            sim = Simulation(167, size)
+            for name in (*SKILLS, *MODULES):
+                for team in (0, 1):
+                    with self.subTest(size=size, name=name, team=team):
+                        slot = 2 * (size-1) + team
+                        drill = place(sim, name, slot, size, 18+team)
+                        before = sim.frame(slot)
+                        vary(sim, slot, name, Random(923+team), drill)
+                        after = sim.frame(slot)
+                        if name == "kickoff":
+                            self.assertEqual(before, after)
+                            continue
+                        self.assertNotEqual(before, after)
+                        self.assertEqual(before.ball, after.ball)
+                        self.assertEqual(before.velocity, after.velocity)
+                        # RocketSim converts native metres back to game units.
+                        self.assertLess(dist(before.me.pos, after.me.pos), .001)
+                        self.assertAlmostEqual(hypot(*before.me.vel), hypot(*after.me.vel), delta=.01)
+                        self.assertFalse(after.touched)
+                        self.assertFalse(any(after.scores))
+                        if drill and isinstance(getattr(drill.task, "start", None), Frame):
+                            self.assertEqual(drill.task.start, after)
+                        if before.me.boost <= 20 or name == "boost":
+                            self.assertEqual(before.me.boost, after.me.boost)
+                        if size > 1:
+                            self.assertNotEqual(before.others, after.others)
+                        for old, car in zip(before.others, after.others, strict=True):
+                            if old == car:
+                                continue
+                            x, y, _ = car.pos
+                            self.assertLessEqual(abs(x), 3520)
+                            self.assertLessEqual(abs(y), 4650)
+                            self.assertLessEqual(abs(x)+abs(y), 7350)
+                            self.assertGreaterEqual(dist(car.pos[:2], after.ball[:2]), 1149.9)
+                            for other in (after.me, *after.others):
+                                if car.id != other.id:
+                                    self.assertGreater(dist(car.pos, other.pos), 699.9)
+
+    def test_different_pressure_preserves_the_key_players_and_retries_match(self):
+        sim = Simulation(719, 3)
+        for name in ("demo", "avoid_demo", "reaction", "boost_steal", "fake", "placement",
+                     "direction", "challenge", "fake_challenge", "pass_play", "air_bump", "joint_pass"):
+            with self.subTest(name=name):
+                result = []
+                for seed in (7, 16, 7):
+                    if name == "joint_pass":
+                        drill = tactical(sim, 3, 3, "pass_play", Random(287), .5, joint=True)
+                        protected = (drill.outlet, drill.rival)
+                    else:
+                        drill = place(sim, name, 3, 3, 287)
+                        protected = (5,) if name == "pass_play" else (
+                            0 if name in ("placement", "direction") else 2,)
+                    originals = [sim.frame(i).me for i in protected]
+                    vary(sim, 3, name, Random(seed), drill)
+                    self.assertEqual(originals, [sim.frame(i).me for i in protected])
+                    result.append(sim.frame(3))
+                self.assertEqual(result[0], result[2])
+                self.assertNotEqual(result[0].others, result[1].others)
+
+    def test_no_idle_or_straight_drive_completion(self):
+        sim = Simulation(17, 1)
+        for name in MODULES:
+            drill = place(sim, name, 0, 1, 21)
+            vary(sim, 0, name, Random(2500), drill)
+            for tick in range(90):
+                before = sim.frame(0)
+                controls = [Controls(), Controls()]
+                if drill.override:
+                    drill.override(sim, controls, tick)
+                done = sim.step_neural(*controls) or tick == 89
+                self.assertEqual(drill.step(sim, before, sim.frame(0), controls[0], done), (0., False), name)
+                if done or drill.finished:
+                    break
+        for name in ("ground", "boost", "speed", "pathing", "powerslide", "car_control",
+                     "small_pads", "boost_steal", "direction", "placement"):
+            for boost in (False, True):
+                drill = place(sim, name, 0, 1, 45)
+                vary(sim, 0, name, Random(16), drill)
+                trial = CoreAttempt(name, sim.frame(0)) if drill is None else None
+                for tick in range(90):
+                    before = sim.frame(0)
+                    controls = [Controls(1., boost=boost), Controls()]
+                    if drill and drill.override:
+                        drill.override(sim, controls, tick)
+                    done = sim.step_neural(*controls) or tick == 89
+                    if trial:
+                        success = trial.step(sim.frame(0), controls[0], sim.frame(1).touched)
+                    else:
+                        _, success = drill.step(sim, before, sim.frame(0), controls[0], done)
+                    self.assertFalse(success, name)
+                    if done or (trial.closed if trial else drill.finished):
+                        break

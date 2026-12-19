@@ -48,6 +48,11 @@ function fixture(before, after, fastRevision) {
     ["ground", "wall", "aerial", "kickoff", "defense"].map(skill => ({
       ...outcomes, size, skill, retained: generation === 15 ? 1 : 0, missed: generation === 15 ? 1 : 2,
     }))) });
+  const checks = generation => ({ generation, rows: [2, 3].flatMap(size => {
+    const both = generation === 15 ? size + 1 : 2;
+    return ["joint_pass", "powerslide", "ground_dribble", "air_dribble", "wall", "aerial"].map(skill =>
+      ({ size, skill, pairs: 10, cued: both + 2, uncued: both + 1, both, cueOnly: 2, uncuedOnly: 1, neither: 7 - both }));
+  }) });
   const paused = window.trainingSnapshot?.paused && !window.trainingSnapshot?.stopping;
   const skill = (simulated, live, uses, counts) => ({
     samples: simulated + live, simulated, live, uses,
@@ -121,6 +126,11 @@ function fixture(before, after, fastRevision) {
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
             ...([16, 17].includes(revision) && { neuralOnly: true, champion: null, champions: { 2: 13 },
               quality: { outcomes, panel: { ...panel(15), previous: panel(12) },
+                ...(revision === 17 && { practiceCheck: { ...checks(15), previous: checks(12) },
+                  transfer: [1, 2, 3].map(size => ({ size, guided: 21, guidedWon: 14, independent: 12,
+                    independentWon: 7, compared: 9, selected: 4, declined: 3, retryRows: 8, situations: 6,
+                    beneficial: 3, airStarts: 8, airTouches: size, wallStarts: size === 1 ? 0 : 5,
+                    wallTouches: size === 1 ? 0 : 2 })) }),
                 buttons: { generation: 14, rows: [1, 2, 3].map(size => ({
                   size, button: "jump", observed: 100, active: 18, predicted: 22, matched: 14,
                   starts: 6, predictedStarts: 7, timed: 4,
@@ -629,7 +639,8 @@ async function verify(firstVisit) {
       byId("aiQuality").open = true;
       check(visible("aiQuality") && byId("aiQualitySummary").textContent.includes("12 / 18 new presses matched") &&
         quality.textContent.includes("45 / 90") && quality.textContent.includes("30 / 90"), "Quality summary totals incorrect");
-      check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception"),
+      check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception") &&
+        !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with"),
         "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
       const buttonRows = [...quality.querySelectorAll("table")].slice(0, 2)
@@ -649,7 +660,7 @@ async function verify(firstVisit) {
       window.fastRevision = 17;
       await until(() => byId("aiNeuralLive").textContent.includes("LAN preview 3v3 · Gen 15"), "Missing LAN preview");
       check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
-        byId("aiQualitySummary").textContent.includes("5 / 6 presses within ±125 ms"), "Lost quality mode on refresh");
+        byId("aiQualitySummary").textContent.includes("2v2 · 24 / 60 solved without cues"), "Lost quality mode on refresh");
       const updated = quality.textContent;
       check(updated.includes("Jump5 / 612") && updated.includes("Jump4 / 623") && updated.includes("Button down"),
         "Timing window overwrote exact or held counts");
@@ -661,6 +672,16 @@ async function verify(firstVisit) {
         box.querySelector("h3").textContent === title)?.textContent ?? "";
       const attacks = () => qualityCard("Building an attack");
       const teamwork = () => qualityCard("Teamwork in attack");
+      const transfer = mode => qualityCard("Using skills in open play · " + mode);
+      const paired = mode => qualityCard("Same drills with and without cues · " + mode);
+      check(transfer("2v2").includes("Aerials2 / 825%Side walls2 / 540%") &&
+        transfer("2v2").includes("Useful plays from mixed starts3 / 6") &&
+        transfer("2v2").includes("Of 9 instructor comparisons") && transfer("2v2").includes("Retry decisions used as examples8") &&
+        transfer("2v2").includes("No cue7 / 12") && transfer("2v2").includes("With cue14 / 21"),
+        "Simulation results or unmatched practice attempts were mixed");
+      check(paired("2v2").includes("Passing4 / 105 / 103 / 10") && paired("2v2").includes("Total24 / 6030 / 6018 / 60") &&
+        paired("2v2").includes("Prior shows gen 12") && paired("2v2").includes("only with a cue on 12 starts"),
+        "Paired comparison uses the wrong mode, generation or denominator");
       check(attacks().includes("Drills2v2Difficulty45%Starts25Sustained carry15Completed pass8Advanced16") &&
         attacks().includes("Shot on target10Scored4Goals per start16%"), "Incorrect 2v2 attack counts or conversion rate");
       check(teamwork().includes("Tracked starts18Gained control14Safe pass available11 / 14Created by teammate9 / 11") &&
@@ -671,15 +692,23 @@ async function verify(firstVisit) {
         updated.includes("Ceiling Musty doublesPractice1%"), "Practice plan omitted review or focus details");
       layout();
       change("aiQualityMode", "1");
+      check(transfer("1v1").includes("Side walls——") && !quality.textContent.includes("Same drills with") &&
+        byId("aiQualitySummary").textContent.includes("5 / 6 presses within ±125 ms"),
+        "Duel with no wall entries or paired checks invented a result");
       check(!quality.textContent.includes("Mixed styles") && !quality.textContent.includes("7 / 18") &&
         !quality.textContent.includes("Practice plan · 2v2"),
         "Another mode’s opponents or passing drills leaked into 1v1");
       check(!attacks().includes("Completed pass") && attacks().includes("Goals per start—") && !teamwork(),
         "Duel with no starts invented a pass or a conversion rate");
       change("aiQualityMode", "3");
+      check(paired("3v3").includes("Total30 / 6036 / 6018 / 60"), "3v3 results retained another mode");
       check(teamwork().includes("Safe pass available—Created by teammate—Tried a pass4Pass completed2 / 4") &&
         teamwork().includes("Third car stayed goal-side5"), "One-timers or 3v3 cover lost without settled possession");
       change("aiQualityMode", "0");
+      check(transfer("All modes").includes("Aerials6 / 2425%Side walls4 / 1040%") &&
+        paired("2v2 and 3v3").includes("Total54 / 12066 / 12036 / 120") &&
+        byId("aiQualitySummary").textContent.includes("2v2 and 3v3 · 54 / 120 solved without cues"),
+        "Combined quality should weight each independent start once");
       check(attacks().includes("Drills1v12v23v3") && attacks().includes("Completed pass—810") &&
         attacks().includes("Goals per start—16%6%"), "Attack mode breakdown incorrect");
       check(teamwork().includes("Attack drills2v23v3") && teamwork().includes("Third car stayed goal-side—5") &&

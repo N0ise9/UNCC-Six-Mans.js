@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 from math import dist, hypot
+from random import Random
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,6 +17,8 @@ import neural_league
 import neural_pressure
 import neural_sequences
 import neural_tactics
+import neural_transfer
+from neural_variation import vary
 from arena import Controls
 from controller import Controller
 from driver import Driver
@@ -347,6 +350,10 @@ class Arena:
         self.setbacks = []
         self.confirmed = []
         self.buildup = False
+        self.uncued = self.retry_actions = self.opening = None
+        self.entry = None
+        self.transfer = False
+        self.clock = None
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
 
@@ -364,6 +371,9 @@ class Arena:
         self.length = 15 * 12
         self.match = False
         self.buildup = False
+        self.transfer = bool(levels.get("transfer"))
+        self.clock = None
+        self.retry_actions = self.opening = None
         roll = rng.random()
         # Dedicated fields keep the 300-second games from taking over the
         # five-second drills. Small configurations approximate by duration.
@@ -389,6 +399,11 @@ class Arena:
                      else neural_buildup.reset)
             setup(self.sim, self.size, self.team, rng, level)
             self.buildup = True
+        elif self.transfer and self.lane == "situations" and .39 <= roll < .54:
+            # Start on the floor, then play the situation out with ordinary
+            # teams, match observations and scoring. No required technique.
+            self.opening = neural_transfer.opening(self, levels)
+            self.length = 15 * 8
         elif self.lane == "situations" and .8 <= roll < .9:
             neural_contested.attack(self.sim, self.size, self.slot, rng)
             self.length = 15 * 6
@@ -400,6 +415,8 @@ class Arena:
             difficulty = neural_joint.difficulty(self.size, levels, rng)
             self.joint = neural_tactics.reset(self.sim, self.size, slot, "pass_play", rng,
                                               difficulty, joint=True)
+            if self.transfer:
+                vary(self.sim, slot, "joint_pass", Random(rng.getrandbits(63)), self.joint)
             self.length = 15 * 5
         elif scenes and (roll < .955 if mixed else roll < .8):
             self.sim.reset_scene(rng.choice(scenes))
@@ -417,7 +434,7 @@ class Arena:
             labels = weights.get("league", ())
             if len(labels) != len(opponents):
                 labels = ["recent"] * len(opponents)
-            self.opposition, index = neural_league.select(rng, self.size, labels, levels)
+            self.opposition, index = neural_league.select(rng, self.size, labels, levels, match=self.match)
             if self.opposition == "mixed":
                 self.rivals = neural_league.MixedTeam(rng, self.size, ScriptedTeam, opponents)
             else:
@@ -427,6 +444,9 @@ class Arena:
             self.opposition = None
             self.rivals = (rng.choice(opponents)() if opponents and rng.random() < .35 else
                            ScriptedTeam(rng.choice(STYLES), weights=weights))
+        self.uncued = neural_transfer.choose(self, levels)
+        if self.transfer and not self.match and not practicing:
+            self.clock = rng.uniform(16., 300.)
         self.new_play(self.joint)
 
     def new_play(self, joint=None, *, after_goal=False):
@@ -441,9 +461,12 @@ class Arena:
         slots = [self.slot] if self.learner_count == 1 else ours
         frames = [self.read(i) for i in slots]
         profiles = {seat.slot: seat.history.match for seat in self.learners} if after_goal else {}
-        self.learners = [_Seat(i, frame, role, pass_role(joint, i) if joint else self.skill or self.exercise,
+        self.learners = [_Seat(i, frame, role,
+                                None if self.uncued else pass_role(joint, i) if joint else self.skill or self.exercise,
                                 profiles.get(i))
                          for i, frame, role in zip(slots, frames, rotation(frames), strict=True)]
+        self.moves = (neural_transfer.Moves(self.size, self.match)
+                      if self.transfer and self.attack else None)
         self.best_gap = self.initial_gap = max(180., dist(self.frame.me.pos, self.frame.ball))
         self.trial = CoreAttempt(self.skill, self.frame) if self.skill else None
         self.touch_budget = .65
@@ -458,7 +481,8 @@ class Arena:
         return self.learners[0].value
 
     def read(self, i):
-        frame = self.sim.neural_frame(i, (self.length - self.ticks) / 15)
+        remaining = (self.length - self.ticks) / 15 if self.clock is None else self.clock - self.ticks / 15
+        frame = self.sim.neural_frame(i, remaining)
         return replace(frame, scores=self.scores) if self.match else frame
 
     def observations(self):
@@ -524,6 +548,11 @@ class Arena:
                     target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
             if target is not None:
                 teachers[i] = labels({key: getattr(target, key) for key in CHANNELS})
+                if self.moves and neural_transfer.high_play(frame, roles[i]):
+                    # The ordinary drive teacher has no evidence that the
+                    # player should stay down. Let match returns and verified
+                    # trajectories decide whether to launch or take the wall.
+                    teachers[i] = [-1] * len(CHANNELS)
         return teachers
 
     def _cooperate(self, before, roles, rewards, rival_hit=None):
@@ -586,6 +615,7 @@ class Arena:
     def act_team(self, commands):
         self.setbacks.clear()
         self.confirmed.clear()
+        self.entry = None
         if len(commands) != self.learner_count:
             raise ValueError("Provide one action for every learning car")
         before = [seat.frame for seat in self.learners]
@@ -679,6 +709,10 @@ class Arena:
             rewards.append(reward)
         if self.attack is not None:
             self.attack.step(self.ticks, before, after, commands, bool(rival_hits), goal_diff, rewards, threat)
+            if self.moves:
+                self.moves.step(self.ticks, before, after, commands, roles, bool(rival_hits), goal_diff,
+                                rewards, self.stats, threat)
+                self.entry, self.moves.confirmed = self.moves.confirmed, None
             self.confirmed.extend(self.attack.confirmed)
             if done and self.buildup:
                 self.attack.record(self.stats)
@@ -716,15 +750,22 @@ class Arena:
                 self.sim.reset("kickoff")
                 self.new_play(after_goal=True)
         if done:
-            if self.opposition and not self.buildup and (self.match or goal):
+            if self.opposition and not self.buildup and not self.opening and (self.match or goal):
                 neural_league.record(self.stats, self.size, self.opposition,
-                                     self.scores[self.team] - self.scores[1-self.team])
+                                     self.scores[self.team] - self.scores[1-self.team], match=self.match)
+            if self.opening:
+                key = f"transfer_{self.size}_"
+                self.stats[key + "situations"] += 1
+                self.stats[key + "beneficial"] += int(goal_diff > 0 or (goal_diff == 0 and
+                    (self.moves.useful or bool(self.attack.stages & {"advanced", "shots", "assisted"}))))
             if self.match:
                 diff = self.scores[self.team] - self.scores[1-self.team]
                 shared += 4 * ((diff > 0) - (diff < 0))
             self.stats["episodes"] += 1
             if self.adaptive:
                 self.cycle.finish(self)
+            if self.uncued is not None:
+                self.retry_actions = neural_transfer.finish(self)
             fresh = not self.adaptive or not (self.cycle.retry or self.cycle.review)
             if self.exercise and fresh:
                 neural_drills.record(self.stats, self.exercise, self.size, self.succeeded, self.drill)

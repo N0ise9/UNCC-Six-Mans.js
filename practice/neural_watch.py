@@ -12,6 +12,7 @@ import neural_trials
 from neural_live import NeuralSeat, controller_files, load_approved
 from neural_play import ScriptedTeam
 from neural_features import CHANNELS, pass_role
+from neural_variation import vary
 from policy import HOME
 from simulation import Simulation
 
@@ -143,10 +144,21 @@ def _start(skill, size, seed, level, folder=FOLDER, *, arena=None):
     levels = {}
     if level is None:
         level, levels = _training_level(skill, size, folder, Random(f"level:{seed}"))
+        broad = Random(f"range:{seed}")
+        if skill != "joint_pass" and broad.random() < .30:
+            level = round(broad.random(), 4)
     if not _unit(level):
         raise ValueError("Invalid difficulty.")
+    start = _prepare(skill, size, seed, level, levels, arena or Simulation(seed, size))
+    # Apply the trainer's variation to playback, including explicit replays of
+    # the same seed and level. The independent fixture bank calls _prepare.
+    sim, drill, passing = start[:3]
+    vary(sim, 0, skill, Random(seed ^ 392081), passing.drill if passing else drill)
+    return start
+
+
+def _prepare(skill, size, seed, level, levels, sim):
     rng = Random(seed)
-    sim = arena or Simulation(seed, size)
     drill = passing = None
     if skill == "joint_pass":
         passing = neural_joint.Pass(neural_tactics.reset(sim, size, 0, "pass_play", rng, level, joint=True))
@@ -164,12 +176,23 @@ def setup(skill, size, *, folder=FOLDER, seed=None, level=None):
 
 
 def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
-    sim, drill, passing, seed, level, rng = _start(skill, size, seed, level, folder)
+    start = _start(skill, size, seed, level, folder)
+    _, _, _, seed, level, _ = start
     generation, weights, preview = controller(size, folder)
-    blue = [Driver(weights, pass_role(passing.drill, slot) if passing else skill if slot == 0 else None)
-            for slot in range(0, size * 2, 2)]
+    success, frames, inputs = _play(skill, size, start, weights, cued=True, record=True)
+    return dict(skill=skill, size=size, generation=generation, preview=preview, level=level,
+                seed=seed, success=success, duration=frames[-1]["t"], frames=frames, inputs=inputs)
+
+
+def _play(skill, size, start, weights, *, cued, record):
+    """Use the same seat logic and scoring for playback and paired diagnostics."""
+    sim, drill, passing, _, _, rng = start
+    blue = []
+    for slot in range(0, size * 2, 2):
+        objective = pass_role(passing.drill, slot) if passing else skill if slot == 0 else None
+        blue.append(Driver(weights, objective if cued else None))
     rivals = ScriptedTeam(rng.choice(("control", "aggressive", "defensive")))
-    frames = [_snapshot(sim)]
+    frames = [_snapshot(sim)] if record else []
     inputs = []
     length = 90 if drill else 75
     success = False
@@ -185,8 +208,11 @@ def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
         controls[1::2] = rivals(before[1::2], tick == 0)
         if drill and drill.override:
             drill.override(sim, controls, tick)
-        inputs.append(dict(t=before[0].time, **{key: getattr(controls[0], key) for key in CHANNELS}))
-        goal = _advance(sim, controls, frames)
+        if record:
+            inputs.append(dict(t=before[0].time, **{key: getattr(controls[0], key) for key in CHANNELS}))
+            goal = _advance(sim, controls, frames)
+        else:
+            goal = sim.step_neural(*controls)
         done = goal or tick + 1 == length
         after = observe(tick + 1)
         if drill:
@@ -205,8 +231,7 @@ def attempt(skill, size, *, folder=FOLDER, seed=None, level=None):
         if done:
             break
         before = after
-    return dict(skill=skill, size=size, generation=generation, preview=preview, level=level,
-                seed=seed, success=bool(success), duration=frames[-1]["t"], frames=frames, inputs=inputs)
+    return bool(success), frames, inputs
 
 
 if __name__ == "__main__":

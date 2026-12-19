@@ -16,12 +16,14 @@ import psutil
 import torch
 
 import neural_curriculum
+from neural_choices import Choices
 import neural_drills
 import neural_joint
 import neural_league
 import neural_native
 import neural_outcomes
 import neural_sequences
+import neural_transfer
 from neural_quality import button_counts
 from neural_replay_quality import metrics as replay_quality_metrics
 from neural_data import ReplayData
@@ -43,7 +45,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 11
+TRAINING_REVISION = 12
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
 
@@ -154,7 +156,7 @@ class Trainer:
         self.search_enabled = self.team_enabled = device == "cuda"
         self.team_practice = None
         self.validation = self.champion = self.exported = self.intent = None
-        self.buttons = self.panel = self.examples = None
+        self.buttons = self.panel = self.practice_check = self.examples = None
         self.approved_modes = {}
         self.last_report = 0
         self.data = None
@@ -182,6 +184,7 @@ class Trainer:
             self.counts["revision"] = TRAINING_REVISION
             self.counts["revision_start"] = self.counts["generation"] + 1
         self.examples = Examples(root=self.root)
+        self.choices = Choices()
         self.seeded = False
         self.data = ReplayData(home / "neural-replays.json")
         if library_state or (home / "bot-home.txt").is_file():
@@ -215,6 +218,7 @@ class Trainer:
                                  replay=replay_quality_metrics(c), league=neural_league.report(c),
                                  demonstrations=self.examples.metrics() if self.examples else None,
                                  joint=neural_joint.report(c), plays=neural_sequences.report(c),
+                                 transfer=neural_transfer.report(c), practiceCheck=self.practice_check,
                                  curriculum=neural_curriculum.report(c),
                                  panel=self.panel)
         save_snapshot(self.root / "status.json", status)
@@ -261,6 +265,8 @@ class Trainer:
 
     def rehearse(self):
         self.examples.set_form(self.counts)
+        if self.counts["generation"] % 4 == 1:
+            self.choices.compare(self.rng, self.counts)
         initial = self.counts["calibrated"] != CALIBRATION_REVISION
         # Refill a small in-memory sample on resume. The calibration itself
         # happens only once per revision and resumes the same Adam state.
@@ -303,6 +309,11 @@ class Trainer:
             if self.examples.passing(size):
                 self.counts["demonstrated"] += 1
                 self.counts[f"joint_{size}_examples"] += 1
+        elif self.counts["generation"] % 4 == 2:
+            size = 2 + (self.counts["generation"] // 4) % 2
+            if self.examples.buildup(size):
+                self.counts["demonstrated"] += 1
+                self.counts[f"build_{size}_examples"] += 1
 
     def publish_modes(self):
         try:
@@ -379,6 +390,7 @@ class Trainer:
         levels.update(neural_joint.levels(self.counts))
         levels.update(neural_sequences.levels(self.counts))
         levels["curriculum"] = neural_curriculum.plan(self.counts)
+        levels["transfer"] = neural_transfer.plan(self.counts)
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
         examples, searches = None, 0
@@ -439,7 +451,8 @@ class Trainer:
         # experience batch or half-tested controller can be promoted.
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
-                                   examples=self.examples, library=self.library, replay_metrics=self.counts)
+                                   examples=self.examples, library=self.library, replay_metrics=self.counts,
+                                   choices=self.choices)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         if self.library:
@@ -449,6 +462,7 @@ class Trainer:
             self.intent = intent_accuracy(self.agent, self.data, self.device)
             self.buttons = button_counts(self.agent, self.data, self.device, gen + 1)
             self.panel = report_file(self.root / "quality-panel.json")
+            self.practice_check = report_file(self.root / "transfer-panel.json")
         updated = perf_counter()
         neural_drills.adapt(self.counts, stats)
         neural_league.adapt(self.counts, stats)

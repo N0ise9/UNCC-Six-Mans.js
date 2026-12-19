@@ -399,6 +399,13 @@ def main():
                         return
                     except Exception as error:
                         print(f"Follow-up diagnostics deferred ({type(error).__name__}).", flush=True)
+                    try:
+                        from neural_quality import measure_transfer
+                        measure_transfer(HOME / "neural", stop)
+                    except InterruptedError:
+                        return
+                    except Exception as error:
+                        print(f"Skill comparison deferred ({type(error).__name__}).", flush=True)
                     diagnose = False
                 try:
                     assessed = assess(HOME, stop)

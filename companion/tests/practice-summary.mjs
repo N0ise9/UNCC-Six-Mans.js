@@ -228,6 +228,47 @@ test("quality snapshots keep only consistent counters, unique mode slices and co
   assert.equal(project({ outcomes: { ...outcomes, neutral: -1 }, buttons: { generation: 12, rows: [button] } }), undefined);
 });
 
+test("independent play and paired checks validate separately and only compare matching fixtures", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const transfer = [{ size: 2, guided: 15, guidedWon: 7, independent: 22, independentWon: 12,
+    retryRows: 9, compared: 23, selected: 9, declined: 7, situations: 55, beneficial: 30,
+    airStarts: 17, airTouches: 10, wallStarts: 4, wallTouches: 1 }];
+  const checks = generation => ({ generation, rows: [2, 3].flatMap(size =>
+    ["joint_pass", "powerslide", "ground_dribble", "air_dribble", "wall", "aerial"].map(skill =>
+      ({ size, skill, pairs: 10, cued: 6, uncued: 5, both: 4, cueOnly: 2, uncuedOnly: 1, neither: 3 }))) });
+  const quality = { transfer, practiceCheck: { ...checks(10), previous: checks(8) } };
+  function project(change) {
+    const data = structuredClone(quality);
+    data.practiceCheck.version = 1;
+    change(data);
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, quality: data });
+    return practiceReader(root, () => true)().neural.quality;
+  }
+  assert.deepEqual(project(q => {
+    q.transfer[0].inputs = "secret";
+    q.practiceCheck.rows[0].seed = "secret";
+    q.practiceCheck.previous.rows[2].path = "secret";
+  }), quality);
+  for (const bad of [{ guidedWon: 16 }, { independentWon: 23 }, { retryRows: -.1 },
+    { selected: 17 }, { declined: 15 }, { compared: 3 }, { beneficial: 56 },
+    { airTouches: 18 }, { wallTouches: 5 }, { airStarts: undefined }]) {
+    assert.deepEqual(project(q => Object.assign(q.transfer[0], bad)), { practiceCheck: quality.practiceCheck });
+  }
+  assert.equal(project(q => q.transfer.push(...q.transfer)).transfer, undefined);
+  for (const bad of [{ cued: 7 }, { uncued: 6 }, { neither: 2 }, { cueOnly: -1 }, { uncuedOnly: 2.5 },
+    { pairs: 9 }, { pairs: 0 }, { size: 1 }, { skill: "secret" }]) {
+    assert.deepEqual(project(q => Object.assign(q.practiceCheck.rows[0], bad)), { transfer });
+  }
+  for (const change of [p => p.version++, p => p.generation = 12, p => p.rows.pop(), p => p.rows[0] = p.rows[1]]) {
+    assert.deepEqual(project(q => change(q.practiceCheck)), { transfer });
+  }
+  for (const change of [p => p.generation = 10, p => Object.assign(p.rows[0], { pairs: 9, neither: 2 })]) {
+    assert.deepEqual(project(q => change(q.practiceCheck.previous)), { transfer,
+      practiceCheck: { ...checks(10), previous: null } });
+  }
+});
+
 test("attacking drills expose distinct starts and consistent counts per mode", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

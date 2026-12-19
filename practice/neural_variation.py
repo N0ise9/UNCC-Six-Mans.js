@@ -1,0 +1,109 @@
+"""Seeded variation of practice starts, after a task places its critical actors."""
+from math import atan2, cos, dist, hypot, remainder, sin, tau
+
+import RocketSim as rs
+
+from arena import Frame
+
+
+# These drills depend on a particular player guarding, hitting, grabbing a
+# pad, faking or chasing on a known line. Other players may still reposition.
+_DUELS = {"demo", "avoid_demo", "fake", "reaction", "positioning", "challenge",
+          "fake_challenge", "air_bump", "boost_steal", "joint_pass"}
+_BUDGETS = {"boost", "small_pads", "boost_steal", "low_boost_save"}
+_GROUND = {"ground", "speed", "boost", "car_control", "powerslide", "pathing",
+           "placement", "direction", "small_pads", "boost_steal"}
+
+
+def _fixed(sim, slot, name, task):
+    fixed = {slot}
+    if name in _DUELS:
+        fixed.add(getattr(task, "rival", slot ^ 1))
+    if name in ("placement", "direction"):
+        # The central defender closes the side opposite the scoring target.
+        fixed.add(min(i for i in range(len(sim._cars)) if i % 2 != slot % 2))
+    if name == "pass_play" and len(sim._cars) > 2:
+        fixed.add((slot + 2) % len(sim._cars))
+    if hasattr(task, "outlet"):
+        fixed.add(task.outlet)
+    return fixed
+
+
+def _learner(state, frame, name, rng):
+    # Keep low/zero reserves, boost accounting, jump status, initial speed
+    # and the precise geometry of catches, airborne starts and wall setups.
+    changed = name not in _BUDGETS and state.boost > 20
+    if changed:
+        state.boost = rng.uniform(max(20., state.boost * .85), min(100., state.boost * 1.10))
+    if name not in _GROUND:
+        return changed
+    x, y, _ = frame.me.pos
+    tx, ty = frame.ball[:2]
+    if name == "small_pads":
+        tx, ty = 0., y + frame.me.direction * 900
+    elif name == "boost_steal":
+        tx, ty = (3072. if x > 0 else -3072.), frame.me.direction * 4096.
+    # Move the heading slightly farther off the approach line. Preserve
+    # speed and do not accidentally align a passive drive with its target.
+    yaw = frame.me.yaw
+    error = remainder(yaw - atan2(ty - y, tx - x), tau)
+    yaw += (1 if error >= 0 else -1) * rng.uniform(.015, .075)
+    speed = hypot(*frame.me.vel[:2])
+    state.rot_mat = rs.Angle(yaw=yaw).as_rot_mat()
+    state.vel = rs.Vec(speed*cos(yaw), speed*sin(yaw), 0.)
+    return True
+
+
+def _support(state, i, positions, ball, pads, rng):
+    x, y, z = positions[i]
+    if z > 30:
+        return False
+    # Make an earlier or later challenge, a lateral cut or a retreat.
+    # Preserve which side of the ball each supporting car started on.
+    for _ in range(5):
+        px, py = x + rng.uniform(-540, 540), y + rng.uniform(-525, 525)
+        if (abs(px) > 3520 or abs(py) > 4650 or abs(px) + abs(py) > 7350
+                or (py - ball[1]) * (y - ball[1]) < 0
+                or hypot(px - ball[0], py - ball[1]) < 1150
+                or any(j != i and dist((px, py, z), pos) < 700 for j, pos in enumerate(positions))
+                or any(hypot(px - ax, py - ay) < 230 for ax, ay in pads)):
+            continue
+        yaw = atan2(ball[1] - py, ball[0] - px)
+        yaw += rng.choice((0., 0., .85, -.85, 2.85)) + rng.uniform(-.25, .25)
+        # Keep pressure proportional to the space in the original lesson.
+        pace = hypot(state.vel.x, state.vel.y)
+        speed = rng.uniform(.55 * pace, min(1450., pace + 360.))
+        positions[i] = px, py, z
+        state.pos = rs.Vec(px, py, z)
+        state.vel = rs.Vec(speed*cos(yaw), speed*sin(yaw), 0.)
+        state.rot_mat = rs.Angle(yaw=yaw).as_rot_mat()
+        state.boost = rng.uniform(8, 90)
+        return True
+    return False
+
+
+def vary(sim, slot, name, rng, drill=None):
+    """Change only the starting state, never the score, controls or clock."""
+    frame = sim.frame(slot)
+    if frame.time != 0:
+        raise ValueError("Practice variation requires a fresh start")
+    if name == "kickoff" or frame.kickoff:
+        # Kickoff coordinates, velocities and reserves are fixed by the game.
+        return
+    task = getattr(drill, "task", drill)
+    fixed = _fixed(sim, slot, name, task)
+    positions = [sim.frame(i).me.pos for i in range(len(sim._cars))]
+    pads = [p.get_pos().as_tuple()[:2] for p in sim._arena.get_boost_pads()]
+    for i, car in enumerate(sim._cars):
+        if i != slot and i in fixed:
+            continue
+        state = car.get_state()
+        if i == slot:
+            if not _learner(state, frame, name, rng):
+                continue
+        elif not _support(state, i, positions, frame.ball, pads, rng):
+            continue
+        car.set_state(state)
+    sim._observe()
+    if isinstance(getattr(task, "start", None), Frame):
+        task.start = sim.frame(slot)

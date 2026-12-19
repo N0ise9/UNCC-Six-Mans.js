@@ -1,20 +1,24 @@
 """Successful, independently generated sequences for practising basic controls."""
-from math import atan2, cos, hypot, sin, sqrt
+from math import atan2, cos, dist, hypot, sin, sqrt
 from random import Random
 
 import numpy as np
 
+import neural_buildup
 import neural_curriculum
 import neural_demonstrations as archive
 import neural_drills
 import neural_joint
+import neural_sequences
 import neural_tactics
 from arena import Controls
+from controller import Controller, _ground, _intercept
 from neural_coordination import owns_ball
 from neural_features import CHANNELS, History, INPUTS, LEGACY_WIDTH, V4_WIDTH, V5_WIDTH, WIDTH, commands, labels, pass_role
 from neural_freestyle import STAGED, prerequisite
 from neural_kickoff import kickoff_target
-from neural_play import ScriptedTeam
+from neural_passing import options
+from neural_play import ScriptedTeam, threat
 from neural_trials import _play, reset_skill, CoreAttempt
 from simulation import Simulation
 
@@ -65,6 +69,40 @@ def aerial(frame):
 PROPOSALS = {"aerial": aerial, "wall": wall}
 
 
+def _arrays(path):
+    x = np.stack([np.concatenate((now, prior)) for now, prior, _ in path])
+    y = np.asarray([y for _, _, y in path], dtype=np.int64)
+    return x, y
+
+
+def _record(memory, path, frame, control):
+    """Keep the same action and two-frame spacing seen by the driving policy."""
+    target = labels({key: getattr(control, key) for key in CHANNELS})
+    if -1 in target:
+        raise ValueError("Incomplete pass controls")
+    now = memory.observe(frame, commands(path[-1][2]) if path else None)
+    prior = path[-2][0] if len(path) > 1 else path[0][0] if path else now
+    path.append((now, prior, target))
+    return commands(target)
+
+
+def _pass_move(frame, sender, released, route, driver):
+    """Choose a launch line or receiving run from observed field geometry."""
+    me = frame.me
+    if sender:
+        _, point = _intercept(frame, True)
+        dx, dy = route.aim[0] - point[0], route.aim[1] - point[1]
+        offset = min(350., .23 * dist(me.pos[:2], point[:2])) / max(1., hypot(dx, dy))
+        return _ground(me, (point[0] - offset*dx, point[1] - offset*dy, 0.), "strike", 1800)
+    if not released:
+        # Leave room to turn upfield rather than meeting the pass head-on.
+        return _ground(me, (route.end[0], route.end[1] - 250*me.direction, 0.), "support", 600)
+    if route.kind == "wall":
+        _, point = _intercept(frame, True)
+        return _ground(me, (point[0], point[1] - 120*me.direction, 0.), "support", 1700)
+    return driver.drive(frame, "challenge" if route.kind == "back" else "strike")
+
+
 def _timing_windows(bank):
     """Short verified sequences including the lead-in, press and release.
 
@@ -110,6 +148,9 @@ class Examples:
         self.pending = []
         self.file = root / "specialist-demonstrations.bin" if root is not None else None
         self.dirty, self.age = False, 0
+        self.pair_file = root / "team-demonstrations.bin" if root is not None else None
+        self.pairs = ({}, {})
+        self.pair_dirty = False
         if self.file:
             try:
                 self.specialists, self.setups = archive.load(self.file)
@@ -117,21 +158,38 @@ class Examples:
                 pass
             except (OSError, ValueError):
                 print("Rebuilding the specialist demonstration archive from practice.", flush=True)
+            try:
+                self.pairs = archive.load(self.pair_file, paired=True)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                print("Rebuilding the team demonstration archive from practice.", flush=True)
 
     def metrics(self):
         return dict(paths=sum(map(len, self.specialists.values())), skills=len(self.specialists),
-                    prerequisites=sum(map(len, self.setups.values())))
+                    prerequisites=sum(map(len, self.setups.values())),
+                    pairs=sum(map(len, self.pairs[0].values())),
+                    pairKinds=len({name.split("-")[1] for name in self.pairs[0]}))
 
     def set_form(self, counts):
         self.form = neural_curriculum.rehearsal_weights(counts)
 
     def save(self, force=False):
-        if not self.file or not self.dirty:
+        if not self.file or not (self.dirty or self.pair_dirty):
             return
         self.age += 1
         if not force and self.age < 128:
             return
         self.age = 0
+        if self.pair_dirty:
+            try:
+                archive.save(self.pair_file, self.pairs, paired=True)
+            except OSError:
+                print("Team archive save deferred. Continuing practice.", flush=True)
+            else:
+                self.pair_dirty = False
+        if not self.dirty:
+            return
         try:
             archive.save(self.file, (self.specialists, self.setups))
         except OSError:
@@ -216,35 +274,97 @@ class Examples:
         theirs = range(1 - slot % 2, size * 2, 2)
         paths = {seat: [] for seat in (slot, drill.outlet)}
         memories = {seat: History(pass_role(drill, seat)) for seat in paths}
-        launch = rng.randrange(13, 21)
+        lead = rng.uniform(.4, .5)
+        clock = rng.choice((5, rng.randrange(30, 300)))
         controlled = 0
-        before = [sim.neural_frame(i, 5.) for i in ours]
+        before = [sim.neural_frame(i, clock) for i in ours]
         for tick in range(60):
             actions = ally(before, tick == 0)
             for seat, path in paths.items():
-                # Slow the passer after release. Let the receiver wait for
-                # the ball before accelerating into a controlled touch.
-                control = neural_tactics.pass_controls(drill, seat == slot, tick, launch, before[seat // 2])
+                # Accelerate with the incoming ball when its relative
+                # speed and distance allow a controlled receiving touch.
+                frame = before[seat // 2]
+                if seat == slot:
+                    control = neural_tactics.pass_controls(drill, True, tick, 0, frame)
+                else:
+                    c = frame.me
+                    u, v = cos(c.yaw), sin(c.yaw)
+                    gap = (c.pos[0] - frame.ball[0])*u + (c.pos[1] - frame.ball[1])*v
+                    speed = (frame.velocity[0] - c.vel[0])*u + (frame.velocity[1] - c.vel[1])*v
+                    run = practice.released and (gap <= 0 or speed > 300 and gap < speed * lead)
+                    control = Controls(float(run))
                 actions[seat // 2] = control
                 if seat == slot and practice.released and tick / 15 - drill.first >= .27:
                     continue
-                now = memories[seat].observe(before[seat // 2], commands(path[-1][2]) if path else None)
-                prior = path[-2][0] if len(path) > 1 else path[0][0] if path else now
-                path.append((now, prior, labels({key: getattr(control, key) for key in CHANNELS})))
+                actions[seat // 2] = _record(memories[seat], path, frame, control)
             moves = [None] * (size * 2)
             moves[slot % 2::2] = actions
-            moves[1 - slot % 2::2] = rival([sim.neural_frame(i, 5 - tick / 15) for i in theirs], tick == 0)
+            moves[1 - slot % 2::2] = rival([sim.neural_frame(i, clock - tick / 15) for i in theirs], tick == 0)
             goal = sim.step_neural(*moves)
-            after = [sim.neural_frame(i, 5 - (tick + 1) / 15) for i in ours]
+            after = [sim.neural_frame(i, clock - (tick + 1) / 15) for i in ours]
             _, done = practice.step(sim, before, after, actions, goal or tick == 59)
             controlled = controlled + 1 if owns_ball(after[drill.outlet // 2]) else 0
             if done or practice.followed:
-                if practice.receiver == drill.outlet // 2 and practice.retained and controlled >= 3:
+                if (practice.receiver == drill.outlet // 2 and practice.retained
+                        and controlled >= 3 and not practice.broken):
                     for path in paths.values():
                         self._store(path)
+                    self._pair(size, "control", paths[slot], paths[drill.outlet])
                     return True
                 return False
             before = after
+
+    def buildup(self, size):
+        """Keep cue-free runs that complete a directed pass against live defenders."""
+        rng, sim = self.rng, self.arenas[size]
+        sim.fresh_cars()
+        team = rng.randrange(2)
+        sender = neural_buildup.reset_team(sim, size, team, rng, rng.uniform(0., .35))
+        seats = range(team, size*2, 2)
+        rivals = range(1-team, size*2, 2)
+        routes = options(sim.frame(sender), delay=.4)
+        if not routes:
+            return False
+        route = routes[0]
+        receiver = next(i for i in seats if sim.frame(i).me.id == route.receiver)
+        attack = neural_sequences.Attack(size)
+        pilots = [Controller() for _ in sim._cars]
+        paths = {sender: [], receiver: []}
+        memories = {i: History() for i in paths}
+        released = False
+        clock = rng.choice((12, rng.randrange(30, 300)))
+        before = [sim.neural_frame(i, clock) for i in seats]
+        for tick in range(1, 61):
+            moves = [None] * (2*size)
+            for i in rivals:
+                f = sim.frame(i)
+                moves[i] = pilots[i].drive(f, "challenge" if dist(f.me.pos, f.ball) < 3200 else "shadow")
+            for i, frame in zip(seats, before, strict=True):
+                if i not in paths or (released and i == sender):
+                    moves[i] = pilots[i].drive(frame, "support")
+                    continue
+                action = _pass_move(frame, i == sender, released, route, pilots[i])
+                moves[i] = _record(memories[i], paths[i], frame, action)
+            if sim.step_neural(*moves) or any(sim.frame(i).touched for i in rivals):
+                return False
+            after = [sim.neural_frame(i, clock - tick/15) for i in seats]
+            if any(f.me.demolished or (i not in paths and f.touched)
+                   for i, f in zip(seats, after, strict=True)):
+                return False
+            attack.step(tick, before, after, moves[team::2], False, 0, [0.] * size, threat)
+            if after[sender//2].touched:
+                if released or not attack.release or attack.release.car.id != route.receiver:
+                    return False
+                released = True
+            if after[receiver//2].touched:
+                # Use the match scorer, including the actual wall rebound and
+                # active reception. An intended pass alone earns no example.
+                if route.kind not in attack.team or (size == 3 and "covered" not in attack.team):
+                    return False
+                self._pair(size, route.kind, paths[sender], paths[receiver])
+                return True
+            before = after
+        return False
 
     def specialist(self, name, *, team_only=False):
         """Rehearse a difficult sequence only if it works at the driver's actual action rate."""
@@ -323,12 +443,37 @@ class Examples:
         return None
 
     def _retain(self, bank, name, path):
-        x = np.stack([np.concatenate((now, prior)) for now, prior, _ in path])
-        y = np.asarray([y for _, _, y in path], dtype=np.int64)
+        x, y = _arrays(path)
         if archive.retain(bank, name, x, y) and bank is not self.protected:
             self.dirty = True
             if bank is self.specialists:
                 self.timing = None
+
+    def _pair(self, size, kind, sender, receiver):
+        self.pair_dirty |= archive.retain_pair(self.pairs, f"{size}-{kind}",
+                                                _arrays(sender), _arrays(receiver))
+
+    def _rehearse_pairs(self, x, y):
+        # Both players from one play, with their own control histories.
+        # Bias toward the release and reception rather than waiting in place.
+        keys = list(self.pairs[0])
+        if not keys:
+            return
+        n = len(x[12::22])
+        index = 0
+        while index < n:
+            key = self.rng.choice(keys)
+            path = self.rng.randrange(len(self.pairs[0][key]))
+            pair = [bank[key][path] for bank in self.pairs]
+            steps = min(n-index, 5, *(len(states) for states, _ in pair))
+            for offset, (states, controls) in zip((1, 12), pair, strict=True):
+                start = self.rng.randint(max(0, len(states)-24), len(states)-steps)
+                rows = slice(22*index+offset, 22*(index+steps)+offset, 22)
+                x[rows] = states[start:start+steps]
+                y[rows] = controls[start:start+steps]
+                for frame in (0, WIDTH):
+                    x[rows, frame+V4_WIDTH:frame+V5_WIDTH] = 0
+            index += steps
 
     def _rehearse(self, bank, x, y, weights=None):
         # Sample short runs, including jump presses and releases, while
@@ -359,6 +504,7 @@ class Examples:
         if len(kickoffs) >= 40:
             ids[3::11] = self.rng.choices(kickoffs, k=len(ids[3::11]))
         x, y = self.x[ids], self.y[ids]
+        self._rehearse_pairs(x, y)
         # Split one row in eleven equally between saves and kickoff starts.
         # Each mode needs two distinct verified paths. Keep the short-lived
         # bank in memory and leave specialist, takeoff and flip slots intact.

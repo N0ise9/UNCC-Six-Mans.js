@@ -1,5 +1,6 @@
 """Quality signals must not mistake a button release or a first touch for success."""
 from collections import Counter
+import json
 from dataclasses import replace
 from pathlib import Path
 from random import Random
@@ -17,11 +18,37 @@ from neural_features import INPUTS, V3_WIDTH
 from neural_model import Agent, save_tensors
 from neural_outcomes import FollowUp, HORIZON
 from neural_play import Arena, threat
-from neural_quality import button_counts, follow_trial, measure_panel
+from neural_quality import button_counts, follow_trial, measure_panel, measure_transfer
 from neural_trials import SKILLS
 
 
 class QualityTests(TestCase):
+    def test_transfer_panel_preserves_prior_and_skips_partial_or_repeated_comparisons(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            file = root / "transfer-panel.json"
+            model = dict(generation=10, agent={})
+            result = dict(cued=5, uncued=4, both=3, cueOnly=2, uncuedOnly=1, neither=4)
+            with patch("neural_quality.load_tensors", return_value=model), \
+                    patch("neural_transfer_probe._score", return_value=(result, set())) as score:
+                measure_transfer(root, lambda: False)
+                initial = file.read_bytes()
+                self.assertEqual(score.call_count, 12)
+                model["generation"] = 1009
+                measure_transfer(root, lambda: False)
+                self.assertEqual(score.call_count, 12)
+                model["generation"] = 1010
+                score.side_effect = [(result, set()), InterruptedError()]
+                with self.assertRaises(InterruptedError):
+                    measure_transfer(root, lambda: False)
+                self.assertEqual(file.read_bytes(), initial)
+                score.side_effect = None
+                measure_transfer(root, lambda: False)
+            panel = json.loads(file.read_bytes())
+            self.assertEqual(panel["generation"], 1010)
+            self.assertEqual(panel["previous"], dict(generation=10, rows=json.loads(initial)["rows"]))
+            self.assertEqual(list(root.iterdir()), [file])
+
     def test_partial_labels_active_buttons_and_transitions(self):
         x = np.zeros((6, INPUTS), np.float32)
         x[:, 4] = .5

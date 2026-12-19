@@ -143,3 +143,30 @@ def measure_panel(root, stop):
     if not stop():
         save_snapshot(path, dict(version=1, generation=gen, rows=rows,
                                  previous={k: prior[k] for k in ("generation", "rows")} if prior else None))
+
+
+def measure_transfer(root, stop):
+    """Score a single frozen model. Never train or qualify on these fixtures."""
+    from neural_transfer_probe import DEFAULT_SKILLS, VERSION, _score
+    path = root / "transfer-panel.json"
+    try:
+        prior = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        prior = None
+    if not (isinstance(prior, dict) and prior.get("version") == VERSION
+            and type(prior.get("generation")) is int and isinstance(prior.get("rows"), list)):
+        prior = None
+    record = load_tensors(root / "training.pt")
+    gen = record["generation"]
+    if prior and gen < prior["generation"] + 1000:
+        return
+    weights = {k: t.cpu().numpy() for k, t in record["agent"].items()}
+    rows = []
+    pairs = 10
+    for skill in (*DEFAULT_SKILLS, "wall", "aerial"):
+        for size in (2, 3):
+            score, _ = _score(weights, skill, size, pairs, stop)
+            rows.append(dict(size=size, skill=skill, pairs=pairs, **score))
+    if not stop():
+        save_snapshot(path, dict(version=VERSION, generation=gen, rows=rows,
+                                 previous={k: prior[k] for k in ("generation", "rows")} if prior else None))
