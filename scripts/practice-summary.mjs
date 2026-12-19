@@ -209,6 +209,47 @@ function assessmentModes(rows, pending) {
   return modes.length === rows.length ? modes : null;
 }
 
+const approvalReasons = [
+  "Too few opponents", "Incomplete paired matches", "Insufficient evidence of improvement",
+  "No overall match gain", "Head-to-head loss", "Overall goal difference fell sharply",
+  "No gain in confirmation", "Multiple skill declines",
+  ...["aggressive", "defensive", "direct"].map(name => `Regression against ${name}`),
+  ...neuralSkills.flatMap(name => [`Regression in ${name}`, `Too few ${name} trials`]),
+];
+
+function approvalChecks({ checks, approvedModes, approvalVersion, confirmation }) {
+  if (!Array.isArray(checks) || checks.length !== sizes.length) return null;
+  const rows = [];
+  for (const size of sizes) {
+    const check = checks.find(row => row?.size === size);
+    if (check?.accepted !== approvedModes.includes(size) || !Array.isArray(check.reasons)) return null;
+    const { accepted, better, worse, tied, p } = check;
+    if (![better, worse, tied].every(valid) || !Number.isFinite(p) || p < 0 || p > 1) return null;
+    const reasons = approvalReasons.filter(reason => check.reasons.includes(reason));
+    const row = { size, accepted, better, worse, tied, p, reasons };
+    const rivals = ["aggressive", "defensive", "direct"].map(key => check.opponents?.[key]);
+    const starts = better + worse + tied;
+    if (starts && rivals.every(rival => rival?.pairs === starts &&
+        [rival.pointsBefore, rival.pointsAfter].every(n => Number.isFinite(n) && valid(n * 2) && n <= 2 * starts))) {
+      row.pointsBefore = rivals.reduce((sum, rival) => sum + rival.pointsBefore, 0);
+      row.pointsAfter = rivals.reduce((sum, rival) => sum + rival.pointsAfter, 0);
+    }
+    if (approvalVersion === 4) {
+      if (!valid(check.extraMatches) || accepted !== (check.reasons.length === 0)) return null;
+      row.extraMatches = check.extraMatches;
+      for (const key of ["retested", "tolerated"]) {
+        if (!Array.isArray(check[key])) return null;
+        row[key] = neuralSkills.filter(name => check[key].includes(name));
+      }
+      if (!!(row.extraMatches || row.retested.length) !== !!confirmation?.modes.includes(size)) return null;
+    }
+    rows.push(row);
+  }
+  if (confirmation && (rows.reduce((sum, row) => sum + row.extraMatches, 0) !== confirmation.total ||
+      rows.some(row => row.retested.length) !== (confirmation.skillTotal > 0))) return null;
+  return rows;
+}
+
 function neuralAssessment(test, generation) {
   if (!record(test) || !valid(test.generation)) return null;
   const { completed, total, skillTrials, skillTotal } = test;
@@ -216,11 +257,25 @@ function neuralAssessment(test, generation) {
   if (progress && (!valid(total) || !total || !valid(completed) || completed > total)) return null;
   const drills = skillTrials !== undefined || skillTotal !== undefined;
   if (drills && (!valid(skillTotal) || !skillTotal || !valid(skillTrials) || skillTrials > skillTotal)) return null;
-  const pending = (progress && completed < total) || (drills && skillTrials < skillTotal);
+  let pending = (progress && completed < total) || (drills && skillTrials < skillTotal);
+  let confirmation;
+  if (test.confirmation !== undefined) {
+    const follow = test.confirmation;
+    if (test.approvalVersion !== 4 || !Array.isArray(follow?.modes) || !follow.modes.length ||
+        follow.modes.length > sizes.length || new Set(follow.modes).size !== follow.modes.length ||
+        !follow.modes.every(size => sizes.includes(size))) return null;
+    const keys = ["completed", "total", "skillTrials", "skillTotal"];
+    if (!keys.every(key => valid(follow[key])) || !(follow.total || follow.skillTotal) ||
+        follow.completed > follow.total || follow.skillTrials > follow.skillTotal) return null;
+    confirmation = { modes: follow.modes, ...counts(follow, keys) };
+    pending ||= follow.completed < follow.total || follow.skillTrials < follow.skillTotal;
+  }
   if (!pending && (test.generation > generation || typeof test.passed !== "boolean")) return null;
   const modes = assessmentModes(test.modes, pending);
   if (!modes || (!pending && test.passed && modes.length !== sizes.length)) return null;
   const result = { generation: test.generation, passed: pending ? null : test.passed, modes };
+  if (test.approvalVersion === 4) result.approvalVersion = 4;
+  if (confirmation) result.confirmation = confirmation;
   const baseline = assessmentModes(test.baseline, pending);
   if (baseline?.length && baseline.length === modes.length && baseline.every((row, i) => row.size === modes[i].size))
     result.baseline = baseline;
@@ -236,6 +291,11 @@ function neuralAssessment(test, generation) {
       result.approvedModes = approvals;
     else if (test.passed) return null;
   }
+  if (result.approvedModes) {
+    const checks = approvalChecks(test);
+    if (checks) result.checks = checks;
+  }
+  if (!pending && result.approvalVersion === 4 && !result.checks) return null;
   if (progress) Object.assign(result, { completed, total });
   if (drills) Object.assign(result, { skillTrials, skillTotal });
   return result;
@@ -263,10 +323,10 @@ function assessedSkills(checks) {
 
 function previousAssessment(data) {
   const result = neuralAssessment(data, data.generation);
-  return typeof result?.passed === "boolean"
-    ? { generation: result.generation, passed: result.passed, approvedModes: result.approvedModes, direct: result.direct,
-      skills: assessedSkills(data.checks) }
-    : null;
+  if (typeof result?.passed !== "boolean") return null;
+  const { generation, passed, approvedModes, direct, checks, approvalVersion } = result;
+  return { generation, passed, ...(approvedModes && { approvedModes }), ...(direct && { direct }),
+    ...(checks && { checks }), ...(approvalVersion && { approvalVersion }), skills: assessedSkills(data.checks) };
 }
 
 // Only expose numbered Norm seats. An incomplete lineup cannot establish
@@ -732,10 +792,10 @@ export function practiceReader(studyRoot, alive) {
     if (trainer) {
       const completed = read("neural/last-result", previousAssessment);
       if (completed && completed.generation <= trainer.generation) {
-        const { generation, passed, approvedModes, direct, skills } = completed;
-        if (trainer.assessment?.passed === null && generation < trainer.assessment.generation)
-          trainer.previous = { generation, passed, ...(approvedModes && { approvedModes }), ...(direct && { direct }) };
-        if (skills.length) trainer.lastSkills = { generation, skills };
+        const { skills, ...previous } = completed;
+        if (!trainer.assessment || (trainer.assessment.passed === null && previous.generation < trainer.assessment.generation))
+          trainer.previous = previous;
+        if (skills.length) trainer.lastSkills = { generation: previous.generation, skills };
       }
     }
     const pid = readPid("replays.pid");

@@ -59,6 +59,20 @@ function fixture(before, after, fastRevision) {
     accepted: counts.map((count, i) => ({ size: i + 1, count })),
   });
   const active = revision !== 8, older = revision < 5;
+  const decision = {
+    generation: 13, approvalVersion: 4, passed: false, approvedModes: [2],
+    checks: [
+      { size: 1, accepted: false, reasons: ["Regression in ground"], better: 12, worse: 1, tied: 3, retested: ["ground"] },
+      { size: 2, accepted: true, reasons: [], better: 20, worse: 4, tied: 8, extraMatches: 160, tolerated: ["wall"],
+        pointsBefore: 121.5, pointsAfter: 137 },
+      { size: 3, accepted: false, reasons: ["Head-to-head loss"], better: 10, worse: 0, tied: 6 },
+    ],
+    direct: [1, 2, 3].map(size => ({
+      size, wins: 5 + size, losses: 7 - size, draws: 4, goalsFor: 37, goalsAgainst: 28,
+    })),
+  };
+  const confirmation = { modes: [1, 2], completed: revision === 15 ? 57 : 160, total: 160,
+    skillTrials: revision === 15 ? 0 : revision === 16 ? 13 : 64, skillTotal: 64 };
   const ready = "abcd1234", prior = "5678ef01";
   const changed = (key) => revision === 2 ? key === "reporting" : revision >= 6 && ["driver","mechanics"].includes(key);
   const versions = {
@@ -175,6 +189,7 @@ function fixture(before, after, fastRevision) {
             ...(revision === 9 && { gpuPractice: { active: true, branches: 0, batches: 0, elapsedMs: 0 } }),
             ...(revision === 10 && { previous: { generation: 8, passed: false, direct: [1, 2, 3].map(size =>
               ({ size, wins: 5, losses: 7, draws: 4, goalsFor: 27, goalsAgainst: 36 })) } }),
+            ...([15, 16].includes(revision) && { previous: decision }),
             ...(revision === 10 && { intent: {
               teammates: { samples: 20, correct: 16, baseline: 13 },
               opponents: { samples: 40, correct: 22, baseline: 24 },
@@ -220,10 +235,9 @@ function fixture(before, after, fastRevision) {
               ...(revision >= 6 && { baseline: [1, 2, 3].map(size => ({
                 size, wins: 3, losses: 4, draws: 2, goalsFor: 8, goalsAgainst: 9,
               })) }),
-              ...(revision === 14 && { generation: 13, passed: false, approvedModes: [2],
-                direct: [1, 2, 3].map(size => ({
-                  size, wins: 5 + size, losses: 7 - size, draws: 4, goalsFor: 37, goalsAgainst: 28,
-                })) }),
+              ...(revision === 14 && { ...decision, confirmation }),
+              ...([15, 16].includes(revision) && { generation: 14, approvalVersion: 4, passed: null, confirmation,
+                skillTrials: 1151, skillTotal: 1152, direct: decision.direct }),
               modes: (revision === 4 ? [1] : [1, 2, 3]).map(size => ({
                 size, wins: revision === 5 ? 2 : 6, losses: revision === 5 ? 6 : 2, draws: 1, goalsFor: 10, goalsAgainst: 7,
               })),
@@ -622,15 +636,30 @@ async function verify(firstVisit) {
         byId("aiNeuralDirect").textContent.includes("Head-to-head · Gen 13") &&
         byId("aiNeuralDirect").querySelectorAll("tbody tr").length === 3 &&
         byId("aiNeuralModes").querySelectorAll("tbody tr").length === 6, "Mode result and head-to-head games were mixed");
+      byId("aiApprovals").open = true;
+      const decisions = [...byId("aiApprovalRows").children].map(card => card.textContent);
+      check(visible("aiApprovalRows") && byId("aiApprovalSummary").textContent.includes("Gen 13") &&
+        decisions[0].includes("1v1 · Held") && decisions[0].includes("Retested · Ground") && decisions[0].includes("Ground declined") &&
+        decisions[1].includes("2v2 · Approved") && decisions[1].includes("20 better") && decisions[1].includes("160 extra matches") &&
+        decisions[1].includes("Match points · 121.5 → 137 (+15.5)") &&
+        decisions[1].includes("Allowed declines · Wall") && decisions[2].includes("Head-to-head loss"), "Missing mode decisions");
+      check(byId("aiNeuralDirect").textContent.includes("Initial matches") &&
+        byId("aiNeuralMatchNote").textContent.includes("only initial matches"), "Extra matches mixed with initial totals");
       layout();
       window.fastRevision = 15;
       await until(() => byId("aiNeuralLive").textContent.includes("All rule-based"), "Missing rule-only lineup");
+      check(byId("aiNeuralTotals").textContent.includes("Confirmation matches · Gen 14") &&
+        byId("aiNeuralTotals").textContent.includes("57 / 160") && !byId("aiNeuralTotals").textContent.includes("Passed") &&
+        byId("aiApprovalSummary").textContent.includes("Gen 13") && visible("aiApprovalRows"), "Lost latest decisions during confirmation");
       check(!byId("aiNeuralHandoff").textContent.includes("Waiting for neural") &&
         byId("aiNeuralHandoff").textContent.includes("0 neural · 6 rule-based") &&
         roster.querySelectorAll(".row .sub").length === 6, "A rule-only match expected neural inputs");
       layout();
       window.fastRevision = 16;
       await until(() => byId("aiNeuralHandoff").textContent.includes("6 of 6 cars assigned to neural Norm"), "Missing neural-only lineup");
+      check(byId("aiNeuralTotals").textContent.includes("Skill retests · Gen 14") &&
+        byId("aiNeuralTotals").textContent.includes("13 / 64") && byId("aiNeuralTest").textContent.includes("13 of 64 skill retests") &&
+        !byId("aiNeuralTest").textContent.includes("1,151"), "Retests stuck on the last initial trial");
       check(roster.querySelectorAll(".row .violet").length === 6, "Neural-only lineup missing cars");
       check(!visible("aiModelUpdates") && !visible("aiGenerations") && !visible("aiUse") && !visible("aiEvidence") &&
         !visible("aiFlow") && byId("aiTrainingState").textContent === "Neural trainer running" &&
@@ -659,6 +688,7 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 17;
       await until(() => byId("aiNeuralLive").textContent.includes("LAN preview 3v3 · Gen 15"), "Missing LAN preview");
+      check(!visible("aiApprovals") && !byId("aiApprovalRows").children.length, "Stale decisions in a legacy report");
       check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
         byId("aiQualitySummary").textContent.includes("2v2 · 24 / 60 solved without cues"), "Lost quality mode on refresh");
       const updated = quality.textContent;

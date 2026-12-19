@@ -210,6 +210,10 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralTotals small{display:block}
 #aiNeuralPrevious,#aiNeuralRevision{display:block;margin-top:8px}
 #aiNeuralRevision b{color:var(--violet)}
+#aiApprovalRows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:12px;margin-top:12px}
+#aiApprovalRows article{background:#0c1722;border-radius:9px;padding:12px;font-size:14px;overflow-wrap:anywhere}
+#aiApprovalRows h3{font-size:15px}
+#aiApprovalRows small{display:block;margin:4px 0}
 #aiGPUDrills{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));gap:12px}
 #aiNeuralTiming,#aiNeuralLibrary,#aiGPUDrills>div{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
 #aiNeuralTiming .row,#aiNeuralLibrary .row,#aiGPUDrills .row{gap:3px 14px;font-size:14px}
@@ -654,6 +658,11 @@ footer{margin:20px 3px;max-width:1030px}
       <dl id="aiNeuralTotals"></dl>
       <small id="aiNeuralRevision" hidden></small>
       <small id="aiNeuralPrevious" hidden></small>
+      <details id="aiApprovals" hidden>
+        <summary>Approval decisions <span id="aiApprovalSummary" class="sub"></span></summary>
+        <div id="aiApprovalRows"></div>
+        <p>Match points compare the baseline with the challenger across all opponents and team colors, including extra matches. A win earns one point and a draw earns half a point. Each starting situation counts once when checking how consistently Norm improved.</p>
+      </details>
       <details id="aiQuality" hidden>
         <summary>Training quality <span id="aiQualitySummary" class="sub"></span></summary>
         <div class="row">
@@ -1786,6 +1795,43 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('aiDrillGroup').onchange=$('aiDrillMode').onchange=()=>showDrills(practiceSnapshot?.practice?.neural);
   const skillNames={ground:'Ground',aerial:'Aerial',wall:'Wall',recovery:'Recovery',defense:'Defense',kickoff:'Kickoff'};
+  function showApprovals(n){
+    const result=n?.assessment?.checks?n.assessment:n?.previous;
+    const box=$('aiApprovals'),rows=list('aiApprovalRows'),summary=$('aiApprovalSummary');
+    box.hidden=!result?.checks?.length;
+    summary.textContent=box.hidden?'':'· Gen '+fmt(result.generation)+' · '+result.approvedModes.length+' of 3 modes approved'+
+      (result.approvalVersion===4?' · Rules v4':' · Earlier rules');
+    if(box.hidden)return;
+    const skills=n.lastSkills?.generation===result.generation?n.lastSkills.skills:[];
+    const explanations={
+      'Insufficient evidence of improvement':'Too few starts showed a consistent gain',
+      'Regression against direct':'Weaker head-to-head results',
+      'Regression against aggressive':'Lost ground against aggressive opponents',
+      'Regression against defensive':'Lost ground against defensive opponents',
+      'No gain in confirmation':'The extra matches showed no gain',
+    };
+    for(const check of result.checks){
+      const card=el('article');
+      const skill=name=>{
+        const score=skills.find(s=>s.name===name)?.byMode.find(m=>m.size===check.size);
+        return skillNames[name]+(score?' ('+fmt(score.before)+' → '+fmt(score.after)+' of '+fmt(score.trials)+')':'');
+      };
+      card.append(el('h3',format(check.size)+(check.accepted?' · Approved':' · Held'),check.accepted?'mint':'amber'));
+      if(number(check.pointsBefore)&&number(check.pointsAfter))
+        card.append(el('div','Match points · '+fmt(check.pointsBefore,1)+' → '+fmt(check.pointsAfter,1)+
+          ' ('+signed(check.pointsAfter-check.pointsBefore)+')'));
+      card.append(el('small','Starts · '+fmt(check.better)+' better · '+fmt(check.worse)+' worse · '+fmt(check.tied)+' tied'));
+      if(check.extraMatches)card.append(el('small','Includes '+fmt(check.extraMatches)+' extra matches'));
+      if(check.retested?.length)card.append(el('small','Retested · '+check.retested.map(name=>skillNames[name]).join(', ')));
+      if(check.tolerated?.length)card.append(el('small','Allowed declines · '+check.tolerated.map(skill).join(', ')));
+      for(const reason of check.reasons){
+        const prefix='Regression in ';
+        const label=reason.startsWith(prefix)?skill(reason.slice(prefix.length))+' declined':explanations[reason]??reason;
+        card.append(el('div',label));
+      }
+      rows.append(card);
+    }
+  }
   function showAssessedSkills(n){
     const latest=n?.lastSkills,box=$('aiNeuralAssessed'),scores=list('aiNeuralSkillScores');
     box.hidden=!latest?.skills?.length;
@@ -1826,6 +1872,19 @@ footer{margin:20px 3px;max-width:1030px}
     aiTable(box,['Players','Samples','Norm','Baseline'],rows);
     box.append(el('small','Held-out replays show whether cars moved toward the play, held position or moved sideways, or rotated away. The baseline assumes constant speed and direction.'));
   }
+  function assessmentStage(test){
+    if(test?.passed!==null)return ['Assessment',test?verdict(test):'Pending'];
+    const follow=test.confirmation,ratio=(a,b)=>fmt(a)+' / '+fmt(b);
+    if(follow){
+      if(follow.completed<follow.total)return ['Confirmation matches',ratio(follow.completed,follow.total)];
+      if(follow.skillTrials<follow.skillTotal)return ['Skill retests',ratio(follow.skillTrials,follow.skillTotal)];
+      return ['Final checks','Pending'];
+    }
+    if(test.skillTotal&&(test.skillTrials>0||test.completed===test.total))
+      return ['Skill trials',ratio(test.skillTrials,test.skillTotal)];
+    return ['Test matches',ratio(test.completed,test.total)];
+  }
+  const verdict=t=>t.passed?'Passed':t.approvedModes?.length?'Passed '+t.approvedModes.map(format).join(', '):'Did not pass';
   function showNeural(n){
     const totals=list('aiNeuralTotals'),status=$('aiNeuralStatus');
     const phases={warming:'Warming up',learning:'Learning',testing:'Testing',paused:'Paused',waiting:'Waiting',error:'Trainer error'};
@@ -1846,6 +1905,7 @@ footer{margin:20px 3px;max-width:1030px}
     showTrainingRevision(n);
     showQuality(n);
     showDrills(n);
+    showApprovals(n);
     showAssessedSkills(n);
     showMovementForecast(n?.intent);
     showNeuralTiming(n);
@@ -1854,16 +1914,16 @@ footer{margin:20px 3px;max-width:1030px}
     showGPUPractice(n,false);
     const previous=$('aiNeuralPrevious');
     previous.hidden=!n?.previous;
-    const verdict=t=>t.passed?'Passed':t.approvedModes?.length?'Passed '+t.approvedModes.map(size=>format(size)).join(', '):'Did not pass';
     previous.textContent=previous.hidden?'':'Last completed assessment · Gen '+fmt(n.previous.generation)+' '+verdict(n.previous).toLowerCase();
     if(!n)return;
-    const test=n.assessment,pending=test&&(test.completed<test.total||test.skillTrials<test.skillTotal);
-    const drills=pending&&test.skillTotal&&(test.skillTrials>0||test.completed===test.total);
-    const stage=!pending?'Assessment':drills?'Skill trials':'Test matches';
-    const result=!test?'Pending':!pending?verdict(test):
-      drills?fmt(test.skillTrials)+' / '+fmt(test.skillTotal):fmt(test.completed)+' / '+fmt(test.total);
-    const trials=test?.skillTotal?fmt(test.skillTrials)+' of '+fmt(test.skillTotal)+' skill trials':'';
-    const matches=test?.total?fmt(test.completed)+' of '+fmt(test.total)+' matches':'';
+    const test=n.assessment,pending=test?.passed===null,follow=test?.confirmation;
+    const [stage,result]=assessmentStage(test);
+    const trials=test?.skillTotal&&!follow?fmt(test.skillTrials)+' of '+fmt(test.skillTotal)+' skill trials':'';
+    const matches=test?.total?fmt(test.completed)+' of '+fmt(test.total)+(follow?' initial matches':' matches'):'';
+    const followup=follow?[follow.total&&fmt(follow.completed)+' of '+fmt(follow.total)+' extra matches',
+      follow.skillTotal&&fmt(follow.skillTrials)+' of '+fmt(follow.skillTotal)+' skill retests'].filter(Boolean).join(' · '):'';
+    const detail=follow&&pending?'Follow-up · '+follow.modes.map(format).join(', '):
+      followup||(stage==='Skill trials'?matches:trials||matches)||'Match and skill checks';
     const pace=running&&n.rate>0?fmt(n.rate,1)+' per second · ':'';
     const decisions=desc('RocketSim decisions',fmt(n.steps),pace+fmt(n.episodes)+' episodes');
     if(number(n.teamSteps))decisions.append(el('small','Includes '+fmt(n.teamSteps)+' coordinated team decisions'));
@@ -1871,8 +1931,8 @@ footer{margin:20px 3px;max-width:1030px}
       desc('PPO generation',fmt(n.generation),fmt(n.updates)+' model updates','violet'),
       decisions,
       desc('Input agreement',number(n.validation)?pc(n.validation,1):'—',fmt(n.heldClips)+' clips held back'),
-      desc(stage+(test?' · Gen '+fmt(test.generation):''),result,
-        drills?'Match checks complete':trials||matches||'Match and skill checks',!test||pending?'':test.passed?'mint':test.approvedModes?.length?'blue':'amber'));
+      desc(stage+(test?' · Gen '+fmt(test.generation):''),result,detail,
+        !test||pending?'':test.passed?'mint':test.approvedModes?.length?'blue':'amber'));
     $('aiNeuralSources').textContent='Norm learns from simulated outcomes using PPO. It has sampled '+
       fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' simulated examples. '+
       (number(n.demonstrated)?'It has collected '+fmt(n.demonstrated)+' successful simulated demonstrations. ':'')+
@@ -1885,14 +1945,14 @@ footer{margin:20px 3px;max-width:1030px}
       aiTable(table,['Mode','Wins','Losses','Draws','Goals for / against'],headToHead.direct.map(row=>
         [format(row.size),fmt(row.wins),fmt(row.losses),fmt(row.draws),fmt(row.goalsFor)+' / '+fmt(row.goalsAgainst)]));
       const progress=headToHead.completed<headToHead.total?' · In progress':'';
-      direct.append(el('h3','Head-to-head · Gen '+fmt(headToHead.generation)+progress),table,
+      const initial=headToHead.approvalVersion===4?' · Initial matches':'';
+      direct.append(el('h3','Head-to-head · Gen '+fmt(headToHead.generation)+initial+progress),table,
         el('small','Challenger results against the baseline for that assessment. The drivers swap colors.'));
     }
     if(n.skills.length)aiTable(skills,['Skill','Successes','Attempts','Rate'],
       n.skills.map(s=>[skillNames[s.name],fmt(s.successes),fmt(s.attempts),pc(s.successes,s.attempts)]));
     else skills.append(el('small','Waiting for skill attempts.'));
-    $('aiNeuralTest').textContent=['Offline test',test&&'Gen '+fmt(test.generation),
-      drills?'Match checks complete':matches,trials].filter(Boolean).join(' · ');
+    $('aiNeuralTest').textContent=['Offline test',test&&'Gen '+fmt(test.generation),matches,trials,followup].filter(Boolean).join(' · ');
     const note=$('aiNeuralMatchNote');
     note.textContent='';
     if(test?.modes.length){
@@ -1905,7 +1965,7 @@ footer{margin:20px 3px;max-width:1030px}
         }));
       modes.firstChild.classList.toggle('paired',paired);
       note.textContent=paired?'The challenger and baseline play the same opponents separately. '+
-        (test.direct?'Progress also counts head-to-head games.':'Progress counts both sets of matches.'):
+        (follow?.total?'The tables show only initial matches.':test.direct?'Progress also counts head-to-head games.':'Progress counts both sets of matches.'):
         'Test totals include both controllers. The table shows the challenger’s matches.';
     }else modes.append(el('small','Each mode qualifies independently after the full assessment.'));
   }

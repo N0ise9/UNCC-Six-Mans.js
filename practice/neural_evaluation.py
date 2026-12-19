@@ -10,6 +10,8 @@ from time import monotonic, sleep
 import psutil
 import torch
 
+import neural_approval
+from neural_approval import RIVALS
 from neural_data import held_scenes
 from neural_model import Agent, NeuralTeam, load_tensors, save_tensors
 from neural_play import ScriptedTeam, frozen_teacher
@@ -19,7 +21,6 @@ from scenes import valid_scene
 
 
 MODES = (1, 2, 3)
-RIVALS = ("aggressive", "defensive")
 # The order is part of the resumable file format. Four games form one
 # comparison: the incumbent on each side, then the candidate on each side.
 SHARED = [(size, style, i, candidate, side)
@@ -85,6 +86,8 @@ def approved_checkpoint(root, size, gen):
             or receipt.get("passed") is not all(c["accepted"] for c in checks)
             or receipt.get("championSha256") != _digest(archive)):
         raise ValueError("Missing or mismatched mode approval")
+    if receipt.get("approvalVersion") == 4:
+        _verify_confirmation(receipt)
     record, policy = _checkpoint(archive)
     if record["generation"] != gen:
         raise ValueError("Mismatched mode generation")
@@ -115,7 +118,8 @@ def _starts(home, generation):
     for size in MODES:
         rows = [row for row in held[size] if valid_scene(row, size)]
         rng = Random(_seed(generation, size, "starts", 0))
-        selected[str(size)] = rng.sample(rows, min(len(rows), MIN_SEEDS // 2))
+        # Reserve later positions for a possible confirmation round.
+        selected[str(size)] = rng.sample(rows, min(len(rows), MIN_SEEDS))
     return selected
 
 
@@ -126,7 +130,7 @@ def _begin(home, root):
     champion = root / "champion.pt"
     if progress.exists():
         state = _read(progress)
-        if (state.get("version") not in (1, 2, 3) or state["testing"] != _digest(testing)
+        if (state.get("version") not in (1, 2, 3, 4) or state["testing"] != _digest(testing)
                 or state["context"] != _digest(context)):
             raise ValueError("Evaluation inputs changed while paused")
         candidate, policy = _checkpoint(testing)
@@ -152,24 +156,60 @@ def _begin(home, root):
             return None
         save_tensors(testing, candidate)
         save_snapshot(context, {"teacher": frozen_teacher(), "starts": _starts(home, generation)})
-        state = {"version": 3, "generation": generation, "testing": _digest(testing), "incumbents": incumbents,
-                 "context": _digest(context), "incumbent": _digest(champion), "games": [], "skills": []}
+        state = {"version": 4, "generation": generation, "testing": _digest(testing), "incumbents": incumbents,
+                 "context": _digest(context), "incumbent": _digest(champion), "games": [], "skills": [],
+                 "extraGames": [], "extraSkills": []}
         save_snapshot(progress, state)
     frozen = _read(context)
     return state, frozen, candidate, policy
 
 
-def _validate(state):
-    games, skills = state["games"], state["skills"]
-    if (type(state["version"]) is not int or state["version"] not in (1, 2, 3)
-            or type(state["generation"]) is not int or state["generation"] < 1
-            or not isinstance(games, list) or len(games) > len(_schedule(state))
+def _validate_rows(games, skills, game_count, skill_count):
+    if (not isinstance(games, list) or len(games) > game_count
             or any(not isinstance(score, list) or len(score) != 2
                    or any(type(n) is not int or not 0 <= n <= 18000 for n in score) for score in games)
-            or not isinstance(skills, list) or len(skills) > len(DRILLS)
+            or not isinstance(skills, list) or len(skills) > skill_count
             or any(type(hit) is not bool for hit in skills)
-            or (skills and len(games) != len(_schedule(state)))):
+            or (skills and len(games) != game_count)):
         raise ValueError("Invalid evaluation progress")
+
+
+def _validate(state):
+    if (type(state["version"]) is not int or state["version"] not in (1, 2, 3, 4)
+            or type(state["generation"]) is not int or state["generation"] < 1):
+        raise ValueError("Invalid evaluation progress")
+    _validate_rows(state["games"], state["skills"], len(_schedule(state)), len(DRILLS))
+    if state["version"] == 4:
+        games, drills = _confirmation(state)
+        _validate_rows(state.get("extraGames"), state.get("extraSkills"), len(games), len(drills))
+
+
+def _followup_counts(checks):
+    modes, total, trials = [], 0, 0
+    for check in checks:
+        extra, tasks = check["extraMatches"], check["retested"]
+        if (extra not in (0, neural_approval.GAMES_PER_MODE) or not isinstance(tasks, list)
+                or tasks != [name for name in SKILLS if name in tasks]):
+            raise ValueError("Invalid confirmation plan")
+        if extra or tasks:
+            modes.append(check["size"])
+        total += extra
+        trials += 2 * MIN_SKILL_TRIALS * len(tasks)
+    return dict(modes=modes, completed=total, total=total, skillTrials=trials, skillTotal=trials)
+
+
+def _verify_confirmation(receipt):
+    checks = receipt["checks"]
+    expected = _followup_counts(checks)
+    if receipt.get("confirmation") != (expected if expected["modes"] else None):
+        raise ValueError("Missing or incomplete confirmation")
+    for check in checks:
+        n = MIN_SEEDS * (2 if check["extraMatches"] else 1)
+        if (sum(check[k] for k in ("better", "worse", "tied")) != n
+                or any(check["opponents"][k]["pairs"] != n for k in (*RIVALS, "direct"))
+                or any(check["skills"][name]["trials"] != MIN_SKILL_TRIALS * (1 + (name in check["retested"]))
+                       for name in SKILLS)):
+            raise ValueError("Incomplete approval evidence")
 
 
 def _report(root, state, gates=None):
@@ -192,6 +232,16 @@ def _report(root, state, gates=None):
         "skillTotal": len(DRILLS), "checks": gates or [],
     }
     legacy = state["version"] == 1
+    if state["version"] == 4:
+        report["approvalVersion"] = 4
+        follow, retests = _confirmation(state)
+        if follow or retests:
+            report["confirmation"] = dict(
+                modes=sorted({task[0] for task in follow + retests}),
+                completed=len(state["extraGames"]), total=len(follow),
+                skillTrials=len(state["extraSkills"]), skillTotal=len(retests))
+        if gates:
+            _verify_confirmation(report)
     if not legacy:
         report["direct"] = list(direct.values())
         report["incumbents"] = state["incumbents"]
@@ -218,23 +268,50 @@ def _report(root, state, gates=None):
     save_snapshot(root / "assessment.json", report)
 
 
-def _gates(state):
-    schedule = _schedule(state)
-    if len(state["games"]) != len(schedule) or len(state["skills"]) != len(DRILLS):
+def _collect(schedule, games, drills, hits, matches, skills):
+    if len(games) != len(schedule) or len(hits) != len(drills):
         raise ValueError("Incomplete assessment")
+    i = 0
+    while i < len(schedule):
+        size, style = schedule[i][:2]
+        count = 2 if style == "direct" else 4
+        delta = [own - other for own, other in games[i:i + count]]
+        if style == "direct":
+            matches[size].setdefault(style, []).append(([-d for d in reversed(delta)], delta))
+        else:
+            matches[size][style].append((delta[:2], delta[2:]))
+        i += count
+    for i in range(0, len(drills), 2):
+        size, skill = drills[i][:2]
+        skills[size][skill].append(hits[i:i + 2])
+
+
+def _base(state):
     matches = {size: {style: [] for style in RIVALS} for size in MODES}
     skills = {size: {skill: [] for skill in SKILLS} for size in MODES}
-    for i in range(0, min(len(schedule), len(SHARED)), 4):
-        size, style = schedule[i][:2]
-        delta = [own - other for own, other in state["games"][i:i + 4]]
-        matches[size][style].append((delta[:2], delta[2:]))
-    for i in range(len(SHARED), len(schedule), 2):
-        size = schedule[i][0]
-        delta = [own - other for own, other in state["games"][i:i + 2]]
-        matches[size].setdefault("direct", []).append(([-d for d in reversed(delta)], delta))
-    for i in range(0, len(DRILLS), 2):
-        size, skill = DRILLS[i][:2]
-        skills[size][skill].append(state["skills"][i:i + 2])
+    _collect(_schedule(state), state["games"], DRILLS, state["skills"], matches, skills)
+    return matches, skills
+
+
+def _confirmation(state):
+    if state["version"] != 4 or len(state["skills"]) != len(DRILLS):
+        return [], []
+    matches, skills = _base(state)
+    # Derive the full, fixed schedule on resume, never from partial retest scores.
+    plan = {n: neural_approval.plan(matches[n], skills[n]) for n in MODES}
+    games = [(n, style, i + MIN_SEEDS, new, side)
+             for n, style, i, new, side in GAMES if plan[n][0]]
+    drills = [(n, name, i + MIN_SKILL_TRIALS, new)
+              for n, name, i, new in DRILLS if name in plan[n][1]]
+    return games, drills
+
+
+def _gates(state):
+    matches, skills = _base(state)
+    if state["version"] == 4:
+        games, drills = _confirmation(state)
+        _collect(games, state["extraGames"], drills, state["extraSkills"], matches, skills)
+        return [dict(size=n, **neural_approval.decide(matches[n], skills[n])) for n in MODES]
     return [dict(size=size, **promotion_gate(matches[size], skills[size], legacy=state["version"] == 1))
             for size in MODES]
 
@@ -292,7 +369,9 @@ def assess(home, stop=lambda: False):
     state, context, candidate, challenger = frozen
     _validate(state)
     games, skills = state["games"], state["skills"]
-    if len(skills) == len(DRILLS):
+    extra_games, extra_drills = _confirmation(state)
+    if (len(skills) == len(DRILLS) and len(state.get("extraGames", [])) == len(extra_games)
+            and len(state.get("extraSkills", [])) == len(extra_drills)):
         _finish(root, state, candidate, stop)
         return True
     champion = root / "champion.pt"
@@ -322,9 +401,8 @@ def assess(home, stop=lambda: False):
         save_snapshot(root / "assessment-progress.json", state)
         _report(root, state)
 
-    _report(root, state)
-    try:
-        for size, style, index, new, side in _schedule(state)[len(games):]:
+    def run_batch(schedule, results, drills, hits):
+        for size, style, index, new, side in schedule[len(results):]:
             if stop():
                 raise InterruptedError
             seed = _seed(generation, size, "match", index)
@@ -333,9 +411,9 @@ def assess(home, stop=lambda: False):
             rival = teams[size][0] if style == "direct" else opponents[style]
             players = (rival, teams[size][new]) if side else (teams[size][new], rival)
             scores = play_match(size, seed, *players, scene=scene, stop=cancelled)
-            games.append([scores[side], scores[1 - side]])
+            results.append([scores[side], scores[1 - side]])
             publish()
-        for size, skill, index, new in DRILLS[len(skills):]:
+        for size, skill, index, new in drills[len(hits):]:
             if stop():
                 raise InterruptedError
             seed = _seed(generation, size, skill, index)
@@ -343,9 +421,16 @@ def assess(home, stop=lambda: False):
             hit = run_skill(size, seed, index % (2 * size), skill, teams[size][new],
                              opponents[rng.choice(RIVALS)], difficulty=rng.uniform(.1, 1.), stop=cancelled,
                              legacy=state["version"] < 3)
-            skills.append(hit)
-            if len(skills) % 8 == 0:
+            hits.append(hit)
+            if len(hits) % 8 == 0:
                 publish()
+
+    _report(root, state)
+    try:
+        run_batch(_schedule(state), games, DRILLS, skills)
+        if state["version"] == 4:
+            extra_games, extra_drills = _confirmation(state)
+            run_batch(extra_games, state["extraGames"], extra_drills, state["extraSkills"])
     except InterruptedError:
         publish()
         raise

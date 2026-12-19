@@ -338,20 +338,10 @@ def _points(pair):
     return sum(1 if d > 0 else .5 if d == 0 else 0 for d in pair)
 
 
-def promotion_gate(matches, skills, *, legacy=False):
-    """Judge one mode on a fixed, independently held-out evaluation batch.
-
-    Each opponent maps to [(incumbent_pair, candidate_pair), ...], with
-    play_pair results aligned by fresh seed index across all opponents.
-    Each skill maps to [(incumbent_success, candidate_success), ...] from
-    the same starts. Use one batch per decision, without interim peeking.
-    """
-    reasons, opponents, drills = [], {}, {}
-    if len(matches) < MIN_OPPONENTS:
-        reasons.append("Too few opponents")
+def paired_matches(matches):
+    """Compare both policies on each start, grouping colors and opponents together."""
+    opponents = {}
     n = min((len(rows) for rows in matches.values()), default=0)
-    if n < (8 if legacy else MIN_SEEDS) or any(len(rows) != n for rows in matches.values()):
-        reasons.append("Incomplete paired matches")
     # Collapse correlated side swaps and repeated opponents to one sign
     # per independent seed. A blowout can't outweigh many narrow losses.
     deltas = [0] * n
@@ -367,18 +357,16 @@ def promotion_gate(matches, skills, *, legacy=False):
                 deltas[i] += current - previous
         opponents[name] = {"pairs": len(rows), "pointsBefore": before, "pointsAfter": after,
                            "goalDiffBefore": before_goals, "goalDiffAfter": after_goals}
-        if after < before or after_goals < before_goals:
-            reasons.append(f"Regression against {name}")
     better = sum(d > 0 for d in deltas)
     worse = sum(d < 0 for d in deltas)
     differences = better + worse
     # Exact one-sided paired sign test, excluding tied seed groups.
     p = sum(comb(differences, i) for i in range(better, differences + 1)) / (1 << differences)
-    # Require a full scheduled batch, not a different result on every
-    # start. Ties still carry no evidence. The exact test needs at least
-    # seven positive differences even when there are no losses.
-    if (legacy and differences < 8) or p > .01 or sum(deltas) <= 0:
-        reasons.append("Insufficient evidence of improvement")
+    return dict(better=better, worse=worse, tied=n - differences, p=p, opponents=opponents)
+
+
+def paired_skills(skills):
+    drills = {}
     for skill in SKILLS:
         rows = skills.get(skill, ())
         before = after = 0
@@ -388,9 +376,31 @@ def promotion_gate(matches, skills, *, legacy=False):
             before += old
             after += new
         drills[skill] = {"trials": len(rows), "before": before, "after": after}
-        if len(rows) < MIN_SKILL_TRIALS:
+    return drills
+
+
+def promotion_gate(matches, skills, *, legacy=False):
+    """Preserve the original rules for resumed v1–3 assessments."""
+    reasons = []
+    if len(matches) < MIN_OPPONENTS:
+        reasons.append("Too few opponents")
+    n = min((len(rows) for rows in matches.values()), default=0)
+    if n < (8 if legacy else MIN_SEEDS) or any(len(rows) != n for rows in matches.values()):
+        reasons.append("Incomplete paired matches")
+    stats = paired_matches(matches)
+    for name, row in stats["opponents"].items():
+        if row["pointsAfter"] < row["pointsBefore"] or row["goalDiffAfter"] < row["goalDiffBefore"]:
+            reasons.append(f"Regression against {name}")
+    # Require a full scheduled batch, not a different result on every
+    # start. Ties still carry no evidence. The exact test needs at least
+    # seven positive differences even when there are no losses.
+    if ((legacy and stats["better"] + stats["worse"] < 8) or stats["p"] > .01
+            or sum(r["pointsAfter"] - r["pointsBefore"] for r in stats["opponents"].values()) <= 0):
+        reasons.append("Insufficient evidence of improvement")
+    drills = paired_skills(skills)
+    for skill, row in drills.items():
+        if row["trials"] < MIN_SKILL_TRIALS:
             reasons.append(f"Too few {skill} trials")
-        elif after < before:
+        elif row["after"] < row["before"]:
             reasons.append(f"Regression in {skill}")
-    return {"accepted": not reasons, "reasons": reasons, "better": better, "worse": worse,
-            "tied": n - differences, "p": p, "opponents": opponents, "skills": drills}
+    return dict(stats, accepted=not reasons, reasons=reasons, skills=drills)

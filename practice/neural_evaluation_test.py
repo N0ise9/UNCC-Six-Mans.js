@@ -111,6 +111,67 @@ class AssessmentTests(TestCase):
             evaluation.assess(self.home)
         self.assertFalse(self.champion.exists())
 
+    def test_confirmation_freezes_mode_and_repeats_only_failed_skill_on_fresh_starts(self):
+        self.record(52)
+        state, *_ = evaluation._begin(self.home, self.root)
+        self.assertEqual(state["version"], 4)
+        # Only doubles improves. Eleven of sixteen start groups favor the
+        # candidate and a three-miss drop in recovery needs a second look.
+        for size, style, i, _, _ in evaluation.GAMES:
+            state["games"].append(([1, 0] if i < 11 else [0, 1])
+                                  if size == 2 and style == "direct" else [0, 0])
+        state["skills"] = [not (size == 2 and skill == "recovery" and new and i < 3)
+                           for size, skill, i, new in evaluation.DRILLS]
+        save_snapshot(self.progress, state)
+        schedule, drills = evaluation._confirmation(state)
+        self.assertEqual((len(schedule), len(drills)), (160, 64))
+        self.assertEqual({g[2] for g in schedule}, set(range(16, 32)))
+        self.assertEqual({d[2] for d in drills}, set(range(32, 64)))
+        with self.assertRaises(ValueError):
+            evaluation._gates(state)
+        with self.assertRaises(InterruptedError):
+            evaluation.assess(self.home, lambda: self.games.call_count == 7)
+        progress = self.report()["confirmation"]
+        self.assertEqual(progress, dict(modes=[2], completed=7, total=160, skillTrials=0, skillTotal=64))
+        self.assertFalse(self.report()["checks"])
+        self.assertFalse(evaluation.mode_champions(self.root))
+        self.record(89)
+        with self.assertRaises(InterruptedError):
+            evaluation.assess(self.home, lambda: self.skills.call_count == 3)
+        self.assertEqual(self.report()["confirmation"]["skillTrials"], 3)
+        self.assertFalse(evaluation.mode_champions(self.root))
+        self.assertTrue(evaluation.assess(self.home))
+        report = self.report()
+        self.assertEqual(report["generation"], 52)
+        self.assertEqual(report["approvedModes"], [2])
+        self.assertEqual(report["checks"][1]["retested"], ["recovery"])
+        self.assertEqual(report["checks"][1]["tolerated"], ["recovery"])
+        self.assertEqual(report["checks"][1]["skills"]["recovery"]["trials"], 64)
+        self.assertEqual([c.args[1] for c in self.games.call_args_list],
+                         [evaluation._seed(52, 2, "match", i) for _, _, i, _, _ in schedule])
+        self.assertEqual([c.args[1] for c in self.skills.call_args_list],
+                         [evaluation._seed(52, 2, "recovery", i) for _, _, i, _ in drills])
+        self.assertEqual(evaluation.approved_checkpoint(self.root, 2, 52)[0]["generation"], 52)
+        report["confirmation"]["completed"] -= 1
+        with self.assertRaises(ValueError):
+            evaluation._verify_confirmation(report)
+
+    def test_legacy_v3_finishes_strictly_even_with_one_missed_drill(self):
+        self.record(65)
+        state, *_ = evaluation._begin(self.home, self.root)
+        state["version"] = 3
+        del state["extraGames"], state["extraSkills"]
+        state["games"] = [[int(new), 0] for _, _, _, new, _ in evaluation.GAMES]
+        state["skills"] = [True] * len(evaluation.DRILLS)
+        state["skills"][1] = False
+        save_snapshot(self.progress, state)
+        self.assertTrue(evaluation.assess(self.home))
+        self.assertEqual(self.report()["approvedModes"], [2, 3])
+        self.assertIn("Regression in ground", self.report()["checks"][0]["reasons"])
+        self.assertNotIn("confirmation", self.report())
+        self.games.assert_not_called()
+        self.skills.assert_not_called()
+
     def test_prior_champion_is_the_baseline_and_is_never_overwritten_on_tie(self):
         champion = self.record(2)
         save_tensors(self.champion, champion)

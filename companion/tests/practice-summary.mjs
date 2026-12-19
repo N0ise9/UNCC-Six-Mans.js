@@ -586,6 +586,71 @@ test("invalid neural snapshots and incomplete tests cannot claim a passing chall
     assert.equal(sample(invalid), null);
 });
 
+test("confirmation counters and mode verdicts stay separate, including while another generation is tested", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(assessment) {
+    write("neural/status.json", { version: 1, pid: 82, ...neuralReport, assessment });
+    return practiceReader(root, () => true)().neural;
+  }
+  const base = { ...neuralReport.assessment, completed: 480, total: 480, skillTrials: 1152, skillTotal: 1152,
+    direct: neuralReport.assessment.modes, passed: false, approvedModes: [2] };
+  const checks = [1, 2, 3].map(size => ({
+    size, accepted: size === 2, better: 9, worse: 2, tied: 5, p: 0.03271484375,
+    reasons: size === 2 ? [] : ["Regression in ground", "Insufficient evidence of improvement", "secret"],
+    opponents: "secret", skills: { ground: { trials: 32, before: 15, after: 14 } },
+  }));
+  const legacy = sample({ ...base, checks }).assessment;
+  assert.equal(legacy.approvalVersion, undefined);
+  assert.equal(legacy.checks[1].accepted, true);
+  assert.equal(legacy.checks[1].retested, undefined);
+  assert.equal(JSON.stringify(legacy).includes("secret"), false);
+  const confirmation = { modes: [1, 2], completed: 160, total: 160, skillTrials: 64, skillTotal: 64 };
+  const done = { ...base, approvalVersion: 4, confirmation: { ...confirmation, private: "secret" },
+    checks: checks.map(check => ({ ...check, extraMatches: check.size === 2 ? 160 : 0,
+      ...(check.size === 2 && { better: 20, worse: 4, tied: 8, p: 0.001,
+        opponents: { aggressive: { pairs: 32, pointsBefore: 52.5, pointsAfter: 56 },
+          defensive: { pairs: 32, pointsBefore: 41, pointsAfter: 45 },
+          direct: { pairs: 32, pointsBefore: 28, pointsAfter: 36 }, private: "secret" } }),
+      retested: check.size === 1 ? ["ground", "secret"] : [],
+      tolerated: check.size === 2 ? ["ground", "secret"] : [],
+      ...(check.size === 1 && { skills: { ground: { trials: 64, before: 31, after: 24 } } }),
+    })) };
+  const result = sample(done).assessment;
+  assert.deepEqual(result.confirmation, confirmation);
+  assert.deepEqual(result.checks[0].retested, ["ground"]);
+  assert.deepEqual(result.checks[1].tolerated, ["ground"]);
+  assert.equal(result.checks[1].extraMatches, 160);
+  assert.equal(result.checks[1].better, 20);
+  assert.equal(result.checks[1].pointsBefore, 121.5);
+  assert.equal(result.checks[1].pointsAfter, 137);
+  assert.equal(result.checks[0].pointsBefore, undefined);
+  assert.ok(result.checks[0].reasons.includes("Regression in ground"));
+  assert.equal(JSON.stringify(result).includes("secret"), false);
+  assert.equal(sample({ ...done, confirmation: undefined }).assessment, null);
+  assert.equal(sample({ ...done, confirmation: undefined,
+    checks: done.checks.map(row => ({ ...row, extraMatches: 0, retested: [] })) }).assessment.checks.length, 3);
+  write("neural/last-result.json", { ...done, generation: 8 });
+  assert.deepEqual(sample(null).previous.checks, result.checks);
+  for (const counters of [{ completed: 94, skillTrials: 0 }, { completed: 0, total: 0, skillTrials: 24 },
+    { completed: 78, skillTrials: 0, skillTotal: 0 }]) {
+    const ongoing = sample({ ...done, confirmation: { ...confirmation, ...counters } });
+    assert.equal(ongoing.assessment.passed, null);
+    assert.equal(ongoing.assessment.approvedModes, undefined);
+    assert.equal(ongoing.assessment.checks, undefined);
+    assert.deepEqual(ongoing.assessment.confirmation, { ...confirmation, ...counters });
+    assert.equal(ongoing.previous.generation, 8);
+    assert.equal(ongoing.previous.approvalVersion, 4);
+    assert.deepEqual(ongoing.previous.checks, result.checks);
+    assert.equal(ongoing.lastSkills.skills[0].trials, 128);
+  }
+  for (const invalid of [{ completed: 161 }, { skillTrials: -1 }, { modes: [1, 1] }, { modes: ["secret"] },
+    { modes: [2] }, { completed: 320, total: 320 }])
+    assert.equal(sample({ ...done, confirmation: { ...confirmation, ...invalid } }).assessment, null);
+  for (const invalid of [{ accepted: true }, { p: 2 }, { extraMatches: -1 }, { size: 2 }, { retested: null }])
+    assert.equal(sample({ ...done, checks: [{ ...done.checks[0], ...invalid }, ...done.checks.slice(1)] }).assessment, null);
+});
+
 test("the last completed skill assessment retains paired counts across modes and training revisions", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
