@@ -15,6 +15,7 @@ import neural_ground
 import neural_joint
 import neural_league
 import neural_pressure
+import neural_races
 import neural_sequences
 import neural_tactics
 import neural_transfer
@@ -262,6 +263,7 @@ class _Seat:
         self.carry_until = -1
         self.control_budget = self.waste_budget = .18
         self.challenge = None
+        self.race_target = None
         self.assessed_escape = False
 
     def advance(self, frame, terminal, role, command=None):
@@ -404,6 +406,11 @@ class Arena:
             # teams, match observations and scoring. No required technique.
             self.opening = neural_transfer.opening(self, levels)
             self.length = 15 * 8
+        elif self.transfer and self.lane == "situations" and .54 <= roll < .63:
+            slot = self.team + 2 * rng.randrange(self.size)
+            neural_races.reset(self.sim, self.size, slot, rng, high=rng.random() < .55)
+            self.opening = "race"
+            self.length = 15 * 7
         elif self.lane == "situations" and .8 <= roll < .9:
             neural_contested.attack(self.sim, self.size, self.slot, rng)
             self.length = 15 * 6
@@ -514,12 +521,19 @@ class Arena:
             return teachers
         scripted = None
         for i, (seat, frame) in enumerate(zip(self.learners, before, strict=True)):
+            seat.race_target = None
             if frame.me.demolished:
                 continue
             target = kickoff_target(frame, seat.start, frame.time - seat.start.time) if frame.kickoff else None
             if target is None:
                 if not frame.me.grounded:
                     continue
+                if self.moves and roles[i] == "first" and seat.lane is None and not frame.kickoff:
+                    race = neural_races.advice(frame)
+                    if race is not None:
+                        seat.race_target = race
+                        teachers[i] = labels(race)
+                        continue
                 if scripted is None:
                     scripted = self.teacher(before, self.first_target)
                     self.first_target = False
@@ -635,6 +649,26 @@ class Arena:
         before = [seat.frame for seat in self.learners]
         roles = [seat.role for seat in self.learners]
         teachers = self._targets(before, roles)
+        if self.match:
+            # Report sampled actions separately from simulated demonstrations.
+            # These are decision frames, never extra rewards or drill wins.
+            key = f"race_{self.size}_"
+            for seat, cmd in zip(self.learners, commands, strict=True):
+                frame = seat.frame
+                if frame.kickoff or frame.me.demolished:
+                    continue
+                self.stats[key + "decisions"] += 1
+                self.stats[key + "fuel"] += int(frame.me.boost > 0)
+                self.stats[key + "boosting"] += int(cmd.boost and frame.me.boost > 0)
+                if hypot(*frame.me.vel) > 2000 and self.sim._cars[seat.slot].get_state().is_supersonic:
+                    self.stats[key + "supersonic"] += 1
+                if seat.race_target:
+                    if seat.race_target.get("jump"):
+                        self.stats[key + "takeoffs"] += 1
+                        self.stats[key + "jumped"] += int(cmd.jump)
+                    elif seat.race_target.get("boost"):
+                        self.stats[key + "runUps"] += 1
+                        self.stats[key + "accelerated"] += int(cmd.boost)
         controls = [None] * (2 * self.size)
         for seat, command in zip(self.learners, commands, strict=True):
             controls[seat.slot] = command

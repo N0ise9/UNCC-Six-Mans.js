@@ -134,6 +134,24 @@ In each mode, 15% of starts on the situation fields mix in plays such as a risin
 
 The same section compares the candidate with and without instructions on 120 fixed pairs across six skills in doubles and standard. Aerial and wall tests start on the floor. The evaluation worker checks at startup and after full evaluations, with at least 1,000 generations between reports. These fixtures stay out of training and qualification. To compare a candidate with a saved export, run `practice/.local/test311/Scripts/python.exe practice/neural_transfer_probe.py --skills aerial wall joint_pass powerslide ground_dribble air_dribble --pairs 10` and append `--previous` followed by the older `.npz` path.
 
+### First touches and acceleration
+
+Training revision 15 adds loose-ball races to another 9% of situation starts. The training coach compares predicted intercepts for both teams, allows space for an airborne teammate and looks for a powered takeoff or an early run-up. It leaves the controls to the neural network. Short examples include the approach to a bounce, earlier inputs, and decisions to hold back. Jumping, spending boost and reaching supersonic speed earn no points by themselves.
+
+In a close ground race the first car can earn the same once-per-play bonus as a high challenge. It has to close the gap, arrive within the original forecast window and make the first useful touch. An opposing touch, a double commit, danger to the home net or a stalled follow-through can cancel the bonus. On short rolling approaches, the coach teaches acceleration with the wheels down.
+
+The instructor also tries alternate routes from identical starts. A high challenge must beat staying on the ground. An accelerated ground run must beat throttle alone. A speed flip, wavedash or linked pair of ground dashes must yield a stable landing and a measurable lead over ordinary driving with the available boost. Each accepted route needs a clean, productive first touch. The trainer records these examples under `quality.races[].lessons` in its status file. The adjacent `match` counts describe sampled decisions in full simulation games, excluding kickoffs. Multiple decisions can occur during one race.
+
+Run the following checks from the repository root. Each reads a frozen export without affecting training or qualification. Supply `--export` with the path to a saved model for comparisons.
+
+```text
+practice/.local/neural311/Scripts/python.exe practice/neural_race_probe.py
+practice/.local/neural311/Scripts/python.exe practice/neural_race_probe.py --rolling --pairs 48
+practice/.local/neural311/Scripts/python.exe practice/neural_race_probe.py --acceleration
+```
+
+The first check pairs open races with already-beaten and teammate-led starts. The second watches continuous self-play after two seconds of buildup. Models can create different opportunities from the same starting positions, so compare rates and sample sizes together. The last check counts a verified maneuver separately from winning a first touch or reaching supersonic speed.
+
 ### Core practice and examples
 
 Kickoff practice assigns the taker by spawn distance with a team-relative tie break. Other cars trail or defend. It rehearses the initial steering, boost, jump, release and forward flip. A successful example also has to keep the ball forward through the initial reply. The challenger gets no scripted kickoff override when tested or playing.

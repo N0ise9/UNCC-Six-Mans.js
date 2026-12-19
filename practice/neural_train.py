@@ -45,7 +45,7 @@ from run import exclusive
 from scenes import load_scenes
 
 
-TRAINING_REVISION = 14
+TRAINING_REVISION = 15
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -212,6 +212,7 @@ class Trainer:
                                  demonstrations=self.examples.metrics() if self.examples else None,
                                  joint=neural_joint.report(c), plays=neural_sequences.report(c),
                                  transfer=neural_transfer.report(c), practiceCheck=self.practice_check,
+                                 races=Choices.report(c),
                                  curriculum=neural_curriculum.report(c),
                                  panel=self.panel)
         save_snapshot(self.root / "status.json", status)
@@ -262,6 +263,7 @@ class Trainer:
 
     def rehearse(self):
         self.examples.set_form(self.counts)
+        self.choices.practice(self.rng, self.counts)
         if self.counts["generation"] % 4 == 1:
             self.choices.compare(self.rng, self.counts)
         initial = self.counts["calibrated"] != CALIBRATION_REVISION
@@ -446,6 +448,7 @@ class Trainer:
         train_start = perf_counter()
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
+        self.choices.observe(rollout)
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
                                    examples=self.examples, library=self.library, replay_metrics=self.counts,

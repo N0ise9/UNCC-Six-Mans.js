@@ -1,10 +1,11 @@
 """Fade practice instructions, then learn from independent recoveries of failed starts."""
-from math import dist
+from math import dist, hypot
 
 import neural_curriculum
 import neural_drills
 import neural_entries
 import neural_freestyle
+import neural_races
 from neural_features import CHANNELS, labels
 from neural_trials import reset_skill
 
@@ -145,11 +146,42 @@ class Moves:
         self.touched = [False] * size
         self.pending = None
         self.confirmed = None
+        self.race = None
         self.useful = False
+
+    def sprint(self, tick, before, after, roles, rival, goal, contacts):
+        """Remember the first contested approach until *any* car makes contact."""
+        if self.useful or self.pending:
+            self.race = None
+            return None
+        if self.race is None and "first" in roles:
+            i = roles.index("first")
+            frame = before[i]
+            race = neural_races.read(frame)
+            if (race and not race.high and .65 <= race.time <= 2.35
+                    and race.rival <= race.time + .48 and frame.ball[2] < 170):
+                self.race = i, tick, frame.me.pos, min(race.time + .2, race.rival + .07)
+        if self.race is None:
+            return None
+        i, start, pos, limit = self.race
+        frame = after[i]
+        elapsed = (tick - start + 1) / 15
+        if (rival or goal < 0 or frame.kickoff or frame.me.demolished or roles[i] != "first"
+                or elapsed > limit):
+            self.race = None
+        elif contacts or goal:
+            self.race = None
+            car = frame.me
+            if (contacts == 1 and frame.touched and car.grounded and car.pos[2] < 50
+                    and dist(pos, car.pos) > 700 and hypot(*car.vel) > 1450
+                    and (car.pos[1] - pos[1]) * car.direction > 250):
+                return i, start
+        return None
 
     def step(self, tick, before, after, commands, roles, rival, goal, rewards, stats, threat):
         contacts = sum(f.touched for f in after)
         d = after[0].me.direction
+        sprint = self.sprint(tick, before, after, roles, rival, goal, contacts)
         # Wait for the consequence and cancel on a turnover or newly exposed net.
         if self.pending:
             seat, launch, sent, origin = self.pending
@@ -185,12 +217,15 @@ class Moves:
                 self.kind[i] = "wall" if on_wall else "air"
                 if self.match:
                     stats[self.key + self.kind[i] + "Starts"] += 1
-            if (not self.kind[i] or self.touched[i] or not frame.touched or
-                    not (on_wall if self.kind[i] == "wall" else in_air)):
+            ground = sprint and sprint[0] == i
+            high = (self.kind[i] and not self.touched[i] and frame.touched and
+                    (on_wall if self.kind[i] == "wall" else in_air))
+            if not ground and not high:
                 continue
-            self.touched[i] = True
-            if self.match:
-                stats[self.key + self.kind[i] + "Touches"] += 1
+            if high:
+                self.touched[i] = True
+                if self.match:
+                    stats[self.key + self.kind[i] + "Touches"] += 1
             # Pay at most once per play. A successful clear from the last
             # defender also counts, but avoid teaching a double commit.
             if (not self.useful and not self.pending and not rival and contacts == 1
@@ -201,4 +236,5 @@ class Moves:
                     rewards[i] += .09
                     self.useful = True
                 elif not goal:
-                    self.pending = i, max(1, self.start[i] - 4, tick - 35), tick, frame.ball
+                    start = sprint[1] if ground else self.start[i] - 4
+                    self.pending = i, max(1, start, tick - 35), tick, frame.ball
