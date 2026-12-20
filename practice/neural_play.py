@@ -398,6 +398,10 @@ class Arena:
             self.sim.reset("kickoff")
             self.match = True
             self.length = 15 * 300
+        elif self.lane == "situations" and roll < .12 and levels.get("save_focus") and self._save_start():
+            self.opening = "reachable_save"
+            self.length = 15 * 7
+            self.stats[f"focus_{self.size}_save_starts"] += 1
         elif self.lane == "situations" and roll < .15:
             neural_contested.reset(self.sim, self.size, self.slot, rng)
             self.length = 15 * 5
@@ -464,6 +468,13 @@ class Arena:
         if self.transfer and not self.match and not practicing:
             self.clock = rng.uniform(16., 300.)
         self.new_play(self.joint)
+
+    def _save_start(self):
+        # Experimental opening only; ordinary rewards, teammate behavior and
+        # qualification are unchanged. A rejected setup falls back normally.
+        from neural_save_focus import reset
+        slot = self.team + 2 * self.rng.randrange(self.size)
+        return reset(self.sim, self.size, slot, self.rng)
 
     def new_play(self, joint=None, *, after_goal=False):
         self.joint = joint
