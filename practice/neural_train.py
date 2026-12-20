@@ -47,7 +47,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 17
+TRAINING_REVISION = 18
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -180,7 +180,7 @@ class Trainer:
         if self.counts["revision"] != TRAINING_REVISION:
             self.counts["revision"] = TRAINING_REVISION
             self.counts["revision_start"] = self.counts["generation"] + 1
-        self.examples = Examples(root=self.root)
+        self.examples = Examples(root=self.root, retained_team_passes=True)
         self.choices = Choices()
         self.seeded = False
         self.data = ReplayData(home / "neural-replays.json")
@@ -424,6 +424,7 @@ class Trainer:
         levels.update(neural_sequences.levels(self.counts))
         levels["curriculum"] = neural_curriculum.plan(self.counts)
         levels["transfer"] = neural_transfer.plan(self.counts)
+        levels["retained_team_passes"] = True
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
         examples, searches = None, 0

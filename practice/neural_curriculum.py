@@ -179,6 +179,10 @@ class Cycle:
                     if rng.random() < .3:
                         difficulty = rng.uniform(0., 1.)
                 code = seed * 10001 + round(difficulty * 10000)
+        # Team passing belongs in joint play, where the recipient must make
+        # a useful follow-up. Preserve the solo wall-bank drill.
+        if name == "pass_play" and size > 1 and levels.get("retained_team_passes"):
+            name = "ground_dribble"
         self.key, self.code, self.name = _key(name, size), code, name
         self.retry = retry is not None
         self.track = bool(priorities) and not self.retry and not self.review and self.fresh % 4 == 2

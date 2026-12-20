@@ -427,7 +427,8 @@ class Arena:
         elif self.lane == "situations" and .8 <= roll < .9:
             neural_contested.attack(self.sim, self.size, self.slot, rng)
             self.length = 15 * 6
-        elif self.lane == "situations" and self.size > 1 and (.71 <= roll < .8 or .9 <= roll < .96):
+        elif self.lane == "situations" and self.size > 1 and (
+                .71 <= roll < .8 or .9 <= roll < (.99 if levels.get("retained_team_passes") else .96)):
             # Every teammate acts with the same frozen learning policy. Use
             # the actual receiving car at completion, never a scripted touch.
             self.sender = rng.randrange(self.size)

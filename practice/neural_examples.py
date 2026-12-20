@@ -135,7 +135,8 @@ def _timing_windows(bank):
 
 class Examples:
     """Keep a bounded ring of verified controls from independent practice starts."""
-    def __init__(self, seed=None, capacity=8192, *, root=None):
+    def __init__(self, seed=None, capacity=8192, *, root=None, retained_team_passes=False):
+        self.retained_team_passes = retained_team_passes
         self.rng = Random(seed)
         self.arenas = {n: Simulation(self.rng.getrandbits(63), n) for n in (1, 2, 3)}
         self.x = np.empty((capacity, INPUTS), dtype=np.float32)
@@ -155,6 +156,17 @@ class Examples:
         if self.file:
             try:
                 self.specialists, self.setups = archive.load(self.file)
+                if self.retained_team_passes:
+                    for bank in (self.specialists, self.setups):
+                        if "pass_play" not in bank:
+                            continue
+                        old = bank["pass_play"]
+                        kept = [(x, y) for x, y in old if np.all(x[:, 4] == 0.)]
+                        self.dirty |= len(kept) != len(old)
+                        if kept:
+                            bank["pass_play"] = kept
+                        else:
+                            del bank["pass_play"]
             except FileNotFoundError:
                 pass
             except (OSError, ValueError):
@@ -386,7 +398,12 @@ class Examples:
 
     def _propose(self, name, team_only, setup):
         rng = self.rng
-        size = rng.randrange(2 if team_only else 1, 4)
+        if name == "pass_play" and self.retained_team_passes:
+            if team_only:
+                return self.passing(rng.randrange(2, 4))
+            size = 1
+        else:
+            size = rng.randrange(2 if team_only else 1, 4)
         seat = rng.randrange(2 * size)
         sim = self.arenas[size]
         module = neural_drills.MODULES[name]
