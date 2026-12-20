@@ -11,7 +11,7 @@ from arena import Controls
 from neural_data import _scenes, _snapshot
 from neural_model import load_tensors
 from neural_play import Arena, frozen_teacher, ScriptedTeam
-from neural_pro_replay import extract, KINDS
+from neural_pro_replay import extract, KINDS, SOURCES
 from neural_rollouts import arrays
 from neural_watch import Driver
 
@@ -32,16 +32,17 @@ def run(weights, cases, mode, seed, style, idle):
 def measure(weights, by_mode):
     rows = []
     for mode, cases in by_mode.items():
-        for kind in KINDS:
-            starts = [c for c in cases if c.kind == kind]
-            for style in ("aggressive", "defensive"):
-                totals = Counter()
-                for i, case in enumerate(starts):
-                    for label, idle in (("policy", False), ("idleActor", True)):
-                        stage, success = run(weights, case, mode, i, style, idle)
-                        totals[label+"Stage"] += stage
-                        totals[label+"Completed"] += success
-                rows.append(dict(mode=mode, kind=kind, rival=style, starts=len(starts), **totals))
+        for source in SOURCES:
+            for kind in KINDS:
+                starts = [c for c in cases if c.kind == kind and c.scene["source"] == source]
+                for style in ("aggressive", "defensive"):
+                    totals = Counter()
+                    for i, case in enumerate(starts):
+                        for label, idle in (("policy", False), ("idleActor", True)):
+                            stage, success = run(weights, case, mode, i, style, idle)
+                            totals[label+"Stage"] += stage
+                            totals[label+"Completed"] += success
+                    rows.append(dict(mode=mode, source=source, kind=kind, rival=style, starts=len(starts), **totals))
     return rows
 
 

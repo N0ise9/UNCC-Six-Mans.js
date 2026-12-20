@@ -826,9 +826,10 @@ class Arena:
                       self.pro.streak >= 4 and not self.pro.lost and not goal else 0.) if done else 0.
             if done:
                 key = f"pro_{self.size}_{self.pro.case.kind}_"
-                self.stats[key + "attempts"] += 1
-                self.stats[key + "stage"] += int(self.pro.stage)
-                self.stats[key + "completed"] += int(self.succeeded)
+                for prefix in (key, key + self.pro.case.scene["source"] + "_"):
+                    self.stats[prefix + "attempts"] += 1
+                    self.stats[prefix + "stage"] += int(self.pro.stage)
+                    self.stats[prefix + "completed"] += int(self.succeeded)
         if done:
             if self.opposition and not self.buildup and not self.opening and (self.match or goal):
                 neural_league.record(self.stats, self.size, self.opposition,

@@ -1,4 +1,4 @@
-"""Outcome-matched, uncued practice from split, anonymous pro replay windows."""
+"""Outcome-matched practice from anonymous pro and Supersonic Legend replay windows."""
 from dataclasses import dataclass
 from math import dist, hypot
 
@@ -6,6 +6,7 @@ from math import dist, hypot
 LOOK = 7
 HORIZON = 24
 KINDS = ("contest", "recovery")
+SOURCES = ("pro", "ssl")
 MIN_STARTS = 4
 
 
@@ -90,7 +91,7 @@ def extract(clips, validate, *, limit=96, one_match=False):
     seen = set()
     kinds = set()
     for clip in clips:
-        if not isinstance(clip,dict) or clip.get("source") != "pro":
+        if not isinstance(clip,dict) or clip.get("source") not in SOURCES:
             continue
         scenes = validate(clip)
         if not scenes:
@@ -120,12 +121,23 @@ def extract(clips, validate, *, limit=96, one_match=False):
     return result
 
 
+def remember(previous, fresh, limit=48):
+    """Keep earlier good starts when the rotating clip cache drops them."""
+    buckets = {}
+    for case in (*previous, *fresh):
+        pool = buckets.setdefault((case.kind, case.scene["source"]), [])
+        if case not in pool:
+            pool.append(case)
+            del pool[:-limit]
+    return tuple(case for pool in buckets.values() for case in pool)
+
+
 def ready(cached, streamed):
     """Never train on a bucket with only one or two replay setups."""
     groups = {kind: [] for kind in KINDS}
     keys = set()
     for case in (*cached, *streamed):
-        key = str(case.scene)
+        key = str({k: v for k, v in case.scene.items() if k != "source"})
         if key not in keys:
             groups[case.kind].append(case)
             keys.add(key)

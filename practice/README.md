@@ -269,7 +269,8 @@ Checkpoints are written atomically under `%LOCALAPPDATA%\Norm Practice`. If this
 ### Pro replay outcome chains
 
 Some situation rollouts start just before a contested first touch or defensive recovery
-in a verified pro replay. The extractor uses consecutive physical samples and rejects
+in a verified pro or all-Supersonic Legend (SSL) replay. The extractor uses consecutive
+physical samples and rejects
 ambiguous impacts, missing follow-through, and passive landings. The original trajectory
 is evidence for selecting a start, not a ghost driver or a prediction shown to Norm.
 Both teams react in RocketSim. A contested touch alone earns nothing: Norm must make a
@@ -280,9 +281,10 @@ is counted as success. The terminal reward is bounded and separate from match sh
 which is unchanged for other lanes. No specific flip, aerial or button sequence is required.
 
 The trainer uses the existing whole-match training split. A bounded pool grows as
-verified pro examples arrive from the replay stream, at most one per kind from a match.
+verified pro and SSL examples arrive from the replay stream, at most one per kind from
+a match. Useful starts from the rotating cache also remain available in memory.
 A bucket needs at least four distinct starts before it displaces regular situations. On these starts the trainer reports attempts,
-first stages and complete chains separately. Evaluate uncued transfer independently with
+first stages and complete chains separately, with counts by source. Evaluate uncued transfer with
 `neural_pro_replay_probe.py --clips <frozen-split-file> --checkpoint <checkpoint.pt>`.
 Use the same frozen snapshot and opponents for comparisons. It reads only held-out clips
 and runs the policy and an idle-actor control on the same starts. A zero-start row is

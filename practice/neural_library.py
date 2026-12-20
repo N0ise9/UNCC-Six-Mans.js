@@ -13,7 +13,7 @@ import psutil
 import torch
 
 from neural_data import REPLAY_WEIGHTS, _compile, _scenes
-from neural_pro_replay import KINDS, extract
+from neural_pro_replay import KINDS, SOURCES, extract
 
 
 def fresh_pass(number=1):
@@ -44,7 +44,7 @@ def compile_record(record):
                 order = np.random.default_rng(cursor["seen"]).permutation(len(rows[0]))
                 rows = tuple(column[order] for column in rows)
             record.update(source=source, data=rows)
-            if kind == "train" and source == "pro":
+            if kind == "train" and source in SOURCES:
                 record["pro_cases"] = extract(clips, _scenes, one_match=True)[clips[0]["size"]]
     return record
 
@@ -105,11 +105,13 @@ class Library:
         self.offset = 0
         self.ending = False
         self.positions = np.empty(0, dtype=np.int64)
-        self.pro = {(size, kind): deque(maxlen=48) for size in (1, 2, 3) for kind in KINDS}
+        self.pro = {(size, kind, source): deque(maxlen=48)
+                    for size in (1, 2, 3) for kind in KINDS for source in SOURCES}
         self.pro_version = 0
 
     def pro_starts(self):
-        return {size: tuple(case for kind in KINDS for case in self.pro[size, kind])
+        return {size: tuple(case for kind in KINDS for source in SOURCES
+                            for case in self.pro[size, kind, source])
                 for size in (1, 2, 3)}
 
     @property
@@ -199,7 +201,7 @@ class Library:
             raise ValueError("Unknown library record")
         if kind == "train":
             for case in record.pop("pro_cases", ()):
-                pool = self.pro[len(case.scene["cars"])//2, case.kind]
+                pool = self.pro[len(case.scene["cars"])//2, case.kind, case.scene["source"]]
                 if case not in pool:
                     pool.append(case)
                     self.pro_version += 1

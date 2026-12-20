@@ -3,7 +3,7 @@ from math import sqrt
 from random import Random
 
 from arena import Car, Controls, Frame
-from neural_pro_replay import Case, HORIZON, Outcome, extract, ready
+from neural_pro_replay import Case, HORIZON, Outcome, extract, ready, remember
 from neural_play import Arena, frozen_teacher
 
 def snapshot(me=(0,-550,17), ball=(0,0,105), velocity=(0,300,0), enemy=(690,0,17), size=1):
@@ -36,7 +36,17 @@ class ProReplayTests(TestCase):
         self.assertEqual([c.kind for c in extract([data,data], lambda c:c["frames"])[1]], ["contest"])
         lost = good[:-2] + [snapshot(me=(0,-740,17),enemy=(150,0,17))]*2
         self.assertFalse(extract([dict(data,frames=lost)], lambda c:c["frames"])[1])
-        self.assertFalse(extract([dict(data,source="ssl")], lambda c:c["frames"])[1])
+        ssl = dict(data,source="ssl", frames=[dict(s,source="ssl") for s in good])
+        self.assertEqual(extract([ssl],lambda c:c["frames"])[1][0].scene["source"],"ssl")
+        self.assertFalse(extract([dict(data,source="elite")], lambda c:c["frames"])[1])
+
+    def test_keeps_per_source_coverage_across_cache_rotation_without_duplicate_geometry(self):
+        pro = tuple(Case(snapshot(me=(x,-550,17)),0,"contest") for x in range(3))
+        repeated = Case(dict(pro[0].scene, source="ssl"),0,"contest")
+        ssl = Case(dict(snapshot(me=(48,-550,17)), source="ssl"),0,"contest")
+        self.assertEqual(remember(pro, (), limit=2),pro[-2:])
+        self.assertEqual(ready(pro, (repeated,)),{})
+        self.assertEqual(ready(pro,(repeated,ssl))["contest"],(*pro,ssl))
 
     def test_pro_touch_needs_an_active_continuation_and_no_turnover(self):
         case = Case(snapshot(),0,"contest")
@@ -79,15 +89,18 @@ class ProReplayTests(TestCase):
         scene = snapshot(me=(0,-245,17), ball=(0,0,93), velocity=(0,250,0), enemy=(850,250,17))
         scene["cars"][0].update(q=[0.,0.,sqrt(.5),sqrt(.5)],v=[0.,650.,0.])
         weights = frozen_teacher() | {"league":[]}
-        for cutoff in (5,HORIZON):
-            env = Arena(1,Random(42),lane="situations")
-            env.reset(weights,[],[],{},pro_case=Case(scene,0,"contest"))
-            for i in range(HORIZON):
-                reward,done,_ = env.act(Controls(throttle=float(i < cutoff)))
-                if done: break
-            self.assertTrue(env.pro.stage)
-            self.assertEqual(env.succeeded, cutoff == HORIZON)
-            self.assertEqual(reward, float(cutoff == HORIZON))
+        for source in ("pro", "ssl"):
+            for cutoff in (5,HORIZON):
+                env = Arena(1,Random(42),lane="situations")
+                env.reset(weights,[],[],{},pro_case=Case(dict(scene,source=source),0,"contest"))
+                for i in range(HORIZON):
+                    reward,done,_ = env.act(Controls(throttle=float(i < cutoff)))
+                    if done: break
+                self.assertTrue(env.pro.stage)
+                self.assertEqual(env.succeeded, cutoff == HORIZON)
+                self.assertEqual(reward, float(cutoff == HORIZON))
+                self.assertEqual(env.stats[f"pro_1_contest_{source}_attempts"],1)
+                self.assertEqual(env.stats[f"pro_1_contest_{source}_completed"],int(env.succeeded))
 
     def test_recorded_recovery_requires_getting_back_into_the_play(self):
         start=snapshot(me=(350,-1800,260),ball=(200,-1600,110),velocity=(0,-980,0),enemy=(300,-1000,17))

@@ -44,10 +44,10 @@ from policy import HOME, save_snapshot
 from run import exclusive
 from scenes import load_scenes
 from neural_data import _scenes, _snapshot
-from neural_pro_replay import extract, KINDS, ready
+from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 16
+TRAINING_REVISION = 17
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -222,6 +222,15 @@ class Trainer:
                                             | {"starts": len(getattr(self, "scenes", {}).get("pro", {})
                                                              .get(size, {}).get(kind, ()))}
                                             for size in (1, 2, 3) for kind in KINDS},
+                                 replayChainSources={
+                                     source: {f"{size}_{kind}": {
+                                         k: c[f"pro_{size}_{kind}_{source}_{k}"]
+                                         for k in ("attempts", "stage", "completed")}
+                                         | {"starts": sum(case.scene["source"] == source for case in
+                                                  getattr(self, "scenes", {}).get("pro", {})
+                                                  .get(size, {}).get(kind, ()))}
+                                         for size in (1, 2, 3) for kind in KINDS}
+                                     for source in SOURCES},
                                  curriculum=neural_curriculum.report(c),
                                  panel=self.panel)
         save_snapshot(self.root / "status.json", status)
@@ -386,7 +395,8 @@ class Trainer:
             if replay:
                 self.pro_stamp, data = replay
                 # The existing sampler partitions whole games; never use check clips here.
-                self.pro_sample = extract(data["train"], _scenes)
+                self.pro_sample = {size: remember(self.pro_sample.get(size, ()), cases)
+                                   for size, cases in extract(data["train"], _scenes).items()}
                 self.pro_version = -1
         if self.library is not None and self.library.pro_version != self.pro_version:
             self.pro_version = self.library.pro_version
