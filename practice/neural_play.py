@@ -23,6 +23,7 @@ import neural_sequences
 import neural_tactics
 import neural_transfer
 from neural_branches import Review
+from neural_cover import Cover
 from neural_pursuit import Pursuit
 from neural_variation import vary
 from arena import Controls
@@ -31,11 +32,12 @@ from driver import Driver
 from neural_coordination import (clear_lane, outlet, owns_ball, recovered_pad, recovery_pad,
                                  rotate_to, support_lane)
 from neural_features import CHANNELS, History, labels, pass_role
-from neural_intercept import HORIZON, intercepts
+from neural_intercept import intercepts
+from neural_position import priority as challenge_priority
 from neural_kickoff import kickoff_priority, kickoff_target
 from neural_outcomes import FollowUp, under_pressure
 from neural_trials import CoreAttempt
-from policy import MATCH, PROMOTED, Model, Policy, arrival
+from policy import MATCH, PROMOTED, Model, Policy
 from replay_prior import ReplayBook
 from simulation import Simulation
 from skills import fit
@@ -207,8 +209,7 @@ def rotation(frames):
             hit = intercepts(frame)[frame.me.id]
         # Beyond the forecast horizon the normal approach estimate still
         # gives a stable order. A clean carry beats a teammate cutting in.
-        eta = hit.time if hit.time < HORIZON else HORIZON + arrival(frame.me, frame)
-        return not owns_ball(frame), eta, frame.me.id
+        return challenge_priority(frame, frame.me, hit)
 
     first = min(live, key=priority)
     roles[first] = "first"
@@ -371,6 +372,7 @@ class Arena:
         self.match_focus = False
         self.review = None
         self.pursuit = None
+        self.cover = None
         self.clock = None
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
@@ -397,9 +399,11 @@ class Arena:
             if self.review is None:
                 self.review = Review()
                 self.pursuit = Pursuit()
+                self.cover = Cover() if self.size > 1 else None
         else:
             self.review = None
             self.pursuit = None
+            self.cover = None
         self.second_touch = False
         self.clock = None
         self.retry_actions = self.opening = None
@@ -422,6 +426,20 @@ class Arena:
             self.sparring.pending = None
             self.slot = self.team
             self.length = 15 * 7
+        elif levels.get("gameplay") and self.lane == "situations" and pro_case is None:
+            # Only take the opening geometry. Every car decides what happens
+            # next, with the regular match rules, even on a professional play.
+            if pro_cases and (not scenes or roll < .40):
+                case = rng.choice(rng.choice(tuple(pro_cases.values())))
+                self.sim.reset_scene(case.scene)
+                self.stats["gameplay_replays"] += 1
+            elif scenes:
+                self.sim.reset_scene(rng.choice(scenes))
+                self.stats["gameplay_replays"] += 1
+            else:
+                self.sim.reset(rng.choice(("attack", "defend", "midfield")))
+                self.stats["gameplay_fallback"] += 1
+            self.length = 15 * rng.randint(9, 16)
         elif pro_case is not None or (self.lane == "situations" and pro_cases and .63 <= roll < .71):
             # The pro's future and inputs are never part of the observation.
             case = pro_case if pro_case is not None else rng.choice(rng.choice(tuple(pro_cases.values())))
@@ -528,6 +546,8 @@ class Arena:
         if self.review:
             self.review.pending = False
             self.pursuit.pending = False
+            if self.cover:
+                self.cover.reset()
         self.joint = joint
         self.passing = neural_joint.Pass(joint) if joint else None
         self.attack = (neural_sequences.Attack(self.size)
@@ -634,7 +654,16 @@ class Arena:
                         teachers[i] = labels(outlet_run)
                         continue
                 if self.learner_count > 1 or seat.lane is not None:
-                    target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
+                    tactic = self.teacher.drivers[frame.me.id].action
+                    if (roles[i] == "first" and seat.lane is None and tactic in ("support", "shadow", "cover")
+                            and not frame.kickoff and not threat(frame, -frame.me.direction)):
+                        self.stats["position_reads"] += 1
+                        lead = neural_races.free_intercept(frame)
+                        if lead is not None:
+                            teachers[i] = labels(lead)
+                            self.stats["position_redirects"] += 1
+                            continue
+                    target = guidance(frame, roles[i], target, tactic, seat.lane)
                 if (self.match_focus and self.attack is not None and target is not None
                         and seat.lane is not None and roles[i] in ("second", "last") and frame.me.boost < 24):
                     route = recovery_pad(frame, seat.lane)
@@ -778,12 +807,17 @@ class Arena:
                 self.review.begin(self.sim, seat, self.stats)
                 if not self.review.pending:
                     self.pursuit.begin(self.sim, seat, self.stats)
+        cover = self.cover if not self.joint and not self.pro else None
+        if cover:
+            cover.begin(self.sim, self.learners)
         goal = self.sim.step_neural(*controls)
         self.ticks += 1
         done = self.ticks >= self.length or (goal and not self.match)
         if self.review:
             self.review.observe(self.sim, controls, done or goal, self.stats, threat)
             self.pursuit.observe(self.sim, controls, done or goal, self.stats, threat)
+        if cover:
+            cover.observe(self.sim, controls, self.team, goal, self.stats)
         after = [self.read(seat.slot) for seat in self.learners]
         if self.exercise:
             drill_reward, success = self.drill.step(self.sim, before[0], after[0], commands[0], done)

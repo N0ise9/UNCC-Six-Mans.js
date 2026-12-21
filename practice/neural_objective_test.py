@@ -25,13 +25,14 @@ class ObjectiveTests(TestCase):
         sim.reset("midfield")
         frame = sim.neural_frame(0)
         ordinary = History().observe(frame)
-        np.testing.assert_array_equal(ordinary[V4_WIDTH:], 0.)
+        np.testing.assert_array_equal(ordinary[V4_WIDTH:V5_WIDTH], 0.)
         goals = set()
         for name in (*SKILLS, "receive_pass", "support_pass"):
             row = History(name).observe(frame)
             np.testing.assert_array_equal(row[:V4_WIDTH], ordinary[:V4_WIDTH])
-            self.assertEqual(tuple(np.flatnonzero(row[V4_WIDTH:]) + V4_WIDTH), OBJECTIVES[name])
-            goals.add(row[V4_WIDTH:].tobytes())
+            np.testing.assert_array_equal(row[V5_WIDTH:], ordinary[V5_WIDTH:])
+            self.assertEqual(tuple(np.flatnonzero(row[V4_WIDTH:V5_WIDTH]) + V4_WIDTH), OBJECTIVES[name])
+            goals.add(row[V4_WIDTH:V5_WIDTH].tobytes())
         self.assertEqual(len(goals), len(SKILLS) + 2)
 
     def test_watch_and_trainer_receive_the_same_objective_across_decisions(self):

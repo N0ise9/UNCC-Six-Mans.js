@@ -16,13 +16,15 @@ from neural_save_lessons import SaveLessons
 
 
 class MatchLessons:
-    def __init__(self):
+    def __init__(self, *, gameplay=False):
+        self.gameplay = gameplay
         self.air = AirLessons()
         self.loft = HighAir()
         self.retained = deque(maxlen=96)
         self.ground = GroundLessons()
         self.saves = SaveLessons()
         self.pursuit = Races()
+        self.cover = Races()
         self.refuel = RefuelLessons()
         self.paths = deque(maxlen=128)
 
@@ -89,6 +91,10 @@ class MatchLessons:
         return inputs, targets
 
     def sample(self, batches, rng, actor):
+        if self.gameplay:
+            return (("pursuit", 4, self.pursuit.sample(4 * batches, rng)),
+                    ("position", 6, self.cover.sample(6 * batches, rng)),
+                    ("branch", 4, self.branches(4 * batches, rng, actor)))
         keep = self.rehearsal(4 * batches, rng)
         # A faster return is only useful if we still defend. Pair new
         # approach labels with the learner's successful low saves.
@@ -97,6 +103,7 @@ class MatchLessons:
                 ("keep", 4, keep),
                 ("loft", 4, self.loft.sample(4 * batches, rng) if keep is not None else None),
                 ("ground", 4, self.ground.sample(4 * batches, rng)),
+                ("position", 4, self.cover.sample(4 * batches, rng)),
                 ("pursuit", 4, self.pursuit.sample(4 * batches, rng) if lower is not None else None),
                 ("refuel", 4, self.refuel.sample(4 * batches, rng) if lower is not None else None),
                 ("save_keep", 4, lower),

@@ -138,7 +138,13 @@ function fixture(before, after, fastRevision) {
               heldCorrect: 15, heldControls: 20, eligible: 266709,
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
+            ...([10, 17].includes(revision) && { focus: { gameplay: true, matches: 6, situations: 6,
+              drills: 0, replayStarts: 241, fallbackStarts: 13 } }),
+            ...(revision === 16 && { focus: { gameplay: false, matches: 4, situations: 4,
+              drills: 4, replayStarts: 0, fallbackStarts: 0 } }),
             ...(revision === 14 && { sparring: { enabled: false, failures: 2, rows: [] } }),
+            ...(revision === 17 && { positioning: { reads: 130, redirects: 9, conceded: 21, retried: 12,
+              rescued: 5, early: 3, frames: 69, used: 123 } }),
             ...(revision === 15 && { pace: {
               pursuit: { cases: 0, attempts: 0, verified: 0, powered: 0, frames: 0, used: 0 },
               refuel: { attempts: 0, student: 0, verified: 0, big: 0, frames: 0, used: 0 } } }),
@@ -589,6 +595,8 @@ async function verify(firstVisit) {
       await until(() => byId("aiTeams").textContent.includes("6 active cars"), "Live team sizes did not refresh");
       check(byId("aiNeuralDetails").open && byId("aiNeuralStatus").textContent.includes("Paused"),
         "Lost mobile trainer details or pause state");
+      check(visible("aiPracticeFocus") && byId("aiPracticeFocus").textContent.includes("Last reported focus · Match play") &&
+        byId("aiDrillSummary").textContent.includes("Paused"), "Paused trainer presented live fields or lost the last focus");
       check(byId("aiDrills").open && byId("aiDrillMode").value === "3" &&
         byId("aiDrillGroup").value === "Movement and possession" && drillRow() === "Ball control|80%|5|36%",
         "Practice refresh lost the mode or retained stale drill results");
@@ -626,6 +634,8 @@ async function verify(firstVisit) {
       check(byId("aiNeuralLive").textContent.includes("No active neural model") &&
         byId("aiNeuralHandoff").textContent.includes("next kickoff"), "Bridge without an active model missed handoff guidance");
       check(!visible("aiNeuralPrevious"), "Stale preceding assessment");
+      check(!visible("aiPracticeFocus") && !byId("aiPracticeFocus").children.length,
+        "Older reports should clear the previous field allocation");
       check(!visible("aiNeuralDirect") && !byId("aiNeuralDirect").children.length, "Stale direct games in a legacy report");
       check(!visible("aiNeuralMovement") && !byId("aiNeuralMovement").children.length, "Stale movement forecast in a legacy report");
       check(byId("aiStatus").textContent === "Latest simulation loaded", "Mobile model receipt missing");
@@ -692,6 +702,9 @@ async function verify(firstVisit) {
         byId("aiNeuralApproved").textContent.includes("3v3 · No approval"), "Legacy trainer still shown");
       const quality = byId("aiQualityGrid");
       byId("aiQuality").open = true;
+      check(byId("aiPracticeFocus").textContent.includes("Training focus · Mixed practice") &&
+        !byId("aiDrillSummary").textContent.includes("Paused") && !byId("aiQualityGuide").textContent.includes("past practice"),
+        "Mixed training inherited a drill pause");
       check(quality.textContent.includes("17 / 39") && quality.textContent.includes("3 verified solutions needed no boost"),
         "Match lesson counts missing");
       check(visible("aiQuality") && byId("aiQualitySummary").textContent.includes("12 / 18 new presses matched") &&
@@ -700,7 +713,7 @@ async function verify(firstVisit) {
         !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with") &&
         !quality.textContent.includes("High aerials") && !quality.textContent.includes("High aerial setup") &&
         !quality.textContent.includes("Nexto") && !quality.textContent.includes("High saves") &&
-        !quality.textContent.includes("Ground races and boost"),
+        !quality.textContent.includes("Ground races and boost") && !quality.textContent.includes("Team positioning"),
         "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
       check(!quality.textContent.includes("Corrections from simulated plays"), "Global lesson counts shown for a single mode");
@@ -720,6 +733,13 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 17;
       await until(() => byId("aiNeuralLive").textContent.includes("LAN preview 3v3 · Gen 15"), "Missing LAN preview");
+      const focus = byId("aiPracticeFocus").textContent;
+      check(visible("aiPracticeFocus") && focus.includes("Training focus · Match play") &&
+        focus.includes("Simulation fieldsFull matches 6Short situations 6Isolated drills 0") &&
+        focus.includes("241 started from replays · 13 started without a replay available") &&
+        focus.includes("Isolated drill counters are paused") && byId("aiQualityGuide").textContent.includes("past practice") &&
+        byId("aiDrillSummary").textContent.includes("Paused · 3v3") && byId("aiDrillRows").textContent.includes("6 / 8"),
+        "Gameplay focus lost filtered drill totals, the pause notice or replay coverage");
       check(!visible("aiApprovals") && !byId("aiApprovalRows").children.length, "Stale decisions in a legacy report");
       check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
         byId("aiQualitySummary").textContent.includes("2v2 · 24 / 60 solved without cues"), "Lost quality mode on refresh");
@@ -741,7 +761,7 @@ async function verify(firstVisit) {
       const sparring = mode => qualityCard("Practice against Nexto · " + mode);
       check(sparring("2v2").includes("Completed4Wins / draws / losses1 / 1 / 2Goals for / against5 / 12") &&
         sparring("2v2").includes("Advanced / tried8 / 20Goals for / against2 / 4Held / retried4 / 7") &&
-        !updated.includes("High saves") && !updated.includes("Ground races and boost"),
+        !updated.includes("High saves") && !updated.includes("Ground races and boost") && !updated.includes("Team positioning"),
         "Match results mixed with short situations or all-mode drills");
       check(transfer("2v2").includes("Aerials2 / 825%Side walls2 / 540%") &&
         transfer("2v2").includes("Useful plays from mixed starts3 / 6") &&
@@ -778,6 +798,11 @@ async function verify(firstVisit) {
       change("aiQualityMode", "0");
       const aerials = qualityCard("High aerials · All modes");
       const corrections = qualityCard("Corrections from simulated plays · All modes");
+      const positioning = qualityCard("Team positioning · All modes");
+      check(positioning.includes("First-man decisions checked130Earlier challenges suggested9") &&
+        positioning.includes("Goals against reviewed21Last-defender retries12Verified corrections5") &&
+        positioning.includes("Started before the final touch3Frames from corrections69Training uses123"),
+        "Team positioning should separate advice, verified corrections and repeated training uses");
       const pace = qualityCard("Ground races and boost · All modes");
       check(pace.includes("Boost routes solved unaided6 / 15 · 40%") &&
         pace.includes("Ground races reviewed24Lost races retried9") &&

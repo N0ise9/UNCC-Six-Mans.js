@@ -60,6 +60,42 @@ class CurriculumTests(TestCase):
                 self.assertCountEqual(counts, self.lanes)
                 self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
 
+    def test_gameplay_splits_each_mode_worker_and_total_evenly_including_small_fields(self):
+        def balanced(row):
+            self.assertTrue(set(row) <= {"matches", "situations"})
+            self.assertLessEqual(abs(row.count("matches") - row.count("situations")), 1)
+
+        for fields in range(1, 33):
+            for workers in range(1, min(12, fields) + 1):
+                with self.subTest(fields=fields, workers=workers):
+                    groups = partition(fields, workers)
+                    lanes = curriculum(groups, gameplay=True)
+                    self.assertEqual(lanes, curriculum(groups, gameplay=True))
+                    modes = {1: [], 2: [], 3: []}
+                    for group, row in zip(groups, lanes, strict=True):
+                        balanced(row)
+                        for size, lane in zip(group, row, strict=True):
+                            modes[size].append(lane)
+                    for row in modes.values():
+                        balanced(row)
+                    balanced([lane for row in lanes for lane in row])
+
+    def test_gameplay_six_workers_keep_four_seats_and_one_of_each_lane(self):
+        fields = Rollouts(12, 6, "cuda", gameplay=True)
+        self.addCleanup(fields.close)
+        for group, row in zip(fields.groups, fields.lanes, strict=True):
+            self.assertEqual(sum(group), 4)
+            self.assertCountEqual(row, ["matches", "situations"])
+        self.assertEqual(Counter((n, lane) for group, row in zip(fields.groups, fields.lanes)
+                                 for n, lane in zip(group, row)),
+                         Counter({(n, lane): 2 for n in (1, 2, 3) for lane in ("matches", "situations")}))
+
+    def test_small_gameplay_rollout_trains_every_teammate(self):
+        fields = Rollouts(3, 1, gameplay=True)
+        self.addCleanup(fields.close)
+        self.assertEqual([arena.learner_count for arena in fields.local.arenas], [1, 2, 3])
+        self.assertEqual([arena.lane for arena in fields.local.arenas], fields.lanes[0])
+
     @patch("neural_rollouts.multiprocessing.get_context")
     @patch("neural_rollouts.Arena")
     def test_local_and_remote_workers_receive_distinct_assignments(self, arena, context):

@@ -537,6 +537,19 @@ function qualityRows(rows, key, labels, fields, check, details = () => ({})) {
   return result;
 }
 
+function trainingFocus(data) {
+  const fields = qualityTotals(data, ["matches", "situations", "drills", "replayStarts", "fallbackStarts"]);
+  if (fields && typeof data.gameplay === "boolean" && (!data.gameplay || fields.drills === 0))
+    return { gameplay: data.gameplay, ...fields };
+}
+
+function positioningReport(data) {
+  const p = qualityTotals(data, ["reads", "redirects", "conceded", "retried", "rescued", "early", "frames", "used"]);
+  if (p && p.redirects <= p.reads && p.retried <= p.conceded && p.rescued <= p.retried &&
+      p.early <= p.rescued && p.frames >= p.rescued && (!p.frames || p.rescued) && (!p.used || p.frames))
+    return p;
+}
+
 function paceReport(data) {
   if (!record(data)) return;
   const pursuit = qualityTotals(data.pursuit, ["cases", "attempts", "verified", "powered", "frames", "used"]);
@@ -729,6 +742,8 @@ function neural(data) {
   const lessons = matchLessons(data.matchLessons);
   const sparring = sparringReport(data.sparring);
   const pace = paceReport(data.pace);
+  const positioning = positioningReport(data.positioning);
+  const focus = trainingFocus(data.focus);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
@@ -751,6 +766,8 @@ function neural(data) {
     ...(lessons && { matchLessons: lessons }),
     ...(sparring && { sparring }),
     ...(pace && { pace }),
+    ...(positioning && { positioning }),
+    ...(focus && { focus }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

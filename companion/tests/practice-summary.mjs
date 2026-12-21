@@ -651,6 +651,41 @@ test("confirmation counters and mode verdicts stay separate, including while ano
     assert.equal(sample({ ...done, checks: [{ ...done.checks[0], ...invalid }, ...done.checks.slice(1)] }).assessment, null);
 });
 
+test("training focus publishes only field counts and replay start totals, with no inferred pauses", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(focus) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, focus });
+    return practiceReader(root, () => true)().neural.focus;
+  }
+  const gameplay = { gameplay: true, matches: 6, situations: 6, drills: 0, replayStarts: 241, fallbackStarts: 13 };
+  assert.deepEqual(sample({ ...gameplay, replays: ["private"], paths: ["hidden"] }), gameplay);
+  const mixed = { ...gameplay, gameplay: false, matches: 4, situations: 4, drills: 4 };
+  assert.deepEqual(sample(mixed), mixed);
+  for (const bad of [undefined, null, [mixed]]) assert.equal(sample(bad), undefined);
+  for (const bad of [{ gameplay: 1 }, { matches: -1 }, { situations: 1.3 }, { drills: 2 },
+    { replayStarts: "private" }, { fallbackStarts: undefined }])
+    assert.equal(sample({ ...gameplay, ...bad }), undefined);
+});
+
+test("team positioning separates challenge guidance from verified defensive retries", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(positioning) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, positioning });
+    return practiceReader(root, () => true)().neural.positioning;
+  }
+  const stats = { reads: 130, redirects: 9, conceded: 21, retried: 12, rescued: 5, early: 3, frames: 69, used: 123 };
+  assert.deepEqual(sample({ ...stats, snapshot: "private", weights: [1] }), stats);
+  const idle = { ...stats, rescued: 0, early: 0, frames: 0, used: 0 };
+  assert.deepEqual(sample(idle), idle);
+  for (const bad of [undefined, null, [stats], { ...idle, used: 1 }, { ...idle, frames: 1 }])
+    assert.equal(sample(bad), undefined);
+  for (const bad of [{ reads: 8 }, { redirects: "private" }, { conceded: 11 }, { retried: 4 },
+    { rescued: 2 }, { early: -1 }, { frames: 4 }, { used: 0.5 }, { used: undefined }])
+    assert.equal(sample({ ...stats, ...bad }), undefined);
+});
+
 test("ground race and boost training publish only consistent lifetime counts", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

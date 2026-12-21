@@ -166,6 +166,52 @@ def save_tensors(path: Path, data):
         temp.unlink(missing_ok=True)
 
 
+def _upgrade(record, version):
+    """Widen both time slices in every learned copy and corresponding Adam moment."""
+    # The original agent has 14 parameters in a single Adam group. v6
+    # appended four memory parameters and v7 only widened the first layer.
+    legacy = version < 6
+    optimizer = record.get("optimizer")
+    if optimizer is not None:
+        groups = optimizer.get("param_groups") if isinstance(optimizer, dict) else None
+        count = 14 if legacy else 14 + len(CONTEXT_SHAPES)
+        if (not isinstance(groups, list) or len(groups) != 1 or not isinstance(groups[0], dict)
+                or groups[0].get("params") != list(range(count)) or not isinstance(optimizer.get("state"), dict)):
+            raise ValueError("Unexpected legacy Adam layout")
+
+    copies = [record["agent"]]
+    if "playing" in record:
+        record["playing"] = dict(record["playing"])
+        copies.append(record["playing"])
+    positions = {"trunk.0.weight": 0, "actor.weight": 8, "future.weight": 12, "future.bias": 13}
+    current = projection_shapes(VERSION)
+    for key, shape in projection_shapes(version).items():
+        if shape != current[key]:
+            for weights in copies:
+                weights[key] = torch.from_numpy(expand_projection(key, weights[key].numpy(), version))
+        if optimizer is None:
+            continue
+        state = optimizer["state"].get(positions[key], {})
+        for name in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
+            if name in state:
+                moment = state[name]
+                if not isinstance(moment, torch.Tensor) or moment.shape != shape:
+                    raise ValueError("Invalid legacy Adam projection")
+                if shape != current[key]:
+                    state[name] = torch.from_numpy(expand_projection(key, moment.numpy(), version))
+    if legacy:
+        # Zero residual for pre-memory agents only. Do not reset the trained
+        # v6 memory or its moments, including the separate playing average.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(645)
+            context = Context().state_dict()
+        for weights in copies:
+            weights.update(("context." + k, v.clone()) for k, v in context.items())
+        if optimizer is not None:
+            groups[0]["params"].extend(range(14, 14 + len(CONTEXT_SHAPES)))
+    record["version"] = VERSION
+
+
 def load_tensors(path: Path):
     if not 0 < path.stat().st_size < 32_000_000:
         raise ValueError("Invalid neural checkpoint size")
@@ -178,46 +224,24 @@ def load_tensors(path: Path):
         layer = weights.get(key) if isinstance(weights, dict) else None
         if not isinstance(layer, torch.Tensor) or layer.shape != shape:
             raise ValueError("Invalid neural projection")
-    if version != VERSION:
-        # Previous formats used a single Adam group in Agent.parameters() order.
-        # Positions are fixed by the historical format, not by which
-        # parameters happened to receive their first gradient first.
-        optimizer = record.get("optimizer")
-        positions = {"trunk.0.weight": 0, "actor.weight": 8, "future.weight": 12, "future.bias": 13}
-        for key, position in positions.items():
-            weights[key] = torch.from_numpy(expand_projection(key, weights[key].numpy(), version))
-            if optimizer is None:
-                continue
-            index = optimizer["param_groups"][0]["params"][position]
-            state = optimizer["state"].get(index, {})
-            for name in ("exp_avg", "exp_avg_sq", "max_exp_avg_sq"):
-                if name in state:
-                    state[name] = torch.from_numpy(expand_projection(key, state[name].numpy(), version))
-        # The four new layers are appended in parameter order. The residual
-        # starts at zero so archived controllers produce the same decisions.
+    if version < 6:
         if set(weights).intersection(CONTEXT_SHAPES):
             raise ValueError("Unexpected context layers in legacy checkpoint")
-        with torch.random.fork_rng(devices=[]):
-            torch.random.default_generator.manual_seed(645)
-            weights.update(("context." + k, v) for k, v in Context().state_dict().items())
-        if optimizer is not None:
-            params = optimizer["param_groups"][0]["params"]
-            if params != list(range(14)):
-                raise ValueError("Unexpected legacy Adam layout")
-            params.extend(range(len(params), len(params) + len(CONTEXT_SHAPES)))
-        record["version"] = VERSION
-    for key, shape in CONTEXT_SHAPES.items():
-        if not isinstance(weights.get(key), torch.Tensor) or weights[key].shape != shape:
-            raise ValueError("Invalid context projection")
+    else:
+        for key, shape in CONTEXT_SHAPES.items():
+            if not isinstance(weights.get(key), torch.Tensor) or weights[key].shape != shape:
+                raise ValueError("Invalid context projection")
     for t in weights.values():
-        if not torch.isfinite(t).all():
+        if not isinstance(t, torch.Tensor) or not torch.isfinite(t).all():
             raise ValueError("Invalid learned weights")
     if "playing" in record:
         playing = record["playing"]
-        if (not isinstance(playing, dict) or playing.keys() != weights.keys()
+        if (not isinstance(playing, dict) or "prior" not in playing or playing.keys() != weights.keys()
                 or any(not isinstance(t, torch.Tensor) or t.shape != weights[k].shape
                        or t.dtype != weights[k].dtype or not torch.isfinite(t).all()
                        for k, t in playing.items())
                 or not torch.equal(playing["prior"], weights["prior"])):
             raise ValueError("Invalid playing average")
+    if version != VERSION:
+        _upgrade(record, version)
     return record

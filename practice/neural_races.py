@@ -66,6 +66,16 @@ def drive(frame, burn=True):
     return Controls(throttle=1., steer=float((error > .07) - (error < -.07)), boost=boost)
 
 
+def free_intercept(frame):
+    """A static-distance teacher may yield even when this car has a clear lead."""
+    race = read(frame)
+    if (not race or race.time < .38 or race.time > 1.6 or race.mate < race.time + .30
+            or race.rival < race.time + .38 or intercepts(frame)[frame.me.id].point[2] > 165):
+        return None
+    # Leave boost, jumping and the eventual touch open on uncontested balls.
+    return dict(throttle=1., steer=drive(frame, False).steer, handbrake=False)
+
+
 def advice(frame):
     """Sparse imitation targets only. The learner still plays the whole transition."""
     race = read(frame)

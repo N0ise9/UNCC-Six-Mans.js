@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 
 from neural_drills import SPECIALISTS, neural_freestyle
-from neural_features import INPUTS, VERSION
+from neural_features import INPUTS, V6_WIDTH, VERSION, WIDTH
 from policy import publish_checkpoint
 
 
@@ -68,10 +68,14 @@ def load(path, *, paired=False):
     with path.open("rb") as f:
         data = f.read(info.st_size + 1)
     end = len(data) - 32
-    if (not data.startswith(_PAIRED if paired else _SIGNATURE) or len(data) != info.st_size
+    signature = _PAIRED if paired else _SIGNATURE
+    # Earlier verified plays have no route observations. Keep the physical
+    # sequence and both temporal slices intact without guessing old routes.
+    previous = _HEADER.pack(signature[:8], 6, 2*V6_WIDTH)
+    if (not data.startswith((signature, previous)) or len(data) != info.st_size
             or sha256(memoryview(data)[:end]).digest() != data[end:]):
         raise ValueError("Incompatible or incomplete sequence archive")
-    columns = INPUTS
+    columns = 2*V6_WIDTH if data.startswith(previous) else INPUTS
     banks = ({}, {})
     offset = len(_SIGNATURE)
     while offset < end:
@@ -95,7 +99,13 @@ def load(path, *, paired=False):
             raise ValueError("Invalid sequence data")
         if paired and not np.all(x[:, 4] == (int(name[0]) - 1) / 2):
             raise ValueError("Inconsistent team size")
-        banks[kind].setdefault(name, []).append((x.copy(), actions.astype(np.int64)))
+        if columns != INPUTS:
+            expanded = np.zeros((ticks, 2, WIDTH), np.float32)
+            expanded[:, :, :V6_WIDTH] = x.reshape(ticks, 2, V6_WIDTH)
+            x = expanded.reshape(ticks, INPUTS)
+        else:
+            x = x.copy()
+        banks[kind].setdefault(name, []).append((x, actions.astype(np.int64)))
     if paired and any(len(banks[0].get(k, ())) != len(banks[1].get(k, ())) for k in _PLAYS):
         raise ValueError("Missing teammate path")
     return banks

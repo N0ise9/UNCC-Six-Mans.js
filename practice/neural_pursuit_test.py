@@ -100,10 +100,11 @@ class PursuitTests(TestCase):
         self.assertIsNone(bank.pursuit.sample(32, Random(2)))
         for i in range(8):
             self.play(self.start(i%2, 3690+i*20, 1650+i*10, fuel=0))
-        aerial, paths = fields.take_lessons()
+        aerial, paths, cover = fields.take_lessons()
+        self.assertFalse(cover)
         self.assertFalse(aerial)
         self.assertEqual(len(paths), 8)
-        self.assertEqual(fields.take_lessons(), ([], []))
+        self.assertEqual(fields.take_lessons(), ([], [], []))
         bank.pursuit.paths.extend(paths)
         x, y = bank.pursuit.sample(192, Random(1))
         self.assertEqual(x.shape, (192, INPUTS))

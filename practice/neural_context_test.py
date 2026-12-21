@@ -68,7 +68,7 @@ class ContextTests(TestCase):
         seat.track_match((*roster[:2], (3, 1)), 3., False)
         self.assertFalse(seat.memory.match.players)
         seat.step(state(3.))
-        self.assertFalse(seat.history[1][V5_WIDTH:WIDTH].any())
+        self.assertFalse(seat.history[1][V5_WIDTH:PLAYERS.stop].any())
         seat.track_match(roster, 4., True)
         self.assertFalse(seat.memory.match.players)
         team([state()], True)

@@ -51,7 +51,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 23
+TRAINING_REVISION = 24
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -145,6 +145,8 @@ class Trainer:
     def __init__(self, home, device, stop, fields=12, horizon=128, workers=1):
         self.home = home
         self.root = home / "neural"
+        self.gameplay = (self.root / "gameplay-only").is_file()
+        self.layout = {}
         self.device, self.stop, self.horizon = device, stop, horizon
         self.rng = Random()
         self.valid_rng = Random(7418)
@@ -184,7 +186,7 @@ class Trainer:
                 raise ValueError("Invalid neural training checkpoint")
         self.playing = neural_stability.PlayingPolicy(self.agent, saved, self.root)
         self.repairs = Repairs()
-        self.lessons = neural_match_lessons.MatchLessons()
+        self.lessons = neural_match_lessons.MatchLessons(gameplay=self.gameplay)
         self.set_rate()
         mechanics_revision(self.counts)
         if self.counts["revision"] != TRAINING_REVISION:
@@ -197,7 +199,10 @@ class Trainer:
         if library_state or (home / "bot-home.txt").is_file():
             self.library = Library(home, library_state)
         self.context = None
-        self.rollouts = Rollouts(fields, workers, device)
+        self.rollouts = Rollouts(fields, workers, device, gameplay=self.gameplay)
+        lanes = Counter(lane for group in self.rollouts.lanes for lane in group)
+        self.layout = dict(gameplay=self.gameplay, matches=lanes["matches"], situations=lanes["situations"],
+                           drills=fields-lanes["matches"]-lanes["situations"])
         self.publish("warming")
 
     def set_rate(self):
@@ -215,6 +220,9 @@ class Trainer:
                       sparring=neural_competition.report(c, self.sparring is not None),
                       matchLessons=neural_match_lessons.report(c),
                       pace=neural_match_lessons.pace_report(c),
+                      focus=dict(self.layout, replayStarts=c["gameplay_replays"], fallbackStarts=c["gameplay_fallback"]),
+                      positioning={k: c["position_"+k] for k in
+                                   ("reads", "redirects", "conceded", "retried", "rescued", "early", "frames", "used")},
                       stability=dict(learningRate=neural_stability.rate(c["generation"]),
                                      matchTemperature=neural_stability.MATCH_TEMPERATURE,
                                      halfLife=neural_stability.HALF_LIFE,
@@ -415,7 +423,8 @@ class Trainer:
         if self.context is None or gen % 10 == 0:
             labels, opponents = historical(self.root, self.rng)
             self.context = frozen_teacher() | {"league": labels}, opponents
-        self.rehearse()
+        if not self.gameplay:
+            self.rehearse()
         file = self.home / "replay-scenes.json"
         stamp = file.stat().st_mtime_ns if file.exists() else 0
         if self.stamp != stamp:
@@ -458,6 +467,7 @@ class Trainer:
         levels["retained_team_passes"] = True
         levels["match_focus"] = True
         levels["match_review"] = True
+        levels["gameplay"] = self.gameplay
         levels["sparring"] = self.sparring
         levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
@@ -492,9 +502,10 @@ class Trainer:
                 # them while all fields advance independently on the workers.
                 finish_ground()
                 verified_at = perf_counter()
-            if gen % 6 == 0:
-                self.repairs.compare(self.actor, self.rng, self.counts, self.check)
-            self.lessons.practice(gen, self.actor, self.rng, self.counts, self.check)
+            if not self.gameplay:
+                if gen % 6 == 0:
+                    self.repairs.compare(self.actor, self.rng, self.counts, self.check)
+                self.lessons.practice(gen, self.actor, self.rng, self.counts, self.check)
 
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes,
                                            self.check, prepare=prepare)
@@ -521,14 +532,19 @@ class Trainer:
         train_start = perf_counter()
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
-        self.choices.observe(rollout)
+        if not self.gameplay:
+            self.choices.observe(rollout)
         self.lessons.paths.extend(self.rollouts.lessons)
         self.lessons.pursuit.paths.extend(self.rollouts.pursuits)
+        self.lessons.cover.paths.extend(self.rollouts.cover)
         self.set_rate()
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
-                                   examples=self.examples, library=self.library, replay_metrics=self.counts,
-                                   choices=self.choices, repairs=self.repairs, lessons=self.lessons, actor=self.actor)
+                                   examples=None if self.gameplay else self.examples,
+                                   library=self.library, replay_metrics=self.counts,
+                                   choices=None if self.gameplay else self.choices,
+                                   repairs=None if self.gameplay else self.repairs,
+                                   lessons=self.lessons, actor=self.actor, gameplay=self.gameplay)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         if self.library:
@@ -581,9 +597,22 @@ def main():
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--episodes", type=int, help="Minimum completed episodes for a manual run.")
     parser.add_argument("--workers", type=int, choices=range(1, 7))
+    parser.add_argument("--focus", choices=("gameplay", "balanced"),
+                        help="Select the field mix for the next trainer start, then exit.")
     parser.add_argument("--exhibition", choices=("on", "off"),
                         help="Allow the latest neural candidate on LAN (default) or use only approved models.")
     args = parser.parse_args()
+    if args.focus:
+        if args.exhibition or args.watch or args.episodes is not None:
+            parser.error("--focus is a standalone setting")
+        flag = HOME / "neural" / "gameplay-only"
+        if args.focus == "gameplay":
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.touch()
+        else:
+            flag.unlink(missing_ok=True)
+        print(f"Next training start will use the {args.focus} schedule.")
+        return
     if args.episodes is not None and (args.episodes <= 0 or args.watch):
         parser.error("--episodes must be positive and used without --watch")
     torch.set_num_threads(1)

@@ -312,7 +312,8 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
     # Successful trajectories are off-policy. Give them no advantage,
     # return, value target or vote in the policy drift estimate.
     if len(teacher) > count:
-        loss = loss + .32 * imitation_loss(policy[count:len(teacher)], teacher[count:])
+        scale = weights[3] if len(weights) > 3 else .32
+        loss = loss + scale * imitation_loss(policy[count:len(teacher)], teacher[count:])
     if targets is not None:
         block = slice(len(teacher), len(teacher) + len(targets))
         expert = replay_loss(policy[block], targets, forecasts[block], future, inputs[block])
@@ -389,7 +390,7 @@ class CudaGradients(_GradientGraph):
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
           practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None,
-          repairs=None, lessons=None, actor=None):
+          repairs=None, lessons=None, actor=None, gameplay=False):
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     temperature = torch.as_tensor(rollout.temperature, device=device)
@@ -443,7 +444,10 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     teacher_weight = max(.16, .22 / (1 + generation / 150))
     replay_weight = max(.08, .18 / (1 + generation / 500))
     verified_weight = .04 * min(1., verified_count / 12)
-    weights = torch.tensor((teacher_weight, replay_weight, verified_weight), device=device)
+    # A handful of match corrections mustn't inherit the full weight of
+    # the paused specialist archive. Keep their contribution per row bounded.
+    demo_weight = min(.32, .004 * sum(size for _, size, _ in active)) if gameplay else .32
+    weights = torch.tensor((teacher_weight, replay_weight, verified_weight, demo_weight), device=device)
     def completed():
         if samples is not None:
             account(replay_metrics, samples[2], imitated)

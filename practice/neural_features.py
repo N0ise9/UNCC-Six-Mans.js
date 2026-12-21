@@ -7,6 +7,7 @@ import numpy as np
 from arena import Controls, Frame
 from neural_memory import BINS, EVENTS, SIZE, TRAITS, Memory
 from neural_pressure import awareness
+from neural_position import positioning
 
 CHANNELS = ("throttle", "steer", "pitch", "yaw", "roll", "jump", "boost", "handbrake")
 # Score, clock, kickoff, roster, flip availability, ball, six cars and the
@@ -16,12 +17,14 @@ V2_WIDTH = LEGACY_WIDTH + 24
 V3_WIDTH = V2_WIDTH + 32
 V4_WIDTH = V3_WIDTH + 27
 V5_WIDTH = V4_WIDTH + 32
-WIDTH = V5_WIDTH + SIZE
+V6_WIDTH = V5_WIDTH + SIZE
+WIDTH = V6_WIDTH + 32
 INPUTS = 2 * WIDTH
-VERSION = 6
-FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, 5: V5_WIDTH, VERSION: WIDTH}
+VERSION = 7
+FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, 5: V5_WIDTH, 6: V6_WIDTH, VERSION: WIDTH}
 PLAY = slice(V5_WIDTH, V5_WIDTH + BINS * EVENTS)
-PLAYERS = slice(PLAY.stop, WIDTH)
+PLAYERS = slice(PLAY.stop, V6_WIDTH)
+POSITION = slice(V6_WIDTH, WIDTH)
 RECURRENT, KEY, VALUE = 16, 8, 12
 CONTEXT_SHAPES = {
     "context.events.weight": (2 * RECURRENT, EVENTS),
@@ -194,7 +197,7 @@ class History:
             result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON))
         for index in self.objective:
             result[index] = 1.
-        result[V5_WIDTH:] = self.match.observe(frame)
+        result[V5_WIDTH:V6_WIDTH] = self.match.observe(frame)
         frames.append(frame)
         return result
 
@@ -250,9 +253,11 @@ def observe(frame: Frame, *, past=None, controls=None):
         data.extend([0.] * (19 * max(0, slots - len(cars))))
         if past is not None:
             progress.extend([0.] * max(0, slots - len(cars)))
+    pads = []
     for big in (False, True):
         pad = min((p for p in frame.pads if p[2] == big),
                   key=lambda p: (p[0]-me.pos[0])**2 + (p[1]-me.pos[1])**2, default=None)
+        pads.append(pad)
         if pad:
             data.extend((d * (pad[0]-me.pos[0])/5200, d * (pad[1]-me.pos[1])/5200, pad[3]/10, 1))
         else:
@@ -271,7 +276,8 @@ def observe(frame: Frame, *, past=None, controls=None):
         data.extend(change(me.pos, past.me.pos, 2300 * _HORIZON))
         data.extend(change(me.vel, past.me.vel, 4600))
         data.extend(progress)
-    data.extend((0.,) * (WIDTH - V4_WIDTH))
+    data.extend((0.,) * (V6_WIDTH - V4_WIDTH))
+    data.extend(positioning(frame, pads))
     return np.asarray(data, dtype=np.float32)
 
 

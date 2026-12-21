@@ -5,7 +5,7 @@ from pathlib import Path
 
 import torch
 
-from neural_features import V5_WIDTH, WIDTH
+from neural_features import V5_WIDTH, V6_WIDTH, WIDTH
 from neural_model import Agent, NeuralTeam, load_tensors
 from neural_trials import play_match
 from policy import HOME
@@ -19,7 +19,7 @@ class Probe:
 
     def action_logits(self, x):
         short = x.clone()
-        short.view(-1, 2, WIDTH)[:, :, V5_WIDTH:] = 0
+        short.view(-1, 2, WIDTH)[:, :, V5_WIDTH:V6_WIDTH] = 0
         baseline = self.agent.action_logits(short)
         if self.masked:
             return baseline

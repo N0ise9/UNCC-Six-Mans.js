@@ -1,5 +1,5 @@
 """Persistent CPU fields. One trainer owns the GPU, optimizer and snapshots."""
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import fields as columns
 from functools import partial
@@ -40,8 +40,46 @@ def partition(fields, workers):
     return [sorted(group) for group in groups]
 
 
-def curriculum(groups):
+def _gameplay_lanes(groups):
+    """Split each mode and each worker between full matches and situations."""
+    lanes = [[None] * len(group) for group in groups]
+    by_size, peers = defaultdict(list), defaultdict(list)
+
+    def pair(slots):
+        for a, b in zip(slots[::2], slots[1::2]):
+            peers[a].append(b)
+            peers[b].append(a)
+
+    for i, group in enumerate(groups):
+        worker = []
+        for j, size in enumerate(group):
+            worker.append((i, j))
+            by_size[size].append((i, j))
+        pair(worker)
+    for slots in by_size.values():
+        pair(slots)
+    # Pair the leftover fields from odd modes so totals also differ by at most one.
+    pair([slots[-1] for slots in by_size.values() if len(slots) % 2])
+
+    # A field has at most one worker partner and one mode partner. This
+    # gives paths or even cycles, so paired fields can always alternate.
+    for slots in by_size.values():
+        for slot in slots:
+            pending = [(slot, "matches")]
+            while pending:
+                (i, j), lane = pending.pop()
+                if lanes[i][j] is not None:
+                    continue
+                lanes[i][j] = lane
+                other = "situations" if lane == "matches" else "matches"
+                pending.extend((peer, other) for peer in peers[i, j])
+    return lanes
+
+
+def curriculum(groups, gameplay=False):
     """Allocate each mode across the entire trainer before spawning workers."""
+    if gameplay:
+        return _gameplay_lanes(groups)
     lanes = ("fundamentals", "mechanics", "situations", "matches")
     totals = Counter(size for group in groups for size in group)
     # The two heavy 3v3 team fields should share a process with a short
@@ -172,14 +210,17 @@ class Fields:
         self.arenas = [Arena(size, Random(), lane=lane) for size, lane in zip(sizes, lanes, strict=True)]
 
     def take_lessons(self):
-        paths, pursuits = [], []
+        paths, pursuits, cover = [], [], []
         for arena in self.arenas:
             if arena.review:
                 paths.extend(arena.review.lessons)
                 arena.review.lessons.clear()
                 pursuits.extend(arena.pursuit.lessons)
                 arena.pursuit.lessons.clear()
-        return paths, pursuits
+                if arena.cover:
+                    cover.extend(arena.cover.lessons)
+                    arena.cover.lessons.clear()
+        return paths, pursuits, cover
 
     def run(self, actor, horizon, levels, context, scenes, check, noise=None):
         if context is not None:
@@ -246,9 +287,9 @@ def _worker(channel, sizes, lanes, cancelled, policies, shard):
 
 class Rollouts:
     """Each pipe owns a fixed group of fields, including in-progress games."""
-    def __init__(self, fields, workers, device="cpu"):
+    def __init__(self, fields, workers, device="cpu", *, gameplay=False):
         self.groups = partition(fields, workers)
-        self.lanes = curriculum(self.groups)
+        self.lanes = curriculum(self.groups, gameplay=gameplay)
         # Leave the CUDA owner free to launch searches and verify proposals
         # while all field groups are advancing. Keep one-process mode local.
         self.device = device
@@ -263,6 +304,7 @@ class Rollouts:
         self.finished_at = 0.
         self.lessons = []
         self.pursuits = []
+        self.cover = []
 
     def start(self, check, actor=None, horizon=128):
         self.policies = _Policies(self.process, actor if actor is not None else Agent())
@@ -315,16 +357,18 @@ class Rollouts:
         batches, stats = [], Counter()
         self.lessons = []
         self.pursuits = []
+        self.cover = []
         self.finished_at = 0.
         if self.local is not None:
             batch, stats = self.local.run(actor, *options, check, noise[0])
-            self.lessons, self.pursuits = self.local.take_lessons()
+            self.lessons, self.pursuits, self.cover = self.local.take_lessons()
             self.finished_at = perf_counter()
             batches.append(batch)
         for (child, channel), shard in zip(self.children, self.shards, strict=True):
-            extra, counts, finished, (lessons, pursuits) = self.receive(child, channel, check)
+            extra, counts, finished, (lessons, pursuits, cover) = self.receive(child, channel, check)
             self.lessons.extend(lessons)
             self.pursuits.extend(pursuits)
+            self.cover.extend(cover)
             self.finished_at = max(self.finished_at, finished)
             batches.append(shard.view(horizon) if extra is None else extra)
             stats.update(counts)

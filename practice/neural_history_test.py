@@ -67,7 +67,7 @@ class HistoryTests(TestCase):
         # Mask both unavailable axes and buttons. Only grounded steering and
         # jump were reported. The first slice starts at replay tick one.
         np.testing.assert_allclose(rows[0, V3_WIDTH:V3_WIDTH+12], [0,0,0,0,0,1,0,0,0,1,0,.25])
-        np.testing.assert_array_equal(rows[0, WIDTH + V3_WIDTH:], 0.)
+        np.testing.assert_array_equal(rows[0, WIDTH + V3_WIDTH:WIDTH + PLAYERS.stop], 0.)
         np.testing.assert_array_equal(rows[:5], rows[5:])
         clip["frames"][2]["cars"][0]["controls"] = {"steer": -1., "jump": False}
         _, (changed, _, _) = _compile([clip])

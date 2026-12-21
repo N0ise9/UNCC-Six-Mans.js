@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import torch
 
-from neural_features import INPUTS, V5_WIDTH, WIDTH
+from neural_features import INPUTS, V5_WIDTH, V6_WIDTH, WIDTH
 from neural_memory_probe import Probe, compare
 
 
@@ -30,7 +30,8 @@ class MemoryProbeTests(TestCase):
         for masked in (rows[0], rows[2]):
             frames = masked.view(3, 2, WIDTH)
             self.assertTrue((frames[:, :, :V5_WIDTH] == 1).all())
-            self.assertFalse(frames[:, :, V5_WIDTH:].any())
+            self.assertFalse(frames[:, :, V5_WIDTH:V6_WIDTH].any())
+            self.assertTrue((frames[:, :, V6_WIDTH:] == 1).all())
 
     def test_paired_score_uses_memory_teams_perspective(self):
         with patch("neural_memory_probe.play_match", side_effect=[(2, 0), (2, 1), (0, 0), (0, 3)]) as play:

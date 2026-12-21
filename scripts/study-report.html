@@ -208,6 +208,8 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiNeuralTotals>div{overflow-wrap:anywhere}
 #aiNeuralTotals dd{font-weight:650;font-size:23px}
 #aiNeuralTotals small{display:block}
+#aiPracticeFocus{background:#0c1722;border-radius:9px;padding:10px 14px;margin-top:12px}
+#aiPracticeFocus .inline{font-size:14px;margin-bottom:4px}
 #aiNeuralPrevious,#aiNeuralRevision{display:block;margin-top:8px}
 #aiNeuralRevision b{color:var(--violet)}
 #aiApprovalRows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:12px;margin-top:12px}
@@ -656,6 +658,7 @@ footer{margin:20px 3px;max-width:1030px}
       <div id="aiExhibition" role="group" aria-label="LAN exhibition assignments" hidden></div>
       <p id="aiNeuralHelp" hidden></p>
       <dl id="aiNeuralTotals"></dl>
+      <div id="aiPracticeFocus" hidden></div>
       <small id="aiNeuralRevision" hidden></small>
       <small id="aiNeuralPrevious" hidden></small>
       <details id="aiApprovals" hidden>
@@ -666,7 +669,7 @@ footer{margin:20px 3px;max-width:1030px}
       <details id="aiQuality" hidden>
         <summary>Training quality <span id="aiQualitySummary" class="sub"></span></summary>
         <div class="row">
-          <p>Compare held-out tests and inspect what Norm practices.</p>
+          <p id="aiQualityGuide">Compare held-out tests and inspect what Norm practices.</p>
           <select id="aiQualityMode" aria-label="Training quality mode">
             <option value="0">All modes</option><option value="1">1v1</option>
             <option value="2">2v2</option><option value="3">3v3</option>
@@ -1532,9 +1535,24 @@ footer{margin:20px 3px;max-width:1030px}
     if(successes<attempts&&(attempts-successes)*1000<attempts)return '>'+pc(999,1000);
     return pc(successes,attempts);
   }
+  function showPracticeFocus(n){
+    const box=list('aiPracticeFocus'),f=n?.focus;
+    box.hidden=!f;
+    $('aiQualityGuide').textContent=f?.gameplay?'Isolated drill totals show past practice. Match play and independent tests are tracked separately.':
+      'Compare held-out tests and inspect what Norm practices.';
+    if(!f)return;
+    const fields=el('div',null,'inline'),active=neuralRunning(n);
+    fields.append(el('b',(active?'Training focus':'Last reported focus')+' · '+(f.gameplay?'Match play':'Mixed practice'),active?'violet':'sub'),
+      el('span','Simulation fields'),el('span','Full matches '+fmt(f.matches)),
+      el('span','Short situations '+fmt(f.situations)),el('span','Isolated drills '+fmt(f.drills)));
+    box.append(fields);
+    if(f.gameplay||f.replayStarts||f.fallbackStarts)box.append(el('p','Short situations in match play · '+
+      fmt(f.replayStarts)+' started from replays · '+fmt(f.fallbackStarts)+' started without a replay available'));
+    if(f.gameplay)box.append(el('small','Isolated drill counters are paused. Skill tests remain separate.'));
+  }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1546,6 +1564,14 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(!size&&n.positioning){
+      const p=n.positioning,box=card('Team positioning · All modes');
+      box.append(aiRow('First-man decisions checked',fmt(p.reads)),aiRow('Earlier challenges suggested',fmt(p.redirects)),
+        aiRow('Goals against reviewed',fmt(p.conceded)),aiRow('Last-defender retries',fmt(p.retried)),
+        aiRow('Verified corrections',fmt(p.rescued)),aiRow('Started before the final touch',fmt(p.early)),
+        aiRow('Frames from corrections',fmt(p.frames)),aiRow('Training uses',fmt(p.used)),
+        el('small','The trainer checks when the first player should challenge. After a goal, it tests whether moving the last defender sooner could have prevented it. Early corrections begin before the opponent’s last touch. Training uses include repeats.'));
+    }
     if(!size&&n.pace){
       const {pursuit,refuel}=n.pace,box=card('Ground races and boost · All modes');
       box.append(aiRow('Boost routes solved unaided',refuel.attempts?pair(refuel.student,refuel.attempts)+' · '+drillRate(refuel.student,refuel.attempts):'—'),
@@ -1856,7 +1882,7 @@ footer{margin:20px 3px;max-width:1030px}
         for(const m of milestones)cell.append(el('small',fmt(m.reached)+' / '+fmt(stagedAttempts)+' · '+m.name));
       }
     }
-    summary.textContent='· '+(size?format(size):'All modes')+' · '+fmt(total)+(total===1?' attempt':' attempts');
+    summary.textContent=(n.focus?.gameplay?'· Paused · ':'· ')+(size?format(size):'All modes')+' · '+fmt(total)+(total===1?' attempt':' attempts');
   }
   $('aiDrillGroup').onchange=$('aiDrillMode').onchange=()=>showDrills(practiceSnapshot?.practice?.neural);
   const skillNames={ground:'Ground',aerial:'Aerial',wall:'Wall',recovery:'Recovery',defense:'Defense',kickoff:'Kickoff'};
@@ -1976,6 +2002,7 @@ footer{margin:20px 3px;max-width:1030px}
       'Choose a spectator lineup in LAN teams. Neural Norm defaults to the latest generation and checks for an approved model when the candidate is unavailable or previews are disabled. Without a compatible neural model, Norm waits.':
       'Each mode has its own match and skill checks. Norm checks for approved updates between plays. A LAN exhibition can test a candidate before approval.';
     showTrainingRevision(n);
+    showPracticeFocus(n);
     showQuality(n);
     showDrills(n);
     showApprovals(n);

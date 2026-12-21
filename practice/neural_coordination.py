@@ -5,12 +5,13 @@ from math import cos, dist, hypot, sin
 from controller import _ground
 
 
-def owns_ball(frame):
+def owns_ball(frame, car=None):
     """A grounded carry takes priority over another car racing to the same ball."""
-    car = frame.me
+    if car is None:
+        car = frame.me
     return (car.grounded and not car.demolished and not frame.kickoff
             and frame.ball[2] < 245 and dist(car.pos[:2], frame.ball[:2]) < 225
-            and (frame.touched or hypot(*frame.velocity[:2]) > 150)
+            and ((frame.touched and car.id == frame.me.id) or hypot(*frame.velocity[:2]) > 150)
             and (frame.ball[1] - car.pos[1]) * car.direction > -65
             and dist(car.vel, frame.velocity) < 470)
 

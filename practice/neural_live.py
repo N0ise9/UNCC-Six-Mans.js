@@ -34,15 +34,15 @@ def driver_path(path):
     return path.with_suffix(f".v{VERSION}.npz")
 
 
+def _versions(path):
+    # Versioned filenames started at v4. Older snapshots are unsuffixed.
+    for version in range(VERSION, 3, -1):
+        yield path.with_suffix(f".v{version}.npz")
+    yield path
+
+
 def _preferred(path):
-    current = driver_path(path)
-    if current.exists():
-        return current
-    for version in (5, 4):
-        prior = path.with_suffix(f".v{version}.npz")
-        if prior.exists():
-            return prior
-    return path
+    return next((candidate for candidate in _versions(path) if candidate.exists()), path)
 
 
 def controller_files(folder, shape, self_play=False):
@@ -91,9 +91,7 @@ def load_approved(path, size=None):
     # Validate the embedded team size even if someone renamed a valid export.
     # The trainer supplies it explicitly while verifying a temporary file.
     named_size = next((n for n, name in MODE_FILES.items()
-                       if path.name in (name, driver_path(path.with_name(name)).name,
-                                        path.with_name(name).with_suffix(".v4.npz").name,
-                                        path.with_name(name).with_suffix(".v5.npz").name)), None)
+                       if path in _versions(path.with_name(name))), None)
     if size is None:
         size = named_size
     elif type(size) is not int or size not in MODE_FILES or named_size not in (None, size):
@@ -130,7 +128,7 @@ def load_approved(path, size=None):
             if not np.isfinite(tensor).all():
                 raise ValueError("Nonfinite controller tensor")
             if key == "version":
-                if int(tensor) not in FRAME_WIDTHS or legacy != (int(tensor) < VERSION):
+                if int(tensor) not in FRAME_WIDTHS or legacy != (int(tensor) < 6):
                     raise ValueError("Invalid controller version")
                 projections = projection_shapes(int(tensor))
             weights[key] = tensor
@@ -143,7 +141,10 @@ def load_approved(path, size=None):
     if version != VERSION:
         for key in projections:
             weights[key] = expand_projection(key, weights[key], version)
-        weights.update((key, np.zeros(shape, np.float32)) for key, shape in CONTEXT_SHAPES.items())
+        # The memory layers are learned weights in v6 and newer. Only
+        # pre-memory exports need a silent residual to preserve their logits.
+        if legacy:
+            weights.update((key, np.zeros(shape, np.float32)) for key, shape in CONTEXT_SHAPES.items())
     return generation, weights
 
 
