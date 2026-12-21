@@ -89,15 +89,25 @@ class Contact:
         return age >= 18
 
 
-def coach(frame, lead, cap):
+def coach(frame, lead, cap, escape_bias=0.):
     me = frame.me
     race = intercepts(frame)[me.id]
     close = dist(me.pos, frame.ball)
     if close < 320 or owns_ball(frame):
         gap = max(85., min(155., close * .45))
         speed = min(1460., max(750., frame.velocity[1]*me.direction + 230))
-        return _ground(me, (frame.ball[0] + .11*frame.velocity[0], frame.ball[1]+gap*me.direction, 17),
-                       "control", speed)
+        x = frame.ball[0] + .11*frame.velocity[0]
+        # Optional near-contact choice: approach slightly behind the
+        # defender-side edge so the controlled exit has room on the far side.
+        # Selection is verified by actual possession, never this target alone.
+        if escape_bias and not owns_ball(frame):
+            rivals = [r for r in frame.others if r.team != me.team and not r.demolished]
+            if rivals:
+                closest = min(rivals, key=lambda r: dist(r.pos, frame.ball))
+                if dist(closest.pos, frame.ball) < 1250:
+                    x += copysign(escape_bias, closest.pos[0]-frame.ball[0])
+                    speed = min(speed, 1260.)
+        return _ground(me, (x, frame.ball[1]+gap*me.direction, 17), "control", speed)
     t = min(.7, max(.12, race.time))*lead
     target = (frame.ball[0] + t*frame.velocity[0], frame.ball[1]+t*frame.velocity[1] - 48*me.direction, 17)
     if race.time < 1.15 and race.point[2] < 210:
@@ -105,16 +115,20 @@ def coach(frame, lead, cap):
     return _ground(me, target, "drive", cap)
 
 
-def trial(sim, seed, side, kind, *, agent=None, variant=None, collect=False, switch=0, pressure=1.):
+def trial(sim, seed, side, kind, *, agent=None, variant=None, collect=False, switch=0, pressure=1., handoff=None):
     reset(sim, seed, side, kind, pressure)
     policy = NeuralTeam(agent) if agent is not None else None
     opponent = ScriptedTeam("aggressive", weights={k:{} for k in ("live","prior","timing","replays")}) if kind == "opposed" else None
     tracker, history = Contact(), History()
     previous = last = action = None
     records = []
+    taking_over = handoff is None
     for tick in range(62):
         frame, rival = (sim.neural_frame(i, 180.-tick/15) for i in (side, 1-side))
-        if policy and (variant is None or tick < switch):
+        if handoff is not None and (dist(frame.me.pos,frame.ball) <= handoff or tracker.hit is not None):
+            taking_over = True
+        coaching = variant is not None and taking_over and tick >= switch
+        if policy and not coaching:
             chosen = policy([frame], tick == 0)[0]
         elif variant:
             raw = coach(frame, *variant)
@@ -127,7 +141,7 @@ def trial(sim, seed, side, kind, *, agent=None, variant=None, collect=False, swi
             current = history.observe(frame, action)
             if history.fresh:
                 previous = last = current
-            if tick >= switch:
+            if coaching:
                 records.append((np.concatenate((current, previous)), encoded))
             previous, last, action = last, current, chosen
         adversary = opponent([rival],tick==0)[0] if opponent else Controls()
@@ -160,6 +174,8 @@ def main():
     cli.add_argument("--starts",type=int,default=420)
     cli.add_argument("--rounds",type=int,default=6)
     cli.add_argument("--pressure-from",type=Path,help="Continue a previous lesson on live simulated opposition.")
+    cli.add_argument("--keep-under-pressure",action="store_true",
+                     help="Verify and balance corrections specifically after the student reaches the contest.")
     cli.add_argument("--eval",type=int,default=48)
     args = cli.parse_args()
     root = args.output.resolve()
@@ -178,22 +194,34 @@ def main():
     fresh, current = Agent().eval(), Agent().eval()
     reference_id, weights = load_approved(args.reference)
     untrained = deepcopy(fresh)
+    retention_run = args.keep_under_pressure
+    if retention_run and not args.pressure_from:
+        cli.error("Retention practice requires the previous pressure checkpoint.")
     pressure_run = args.pressure_from is not None
     if pressure_run:
         fresh.load_state_dict(load_tensors(args.pressure_from)["agent"])
     incoming = deepcopy(fresh)
     current.load_state_dict({k: torch.from_numpy(weights[k]) for k in current.state_dict()})
     report = {"lesson":"intercept and retain", "reference":reference_id, "complete":False, "rounds":[]}
-    validate_seed, test_seed = (10300100,10600100) if pressure_run else (8822400,9322400)
+    validate_seed, test_seed = ((12040100,12540100) if retention_run else
+                                (10300100,10600100) if pressure_run else (8822400,9322400))
     report["baseline"] = {key:metrics(sim, model, validate_seed, args.eval)
                           for key,model in (("incoming",incoming),("current",current),("idle",None))}
     report["pressureRun"] = pressure_run
+    report["retentionRun"] = retention_run
     pulse(root,report)
-    rows, seen, passed, grades = [], Counter(), Counter(), Counter()
+    rows, pressure_rows, seen, passed, grades = [], [], Counter(), Counter(), Counter()
+    pressure_seeds, hardest_seeds = set(), set()
     variants = ((.85,1450.),(1.15,1680.),(.6,1320.))
     hard_variants = variants + ((1.25,1900.),(.92,2150.),(1.40,2250.))
+    control_variants = ((.92,1900.,42.),(.85,1450.,65.),(1.1,1700.,28.),
+                        (.8,1320.,86.),(.85,1450.),(1.25,1900.))
     for i in range(args.starts):
-        if pressure_run:
+        if retention_run:
+            k = KINDS[(0, 1, 2, 2, 2, 2)[(i//2)%6]]
+            pressure = (.54,.80,1.,1.)[(i//12)%4] if k == "opposed" else 1.
+            seed, side = 124100000+i//2, i%2
+        elif pressure_run:
             k = KINDS[(0, 1, 2, 2)[(i//2)%4]]
             pressure = (.18,.40,.65,1.)[(i//8)%4] if k == "opposed" else 1.
             seed, side = 80278901+i//2, i%2
@@ -201,49 +229,68 @@ def main():
             k = KINDS[i%2]
             seed, side, pressure = 6120040+i//4, (i//2)%2, 1.
         seen[k] += 1
-        for variant in hard_variants if k == "opposed" else variants:
-            result, samples = trial(sim,seed,side,k,variant=variant,collect=True,pressure=pressure)
-            if result == "control":
+        focus = retention_run and k == "opposed"
+        options = control_variants if focus else hard_variants if k == "opposed" else variants
+        for j, variant in enumerate(options):
+            kwargs = {"agent":incoming,"handoff":(440.,590.,750.)[j%3]} if focus else {}
+            result, samples = trial(sim,seed,side,k,variant=variant,collect=True,pressure=pressure,**kwargs)
+            if result == "control" and samples:
                 passed[k] += 1
                 if k == "opposed":
                     grades[str(pressure)] += 1
-                rows.extend(samples)
+                    pressure_seeds.add(seed)
+                    if pressure == 1.:
+                        hardest_seeds.add(seed)
+                (pressure_rows if focus else rows).extend(samples)
                 break
         if (i+1) % 25 == 0 or i+1 == args.starts:
-            report["demonstrations"] = {"attempted":dict(seen),"verified":dict(passed),"pressureVerified":dict(grades),"actions":len(rows)}
+            report["demonstrations"] = {"attempted":dict(seen),"verified":dict(passed),"pressureVerified":dict(grades),"actions":len(rows),"nearContactCorrections":len(pressure_rows),
+                                        "independentPressure":len(pressure_seeds),"independentFullPressure":len(hardest_seeds)}
             pulse(root,report)
+    # Large sampling runs should not move the goalposts. Count independent
+    # encounters, not mirrored duplicates or repeated frames of one catch.
+    enough_pressure = (len(pressure_seeds) >= 24 and len(hardest_seeds) >= 8 if retention_run
+                       else passed["opposed"] >= max(2,args.starts//40) and bool(grades["1.0"]))
     if (not all(passed[k] >= max(2,args.starts//28) for k in KINDS[:2])
-            or pressure_run and (passed["opposed"] < max(2,args.starts//40)
-                                 or not grades["1.0"])):
+            or pressure_run and not enough_pressure):
         report["blocked"] = "Too few physically verified catches to train a balanced first lesson."
         pulse(root,report)
         return
-    opt = torch.optim.AdamW(fresh.parameters(),lr=2.5e-4 if pressure_run else 4e-4)
+    opt = torch.optim.AdamW(fresh.parameters(), lr=1.5e-4 if retention_run else 2.5e-4 if pressure_run else 4e-4)
     for r in range(args.rounds):
         recoveries = Counter()
         if r:
             # The student's own first moves produce the new situations.
             # Teach a correction only if it actually completes the play.
             for i in range(min(100,args.starts)):
-                if pressure_run:
+                if retention_run:
+                    k, side = KINDS[(0,1,2,2,2,2)[(i//2)%6]], i%2
+                    pressure = (.60,.82,1.,1.)[(i//12+r)%4] if k == "opposed" else 1.
+                    seed = 127000100 + 1000*r + i//2
+                elif pressure_run:
                     k, side = KINDS[(0,1,2,2,2,2)[(i//2)%6]], i%2
                     pressure = (.45,.70,1.)[(i//12+r)%3] if k == "opposed" else 1.
                     seed = 89910020 + 1000*r + i//2
                 else:
                     k, side, pressure = KINDS[i%2], (i//2)%2, 1.
                     seed = 7122200 + 1000*r + i//4
-                for variant in hard_variants if k == "opposed" else variants:
+                focus = retention_run and k == "opposed"
+                options = control_variants if focus else hard_variants if k == "opposed" else variants
+                for j, variant in enumerate(options):
+                    extra = {"handoff":(440.,590.,750.)[j%3]} if focus else {}
                     result, samples = trial(sim,seed,side,k,agent=fresh,variant=variant,pressure=pressure,
-                                            collect=True,switch=4+(seed%12))
+                                            collect=True,switch=4+(seed%12),**extra)
                     if result == "control" and samples:
                         recoveries[k] += 1
-                        rows.extend(samples)
+                        (pressure_rows if focus else rows).extend(samples)
                         break
-        states = torch.from_numpy(np.stack([x for x,_ in rows]))
-        labels_tensor = torch.as_tensor([y for _,y in rows],dtype=torch.long)
+        available = rows + pressure_rows
+        states = torch.from_numpy(np.stack([x for x,_ in available]))
+        labels_tensor = torch.as_tensor([y for _,y in available],dtype=torch.long)
         fresh.train()
         for _ in range(180):
-            i = rng.choices(range(len(rows)),k=256)
+            n = 72 if pressure_rows else 0
+            i = rng.choices(range(len(rows)),k=256-n) + rng.choices(range(len(rows),len(available)),k=n)
             loss = imitation_loss(fresh.action_logits(states[i]),labels_tensor[i])
             opt.zero_grad()
             loss.backward()
