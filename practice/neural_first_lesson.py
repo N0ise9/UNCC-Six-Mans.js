@@ -1,0 +1,242 @@
+"""A clean-slate, offline first lesson. No writes to live Norm data."""
+import argparse
+import json
+import os
+from collections import Counter
+from copy import deepcopy
+from math import atan2, copysign, dist, pi
+from pathlib import Path
+from random import Random
+from tempfile import gettempdir
+
+import numpy as np
+import psutil
+import RocketSim as rs
+import torch
+
+from arena import Controls
+from controller import _ground
+from neural_coordination import owns_ball
+from neural_features import History, commands, labels
+from neural_intercept import intercepts
+from neural_live import load_approved
+from neural_model import Agent, NeuralTeam, imitation_loss, save_tensors
+from neural_play import ScriptedTeam, threat
+from neural_trials import _car
+from policy import HOME
+from simulation import Simulation
+
+KINDS = ("rolling", "low_bounce", "opposed")
+
+
+def reset(sim, seed, side, kind):
+    rng = Random(seed)
+    u = rng.uniform
+    d = 1 - 2 * side
+    x, y = u(-1100, 1100), u(-2050, 1000)
+    vx, vy = u(-700, 700), u(500, 975)
+    z, vz = (93.15, 0) if kind == "rolling" else (u(170, 365), u(-250, 120))
+    cx = x + u(-525, 525)
+    sim.fresh_cars()
+    sim._begin(False)
+    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y*d, z), vel=rs.Vec(vx, vy*d, vz)))
+    # Reflect y only. Both colors see identical physical setups.
+    cy = y*d - u(650, 1250)*d
+    aim = atan2(y*d + d * .85 * vy - cy, x + .85 * vx - cx)
+    sim._cars[side].set_state(_car(cx, cy, 17, aim + d*u(-.48, .48), u(770, 1260), u(12, 72)))
+    if kind == "opposed":
+        rx, ry = x + copysign(u(1400, 2350), vx or 1), (y + u(500, 1200))*d
+        enemy = _car(rx, ry, 17, atan2(y*d-ry, x-rx), u(350, 850), u(12, 50))
+    else:
+        enemy = _car(-2700, 4250*d, 17, -d*pi/2, 0, 0)
+    sim._cars[1-side].set_state(enemy)
+    sim._observe()
+
+
+class Contact:
+    """Require a sole touch and sustained control, never proximity alone."""
+    def __init__(self):
+        self.hit = None
+        self.held = self.confirmed = 0
+        self.result = "miss"
+
+    def step(self, frame, tick, ours, theirs, goal):
+        if goal:
+            self.result = "goal" if goal > 0 and self.hit is not None and not theirs else "lost"
+            return True
+        if theirs:
+            self.result = "lost"
+            return True
+        if self.hit is None and ours:
+            self.hit = (tick, frame.ball[1])
+        if self.hit is None:
+            return False
+        self.result = "touch_only"
+        age, origin = tick - self.hit[0], self.hit[1]
+        self.held = self.held + 1 if owns_ball(frame) else 0
+        if age >= 4 and self.held >= 3 and (frame.ball[1]-origin)*frame.me.direction > 140:
+            self.confirmed += 1
+        if threat(frame, -frame.me.direction) > .08:
+            self.result = "lost"
+            return True
+        if age >= 12 and self.confirmed >= 3 and self.held >= 3:
+            self.result = "control"
+            return True
+        return age >= 18
+
+
+def coach(frame, lead, cap):
+    me = frame.me
+    race = intercepts(frame)[me.id]
+    close = dist(me.pos, frame.ball)
+    if close < 320 or owns_ball(frame):
+        gap = max(85., min(155., close * .45))
+        speed = min(1460., max(750., frame.velocity[1]*me.direction + 230))
+        return _ground(me, (frame.ball[0] + .11*frame.velocity[0], frame.ball[1]+gap*me.direction, 17),
+                       "control", speed)
+    t = min(.7, max(.12, race.time))*lead
+    target = (frame.ball[0] + t*frame.velocity[0], frame.ball[1]+t*frame.velocity[1] - 48*me.direction, 17)
+    if race.time < 1.15 and race.point[2] < 210:
+        target = (target[0]*.45 + .55*race.point[0], target[1]*.45 + .55*race.point[1], 17)
+    return _ground(me, target, "drive", cap)
+
+
+def trial(sim, seed, side, kind, *, agent=None, variant=None, collect=False, switch=0):
+    reset(sim, seed, side, kind)
+    policy = NeuralTeam(agent) if agent is not None else None
+    opponent = ScriptedTeam("aggressive", weights={k:{} for k in ("live","prior","timing","replays")}) if kind == "opposed" else None
+    tracker, history = Contact(), History()
+    previous = last = action = None
+    records = []
+    for tick in range(62):
+        frame, rival = (sim.neural_frame(i, 180.-tick/15) for i in (side, 1-side))
+        if policy and (variant is None or tick < switch):
+            chosen = policy([frame], tick == 0)[0]
+        elif variant:
+            raw = coach(frame, *variant)
+            encoded = labels({key: getattr(raw,key) for key in
+                              ("throttle","steer","pitch","yaw","roll","jump","boost","handbrake")})
+            chosen = commands(encoded)
+        else:
+            chosen = Controls()
+        if collect:
+            current = history.observe(frame, action)
+            if history.fresh:
+                previous = last = current
+            if tick >= switch:
+                records.append((np.concatenate((current, previous)), encoded))
+            previous, last, action = last, current, chosen
+        adversary = opponent([rival],tick==0)[0] if opponent else Controls()
+        ends = sim.step_neural(*((chosen, adversary) if side == 0 else (adversary, chosen)))
+        f, other = sim.frame(side), sim.frame(1-side)
+        goal = f.scores[side]-f.scores[1-side] if ends else 0
+        if tracker.step(f,tick,f.touched,other.touched,goal):
+            break
+    return tracker.result, records
+
+
+def metrics(sim, agent, start, count):
+    report = {}
+    for j, kind in enumerate(KINDS):
+        outcomes = Counter(trial(sim, start+j*10000+i//2, i%2, kind, agent=agent)[0] for i in range(count))
+        report[kind] = {"starts":count, **outcomes}
+    return report
+
+
+def pulse(root, data):
+    pending = root / "result.partial"
+    pending.write_text(json.dumps(data, indent=2),encoding="utf-8")
+    pending.replace(root/"result.json")
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--reference", type=Path, required=True)
+    cli.add_argument("--starts",type=int,default=420)
+    cli.add_argument("--rounds",type=int,default=6)
+    cli.add_argument("--eval",type=int,default=48)
+    args = cli.parse_args()
+    root = args.output.resolve()
+    if root.exists() or not root.is_relative_to(Path(gettempdir()).resolve()) or root.is_relative_to(HOME.resolve()):
+        cli.error("Use a new temporary path, not the live training directory.")
+    if not (4 <= args.starts <= 3000 and 1 <= args.rounds <= 16 and 4 <= args.eval <= 256):
+        cli.error("Use bounded sample counts.")
+    torch.set_num_threads(1)
+    torch.set_num_interop_threads(1)
+    if os.name == "nt":
+        psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+    torch.manual_seed(162041)
+    rng = Random(6022026)
+    root.mkdir(parents=True)
+    sim = Simulation(11,1,reference=True)
+    fresh, current = Agent().eval(), Agent().eval()
+    reference_id, weights = load_approved(args.reference)
+    untrained = deepcopy(fresh)
+    current.load_state_dict({k: torch.from_numpy(weights[k]) for k in current.state_dict()})
+    report = {"lesson":"intercept and retain", "reference":reference_id, "complete":False, "rounds":[]}
+    report["baseline"] = {key:metrics(sim, model, 8822400, args.eval)
+                          for key,model in (("untrained",fresh),("current",current),("idle",None))}
+    pulse(root,report)
+    rows, seen, passed = [], Counter(), Counter()
+    variants = ((.85,1450.),(1.15,1680.),(.6,1320.))
+    for i in range(args.starts):
+        k = KINDS[i%2]
+        seed, side = 6120040+i//4, (i//2)%2
+        seen[k] += 1
+        for variant in variants:
+            result, samples = trial(sim,seed,side,k,variant=variant,collect=True)
+            if result == "control":
+                passed[k] += 1
+                rows.extend(samples)
+                break
+        if (i+1) % 25 == 0 or i+1 == args.starts:
+            report["demonstrations"] = {"attempted":dict(seen),"verified":dict(passed),"actions":len(rows)}
+            pulse(root,report)
+    if not all(passed[k] >= max(2,args.starts//28) for k in KINDS[:2]):
+        report["blocked"] = "Too few physically verified catches to train a balanced first lesson."
+        pulse(root,report)
+        return
+    opt = torch.optim.AdamW(fresh.parameters(),lr=4e-4)
+    for r in range(args.rounds):
+        recoveries = Counter()
+        if r:
+            # The student's own first moves produce the new situations.
+            # Teach a correction only if it actually completes the play.
+            for i in range(min(100,args.starts)):
+                k, side = KINDS[i%2], (i//2)%2
+                seed = 7122200 + 1000*r + i//4
+                for variant in variants:
+                    result, samples = trial(sim,seed,side,k,agent=fresh,variant=variant,
+                                            collect=True,switch=4+(seed%12))
+                    if result == "control" and samples:
+                        recoveries[k] += 1
+                        rows.extend(samples)
+                        break
+        states = torch.from_numpy(np.stack([x for x,_ in rows]))
+        labels_tensor = torch.as_tensor([y for _,y in rows],dtype=torch.long)
+        fresh.train()
+        for _ in range(180):
+            i = rng.choices(range(len(rows)),k=256)
+            loss = imitation_loss(fresh.action_logits(states[i]),labels_tensor[i])
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(fresh.parameters(),1.)
+            opt.step()
+        fresh.eval()
+        report["rounds"].append({"round":r+1,"verifiedRecoveries":dict(recoveries),"validation":metrics(sim,fresh,8822400,args.eval)})
+        save_tensors(root/f"lesson-{r+1}.pt",{"agent":fresh.state_dict(),"round":r+1,"reference":reference_id})
+        pulse(root,report)
+    # Different fixtures from both training and the repeatedly viewed chart.
+    report["heldout"] = {key:metrics(sim, model, 9322400, 2*args.eval)
+                         for key,model in (("idle",None),("untrained",untrained),("current",current),("new",fresh))}
+    limits = {"rolling": .75, "low_bounce": .75, "opposed": .50}
+    report["lessonGate"] = {"target":limits,"advanced":all(
+        report["heldout"]["new"][kind].get("control",0) >= rate * 2 * args.eval
+        for kind, rate in limits.items())}
+    report["complete"] = True
+    pulse(root,report)
+
+
+if __name__ == "__main__":
+    main()
