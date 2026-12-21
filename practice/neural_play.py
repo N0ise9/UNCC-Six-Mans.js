@@ -23,6 +23,7 @@ import neural_sequences
 import neural_tactics
 import neural_transfer
 from neural_branches import Review
+from neural_pursuit import Pursuit
 from neural_variation import vary
 from arena import Controls
 from controller import Controller
@@ -369,6 +370,7 @@ class Arena:
         self.transfer = False
         self.match_focus = False
         self.review = None
+        self.pursuit = None
         self.clock = None
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
@@ -394,8 +396,10 @@ class Arena:
         if levels.get("match_review") and self.lane in ("matches", "situations"):
             if self.review is None:
                 self.review = Review()
+                self.pursuit = Pursuit()
         else:
             self.review = None
+            self.pursuit = None
         self.second_touch = False
         self.clock = None
         self.retry_actions = self.opening = None
@@ -523,6 +527,7 @@ class Arena:
     def new_play(self, joint=None, *, after_goal=False):
         if self.review:
             self.review.pending = False
+            self.pursuit.pending = False
         self.joint = joint
         self.passing = neural_joint.Pass(joint) if joint else None
         self.attack = (neural_sequences.Attack(self.size)
@@ -771,11 +776,14 @@ class Arena:
             seat = self.learners[roles.index("first")]
             if seat.lane is None and not seat.history.fresh and seat.history.jump <= 0:
                 self.review.begin(self.sim, seat, self.stats)
+                if not self.review.pending:
+                    self.pursuit.begin(self.sim, seat, self.stats)
         goal = self.sim.step_neural(*controls)
         self.ticks += 1
         done = self.ticks >= self.length or (goal and not self.match)
         if self.review:
             self.review.observe(self.sim, controls, done or goal, self.stats, threat)
+            self.pursuit.observe(self.sim, controls, done or goal, self.stats, threat)
         after = [self.read(seat.slot) for seat in self.learners]
         if self.exercise:
             drill_reward, success = self.drill.step(self.sim, before[0], after[0], commands[0], done)

@@ -139,6 +139,12 @@ function fixture(before, after, fastRevision) {
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
             ...(revision === 14 && { sparring: { enabled: false, failures: 2, rows: [] } }),
+            ...(revision === 15 && { pace: {
+              pursuit: { cases: 0, attempts: 0, verified: 0, powered: 0, frames: 0, used: 0 },
+              refuel: { attempts: 0, student: 0, verified: 0, big: 0, frames: 0, used: 0 } } }),
+            ...(revision === 17 && { pace: {
+              pursuit: { cases: 24, attempts: 9, verified: 5, powered: 3, frames: 72, used: 153 },
+              refuel: { attempts: 15, student: 6, verified: 4, big: 2, frames: 60, used: 0 } } }),
             ...(revision === 17 && { sparring: { enabled: true, failures: 0,
               saves: { attempts: 20, student: 4, verified: 7, frames: 81, used: 210 },
               rows: [1, 2, 3].map(size => ({ size, games: size === 1 ? 0 : size + 2, wins: size === 1 ? 0 : 1,
@@ -666,6 +672,8 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 15;
       await until(() => byId("aiNeuralLive").textContent.includes("All rule-based"), "Missing rule-only lineup");
+      check(!byId("aiQuality").hidden && byId("aiQualityGrid").textContent.includes("Boost routes solved unaided—"),
+        "Empty boost drills should leave the success rate unscored");
       check(byId("aiNeuralTotals").textContent.includes("Confirmation matches · Gen 14") &&
         byId("aiNeuralTotals").textContent.includes("57 / 160") && !byId("aiNeuralTotals").textContent.includes("Passed") &&
         byId("aiApprovalSummary").textContent.includes("Gen 13") && visible("aiApprovalRows"), "Lost latest decisions during confirmation");
@@ -691,7 +699,8 @@ async function verify(firstVisit) {
       check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception") &&
         !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with") &&
         !quality.textContent.includes("High aerials") && !quality.textContent.includes("High aerial setup") &&
-        !quality.textContent.includes("Nexto") && !quality.textContent.includes("High saves"),
+        !quality.textContent.includes("Nexto") && !quality.textContent.includes("High saves") &&
+        !quality.textContent.includes("Ground races and boost"),
         "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
       check(!quality.textContent.includes("Corrections from simulated plays"), "Global lesson counts shown for a single mode");
@@ -732,7 +741,8 @@ async function verify(firstVisit) {
       const sparring = mode => qualityCard("Practice against Nexto · " + mode);
       check(sparring("2v2").includes("Completed4Wins / draws / losses1 / 1 / 2Goals for / against5 / 12") &&
         sparring("2v2").includes("Advanced / tried8 / 20Goals for / against2 / 4Held / retried4 / 7") &&
-        !updated.includes("High saves"), "Match results mixed with short situations or all-mode saves");
+        !updated.includes("High saves") && !updated.includes("Ground races and boost"),
+        "Match results mixed with short situations or all-mode drills");
       check(transfer("2v2").includes("Aerials2 / 825%Side walls2 / 540%") &&
         transfer("2v2").includes("Useful plays from mixed starts3 / 6") &&
         transfer("2v2").includes("Of 9 instructor comparisons") && transfer("2v2").includes("Retry decisions used as examples8") &&
@@ -768,6 +778,12 @@ async function verify(firstVisit) {
       change("aiQualityMode", "0");
       const aerials = qualityCard("High aerials · All modes");
       const corrections = qualityCard("Corrections from simulated plays · All modes");
+      const pace = qualityCard("Ground races and boost · All modes");
+      check(pace.includes("Boost routes solved unaided6 / 15 · 40%") &&
+        pace.includes("Ground races reviewed24Lost races retried9") &&
+        pace.includes("Trainer correctionsVerifiedFramesUsesEarlier touches572153Boost routes4600") &&
+        pace.includes("Earlier touches using boost3Routes using a large pad2"),
+        "Ground race and boost corrections were mixed with student wins or training uses");
       check(sparring("All modes").includes("5-minute matches1v12v23v3Completed045") &&
         sparring("All modes").includes("Advanced / tried4 / 108 / 2012 / 30") &&
         qualityCard("High saves · All modes").includes("Saved on the first try4 / 20 · 20%Verified corrections7") &&

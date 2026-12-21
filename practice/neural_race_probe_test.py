@@ -20,6 +20,27 @@ class Pilot:
 
 
 class RaceProbeTests(unittest.TestCase):
+    def test_refuel_uses_fixed_reachable_routes_and_counts_each_failure_once(self):
+        starts = []
+
+        class Coast:
+            def __init__(self, weights):
+                self.first = True
+
+            def step(self, frame):
+                if self.first:
+                    starts.append((frame.me.team, frame.me.pos, frame.ball))
+                    self.first = False
+                return Controls()
+
+        for _ in range(2):
+            rows = probe.refuel(None, pairs=1, driver_factory=Coast)
+            self.assertEqual(len(rows), 6)
+            self.assertTrue(all(r["starts"] == 2 and not r["solved"] for r in rows))
+        self.assertEqual(len(starts), 24)
+        self.assertEqual(starts[:12], starts[12:])
+        self.assertEqual([team for team, *_ in starts], [0, 1]*12)
+
     def test_every_default_race_is_winnable_but_requires_more_than_throttle(self):
         for mode in ("pilot", "coast", "low"):
             for row in probe.benchmark(mode, driver_factory=Pilot):

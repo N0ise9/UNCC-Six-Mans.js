@@ -651,6 +651,28 @@ test("confirmation counters and mode verdicts stay separate, including while ano
     assert.equal(sample({ ...done, checks: [{ ...done.checks[0], ...invalid }, ...done.checks.slice(1)] }).assessment, null);
 });
 
+test("ground race and boost training publish only consistent lifetime counts", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(pace) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, pace });
+    return practiceReader(root, () => true)().neural.pace;
+  }
+  const pursuit = { cases: 24, attempts: 9, verified: 5, powered: 3, frames: 72, used: 153 };
+  const refuel = { attempts: 15, student: 6, verified: 4, big: 2, frames: 60, used: 0 };
+  assert.deepEqual(sample({ pursuit: { ...pursuit, replay: "private" }, refuel: { ...refuel, path: "private" },
+    weights: "private" }), { pursuit, refuel });
+  const empty = { pursuit: { cases: 0, attempts: 0, verified: 0, powered: 0, frames: 0, used: 0 },
+    refuel: { attempts: 0, student: 0, verified: 0, big: 0, frames: 0, used: 0 } };
+  assert.deepEqual(sample(empty), empty);
+  for (const bad of [undefined, null, { pursuit }, { refuel }, { ...empty, refuel: { ...empty.refuel, used: 1 } }])
+    assert.equal(sample(bad), undefined);
+  for (const bad of [{ cases: 7 }, { attempts: 4 }, { powered: 6 }, { frames: 4 }, { used: -1 }])
+    assert.equal(sample({ pursuit: { ...pursuit, ...bad }, refuel }), undefined);
+  for (const bad of [{ attempts: 9 }, { student: 0.5 }, { big: 5 }, { frames: "private" }, { verified: 0, big: 0 }])
+    assert.equal(sample({ pursuit, refuel: { ...refuel, ...bad } }), undefined);
+});
+
 test("Nexto training reports only validated match, situation and high save counts", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

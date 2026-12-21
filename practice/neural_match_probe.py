@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from neural_kickoff import TeamKickoff
 from neural_live import MODE_FILES, driver_path, load_approved
 from neural_model import NeuralTeam
 from neural_play import threat
@@ -36,17 +37,40 @@ def _factory(model):
 
 
 class _Side:
-    def __init__(self, policy, totals):
+    def __init__(self, policy, totals, *, lan_kickoff=False):
         self.policy = policy
         self.totals = totals
+        self.lan_kickoff = lan_kickoff
 
     def __call__(self, frames, reset):
         commands = self.policy(frames, reset)
+        if self.lan_kickoff and len(frames) > 1:
+            if reset:
+                self.opening = {f.me.id: TeamKickoff() for f in frames}
+            commands = [self.opening[f.me.id].apply(f, a) for f, a in zip(frames, commands, strict=True)]
+            if isinstance(self.policy, NeuralTeam):
+                # NeuralTeam remembers its proposed commands. Match NeuralSeat
+                # by carrying the applied inputs into the next observation.
+                for f, a in zip(frames, commands, strict=True):
+                    history = self.policy.history[f.me.id]
+                    self.policy.history[f.me.id] = (*history[:-1], a)
         for frame, cmd in zip(frames, commands, strict=True):
             if not frame.me.demolished:
+                speed = hypot(*frame.me.vel)
+                burning = int(cmd.boost and frame.me.boost > 0)
                 self.totals["decisions"] += 1
-                self.totals["speed"] += hypot(*frame.me.vel)
-                self.totals["boost"] += int(cmd.boost and frame.me.boost > 0)
+                self.totals["speed"] += speed
+                self.totals["boost"] += burning
+                if frame.kickoff:
+                    continue
+                self.totals["open"] += 1
+                self.totals["openSpeed"] += speed
+                self.totals["openBurn"] += burning
+                self.totals["openTank"] += frame.me.boost
+                self.totals["empty"] += int(frame.me.boost < 1)
+                if frame.me.grounded and frame.me.pos[2] < 45:
+                    self.totals["floor"] += 1
+                    self.totals["steering"] += int(cmd.steer != 0.)
         return commands
 
     def observe(self, before, after, steps, sole):
@@ -59,6 +83,7 @@ class _Side:
         if not sole or after.me.demolished:
             return
         c["touches"] += 1
+        c["kickoffTouches"] += int(before.kickoff)
         c["highTouches"] += int(not after.me.grounded and after.me.pos[2] > 250)
         if dist(before.velocity, after.velocity) < 220:
             return
@@ -71,19 +96,40 @@ class _Side:
 
 def _summary(c):
     n = max(1, c["decisions"])
-    return dict(touches=c["touches"], useful=c["useful"], highTouches=c["highTouches"],
+    active = max(1, c["open"])
+    play = dict(decisions=c["open"], meanSpeed=round(c["openSpeed"]/active, 1),
+                meanBoost=round(c["openTank"]/active, 1), emptyRate=round(c["empty"]/active, 4),
+                boostRate=round(c["openBurn"]/active, 4), floorDecisions=c["floor"],
+                floorSteerRate=round(c["steering"]/max(1, c["floor"]), 4),
+                smallPickups=c["smallPickups"], largePickups=c["largePickups"],
+                touches=c["touches"] - c["kickoffTouches"])
+    return dict(openPlay=play, kickoffTouches=c["kickoffTouches"],
+                touches=c["touches"], useful=c["useful"], highTouches=c["highTouches"],
                 shots=c["shots"], threatSeconds=round(c["threat"]/60, 2),
                 pressureSeconds=round(c["pressure"]/60, 2),
                 meanSpeed=round(c["speed"]/n, 1), boostRate=round(c["boost"]/n, 4))
 
 
+def _pickup(arena, car, boost_pad, data):
+    # Use RocketSim events. Tank changes alone cannot identify a pad near
+    # full boost or while the driver is using fuel.
+    data.append((car.team, boost_pad.is_big))
+
+
 def _match(sim, size, start, teams, seconds, clock):
     elapsed, regulation, scores = 0, 60 * seconds, (0, 0)
+    events = []
+    sim._arena.set_boost_pickup_callback(_pickup, events)
     while elapsed < regulation:
         sim.reset(start if not elapsed else "kickoff")
         before = sim.frame(0)
+        events.clear()
         for count, goal, touched in _play(sim, size, teams, None, regulation-elapsed, elapsed, scores, 60*clock):
             elapsed += count
+            if not before.kickoff:
+                for team, big in events:
+                    teams[team].totals["largePickups" if big else "smallPickups"] += 1
+            events.clear()
             # _play pools contacts even on a partial decision at the whistle.
             sole = touched.index(True) if sum(touched) == 1 else None
             for team, policy in enumerate(teams):
@@ -96,7 +142,7 @@ def _match(sim, size, start, teams, seconds, clock):
 
 
 def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15, seed=82271, clock=None,
-              nexto=None):
+              nexto=None, lan_kickoff=False):
     """Play each fixed start in both colors, counting draws at the time limit.
 
     Accept an Agent, its state dictionary, exported tensors or a zero-argument
@@ -104,6 +150,8 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
     touches are a proxy for shots, saves and forward progress. Short matches
     can have many draws and do not represent the promotion test. Set clock=300
     to show both policies the start of regulation during a shorter trial.
+    lan_kickoff applies live team kickoff assignments on the candidate side
+    only. Open play excludes all decisions up to and including kickoff impact.
     """
     sizes = tuple(sizes)
     if clock is None:
@@ -134,7 +182,7 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
                     rival = NextoTeam(nexto, sim, range(1 - side, 2 * size, 2))
                 else:
                     rival = make_opponent()
-                teams = [_Side(make_candidate(), ours), _Side(rival, theirs)]
+                teams = [_Side(make_candidate(), ours, lan_kickoff=lan_kickoff), _Side(rival, theirs)]
                 if side:
                     teams.reverse()
                 score = _match(sim, size, STARTS[index % len(STARTS)], teams, seconds, clock)
@@ -158,6 +206,7 @@ if __name__ == "__main__":
     rival = parser.add_mutually_exclusive_group()
     rival.add_argument("--opponent", type=Path, help="Optional frozen general-purpose opponent .npz")
     rival.add_argument("--nexto", action="store_true", help="Use the installed offline Nexto opponent")
+    parser.add_argument("--lan-kickoff", action="store_true", help="Apply LAN team kickoffs to the candidate only")
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 2, 3])
     parser.add_argument("--pairs", type=int, default=6)
     parser.add_argument("--seconds", type=int, default=15)
@@ -168,5 +217,6 @@ if __name__ == "__main__":
     generation, model = load_approved(args.export)
     other, rival = load_approved(args.opponent) if args.opponent else ("Nexto" if args.nexto else None, None)
     rows = benchmark(model, rival, sizes=args.sizes, pairs=args.pairs, seconds=args.seconds,
-                     seed=args.seed, clock=args.clock, nexto=HOME / "sparring" / "nexto" if args.nexto else None)
-    print(json.dumps(dict(generation=generation, opponent=other, seed=args.seed, rows=rows)))
+                     seed=args.seed, clock=args.clock, nexto=HOME / "sparring" / "nexto" if args.nexto else None,
+                     lan_kickoff=args.lan_kickoff)
+    print(json.dumps(dict(generation=generation, opponent=other, seed=args.seed, lanKickoff=args.lan_kickoff, rows=rows)))

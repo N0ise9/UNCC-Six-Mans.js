@@ -10,6 +10,8 @@ from neural_features import INPUTS
 from neural_ground_lessons import GroundLessons
 from neural_high_air import HighAir
 from neural_model import NeuralTeam
+from neural_pursuit import Races
+from neural_refuel import RefuelLessons
 from neural_save_lessons import SaveLessons
 
 
@@ -20,6 +22,8 @@ class MatchLessons:
         self.retained = deque(maxlen=96)
         self.ground = GroundLessons()
         self.saves = SaveLessons()
+        self.pursuit = Races()
+        self.refuel = RefuelLessons()
         self.paths = deque(maxlen=128)
 
     def practice(self, generation, actor, rng, counts, check):
@@ -31,6 +35,7 @@ class MatchLessons:
             self.ground.practice(actor, rng, counts, check)
         else:
             self.saves.practice(actor, rng, counts, check)
+            self.refuel.practice(actor, rng, counts, check)
         if generation % 4 == 1:
             self.saves.retain(actor, rng, counts, check)
 
@@ -85,14 +90,24 @@ class MatchLessons:
 
     def sample(self, batches, rng, actor):
         keep = self.rehearsal(4 * batches, rng)
-        lower = self.saves.lower(2 * batches, rng)
+        # A faster return is only useful if we still defend. Pair new
+        # approach labels with the learner's successful low saves.
+        lower = self.saves.lower(4 * batches, rng)
         return (("air", 4, self.air.sample(4 * batches, rng)),
                 ("keep", 4, keep),
                 ("loft", 4, self.loft.sample(4 * batches, rng) if keep is not None else None),
                 ("ground", 4, self.ground.sample(4 * batches, rng)),
-                ("save_keep", 2, lower),
+                ("pursuit", 4, self.pursuit.sample(4 * batches, rng) if lower is not None else None),
+                ("refuel", 4, self.refuel.sample(4 * batches, rng) if lower is not None else None),
+                ("save_keep", 4, lower),
                 ("save_lesson", 4, self.saves.sample(4 * batches, rng) if lower is not None else None),
                 ("branch", 4, self.branches(4 * batches, rng, actor)))
+
+
+def pace_report(c):
+    return {name: {k: c[f"{name}_{k}"] for k in fields.split()} for name, fields in (
+        ("pursuit", "cases attempts verified powered frames used"),
+        ("refuel", "attempts student verified big frames used"))}
 
 
 def report(c):

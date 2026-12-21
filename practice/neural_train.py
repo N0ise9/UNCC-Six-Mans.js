@@ -51,7 +51,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 22
+TRAINING_REVISION = 23
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -214,6 +214,7 @@ class Trainer:
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
                       sparring=neural_competition.report(c, self.sparring is not None),
                       matchLessons=neural_match_lessons.report(c),
+                      pace=neural_match_lessons.pace_report(c),
                       stability=dict(learningRate=neural_stability.rate(c["generation"]),
                                      matchTemperature=neural_stability.MATCH_TEMPERATURE,
                                      halfLife=neural_stability.HALF_LIFE,
@@ -522,6 +523,7 @@ class Trainer:
         # experience batch or half-tested controller can be promoted.
         self.choices.observe(rollout)
         self.lessons.paths.extend(self.rollouts.lessons)
+        self.lessons.pursuit.paths.extend(self.rollouts.pursuits)
         self.set_rate()
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,

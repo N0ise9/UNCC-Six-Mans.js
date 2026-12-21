@@ -255,15 +255,52 @@ def acceleration(weights, pairs=20, sizes=(1, 2, 3), *, driver_factory=Driver):
     return rows
 
 
+def refuel(weights, pairs=8, sizes=(2, 3), *, driver_factory=Driver):
+    """Fixed unseen routes. Verification and selection are independent of the model."""
+    from neural_refuel import _Run, _trial as route
+    if type(pairs) is not int or pairs < 1:
+        raise ValueError("Pairs must be a positive integer")
+    rows = []
+    for size in sizes:
+        if size not in (2, 3):
+            raise ValueError("Boost recovery needs a teammate")
+        sim = Simulation(0, size, reference=True)
+        for kind in ("corner", "mid", "small"):
+            solved = 0
+            for side in (0, 1):
+                rng = Random(f"refuel-probe-v1/{size}/{kind}/{side}")
+                accepted = 0
+                for _ in range(200 * pairs):
+                    # Training uses bit 86. No failure by the tested model
+                    # can remove a case or trigger another attempt on it.
+                    run = _Run(size, 2*rng.randrange(size)+side, kind, (1 << 87) | rng.getrandbits(63))
+                    if route(sim, run, lambda: None, idle=True)[0] != "clear":
+                        continue
+                    if route(sim, run, lambda: None)[0] != "ready":
+                        continue
+                    driver = driver_factory(weights)
+                    result, _ = route(sim, run, lambda: None,
+                                      driver=lambda frames, reset: [driver.step(frames[0])])
+                    solved += int(result == "ready")
+                    accepted += 1
+                    if accepted == pairs:
+                        break
+                else:
+                    raise RuntimeError(f"Too few verified {kind} routes in {size}v{size} on side {side}")
+            rows.append(dict(size=size, kind=kind, starts=2*pairs, solved=solved))
+    return rows
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export", type=Path, default=driver_path(FOLDER / "exhibition.npz"))
-    parser.add_argument("--pairs", type=int, help="Starts per mode and test (20 for acceleration, otherwise 12)")
+    parser.add_argument("--pairs", type=int, help="Starts per test (8 per side for refuel, 20 for acceleration, otherwise 12)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--rolling", action="store_true", help="Use continuous self-play instead of paired races")
     mode.add_argument("--acceleration", action="store_true", help="Test speed flips, wave dashes and chain dashes")
+    mode.add_argument("--refuel", action="store_true", help="Test collecting boost and returning to support")
     args = parser.parse_args()
     generation, model = load_approved(args.export)
-    run = acceleration if args.acceleration else rolling if args.rolling else benchmark
+    run = refuel if args.refuel else acceleration if args.acceleration else rolling if args.rolling else benchmark
     rows = run(model) if args.pairs is None else run(model, args.pairs)
     print(json.dumps(dict(generation=generation, rows=rows)))

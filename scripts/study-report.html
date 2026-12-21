@@ -1534,7 +1534,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1546,6 +1546,18 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(!size&&n.pace){
+      const {pursuit,refuel}=n.pace,box=card('Ground races and boost · All modes');
+      box.append(aiRow('Boost routes solved unaided',refuel.attempts?pair(refuel.student,refuel.attempts)+' · '+drillRate(refuel.student,refuel.attempts):'—'),
+        el('small','Norm must collect boost and get back into position on his first try.'),
+        aiRow('Ground races reviewed',fmt(pursuit.cases)),aiRow('Lost races retried',fmt(pursuit.attempts)));
+      const lesson=(name,row)=>[name,fmt(row.verified),fmt(row.frames),fmt(row.used)];
+      aiTable(box,['Trainer corrections','Verified','Frames','Uses'],[
+        lesson('Earlier touches',pursuit),lesson('Boost routes',refuel)
+      ]);
+      box.append(aiRow('Earlier touches using boost',fmt(pursuit.powered)),aiRow('Routes using a large pad',fmt(refuel.big)),
+        el('small','The trainer retries lost races and missed pickups. Only verified corrections supply training frames. Uses include repeat samples across generations.'));
+    }
     if(n.sparring){
       const {enabled,failures,saves}=n.sparring,rows=selected(n.sparring.rows);
       const box=card('Practice against Nexto · '+scope);

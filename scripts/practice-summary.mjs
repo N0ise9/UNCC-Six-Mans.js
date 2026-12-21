@@ -537,6 +537,19 @@ function qualityRows(rows, key, labels, fields, check, details = () => ({})) {
   return result;
 }
 
+function paceReport(data) {
+  if (!record(data)) return;
+  const pursuit = qualityTotals(data.pursuit, ["cases", "attempts", "verified", "powered", "frames", "used"]);
+  const refuel = qualityTotals(data.refuel, ["attempts", "student", "verified", "big", "frames", "used"]);
+  if (!pursuit || !refuel || pursuit.attempts > pursuit.cases || pursuit.verified > pursuit.attempts ||
+      pursuit.powered > pursuit.verified || refuel.student + refuel.verified > refuel.attempts ||
+      refuel.big > refuel.verified) return;
+  for (const row of [pursuit, refuel]) {
+    if (row.frames < row.verified || (row.frames && !row.verified) || (row.used && !row.frames)) return;
+  }
+  return { pursuit, refuel };
+}
+
 function sparringReport(data) {
   if (!record(data) || typeof data.enabled !== "boolean" || !valid(data.failures) || !Array.isArray(data.rows))
     return null;
@@ -715,6 +728,7 @@ function neural(data) {
   const stability = matchPractice(data.stability, generation);
   const lessons = matchLessons(data.matchLessons);
   const sparring = sparringReport(data.sparring);
+  const pace = paceReport(data.pace);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
@@ -736,6 +750,7 @@ function neural(data) {
     ...(stability && { stability }),
     ...(lessons && { matchLessons: lessons }),
     ...(sparring && { sparring }),
+    ...(pace && { pace }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

@@ -7,11 +7,62 @@ from unittest.mock import patch
 import torch
 
 from arena import Car, Controls, Frame
-from neural_match_probe import _Side, benchmark
-from neural_model import Agent
+from neural_match_probe import _Side, _match, _summary, benchmark
+from neural_model import Agent, NeuralTeam
+from neural_trials import _car
+from simulation import Simulation
 
 
 class MatchProbeTests(TestCase):
+    def test_open_play_excludes_kickoff_and_counts_only_ground_steering(self):
+        team = _Side(lambda frames, reset: [Controls(steer=1, boost=True)]*len(frames), Counter())
+        car = Car(0, 0, (0, -1000, 17), (0, 1100, 0), pi/2, 50)
+        frame = Frame(0., car, (), (0, 0, 93), (0, 0, 0))
+        kickoff = replace(frame, kickoff=True)
+        team([kickoff], True)
+        team.observe(kickoff, frame, 4, True)
+        self.assertEqual(_summary(team.totals)["openPlay"]["decisions"], 0)
+        team([frame, replace(frame, me=replace(car, boost=0, grounded=False)),
+              replace(frame, me=replace(car, demolished=True))], False)
+        team.observe(frame, frame, 4, True)
+        totals = _summary(team.totals)
+        self.assertEqual((totals["touches"], totals["kickoffTouches"]), (2, 1))
+        self.assertEqual(totals["openPlay"], dict(decisions=2, meanSpeed=1100, meanBoost=25, emptyRate=.5,
+                        boostRate=.5, floorDecisions=1, floorSteerRate=1., smallPickups=0, largePickups=0, touches=1))
+
+    def test_real_pickup_events_distinguish_partial_topoffs_and_ignore_kickoffs(self):
+        sim = Simulation(8, 1, reference=True)
+        for kickoff in (True, False):
+            sim._begin(kickoff)
+            for car, big in zip(sim._cars, (False, True)):
+                pad = next(p for p in sim._arena.get_boost_pads() if p.is_big == big)
+                car.set_state(_car(*pad.get_pos().as_tuple()[:2], 17, 0, 0, 98))
+            sim._observe()
+            teams = [_Side(lambda frames, reset: [Controls()], Counter()) for _ in range(2)]
+            with patch.object(sim, "reset"):
+                _match(sim, 1, "midfield", teams, 1, 300)
+            for i, team in enumerate(teams):
+                self.assertEqual(sim.frame(i).me.boost, 100)
+                self.assertEqual(team.totals["smallPickups"], int(not kickoff and i == 0))
+                self.assertEqual(team.totals["largePickups"], int(not kickoff and i == 1))
+
+    def test_lan_option_applies_only_to_candidate_and_preserves_sent_inputs(self):
+        def idle():
+            return lambda frames, reset: [Controls()]*len(frames)
+        test = dict(sizes=(3,), pairs=1, seconds=3)
+        normal, = benchmark(idle, idle, **test)
+        live, = benchmark(idle, idle, lan_kickoff=True, **test)
+        self.assertEqual(normal["candidate"]["kickoffTouches"], 0)
+        self.assertEqual(live["candidate"]["kickoffTouches"], 2)
+        self.assertEqual(live["opponent"]["kickoffTouches"], 0)
+        sim = Simulation(22, 2)
+        sim.reset("kickoff")
+        side = _Side(NeuralTeam(Agent()), Counter(), lan_kickoff=True)
+        frames = [sim.neural_frame(i) for i in (0, 2)]
+        sent = side(frames, True)
+        self.assertEqual(sum(a.boost for a in sent), 1)
+        self.assertEqual([side.policy.history[f.me.id][-1] for f in frames], sent)
+
     def test_paired_starts_and_fresh_histories(self):
         starts = [[], []]
 
