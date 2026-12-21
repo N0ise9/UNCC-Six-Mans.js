@@ -1,4 +1,4 @@
-"""Background CPU-only evaluation. This process never connects to a game."""
+"""Independent background evaluation. This process never connects to a game."""
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
@@ -12,7 +12,9 @@ import torch
 
 import neural_approval
 from neural_approval import RIVALS
+from neural_coordination import LEGACY_PAD_TIES
 from neural_data import held_scenes
+from neural_eval_batch import FIELDS, MatchBatch
 from neural_model import Agent, NeuralTeam, load_tensors, save_tensors
 from neural_play import ScriptedTeam, frozen_teacher
 from neural_trials import MIN_SEEDS, MIN_SKILL_TRIALS, SKILLS, play_match, promotion_gate, run_skill
@@ -158,7 +160,7 @@ def _begin(home, root):
         save_snapshot(context, {"teacher": frozen_teacher(), "starts": _starts(home, generation)})
         state = {"version": 4, "generation": generation, "testing": _digest(testing), "incumbents": incumbents,
                  "context": _digest(context), "incumbent": _digest(champion), "games": [], "skills": [],
-                 "extraGames": [], "extraSkills": [], "skillRules": 2}
+                 "extraGames": [], "extraSkills": [], "skillRules": 2, "pickupRules": 1}
         save_snapshot(progress, state)
     frozen = _read(context)
     return state, frozen, candidate, policy
@@ -180,6 +182,8 @@ def _validate(state):
         raise ValueError("Invalid evaluation progress")
     if "skillRules" in state and (state["version"] != 4 or state["skillRules"] != 2):
         raise ValueError("Unknown skill scoring rules")
+    if "pickupRules" in state and state["pickupRules"] != 1:
+        raise ValueError("Unknown pad rules")
     _validate_rows(state["games"], state["skills"], len(_schedule(state)), len(DRILLS))
     if state["version"] == 4:
         games, drills = _confirmation(state)
@@ -214,7 +218,7 @@ def _verify_confirmation(receipt):
             raise ValueError("Incomplete approval evidence")
 
 
-def _report(root, state, gates=None):
+def _report(root, state, gates=None, *, execution=None):
     rows = {size: dict(size=size, wins=0, losses=0, draws=0, goalsFor=0, goalsAgainst=0) for size in MODES}
     baseline = {size: row.copy() for size, row in rows.items()}
     direct = {size: row.copy() for size, row in rows.items()}
@@ -234,8 +238,12 @@ def _report(root, state, gates=None):
         "skillTotal": len(DRILLS), "checks": gates or [],
     }
     legacy = state["version"] == 1
+    if execution is not None and gates is None:
+        report["execution"] = execution
     if state["version"] == 4:
         report["approvalVersion"] = 4
+        if "pickupRules" in state:
+            report["pickupRules"] = state["pickupRules"]
         if "skillRules" in state:
             report["skillRules"] = state["skillRules"]
         follow, retests = _confirmation(state)
@@ -362,7 +370,7 @@ def _finish(root, state, candidate, stop):
         (root / name).unlink(missing_ok=True)
 
 
-def assess(home, stop=lambda: False):
+def assess(home, stop=lambda: False, *, batched=False, cuda=False):
     """Finish one frozen candidate, even when training publishes a newer one."""
     if stop():
         raise InterruptedError
@@ -387,11 +395,23 @@ def assess(home, stop=lambda: False):
         raise ValueError("Mode champion changed during assessment")
     default = (_checkpoint(champion)[1] if state["incumbent"]
                else ScriptedTeam("current", weights=weights))
-    teams = {size: (approved_checkpoint(root, size, incumbents[str(size)])[1]
-                    if str(size) in incumbents else default, challenger) for size in MODES}
+    teams = {}
+    shared = {}
+    for size in MODES:
+        baseline = default
+        if str(size) in incumbents:
+            gen = incumbents[str(size)]
+            # Verify every mode's receipt before sharing identical weights.
+            checked = approved_checkpoint(root, size, gen)[1]
+            baseline = shared.setdefault(gen, checked)
+        teams[size] = baseline, challenger
+    batch = None
+    if batched and all(isinstance(team[0], NeuralTeam) for team in teams.values()):
+        batch = MatchBatch(cuda)
     opponents = {style: ScriptedTeam(style, weights=weights) for style in RIVALS}
     generation = state["generation"]
     next_poll = 0.
+    stable = state.get("pickupRules") == 1
 
     def cancelled():
         nonlocal next_poll
@@ -405,17 +425,31 @@ def assess(home, stop=lambda: False):
         save_snapshot(root / "assessment-progress.json", state)
         _report(root, state)
 
+    def fixture(size, style, index, new, side):
+        seed = _seed(generation, size, "match", index)
+        starts = context["starts"][str(size)]
+        scene = starts[index // 2] if index % 2 and index // 2 < len(starts) else None
+        rival = teams[size][0] if style == "direct" else opponents[style]
+        players = (rival, teams[size][new]) if side else (teams[size][new], rival)
+        return size, seed, *players, scene
+
+    def heartbeat(details):
+        _report(root, state, execution=details)
+
     def run_batch(schedule, results, drills, hits):
-        for size, style, index, new, side in schedule[len(results):]:
+        while len(results) < len(schedule):
             if stop():
                 raise InterruptedError
-            seed = _seed(generation, size, "match", index)
-            starts = context["starts"][str(size)]
-            scene = starts[index // 2] if index % 2 and index // 2 < len(starts) else None
-            rival = teams[size][0] if style == "direct" else opponents[style]
-            players = (rival, teams[size][new]) if side else (teams[size][new], rival)
-            scores = play_match(size, seed, *players, scene=scene, stop=cancelled)
-            results.append([scores[side], scores[1 - side]])
+            width = FIELDS if batch else 1
+            group = schedule[len(results):len(results) + width]
+            fields = [fixture(*task) for task in group]
+            if batch:
+                scores = batch.play(fields, cancelled, heartbeat, stable_pickups=stable)
+            else:
+                size, seed, blue, orange, scene = fields[0]
+                scores = [play_match(size, seed, blue, orange, scene=scene, stop=cancelled, stable_pickups=stable)]
+            results.extend([[score[side], score[1-side]]
+                            for (*_, side), score in zip(group, scores, strict=True)])
             publish()
         for size, skill, index, new in drills[len(hits):]:
             if stop():
@@ -430,6 +464,7 @@ def assess(home, stop=lambda: False):
                 publish()
 
     _report(root, state)
+    previous_ties = LEGACY_PAD_TIES.set(not stable)
     try:
         run_batch(_schedule(state), games, DRILLS, skills)
         if state["version"] == 4:
@@ -438,6 +473,8 @@ def assess(home, stop=lambda: False):
     except InterruptedError:
         publish()
         raise
+    finally:
+        LEGACY_PAD_TIES.reset(previous_ties)
     _validate(state)
     _finish(root, state, candidate, stop)
     return True
@@ -465,6 +502,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--parent", type=int)
+    parser.add_argument("--cpu", action="store_true", help="Keep all assessment calculations on CPU")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
@@ -497,7 +535,7 @@ def main():
                         print(f"Skill comparison deferred ({type(error).__name__}).", flush=True)
                     diagnose = False
                 try:
-                    assessed = assess(HOME, stop)
+                    assessed = assess(HOME, stop, batched=True, cuda=not args.cpu)
                     diagnose = assessed
                 except InterruptedError:
                     return

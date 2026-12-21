@@ -2,7 +2,7 @@
 from collections import Counter
 from random import Random
 from unittest import TestCase, skipUnless
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -62,6 +62,60 @@ class GroundSearchTests(TestCase):
         self.assertEqual(rows.shape, (ROOTS, INPUTS))
         self.assertTrue(eligible(rows).all())
         self.assertEqual(data.sample.call_args.kwargs, {"held": False})
+
+    def test_gameplay_waits_for_distinct_real_observations_and_keeps_their_history(self):
+        data = Mock()
+        actual = np.stack([approach()] * ROOTS)
+        actual[:, 1] = np.arange(ROOTS) / ROOTS
+        actual[:, WIDTH + 1] = actual[:, 1] + .001
+        half = ROOTS // 2
+        first = actual[:half].copy()
+        bad = actual[-1:].copy()
+        bad[:, 3] = 1  # kickoff
+        with patch("neural_practice.Simulation", side_effect=AssertionError("drill arena")), \
+                patch("neural_practice.reset_skill", side_effect=AssertionError("drill fill")):
+            starts = Starts(gameplay=True)
+            data.sample.return_value = (np.concatenate((first, bad)), None, None)
+            self.assertIsNone(starts.sample(first, data))
+            first.fill(0)  # worker and replay arrays can be overwritten
+            data.sample.return_value = (actual[half:-1], None, None)
+            self.assertIsNone(starts.sample(bad, data))
+            data.sample.return_value = None
+            rows = starts.sample(actual[-1:], data)
+            self.assertTrue(eligible(rows).all())
+            np.testing.assert_array_equal(rows[rows[:, 1].argsort()], actual)
+            self.assertTrue(all(c.kwargs == {"held": False} for c in data.sample.call_args_list))
+            fresh = np.stack([approach()] * (9 * ROOTS))
+            fresh[:, 0] = (1 + np.arange(len(fresh))) / len(fresh)
+            rows = starts.sample(fresh, data)
+            self.assertEqual(len(starts.bank), 8 * ROOTS)
+            self.assertTrue((rows[:, 0] > 0).all())
+
+    def test_gameplay_empty_bank_submits_no_gpu_work_or_verified_labels(self):
+        with patch("neural_practice.Search") as search, patch("neural_practice.GroundVerifier"):
+            practice = Practice(gameplay=True)
+            data, actor = Mock(), Mock()
+            data.sample.return_value = None
+            practice.begin(actor, data)
+            self.assertEqual(practice.finish(), (None, 0))
+            self.assertFalse(metrics(Counter(), practice)["active"])
+            search.return_value.begin.assert_not_called()
+            search.return_value.finish.assert_not_called()
+            actor.action_logits.assert_not_called()
+
+    @skipUnless(torch.cuda.is_available(), "CUDA unavailable")
+    def test_gameplay_cuda_search_uses_training_clips_without_a_rollout(self):
+        practice = Practice(gameplay=True)
+        data = Mock()
+        rows = np.stack([approach()] * ROOTS)
+        rows[:, 9] = np.linspace(-.02, .02, ROOTS)
+        data.sample.return_value = rows, None, None
+        with patch("neural_practice.reset_skill", side_effect=AssertionError("drill fill")):
+            practice.begin(Agent().cuda(), data)
+            _, rounds = practice.finish()
+        self.assertEqual(rounds, 1)
+        self.assertTrue(metrics(Counter(), practice)["active"])
+        np.testing.assert_array_equal(practice.rows[practice.rows[:, 9].argsort()], rows)
 
     def test_simulation_paths_match_under_reflection(self):
         torch.manual_seed(17)

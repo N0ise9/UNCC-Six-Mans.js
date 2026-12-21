@@ -9,7 +9,7 @@ import RocketSim as rs
 import torch
 
 from arena import Controls
-from neural_coordination import support_lane
+from neural_coordination import nearest_pads, support_lane
 from neural_features import History, INPUTS, labels
 from neural_model import NeuralTeam
 from neural_play import ScriptedTeam, rotation, threat
@@ -91,8 +91,8 @@ def _trial(sim, run, check, *, driver=None, idle=False):
     big = run.kind != "small"
     # Only the nearest pad of each type is observable. Skip long detours
     # and hidden targets even if the scripted driver could reach them.
-    nearest = min((p for p in initial.pads if p[2] == big), key=lambda p: dist(p[:2], start.pos[:2]))
-    if lane is None:
+    nearest = nearest_pads(initial)[big]
+    if lane is None or nearest is None:
         return "ineligible", []
     extra = dist(start.pos[:2], pad) + dist(pad, lane) - dist(start.pos[:2], lane)
     if nearest[:2] != pad or nearest[3] > 0 or extra > (500 if big else 160):

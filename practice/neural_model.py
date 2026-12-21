@@ -133,6 +133,12 @@ class NeuralTeam:
 
     @torch.inference_mode()
     def __call__(self, frames, reset):
+        rows, contexts = self.prepare(frames, reset)
+        logits = self.agent.action_logits(torch.from_numpy(np.stack(rows)))
+        return self.apply(contexts, logits.argmax(-1).tolist())
+
+    def prepare(self, frames, reset):
+        """Build rows locally even if multiple teams will share one neural call."""
         if reset:
             # A kickoff in an ongoing match keeps only player tendencies.
             continued = frames and any(frames[0].scores)
@@ -147,8 +153,10 @@ class NeuralTeam:
                 previous = last = current
             contexts.append((frame.me.id, memory, last, current))
             rows.append(np.concatenate((current, previous)))
-        logits = self.agent.action_logits(torch.from_numpy(np.stack(rows)))
-        actions = [commands(a) for a in logits.argmax(-1).tolist()]
+        return rows, contexts
+
+    def apply(self, contexts, indices):
+        actions = [commands(a) for a in indices]
         self.history = {slot: (memory, last, current, control)
                         for (slot, memory, last, current), control in zip(contexts, actions, strict=True)}
         return actions

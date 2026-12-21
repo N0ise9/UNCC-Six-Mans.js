@@ -513,6 +513,11 @@ test("invalid neural snapshots and incomplete tests cannot claim a passing chall
     return ai.neural;
   }
   const { assessment } = neuralReport;
+  const network = { generation: 10, decisions: 96, workerMatches: 96, driverMatches: 94, units: 128, varying: 121,
+    updates: 21, changed: { trunk: true, context: true, actor: true, value: true, future: true } };
+  assert.deepEqual(sample({ network: { ...network, changed: { ...network.changed, weights: "private" } } }).network, network);
+  for (const change of [{ generation: 12 }, { varying: 129 }, { driverMatches: 97 }, { changed: {} }])
+    assert.equal(sample({ network: { ...network, ...change } }).network, undefined);
   const [a, b, c] = assessment.modes;
   for (const modes of [[a, b], [a, a, c], [a, b, { ...c, wins: -1 }], [{ ...a, size: 4 }, b, c]]) {
     assert.equal(sample({ assessment: { ...assessment, modes } }).assessment, null);
@@ -520,6 +525,11 @@ test("invalid neural snapshots and incomplete tests cannot claim a passing chall
   const failed = { ...assessment, passed: false, modes: [a, b] };
   assert.deepEqual(sample({ assessment: failed }).assessment, failed);
   const partial = { ...assessment, completed: 6, total: 18, modes: [a] };
+  const execution = { device: "cuda", fields: 12, seconds: 83, fallback: false, gpuRows: 380, gpuCalls: 34, rechecks: 12 };
+  assert.deepEqual(sample({ assessment: { ...partial, execution: { ...execution, path: "private" } } }).assessment.execution, execution);
+  for (const change of [{ fields: 20 }, { device: "test" }, { seconds: -1 }, { rechecks: 381 }]) {
+    assert.equal(sample({ assessment: { ...partial, execution: { ...execution, ...change } } }).assessment.execution, undefined);
+  }
   assert.deepEqual(sample({ assessment: partial }).assessment, { ...partial, passed: null });
   const started = { ...partial, completed: 0, modes: [], passed: null };
   assert.deepEqual(sample({ assessment: started }).assessment, started);

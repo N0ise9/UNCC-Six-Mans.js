@@ -1,4 +1,5 @@
 """Ground passing lanes and rotation targets for the learning team only."""
+from contextvars import ContextVar
 from dataclasses import replace
 from math import cos, dist, hypot, sin
 
@@ -118,6 +119,30 @@ def _rotation_target(frame, lane):
     return lane
 
 
+LEGACY_PAD_TIES = ContextVar("legacy_pad_ties", default=False)
+
+
+def nearest_pads(frame):
+    """Return the same small and large pad for the driver and its teachers."""
+    x, y, _ = frame.me.pos
+    if LEGACY_PAD_TIES.get():
+        # Resume an older qualification with its original observation order.
+        return [min((p for p in frame.pads if p[2] == big),
+                    key=lambda p: (p[0]-x)**2 + (p[1]-y)**2, default=None) for big in (False, True)]
+    d = frame.me.direction
+    pads = [None, None]
+    best = [None, None]
+    for pad in frame.pads:
+        px, py, big, cooldown = pad
+        # A zero cooldown means available. Resolve exact distance ties by
+        # readiness, then left and upfield, independent of world list order.
+        dx, dy = px - x, py - y
+        key = (dx*dx + dy*dy, cooldown, -d*px, -d*py)
+        if best[big] is None or key < best[big]:
+            pads[big], best[big] = pad, key
+    return pads
+
+
 def recovery_pad(frame, lane):
     """A small steering correction on the way back, never a separate boost run."""
     me, d = frame.me, frame.me.direction
@@ -133,8 +158,7 @@ def recovery_pad(frame, lane):
     if length < 650 or speed < 260 or me.vel[0]*dx + me.vel[1]*dy < .8 * speed * length:
         return None
     # The observation only exposes the nearest small pad, including its cooldown.
-    pad = min((p for p in frame.pads if not p[2]),
-              key=lambda p: (p[0]-x)**2 + (p[1]-y)**2, default=None)
+    pad = nearest_pads(frame)[0]
     if not pad or pad[3] > 0:
         return None
     px, py = pad[:2]

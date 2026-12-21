@@ -72,11 +72,67 @@ def _init_field():
         rs.init(root)
 
 
-def _observe(car: rs.Car, state: rs.CarState) -> Car:
+def _observe(car: rs.Car, state: rs.CarState, slot_id=None) -> Car:
     angle = state.rot_mat.as_angle()
-    return Car(car.id, car.team, state.pos.as_tuple(), state.vel.as_tuple(),
+    return Car(car.id if slot_id is None else slot_id, car.team, state.pos.as_tuple(), state.vel.as_tuple(),
                angle.yaw, state.boost, state.is_on_ground, angle.pitch,
                angle.roll, state.is_demoed, state.ang_vel.as_tuple())
+
+
+def _pickup_order(arena, cars):
+    """Measure RocketSim's native tie order before any match clock starts."""
+    # get_cars() reports ID order, but simultaneous pickups can be decided
+    # in a different order for every arena. Play a round robin in N-1 ticks.
+    # Each pair straddles its own pad, with clear space between the cars.
+    pads = [p for p in arena.get_boost_pads() if not p.is_big][:len(cars) // 2]
+    if len(pads) * 2 != len(cars):
+        return None
+    pairs = cars[:]
+    wins = {c.id: 0 for c in cars}
+    for _ in range(len(cars) - 1):
+        for i, pad in enumerate(pads):
+            pad.set_state(rs.BoostPadState())
+            # At pad height the wheels stay off the floor during calibration.
+            x, y, z = pad.get_pos().as_tuple()
+            pairs[i].set_state(rs.CarState(pos=rs.Vec(x, y - 90, z), boost=5))
+            pairs[-1 - i].set_state(rs.CarState(pos=rs.Vec(x, y + 90, z), boost=5))
+        arena.step(1)
+        for i in range(len(pads)):
+            a, b = pairs[i], pairs[-1 - i]
+            amounts = a.get_state().boost, b.get_state().boost
+            if amounts not in ((17., 5.), (5., 17.)):
+                return None
+            wins[a.id if amounts[0] > amounts[1] else b.id] += 1
+        # Hold one car fixed and rotate all the other opponents.
+        pairs = [pairs[0], pairs[-1], *pairs[1:-1]]
+    if sorted(wins.values()) != list(range(len(cars))):
+        return None  # The engine did not produce a consistent total order.
+    return sorted(cars, key=lambda c: -wins[c.id])
+
+
+def _select_reference_cars(arena, priority):
+    """Select real car bodies for the seeded slots, then check every tie again."""
+    pool = []
+    for count in (18, 32):
+        pool.extend(arena.add_car(i % 2) for i in range(len(pool), count))
+        order = _pickup_order(arena, pool)
+        if order is None:
+            return None
+        selected = []
+        for car in order:
+            if car.team == priority[len(selected)] % 2:
+                selected.append(car)
+                if len(selected) == len(priority):
+                    break
+        if len(selected) < len(priority):
+            continue
+        for car in pool:
+            if car not in selected:
+                arena.remove_car(car)
+        if _pickup_order(arena, selected[::-1]) == selected:
+            return [car for _, car in sorted(zip(priority, selected))]
+        return None
+    return None
 
 
 def _rotation(q):
@@ -118,33 +174,61 @@ class Simulation:
 
     Slots alternate Blue, Orange for each pair of players. Both observations
     and controls use this same order, independent of RocketSim's car IDs.
+    For opt-in reference matches, stable_pickups reports whether native
+    same-tick pickup priority was verified. Collision physics can still vary.
     """
 
-    def __init__(self, seed: int, size: int = 1, *, reference=False):
+    def __init__(self, seed: int, size: int = 1, *, reference=False, stable_pickups=False):
         if type(size) is not int or size not in (1, 2, 3):
             raise ValueError("Team size must be 1, 2 or 3")
+        if stable_pickups and not reference:
+            raise ValueError("Stable pickups require reference physics")
         _init_field()
         self._random = Random(seed)
-        self._arena = rs.Arena(rs.GameMode.SOCCAR)
-        self._cars = [self._arena.add_car(t) for t in (rs.Team.BLUE, rs.Team.ORANGE) * size]
+        self._priority = None
+        if stable_pickups:
+            # Keep match starts on their original random stream. Both policies
+            # and both color swaps share the same slot priority for this seed.
+            self._priority = list(range(size * 2))
+            Random(f"pickup-order-v1/{seed}").shuffle(self._priority)
+        self._new_arena(size, reference)
         self._inputs = [rs.CarControls() for _ in self._cars]
+        self._frames = None
+
+    def _new_arena(self, size, reference):
+        self._arena = rs.Arena(rs.GameMode.SOCCAR)
+        self.stable_pickups = False
+        if self._priority:
+            try:
+                self._cars = _select_reference_cars(self._arena, self._priority)
+            except (AttributeError, TypeError, ValueError, RuntimeError):
+                self._cars = None
+            self.stable_pickups = self._cars is not None
+            if not self.stable_pickups:
+                # Unknown binding behavior or no matching lineup. Discard all
+                # probes and expose the fallback to the evaluation caller.
+                self._arena = rs.Arena(rs.GameMode.SOCCAR)
+        if not self.stable_pickups:
+            self._cars = [self._arena.add_car(t) for t in (rs.Team.BLUE, rs.Team.ORANGE) * size]
         if reference:
             # Random respawn locations would give identical policies different
             # chances after a demolition. Bumps and ball collisions stay on.
             mutators = self._arena.get_mutator_config()
             mutators.demo_mode = rs.DemoMode.DISABLED
             self._arena.set_mutator_config(mutators)
-        self._frames = None
 
     def fresh_cars(self):
         """Clear residual wheel impulses before an independent training reset."""
+        self._frames = None
+        if self._priority:
+            self._new_arena(len(self._cars) // 2, True)
+            return
         # Repositioning alone can leave suspension state after a short dodge.
         # Keep the pitch and its collision meshes. Only replace car bodies.
         teams = [car.team for car in self._cars]
         for car in self._cars:
             self._arena.remove_car(car)
         self._cars = [self._arena.add_car(team) for team in teams]
-        self._frames = None
 
     def _begin(self, kickoff):
         self._pad_tick = None
@@ -236,7 +320,8 @@ class Simulation:
         for i, car in enumerate(self._cars):
             state = car.get_state()
             if not contacts_only:
-                observed.append(_observe(car, state))
+                # Native IDs of the selected bodies vary between arenas.
+                observed.append(_observe(car, state, i + 1 if self.stable_pickups else None))
             # A single impact can register on consecutive physics ticks,
             # including either side of a decision boundary. Reward it once.
             hit = state.ball_hit_info

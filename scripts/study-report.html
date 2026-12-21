@@ -1552,7 +1552,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1564,6 +1564,18 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(!size&&n.network){
+      const net=n.network,box=card('Network checks · Gen '+fmt(net.generation));
+      const names={trunk:'shared layers',context:'memory',actor:'controls',value:'value estimate',future:'predictions'};
+      const unchanged=Object.keys(names).filter(k=>!net.changed[k]);
+      box.append(aiRow('Simulator controls match',pair(net.workerMatches,net.decisions)),
+        aiRow('LAN controls match',pair(net.driverMatches,net.decisions)),
+        aiRow('Hidden units with varying output',pair(net.varying,net.units)),
+        aiRow('Parts updated',pair(5-unchanged.length,5)),
+        el('small',unchanged.length?'No parameter change in '+unchanged.map(k=>names[k]).join(', ')+'.':
+          'The shared layers, memory, controls, value estimate and predictions all updated.'),
+        el('small','Every 100 generations, Norm compares the same weights and match situations across code paths before kickoff coordination or exploration. These checks measure consistency. Match results measure playing strength.'));
+    }
     if(!size&&n.positioning){
       const p=n.positioning,box=card('Team positioning · All modes');
       box.append(aiRow('First-man decisions checked',fmt(p.reads)),aiRow('Earlier challenges suggested',fmt(p.redirects)),
@@ -2018,6 +2030,10 @@ footer{margin:20px 3px;max-width:1030px}
     if(!n)return;
     const test=n.assessment,pending=test?.passed===null,follow=test?.confirmation;
     const [stage,result]=assessmentStage(test);
+    const run=pending&&running&&test.execution;
+    const execution=run?' · '+(run.device==='cuda'?'GPU':run.fallback?'CPU fallback':'CPU')+
+      ' · '+fmt(run.fields)+(run.fields===1?' match':' matches')+' in progress · '+
+      Math.floor(run.seconds/60)+':'+String(run.seconds%60).padStart(2,'0')+' played':'';
     const trials=test?.skillTotal&&!follow?fmt(test.skillTrials)+' of '+fmt(test.skillTotal)+' skill trials':'';
     const matches=test?.total?fmt(test.completed)+' of '+fmt(test.total)+(follow?' initial matches':' matches'):'';
     const followup=follow?[follow.total&&fmt(follow.completed)+' of '+fmt(follow.total)+' extra matches',
@@ -2031,7 +2047,7 @@ footer{margin:20px 3px;max-width:1030px}
       desc('PPO generation',fmt(n.generation),fmt(n.updates)+' model updates','violet'),
       decisions,
       desc('Input agreement',number(n.validation)?pc(n.validation,1):'—',fmt(n.heldClips)+' clips held back'),
-      desc(stage+(test?' · Gen '+fmt(test.generation):''),result,detail,
+      desc(stage+(test?' · Gen '+fmt(test.generation):''),result,detail+execution,
         !test||pending?'':test.passed?'mint':test.approvedModes?.length?'blue':'amber'));
     $('aiNeuralSources').textContent='Norm learns from simulated outcomes using PPO. It has sampled '+
       fmt(n.imitation)+' replay frames and '+fmt(n.teacher)+' simulated examples. '+

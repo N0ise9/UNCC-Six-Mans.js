@@ -143,6 +143,8 @@ function fixture(before, after, fastRevision) {
             ...(revision === 16 && { focus: { gameplay: false, matches: 4, situations: 4,
               drills: 4, replayStarts: 0, fallbackStarts: 0 } }),
             ...(revision === 14 && { sparring: { enabled: false, failures: 2, rows: [] } }),
+            ...(revision === 17 && { network: { generation: 16, decisions: 96, updates: 29, workerMatches: 95, driverMatches: 96,
+              units: 128, varying: 126, changed: { trunk: true, context: false, actor: true, value: true, future: true } } }),
             ...(revision === 17 && { positioning: { reads: 130, redirects: 9, conceded: 21, retried: 12,
               rescued: 5, early: 3, frames: 69, used: 123 } }),
             ...(revision === 15 && { pace: {
@@ -262,6 +264,7 @@ function fixture(before, after, fastRevision) {
                 size, wins: 3, losses: 4, draws: 2, goalsFor: 8, goalsAgainst: 9,
               })) }),
               ...(revision === 14 && { ...decision, confirmation }),
+              ...(revision === 15 && { execution: { device: "cuda", fields: 12, seconds: 127, fallback: false } }),
               ...([15, 16].includes(revision) && { generation: 14, approvalVersion: 4, passed: null, confirmation,
                 skillTrials: 1151, skillTotal: 1152, direct: decision.direct }),
               modes: (revision === 4 ? [1] : [1, 2, 3]).map(size => ({
@@ -682,6 +685,7 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 15;
       await until(() => byId("aiNeuralLive").textContent.includes("All rule-based"), "Missing rule-only lineup");
+      check(byId("aiNeuralTotals").textContent.includes("GPU · 12 matches in progress · 2:07 played"), "Missing live assessment progress");
       check(!byId("aiQuality").hidden && byId("aiQualityGrid").textContent.includes("Boost routes solved unaided—"),
         "Empty boost drills should leave the success rate unscored");
       check(byId("aiNeuralTotals").textContent.includes("Confirmation matches · Gen 14") &&
@@ -799,6 +803,9 @@ async function verify(firstVisit) {
       const aerials = qualityCard("High aerials · All modes");
       const corrections = qualityCard("Corrections from simulated plays · All modes");
       const positioning = qualityCard("Team positioning · All modes");
+      const network = qualityCard("Network checks · Gen 16");
+      check(network.includes("Simulator controls match95 / 96") && network.includes("LAN controls match96 / 96") &&
+        network.includes("No parameter change in memory."), "Network consistency checks missing");
       check(positioning.includes("First-man decisions checked130Earlier challenges suggested9") &&
         positioning.includes("Goals against reviewed21Last-defender retries12Verified corrections5") &&
         positioning.includes("Started before the final touch3Frames from corrections69Training uses123"),

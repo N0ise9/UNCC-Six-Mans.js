@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from neural_features import V3_WIDTH, commands
+from neural_features import POSITION, V3_WIDTH, commands
 from neural_model import imitation_loss, log_probs
 from neural_play import GAMMA
 from neural_replay_quality import IMITATE, SOURCE, TRAIN_COLUMNS, account, reconsider
@@ -293,6 +293,34 @@ def calibrate(agent, optimizer, examples, device, check, batches=180):
     return batches
 
 
+def pace_loss(logits, inputs, teacher):
+    """Reinforce steering and boost on clear ground runs in actual play."""
+    # Use the covering or support lane when assigned, otherwise the intercept.
+    # Only amplify existing labels that fit the visible route. A close touch,
+    # takeoff, powerslide or change of direction needs its ordinary supervision.
+    routes = inputs[:, POSITION]
+    route = torch.where(routes[:, 17:18] > 0, routes[:, 14:19], routes[:, 8:13])
+    forward, _, turn, gap, closing = route.unbind(1)
+    run = ((inputs[:, 3] == 0) & (inputs[:, 35] == 1) & (inputs[:, 36] == 0)
+           & (inputs[:, 21] <= 45/5200) & (teacher[:, 0] == 2)
+           & (teacher[:, 5] != 1) & (teacher[:, 7] != 1)
+           & (gap > 480/3200) & (forward > .5))
+    steer, boost = teacher[:, 1], teacher[:, 6]
+    # turn is the yaw-rate-corrected error in radians times five. Keep
+    # both turn directions as counterexamples to centering the wheel.
+    center = (steer == 1) & (turn.abs() <= .60)
+    turning = ((steer == 0) & (turn < 0)) | ((steer == 2) & (turn > 0))
+    burn = (boost == 1) & (forward > .96) & (closing > -.05) & (closing < .96)
+    fuel = inputs[:, 34] > 0
+    scales = torch.stack((2. * center + turning, fuel * (1.5 * burn + (boost == 0))), 1)
+    scores = torch.stack((logits[:, 1], logits[:, 6]), 1)
+    labels = torch.stack((steer, boost), 1)
+    loss = F.cross_entropy(scores.flatten(0, 1), labels.flatten(), ignore_index=-1, reduction="none")
+    # Fixed per-decision cap on gradient weight, even for a single rare
+    # label. Avoid variable-length indexing and device reads during capture.
+    return (loss.view_as(labels) * scales * run[:, None]).sum() / len(inputs)
+
+
 def objective(agent, inputs, action, old, returns, adv, teacher, targets, future, weights,
               verified=None, temperature=None):
     policy, values, forecasts = agent(inputs)
@@ -309,10 +337,16 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
     actor = -surrogate - .0008 * entropy.mean()
     critic = .5 * F.mse_loss(values[:count], returns)
     loss = actor + critic + weights[0] * imitation_loss(logits, teacher[:count])
+    if len(weights) > 4:
+        loss = loss + weights[4] * pace_loss(logits, inputs[:count], teacher[:count])
     # Successful trajectories are off-policy. Give them no advantage,
     # return, value target or vote in the policy drift estimate.
     if len(teacher) > count:
         scale = weights[3] if len(weights) > 3 else .32
+        if len(weights) > 4:
+            # Gameplay corrections are padded for CUDA. Never let a single
+            # labelled action take the share reserved for a whole batch.
+            scale = scale * (teacher[count:] >= 0).any(1).float().mean()
         loss = loss + scale * imitation_loss(policy[count:len(teacher)], teacher[count:])
     if targets is not None:
         block = slice(len(teacher), len(teacher) + len(targets))
@@ -447,7 +481,10 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     # A handful of match corrections mustn't inherit the full weight of
     # the paused specialist archive. Keep their contribution per row bounded.
     demo_weight = min(.32, .004 * sum(size for _, size, _ in active)) if gameplay else .32
-    weights = torch.tensor((teacher_weight, replay_weight, verified_weight, demo_weight), device=device)
+    coefficients = (teacher_weight, replay_weight, verified_weight, demo_weight)
+    if gameplay:
+        coefficients += (.04,)
+    weights = torch.tensor(coefficients, device=device)
     def completed():
         if samples is not None:
             account(replay_metrics, samples[2], imitated)

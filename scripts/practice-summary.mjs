@@ -274,6 +274,12 @@ function neuralAssessment(test, generation) {
   const modes = assessmentModes(test.modes, pending);
   if (!modes || (!pending && test.passed && modes.length !== sizes.length)) return null;
   const result = { generation: test.generation, passed: pending ? null : test.passed, modes };
+  const run = test.execution;
+  const stats = qualityTotals(run, ["fields", "seconds", "gpuCalls", "gpuRows", "rechecks"]);
+  if (pending && stats && stats.fields > 0 && stats.fields <= 12 && stats.seconds <= 360 &&
+      stats.rechecks <= stats.gpuRows && stats.gpuCalls <= stats.gpuRows &&
+      typeof run.fallback === "boolean" && ["cpu", "cuda"].includes(run.device))
+    result.execution = { device: run.device, fallback: run.fallback, ...stats };
   if (test.approvalVersion === 4) result.approvalVersion = 4;
   if (confirmation) result.confirmation = confirmation;
   const baseline = assessmentModes(test.baseline, pending);
@@ -550,6 +556,15 @@ function positioningReport(data) {
     return p;
 }
 
+function networkSample(data, generation) {
+  const totals = qualityTotals(data, ["generation", "decisions", "updates", "workerMatches", "driverMatches", "units", "varying"]);
+  const parts = ["trunk", "context", "actor", "value", "future"];
+  if (!totals || !totals.decisions || !totals.units || totals.generation > generation ||
+      totals.driverMatches > totals.decisions || totals.workerMatches > totals.decisions ||
+      totals.varying > totals.units || !parts.every(key => typeof data.changed?.[key] === "boolean")) return;
+  return { ...totals, changed: Object.fromEntries(parts.map(key => [key, data.changed[key]])) };
+}
+
 function paceReport(data) {
   if (!record(data)) return;
   const pursuit = qualityTotals(data.pursuit, ["cases", "attempts", "verified", "powered", "frames", "used"]);
@@ -744,6 +759,7 @@ function neural(data) {
   const pace = paceReport(data.pace);
   const positioning = positioningReport(data.positioning);
   const focus = trainingFocus(data.focus);
+  const network = networkSample(data.network, generation);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
@@ -767,6 +783,7 @@ function neural(data) {
     ...(sparring && { sparring }),
     ...(pace && { pace }),
     ...(positioning && { positioning }),
+    ...(network && { network }),
     ...(focus && { focus }),
     ...(library && { library }),
     ...(intent && { intent }),

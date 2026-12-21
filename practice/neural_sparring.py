@@ -3,7 +3,6 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-import torch
 
 
 def available(folder):
@@ -48,6 +47,7 @@ class NextoTeam:
         self.rows = np.arange(len(self.slots))[:, None]
 
     def _inputs(self, frame):
+        import torch
         from neural_teacher_pilot import nexto_views
         # Build all perspectives once, then give each driver the same entity
         # order as its single-seat counterpart (self, allies, opponents).
@@ -60,16 +60,19 @@ class NextoTeam:
         mask[:, :n] = mask[self.rows, self.order]
         return tuple(map(torch.from_numpy, (q, entities, mask)))
 
-    @torch.inference_mode()
     def __call__(self, frames, reset):
+        # The lightweight Watch Norm player also imports the team classes
+        # but does not load the training framework or this opponent.
+        import torch
         if (len(frames) != len(self.slots)
                 or any(f.me.id != self.sim.frame(i).me.id for i, f in zip(self.slots, frames))):
             raise ValueError("Supply one frame per controlled slot in order")
         if reset:
             self.previous.fill(0)
-        output, _ = self.model(self._inputs(frames[0]))
-        if output.shape != (len(self.slots), len(self.lookup)) or not torch.isfinite(output).all():
-            raise ValueError("Unexpected Nexto output")
-        picks = output.argmax(-1).numpy()
+        with torch.inference_mode():
+            output, _ = self.model(self._inputs(frames[0]))
+            if output.shape != (len(self.slots), len(self.lookup)) or not torch.isfinite(output).all():
+                raise ValueError("Unexpected Nexto output")
+            picks = output.argmax(-1).numpy()
         self.previous[:] = self.lookup[picks]
         return [self.controls[pick] for pick in picks]

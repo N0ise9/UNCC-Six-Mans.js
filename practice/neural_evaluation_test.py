@@ -18,7 +18,7 @@ from policy import save_snapshot
 WEIGHTS = {"live": {}, "prior": {}, "replays": {}, "timing": {}}
 
 
-def win(size, seed, blue, orange, *, scene, stop):
+def win(size, seed, blue, orange, *, scene, stop, stable_pickups=False):
     if isinstance(blue, NeuralTeam):
         return (2, 0)
     if isinstance(orange, NeuralTeam):
@@ -95,6 +95,38 @@ class AssessmentTests(TestCase):
         self.assertFalse(self.progress.exists())
         self.assertFalse((self.root / "testing.pt").exists())
         self.assertFalse((self.root / "testing-context.json").exists())
+
+    def test_batched_resume_keeps_old_pad_rules_and_commits_only_complete_groups(self):
+        save_tensors(self.champion, {"generation": 1, "agent": Agent().state_dict()})
+        self.record(2)
+        with self.assertRaises(InterruptedError):
+            evaluation.assess(self.home, lambda: self.games.call_count == 3)
+        state = json.loads(self.progress.read_bytes())
+        self.assertEqual(state.pop("pickupRules"), 1)
+        save_snapshot(self.progress, state)
+        calls = []
+        def play(fixtures, stop, heartbeat, *, stable_pickups):
+            self.assertFalse(stable_pickups)
+            self.assertTrue(evaluation.LEGACY_PAD_TIES.get())
+            self.assertEqual(len(fixtures), evaluation.FIELDS)
+            heartbeat({"device": "cpu"})
+            calls.append(fixtures)
+            if len(calls) > 1:
+                self.assertEqual(self.report()["completed"], 3 + evaluation.FIELDS)
+                raise InterruptedError
+            return [(i, 0) for i in range(1, 1+len(fixtures))]
+
+        with patch.object(evaluation.MatchBatch, "play", side_effect=play), self.assertRaises(InterruptedError):
+            evaluation.assess(self.home, batched=True)
+        resumed = json.loads(self.progress.read_bytes())
+        self.assertEqual(resumed["games"][:3], state["games"])
+        for i, row in enumerate(resumed["games"][3:]):
+            side = evaluation.GAMES[i + 3][-1]
+            self.assertEqual(row[side], i + 1)
+            self.assertEqual(row[1-side], 0)
+        self.assertEqual(len(resumed["games"]), 3 + evaluation.FIELDS)
+        self.assertFalse(evaluation.LEGACY_PAD_TIES.get())
+        self.assertNotIn("execution", self.report())
 
     def test_changed_or_malformed_inputs_never_publish(self):
         self.assertFalse(evaluation.assess(self.home))

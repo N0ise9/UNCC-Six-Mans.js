@@ -93,6 +93,14 @@ This schedule pauses isolated drills, their background instructors, specialist d
 
 The situation and match fields run one complete learning team, with one independent input history and reward trace for each car. The same network controls all of them. The nearest viable challenger pressures, a second car can support and the deepest remaining car covers. Shared goals, completed passes, spacing and coverage at dangerous moments complement individual credit for shots and saves. Each balanced generation gathers 2,304 RocketSim decisions from 18 learning seats over 128 steps. This includes 1,280 decisions from the full 2v2 and 3v3 learning teams.
 
+### Network checks
+
+Starting in revision 25, open **Practice AI → Training quality → All modes** to see the most recent network check. At startup and every 100 generations the trainer samples up to 96 decisions from the current rollout. It compares the greedy controls from the learner, the simulator workers and the LAN inference code using identical observations and weights. Exploration, live kickoff coordination, packet timing and any different generation assigned to a LAN game are outside this check.
+
+The panel also counts hidden units with varying output in the sample and checks for parameter changes in the shared layers, memory, controller, value estimate and forecast after the update. A quiet unit in one sample can still respond to another situation. Parameter movement can include optimizer momentum. Use held-out results and matches against strong opponents to judge improvement. The trainer checks for nonfinite weights or Adam moments and negative second moments before saving a new generation.
+
+Gameplay updates give additional weight to steering and boost labels on open ground runs when they agree with the predicted intercept or support route. This includes straightening the steering wheel after a turn and releasing boost. Close touches, jumps, powerslides, kickoffs and incompatible turns skip this extra loss. Empty rows in the correction batches no longer increase the influence of the remaining examples.
+
 ### Reading a play
 
 Controller format 7 adds 32 observations to each of the two time slices. The network sees its rotation role, arrival margins to teammates and opponents, whether teammates are behind the ball, the expected contact point and the route to support or cover. It can compare those routes to the nearest small and large boost pads. The angles follow the car's current heading and turn rate. The same calculations run on replay data, in simulation and for a live seat. No practice task or future result enters these features. Old controllers start with zero weights on the new observations. The trainer expands both the learner and its playing average, preserves Adam's history and loads older demonstration frames with missing route information masked.
@@ -284,7 +292,7 @@ Training keeps full precision. To compare CUDA precision on a copy of the curren
 
 ### GPU ground interception practice
 
-While the CPU simulates full plays, a separate CUDA stream searches for better steering and boost choices in short ground approaches. It samples the preceding training rollout, training clips and newly generated ground drills. It skips crowded approaches, jumps, kickoffs and other situations outside its simplified model. It leaves held-out recordings and evaluation starts alone.
+While the CPU simulates full plays, a separate CUDA stream searches for better steering and boost choices in short ground approaches. Gameplay mode keeps up to 768 distinct eligible observations from previous rollouts and training clips. The search waits for at least 96 before starting. Only balanced mode fills gaps with generated ground drills. The search skips crowded approaches, jumps, kickoffs and other situations outside its simplified model. It leaves held-out recordings and evaluation starts alone.
 
 Each batch tests 96 starts with six initial choices, 256 follow-up plans and 16 variations in movement and traction. Each path looks ahead up to 1.2 seconds. Repeated batches vary the plans and conditions. The trainer adapts the number of batches to the time available during CPU simulation. The first generation takes longer to prepare the CUDA graph. CPU-only trainers skip this search.
 
@@ -313,6 +321,12 @@ The **Replay library** section in **Practice AI** tracks the current pass. A gam
 Advanced exercises end when their scorer records a final outcome. Partial progress contributes to learning without counting as completion. Some difficult exercises have two prerequisite stages. A prerequisite alone cannot complete the full drill. The trainer rotates specialist demonstration attempts every three generations and keeps up to three distinct verified sequences per skill and setup in `specialist-demonstrations.bin` across restarts. Once four skills have sequences, about one in eleven demonstration rows rehearses those skills with equal sampling by skill. Instructor successes and the policy's own drill success counts remain separate.
 
 ### Qualifying for approval
+
+The background evaluator can advance up to twelve matches at once, grouping decisions by frozen policy. Each field has its own RocketSim physics, clock, car histories and score. CUDA graphs use full precision and check the first batch against the CPU. Decisions with nearly tied controls get a CPU recheck. If acceleration fails the evaluator continues on CPU. Running the trainer with `--cpu` also keeps evaluation on CPU. Skill trials stay separate.
+
+The dashboard shows the number of matches in progress, their approximate elapsed game time and which device makes the decisions. Only complete groups enter the saved results, in the original schedule order. Stopping midway through a group repeats that group on resume. Existing completed results and frozen opponents stay in place.
+
+For newly started assessments, each match verifies a seeded priority for cars reaching the same boost pad in one physics tick. The priority varies across starts. If the installed simulator cannot verify the order, the evaluator warns and uses ordinary reference physics. Tiny differences during collisions can still produce different outcomes on repeated runs. Separately, cars choosing between equally close pads prefer a ready pad and break remaining ties relative to their own team. Paused assessments finish using the pad rules they started with.
 
 Starting with generation 2, the trainer publishes a candidate every 25 generations. The evaluator freezes the newest available candidate after each completed assessment. Both the incumbent and candidate play the same two scripted opponents from 16 starting situations per mode on both colors. They also play each other from those same starts on each color. Each assessment covers 384 reference games, 96 direct games and 1,152 skill trials across three modes. Regulation lasts five minutes with up to one minute of sudden-death overtime. The study dashboard separates the reference and head-to-head records. These simulated tests cannot establish a human rank.
 

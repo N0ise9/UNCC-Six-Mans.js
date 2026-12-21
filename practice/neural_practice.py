@@ -1,4 +1,5 @@
 """Send short approach proposals through paired physics before supervision."""
+from collections import OrderedDict
 from random import Random
 
 import numpy as np
@@ -12,9 +13,10 @@ from simulation import Simulation
 
 
 def metrics(counts, practice):
-    return dict(active=practice is not None, branches=counts["paths"], used=counts["verified"],
+    active = practice is not None and practice.rows is not None
+    return dict(active=active, branches=counts["paths"], used=counts["verified"],
                 batches=counts["searches"], batchSize=PATHS, horizonMs=round(STEPS * 1000 / 15),
-                elapsedMs=round(practice.search.ms, 2) if practice else 0.)
+                elapsedMs=round(practice.search.ms, 2) if active else 0.)
 
 
 def verified(rows, scores, baseline, verifier, limit=16):
@@ -52,11 +54,31 @@ def verified(rows, scores, baseline, verifier, limit=16):
 
 
 class Starts:
-    def __init__(self):
+    def __init__(self, *, gameplay=False):
         self.rng = Random()
-        self.sim = {size: Simulation(self.rng.getrandbits(63), size) for size in (1, 2, 3)}
+        self.bank = OrderedDict() if gameplay else None
+        if not gameplay:
+            self.sim = {size: Simulation(self.rng.getrandbits(63), size) for size in (1, 2, 3)}
+
+    def _gameplay(self, previous, clips):
+        # Safe uncontested runs can be sparse in a single generation. Retain
+        # complete observations, never references into a mutable rollout.
+        for source in (previous, clips[0] if clips is not None else None):
+            if source is None:
+                continue
+            for row in source[eligible(source)]:
+                key = row.tobytes()
+                if key not in self.bank:
+                    self.bank[key] = row.copy()
+                    if len(self.bank) > 8 * ROOTS:
+                        self.bank.popitem(last=False)
+        if len(self.bank) < ROOTS:
+            return None
+        return np.stack(self.rng.sample(list(self.bank.values()), ROOTS))
 
     def sample(self, previous, data):
+        if self.bank is not None:
+            return self._gameplay(previous, data.sample(1024, self.rng, held=False))
         rows = []
         # Do not join consecutive rows here. Adjacent rows in a rollout
         # usually belong to different fields. Each row has its own history.
@@ -89,10 +111,11 @@ class Starts:
 
 
 class Practice:
-    def __init__(self):
-        self.starts = Starts()
+    def __init__(self, *, gameplay=False):
+        self.starts = Starts(gameplay=gameplay)
         self.verifier = GroundVerifier()
         self.search = Search()
+        self.rows = None
         self.previous = None
         self.window = 350.
 

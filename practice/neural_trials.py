@@ -4,6 +4,7 @@ from functools import cache
 from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin
 from random import Random
 from typing import Callable
+from warnings import warn
 
 import RocketSim as rs
 
@@ -313,16 +314,23 @@ def _check_stop(stop):
 
 
 def _play(sim, size, teams, stop, steps, elapsed=0, scores=(0, 0), regulation=300, *, trial=None, slot=None):
-    """One live play. Hold each team action for four 60 Hz steps."""
+    """Hold one decision for four 60 Hz steps.
+
+    Trials observe each outcome. Whole matches pass teams=None and supply
+    controls via send(), so several clocks can share inference at a decision.
+    """
     touched = [False] * (2 * size)
     for offset in range(0, steps, 4):
         _check_stop(stop)
         actions = [None] * (2 * size)
         remaining = max(0, regulation - elapsed - offset) / 60
-        for team, policy in enumerate(teams):
-            frames = [replace(sim.neural_frame(i, remaining), time=(elapsed + offset) / 60, scores=scores,
-                              touched=touched[i]) for i in range(team, 2 * size, 2)]
-            controls = policy(frames, offset == 0)
+        frames = [[replace(sim.neural_frame(i, remaining), time=(elapsed + offset) / 60, scores=scores,
+                           touched=touched[i]) for i in range(team, 2 * size, 2)] for team in (0, 1)]
+        if teams is None:
+            choices = yield frames, offset == 0
+        else:
+            choices = [policy(view, offset == 0) for policy, view in zip(teams, frames, strict=True)]
+        for team, controls in zip((0, 1), choices, strict=True):
             if len(controls) != size or any(not isinstance(c, Controls) for c in controls):
                 raise ValueError("Each team policy must supply one Controls per car")
             actions[team::2] = controls
@@ -343,22 +351,39 @@ def _play(sim, size, teams, stop, steps, elapsed=0, scores=(0, 0), regulation=30
                     break
         if trial is not None:
             trial.observe(sim, slot, actions[slot])
-        yield count, goal, touched
+        if teams is not None:
+            yield count, goal, touched
         if goal:
-            return
+            return offset + count, True
+    return steps, False
 
 
 def play_match(size: int, seed: int, blue: TeamPolicy, orange: TeamPolicy, *,
-               stop=None, seconds=300, overtime=60, scene=None) -> tuple[int, int]:
+               stop=None, seconds=300, overtime=60, scene=None, stable_pickups=False) -> tuple[int, int]:
     """Play opposite teams on a fresh clock. Tied overtime ends in a draw.
 
     Time counts active simulation including kickoff drives. There is no
     end-of-clock extension. A held-out scene can replace the first kickoff.
     """
+    game = match_requests(size, seed, stop=stop, seconds=seconds, overtime=overtime, scene=scene,
+                          stable_pickups=stable_pickups)
+    frames, reset = next(game)
+    while True:
+        controls = blue(frames[0], reset), orange(frames[1], reset)
+        try:
+            frames, reset = game.send(controls)
+        except StopIteration as end:
+            return end.value
+
+
+def match_requests(size, seed, *, stop=None, seconds=300, overtime=60, scene=None, stable_pickups=False):
+    """One reference field. Yield both views and receive two sets of controls."""
     if not (isfinite(seconds) and isfinite(overtime) and seconds >= 1 / 60 and overtime >= 0):
         raise ValueError("Invalid match clock")
     _check_stop(stop)
-    sim = Simulation(seed, size, reference=True)
+    sim = Simulation(seed, size, reference=True, stable_pickups=stable_pickups)
+    if stable_pickups and not sim.stable_pickups:
+        warn("Could not verify tied boost priority. Using native reference physics.", RuntimeWarning)
     elapsed, scores = 0, (0, 0)
     regulation = round(seconds * 60)
     for limit in (regulation, regulation + round(overtime * 60)):
@@ -367,8 +392,8 @@ def play_match(size: int, seed: int, blue: TeamPolicy, orange: TeamPolicy, *,
                 sim.reset_scene(scene)
             else:
                 sim.reset("kickoff")
-            for count, goal, _ in _play(sim, size, (blue, orange), stop, limit - elapsed, elapsed, scores, regulation):
-                elapsed += count
+            count, goal = yield from _play(sim, size, None, stop, limit - elapsed, elapsed, scores, regulation)
+            elapsed += count
             if goal:
                 blue_goal, orange_goal = sim.frame(0).scores
                 scores = scores[0] + blue_goal, scores[1] + orange_goal

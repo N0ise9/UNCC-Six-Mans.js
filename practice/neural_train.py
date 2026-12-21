@@ -36,6 +36,7 @@ from neural_features import EVENTS, PLAY, PLAYERS, TRAITS, VERSION
 from neural_live import driver_path
 from neural_library import Library
 from neural_model import Agent, load_tensors, save_tensors
+import neural_health
 from neural_play import frozen_teacher
 from neural_practice import Practice, metrics
 from neural_ppo import CudaGradients, agreement, calibrate, intent_accuracy, learn, warm_start
@@ -51,7 +52,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 24
+TRAINING_REVISION = 25
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -153,6 +154,7 @@ class Trainer:
         self.counts = Counter()
         self.rate = 0.
         self.timing = None
+        self.network = None
         self.practice = None
         self.search_enabled = self.team_enabled = device == "cuda"
         self.team_practice = None
@@ -177,10 +179,13 @@ class Trainer:
         if self.checkpoint.exists():
             saved = load_tensors(self.checkpoint)
             library_state = saved.get("library")
+            if not torch.equal(self.actor.prior, saved["agent"]["prior"]):
+                raise ValueError("Invalid button mask in training checkpoint")
             self.agent.load_state_dict(saved["agent"])
             for group in saved["optimizer"]["param_groups"]:
                 group.update(fused=device == "cuda", foreach=None)
             self.optimizer.load_state_dict(saved["optimizer"])
+            neural_health.validate(self.agent, self.optimizer)
             self.counts.update(saved["counts"])
             if self.counts["generation"] != saved["generation"]:
                 raise ValueError("Invalid neural training checkpoint")
@@ -217,6 +222,7 @@ class Trainer:
         status.update(version=1, neuralOnly=True, pid=os.getpid(), updated=time_ns() // 1_000_000,
                       nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
+                      network=self.network,
                       sparring=neural_competition.report(c, self.sparring is not None),
                       matchLessons=neural_match_lessons.report(c),
                       pace=neural_match_lessons.pace_report(c),
@@ -402,7 +408,7 @@ class Trainer:
         if self.search_enabled:
             try:
                 if self.practice is None and torch.cuda.mem_get_info()[0] >= 2 * 1024**3:
-                    self.practice = Practice()
+                    self.practice = Practice(gameplay=self.gameplay)
                 if self.practice:
                     team = self.team_practice
                     team_done = team.search.end if team and team.rows is not None else None
@@ -538,6 +544,8 @@ class Trainer:
         self.lessons.pursuit.paths.extend(self.rollouts.pursuits)
         self.lessons.cover.paths.extend(self.rollouts.cover)
         self.set_rate()
+        sample = (neural_health.probe(self.agent, self.actor, rollout, self.device)
+                  if self.network is None or (gen + 1) % 100 == 0 else None)
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
                                    examples=None if self.gameplay else self.examples,
@@ -545,8 +553,10 @@ class Trainer:
                                    choices=None if self.gameplay else self.choices,
                                    repairs=None if self.gameplay else self.repairs,
                                    lessons=self.lessons, actor=self.actor, gameplay=self.gameplay)
-        if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
-            raise ValueError("Invalid neural update")
+        neural_health.validate(self.agent, self.optimizer)
+        if sample is not None:
+            self.network = dict(sample, generation=gen+1, updates=updates,
+                                changed=neural_health.changed(self.agent, self.actor))
         if self.library:
             self.library.accept(imitation)
         if updates:
@@ -653,7 +663,8 @@ def main():
             while not stopped():
                 if args.watch and (evaluator is None or evaluator.poll() is not None) and monotonic() >= retry:
                     evaluator = subprocess.Popen([sys.executable, "-u", str(Path(__file__).with_name("neural_evaluation.py")),
-                                                  "--watch", "--parent", str(os.getpid())],
+                                                  "--watch", "--parent", str(os.getpid()),
+                                                  *([] if device == "cuda" else ["--cpu"])],
                                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     retry = monotonic() + 60
                 trainer.generation()

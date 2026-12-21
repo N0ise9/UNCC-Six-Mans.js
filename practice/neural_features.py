@@ -5,6 +5,7 @@ from math import atan2, cos, dist, hypot, pi, sin
 import numpy as np
 
 from arena import Controls, Frame
+from neural_coordination import nearest_pads
 from neural_memory import BINS, EVENTS, SIZE, TRAITS, Memory
 from neural_pressure import awareness
 from neural_position import positioning
@@ -253,11 +254,8 @@ def observe(frame: Frame, *, past=None, controls=None):
         data.extend([0.] * (19 * max(0, slots - len(cars))))
         if past is not None:
             progress.extend([0.] * max(0, slots - len(cars)))
-    pads = []
-    for big in (False, True):
-        pad = min((p for p in frame.pads if p[2] == big),
-                  key=lambda p: (p[0]-me.pos[0])**2 + (p[1]-me.pos[1])**2, default=None)
-        pads.append(pad)
+    pads = nearest_pads(frame)
+    for pad in pads:
         if pad:
             data.extend((d * (pad[0]-me.pos[0])/5200, d * (pad[1]-me.pos[1])/5200, pad[3]/10, 1))
         else:
