@@ -1,4 +1,4 @@
-"""Private CPU A/B for uncued saves. Never writes to the active practice home."""
+"""Private CPU A/B for training experiments. Never writes to the active practice home."""
 import argparse
 from pathlib import Path
 import json
@@ -12,6 +12,7 @@ import psutil
 import torch
 
 import neural_train as train
+from neural_live import load_approved
 from neural_model import Agent, NeuralTeam, load_tensors, save_tensors
 from neural_play import ScriptedTeam
 from neural_rollouts import arrays
@@ -93,7 +94,8 @@ def learning(root, arm, condition, generations, report, experiment):
         arena.sim._random.seed(994 + i)
     original = trainer.rollouts.run
     def rollouts(actor, horizon, levels, context, scenes, check, prepare=None):
-        changes = {"retained_team_passes": condition} if experiment == "passing" else {"save_focus": condition}
+        key = {"passing": "retained_team_passes", "save": "save_focus", "followup": "second_touch"}[experiment]
+        changes = {key: condition}
         return original(actor, horizon, levels | changes, context, scenes, check, prepare=prepare)
     trainer.rollouts.run = rollouts
     assert trainer.library is None
@@ -106,6 +108,9 @@ def learning(root, arm, condition, generations, report, experiment):
                 running = {k: trainer.counts[k] - initial[k] for k in initial}
                 running["targetedStarts"] = [trainer.counts[f"focus_{s}_save_starts"] for s in (1, 2, 3)]
                 running["jointPassAttempts"] = [trainer.counts[f"joint_{s}_tracked"] for s in (2, 3)]
+                running["secondTouch"] = {label: [trainer.counts[f"focus_{n}_second_touch_{label}"]
+                                                   for n in (2, 3)]
+                                          for label in ("started", "completed")}
                 running["seconds"] = round(perf_counter() - t0, 1)
                 report["arms"][arm.name] = running
                 receipt(root, report)
@@ -147,17 +152,74 @@ def pass_panel(arms):
     return rows
 
 
+def followup_panel(arms, teacher):
+    """Uncued, fixed fresh starts; duel and retention use real physics contacts."""
+    from collections import Counter
+    from neural_contested import reset
+    from neural_outcomes import FollowUp, HORIZON, under_pressure
+    from neural_play import threat
+    from neural_trials import _play
+    from simulation import Simulation
+
+    rows = []
+    for name, agent in arms.items():
+        for index in range(96):
+            seed, side = 97311821 + index // 2, index % 2
+            size = 2 + index // 48
+            seed += size * 1000
+            sim = Simulation(seed, size, reference=True)
+            reset(sim, size, side + 2 * (index // 4 % size), Random(seed))
+            style = ("control", "aggressive", "defensive")[index // 2 % 3]
+            opponent = ScriptedTeam(style, weights=teacher)
+            policy = NeuralTeam(agent)
+            teams = (opponent, policy) if side else (policy, opponent)
+            starts = [sim.frame(i) for i in range(2 * size)]
+            events = Counter()
+            window, slot = None, None
+            for tick, (_, goal, touches) in enumerate(_play(sim, size, teams, lambda: False, 4*(45+HORIZON)), 1):
+                frames = [sim.frame(i) for i in range(2 * size)]
+                if window is not None:
+                    scores = frames[slot].scores
+                    teammate = any(touches[i] for i in range(side, 2 * size, 2) if i != slot)
+                    result = window.advance(frames[slot], tick, teammate,
+                                            any(touches[1-side::2]),
+                                            scores[side] - scores[1-side] if goal else 0, False, threat)
+                    if result:
+                        events[result[0]] += 1
+                        break
+                elif not goal and tick <= 45 and sum(touches) == 1:
+                    contact = touches.index(True)
+                    if contact % 2 == side and under_pressure(starts[contact]):
+                        slot = contact
+                        window = FollowUp(starts[slot], frames[slot], tick, threat, second_touch=True)
+                        events["eligible"] += 1
+                if window is None and tick >= 45:
+                    break
+                starts = frames
+            rows.append(dict(policy=name, size=size, seed=seed, side=side, style=style, **events))
+    return rows
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--experiment", choices=("save", "passing"), default="save")
+    p.add_argument("--experiment", choices=("save", "passing", "followup"), default="save")
     p.add_argument("--generations", type=int, default=72)
     p.add_argument("--match-pairs", type=int, default=3)
+    p.add_argument("--lan-reference", type=Path)
     args = p.parse_args()
     root = args.output.resolve()
     if (not 1 <= args.generations <= 200 or not 0 <= args.match_pairs <= 8 or root.exists()
             or not root.is_relative_to(Path(gettempdir()).resolve()) or root.is_relative_to(HOME.resolve())):
         p.error("Use a new temporary experiment directory and bounded tests.")
+    lan_reference = None
+    if args.experiment == "followup":
+        if not args.lan_reference:
+            p.error("Pass the frozen LAN reference export to compare.")
+        generation, weights = load_approved(args.lan_reference)
+        lan_reference = (generation, Agent().eval())
+        keys = lan_reference[1].state_dict()
+        lan_reference[1].load_state_dict({k: torch.from_numpy(weights[k]) for k in keys})
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     if os.name == "nt":
@@ -171,21 +233,28 @@ def main():
     train.historical = lambda *_: pool
     train.frozen_teacher = lambda: teacher
     report = dict(experiment=args.experiment, baseline=base["generation"], plannedPerArm=args.generations,
-                  plannedMatchRows=3 * 2 * args.match_pairs, arms={}, matchRows=[])
+                  plannedMatchRows=(2 if args.experiment == "followup" else 3) * 2 * args.match_pairs, arms={}, matchRows=[])
+    if lan_reference:
+        report["lanReference"] = lan_reference[0]
     receipt(root, report)
-    treatment = "retain_pass" if args.experiment == "passing" else "save_focus"
+    treatment = {"passing": "retain_pass", "save": "save_focus", "followup": "second_touch"}[args.experiment]
     control = learning(root, init_arm(root, frozen, "control"), False, args.generations, report, args.experiment)
     focus = learning(root, init_arm(root, frozen, treatment), True, args.generations, report, args.experiment)
     if args.experiment == "save" and not sum(report["arms"][treatment]["targetedStarts"]):
         raise RuntimeError("No targeted starts reached the learning arm.")
+    if args.experiment == "followup" and not sum(report["arms"][treatment]["secondTouch"]["started"]):
+        raise RuntimeError("No eligible contested touches reached the learning arm.")
     from neural_save_focus import panel
     m = Agent().eval()
     m.load_state_dict(base["agent"])
     arms = {"base": m, "control": control, treatment: focus}
     if args.experiment == "save":
         report["savePanel"] = panel({k: arrays(v.state_dict()) for k, v in arms.items()})
-    else:
+    elif args.experiment == "passing":
         report["passPanel"] = pass_panel(arms)
+    else:
+        arms["lanReference"] = lan_reference[1]
+        report["followupPanel"] = followup_panel(arms, teacher)
     receipt(root, report)
     print(json.dumps({k: report[k] for k in ("savePanel", "passPanel") if k in report}), flush=True)
     frozen_incumbents = (240325, 240325, 275550)
@@ -194,14 +263,22 @@ def main():
         data = json.loads(index.read_bytes())
         frozen_incumbents = tuple(data[str(n)]["generation"] for n in (1, 2, 3))
     for size, generation in enumerate(frozen_incumbents, 1):
+        if args.experiment == "followup" and size == 1:
+            continue
         champ_file = frozen / "neural" / "champions" / f"{generation}.pt"
         champion = read_agent(champ_file) if champ_file.is_file() else m
         for i in range(args.match_pairs):
-            style = ("champion", "aggressive", "defensive")[i % 3]
+            styles = ("lan", "champion", "aggressive", "defensive") if lan_reference else ("champion", "aggressive", "defensive")
+            style = styles[i % len(styles)]
             for side in (0, 1):
-                row = {"size": size, "seed": 851870 + i, "rival": style, "side": side}
-                for name in ("control", treatment):
-                    rival = NeuralTeam(champion) if style == "champion" else ScriptedTeam(style, weights=teacher)
+                row = {"size": size, "seed": (9671201 if args.experiment == "followup" else 851870) + i,
+                       "rival": style, "side": side}
+                contenders = ("control", treatment, "lanReference") if lan_reference else ("control", treatment)
+                for name in contenders:
+                    if style in ("lan", "champion"):
+                        rival = NeuralTeam(lan_reference[1] if style == "lan" else champion)
+                    else:
+                        rival = ScriptedTeam(style, weights=teacher)
                     parties = [NeuralTeam(arms[name]), rival]
                     if side:
                         parties.reverse()

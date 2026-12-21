@@ -9,9 +9,14 @@ RESULTS = ("scored", "conceded", "received", "retained", "saved", "danger",
            "turnover", "recovered", "neutral", "interrupted")
 
 
+def under_pressure(frame):
+    return any(car.team != frame.me.team and not car.demolished and dist(car.pos, frame.ball) < 620
+               for car in frame.others)
+
+
 class FollowUp:
     """One bounded observation window. Another touch cannot restart the clock."""
-    def __init__(self, before, frame, tick, threat):
+    def __init__(self, before, frame, tick, threat, *, second_touch=False):
         self.start = tick
         self.d = frame.me.direction
         self.shot = threat(frame, self.d) > .08
@@ -20,6 +25,9 @@ class FollowUp:
         self.boost = before.me.boost
         self.received = self.lost = False
         self.possession = 0
+        self.second_touch = second_touch
+        self.clean_next_touch = False
+        self.clean_chain = True
 
     def advance(self, frame, tick, teammate, rival, goal, done, threat):
         """Return a category and a small delayed reward on the deciding tick."""
@@ -35,6 +43,17 @@ class FollowUp:
         if teammate and not self.lost and not frame.touched and age >= 3 and dist(frame.ball, self.ball) >= 600:
             self.received = True
         self.possession = self.possession + 1 if not rival and owns_ball(frame) else 0
+        if self.second_touch:
+            # Contact in a subsequent physics batch is not automatically a
+            # new play: require separation in time, no opposing hit, and
+            # sustained possession at the end. Ambiguous hits break the chain.
+            self.clean_chain &= not rival
+            if age >= 4 and frame.touched and not teammate and not rival:
+                self.clean_next_touch = True
+            if (age >= HORIZON and self.clean_chain and self.clean_next_touch and self.possession >= 4
+                    and threat(frame, -self.d) <= .08
+                    and (frame.ball[1] - self.ball[1]) * self.d > 150):
+                return "second_touch", .22
         if age < HORIZON:
             return None
         progress = (frame.ball[1] - self.ball[1]) * self.d

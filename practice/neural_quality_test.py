@@ -88,6 +88,29 @@ class QualityTests(TestCase):
             w = FollowUp(frame, shot, 0, threat)
             self.assertEqual(w.advance(lost, HORIZON, False, True, 0, False, threat)[0], "neutral")
 
+    def test_contested_second_touch_requires_clean_repeat_and_sustained_control(self):
+        for seed in (0, 1):
+            d = 1 - 2 * seed
+            me = Car(0, seed, (0, -100*d, 17), (0, 800*d, 0), 0., 60)
+            first = Frame(0., me, (), (0, 0, 93), (0, 800*d, 0), touched=True)
+            controlled = replace(first, me=replace(me, pos=(0, 400*d, 17)), ball=(0, 500*d, 93))
+            for reason in ("clean", "early", "idle", "opponent", "ambiguous", "lost_control",
+                           "no_progress", "disabled"):
+                with self.subTest(team=seed, reason=reason):
+                    window = FollowUp(first, first, 0, threat, second_touch=reason != "disabled")
+                    for tick in range(1, HORIZON + 1):
+                        frame = replace(controlled, touched=(
+                            tick == (2 if reason == "early" else 12) and reason != "idle"))
+                        if reason == "lost_control" and tick == HORIZON:
+                            frame = replace(frame, me=me)
+                        if reason == "no_progress":
+                            frame = replace(frame, me=me, ball=first.ball)
+                        verdict = window.advance(frame, tick, tick == 12 and reason == "ambiguous",
+                                                 tick == 15 and reason == "opponent", 0, False, threat)
+                        if tick < HORIZON:
+                            self.assertIsNone(verdict)
+                    self.assertEqual(verdict[0] == "second_touch", reason == "clean")
+
     def test_joint_pass_requires_the_actual_receiver_and_no_opponent(self):
         from neural_tactics import pass_controls, reset
         from neural_trials import _car

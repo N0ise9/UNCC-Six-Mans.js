@@ -28,7 +28,7 @@ from neural_coordination import clear_lane, outlet, owns_ball, rotate_to, suppor
 from neural_features import CHANNELS, History, labels, pass_role
 from neural_intercept import HORIZON, intercepts
 from neural_kickoff import kickoff_target
-from neural_outcomes import FollowUp
+from neural_outcomes import FollowUp, under_pressure
 from neural_trials import CoreAttempt
 from policy import MATCH, PROMOTED, Model, Policy, arrival
 from replay_prior import ReplayBook
@@ -376,6 +376,7 @@ class Arena:
         self.match = False
         self.buildup = False
         self.transfer = bool(levels.get("transfer"))
+        self.second_touch = False
         self.clock = None
         self.retry_actions = self.opening = None
         roll = rng.random()
@@ -404,6 +405,7 @@ class Arena:
             self.stats[f"focus_{self.size}_save_starts"] += 1
         elif self.lane == "situations" and roll < .15:
             neural_contested.reset(self.sim, self.size, self.slot, rng)
+            self.second_touch = self.size in (2, 3) and bool(levels.get("second_touch"))
             self.length = 15 * 5
         elif self.lane == "situations" and roll < .39:
             # No drill cue. Every position is driven by the normal match
@@ -767,6 +769,8 @@ class Arena:
                     if outcome is not None:
                         name, credit = outcome
                         self.stats["outcome_" + name] += 1
+                        if name == "second_touch":
+                            self.stats[f"focus_{self.size}_second_touch_completed"] += 1
                         if (self.lane in ("matches", "situations") and not self.joint
                                 and name in ("turnover", "danger", "conceded")):
                             self.setbacks.append((len(rewards), self.ticks - seat.follow.start))
@@ -779,7 +783,10 @@ class Arena:
                         seat.follow = None
                 elif (frame.touched and not (goal or done or teammate_hit or rival_hits)
                       and not frame.me.demolished and not (self.skill and self.succeeded)):
-                    seat.follow = FollowUp(prior, frame, self.ticks, threat)
+                    focus = self.second_touch and under_pressure(prior)
+                    if focus:
+                        self.stats[f"focus_{self.size}_second_touch_started"] += 1
+                    seat.follow = FollowUp(prior, frame, self.ticks, threat, second_touch=focus)
             rewards.append(reward)
         if self.attack is not None:
             self.attack.step(self.ticks, before, after, commands, bool(rival_hits), goal_diff, rewards, threat)

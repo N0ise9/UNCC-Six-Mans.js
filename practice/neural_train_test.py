@@ -15,7 +15,7 @@ from neural_live import driver_path, load_approved, logits
 from neural_model import Agent, imitation_loss, log_probs, save_tensors
 from neural_ppo import Rollout, advantages, combine, intent_accuracy, learn, replay_loss
 from neural_rollouts import partition, worker_limit
-from neural_train import Trainer, export_champion, export_exhibition
+from neural_train import TRAINING_REVISION, Trainer, export_champion, export_exhibition
 from policy import save_snapshot
 
 
@@ -46,7 +46,7 @@ class TrainingTests(TestCase):
         self.assertEqual(trainer.counts["steps"], 72)
         self.assertEqual(trainer.counts["calibration_updates"], 180)
         status = json.loads((self.root / "status.json").read_bytes())
-        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (17, 1))
+        self.assertEqual((status["trainingRevision"], status["revisionStart"]), (TRAINING_REVISION, 1))
         self.assertEqual([row["size"] for row in status["quality"]["plays"]], [1, 2, 3])
         self.assertEqual(len(status["drills"]), 76)
         self.assertGreater(trainer.counts["updates"], 0)
