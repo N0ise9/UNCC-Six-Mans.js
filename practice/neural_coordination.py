@@ -1,6 +1,6 @@
 """Ground passing lanes and rotation targets for the learning team only."""
 from dataclasses import replace
-from math import dist, hypot
+from math import cos, dist, hypot, sin
 
 from controller import _ground
 
@@ -102,7 +102,7 @@ def support_lane(frame, role):
     return min(choices, key=cost)
 
 
-def rotate_to(frame, lane):
+def _rotation_target(frame, lane):
     """Route wide around the teammate in possession on the way back."""
     me, d = frame.me, frame.me.direction
     x, y, z = frame.ball
@@ -113,8 +113,61 @@ def rotate_to(frame, lane):
             side = 1 if cx > x or (cx == x and d == 1) else -1
             if abs(x + side * 820) > 3700:
                 side *= -1
-            lane = x + side * 820, y - 220 * d, 0.
-    command = _ground(me, lane, "support", 1850)
+            return x + side * 820, y - 220 * d, 0.
+    return lane
+
+
+def recovery_pad(frame, lane):
+    """A small steering correction on the way back, never a separate boost run."""
+    me, d = frame.me, frame.me.direction
+    x, y, z = me.pos
+    dx, dy = lane[0] - x, lane[1] - y
+    if (me.boost >= 24 or not frame.pads or frame.kickoff or me.demolished
+            or not me.grounded or z > 45 or dy * d > -360 or me.vel[1] * d >= 0
+            or frame.ball[1] * d < -2000 or frame.velocity[1] * d < -700
+            or dist(me.pos[:2], frame.ball[:2]) < 950 or _rotation_target(frame, lane) != lane):
+        return None
+    length = hypot(dx, dy)
+    speed = hypot(*me.vel[:2])
+    if length < 650 or speed < 260 or me.vel[0]*dx + me.vel[1]*dy < .8 * speed * length:
+        return None
+    # The observation only exposes the nearest small pad, including its cooldown.
+    pad = min((p for p in frame.pads if not p[2]),
+              key=lambda p: (p[0]-x)**2 + (p[1]-y)**2, default=None)
+    if not pad or pad[3] > 0:
+        return None
+    px, py = pad[:2]
+    u, v = px - x, py - y
+    gap = hypot(u, v)
+    if (not 0 < gap <= 1000 or v*d >= 0 or gap > length - 120
+            or u*dx + v*dy < .86 * gap * length or abs(u*dy - v*dx) > 230 * length
+            or gap + hypot(dx-u, dy-v) > length + 85
+            or u*cos(me.yaw) + v*sin(me.yaw) < .88 * gap):
+        return None
+    eta = gap / max(800., speed)
+    if hypot(px-frame.ball[0]-eta*frame.velocity[0], py-frame.ball[1]-eta*frame.velocity[1]) < 830:
+        return None
+    for car in frame.others:
+        if not car.demolished and hypot(px-car.pos[0]-eta*car.vel[0], py-car.pos[1]-eta*car.vel[1]) < 420:
+            return None
+    # Preserve the original lane's speed target. Braking for the pad would
+    # delay cover and teach parking on a pickup.
+    return (px, py), _ground(me, (px, py, 0.), "control", 1850).steer
+
+
+def recovered_pad(before, after, pad, lane):
+    """Require the selected pad to go down, a real refill and progress toward cover."""
+    me = after.me
+    return (me.grounded and me.pos[2] <= 45 and not me.demolished and not after.kickoff
+            and 8 <= me.boost - before.me.boost <= 13
+            and dist(me.pos[:2], pad) < 210
+            and dist(me.pos, lane) + 12 < dist(before.me.pos, lane)
+            and any(not big and cooldown > 0 and (x, y) == pad for x, y, big, cooldown in after.pads))
+
+
+def rotate_to(frame, lane):
+    me, d = frame.me, frame.me.direction
+    command = _ground(me, _rotation_target(frame, lane), "support", 1850)
     if command.boost and me.boost < 25 and frame.velocity[1] * d > -800:
         return replace(command, boost=False)
     return command

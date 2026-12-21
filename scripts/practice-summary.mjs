@@ -393,6 +393,16 @@ function gpuPractice(sample, keys) {
   return metrics;
 }
 
+function matchPractice(data, generation) {
+  const repair = data?.repairs;
+  const keys = ["compared", "student", "verified", "frames", "used"];
+  if (!record(data) || !valid(data.averaged) || !data.averaged || data.averaged > generation ||
+      !record(repair) || !keys.every(k => valid(repair[k])) ||
+      repair.verified + repair.student > repair.compared || repair.frames < repair.verified ||
+      (repair.used > 0 && !repair.frames)) return null;
+  return { averaged: data.averaged, repairs: counts(repair, keys) };
+}
+
 function libraryPass(data) {
   const fields = ["pass", "scanned", "trained", "held", "duplicates", "unmatched", "invalid",
     "rows", "pro", "ssl", "elite", "heldRows", "heldCorrect", "heldControls", "eligible"];
@@ -643,6 +653,7 @@ function neural(data) {
   const gpu = gpuPractice(data.gpuPractice, ["branches", "used", "batches"]);
   const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
   const library = libraryPass(data.library);
+  const stability = matchPractice(data.stability, generation);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
@@ -661,6 +672,7 @@ function neural(data) {
     ...(timing && { timing }),
     ...(gpu && { gpuPractice: gpu }),
     ...(gpuTeam && { gpuTeam }),
+    ...(stability && { stability }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

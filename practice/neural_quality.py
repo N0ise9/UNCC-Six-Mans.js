@@ -133,7 +133,7 @@ def measure_panel(root, stop):
     if prior and gen < prior["generation"] + 1000:
         return
     agent = Agent()
-    agent.load_state_dict(record["agent"])
+    agent.load_state_dict(record.get("playing", record["agent"]))
     policy = NeuralTeam(agent.eval())
     rows = []
     for size in (1, 2, 3):
@@ -160,7 +160,7 @@ def measure_transfer(root, stop):
     gen = record["generation"]
     if prior and gen < prior["generation"] + 1000:
         return
-    weights = {k: t.cpu().numpy() for k, t in record["agent"].items()}
+    weights = {k: t.cpu().numpy() for k, t in record.get("playing", record["agent"]).items()}
     rows = []
     pairs = 10
     for skill in (*DEFAULT_SKILLS, "wall", "aerial"):

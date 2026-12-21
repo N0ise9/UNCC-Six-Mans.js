@@ -99,6 +99,19 @@ def retain(root, generation, state):
         old.unlink(missing_ok=True)
 
 
+def recent_milestones(root, generation, since, count=5):
+    """Use only consecutive, unpinned, all-mode exports from the same revision."""
+    latest = generation - generation % 2500
+    for offset in range(count):
+        expected = latest - 2500 * offset
+        if expected < max(1, since):
+            break
+        record = _read(_path(root, "history", expected, None), None, expected)
+        if record is None:
+            break
+        yield record
+
+
 def _checkpoints(root):
     # These paths are never supplied by the dashboard. Read training files
     # with the same weights-only loader and legacy projection upgrades as PPO.
@@ -115,7 +128,7 @@ def _checkpoints(root):
     for path, label in files:
         try:
             record = load_tensors(path)
-            generation, state = record["generation"], record["agent"]
+            generation, state = record["generation"], record.get("playing", record["agent"])
             if (not _valid(generation) or state.keys() != expected.keys()
                     or any(t.dtype != torch.float32 or t.shape != expected[k] for k, t in state.items())):
                 continue

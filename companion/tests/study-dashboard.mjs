@@ -216,6 +216,8 @@ function fixture(before, after, fastRevision) {
             })) }),
             ...(revision >= 6 && {
               trainingRevision: revision >= 10 ? 2 : 1, revisionStart: revision >= 10 ? 9 : 1,
+              ...(revision === 10 && { stability: { averaged: 6,
+                repairs: { compared: 25, student: 15, verified: 8, frames: 67, used: 80 } } }),
               lastSkills: {
                 generation: revision >= 10 ? 8 : 6,
                 skills: ["ground", "aerial", "wall", "recovery", "defense", "kickoff"].map((name, i) => {
@@ -591,6 +593,8 @@ async function verify(firstVisit) {
         "Movement accuracy mixed up teammates, opponents or constant-velocity baseline");
       check(byId("aiNeuralRevision").textContent.includes("Training rules v2 · Starting with Gen 9") &&
         byId("aiNeuralRevision").textContent.includes("Gen 8 used earlier rules."), "Previous skill scores credited to new rules");
+      check(byId("aiNeuralRevision").textContent.includes("8 of 10 missed practice attempts. 80 training examples used"),
+        "Corrections should distinguish missed attempts from repeated training examples");
       check(byId("aiNeuralAssessedTitle").textContent.includes("Gen 8") && byId("aiNeuralSkillMode").value === "2" &&
         skillRow() === "Ground|2 / 7|3 / 7|+1", "New assessment reset the last skill mode");
       check(byId("aiNeuralLive").textContent.includes("Driving · Gen 6"), "Pausing training hid the live neural model");

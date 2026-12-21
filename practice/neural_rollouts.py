@@ -136,7 +136,7 @@ class _Shard:
         self.seats, self.capacity = seats, capacity
         n = capacity * seats
         layout = [("states", np.float32, (n, INPUTS)), ("actions", np.int64, (n, 8)),
-                  ("teacher", np.int64, (n, 8))]
+                  ("teacher", np.int64, (n, 8)), ("temperature", np.float32, (n,))]
         self.batch = Experience if batched else Rollout
         if batched:
             layout.extend([("noise", np.float32, (capacity, seats, 8, 3)),
@@ -187,7 +187,8 @@ class Fields:
         for arena in self.arenas:
             if arena.frame is None:
                 reset(arena)
-        batch = collect(actor, self.arenas, horizon, reset, check, noise)
+        batch = collect(actor, self.arenas, horizon, reset, check, noise,
+                        match_temperature=levels.get("match_temperature", 1.))
         counts = Counter()
         for arena in self.arenas:
             counts.update(arena.stats)

@@ -212,4 +212,12 @@ def load_tensors(path: Path):
     for t in weights.values():
         if not torch.isfinite(t).all():
             raise ValueError("Invalid learned weights")
+    if "playing" in record:
+        playing = record["playing"]
+        if (not isinstance(playing, dict) or playing.keys() != weights.keys()
+                or any(not isinstance(t, torch.Tensor) or t.shape != weights[k].shape
+                       or t.dtype != weights[k].dtype or not torch.isfinite(t).all()
+                       for k, t in playing.items())
+                or not torch.equal(playing["prior"], weights["prior"])):
+            raise ValueError("Invalid playing average")
     return record

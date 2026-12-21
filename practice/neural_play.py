@@ -24,7 +24,8 @@ from neural_variation import vary
 from arena import Controls
 from controller import Controller
 from driver import Driver
-from neural_coordination import clear_lane, outlet, owns_ball, rotate_to, support_lane
+from neural_coordination import (clear_lane, outlet, owns_ball, recovered_pad, recovery_pad,
+                                 rotate_to, support_lane)
 from neural_features import CHANNELS, History, labels, pass_role
 from neural_intercept import HORIZON, intercepts
 from neural_kickoff import kickoff_target
@@ -265,6 +266,8 @@ class _Seat:
         self.control_budget = self.waste_budget = .18
         self.challenge = None
         self.race_target = None
+        self.pad_route = None
+        self.recovered = False
         self.assessed_escape = False
 
     def advance(self, frame, terminal, role, command=None):
@@ -356,6 +359,7 @@ class Arena:
         self.uncued = self.retry_actions = self.opening = None
         self.entry = None
         self.transfer = False
+        self.match_focus = False
         self.clock = None
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
@@ -376,6 +380,7 @@ class Arena:
         self.match = False
         self.buildup = False
         self.transfer = bool(levels.get("transfer"))
+        self.match_focus = bool(levels.get("match_focus"))
         self.second_touch = False
         self.clock = None
         self.retry_actions = self.opening = None
@@ -383,6 +388,9 @@ class Arena:
         # Dedicated fields keep the 300-second games from taking over the
         # five-second drills. Small configurations approximate by duration.
         mixed = self.lane == "mixed"
+        # Preserve a window for ordinary replay geometry even when both
+        # the pro outcome bank and verified passing lessons are available.
+        match_scenes = self.lane == "situations" and self.match_focus and bool(scenes)
         practicing = pro_case is None and (self.lane in ("fundamentals", "mechanics") or (mixed and roll < .78))
         self.adaptive = practicing and "curriculum" in levels
         paired = None
@@ -430,7 +438,8 @@ class Arena:
             neural_contested.attack(self.sim, self.size, self.slot, rng)
             self.length = 15 * 6
         elif self.lane == "situations" and self.size > 1 and (
-                .71 <= roll < .8 or .9 <= roll < (.99 if levels.get("retained_team_passes") else .96)):
+                (.71 <= roll < .8 and not match_scenes)
+                or .9 <= roll < (.99 if levels.get("retained_team_passes") else .96)):
             # Every teammate acts with the same frozen learning policy. Use
             # the actual receiving car at completion, never a scripted touch.
             self.sender = rng.randrange(self.size)
@@ -443,6 +452,8 @@ class Arena:
             self.length = 15 * 5
         elif scenes and (roll < .955 if mixed else roll < .8):
             self.sim.reset_scene(rng.choice(scenes))
+            if match_scenes:
+                self.stats[f"scene_{self.size}_starts"] += 1
         else:
             self.sim.reset(rng.choice(("attack", "defend", "midfield", "kickoff")))
             self.length = 15 * 15
@@ -547,6 +558,7 @@ class Arena:
         scripted = None
         for i, (seat, frame) in enumerate(zip(self.learners, before, strict=True)):
             seat.race_target = None
+            seat.pad_route = None
             if frame.me.demolished:
                 continue
             target = kickoff_target(frame, seat.start, frame.time - seat.start.time) if frame.kickoff else None
@@ -586,6 +598,16 @@ class Arena:
                         continue
                 if self.learner_count > 1 or seat.lane is not None:
                     target = guidance(frame, roles[i], target, self.teacher.drivers[frame.me.id].action, seat.lane)
+                if (self.match_focus and self.attack is not None and target is not None
+                        and seat.lane is not None and roles[i] in ("second", "last") and frame.me.boost < 24):
+                    route = recovery_pad(frame, seat.lane)
+                    if route and seat.lane == support_lane(frame, roles[i]):
+                        # Only the steering label changes. The lane, speed,
+                        # pass reception and protection assignments take precedence.
+                        pad, steer = route
+                        target = replace(target, steer=steer)
+                        seat.pad_route = pad, seat.lane
+                        self.stats[f"pad_{self.size}_guided"] += 1
             if target is not None:
                 teachers[i] = labels({key: getattr(target, key) for key in CHANNELS})
                 if self.moves and neural_transfer.high_play(frame, roles[i]):
@@ -752,6 +774,14 @@ class Arena:
                 if seat.challenge is not None:
                     reward += seat.escape_result(prior, self.ticks, rival_hits, teammate_hit)
                 reward += seat.control(prior, command, self.ticks, bool(rival_hits) or teammate_hit)
+                if (seat.pad_route and not seat.recovered and not contacts and not rival_hits
+                        and not command.jump and role in ("second", "last") and seat.lane is not None
+                        and recovered_pad(prior, frame, *seat.pad_route)
+                        and seat.lane == support_lane(frame, role)):
+                    # One small outcome per seat until the next kickoff.
+                    seat.recovered = True
+                    reward += .018
+                    self.stats[f"pad_{self.size}_recovered"] += 1
             if seat.frame.touched and follow:
                 # Share one per-play budget. Never attribute a teammate's
                 # individual shot or save to the other cars.

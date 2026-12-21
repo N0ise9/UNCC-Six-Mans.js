@@ -670,6 +670,11 @@ test("the last completed skill assessment retains paired counts across modes and
   assert.equal(done.trainingRevision, 2);
   assert.equal(done.demonstrated, 27);
   assert.equal(done.revisionStart, 9);
+  const repairs = { compared: 16, student: 5, verified: 8, frames: 65, used: 128 };
+  assert.deepEqual(sample(archive, { stability: { averaged: 7, repairs: { ...repairs, raw: "hidden" } } }).stability,
+    { averaged: 7, repairs });
+  assert.equal(sample(archive, { stability: { averaged: 7, repairs: { ...repairs, student: 9 } } }).stability, undefined);
+  assert.equal(done.stability, undefined);
   assert.deepEqual(done.lastSkills, expected);
   assert.equal(done.previous, undefined);
   const ongoing = { ...archive, generation: 10, completed: 8, total: 27 };

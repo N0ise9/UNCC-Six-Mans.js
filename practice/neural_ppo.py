@@ -46,18 +46,26 @@ def device_advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=
     return trace
 
 
+class _Sampling:
+    """Keep the behavior policy's temperature with each action, including after shuffling."""
+    def __post_init__(self):
+        if self.temperature is None:
+            self.temperature = np.ones(len(self.states), dtype=np.float32)
+
+
 @dataclass
-class Rollout:
+class Rollout(_Sampling):
     states: np.ndarray
     actions: np.ndarray
     old_logp: np.ndarray
     returns: np.ndarray
     advantage: np.ndarray
     teacher: np.ndarray
+    temperature: np.ndarray | None = None
 
 
 @dataclass
-class Experience:
+class Experience(_Sampling):
     """Raw decisions while the trainer still owns the unchanged policy."""
     states: np.ndarray
     actions: np.ndarray
@@ -66,10 +74,12 @@ class Experience:
     terminals: np.ndarray
     teacher: np.ndarray
     last: np.ndarray
+    temperature: np.ndarray | None = None
 
     @torch.no_grad()
     def targets(self, agent, x, actions):
-        # Use the exact sampling logits even if CPU and CUDA matmuls differ.
+        # Workers save the exact, already tempered sampling logits. Do not
+        # reconstruct them with a CUDA forward pass or divide a second time.
         logits = torch.as_tensor(self.logits, device=x.device)
         old = logits.log_softmax(-1).gather(-1, actions.unsqueeze(-1)).squeeze(-1).sum(-1)
         # No optimizer step is allowed between sampling and this batched
@@ -86,10 +96,23 @@ class Experience:
 
 
 @torch.inference_mode()
-def collect(agent, arenas, horizon, reset, check, noise=None):
+def collect(agent, arenas, horizon, reset, check, noise=None, *, match_temperature=1.):
     """One immutable policy for the entire rollout, including all parallel fields."""
     history = []
     seats = sum(arena.learner_count for arena in arenas)
+    if not 0 < match_temperature <= 1:
+        raise ValueError("Match temperature must be in (0, 1]")
+    # A field retains its lane across resets. Keep full exploration for
+    # isolated mechanics, including those without an explicit instruction.
+    scale = torch.ones(seats, 1, 1)
+    if match_temperature != 1.:
+        offset = 0
+        for arena in arenas:
+            end = offset + arena.learner_count
+            if arena.lane in ("matches", "situations"):
+                scale[offset:end] = match_temperature
+            offset = end
+    temperature = np.tile(scale.numpy().ravel(), horizon)
 
     def observe_all():
         return np.stack([row for arena in arenas for row in arena.observations()])
@@ -101,11 +124,14 @@ def collect(agent, arenas, horizon, reset, check, noise=None):
         if noise is not None:
             # Subtracting logsumexp cannot change the argmax. The trainer
             # drew independent log-exponentials for every seat and tick.
-            logits = agent.action_logits(torch.from_numpy(states)).numpy()
+            logits = agent.action_logits(torch.from_numpy(states))
+            logits = (logits / scale if match_temperature != 1. else logits).numpy()
             actions = (logits - noise[tick]).argmax(-1)
             record = (logits,)
         else:
             logits, values, _ = agent(torch.from_numpy(states))
+            if match_temperature != 1.:
+                logits = logits / scale
             log = F.log_softmax(logits, dim=-1)
             sampled = (log - torch.empty_like(log).exponential_().log_()).argmax(-1)
             old_logp = log.gather(-1, sampled.unsqueeze(-1)).squeeze(-1).sum(-1)
@@ -137,14 +163,15 @@ def collect(agent, arenas, horizon, reset, check, noise=None):
         history.append((states, actions, *record, rewards, done, teachers))
     if noise is not None:
         states, actions, logits, rewards, done, teacher = map(np.concatenate, zip(*history))
-        return Experience(states, actions, logits, rewards.astype(np.float32), done, teacher, observe_all())
+        return Experience(states, actions, logits, rewards.astype(np.float32), done, teacher,
+                          observe_all(), temperature)
     last = torch.from_numpy(observe_all())
     _, bootstrap, _ = agent(last)
     states, actions, logp, values, rewards, done, teacher = map(np.concatenate, zip(*history))
     shape = (horizon, seats)
     adv = advantages(rewards.astype(np.float32).reshape(shape), values.reshape(shape),
                      done.astype(np.float32).reshape(shape), bootstrap.numpy()).flatten()
-    return Rollout(states, actions, logp, adv + values, adv, teacher)
+    return Rollout(states, actions, logp, adv + values, adv, teacher, temperature)
 
 
 def combine(batches, horizon):
@@ -266,11 +293,15 @@ def calibrate(agent, optimizer, examples, device, check, batches=180):
     return batches
 
 
-def objective(agent, inputs, action, old, returns, adv, teacher, targets, future, weights, verified=None):
+def objective(agent, inputs, action, old, returns, adv, teacher, targets, future, weights,
+              verified=None, temperature=None):
     policy, values, forecasts = agent(inputs)
     count = len(action)
     logits = policy[:count]
-    logp, entropy = log_probs(logits, action)
+    # Match the distribution that produced each action for the PPO ratio,
+    # entropy and drift. The critic and all imitation use the original model.
+    sampling = logits if temperature is None else logits / temperature[:, None, None]
+    logp, entropy = log_probs(sampling, action)
     change = logp - old
     ratio = change.exp()
     drift = ((ratio - 1) - change).mean()
@@ -286,7 +317,7 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
         block = slice(len(teacher), len(teacher) + len(targets))
         expert = replay_loss(policy[block], targets, forecasts[block], future, inputs[block])
         loss = loss + weights[1] * expert
-    if verified is not None:
+    if verified is not None and len(verified):
         # A bounded auxiliary loss only. Never replace on-policy actions,
         # old probabilities, returns or advantages. The weight counts the
         # actual verified rows, excluding any ignored CUDA padding.
@@ -357,9 +388,11 @@ class CudaGradients(_GradientGraph):
 
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
-          practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None):
+          practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None,
+          repairs=None):
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
+    temperature = torch.as_tensor(rollout.temperature, device=device)
     if isinstance(rollout, Experience):
         old, returns, adv = rollout.targets(agent, x, action)
     else:
@@ -370,9 +403,20 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     # simulated and recorded observations can share one forward pass.
     batches = epochs * ((len(x) + minibatch - 1) // minibatch)
     demos = examples.sample(64 * batches) if examples is not None else None
+    if demos is not None and choices is not None:
+        choices.mix(demos, rng)
+    corrections = repairs.sample(8 * batches, rng) if repairs is not None else None
+    if corrections is not None:
+        # Keep the ordinary demos and race choices in every minibatch. Only
+        # the imitation loss sees the champion's controls, never the PPO ratio.
+        if demos is None:
+            demos = corrections
+        else:
+            demos = tuple(np.concatenate((a.reshape(batches, 64, -1),
+                                          b.reshape(batches, 8, -1)), axis=1).reshape(-1, a.shape[1])
+                          for a, b in zip(demos, corrections, strict=True))
     if demos is not None:
-        if choices is not None:
-            choices.mix(demos, rng)
+        demo_size = len(demos[0]) // batches
         paths, controls = (torch.as_tensor(a, device=device) for a in demos)
     sample = data.training_sample if hasattr(type(data), "training_sample") else data.sample
     samples = sample(128 * batches, rng)
@@ -401,6 +445,9 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     def completed():
         if samples is not None:
             account(replay_metrics, samples[2], imitated)
+        if corrections is not None and replay_metrics is not None:
+            consumed = (corrections[1][:steps * 8] >= 0).any(1)
+            replay_metrics["repair_used"] = replay_metrics.get("repair_used", 0) + int(consumed.sum())
         return steps, imitated
 
     for _ in range(epochs):
@@ -408,7 +455,7 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
             check()
             inputs, teachers = x[ids], teacher[ids]
             if demos is not None:
-                rows = slice(64 * steps, 64 * (steps + 1))
+                rows = slice(demo_size * steps, demo_size * (steps + 1))
                 inputs = torch.cat((inputs, paths[rows]))
                 teachers = torch.cat((teachers, controls[rows]))
             labels = prediction = None
@@ -419,9 +466,10 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
             teach = verified_count > 0 and index == 0
             if teach:
                 inputs = torch.cat((inputs, approaches))
-            batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teachers, labels, prediction, weights)
-            if teach:
-                batch += (verified,)
+            # A zero-length target keeps all captured inputs tensors. Pass
+            # temperatures as data so graph replay sees each new permutation.
+            batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teachers, labels, prediction,
+                     weights, verified if teach else teachers[:0], temperature[ids])
             drift = None
             if (gradients is not None and len(ids) == 256 and labels is not None and len(labels) == 128
                     and (not teach or verified_count <= gradients.VERIFIED_ROWS)):

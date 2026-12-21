@@ -23,6 +23,7 @@ import neural_league
 import neural_native
 import neural_outcomes
 import neural_sequences
+import neural_stability
 import neural_transfer
 from neural_quality import button_counts
 from neural_replay_quality import metrics as replay_quality_metrics
@@ -37,6 +38,7 @@ from neural_play import frozen_teacher
 from neural_practice import Practice, metrics
 from neural_ppo import CudaGradients, agreement, calibrate, intent_accuracy, learn, warm_start
 from neural_rollouts import Rollouts, arrays, worker_limit
+from neural_skill_repair import Repairs
 from neural_search import PATHS
 from neural_team_gpu import STEPS as TEAM_HORIZON, TeamPractice, metrics as team_metrics
 from neural_trials import SKILLS
@@ -47,7 +49,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 18
+TRAINING_REVISION = 19
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -166,6 +168,7 @@ class Trainer:
         self.optimizer = torch.optim.Adam(self.agent.parameters(), lr=2e-4, eps=1e-5, fused=device == "cuda")
         self.checkpoint = self.root / "training.pt"
         library_state = None
+        saved = None
         if self.checkpoint.exists():
             saved = load_tensors(self.checkpoint)
             library_state = saved.get("library")
@@ -176,6 +179,9 @@ class Trainer:
             self.counts.update(saved["counts"])
             if self.counts["generation"] != saved["generation"]:
                 raise ValueError("Invalid neural training checkpoint")
+        self.playing = neural_stability.PlayingPolicy(self.agent, saved, self.root)
+        self.repairs = Repairs()
+        self.set_rate()
         mechanics_revision(self.counts)
         if self.counts["revision"] != TRAINING_REVISION:
             self.counts["revision"] = TRAINING_REVISION
@@ -190,6 +196,11 @@ class Trainer:
         self.rollouts = Rollouts(fields, workers, device)
         self.publish("warming")
 
+    def set_rate(self):
+        # Loading Adam restores the previous rate along with its moments.
+        for group in self.optimizer.param_groups:
+            group["lr"] = neural_stability.rate(self.counts["generation"])
+
     def publish(self, phase):
         c = self.counts
         assessment = report_file(self.root / "assessment.json")
@@ -197,6 +208,16 @@ class Trainer:
         status.update(version=1, neuralOnly=True, pid=os.getpid(), updated=time_ns() // 1_000_000,
                       nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
+                      stability=dict(learningRate=neural_stability.rate(c["generation"]),
+                                     matchTemperature=neural_stability.MATCH_TEMPERATURE,
+                                     halfLife=neural_stability.HALF_LIFE,
+                                     averaged=getattr(getattr(self, "playing", None), "samples", 0),
+                                     milestones=getattr(getattr(self, "playing", None), "milestones", ()),
+                                     repairs={k: c["repair_" + k] for k in
+                                              ("compared", "student", "verified", "frames", "used")},
+                                     scenes=[c[f"scene_{n}_starts"] for n in MODES],
+                                     padRoutes=[c[f"pad_{n}_guided"] for n in MODES],
+                                     padPickups=[c[f"pad_{n}_recovered"] for n in MODES]),
                       memory=dict(format=VERSION, decisions=c["memory_rows"], overThree=c["memory_three"],
                                   overTen=c["memory_ten"], profiles=c["memory_profiles"]),
                       demonstrated=c["demonstrated"], calibrationUpdates=c["calibration_updates"],
@@ -256,8 +277,10 @@ class Trainer:
 
     def save(self):
         gen = self.counts["generation"]
-        state = {"generation": gen, "agent": self.agent.state_dict()}
-        training = dict(state, optimizer=self.optimizer.state_dict(), counts=dict(self.counts))
+        state = {"generation": gen, "agent": self.playing.candidate(self.agent).state_dict()}
+        training = dict(generation=gen, agent=self.agent.state_dict(),
+                        optimizer=self.optimizer.state_dict(), counts=dict(self.counts),
+                        **self.playing.checkpoint())
         if self.library:
             training["library"] = self.library.state
         save_tensors(self.checkpoint, training)
@@ -344,6 +367,7 @@ class Trainer:
             try:
                 record, _ = approved_checkpoint(self.root, int(key), gen)
                 export_driver(path, gen, record["agent"], int(key))
+                self.repairs.register(int(key), gen, record["agent"])
             except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
                 print(f"Mode {key} export deferred ({type(error).__name__}).", flush=True)
             else:
@@ -425,6 +449,8 @@ class Trainer:
         levels["curriculum"] = neural_curriculum.plan(self.counts)
         levels["transfer"] = neural_transfer.plan(self.counts)
         levels["retained_team_passes"] = True
+        levels["match_focus"] = True
+        levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
         examples, searches = None, 0
@@ -457,6 +483,8 @@ class Trainer:
                 # them while all fields advance independently on the workers.
                 finish_ground()
                 verified_at = perf_counter()
+            if gen % 6 == 0:
+                self.repairs.compare(self.actor, self.rng, self.counts, self.check)
 
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes,
                                            self.check, prepare=prepare)
@@ -484,18 +512,22 @@ class Trainer:
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
         self.choices.observe(rollout)
+        self.set_rate()
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
                                    examples=self.examples, library=self.library, replay_metrics=self.counts,
-                                   choices=self.choices)
+                                   choices=self.choices, repairs=self.repairs)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         if self.library:
             self.library.accept(imitation)
-        self.validation = agreement(self.agent, self.data, self.valid_rng, self.device)
+        if updates:
+            self.playing.update(self.agent, gen + 1)
+        candidate = self.playing.candidate(self.agent)
+        self.validation = agreement(candidate, self.data, self.valid_rng, self.device)
         if refreshed or gen % 25 == 0 or self.intent is None:
-            self.intent = intent_accuracy(self.agent, self.data, self.device)
-            self.buttons = button_counts(self.agent, self.data, self.device, gen + 1)
+            self.intent = intent_accuracy(candidate, self.data, self.device)
+            self.buttons = button_counts(candidate, self.data, self.device, gen + 1)
             self.panel = report_file(self.root / "quality-panel.json")
             self.practice_check = report_file(self.root / "transfer-panel.json")
         updated = perf_counter()

@@ -1859,6 +1859,14 @@ footer{margin:20px 3px;max-width:1030px}
     line.append(' · Starting with Gen '+fmt(n.revisionStart));
     const result=n.lastSkills?.generation??n.previous?.generation??n.assessment?.generation;
     if(result<n.revisionStart)line.append(' · Gen '+fmt(result)+' used earlier rules.');
+    const repair=n.stability?.repairs;
+    if(repair){
+      const misses=repair.compared-repair.student;
+      const examples=repair.used?fmt(repair.used)+' training examples used, including repeats.':'Gathering examples.';
+      line.append(el('br'),el('b','Latest uses averaged weights'),
+        ' · Approved drivers showed how to fix '+fmt(repair.verified)+' of '+fmt(misses)+
+        ' missed practice attempts. '+examples);
+    }
   }
   function showMovementForecast(intent){
     const box=list('aiNeuralMovement'),rows=[];
