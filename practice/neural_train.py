@@ -50,7 +50,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 20
+TRAINING_REVISION = 21
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2

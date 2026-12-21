@@ -651,6 +651,30 @@ test("confirmation counters and mode verdicts stay separate, including while ano
     assert.equal(sample({ ...done, checks: [{ ...done.checks[0], ...invalid }, ...done.checks.slice(1)] }).assessment, null);
 });
 
+test("high aerial lessons publish only complete height bands and preserve older correction totals", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const base = { branch: { cases: 30, attempts: 21, verified: 17, used: 60 },
+    air: { attempts: 12, verified: 7, momentum: 3, used: 21 }, ground: { tries: 12, wide: 8, fixed: 2, used: 6 } };
+  function sample(loft, subset = {}) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport,
+      matchLessons: { ...base, branch: { ...base.branch, ...subset }, loft } });
+    return practiceReader(root, () => true)().neural.matchLessons;
+  }
+  const bands = [800, 1000, 1300, 1600].map((height, i) => ({ height, verified: 6 - i, student: 3 - i }));
+  const loft = { attempts: 55, verified: 18, frames: 405, used: 815, bands };
+  const subset = { high: 11, upper: 4 };
+  assert.deepEqual(sample({ ...loft, private: "secret", bands: bands.map(r => ({ ...r, key: "hidden" })).reverse() },
+    subset), { ...base, loft, branch: { ...base.branch, ...subset } });
+  for (const bad of [{ high: 4, upper: 5 }, { high: 18, upper: 4 }, { high: -1, upper: 0 }, { high: 1 }])
+    assert.deepEqual(sample(undefined, bad), base);
+  for (const bad of [{ used: -1 }, { frames: 0 }, { attempts: 17 }, { verified: 17 }, { bands: null },
+    { bands: bands.slice(0, 3) }])
+    assert.deepEqual(sample({ ...loft, ...bad }), base);
+  for (const bad of [{ height: 1300 }, { student: 4 }, { verified: 3.5 }, { student: -1 }])
+    assert.deepEqual(sample({ ...loft, bands: [...bands.slice(0, 3), { ...bands[3], ...bad }] }), base);
+});
+
 test("the last completed skill assessment retains paired counts across modes and training revisions", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

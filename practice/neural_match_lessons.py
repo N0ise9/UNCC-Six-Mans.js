@@ -4,21 +4,53 @@ from collections import deque
 import numpy as np
 import torch
 
-from neural_air_lessons import AirLessons
+from neural_air_execution import play
+from neural_air_lessons import AirLessons, HEIGHTS, encode_flight
 from neural_features import INPUTS
 from neural_ground_lessons import GroundLessons
+from neural_high_air import HighAir
+from neural_model import NeuralTeam
 
 
 class MatchLessons:
     def __init__(self):
         self.air = AirLessons()
+        self.loft = HighAir()
+        self.retained = deque(maxlen=96)
         self.ground = GroundLessons()
         self.paths = deque(maxlen=128)
 
     def practice(self, generation, actor, rng, counts, check):
-        self.air.practice(rng, counts)
+        race = self.air.practice(rng, counts)
+        if race:
+            self.keep(race, actor, counts)
+        self.loft.practice(actor, rng, counts, check)
         if generation % 2:
             self.ground.practice(actor, rng, counts, check)
+
+    def keep(self, race, actor, counts):
+        """Preserve the learner's own successful lower challenges during high practice."""
+        sim, size, slot, seed, steps, launch = race
+        record = []
+        outcome = play(sim, size, NeuralTeam(actor), slot, seed, steps, launch, record=record)
+        if not outcome["useful"]:
+            return
+        first = round(record[0][0].time * 15)
+        path = encode_flight(steps[:first] + record, record[0][0].scores, start=first)
+        if path is not None:
+            self.retained.append(path)
+            counts["keep_verified"] += 1
+
+    def rehearsal(self, n, rng):
+        if len(self.retained) < 8 or n <= 0:
+            return None
+        rows = [(x[i], y[i]) for x, y in self.retained for i in range(len(x))]
+        rng.shuffle(rows)
+        x = np.zeros((n, INPUTS), np.float32)
+        y = np.full((n, 8), -1, np.int64)
+        for slot, (state, command) in zip(rng.sample(range(n), n), rows):
+            x[slot], y[slot, 2:7] = state, command[2:7]
+        return x, y
 
     @torch.inference_mode()
     def branches(self, n, rng, actor):
@@ -46,14 +78,22 @@ class MatchLessons:
         return inputs, targets
 
     def sample(self, batches, rng, actor):
+        keep = self.rehearsal(4 * batches, rng)
         return (("air", 4, self.air.sample(4 * batches, rng)),
+                ("keep", 4, keep),
+                ("loft", 4, self.loft.sample(4 * batches, rng) if keep is not None else None),
                 ("ground", 4, self.ground.sample(4 * batches, rng)),
                 ("branch", 4, self.branches(4 * batches, rng, actor)))
 
 
 def report(c):
-    return {name: {k: c[f"{name}_{k}"] for k in fields.split()} for name, fields in (
+    data = {name: {k: c[f"{name}_{k}"] for k in fields.split()} for name, fields in (
         ("air", "attempts verified momentum frames used"),
+        ("keep", "verified used"),
+        ("loft", "attempts verified recovered delayed prompt frames used"),
         ("ground", "tries wide fixed rows used"),
-        ("branch", "cases attempts verified frames used"),
+        ("branch", "cases attempts verified frames used high upper"),
         ("reserve", "decisions"))}
+    data["loft"]["bands"] = [dict(height=z, verified=c[f"loft_{z}_verified"],
+                                  student=c[f"loft_{z}_student"]) for z in HEIGHTS]
+    return data

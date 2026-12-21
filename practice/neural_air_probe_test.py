@@ -1,11 +1,13 @@
 """The candidate owns the lead-in, jump and flight on the same verified starts."""
+from dataclasses import replace
 from unittest import TestCase
+from unittest.mock import patch
 
 import torch
 
 from arena import Controls
-from neural_air_lessons import _start
-from neural_air_probe import _cases, _play, benchmark
+from neural_air_lessons import HEIGHTS, _start, _trial
+from neural_air_probe import _cases, _play, benchmark, benchmark_high
 from neural_features import V3_WIDTH, V4_WIDTH, V5_WIDTH, WIDTH
 from neural_model import NeuralTeam
 from simulation import Simulation
@@ -71,3 +73,74 @@ class AirProbeTests(TestCase):
             self.assertEqual(row["highTouchRate"], 0)
         with self.assertRaises(ValueError):
             benchmark(Pilot, cases=0)
+
+    def test_high_cases_verify_pilot_at_height_without_requiring_a_ground_loss(self):
+        sim = Simulation(76, 1, reference=True)
+        for height in HEIGHTS:
+            with self.subTest(height=height), patch("neural_air_probe._trial", wraps=_trial) as trial:
+                case, = _cases(sim, 1, 81743, 1, height=height)
+                self.assertTrue(all(call.kwargs == {"height": height} for call in trial.call_args_list))
+                slot, key, steps, _ = case
+                self.assertEqual(key >> 100, 1)
+                self.assertGreaterEqual(steps[-1][0].ball[2], height)
+                pilot = Pilot(steps)
+                good = _play(sim, 1, pilot, *case, height=height)
+                self.assertEqual((good["launched"], good["boosted"], good["highTouches"], good["useful"]),
+                                 (1, 1, 1, 1))
+                ground_only = [(f, replace(c, boost=c.boost and f.me.grounded)) for f, c in steps]
+                short = _play(sim, 1, Pilot(ground_only), *case, height=height)
+                self.assertEqual((short["launched"], short["boosted"], short["useful"]), (1, 0, 0))
+                driver = Pilot()
+                missed = _play(sim, 1, driver, *case, height=height)
+                self.assertEqual((missed["launched"], missed["boosted"], missed["useful"]), (0, 0, 0))
+                self.assertEqual(pilot.frames[0].ball, driver.frames[0].ball)
+                self.assertEqual(pilot.frames[0].me.pos, driver.frames[0].me.pos)
+                self.assertEqual(round(driver.frames[0].time*15), _start(sim, 1, slot, key, height=height)[0]-3)
+
+    def test_contact_must_be_high_on_both_sides_of_the_collision(self):
+        sim = Simulation(76, 1, reference=True)
+        height = 1000
+        case, = _cases(sim, 1, 81743, 1, height=height)
+        slot, _, steps, _ = case
+        observe, step = sim.neural_frame, sim.step_neural
+
+        def lower(frame):
+            return replace(frame, ball=(*frame.ball[:2], height-1))
+
+        def before(index, clock):
+            frame = observe(index, clock)
+            return lower(frame) if index == slot and round(frame.time*15) == len(steps)-1 else frame
+
+        def after(*controls):
+            goal = step(*controls)
+            if sim.frame(slot).touched:
+                sim._frames[slot] = lower(sim.frame(slot))
+            return goal
+
+        # Keep the physical touchdown and controls identical. Only the measured
+        # ball height on one side of the 15 Hz interval drops below the floor.
+        for method, update in (("neural_frame", before), ("step_neural", after)):
+            with self.subTest(method=method), patch.object(sim, method, update):
+                result = _play(sim, 1, Pilot(steps), *case, height=height)
+                self.assertEqual((result["firstTouches"], result["highTouches"], result["useful"]), (1, 0, 0))
+
+    def test_selecting_a_high_band_does_not_change_its_starts_or_filter_out_misses(self):
+        openings = []
+
+        class Record(Pilot):
+            def __call__(self, frames, reset):
+                if not self.frames:
+                    openings.append(frames[0].ball)
+                return super().__call__(frames, reset)
+
+        rows = benchmark_high(Record, cases=2, sizes=(1,), heights=(800, 1000))
+        single, = benchmark_high(Record, cases=2, sizes=(1,), heights=(1000,))
+        self.assertEqual(rows[1], single)
+        self.assertEqual(openings[2:4], openings[4:])
+        self.assertEqual(len(set(openings)), 4)
+        self.assertEqual([row["height"] for row in rows], [800, 1000])
+        for row in rows:
+            self.assertEqual((row["cases"], row["pilotUseful"], row["boosted"], row["usefulRate"]), (2, 2, 0, 0))
+        for heights in ((), (0,), (1000, 1000), (1300.,), (2000,)):
+            with self.assertRaises(ValueError):
+                benchmark_high(Record, heights=heights)

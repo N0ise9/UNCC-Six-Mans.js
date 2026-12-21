@@ -1,15 +1,19 @@
 """Try an earlier airborne challenge on a copy of a training play."""
 from copy import copy, deepcopy
 from dataclasses import replace
-from math import atan2, cos, dist, hypot, remainder, sin, tau
+from math import atan2, ceil, cos, dist, hypot, remainder, sin, tau
 
 import numpy as np
 import RocketSim as rs
 
 from arena import Controls
-from neural_aerial_teacher import Flight
+from neural_aerial_teacher import Flight, _CLIMBS, capped
 from neural_features import CHANNELS, labels
 from neural_intercept import _flight, _drive
+
+
+HIGH, UPPER = 1000, 1300
+LONGEST = max(_CLIMBS) / 15
 
 
 def fork(source, scratch=None):
@@ -17,16 +21,47 @@ def fork(source, scratch=None):
     sim = copy(source)
     # Some training resets recreate the cars to clear suspension state.
     # RocketSim can only reuse a world with the same car identities.
-    if (scratch is None or {c.id for c in scratch.get_cars()} != {c.id for c in source._cars}):
-        sim._arena = source._arena.clone()
+    if (scratch is None or scratch is source._arena
+            or {c.id for c in scratch.get_cars()} != {c.id for c in source._cars}):
+        scratch = source._arena.clone()
     else:
         source._arena.clone_into(scratch)
-        sim._arena = scratch
+    # clone_into can leave the target's previous wheel impulses. Refresh
+    # the suspension with the source pose and inputs, then rewind the
+    # scratch field so no extra tick enters the trial or its history.
+    for car in scratch.get_cars():
+        car.set_controls(car.get_state().last_controls)
+    scratch.step(1)
+    source._arena.clone_into(scratch)
+    sim._arena = scratch
     sim._cars = [sim._arena.get_car_from_id(c.id) for c in source._cars]
     sim._inputs = [rs.CarControls() for c in sim._cars]
     sim._last_contact = source._last_contact.copy()
     sim._pad_tick = sim._pad_layout = None
     return sim
+
+
+def _climb(options, point, t, gap, turn, speed, fuel):
+    """Estimate the tradeoff between initial steering, forward run and lift."""
+    for wait in (0, 2, 4, 6, 8, 10):
+        start = wait / 15
+        age = t - start
+        if age < 1.08:
+            break
+        if turn > .22 + .095 * wait:
+            continue
+        launch_speed = min(2300., speed + start * (990 + .65 * max(0., 1400 - speed)))
+        remaining = gap - _drive(speed, start, fuel) - launch_speed * age
+        for pitch, run, height, acceleration, vertical in _CLIMBS[round(age * 15)]:
+            if pitch < 3:
+                continue
+            short, rise = capped(remaining - run, height, launch_speed + acceleration, vertical)
+            error = hypot(short - 130, point[2] - rise - 80)
+            if error < 160:
+                cost = error + 60 * t
+                key = wait, pitch
+                if key not in options or options[key][0] > cost:
+                    options[key] = cost, Flight(t, point, wait, pitch)
 
 
 def proposals(frame):
@@ -43,11 +78,15 @@ def proposals(frame):
     if speed < -50:
         return ()
     options = {}
+    fuel = me.boost * .03
+    # Only extend a forecast for a sustained climb. A short coast at the
+    # end is allowed, but no speculative boost pickup is needed to launch.
+    horizon = max(1.33, min(LONGEST, fuel + .2))
     for t, point, _ in _flight(frame.ball, frame.velocity, ()):
-        if t > 1.33:
+        if t > horizon:
             break
         x, y, z = point
-        if t < .39 or z < 270 or abs(x) > 3880 or abs(y) > 4850:
+        if t < .39 or z < (HIGH if t > 1.33 else 270) or abs(x) > 3880 or abs(y) > 4850:
             continue
         dx, dy = x - me.pos[0], y - me.pos[1]
         gap = hypot(dx, dy)
@@ -56,7 +95,12 @@ def proposals(frame):
         turn = abs(remainder(atan2(dy, dx) - me.yaw, tau))
         if turn > min(.65, .18 + .54 * t):
             continue
-        fuel = me.boost * .03
+        if t > 1.33:
+            # The ground estimate below rejects steep climbs where most
+            # of the available boost goes into gaining altitude.
+            if hypot(gap, z - me.pos[2]) <= 2300 * t + 180:
+                _climb(options, point, t, gap, turn, max(0., speed), fuel)
+            continue
         error = gap - 100 - _drive(max(0, speed), t, fuel)
         if error > 220 or error < -620:
             continue
@@ -97,6 +141,9 @@ class Review:
         self.slot = seat.slot
         self.frame = seat.frame
         self.choices = choices
+        # Keep the normal 25 decisions for short races. Longer climbs need
+        # room for the actual contact and eight follow-through decisions.
+        self.limit = max(25, max((ceil(15 * f.eta) + 9 for f in choices if f.target[2] >= HIGH), default=0))
         self.source = fork(sim, self.saved)
         self.saved = self.source._arena
         self.history = deepcopy(seat.history)
@@ -113,6 +160,7 @@ class Review:
         direction = self.frame.me.direction
         frames = []
         contact = None
+        launched = boosted = False
         for tick, actual in enumerate(self.controls):
             prior = sim.frame(slot)
             command = flight.action(prior, tick)
@@ -139,17 +187,24 @@ class Review:
                     or any(f.touched for j, f in enumerate(sim._frames) if j != slot)
                     or sim._cars[slot].get_state().car_contact_cooldown_timer > 0):
                 return None
+            launched |= prior.me.grounded and command.jump and not after.me.grounded
+            boosted |= not prior.me.grounded and command.boost and prior.me.boost > 0
             if contact is None and after.touched:
-                if (after.me.grounded or after.me.pos[2] <= 250 or tick < flight.launch + 5
+                # Both samples bracketing the touch must clear the threshold.
+                # A high target that falls before impact earns no high credit.
+                height = min(prior.ball[2], after.ball[2])
+                high = height >= HIGH
+                if (not launched or after.me.grounded or after.me.pos[2] <= 250 or tick < flight.launch + 5
                         or dist(prior.velocity, after.velocity) < 230
-                        or after.velocity[1] * direction < 350
-                        or (after.velocity[1] - prior.velocity[1]) * direction < 170):
+                        or (high and not boosted)
+                        or after.velocity[1] * direction < (600 if high else 350)
+                        or (after.velocity[1] - prior.velocity[1]) * direction < (300 if high else 170)):
                     return None
                 contact = tick
                 origin = after.ball[1]
-            if contact is not None and (goal or tick >= contact + 5):
-                if goal or (after.ball[1] - origin) * direction > 155:
-                    return contact, frames
+            if contact is not None and (goal or tick >= contact + (8 if high else 5)):
+                if goal or (after.ball[1] - origin) * direction > (305 if high else 155):
+                    return contact, frames, height
                 return None
             if goal:
                 return None
@@ -162,7 +217,7 @@ class Review:
         touched = [i for i, frame in enumerate(sim._frames) if frame.touched]
         if touched and self.first is None:
             self.first = len(self.controls) - 1, touched
-        if not done and len(self.controls) < 25:
+        if not done and len(self.controls) < self.limit:
             return
         self.pending = False
         first, touches = self.first or (len(self.controls), ())
@@ -174,9 +229,17 @@ class Review:
             result = self._trial(flight, threat)
             if not result:
                 continue
-            contact, frames = result
+            contact, frames, height = result
             if contact + 2 >= first or not self._trial(flight, threat, contact + 2):
                 continue
+            if height >= HIGH:
+                # A long, marginal flight can be sensitive to a tiny change
+                # at takeoff. Confirm the same controls after the ground retry.
+                repeat = self._trial(flight, threat)
+                if (not repeat or repeat[0] != contact or repeat[2] < HIGH
+                        or any(a != b for (_, a), (_, b) in zip(frames, repeat[1], strict=True))):
+                    continue
+                height = min(height, repeat[2])
             # Rebuild only the successful path, keeping the real history and
             # scores up to the fork. Future actions never enter the observations.
             now, last, previous = self.now, self.last, self.previous
@@ -194,5 +257,7 @@ class Review:
                 y.append(target)
             self.lessons.append((np.stack(x), np.asarray(y, dtype=np.int64)))
             stats["branch_verified"] += 1
+            stats["branch_high"] += int(height >= HIGH)
+            stats["branch_upper"] += int(height >= UPPER)
             stats["branch_frames"] += len(x)
             return

@@ -63,10 +63,20 @@ def _climbs(age):
 
 # The impulse profiles are common to every proposed flight. Cache them
 # once because a training car may reconsider takeoff every 1/15 second.
-_CLIMBS = {age: tuple(_climbs(age)) for age in range(7, 27)}
+_CLIMBS = {age: tuple(_climbs(age)) for age in range(7, 33)}
 
 
-def plan(frame: Frame) -> Flight | None:
+def capped(gap, height, horizontal, vertical):
+    """Account for the shared speed cap in a long boosted climb."""
+    end_speed = hypot(horizontal, vertical)
+    if end_speed > 2300:
+        excess = (end_speed - 2300)**2 / (2 * 1050 * end_speed)
+        gap += excess * horizontal
+        height -= excess * vertical
+    return gap, height
+
+
+def plan(frame: Frame, *, min_height=0) -> Flight | None:
     """Estimate a boosted takeoff and intercept. Teammates and traffic are external."""
     car = frame.me
     if (not car.grounded or car.demolished or car.pos[2] > 35 or frame.kickoff
@@ -89,7 +99,9 @@ def plan(frame: Frame) -> Flight | None:
         ground += (speed + next_speed) / 30
         speed = next_speed
 
-    for tick in range(7, 27):
+    # Only the high-flight instructor looks beyond the ordinary race horizon.
+    # Keep enough time in a 41-tick trial to check the next eight decisions.
+    for tick in range(7, 33 if min_height else 27):
         t = tick / 15
         if t > car.boost * .03 or t >= cost:
             break
@@ -100,7 +112,7 @@ def plan(frame: Frame) -> Flight | None:
             break
         dx, dy = x - car.pos[0], y - car.pos[1]
         distance = hypot(dx, dy)
-        if distance > 2300 * t + 220 or z < 325:
+        if distance > 2300 * t + 220 or z < max(325, min_height):
             continue
         turn = abs(remainder(atan2(dy, dx) - car.yaw, tau))
         for launch, (ground, speed, allowed) in enumerate(starts):
@@ -114,13 +126,7 @@ def plan(frame: Frame) -> Flight | None:
                 gap = remaining - run
                 if gap > 220 or height < 255:
                     continue
-                # Account for the shared speed cap in a long boosted climb.
-                horizontal = speed + acceleration
-                end_speed = hypot(horizontal, vertical)
-                if end_speed > 2300:
-                    excess = (end_speed - 2300)**2 / (2 * 1050 * end_speed)
-                    gap += excess * horizontal
-                    height -= excess * vertical
+                gap, height = capped(gap, height, speed + acceleration, vertical)
                 if height < 255:
                     continue
                 error = hypot(gap - 120, z - height - 50)

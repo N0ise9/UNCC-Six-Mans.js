@@ -1568,13 +1568,24 @@ footer{margin:20px 3px;max-width:1030px}
       if(total('retryRows'))box.append(aiRow('Retry decisions used as examples',fmt(total('retryRows'))));
     }
     if(!size&&n.matchLessons){
-      const {branch,air,ground}=n.matchLessons;
+      const {branch,air,ground,loft}=n.matchLessons;
+      if(loft){
+        const high=card('High aerials · All modes');
+        high.append(el('small','Norm tries each verified setup on his own before learning from the instructor. He must reach the ball first at or above the target height and send it upfield.'));
+        aiTable(high,['Min. ball height','Useful / tried','Rate'],loft.bands.map(({height,student,verified})=>[
+          fmt(height),verified?pair(student,verified):'—',drillRate(student,verified)
+        ]));
+        high.append(el('small','The ceiling is '+fmt(2048)+' units high. Each start counts at one target height. Results combine training attempts across generations and difficulty levels.'));
+      }
       const box=card('Corrections from simulated plays · All modes');
       aiTable(box,['Situation','Verified / tried','Uses'],[
         ['Earlier aerial',pair(branch.verified,branch.attempts),fmt(branch.used)],
         ['Aerial race',pair(air.verified,air.attempts),fmt(air.used)],
+        ...(loft?[['High aerial setups',pair(loft.verified,loft.attempts),fmt(loft.used)]]:[]),
         ['Wide shot',pair(ground.fixed,ground.wide),fmt(ground.used)]
       ]);
+      if(number(branch.high)&&number(branch.upper))box.append(el('small','Since height tracking began, '+fmt(branch.high)+
+        ' verified earlier aerials reached the ball at '+fmt(1000)+' units or higher, including '+fmt(branch.upper)+' at '+fmt(1300)+' or higher.'));
       box.append(el('small','The trainer replays missed challenges and wide shots to find a better move. In separate aerial races, '+
         fmt(air.momentum)+' verified solutions needed no boost.'),
         el('small','Uses count individual decisions trained, including repeats. Match results show whether Norm can apply them.'));

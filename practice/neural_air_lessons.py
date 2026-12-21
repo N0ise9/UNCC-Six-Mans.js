@@ -8,12 +8,15 @@ import numpy as np
 import RocketSim as rs
 
 from arena import Controls
-from neural_aerial_teacher import Flight, plan
+from neural_aerial_teacher import Flight, _climbs, plan
 from neural_features import CHANNELS, History, INPUTS, labels
 from neural_play import ScriptedTeam, threat
 from neural_races import drive, read
 from neural_trials import _car
 from simulation import Simulation
+
+
+HEIGHTS = (800, 1000, 1300, 1600)
 
 
 def momentum(frame):
@@ -42,33 +45,62 @@ def momentum(frame):
     return best
 
 
-def _start(sim, size, slot, seed):
+def _start(sim, size, slot, seed, *, height=0):
     """Vary where a lofted ball will cross the approach lanes, including falling balls."""
     rng = Random(seed)
     u = rng.uniform
     sim.fresh_cars()
     sim._begin(False)
     d = 1 - 2 * (slot % 2)
-    coast = rng.random() < .46
-    lead = rng.randint(5, 24)
-    flight = u(.56, 1.15)
+    if height:
+        # Place the approach near a reachable climb, with a range of speeds,
+        # heading errors and time to adjust. The pilot must plan from scratch.
+        lo, hi = {800: (17, 20), 1000: (20, 24), 1300: (25, 28), 1600: (29, 31)}[height]
+        ticks = rng.randint(lo, hi)
+        pitch = 4 if height >= 1300 or rng.random() < .65 else 3
+        if pitch == 3:
+            ticks += 3
+        _, run, rise, _, _ = next(row for row in _climbs(ticks) if row[0] == pitch)
+        coast, lead, flight = False, rng.randint(5, 15), ticks / 15
+    else:
+        coast = rng.random() < .46
+        lead = rng.randint(5, 24)
+        flight = u(.56, 1.15)
     total = lead / 15 + flight
     x, y = u(-2050, 2050), d*u(-900, 1050)
     z = u(180, 1360)
     vx, vy = u(-470, 470), u(-690, 430)*d
     age = total * (1 - .015 * total)
-    height = u(320, 505) if coast else u(345, 690)
-    vz = (height - z + 325*total**2)/age
+    if height:
+        target = max(height + u(25, 90), rise + u(25, 125))
+    else:
+        target = u(320, 505) if coast else u(345, 690)
+    vz = (target - z + 325*total**2)/age
+    if height and rng.random() < .35:
+        # A fresh bounce can still be rising at the interception. Start the
+        # drop in the lead-in so the pilot only sees the actual rebound.
+        drop = (lead - 2.25) / 15
+        climb = total - drop
+        impact = (target - 93 + 325*climb**2) / (.6 * climb * (1 - .015*climb))
+        z = 93 + drop * (impact - 325*drop)
+        vz = -impact + 650*drop
     ball = rs.BallState(pos=rs.Vec(x-vx*age, y-vy*age, z),
                         vel=rs.Vec(vx, vy, vz), ang_vel=rs.Vec(*(u(-2.8, 2.8) for _ in range(3))))
     sim._arena.ball.set_state(ball)
-    speed = u(880, 1560) if coast else u(510, 1280)
-    extra = 35*flight**2 + u(30, 180) if coast else 500*flight**2 + u(40, 250)
+    if height:
+        speed = u(360, min(1150, (3650 - run - 160) / total))
+        extra = run + u(50, 250)
+    else:
+        speed = u(880, 1560) if coast else u(510, 1280)
+        extra = 35*flight**2 + u(30, 180) if coast else 500*flight**2 + u(40, 250)
     gap = min(3650, speed*total + extra)
     yaw = atan2(d, u(-.5, .5))
-    fuel = u(18, 35) if flight < .83 and rng.random() < .65 else u(36, 96)
-    if coast:
-        fuel = rng.choice((0., u(1, 15)))
+    if height:
+        fuel = u(34*flight, 100)
+    else:
+        fuel = u(18, 35) if flight < .83 and rng.random() < .65 else u(36, 96)
+        if coast:
+            fuel = rng.choice((0., u(1, 15)))
     sim._cars[slot].set_state(_car(x-gap*cos(yaw), y-gap*sin(yaw), 17, yaw+u(-.12, .12), speed, fuel))
     allies = [i for i in range(slot%2, 2*size, 2) if i != slot]
     rivals = list(range(1-slot%2, 2*size, 2))
@@ -77,6 +109,10 @@ def _start(sim, size, slot, seed):
 
     def place(i, cx, cy):
         angle = atan2(y-cy, x-cx) + u(-.3, .3)
+        if height:
+            # Include rotating support and recovering opponents. With all
+            # six cars already pointed at the ball, few long climbs are safe.
+            angle += rng.choice((-1, 0, 1)) * u(.25, 2.6)
         sim._cars[i].set_state(_car(cx, cy, 17, angle, u(340, 1170), u(20, 95)))
 
     side = 1 if x < 0 else -1
@@ -91,9 +127,9 @@ def _start(sim, size, slot, seed):
     return lead, speed, u(12., 300.), (rng.randrange(5), rng.randrange(5))
 
 
-def _trial(sim, size, slot, seed, *, ground=False):
+def _trial(sim, size, slot, seed, *, ground=False, height=0):
     """Simulate to contact and follow the outcome, allowing every car to respond."""
-    lead, speed, clock, scores = _start(sim, size, slot, seed)
+    lead, speed, clock, scores = _start(sim, size, slot, seed, height=height)
     cars = [f.me for f in sim._frames]
     if any(dist(car.pos, other.pos) < 300 for i, car in enumerate(cars) for other in cars[:i]):
         return None
@@ -123,7 +159,7 @@ def _trial(sim, size, slot, seed, *, ground=False):
         elif contact is None:
             if not flight:
                 coast = me.boost < 16
-                flight = momentum(frame) if coast else plan(frame)
+                flight = momentum(frame) if coast else plan(frame, min_height=height)
                 race = read(frame)
                 if not flight or not race or not race.safe(flight.eta):
                     return None
@@ -155,6 +191,10 @@ def _trial(sim, size, slot, seed, *, ground=False):
         sequence.append((frame, cmd))
         launched |= me.grounded and me.pos[2] < 35 and cmd.jump and not after.me.grounded
         if hits:
+            if height and (min(frame.ball[2], after.ball[2]) < height or
+                           not any(not f.me.grounded and f.me.boost > 0 and c.boost
+                                   for f, c in sequence)):
+                return None
             if (not launched or after.me.grounded or after.me.pos[2] <= 250
                     or (not coast and not any(cmd.boost for _, cmd in sequence))
                     or (after.velocity[1]-frame.velocity[1])*me.direction <= 300
@@ -166,7 +206,7 @@ def _trial(sim, size, slot, seed, *, ground=False):
     return None
 
 
-def _verify(sim, size, slot, seed):
+def verified_race(sim, size, slot, seed):
     high = _trial(sim, size, slot, seed)
     if not high:
         return None
@@ -174,6 +214,16 @@ def _verify(sim, size, slot, seed):
     lost = _trial(sim, size, slot, seed, ground=True)
     if lost is None or not 2 <= lost-contact <= 17:
         return None
+    return steps, scores
+
+
+def _verify(sim, size, slot, seed):
+    race = verified_race(sim, size, slot, seed)
+    return encode_flight(*race) if race else None
+
+
+def encode_flight(steps, scores, *, start=None):
+    """Rebuild the driver's own history and supervise only the chosen suffix."""
     history, previous = History(), None
     rows, targets = [], []
     for frame, cmd in steps:
@@ -187,11 +237,13 @@ def _verify(sim, size, slot, seed):
         if frame.me.boost <= 0:
             action[6] = -1
         targets.append(action)
-    launch = next(i for i, (f, c) in enumerate(steps) if f.me.grounded and c.jump)
-    if len(steps) - launch < 6:
+    if start is None:
+        launch = next(i for i, (f, c) in enumerate(steps) if f.me.grounded and c.jump)
+        start = launch - 2
+    if start < 2 or len(steps) - start < 8:
         return None
-    x = np.stack([np.concatenate((rows[i], rows[i-2])) for i in range(launch-2, len(rows))])
-    return x, np.asarray(targets[launch-2:], np.int64)
+    x = np.stack([np.concatenate((rows[i], rows[i-2])) for i in range(start, len(rows))])
+    return x, np.asarray(targets[start:], np.int64)
 
 
 class AirLessons:
@@ -208,7 +260,11 @@ class AirLessons:
             self.fields[size] = Simulation(seed, size, reference=True)
         counts["air_attempts"] += 1
         counts[f"air_{size}_attempts"] += 1
-        path = _verify(self.fields[size], size, slot, seed)
+        race = verified_race(self.fields[size], size, slot, seed)
+        if not race:
+            return None
+        steps, scores = race
+        path = encode_flight(steps, scores)
         if path is not None and seed not in self.paths:
             self.paths[seed] = path
             if len(self.paths) > 128:
@@ -218,6 +274,8 @@ class AirLessons:
             counts["air_frames"] += len(path[0])
             if path[0][2, 34] < .16:
                 counts["air_momentum"] += 1
+            launch = next(i for i, (f, c) in enumerate(steps) if f.me.grounded and c.jump)
+            return self.fields[size], size, slot, seed, steps, launch
 
     def sample(self, n, rng):
         if n <= 0 or len(self.paths) < 8:

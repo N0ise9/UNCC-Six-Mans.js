@@ -139,7 +139,10 @@ function fixture(before, after, fastRevision) {
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
             ...([16, 17].includes(revision) && { neuralOnly: true, champion: null, champions: { 2: 13 },
-              matchLessons: { branch: { attempts: 39, verified: 17, used: 340 },
+              matchLessons: { branch: { attempts: 39, verified: 17, used: 340, ...(revision === 17 && { high: 9, upper: 3 }) },
+                ...(revision === 17 && { loft: { attempts: 63, verified: 19, frames: 475, used: 852,
+                  bands: [{ height: 800, verified: 8, student: 6 }, { height: 1000, verified: 5, student: 2 },
+                    { height: 1300, verified: 6, student: 0 }, { height: 1600, verified: 0, student: 0 }] } }),
                 air: { attempts: 16, verified: 7, momentum: 3, used: 57 }, ground: { wide: 8, fixed: 6, used: 86 } },
               quality: { outcomes, panel: { ...panel(15), previous: panel(12) },
                 ...(revision === 17 && { practiceCheck: { ...checks(15), previous: checks(12) },
@@ -677,7 +680,8 @@ async function verify(firstVisit) {
       check(visible("aiQuality") && byId("aiQualitySummary").textContent.includes("12 / 18 new presses matched") &&
         quality.textContent.includes("45 / 90") && quality.textContent.includes("30 / 90"), "Quality summary totals incorrect");
       check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception") &&
-        !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with"),
+        !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with") &&
+        !quality.textContent.includes("High aerials") && !quality.textContent.includes("High aerial setup"),
         "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
       check(!quality.textContent.includes("Corrections from simulated plays"), "Global lesson counts shown for a single mode");
@@ -701,6 +705,8 @@ async function verify(firstVisit) {
       check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
         byId("aiQualitySummary").textContent.includes("2v2 · 24 / 60 solved without cues"), "Lost quality mode on refresh");
       const updated = quality.textContent;
+      check(!updated.includes("High aerials") && !updated.includes("Corrections from simulated plays"),
+        "All-mode aerial totals leaked into a single mode on refresh");
       check(updated.includes("Jump5 / 612") && updated.includes("Jump4 / 623") && updated.includes("Button down"),
         "Timing window overwrote exact or held counts");
       check(updated.includes("7 / 18") && updated.includes("Received5 / 9") &&
@@ -744,6 +750,13 @@ async function verify(firstVisit) {
       check(teamwork().includes("Safe pass available—Created by teammate—Tried a pass4Pass completed2 / 4") &&
         teamwork().includes("Third car stayed goal-side5"), "One-timers or 3v3 cover lost without settled possession");
       change("aiQualityMode", "0");
+      const aerials = qualityCard("High aerials · All modes");
+      const corrections = qualityCard("Corrections from simulated plays · All modes");
+      check(aerials.includes("8006 / 875%") && aerials.includes((1000).toLocaleString() + "2 / 540%") &&
+        aerials.includes((1300).toLocaleString() + "0 / 60%") && aerials.includes((1600).toLocaleString() + "——"),
+        "High aerials should count useful first touches against verified starts and leave empty heights unscored");
+      check(corrections.includes("High aerial setups19 / 63852") && corrections.includes("9 verified earlier aerials") &&
+        corrections.includes("including 3 at"), "Instructor setups and earlier aerial heights were mixed or missing");
       check(transfer("All modes").includes("Aerials6 / 2425%Side walls4 / 1040%") &&
         paired("2v2 and 3v3").includes("Total54 / 12066 / 12036 / 120") &&
         byId("aiQualitySummary").textContent.includes("2v2 and 3v3 · 54 / 120 solved without cues"),

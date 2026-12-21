@@ -12,7 +12,7 @@ import torch
 
 from arena import Controls
 from neural_branches import Review, fork, proposals
-from neural_features import INPUTS, V4_WIDTH, V5_WIDTH
+from neural_features import INPUTS, V4_WIDTH, V5_WIDTH, commands
 from neural_match_lessons import MatchLessons
 from neural_model import Agent, log_probs
 from neural_play import _Seat, threat
@@ -31,15 +31,16 @@ class BranchTests(TestCase):
         self.review = Review()
         self.stats = Counter()
 
-    def setup_play(self, slot=0, fuel=42, gap=1180):
+    def setup_play(self, slot=0, fuel=42, gap=1180, *, speed=1120, turn=0., z=490, velocity=(0, 0, 90)):
         sim = self.sim
         sim.fresh_cars()
         sim._begin(False)
         d = 1 - 2 * slot
         # Avoid the midfield pad at y = +/-1024 during the three-tick run-up.
-        sim._cars[slot].set_state(_car(0, (600-gap)*d, 17, d*pi/2, 1120, fuel))
+        sim._cars[slot].set_state(_car(0, (600-gap)*d, 17, d*pi/2+turn, speed, fuel))
         sim._cars[1-slot].set_state(_car(1600, 3150*d, 17, -d*pi/2, 300, 38))
-        sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 600*d, 490), vel=rs.Vec(0, 0, 90)))
+        vx, vy, vz = velocity
+        sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 600*d, z), vel=rs.Vec(vx, vy*d, vz)))
         sim._observe()
         seat = _Seat(slot, sim.neural_frame(slot, 140), "first")
         self.inputs = [Controls(throttle=1.)] * 2
@@ -72,7 +73,70 @@ class BranchTests(TestCase):
             for fuel in (0, 42):
                 self.replay(slot, fuel, 1180)
         self.assertEqual(self.stats["branch_verified"], 4)
+        self.assertEqual(self.stats["branch_high"], 0)
         self.assertEqual(self.stats["branch_frames"], sum(len(x) for x, _ in self.review.lessons))
+
+    def test_replay_the_learned_controls_to_verify_true_contact_height(self):
+        # The last forecast is above 1,000 but the ball drops before impact.
+        for gap, speed, z, velocity, minimum, maximum in (
+                (2900, 450, 1000, (-150, 0, 1100), 1700, 1900),
+                (3300, 450, 1200, (-120, -200, 700), 1000, 1300),
+                (3900, 1050, 1400, (0, 0, 1000), 900, 1000)):
+            for slot in (0, 1):
+                with self.subTest(slot=slot, gap=gap):
+                    seat = self.setup_play(slot, 95, gap, speed=speed, turn=.1, z=z, velocity=velocity)
+                    stats = Counter()
+                    self.review.begin(self.sim, seat, stats)
+                    self.assertTrue(self.review.pending)
+                    self.assertLessEqual(len(self.review.choices), 5)
+                    self.assertTrue(all(c.target[2] >= 1000 for c in self.review.choices))
+                    self.assertLessEqual(self.review.limit, 41)
+                    self.assertFalse(proposals(replace(seat.frame, me=replace(seat.frame.me, boost=0))))
+                    for _ in range(self.review.limit):
+                        self.sim.step_neural(*self.inputs)
+                        self.review.observe(self.sim, self.inputs, False, stats, threat)
+                    self.assertEqual(stats["branch_verified"], 1)
+                    self.assertEqual(stats["branch_high"], int(minimum >= 1000))
+                    self.assertEqual(stats["branch_upper"], int(minimum >= 1300))
+                    x, y = self.review.lessons[-1]
+                    self.assertGreater(len(x), 25)
+                    np.testing.assert_array_equal(x[0], np.concatenate((seat.now, seat.previous)))
+                    sim = fork(self.review.source)
+                    inputs = self.inputs.copy()
+                    for row in y:
+                        before = sim.frame(slot)
+                        self.assertFalse(before.touched)
+                        inputs[slot] = commands(np.where(row < 0, [1]*5+[0]*3, row))
+                        sim.step_neural(*inputs)
+                    after = sim.frame(slot)
+                    self.assertTrue(after.touched)
+                    self.assertFalse(after.me.grounded)
+                    height = min(before.ball[2], after.ball[2])
+                    self.assertTrue(minimum <= height < maximum)
+                    self.assertGreater(after.velocity[1]*after.me.direction, 600)
+
+    def test_ceiling_height_requires_time_for_follow_through(self):
+        seat = self.setup_play(0, 95, 2900, speed=450, turn=.1, z=1000, velocity=(-150, 0, 1100))
+        self.review.begin(self.sim, seat, self.stats)
+        # The successful branch would touch on tick 30. Stopping at 34
+        # yields no verified outcome despite a strong first contact.
+        for tick in range(35):
+            self.sim.step_neural(*self.inputs)
+            self.review.observe(self.sim, self.inputs, tick == 34, self.stats, threat)
+        self.assertEqual(self.stats["branch_attempts"], 1)
+        self.assertFalse(self.review.lessons)
+
+    def test_high_flight_must_repeat_after_the_ground_retry(self):
+        seat = self.setup_play(0, 95, 2900, speed=450, turn=.1, z=1000, velocity=(-150, 0, 1100))
+        self.review.begin(self.sim, seat, self.stats)
+        self.review.choices = self.review.choices[:1]
+        with patch.object(self.review, "_trial", side_effect=[(30, [], 1700), True, None]) as run:
+            for _ in range(self.review.limit):
+                self.sim.step_neural(*self.inputs)
+                self.review.observe(self.sim, self.inputs, False, self.stats, threat)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(self.stats["branch_high"], 0)
+        self.assertFalse(self.review.lessons)
 
     def test_reject_shortened_play_or_touch_by_our_team(self):
         for touched in (False, True):
@@ -91,7 +155,7 @@ class BranchTests(TestCase):
         seat = self.setup_play()
         self.review.begin(self.sim, seat, self.stats)
         with patch.object(self.review, "_trial", side_effect=lambda *args:
-                          (8, []) if len(args) == 2 else False):
+                          (8, [], 400) if len(args) == 2 else False):
             for _ in range(25):
                 self.sim.step_neural(*self.inputs)
                 self.review.observe(self.sim, self.inputs, False, self.stats, threat)
@@ -106,6 +170,20 @@ class BranchTests(TestCase):
         self.assertIsNot(self.sim._inputs[0], sim._inputs[0])
         self.assertEqual(self.sim._arena.tick_count + 8, sim._arena.tick_count)
         self.assertFalse(proposals(replace(seat.frame, kickoff=True)))
+
+    def test_previous_ground_attempt_cannot_change_next_takeoff(self):
+        self.setup_play(0, 95, 3800, speed=1500, z=1100, velocity=(90, 0, 600))
+        fresh, scratch = fork(self.sim), fork(self.sim)
+        for _ in range(14):
+            scratch.step_neural(Controls(throttle=1., steer=1., boost=True), Controls())
+        reused = fork(self.sim, scratch._arena)
+        self.assertIs(reused._arena, scratch._arena)
+        for _ in range(15):
+            jump = Controls(throttle=1., pitch=1., boost=True, jump=True)
+            fresh.step_neural(jump, Controls())
+            reused.step_neural(jump, Controls())
+            np.testing.assert_allclose(fresh.frame(0).me.pos, reused.frame(0).me.pos, atol=.01)
+            np.testing.assert_allclose(fresh.frame(0).me.vel, reused.frame(0).me.vel, atol=.01)
 
     def test_rehearsal_keeps_active_labels_only_without_mutating_bank(self):
         lessons, actor = MatchLessons(), Agent()

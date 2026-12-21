@@ -403,6 +403,23 @@ function matchPractice(data, generation) {
   return { averaged: data.averaged, repairs: counts(repair, keys) };
 }
 
+function highAerials(data) {
+  const keys = ["attempts", "verified", "frames", "used"];
+  const heights = [800, 1000, 1300, 1600];
+  if (!record(data) || !keys.every(k => valid(data[k])) || data.verified > data.attempts ||
+      (data.used > 0 && !data.frames) || !Array.isArray(data.bands) || data.bands.length !== heights.length)
+    return null;
+  const bands = [];
+  let total = 0;
+  for (const height of heights) {
+    const row = data.bands.find(r => r?.height === height);
+    if (!valid(row?.verified) || !valid(row.student) || row.student > row.verified) return null;
+    total += row.verified;
+    bands.push({ height, verified: row.verified, student: row.student });
+  }
+  return total === data.verified ? { ...counts(data, keys), bands } : null;
+}
+
 function matchLessons(data) {
   if (!record(data)) return null;
   const metrics = {};
@@ -418,6 +435,11 @@ function matchLessons(data) {
   if (branch.verified > branch.attempts || branch.attempts > branch.cases ||
       air.momentum > air.verified || air.verified > air.attempts ||
       ground.fixed > ground.wide || ground.wide > ground.tries) return null;
+  const { high, upper } = data.branch;
+  if (valid(high) && valid(upper) && upper <= high && high <= branch.verified)
+    Object.assign(branch, { high, upper });
+  const loft = highAerials(data.loft);
+  if (loft) metrics.loft = loft;
   return metrics;
 }
 
