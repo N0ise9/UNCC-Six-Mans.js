@@ -17,17 +17,17 @@ from neural_play import Arena
 from neural_ppo import Experience, Rollout, collect, combine
 
 
-def worker_limit(device):
+def worker_limit(device, requested=None):
     if device != "cuda":
         return 1
     cores = psutil.cpu_count(logical=False) or 1
     available = len(psutil.Process().cpu_affinity()) if psutil.WINDOWS else psutil.cpu_count() or cores
     free = psutil.virtual_memory().available // (1024 ** 3)
-    # Six pairs of fields when there is headroom for the background teacher,
-    # evaluator and live game. Avoid a five-way split of twelve fields.
+    # Auto uses six pairs. An explicit setting can split the pairs, leaving
+    # the same four logical processors and 12 GiB for the trainer and game.
     if cores >= 8 and available >= 10 and free >= 18:
-        return 6
-    return max(1, min(4, cores // 2, available - 1, free // 3))
+        return min(requested or 6, 12, available - 4, free - 12)
+    return max(1, min(requested or 4, 4, cores // 2, available - 1, free // 3))
 
 
 def partition(fields, workers):

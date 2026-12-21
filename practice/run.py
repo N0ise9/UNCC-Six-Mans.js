@@ -59,7 +59,7 @@ def main():
     commands.add_parser("status", help="Show saved training progress.")
     training = commands.add_parser("train", help="Run Neural Norm in RocketSim without starting a game.")
     training.add_argument("--episodes", type=int, help="Minimum completed episodes. Default is one generation.")
-    training.add_argument("--workers", type=int, choices=range(1, 7), help="Simulation process limit (default automatic).")
+    training.add_argument("--workers", type=int, choices=range(1, 13), help="Override the local worker limit for this run.")
     training.add_argument("--cpu", action="store_true")
     args = parser.parse_args()
     if args.command == "train":

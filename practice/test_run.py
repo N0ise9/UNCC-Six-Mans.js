@@ -13,7 +13,7 @@ import run
 class PracticeCommands(TestCase):
     def test_manual_training_uses_neural_environment_and_propagates_exit_code(self):
         root = Path(run.__file__).resolve().parent
-        for args in ([], ["--episodes", "125", "--workers", "2", "--cpu"]):
+        for args in ([], ["--episodes", "125", "--workers", "2", "--cpu"], ["--workers", "12"]):
             with self.subTest(args=args), patch("sys.argv", ["run.py", "train", *args]), \
                     patch.object(run.subprocess, "call", return_value=7) as launch, \
                     self.assertRaises(SystemExit) as result:

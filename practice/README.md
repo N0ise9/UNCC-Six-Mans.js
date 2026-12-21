@@ -290,6 +290,12 @@ Open the neural details in **Practice AI** to compare simulation time, model upd
 
 Training keeps full precision. To compare CUDA precision on a copy of the current model, run `practice\.local\neural311\Scripts\python.exe practice\neural_precision.py` from the repository root. This checks gradient time, gradient agreement, control choices and policy drift on the same replay observations with synthetic advantages. It saves no weights and does not measure playing strength.
 
+### Choosing a worker count
+
+Automatic selection uses at most six simulation workers. For a local override, put a whole number from 1 to 12 in `neural/workers.txt` in the AI data folder. Both the dashboard and the launcher read it on the next training start. Write `auto` to restore automatic selection. For a single manual run, `run.py train --workers 12` takes precedence over the file.
+
+On a CUDA machine eligible for six workers, each extra worker requires another logical processor and another GiB of available memory at launch. Twelve workers require 16 available logical processors and 24 GiB free. CPU-only training stays at one worker. The simulation still has twelve fields and the same decisions per generation. With twelve workers, each runs one field and the trainer waits for the slowest field. Compare sustained decisions per second while a match is running.
+
 ### GPU ground interception practice
 
 While the CPU simulates full plays, a separate CUDA stream searches for better steering and boost choices in short ground approaches. Gameplay mode keeps up to 768 distinct eligible observations from previous rollouts and training clips. The search waits for at least 96 before starting. Only balanced mode fills gaps with generated ground drills. The search skips crowded approaches, jumps, kickoffs and other situations outside its simplified model. It leaves held-out recordings and evaluation starts alone.

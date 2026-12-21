@@ -601,12 +601,33 @@ class Trainer:
                   f"{self.rate}/s, {self.data.clips} replay clips.", flush=True)
 
 
+def training_workers(home, device, override=None):
+    """Use the saved worker preference unless this run specifies a count."""
+    requested = override
+    if requested is None:
+        try:
+            raw = (home / "neural" / "workers.txt").read_text(encoding="utf-8-sig").strip()
+            if raw.lower() != "auto":
+                requested = int(raw)
+                if not 1 <= requested <= 12:
+                    raise ValueError
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            print("Ignoring workers.txt. Use auto or a number from 1 to 12.", flush=True)
+            requested = None
+    count = worker_limit(device, requested)
+    if requested and requested != count:
+        print(f"Using {count} of {requested} requested workers with current device and resources.", flush=True)
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--watch", action="store_true", help="Keep learning and evaluating independently.")
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--episodes", type=int, help="Minimum completed episodes for a manual run.")
-    parser.add_argument("--workers", type=int, choices=range(1, 7))
+    parser.add_argument("--workers", type=int, choices=range(1, 13))
     parser.add_argument("--focus", choices=("gameplay", "balanced"),
                         help="Select the field mix for the next trainer start, then exit.")
     parser.add_argument("--exhibition", choices=("on", "off"),
@@ -653,7 +674,7 @@ def main():
             return
         if not neural_native.ensure_native():
             print("Using Python interception forecasts. Native build unavailable.", flush=True)
-        trainer = Trainer(HOME, device, stopped, workers=min(args.workers or 6, worker_limit(device)))
+        trainer = Trainer(HOME, device, stopped, workers=training_workers(HOME, device, args.workers))
         initial_episodes = trainer.counts["episodes"]
         # Initial calibration requires a complete snapshot. Subsequent cache
         # rebuilds can run independently while the previous tables stay valid.

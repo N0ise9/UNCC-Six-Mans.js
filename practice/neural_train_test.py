@@ -15,7 +15,7 @@ from neural_live import driver_path, load_approved, logits
 from neural_model import Agent, imitation_loss, log_probs, save_tensors
 from neural_ppo import Rollout, advantages, combine, intent_accuracy, learn, replay_loss
 from neural_rollouts import partition, worker_limit
-from neural_train import TRAINING_REVISION, Trainer, export_champion, export_exhibition
+from neural_train import TRAINING_REVISION, Trainer, export_champion, export_exhibition, training_workers
 from policy import save_snapshot
 
 
@@ -114,6 +114,29 @@ class TrainingTests(TestCase):
             self.assertGreater(trainer.counts["searches"], 0)
         self.assertEqual(trainer.counts["updates"], int(next(iter(trainer.optimizer.state.values()))["step"]))
         self.assertTrue(all(torch.isfinite(p).all() for p in trainer.agent.parameters()))
+
+    def test_twelve_worker_preference_respects_device_headroom_and_manual_override(self):
+        self.root.mkdir()
+        path = self.root / "workers.txt"
+        with patch("neural_rollouts.psutil.cpu_count", return_value=8), \
+                patch("neural_rollouts.psutil.WINDOWS", True), \
+                patch("neural_rollouts.psutil.Process") as process, \
+                patch("neural_rollouts.psutil.virtual_memory") as memory:
+            process.return_value.cpu_affinity.return_value = list(range(16))
+            memory.return_value.available = 25 << 30
+            self.assertEqual(training_workers(self.home, "cuda"), 6)
+            for text in ["auto", "13", "-12", "invalid"]:
+                path.write_text(text, encoding="utf8")
+                self.assertEqual(training_workers(self.home, "cuda"), 6)
+            path.write_text("12\n", encoding="utf-8-sig")
+            self.assertEqual(training_workers(self.home, "cuda"), 12)
+            self.assertEqual(training_workers(self.home, "cuda", 8), 8)
+            self.assertEqual(training_workers(self.home, "cpu"), 1)
+            process.return_value.cpu_affinity.return_value = list(range(13))
+            self.assertEqual(training_workers(self.home, "cuda"), 9)
+            memory.return_value.available = 18 << 30
+            self.assertEqual(training_workers(self.home, "cuda"), 6)
+            self.assertEqual(partition(12, 12), [[3]]*4 + [[2]]*4 + [[1]]*4)
 
     def test_balances_cars_and_bounds_memory_and_parallelism(self):
         self.assertEqual(partition(12, 4), [[1, 2, 3]] * 4)
