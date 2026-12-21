@@ -675,6 +675,15 @@ test("the last completed skill assessment retains paired counts across modes and
     { averaged: 7, repairs });
   assert.equal(sample(archive, { stability: { averaged: 7, repairs: { ...repairs, student: 9 } } }).stability, undefined);
   assert.equal(done.stability, undefined);
+  const matchLessons = { branch: { cases: 12, attempts: 9, verified: 3, used: 220 },
+    ground: { tries: 44, wide: 12, fixed: 7, used: 21 }, air: { attempts: 30, verified: 8, momentum: 3, used: 6 } };
+  assert.deepEqual(sample(archive, { matchLessons: { ...matchLessons, location: "hidden" } }).matchLessons, matchLessons);
+  for (const key of ["branch", "ground", "air"]) {
+    const bad = { ...matchLessons, [key]: { ...matchLessons[key], used: -1 } };
+    assert.equal(sample(archive, { matchLessons: bad }).matchLessons, undefined);
+  }
+  assert.equal(sample(archive, { matchLessons: { ...matchLessons,
+    air: { ...matchLessons.air, momentum: 9 } } }).matchLessons, undefined);
   assert.deepEqual(done.lastSkills, expected);
   assert.equal(done.previous, undefined);
   const ongoing = { ...archive, generation: 10, completed: 8, total: 27 };

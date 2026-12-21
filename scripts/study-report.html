@@ -1567,6 +1567,18 @@ footer{margin:20px 3px;max-width:1030px}
       }
       if(total('retryRows'))box.append(aiRow('Retry decisions used as examples',fmt(total('retryRows'))));
     }
+    if(!size&&n.matchLessons){
+      const {branch,air,ground}=n.matchLessons;
+      const box=card('Corrections from simulated plays · All modes');
+      aiTable(box,['Situation','Verified / tried','Uses'],[
+        ['Earlier aerial',pair(branch.verified,branch.attempts),fmt(branch.used)],
+        ['Aerial race',pair(air.verified,air.attempts),fmt(air.used)],
+        ['Wide shot',pair(ground.fixed,ground.wide),fmt(ground.used)]
+      ]);
+      box.append(el('small','The trainer replays missed challenges and wide shots to find a better move. In separate aerial races, '+
+        fmt(air.momentum)+' verified solutions needed no boost.'),
+        el('small','Uses count individual decisions trained, including repeats. Match results show whether Norm can apply them.'));
+    }
     const checks=selected(q.practiceCheck?.rows);
     if(checks.length){
       const {generation,previous}=q.practiceCheck,prior=selected(previous?.rows);

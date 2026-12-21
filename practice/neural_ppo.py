@@ -389,7 +389,7 @@ class CudaGradients(_GradientGraph):
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
           practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None,
-          repairs=None):
+          repairs=None, lessons=None, actor=None):
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     temperature = torch.as_tensor(rollout.temperature, device=device)
@@ -405,19 +405,21 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     demos = examples.sample(64 * batches) if examples is not None else None
     if demos is not None and choices is not None:
         choices.mix(demos, rng)
-    corrections = repairs.sample(8 * batches, rng) if repairs is not None else None
-    if corrections is not None:
-        # Keep the ordinary demos and race choices in every minibatch. Only
-        # the imitation loss sees the champion's controls, never the PPO ratio.
-        if demos is None:
-            demos = corrections
-        else:
-            demos = tuple(np.concatenate((a.reshape(batches, 64, -1),
-                                          b.reshape(batches, 8, -1)), axis=1).reshape(-1, a.shape[1])
-                          for a, b in zip(demos, corrections, strict=True))
-    if demos is not None:
-        demo_size = len(demos[0]) // batches
-        paths, controls = (torch.as_tensor(a, device=device) for a in demos)
+    # Keep each source's quota in *every* minibatch, including the first
+    # one if PPO stops early. Hypothetical controls have no policy ratio.
+    sources = [("demo", 64, demos)]
+    if repairs is not None:
+        sources.append(("repair", 8, repairs.sample(8 * batches, rng)))
+    if lessons is not None:
+        sources.extend(lessons.sample(batches, rng, actor))
+    active = [(name, size, rows) for name, size, rows in sources if rows is not None]
+    if active:
+        demo_size = sum(size for _, size, _ in active)
+        def merged(col):
+            groups = [rows[col].reshape(batches, size, -1) for _, size, rows in active]
+            block = groups[0] if len(groups) == 1 else np.concatenate(groups, axis=1)
+            return torch.as_tensor(block.reshape(batches * demo_size, -1), device=device)
+        paths, controls = merged(0), merged(1)
     sample = data.training_sample if hasattr(type(data), "training_sample") else data.sample
     samples = sample(128 * batches, rng)
     if library is not None:
@@ -445,16 +447,19 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
     def completed():
         if samples is not None:
             account(replay_metrics, samples[2], imitated)
-        if corrections is not None and replay_metrics is not None:
-            consumed = (corrections[1][:steps * 8] >= 0).any(1)
-            replay_metrics["repair_used"] = replay_metrics.get("repair_used", 0) + int(consumed.sum())
+        if replay_metrics is not None:
+            for name, size, rows in active:
+                if name != "demo":
+                    consumed = (rows[1][:steps * size] >= 0).any(1)
+                    key = name + "_used"
+                    replay_metrics[key] = replay_metrics.get(key, 0) + int(consumed.sum())
         return steps, imitated
 
     for _ in range(epochs):
         for index, ids in enumerate(torch.randperm(len(x), device=device).split(minibatch)):
             check()
             inputs, teachers = x[ids], teacher[ids]
-            if demos is not None:
+            if active:
                 rows = slice(demo_size * steps, demo_size * (steps + 1))
                 inputs = torch.cat((inputs, paths[rows]))
                 teachers = torch.cat((teachers, controls[rows]))

@@ -146,6 +146,22 @@ In **Practice AI**, the training rules line shows how many missed attempts the a
 
 Run `practice/.local/neural311/Scripts/python.exe practice/neural_match_probe.py --pairs 4 --seconds 120 --clock 300` from the repository root to compare the latest export against each approved driver. Each start runs once per color. Use `--export` and `--opponent` with saved all-mode exports to compare two particular generations. The clock controls what the players see. The duration determines the scoring cutoff, with draws allowed. Use 300 seconds for both to play full regulation. Goals and wins are the main results. Useful touches include saves, shots and forward progress and provide additional context. This diagnostic never promotes a model.
 
+### Learning from missed plays
+
+Training revision 20 adds three kinds of examples to the same neural learner. Only the learner supplies commands in a match. The simulator tests alternatives during training.
+
+* **Earlier aerial** starts from a copy of an actual simulated play, including the challenger's recent actions and match history. Other cars repeat their recorded controls for up to 25 decisions. The trainer tests up to five takeoff timings and pitch combinations. A clean airborne touch must beat the original play and a grounded pursuit, move the ball forward and survive a follow-up check. Other cars can react differently in a real match, so these short comparisons only establish what worked against the recorded movements.
+* **Aerial race** uses varied starts with active opponents. A grounded retry must lose to a rival. The airborne attempt must win the ball and produce a useful result. Low-boost examples include traveling on momentum and using a second jump without boost.
+* **Wide shot** replays a missed ground shot from the same start. The trainer changes one steering decision and checks that the resulting first strike is on target and clears nearby traffic. It excludes likely passes. A narrow boost-release check also covers support players who can conserve fuel without giving up a race or leaving a threat uncovered.
+
+In **Practice AI → Training quality → All modes**, the corrections table counts verified alternatives and decisions used for training. A single alternative can supply several decisions. Uses include later repetitions. The example pools refill after a restart. Each pool samples without repeating a decision within one update, and padding contributes no training signal. The trainer keeps the real actions, returns and rewards separate from these examples. The approval tests are unchanged.
+
+Run these diagnostics from the repository root with the neural Python environment. Each reads the latest export by default and accepts `--export` for a saved model.
+
+* `practice/neural_air_probe.py --cases 24` checks 72 separate, repeatable races across the three modes. It gives the model control before the takeoff decision and measures contact and follow-through. The reference pilot can win every selected start, so these results measure execution on known opportunities.
+* `practice/neural_ground_probe.py --cases 96` checks shot placement on 288 uncued starts at different clock times. The on-target count measures first strikes. Wide counts clear misses suitable for a steering correction. Other covers the remaining attempts, including blocks and lost races. No retries change the score.
+* `practice/neural_opportunity_probe.py --pairs 3 --seconds 60` checks how often either team launches and wins first contact in ordinary side-swapped simulations. Its estimated opportunities can include unreachable balls. The jump label count covers the existing race instructor. Alternatives verified later on a copy of a play are counted separately.
+
 ### First touches and acceleration
 
 Training revision 15 adds loose-ball races to another 9% of situation starts. The training coach compares predicted intercepts for both teams, allows space for an airborne teammate and looks for a powered takeoff or an early run-up. It leaves the controls to the neural network. Short examples include the approach to a bounce, earlier inputs, and decisions to hold back. Jumping, spending boost and reaching supersonic speed earn no points by themselves.

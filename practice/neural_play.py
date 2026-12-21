@@ -16,10 +16,12 @@ import neural_joint
 import neural_league
 import neural_pressure
 import neural_races
+from neural_reserve import conserve
 import neural_pro_replay
 import neural_sequences
 import neural_tactics
 import neural_transfer
+from neural_branches import Review
 from neural_variation import vary
 from arena import Controls
 from controller import Controller
@@ -360,6 +362,7 @@ class Arena:
         self.entry = None
         self.transfer = False
         self.match_focus = False
+        self.review = None
         self.clock = None
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
@@ -381,6 +384,11 @@ class Arena:
         self.buildup = False
         self.transfer = bool(levels.get("transfer"))
         self.match_focus = bool(levels.get("match_focus"))
+        if levels.get("match_review") and self.lane in ("matches", "situations"):
+            if self.review is None:
+                self.review = Review()
+        else:
+            self.review = None
         self.second_touch = False
         self.clock = None
         self.retry_actions = self.opening = None
@@ -491,6 +499,8 @@ class Arena:
         return reset(self.sim, self.size, slot, self.rng)
 
     def new_play(self, joint=None, *, after_goal=False):
+        if self.review:
+            self.review.pending = False
         self.joint = joint
         self.passing = neural_joint.Pass(joint) if joint else None
         self.attack = (neural_sequences.Attack(self.size)
@@ -700,10 +710,13 @@ class Arena:
             # Report sampled actions separately from simulated demonstrations.
             # These are decision frames, never extra rewards or drill wins.
             key = f"race_{self.size}_"
-            for seat, cmd in zip(self.learners, commands, strict=True):
+            for seat, cmd, target in zip(self.learners, commands, teachers, strict=True):
                 frame = seat.frame
                 if frame.kickoff or frame.me.demolished:
                     continue
+                if self.review and conserve(frame, seat.role, cmd):
+                    target[6] = 0
+                    self.stats["reserve_decisions"] += 1
                 self.stats[key + "decisions"] += 1
                 self.stats[key + "fuel"] += int(frame.me.boost > 0)
                 self.stats[key + "boosting"] += int(cmd.boost and frame.me.boost > 0)
@@ -731,9 +744,16 @@ class Arena:
             self.drill.override(self.sim, controls, self.ticks)
         if self.adaptive:
             self.cycle.action(self.ticks, controls[self.slot])
+        if (self.review and not self.review.pending and not self.joint and not self.pro
+                and self.ticks % 3 == 0 and "first" in roles):
+            seat = self.learners[roles.index("first")]
+            if seat.lane is None and not seat.history.fresh and seat.history.jump <= 0:
+                self.review.begin(self.sim, seat, self.stats)
         goal = self.sim.step_neural(*controls)
         self.ticks += 1
         done = self.ticks >= self.length or (goal and not self.match)
+        if self.review:
+            self.review.observe(self.sim, controls, done or goal, self.stats, threat)
         after = [self.read(seat.slot) for seat in self.learners]
         if self.exercise:
             drill_reward, success = self.drill.step(self.sim, before[0], after[0], commands[0], done)

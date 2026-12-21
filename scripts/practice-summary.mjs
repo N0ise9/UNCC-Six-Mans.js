@@ -403,6 +403,24 @@ function matchPractice(data, generation) {
   return { averaged: data.averaged, repairs: counts(repair, keys) };
 }
 
+function matchLessons(data) {
+  if (!record(data)) return null;
+  const metrics = {};
+  for (const [key, fields] of [
+    ["branch", ["cases", "attempts", "verified", "used"]],
+    ["air", ["attempts", "verified", "momentum", "used"]],
+    ["ground", ["tries", "wide", "fixed", "used"]],
+  ]) {
+    if (!record(data[key]) || !fields.every(field => valid(data[key][field]))) return null;
+    metrics[key] = counts(data[key], fields);
+  }
+  const { branch, air, ground } = metrics;
+  if (branch.verified > branch.attempts || branch.attempts > branch.cases ||
+      air.momentum > air.verified || air.verified > air.attempts ||
+      ground.fixed > ground.wide || ground.wide > ground.tries) return null;
+  return metrics;
+}
+
 function libraryPass(data) {
   const fields = ["pass", "scanned", "trained", "held", "duplicates", "unmatched", "invalid",
     "rows", "pro", "ssl", "elite", "heldRows", "heldCorrect", "heldControls", "eligible"];
@@ -654,6 +672,7 @@ function neural(data) {
   const gpuTeam = gpuPractice(data.gpuTeam, ["worlds", "steps", "lessons"]);
   const library = libraryPass(data.library);
   const stability = matchPractice(data.stability, generation);
+  const lessons = matchLessons(data.matchLessons);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
@@ -673,6 +692,7 @@ function neural(data) {
     ...(gpu && { gpuPractice: gpu }),
     ...(gpuTeam && { gpuTeam }),
     ...(stability && { stability }),
+    ...(lessons && { matchLessons: lessons }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

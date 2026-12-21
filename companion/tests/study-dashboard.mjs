@@ -139,6 +139,8 @@ function fixture(before, after, fastRevision) {
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
             ...([16, 17].includes(revision) && { neuralOnly: true, champion: null, champions: { 2: 13 },
+              matchLessons: { branch: { attempts: 39, verified: 17, used: 340 },
+                air: { attempts: 16, verified: 7, momentum: 3, used: 57 }, ground: { wide: 8, fixed: 6, used: 86 } },
               quality: { outcomes, panel: { ...panel(15), previous: panel(12) },
                 ...(revision === 17 && { practiceCheck: { ...checks(15), previous: checks(12) },
                   transfer: [1, 2, 3].map(size => ({ size, guided: 21, guidedWon: 14, independent: 12,
@@ -670,12 +672,15 @@ async function verify(firstVisit) {
         byId("aiNeuralApproved").textContent.includes("3v3 · No approval"), "Legacy trainer still shown");
       const quality = byId("aiQualityGrid");
       byId("aiQuality").open = true;
+      check(quality.textContent.includes("17 / 39") && quality.textContent.includes("3 verified solutions needed no boost"),
+        "Match lesson counts missing");
       check(visible("aiQuality") && byId("aiQualitySummary").textContent.includes("12 / 18 new presses matched") &&
         quality.textContent.includes("45 / 90") && quality.textContent.includes("30 / 90"), "Quality summary totals incorrect");
       check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception") &&
         !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with"),
         "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
+      check(!quality.textContent.includes("Corrections from simulated plays"), "Global lesson counts shown for a single mode");
       const buttonRows = [...quality.querySelectorAll("table")].slice(0, 2)
         .map(table => [...table.querySelectorAll("td")].map(cell => cell.textContent).join("|"));
       check(buttonRows.join("/") === "4 / 6|2|3/14 / 18|4|8", "Held buttons or onset counts incorrect");

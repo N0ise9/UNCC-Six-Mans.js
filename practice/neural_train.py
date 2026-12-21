@@ -20,6 +20,7 @@ from neural_choices import Choices
 import neural_drills
 import neural_joint
 import neural_league
+import neural_match_lessons
 import neural_native
 import neural_outcomes
 import neural_sequences
@@ -49,7 +50,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 19
+TRAINING_REVISION = 20
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -181,6 +182,7 @@ class Trainer:
                 raise ValueError("Invalid neural training checkpoint")
         self.playing = neural_stability.PlayingPolicy(self.agent, saved, self.root)
         self.repairs = Repairs()
+        self.lessons = neural_match_lessons.MatchLessons()
         self.set_rate()
         mechanics_revision(self.counts)
         if self.counts["revision"] != TRAINING_REVISION:
@@ -208,6 +210,7 @@ class Trainer:
         status.update(version=1, neuralOnly=True, pid=os.getpid(), updated=time_ns() // 1_000_000,
                       nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
+                      matchLessons=neural_match_lessons.report(c),
                       stability=dict(learningRate=neural_stability.rate(c["generation"]),
                                      matchTemperature=neural_stability.MATCH_TEMPERATURE,
                                      halfLife=neural_stability.HALF_LIFE,
@@ -450,6 +453,7 @@ class Trainer:
         levels["transfer"] = neural_transfer.plan(self.counts)
         levels["retained_team_passes"] = True
         levels["match_focus"] = True
+        levels["match_review"] = True
         levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
@@ -485,6 +489,7 @@ class Trainer:
                 verified_at = perf_counter()
             if gen % 6 == 0:
                 self.repairs.compare(self.actor, self.rng, self.counts, self.check)
+            self.lessons.practice(gen, self.actor, self.rng, self.counts, self.check)
 
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes,
                                            self.check, prepare=prepare)
@@ -512,11 +517,12 @@ class Trainer:
         # Complete this small update atomically on a pause. No partial
         # experience batch or half-tested controller can be promoted.
         self.choices.observe(rollout)
+        self.lessons.paths.extend(self.rollouts.lessons)
         self.set_rate()
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
                                    examples=self.examples, library=self.library, replay_metrics=self.counts,
-                                   choices=self.choices, repairs=self.repairs)
+                                   choices=self.choices, repairs=self.repairs, lessons=self.lessons, actor=self.actor)
         if not torch.stack([torch.isfinite(p).all() for p in self.agent.parameters()]).all():
             raise ValueError("Invalid neural update")
         if self.library:
