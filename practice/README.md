@@ -148,7 +148,7 @@ Run `practice/.local/neural311/Scripts/python.exe practice/neural_match_probe.py
 
 ### Learning from missed plays
 
-Training revision 21 adds high aerials to the existing match lessons. Only the neural driver supplies commands in a match. The simulator tests alternatives during training.
+Training revision 21 adds high aerials to the existing match lessons. The simulator tests alternatives during training. The live neural driver uses the team kickoff rule below for standard team spawns.
 
 * **Earlier aerial** starts from a copy of an actual simulated play, including the challenger's recent actions and match history. Other cars repeat their recorded controls for up to 25 decisions on short challenges or up to 41 on long climbs. The trainer tests up to five combinations of takeoff timing and pitch. A clean airborne touch must beat the original play and a grounded pursuit, move the ball forward and survive a follow-up check. Touches above 1,000 units must also repeat after resetting the simulation. Other cars can react differently in a real match, so these short comparisons only establish what worked against the recorded movements.
 * **Aerial race** uses varied starts with active opponents. A grounded retry must lose to a rival. The airborne attempt must win the ball and produce a useful result. Low-boost examples include traveling on momentum and using a second jump without boost.
@@ -185,7 +185,9 @@ The first check pairs open races with already-beaten and teammate-led starts. Th
 
 ### Core practice and examples
 
-Kickoff practice assigns the taker by spawn distance with a team-relative tie break. Other cars trail or defend. It rehearses the initial steering, boost, jump, release and forward flip. A successful example also has to keep the ball forward through the initial reply. The challenger gets no scripted kickoff override when tested or playing.
+**Closest goes, left breaks a tie.** At standard 2v2 and 3v3 LAN kickoffs, Norm picks the closest teammate to the ball at spawn. For mirrored spawns, left means the player's left facing midfield, positive X for Blue and negative X for Orange. Human teammates count. A right diagonal still beats a left offset. Norm keeps that assignment as the cars move. The taker drives and flips toward center, the next car trails and the third covers. The opening ends as soon as the kickoff ends or the ball moves, with a three-second limit. This applies to every selected generation and leaves 1v1 unchanged.
+
+Kickoff practice uses the same spawn order. The instructor rehearses the initial steering, boost, jump, release and forward flip. A successful example also has to keep the ball forward through the initial reply. Training scores the actions the learner actually chose. Standalone drills and qualification measure the unassisted model.
 
 A second GPU simulation runs 49,152 short, parallel 2v2 and 3v3 ground plays per batch once enough suitable training starts are available. It simulates car motion, boost consumption, contact, ball travel and rebounds over 1.6 seconds. Aerials, wall driving and car collisions need the full simulator. Proposals with a consistent advantage face paired RocketSim checks before any control targets enter training. The dashboard counts these approximate plays separately from RocketSim decisions. GPU simulations overlap CPU work, so the duration of CPU collection includes time when the GPU is busy.
 

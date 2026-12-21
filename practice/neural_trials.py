@@ -9,6 +9,7 @@ import RocketSim as rs
 
 from arena import Controls, Frame
 from neural_air import controlled_exit
+from neural_kickoff import kickoff_priority
 from simulation import Simulation, _init_field
 
 
@@ -47,8 +48,8 @@ def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, 
         # Assign the nearest spawn (left wins a tie) to the learner. Move
         # the mirrored opponents too so teams keep matching start positions.
         def priority(index):
-            x, y, _ = sim.frame(index).me.pos
-            return hypot(x, y), -d * x
+            frame = sim.frame(index)
+            return kickoff_priority(frame.me, frame.ball)
 
         first = min(range(slot % 2, 2 * size, 2), key=priority)
         if first != slot:

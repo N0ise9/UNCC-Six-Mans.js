@@ -10,6 +10,7 @@ from pathlib import Path
 from time import sleep
 
 from arena import Car, Frame, distance
+from neural_kickoff import kickoff_role
 from skills import validate as validate_skills
 
 # Keep temporary checkpoints and their atomic replacements on the physical
@@ -41,9 +42,7 @@ def options(f: Frame, closure=None) -> tuple[str, tuple[str, ...]]:
     teammates = [p for p in f.others if p.team == me.team and not p.demolished]
     mode = str(1 + sum(p.team == me.team for p in f.others))
     if f.kickoff:
-        # At equal distances, the car on the attacking team's left goes.
-        first = min([me, *teammates], key=lambda p: (round(distance(p.pos, f.ball)), -d * p.pos[0], p.id))
-        return mode + "/kickoff", ("challenge",) if first.id == me.id else ("cover",)
+        return mode + "/kickoff", ("challenge",) if kickoff_role(f) == 0 else ("cover",)
 
     my_eta = arrival(me, f)
     closure = closure or {}

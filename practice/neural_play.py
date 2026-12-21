@@ -30,7 +30,7 @@ from neural_coordination import (clear_lane, outlet, owns_ball, recovered_pad, r
                                  rotate_to, support_lane)
 from neural_features import CHANNELS, History, labels, pass_role
 from neural_intercept import HORIZON, intercepts
-from neural_kickoff import kickoff_target
+from neural_kickoff import kickoff_priority, kickoff_target
 from neural_outcomes import FollowUp, under_pressure
 from neural_trials import CoreAttempt
 from policy import MATCH, PROMOTED, Model, Policy, arrival
@@ -190,6 +190,11 @@ def rotation(frames):
     live = [i for i, frame in enumerate(frames) if not frame.me.demolished]
     roles = [None] * len(frames)
     if not live:
+        return roles
+    if frames[live[0]].kickoff:
+        live.sort(key=lambda i: kickoff_priority(frames[i].me, frames[i].ball))
+        for rank, i in enumerate(live):
+            roles[i] = "first" if rank == 0 else "last" if rank == len(live)-1 else "second"
         return roles
     race = intercepts(frames[live[0]])
 
@@ -782,7 +787,10 @@ class Arena:
             scored = self.sim.frame(self.slot).scores
             goal_diff = scored[self.team] - scored[1 - self.team]
         rewards = []
-        transitions = zip(self.learners, before, after, rotation(after), commands, strict=True)
+        # Keep the spawn roles until first contact, even if support moves
+        # closer. Training still scores the learner's own sampled actions.
+        next_roles = roles if before[0].kickoff and after[0].kickoff else rotation(after)
+        transitions = zip(self.learners, before, after, next_roles, commands, strict=True)
         for seat, prior, frame, role, command in transitions:
             reward = seat.advance(frame, done or goal, role, controls[seat.slot])
             if self.exercise or self.joint or self.skill:

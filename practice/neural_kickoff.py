@@ -1,19 +1,66 @@
-"""Kickoff demonstrations for simulated practice. Never override an assessed policy."""
+"""Team-relative kickoff assignments for practice and local Soccar games."""
+from dataclasses import replace
 from math import atan2, cos, hypot, sin
 
 from arena import Controls
 
 
+def kickoff_priority(car, ball):
+    """Closest goes. Looking upfield, left is +X for Blue and -X for Orange."""
+    x, y, _ = car.pos
+    return hypot(x - ball[0], y - ball[1]), -car.direction * x, car.id
+
+
 def kickoff_role(start):
     """Keep the spawn decision fixed through the approach, including ties."""
     me = start.me
-    team = (me, *[c for c in start.others if c.team == me.team and not c.demolished])
+    priority = kickoff_priority(me, start.ball)
+    return sum(kickoff_priority(c, start.ball) < priority for c in start.others
+               if c.team == me.team and not c.demolished)
 
-    def priority(car):
-        x, y, _ = car.pos
-        return round(hypot(x, y)), -me.direction * x, car.id
 
-    return sorted(team, key=priority).index(me)
+# Some LAN seats can receive their first packet a few physics steps later.
+# Resolve small amounts of movement back to the same five Soccar spawns.
+_SPAWNS = ((2048, -2560), (-2048, -2560), (256, -3840), (-256, -3840), (0, -4608))
+
+
+def _spawn(car):
+    x, y, _ = car.pos
+    d = car.direction
+    for sx, sy in _SPAWNS:
+        if hypot(d*x - sx, d*y - sy) <= 120:
+            return replace(car, pos=(d*sx, d*sy, car.pos[2]))
+    return None
+
+
+class TeamKickoff:
+    """One opening assignment per live seat, including human teammates."""
+
+    def __init__(self):
+        self.start = self.role = None
+
+    def finished(self, frame):
+        return (not frame.kickoff or frame.touched or frame.me.demolished
+                or hypot(*frame.ball[:2]) > 1 or hypot(*frame.velocity) > 5
+                or (self.start is not None and
+                    (frame.scores != self.start.scores or frame.me.id != self.start.me.id
+                     or frame.me.team != self.start.me.team or not 0 <= frame.time-self.start.time < 3)))
+
+    def apply(self, frame, controls):
+        if self.finished(frame):
+            self.start = self.role = None
+            return controls
+        if self.start is None:
+            team = [c for c in frame.others if c.team == frame.me.team and not c.demolished]
+            if not team:
+                return controls
+            own = _spawn(frame.me)
+            others = [_spawn(c) for c in team]
+            if own is None or None in others:
+                return controls
+            self.start = replace(frame, me=own, others=tuple(others), ball=(0, 0, frame.ball[2]))
+            self.role = kickoff_role(self.start)
+        return kickoff_target(frame, self.start, frame.time - self.start.time, role=self.role) or controls
 
 
 def _steer(car, dx, dy, dead_zone):
@@ -22,14 +69,15 @@ def _steer(car, dx, dy, dead_zone):
     return float((error > dead_zone) - (error < -dead_zone))
 
 
-def kickoff_target(frame, start, elapsed):
+def kickoff_target(frame, start, elapsed, *, role=None):
     """Propose one 15 Hz action from a kickoff start and the current observation."""
     me = frame.me
     if (not start.kickoff or not frame.kickoff or me.id != start.me.id or me.demolished
             or me.team != start.me.team or not 0 <= elapsed < 3.):
         return None
 
-    role = kickoff_role(start)
+    if role is None:
+        role = kickoff_role(start)
     x, y, _ = me.pos
     if role:
         # Second car trails the taker. The last car protects the center,

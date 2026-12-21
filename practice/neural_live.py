@@ -12,6 +12,7 @@ import numpy as np
 from neural_features import (ACTOR_INPUTS, DEMOLISHED, FORECASTS, FRAME_WIDTHS, INPUTS, PRESENT,
                              BINS, EVENTS, KEY, PLAY, PLAYERS, RECURRENT, TRAITS, CONTEXT_SHAPES,
                              VERSION, History, commands, expand_projection, projection_shapes)
+from neural_kickoff import TeamKickoff
 
 
 # Match neural_model.Agent, including its training-only value head. No unrecognized
@@ -346,6 +347,7 @@ class NeuralSeat:
     def reset(self, boundary=False, *, new_match=False):
         self.boundary |= boundary
         self.history = self.controls = self.due = None
+        self.kickoff = TeamKickoff()
         previous = getattr(self, "memory", None)
         self.memory = History(self.objective, previous.match if previous and not new_match else None)
         self.touched = False
@@ -382,6 +384,9 @@ class NeuralSeat:
         if self.model is None:
             return None
         self.touched |= frame.touched
+        # Release the kickoff immediately, even between 15 Hz decisions.
+        if self.kickoff.start is not None and self.kickoff.finished(frame):
+            self.due = None
         if self.due is not None and frame.time + 0.0001 < self.due:
             return self.controls
         try:
@@ -390,7 +395,10 @@ class NeuralSeat:
             action = logits(self.model[1], np.concatenate((current, previous))).argmax(-1)
             if np.any(action[5:] > 1):
                 raise ValueError("Invalid button")
-            self.controls = commands(action.tolist())
+            controls = commands(action.tolist())
+            # Only coordinate live team spawns after successful inference.
+            # Keep the controls actually sent in the next observation.
+            self.controls = self.kickoff.apply(frame, controls) if self.objective is None else controls
         except Exception:
             self.model = None
             return None

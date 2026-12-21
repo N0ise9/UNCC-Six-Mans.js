@@ -14,7 +14,7 @@ from driver import LiveLearning
 from fleet import Fleet
 from exhibition import lan_match
 from lan_teams import seats
-from neural_features import WIDTH, VERSION
+from neural_features import WIDTH, VERSION, V3_WIDTH
 from neural_live import driver_path, load_approved, logits, ready
 from policy import Model
 from telemetry import LiveCounters
@@ -97,6 +97,44 @@ class NeuralDrivingTests(TestCase):
         bot.get_output(packet(4, Phase.Kickoff))
         self.assertFalse(bot.drove_neural)
         self.assertIsNone(self.telemetry._queue.call_args.args[1]["generation"])
+
+    def test_team_kickoff_respects_human_spawn_and_releases_before_next_decision(self):
+        def play(t, mine, human, phase=Phase.Kickoff, speed=0):
+            def player(id_, team, pos):
+                return flat.PlayerInfo(team=team, player_id=id_, is_bot=id_ != 100, boost=33,
+                                       air_state=flat.AirState.OnGround, physics=flat.Physics(
+                                           location=flat.Vector3(*pos, 17)))
+            players = [player(98, 1, (0, 4608)), player(99, 0, mine), player(100, 0, human),
+                       player(101, 1, (256, 3840))]
+            ball = flat.Physics(location=flat.Vector3(0, 0, 93), velocity=flat.Vector3(0, speed, 0))
+            return bot.get_output(flat.GamePacket(
+                match_info=flat.MatchInfo(seconds_elapsed=t, match_phase=phase), players=players,
+                teams=[flat.TeamInfo(i, 0) for i in (0, 1)], balls=[flat.BallInfo(physics=ball)]))
+
+        # This export would reverse, jump and powerslide with either spawn.
+        self.export(55, throttle=0)
+        bot = self.bot()
+        start = play(1, (-256, -3837), (256, -3840))
+        self.assertFalse(start.boost or start.jump or start.handbrake)
+        self.assertGreater(start.throttle, 0)
+        self.assertEqual(bot.neural.kickoff.role, 1)
+        # The human stays the taker even if Norm pulls ahead.
+        self.assertFalse(play(1.1, (-180, -3200), (256, -3820)).boost)
+        normal = play(1.11, (-180, -3200), (256, -3820), phase=Phase.Active)
+        self.assertEqual((normal.throttle, normal.jump, normal.handbrake), (-1, True, True))
+        self.assertIsNone(bot.neural.kickoff.start)
+        self.assertEqual(bot.neural.history[-1][V3_WIDTH+5], -1)
+
+        for mine, human in (((2048, -2560), (-2048, -2560)),
+                            ((-2048, -2560), (256, -3840))):
+            play(2, mine, human, Phase.Countdown)
+            start = play(3, mine, human)
+            self.assertEqual(bot.neural.kickoff.role, 0)
+            self.assertTrue(start.boost)
+            self.assertEqual(start.throttle, 1)
+            # A phase packet may lag the first impact.
+            self.assertEqual(play(3.01, mine, human, speed=800).throttle, -1)
+            self.assertIsNone(bot.neural.kickoff.start)
 
     def test_export_is_bound_to_its_approved_mode(self):
         path = self.path.with_name("approved-1.npz")

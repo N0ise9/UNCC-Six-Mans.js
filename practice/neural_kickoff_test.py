@@ -1,16 +1,17 @@
-"""Kickoff practice never changes qualification or live controller outputs."""
+"""Check kickoff demonstrations separately from team assignments in live play."""
 from dataclasses import replace
+from math import hypot
 from random import Random
 from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
 
-from arena import Car, Frame
+from arena import Car, Controls, Frame
 from neural_examples import Examples
-from neural_kickoff import kickoff_role, kickoff_target
-from neural_play import ScriptedTeam
-from neural_trials import _play, reset_skill, skill_success
+from neural_kickoff import TeamKickoff, kickoff_role, kickoff_target
+from neural_play import Arena, ScriptedTeam, rotation
+from neural_trials import SKILLS, _play, reset_skill, skill_success
 from simulation import Simulation
 
 
@@ -26,6 +27,81 @@ def opening(team):
 
 
 class KickoffTests(TestCase):
+    def test_training_labels_keep_spawn_order_without_driving_the_learner(self):
+        for team in (0, 1):
+            left, right, back = opening(team)
+            self.assertEqual(rotation([back, right, left]), ["last", "second", "first"])
+            arena = Arena(3, Random(52), lane="matches")
+            arena.reset(TEACHER, [], [], dict.fromkeys(SKILLS, .1))
+            arena.team = arena.slot = team
+            arena.new_play()
+            original = [seat.role for seat in arena.learners]
+            taker = original.index("first")
+            self.assertEqual(kickoff_role(arena.learners[taker].frame), 0)
+            # Withhold the taker and let support drive forward. The instructor
+            # still labels the original taker, without replacing sampled inputs.
+            actions = [Controls() if i == taker else Controls(throttle=1., boost=True)
+                       for i in range(3)]
+            with patch.object(arena.sim, "step_neural", wraps=arena.sim.step_neural) as step:
+                for _ in range(15):
+                    _, _, labels = arena.act_team(actions)
+                    self.assertEqual([seat.role for seat in arena.learners], original)
+                    self.assertEqual(step.call_args.args[team::2], tuple(actions))
+                    self.assertEqual([i for i, row in enumerate(labels) if row[6] == 1], [taker])
+
+    def test_live_team_has_one_taker_for_every_standard_spawn_combination(self):
+        # Ranked by distance to center, then left before right in each pair.
+        # In particular, the right diagonal beats the left offset.
+        priority = (2048, -2048, 256, -256, 0)
+        for size in (2, 3):
+            for team in (0, 1):
+                sim = Simulation(432, size)
+                slots = range(team, 2*size, 2)
+                seats = {i: TeamKickoff() for i in slots}
+                for proposed in (Controls(), Controls(throttle=1., boost=True)):
+                    layouts = set()
+                    for _ in range(96):
+                        sim.fresh_cars()
+                        sim.reset("kickoff")
+                        spawn = {i: round(sim.frame(i).me.pos[0] * (1-2*team)) for i in slots}
+                        layout = tuple(sorted(spawn.values()))
+                        if layout in layouts:
+                            continue
+                        layouts.add(layout)
+                        taker = min(slots, key=lambda i: priority.index(spawn[i]))
+                        with self.subTest(size=size, team=team, layout=layout, proposed=proposed):
+                            # Leave rivals idle so each color must reach the ball itself.
+                            controls = [Controls()] * (2*size)
+                            for _ in range(45):
+                                for i in slots:
+                                    controls[i] = seats[i].apply(sim.frame(i), proposed)
+                                sim.step_neural(*controls)
+                                for i in slots:
+                                    if i != taker:
+                                        self.assertGreater(hypot(*sim.frame(i).me.pos[:2]), 900)
+                                if not sim.frame(team).kickoff:
+                                    break
+                            self.assertEqual([i for i in slots if sim.frame(i).touched], [taker])
+                            # Return control to the network and reuse seats next kickoff.
+                            normal = Controls(throttle=-1., steer=-1.)
+                            for i in slots:
+                                self.assertEqual(seats[i].apply(sim.frame(i), normal), normal)
+                    self.assertEqual(len(layouts), 10)
+
+    def test_live_role_does_not_switch_when_the_support_car_moves_ahead(self):
+        for team in (0, 1):
+            left, right, _ = opening(team)
+            taker, support = TeamKickoff(), TeamKickoff()
+            charge = Controls(throttle=1., boost=True, jump=True)
+            taker.apply(left, Controls())
+            support.apply(right, charge)
+            ahead = replace(right.me, pos=(0., -1800. * right.me.direction, 17.))
+            left = replace(left, time=.6, others=(ahead, left.others[1]))
+            right = replace(right, time=.6, me=ahead)
+            self.assertTrue(taker.apply(left, Controls()).boost)
+            waiting = support.apply(right, charge)
+            self.assertFalse(waiting.boost or waiting.jump)
+
     def test_mirrored_ties_keep_one_taker_even_if_trailer_passes(self):
         for team in (0, 1):
             frames = opening(team)
