@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 
 import neural_buildup
+import neural_competition
 import neural_contested
 import neural_curriculum
 import neural_drills
@@ -371,6 +372,7 @@ class Arena:
         self.clock = None
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
+        self.sparring = neural_competition.Sparring(size)
 
     def reset(self, weights, scenes, opponents, levels, *, pro_cases=(), pro_case=None):
         rng = self.rng
@@ -407,7 +409,16 @@ class Arena:
         practicing = pro_case is None and (self.lane in ("fundamentals", "mechanics") or (mixed and roll < .78))
         self.adaptive = practicing and "curriculum" in levels
         paired = None
-        if pro_case is not None or (self.lane == "situations" and pro_cases and .63 <= roll < .71):
+        # Only retry losses in ordinary, uncued situations. A retry is a
+        # new episode, with a fresh policy history and a reactive opponent.
+        retry = (self.lane == "situations" and pro_case is None and levels.get("sparring") is not None
+                 and self.sparring.pending is not None)
+        if retry:
+            self.sim, self.clock, self.team = self.sparring.pending
+            self.sparring.pending = None
+            self.slot = self.team
+            self.length = 15 * 7
+        elif pro_case is not None or (self.lane == "situations" and pro_cases and .63 <= roll < .71):
             # The pro's future and inputs are never part of the observation.
             case = pro_case if pro_case is not None else rng.choice(rng.choice(tuple(pro_cases.values())))
             self.slot, self.team = case.slot, case.slot % 2
@@ -492,8 +503,14 @@ class Arena:
             self.rivals = (rng.choice(opponents)() if opponents and rng.random() < .35 else
                            ScriptedTeam(rng.choice(STYLES), weights=weights))
         self.uncued = neural_transfer.choose(self, levels) if self.pro is None else None
-        if self.transfer and not self.match and not practicing:
+        if self.transfer and not self.match and not practicing and not retry:
             self.clock = rng.uniform(16., 300.)
+        if self.lane in ("matches", "situations"):
+            folder = levels.get("sparring") if not self.joint and not self.pro else None
+            self.sparring.begin(self, folder, retry=retry)
+            if self.sparring.rival is not None:
+                # Never credit the fallback policy with an external fixture.
+                self.opposition = None
         self.new_play(self.joint)
 
     def _save_start(self):
@@ -741,7 +758,7 @@ class Arena:
             allies = self.allies([self.read(i) for i in self.ally_slots], self.first)
             for i, command in zip(self.ally_slots, allies, strict=True):
                 controls[i] = command
-        rivals = self.rivals([self.read(i) for i in self.rival_slots], self.first)
+        rivals = self.sparring.play(self, [self.read(i) for i in self.rival_slots])
         for i, command in zip(self.rival_slots, rivals, strict=True):
             controls[i] = command
         self.first = False
@@ -908,6 +925,8 @@ class Arena:
                     self.stats[prefix + "stage"] += int(self.pro.stage)
                     self.stats[prefix + "completed"] += int(self.succeeded)
         if done:
+            if self.sparring.rival is not None:
+                self.sparring.finish(self)
             if self.opposition and not self.buildup and not self.opening and (self.match or goal):
                 neural_league.record(self.stats, self.size, self.opposition,
                                      self.scores[self.team] - self.scores[1-self.team], match=self.match)

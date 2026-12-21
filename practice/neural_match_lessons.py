@@ -10,6 +10,7 @@ from neural_features import INPUTS
 from neural_ground_lessons import GroundLessons
 from neural_high_air import HighAir
 from neural_model import NeuralTeam
+from neural_save_lessons import SaveLessons
 
 
 class MatchLessons:
@@ -18,6 +19,7 @@ class MatchLessons:
         self.loft = HighAir()
         self.retained = deque(maxlen=96)
         self.ground = GroundLessons()
+        self.saves = SaveLessons()
         self.paths = deque(maxlen=128)
 
     def practice(self, generation, actor, rng, counts, check):
@@ -27,6 +29,10 @@ class MatchLessons:
         self.loft.practice(actor, rng, counts, check)
         if generation % 2:
             self.ground.practice(actor, rng, counts, check)
+        else:
+            self.saves.practice(actor, rng, counts, check)
+        if generation % 4 == 1:
+            self.saves.retain(actor, rng, counts, check)
 
     def keep(self, race, actor, counts):
         """Preserve the learner's own successful lower challenges during high practice."""
@@ -79,10 +85,13 @@ class MatchLessons:
 
     def sample(self, batches, rng, actor):
         keep = self.rehearsal(4 * batches, rng)
+        lower = self.saves.lower(2 * batches, rng)
         return (("air", 4, self.air.sample(4 * batches, rng)),
                 ("keep", 4, keep),
                 ("loft", 4, self.loft.sample(4 * batches, rng) if keep is not None else None),
                 ("ground", 4, self.ground.sample(4 * batches, rng)),
+                ("save_keep", 2, lower),
+                ("save_lesson", 4, self.saves.sample(4 * batches, rng) if lower is not None else None),
                 ("branch", 4, self.branches(4 * batches, rng, actor)))
 
 

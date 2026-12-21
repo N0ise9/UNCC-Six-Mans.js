@@ -138,6 +138,13 @@ function fixture(before, after, fastRevision) {
               heldCorrect: 15, heldControls: 20, eligible: 266709,
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
+            ...(revision === 14 && { sparring: { enabled: false, failures: 2, rows: [] } }),
+            ...(revision === 17 && { sparring: { enabled: true, failures: 0,
+              saves: { attempts: 20, student: 4, verified: 7, frames: 81, used: 210 },
+              rows: [1, 2, 3].map(size => ({ size, games: size === 1 ? 0 : size + 2, wins: size === 1 ? 0 : 1,
+                draws: size === 1 ? 0 : 1, losses: size === 1 ? 0 : size, goalsFor: size === 1 ? 0 : 5,
+                goalsAgainst: size === 1 ? 0 : 12, starts: size * 10, forwards: size * 4, scored: size, conceded: 4,
+                retries: size === 1 ? 0 : 7, held: size === 1 ? 0 : 4 })) } }),
             ...([16, 17].includes(revision) && { neuralOnly: true, champion: null, champions: { 2: 13 },
               matchLessons: { branch: { attempts: 39, verified: 17, used: 340, ...(revision === 17 && { high: 9, upper: 3 }) },
                 ...(revision === 17 && { loft: { attempts: 63, verified: 19, frames: 475, used: 852,
@@ -637,6 +644,8 @@ async function verify(firstVisit) {
       check(visible("aiExhibition") && roster.querySelectorAll(".row").length === 6, "Replay cleared assignments");
       window.fastRevision = 14;
       await until(() => !visible("aiExhibition") && !roster.children.length, "Stale exhibition after normal play resumed");
+      check(!byId("aiQuality").hidden && byId("aiQualityGrid").textContent.includes("Nexto practice is off") &&
+        byId("aiQualityGrid").textContent.includes("Nexto practice errors · All modes2"), "Missing sparring status");
       check([...byId("aiNeuralApproved").children].map(el => el.textContent).join("|") ===
         "1v1 approved · Gen 8|2v2 approved · Gen 13|3v3 · Rule-based", "Per-mode readiness was not kept separate");
       check(byId("aiNeuralLive").textContent.includes("Driving 2v2 · Gen 13") &&
@@ -681,7 +690,8 @@ async function verify(firstVisit) {
         quality.textContent.includes("45 / 90") && quality.textContent.includes("30 / 90"), "Quality summary totals incorrect");
       check(!quality.textContent.includes("Building an attack") && !quality.textContent.includes("After reception") &&
         !quality.textContent.includes("Using skills in open play") && !quality.textContent.includes("Same drills with") &&
-        !quality.textContent.includes("High aerials") && !quality.textContent.includes("High aerial setup"),
+        !quality.textContent.includes("High aerials") && !quality.textContent.includes("High aerial setup") &&
+        !quality.textContent.includes("Nexto") && !quality.textContent.includes("High saves"),
         "Legacy report invented attacking drills");
       change("aiQualityMode", "2");
       check(!quality.textContent.includes("Corrections from simulated plays"), "Global lesson counts shown for a single mode");
@@ -719,6 +729,10 @@ async function verify(firstVisit) {
       const teamwork = () => qualityCard("Teamwork in attack");
       const transfer = mode => qualityCard("Using skills in open play · " + mode);
       const paired = mode => qualityCard("Same drills with and without cues · " + mode);
+      const sparring = mode => qualityCard("Practice against Nexto · " + mode);
+      check(sparring("2v2").includes("Completed4Wins / draws / losses1 / 1 / 2Goals for / against5 / 12") &&
+        sparring("2v2").includes("Advanced / tried8 / 20Goals for / against2 / 4Held / retried4 / 7") &&
+        !updated.includes("High saves"), "Match results mixed with short situations or all-mode saves");
       check(transfer("2v2").includes("Aerials2 / 825%Side walls2 / 540%") &&
         transfer("2v2").includes("Useful plays from mixed starts3 / 6") &&
         transfer("2v2").includes("Of 9 instructor comparisons") && transfer("2v2").includes("Retry decisions used as examples8") &&
@@ -737,6 +751,8 @@ async function verify(firstVisit) {
         updated.includes("Ceiling Musty doublesPractice1%"), "Practice plan omitted review or focus details");
       layout();
       change("aiQualityMode", "1");
+      check(sparring("1v1").includes("Completed0Wins / draws / losses—Goals for / against—") &&
+        sparring("1v1").includes("Held / retried—"), "Empty Nexto practice invented outcomes");
       check(transfer("1v1").includes("Side walls——") && !quality.textContent.includes("Same drills with") &&
         byId("aiQualitySummary").textContent.includes("5 / 6 presses within ±125 ms"),
         "Duel with no wall entries or paired checks invented a result");
@@ -752,6 +768,11 @@ async function verify(firstVisit) {
       change("aiQualityMode", "0");
       const aerials = qualityCard("High aerials · All modes");
       const corrections = qualityCard("Corrections from simulated plays · All modes");
+      check(sparring("All modes").includes("5-minute matches1v12v23v3Completed045") &&
+        sparring("All modes").includes("Advanced / tried4 / 108 / 2012 / 30") &&
+        qualityCard("High saves · All modes").includes("Saved on the first try4 / 20 · 20%Verified corrections7") &&
+        qualityCard("High saves · All modes").includes("Decisions from corrections81Training uses210"),
+        "Nexto mode breakdown lost results or corrected attempts inflated high save counts");
       check(aerials.includes("8006 / 875%") && aerials.includes((1000).toLocaleString() + "2 / 540%") &&
         aerials.includes((1300).toLocaleString() + "0 / 60%") && aerials.includes((1600).toLocaleString() + "——"),
         "High aerials should count useful first touches against verified starts and leave empty heights unscored");

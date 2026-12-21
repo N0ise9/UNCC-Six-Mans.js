@@ -1533,10 +1533,10 @@ footer{margin:20px 3px;max-width:1030px}
     return pc(successes,attempts);
   }
   function showQuality(n){
-    const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality;
-    panel.hidden=!q;
+    const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
+    panel.hidden=!n?.quality&&!n?.sparring;
     summary.textContent='';
-    if(!q)return;
+    if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
     const selected=rows=>(rows??[]).filter(row=>!size||row.size===size);
     const pair=(a,b)=>fmt(a)+' / '+fmt(b);
@@ -1546,6 +1546,36 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(n.sparring){
+      const {enabled,failures,saves}=n.sparring,rows=selected(n.sparring.rows);
+      const box=card('Practice against Nexto · '+scope);
+      box.append(el('small','Norm plays a fixed version of Nexto in simulation. These training totals span generations. LAN games and approval tests are separate.'));
+      if(!enabled)box.append(el('small','Nexto practice is off. Any results below are from earlier training.','amber'));
+      if(failures)box.append(aiRow('Nexto practice errors · All modes',fmt(failures),'amber'));
+      if(rows.length){
+        const modes=rows.map(r=>format(r.size));
+        const row=(label,value)=>[label,...rows.map(value)];
+        const ratio=(a,b)=>b?pair(a,b):'—';
+        aiTable(box,['5-minute matches',...modes],[
+          row('Completed',r=>fmt(r.games)),
+          row('Wins / draws / losses',r=>r.games?[r.wins,r.draws,r.losses].map(x=>fmt(x)).join(' / '):'—'),
+          row('Goals for / against',r=>r.games?pair(r.goalsFor,r.goalsAgainst):'—')
+        ]);
+        aiTable(box,['Short situations',...modes],[
+          row('Advanced / tried',r=>ratio(r.forwards,r.starts)),
+          row('Goals for / against',r=>r.starts?pair(r.scored,r.conceded):'—'),
+          row('Held / retried',r=>ratio(r.held,r.retries))
+        ]);
+        box.append(el('small','Advanced means Norm moved upfield in control or scored. Short situations include retries after a goal against. A retry counts as held if Norm scores first or goes seven seconds without conceding.'));
+      }else if(enabled)box.append(el('small','Waiting for a completed match or short situation.'));
+      if(!size&&saves){
+        const high=card('High saves · All modes');
+        high.append(aiRow('Saved on the first try',saves.attempts?pair(saves.student,saves.attempts)+' · '+drillRate(saves.student,saves.attempts):'—'),
+          aiRow('Verified corrections',fmt(saves.verified)),aiRow('Decisions from corrections',fmt(saves.frames)),
+          aiRow('Training uses',fmt(saves.used)),
+          el('small','Norm faces high shots in a separate drill. Only his original attempts count toward the save rate. Training can reuse a corrected decision.'));
+      }
+    }
     const transfer=selected(q.transfer);
     if(transfer.length){
       const box=card('Using skills in open play · '+scope);

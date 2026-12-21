@@ -651,6 +651,30 @@ test("confirmation counters and mode verdicts stay separate, including while ano
     assert.equal(sample({ ...done, checks: [{ ...done.checks[0], ...invalid }, ...done.checks.slice(1)] }).assessment, null);
 });
 
+test("Nexto training reports only validated match, situation and high save counts", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(sparring) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, sparring });
+    return practiceReader(root, () => true)().neural.sparring;
+  }
+  const saves = { attempts: 21, student: 6, verified: 10, frames: 73, used: 106 };
+  const rows = [1, 2, 3].map(size => ({ size, games: size + 3, wins: 2, draws: 1, losses: size,
+    goalsFor: 6, goalsAgainst: 9, starts: 25, forwards: 9, scored: 4, conceded: 5, retries: 12, held: 8 }));
+  const stats = { enabled: true, failures: 0, rows };
+  assert.deepEqual(sample({ ...stats, saves: { ...saves, path: "secret" }, weights: "secret",
+    rows: rows.map(r => ({ ...r, seed: 17 })).reverse() }), { ...stats, saves });
+  const disabled = { enabled: false, failures: 1, rows: [] };
+  assert.deepEqual(sample(disabled), disabled);
+  for (const field of [undefined, null, { ...stats, enabled: 1 }, { ...stats, failures: -1 },
+    { ...stats, rows: null }, { ...stats, rows: [rows[0], rows[0]] }]) assert.equal(sample(field), undefined);
+  for (const bad of [{ size: 4 }, { draws: 4 }, { goalsFor: 1 }, { goalsAgainst: -1 }, { starts: 4 },
+    { forwards: 3 }, { scored: 1.5 }, { held: 13 }, { retries: 27 }, { held: 6 }, { conceded: 25 }])
+    assert.equal(sample({ ...stats, rows: [rows[0], { ...rows[1], ...bad }] }), undefined);
+  for (const bad of [{ attempts: 15 }, { student: -1 }, { frames: 3 }, { used: "private" }])
+    assert.deepEqual(sample({ ...stats, saves: { ...saves, ...bad } }), stats);
+});
+
 test("high aerial lessons publish only complete height bands and preserve older correction totals", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

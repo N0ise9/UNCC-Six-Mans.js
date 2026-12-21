@@ -78,6 +78,21 @@ def translated(action):
     return Controls(*(float(x) for x in action[:5]), *(bool(x) for x in action[5:]))
 
 
+def nexto_views(sim, frame, order, obs, quat):
+    """Build the pinned driver's observation for every car in the given order."""
+    encoded = [0, *frame.scores, *pad_values(frame, obs._boost_locations)]
+    encoded += [*frame.ball, *frame.velocity, *frame.spin] * 2
+    for i in order:
+        b = sim._cars[i].get_state()
+        r = b.rot_mat
+        rot = np.asarray([v.as_tuple() for v in (r.forward, r.right, r.up)]).T
+        state = [*b.pos.as_tuple(), *quat(rot), *b.vel.as_tuple(), *b.ang_vel.as_tuple()]
+        encoded += [i, i % 2, *state, *state, 0, 0, 0, 0, 0,
+                    int(b.is_demoed), int(b.is_on_ground), int(sim.frame(i).touched),
+                    int(b.has_flip_or_jump()), b.boost / 100.]
+    return obs.batched_build_obs(np.asarray(encoded)[None, :])
+
+
 class Nexto:
     def __init__(self, folder):
         module, actions, self.model = vendor(folder, "Nexto", NEXTO_FILES)
@@ -91,24 +106,14 @@ class Nexto:
 
     @torch.inference_mode()
     def step(self, sim, slot):
-        frame = sim.neural_frame(slot)
-        encoded = [0, *frame.scores, *pad_values(frame, self.obs._boost_locations)]
-        encoded += [*frame.ball, *frame.velocity, *frame.spin] * 2
-        for i in seat_order(sim, slot):
-            b = sim._cars[i].get_state()
-            fw, right, up = b.rot_mat.forward, b.rot_mat.right, b.rot_mat.up
-            rot = np.column_stack([v.as_tuple() for v in (fw, right, up)])
-            state = [*b.pos.as_tuple(), *self.quat(rot), *b.vel.as_tuple(), *b.ang_vel.as_tuple()]
-            encoded += [i, i % 2, *state, *state, 0, 0, 0, 0, 0,
-                        int(b.is_demoed), int(b.is_on_ground), int(sim.frame(i).touched),
-                        int(b.has_flip_or_jump()), b.boost / 100.]
-        observation = self.obs.batched_build_obs(np.asarray(encoded)[None, :])
+        observation = nexto_views(sim, sim.neural_frame(slot), seat_order(sim, slot), self.obs, self.quat)
         self.obs.add_actions(observation, self.previous, 0)
         inp = tuple(torch.as_tensor(a, dtype=torch.float32) for a in observation[0])
         output, _ = self.model(inp)
         if output.shape != (1, len(self.lookup)) or not torch.isfinite(output).all():
             raise ValueError("Unexpected Nexto output")
-        self.previous = self.lookup[int(output[0].argmax())]
+        # Reset clears this buffer. A view here would erase a lookup row.
+        self.previous[:] = self.lookup[int(output[0].argmax())]
         return translated(self.previous)
 
 

@@ -15,6 +15,7 @@ import psutil
 import torch
 
 import lan_models
+import neural_competition
 import neural_curriculum
 from neural_choices import Choices
 import neural_drills
@@ -50,7 +51,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 21
+TRAINING_REVISION = 22
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -162,6 +163,7 @@ class Trainer:
         self.stamp = self.pro_stamp = None
         self.pro_version = -1
         self.pro_sample = {}
+        self.sparring = neural_competition.source(home)
         self.publish("warming")
         self.agent = Agent().to(device)
         self.gradients = CudaGradients(self.agent) if device == "cuda" else None
@@ -210,6 +212,7 @@ class Trainer:
         status.update(version=1, neuralOnly=True, pid=os.getpid(), updated=time_ns() // 1_000_000,
                       nativeInterceptions=neural_native.available(),
                       trainingRevision=c["revision"], revisionStart=c["revision_start"],
+                      sparring=neural_competition.report(c, self.sparring is not None),
                       matchLessons=neural_match_lessons.report(c),
                       stability=dict(learningRate=neural_stability.rate(c["generation"]),
                                      matchTemperature=neural_stability.MATCH_TEMPERATURE,
@@ -454,6 +457,7 @@ class Trainer:
         levels["retained_team_passes"] = True
         levels["match_focus"] = True
         levels["match_review"] = True
+        levels["sparring"] = self.sparring
         levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0

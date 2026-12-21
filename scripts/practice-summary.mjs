@@ -537,6 +537,25 @@ function qualityRows(rows, key, labels, fields, check, details = () => ({})) {
   return result;
 }
 
+function sparringReport(data) {
+  if (!record(data) || typeof data.enabled !== "boolean" || !valid(data.failures) || !Array.isArray(data.rows))
+    return null;
+  const rows = qualityRows(data.rows, null, [null], [
+    "games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "starts", "forwards", "scored", "conceded",
+    "retries", "held",
+  ], r => r.wins + r.draws + r.losses === r.games && r.goalsFor >= r.wins && r.goalsAgainst >= r.losses &&
+    (r.games || (!r.goalsFor && !r.goalsAgainst)) && r.scored <= r.forwards &&
+    r.forwards <= r.starts && r.scored + r.conceded <= r.starts && r.held <= r.retries && r.retries <= r.starts &&
+    r.retries - r.held <= r.conceded && r.held <= r.starts - r.conceded);
+  if (rows.length !== data.rows.length) return null;
+  const result = { enabled: data.enabled, failures: data.failures, rows: rows.sort((a, b) => a.size - b.size) };
+  // High saves are an independent drill. Never include corrections in Norm's own results.
+  const saves = qualityTotals(data.saves, ["attempts", "student", "verified", "frames", "used"]);
+  if (saves && saves.student + saves.verified <= saves.attempts && saves.frames >= saves.verified &&
+      (!saves.used || saves.frames)) result.saves = saves;
+  return result;
+}
+
 const passFields = ["tracked", "released", "intercepted", "completed", "followed", "retained", "pressured", "lowBoost"];
 const receptionFields = ["continued", "cushioned", "carried", "shot", "onward", "converted"];
 
@@ -695,6 +714,7 @@ function neural(data) {
   const library = libraryPass(data.library);
   const stability = matchPractice(data.stability, generation);
   const lessons = matchLessons(data.matchLessons);
+  const sparring = sparringReport(data.sparring);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
   const { trainingRevision, revisionStart } = data;
@@ -715,6 +735,7 @@ function neural(data) {
     ...(gpuTeam && { gpuTeam }),
     ...(stability && { stability }),
     ...(lessons && { matchLessons: lessons }),
+    ...(sparring && { sparring }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

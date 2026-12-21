@@ -77,8 +77,7 @@ def _summary(c):
                 meanSpeed=round(c["speed"]/n, 1), boostRate=round(c["boost"]/n, 4))
 
 
-def _match(size, seed, start, teams, seconds, clock):
-    sim = Simulation(seed, size, reference=True)
+def _match(sim, size, start, teams, seconds, clock):
     elapsed, regulation, scores = 0, 60 * seconds, (0, 0)
     while elapsed < regulation:
         sim.reset(start if not elapsed else "kickoff")
@@ -96,7 +95,8 @@ def _match(size, seed, start, teams, seconds, clock):
     return scores
 
 
-def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15, seed=82271, clock=None):
+def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15, seed=82271, clock=None,
+              nexto=None):
     """Play each fixed start in both colors, counting draws at the time limit.
 
     Accept an Agent, its state dictionary, exported tensors or a zero-argument
@@ -113,12 +113,14 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
         raise ValueError("Use positive whole seconds and pairs and supported team sizes.")
     if type(clock) is not int or clock < seconds:
         raise ValueError("The initial match clock must cover the trial duration.")
+    if nexto is not None and opponent is not None:
+        raise ValueError("Choose one opponent")
     make_candidate = _factory(candidate)
     fixed = _factory(opponent) if opponent is not None else None
     rows = []
     for size in sizes:
         generation, make_opponent = None, fixed
-        if fixed is None:
+        if nexto is None and fixed is None:
             generation, weights = load_approved(driver_path(ROOT / MODE_FILES[size]), size)
             make_opponent = _factory(weights)
         ours, theirs, results = Counter(), Counter(), Counter()
@@ -126,10 +128,16 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
             key = f"match-probe-v1/{seed}/{size}/{index}"
             pair_diff = 0
             for side in (0, 1):
-                teams = [_Side(make_candidate(), ours), _Side(make_opponent(), theirs)]
+                sim = Simulation(key, size, reference=True)
+                if nexto is not None:
+                    from neural_sparring import NextoTeam
+                    rival = NextoTeam(nexto, sim, range(1 - side, 2 * size, 2))
+                else:
+                    rival = make_opponent()
+                teams = [_Side(make_candidate(), ours), _Side(rival, theirs)]
                 if side:
                     teams.reverse()
-                score = _match(size, key, STARTS[index % len(STARTS)], teams, seconds, clock)
+                score = _match(sim, size, STARTS[index % len(STARTS)], teams, seconds, clock)
                 a, b = score[side], score[1-side]
                 results["goalsFor"] += a
                 results["goalsAgainst"] += b
@@ -147,7 +155,9 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export", type=Path, default=driver_path(ROOT / "exhibition.npz"))
-    parser.add_argument("--opponent", type=Path, help="Optional frozen general-purpose opponent .npz")
+    rival = parser.add_mutually_exclusive_group()
+    rival.add_argument("--opponent", type=Path, help="Optional frozen general-purpose opponent .npz")
+    rival.add_argument("--nexto", action="store_true", help="Use the installed offline Nexto opponent")
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 2, 3])
     parser.add_argument("--pairs", type=int, default=6)
     parser.add_argument("--seconds", type=int, default=15)
@@ -156,7 +166,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     torch.set_num_threads(1)
     generation, model = load_approved(args.export)
-    other, rival = load_approved(args.opponent) if args.opponent else (None, None)
+    other, rival = load_approved(args.opponent) if args.opponent else ("Nexto" if args.nexto else None, None)
     rows = benchmark(model, rival, sizes=args.sizes, pairs=args.pairs, seconds=args.seconds,
-                     seed=args.seed, clock=args.clock)
+                     seed=args.seed, clock=args.clock, nexto=HOME / "sparring" / "nexto" if args.nexto else None)
     print(json.dumps(dict(generation=generation, opponent=other, seed=args.seed, rows=rows)))
