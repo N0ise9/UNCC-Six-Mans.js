@@ -38,7 +38,8 @@ class GameplayTests(TestCase):
     def focus(self, value):
         with patch("sys.argv", ["neural_train", "--focus", value]), patch("builtins.print"):
             main()
-        self.assertEqual(self.marker.is_file(), value == "gameplay")
+        self.assertEqual(self.marker.is_file(), value in ("gameplay", "retention"))
+        self.assertEqual((self.root / "retention").is_file(), value == "retention")
 
     def start(self, fields=6):
         trainer = Trainer(self.home, "cpu", lambda: False, fields=fields, horizon=4)
@@ -151,3 +152,38 @@ class GameplayTests(TestCase):
         self.assertEqual(resumed.counts["steps"], (12+18)*4)
         self.assertEqual(resumed.counts["generation"], 2)
         self.assertTrue(torch.equal(resumed.agent.actor.weight, balanced.agent.actor.weight))
+
+    def test_retention_passes_only_new_corrections_to_gameplay_accounting(self):
+        self.focus("retention")
+        trainer = self.start()
+        self.assertTrue(trainer.repairs.retention)
+        trainer.counts.update(repair_compared=101, repair_verified=15, repair_used=2400)
+        for field in trainer.rollouts.local.arenas:
+            field.budget.mechanics = 45
+
+        def compare(actor, rng, counts, check):
+            counts.update(repair_compared=1, repair_verified=1)
+
+        def sample(n, rng):
+            x = np.zeros((n, 2 * WIDTH), dtype=np.float32)
+            y = np.full((n, 8), -1, dtype=np.int64)
+            y[::2, 4] = 0
+            return x, y
+
+        with patch.object(trainer.repairs, "compare", side_effect=compare) as check, \
+             patch.object(trainer.repairs, "sample", side_effect=sample), \
+             patch.object(trainer, "rehearse", side_effect=AssertionError("isolated drills")):
+            trainer.generation()
+        check.assert_called_once()
+        status = json.loads((self.root / "status.json").read_bytes())
+        row = status["retention"]
+        self.assertEqual((row["gameplay"], row["mechanics"], row["retries"]), (24, 24, 0))
+        self.assertEqual((row["compared"], row["verified"]), (1, 1))
+        self.assertGreater(row["used"], 0)
+        self.assertEqual(row["used"], 4 * trainer.counts["updates"])
+        self.assertEqual(row["used"] + 2400, trainer.counts["repair_used"])
+        self.focus("gameplay")
+        resumed = self.start()
+        self.assertEqual(resumed.counts, trainer.counts)
+        self.assertFalse(resumed.retention)
+        self.assertIsNone(json.loads((self.root / "status.json").read_bytes())["retention"])

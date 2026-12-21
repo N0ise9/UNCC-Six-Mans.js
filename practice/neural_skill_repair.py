@@ -1,17 +1,21 @@
 """Rehearse specific lost skills using wins by the approved driver for this mode."""
 from collections import OrderedDict
-from itertools import islice
+from itertools import islice, zip_longest
+from random import Random
 
 import numpy as np
 import torch
 
+from arena import Controls
 from neural_features import CHANNELS, labels
 from neural_model import Agent, NeuralTeam
 from neural_play import ScriptedTeam
-from neural_trials import run_skill
+from neural_trials import _play, reset_skill, run_skill, skill_success
+from simulation import Simulation
 
 
 SKILLS = ("ground", "recovery", "wall")
+RETENTION = ("recovery", "aerial", "recovery", "wall")
 
 
 def _rounds(paths, rng):
@@ -25,14 +29,33 @@ def _rounds(paths, rng):
                 yield x[i], y[i]
 
 
-def _target(frame, command):
+def _retained_rounds(lessons, rng):
+    """Reserve turns for scarce skills. Redistribute only exhausted turns."""
+    groups = {}
+    for (_, skill), bank in lessons.items():
+        if bank:
+            groups.setdefault(skill, []).extend(bank.values())
+    decks = {skill: _rounds(paths, rng) for skill, paths in groups.items()}
+    # The two recovery turns advance the same iterator, never the same row.
+    for group in zip_longest(*(decks.get(skill, ()) for skill in RETENTION)):
+        yield from (row for row in group if row is not None)
+
+
+def _target(frame, command, *, retention=None):
     """Keep the controls which can actually influence this car."""
     y = labels({key: getattr(command, key) for key in CHANNELS})
     if frame.me.grounded:
+        if retention == "recovery":
+            return None
         if not command.jump:
             y[2:5] = [-1] * 3
     else:
         y[1] = y[7] = -1
+        if retention:
+            # A held throttle alone teaches nothing about aiming a flight.
+            y[0] = -1
+        if retention == "recovery":
+            y[5:] = [-1] * 3
         if frame.flip_available is False:
             y[5] = -1
     if frame.me.boost <= 0:
@@ -54,18 +77,21 @@ class _Capture:
 
 class _Driver:
     """Run just the measured seat through normal, uncued match inference."""
-    def __init__(self, agent, slot, *, record=False):
+    def __init__(self, agent, slot, *, record=False, retention=None):
         self.seat = slot // 2
-        self.player = NeuralTeam(_Capture(agent) if record else agent)
+        if record:
+            agent = _Capture(agent)
+        self.player = NeuralTeam(agent) if agent is not None else None
         self.mates = ScriptedTeam("control")
         self.path = [] if record else None
+        self.retention = retention
 
     def __call__(self, frames, reset):
         index = self.seat
         frame = frames[index]
-        command, = self.player([frame], reset)
+        command = self.player([frame], reset)[0] if self.player else Controls()
         if self.path is not None:
-            target = _target(frame, command)
+            target = _target(frame, command, retention=self.retention)
             if target is not None:
                 self.path.append((self.player.agent.row, target))
         actions = self.mates(frames[:index] + frames[index+1:], reset)
@@ -73,12 +99,30 @@ class _Driver:
         return actions
 
 
+def _coasts(size, seed, slot, skill, level, style, check):
+    """Retest the same start without requiring active inputs for the idle car."""
+    sim = Simulation(seed, size, reference=True)
+    reset_skill(sim, size, slot, skill, Random(seed), level, approaches=True)
+    start = sim.frame(slot)
+    idle, rival = _Driver(None, slot), ScriptedTeam(style)
+    teams = (rival, idle) if slot % 2 else (idle, rival)
+    steps = 180 if skill == "recovery" else 210
+    for _, _, hits in _play(sim, size, teams, check, steps):
+        if skill_success(skill, start, sim.frame(slot), hits[slot]):
+            return True
+        if skill != "recovery" and any(hits):
+            break
+    return False
+
+
 class Repairs:
     """Keep a bounded, in-memory bank of verified corrections for each mode."""
-    def __init__(self):
+    def __init__(self, *, retention=False):
         self.teachers = {}
         self.lessons = {}
         self.actor = None
+        self.retention = retention
+        self.turn = 0
 
     def register(self, size, generation, weights):
         """Called with a validated per-mode state from approved_checkpoint."""
@@ -89,7 +133,7 @@ class Repairs:
         teacher = Agent().eval()
         teacher.load_state_dict(weights)
         self.teachers[size] = generation, teacher
-        for skill in SKILLS:
+        for skill in dict.fromkeys(RETENTION) if self.retention else SKILLS:
             self.lessons[size, skill] = OrderedDict()
 
     @torch.inference_mode()
@@ -99,8 +143,14 @@ class Repairs:
             return
         # This CPU copy is refreshed in place before each generation.
         self.actor = actor
-        size = rng.choice(tuple(self.teachers))
-        skill = rng.choice(SKILLS)
+        if self.retention:
+            cycle, index = divmod(self.turn, len(self.teachers))
+            size = tuple(self.teachers)[index]
+            skill = RETENTION[cycle % len(RETENTION)]
+            self.turn += 1
+        else:
+            size = rng.choice(tuple(self.teachers))
+            skill = rng.choice(SKILLS)
         slot = rng.randrange(2 * size)
         # Training seeds never include the held-out assessment bit.
         seed = rng.getrandbits(63)
@@ -119,9 +169,16 @@ class Repairs:
             count("compared")
             count("student")
             return
-        driver = _Driver(self.teachers[size][1], slot, record=True)
+        driver = _Driver(self.teachers[size][1], slot, record=True,
+                         retention=skill if self.retention else None)
         success = attempt(driver)
+        # A single pulse followed by coasting cannot supply a lesson.
+        passive = self.retention and success and (
+            len(driver.path) < 2 or _coasts(size, seed, slot, skill, level, style, check))
         count("compared")
+        if passive:
+            count("passive")
+            return
         if not success or not driver.path:
             return
         # Don't reward passive repetitions of controls the learner already
@@ -145,12 +202,15 @@ class Repairs:
         paths = [path for bank in self.lessons.values() for path in bank.values()]
         if n <= 0 or len(paths) < 8 or sum(len(x) for x, _ in paths) < 48:
             return None
-        x, y = map(np.stack, zip(*islice(_rounds(paths, rng), n)))
+        rows = _retained_rounds(self.lessons, rng) if self.retention else _rounds(paths, rng)
+        x, y = map(np.stack, zip(*islice(rows, n)))
         # Stop imitating solved controls. Revisit them only if they regress.
         # Mask empty rows so CUDA can reuse the graph even as the bank grows.
         if self.actor is not None:
             prediction = self.actor.action_logits(torch.from_numpy(x)).argmax(-1).numpy()
             y[prediction == y] = -1
+        if self.retention and len(x) == n:
+            return x, y
         slots = rng.sample(range(n), len(x))
         inputs = np.zeros((n, x.shape[1]), dtype=x.dtype)
         targets = np.full((n, y.shape[1]), -1, dtype=y.dtype)

@@ -549,6 +549,23 @@ function trainingFocus(data) {
     return { gameplay: data.gameplay, ...fields };
 }
 
+function retentionReport(data) {
+  const totals = qualityTotals(data, ["gameplay", "mechanics", "retries", "held", "attempts", "compared", "verified", "used"]);
+  const names = ["recovery", "aerial", "wall"];
+  if (!totals || !valid(totals.gameplay + totals.mechanics + totals.retries) ||
+      totals.held > totals.attempts || totals.attempts > totals.retries || totals.verified > totals.compared ||
+      !Array.isArray(data.skills) || data.skills.length !== names.length) return;
+  const skills = [];
+  for (const name of names) {
+    const row = qualityTotals(data.skills.find(s => s?.name === name), ["decisions", "attempts", "successes"]);
+    if (!row || row.successes > row.attempts || row.attempts > row.decisions) return;
+    skills.push({ name, ...row });
+  }
+  // Decisions cover every learning car. Only one car is scored per situation.
+  if (skills.reduce((n, row) => n + row.decisions, 0) === totals.mechanics)
+    return { ...totals, skills };
+}
+
 function positioningReport(data) {
   const p = qualityTotals(data, ["reads", "redirects", "conceded", "retried", "rescued", "early", "frames", "used"]);
   if (p && p.redirects <= p.reads && p.retried <= p.conceded && p.rescued <= p.retried &&
@@ -759,6 +776,7 @@ function neural(data) {
   const pace = paceReport(data.pace);
   const positioning = positioningReport(data.positioning);
   const focus = trainingFocus(data.focus);
+  const retention = focus?.gameplay && retentionReport(data.retention);
   const network = networkSample(data.network, generation);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
@@ -785,6 +803,7 @@ function neural(data) {
     ...(positioning && { positioning }),
     ...(network && { network }),
     ...(focus && { focus }),
+    ...(retention && { retention }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

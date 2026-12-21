@@ -17,6 +17,7 @@ import neural_joint
 import neural_league
 import neural_pressure
 import neural_races
+import neural_retention
 from neural_reserve import conserve
 import neural_pro_replay
 import neural_sequences
@@ -36,7 +37,7 @@ from neural_intercept import intercepts
 from neural_position import priority as challenge_priority
 from neural_kickoff import kickoff_priority, kickoff_target
 from neural_outcomes import FollowUp, under_pressure
-from neural_trials import CoreAttempt
+from neural_trials import CoreAttempt, reset_skill
 from policy import MATCH, PROMOTED, Model, Policy
 from replay_prior import ReplayBook
 from simulation import Simulation
@@ -377,6 +378,9 @@ class Arena:
         self.schedule = neural_drills.Schedule()
         self.cycle = neural_curriculum.Cycle()
         self.sparring = neural_competition.Sparring(size)
+        self.budget = neural_retention.Schedule()
+        self.retaining = False
+        self.attempt = None
 
     def reset(self, weights, scenes, opponents, levels, *, pro_cases=(), pro_case=None):
         rng = self.rng
@@ -385,6 +389,9 @@ class Arena:
         if self.learner_count > 1:
             self.slot = self.team  # full teams always run in simulator slot order
         self.skill = self.exercise = self.drill = None
+        self.retaining = bool(levels.get("retention") and self.lane in ("matches", "situations")
+                              and pro_case is None)
+        self.attempt = None
         self.joint = None
         self.pro = None
         self.succeeded = False
@@ -419,13 +426,25 @@ class Arena:
         paired = None
         # Only retry losses in ordinary, uncued situations. A retry is a
         # new episode, with a fresh policy history and a reactive opponent.
-        retry = (self.lane == "situations" and pro_case is None and levels.get("sparring") is not None
-                 and self.sparring.pending is not None)
-        if retry:
-            self.sim, self.clock, self.team = self.sparring.pending
+        technique = rematch = None
+        if self.retaining and self.lane == "situations":
+            take = self.sparring.take_retry if levels.get("sparring") else None
+            technique, rematch = self.budget.choose(rng, take)
+        elif self.lane == "situations" and pro_case is None and levels.get("sparring") is not None:
+            rematch = self.sparring.pending
             self.sparring.pending = None
+        retry = rematch is not None
+        if retry:
+            self.sim, self.clock, self.team = rematch
             self.slot = self.team
             self.length = 15 * 7
+        elif technique:
+            # Only the starting geometry changes. Leave the whole learning
+            # side in slot order, with ordinary controls and no task inputs.
+            self.focal = rng.randrange(self.size)
+            reset_skill(self.sim, self.size, self.team + 2 * self.focal, technique,
+                        rng, rng.uniform(.1, 1.), approaches=True)
+            self.length = 15 * 5
         elif levels.get("gameplay") and self.lane == "situations" and pro_case is None:
             # Only take the opening geometry. Every car decides what happens
             # next, with the regular match rules, even on a professional play.
@@ -525,15 +544,17 @@ class Arena:
             self.rivals = (rng.choice(opponents)() if opponents and rng.random() < .35 else
                            ScriptedTeam(rng.choice(STYLES), weights=weights))
         self.uncued = neural_transfer.choose(self, levels) if self.pro is None else None
-        if self.transfer and not self.match and not practicing and not retry:
+        if (self.transfer or technique) and not self.match and not practicing and not retry:
             self.clock = rng.uniform(16., 300.)
         if self.lane in ("matches", "situations"):
-            folder = levels.get("sparring") if not self.joint and not self.pro else None
-            self.sparring.begin(self, folder, retry=retry)
-            if self.sparring.rival is not None:
-                # Never credit the fallback policy with an external fixture.
+            folder = levels.get("sparring") if not (self.joint or self.pro or technique) else None
+            self.sparring.begin(self, folder, retry=retry, retention=self.retaining)
+            if self.sparring.rival is not None or technique or retry:
+                # Exclude special starts and external fixtures from league scores.
                 self.opposition = None
         self.new_play(self.joint)
+        if technique:
+            self.attempt = CoreAttempt(technique, self.learners[self.focal].frame, strict=True)
 
     def _save_start(self):
         # Experimental opening only; ordinary rewards, teammate behavior and
@@ -616,7 +637,7 @@ class Arena:
         for i, (seat, frame) in enumerate(zip(self.learners, before, strict=True)):
             seat.race_target = None
             seat.pad_route = None
-            if frame.me.demolished:
+            if frame.me.demolished or (self.attempt and not self.attempt.closed and i == self.focal):
                 continue
             target = kickoff_target(frame, seat.start, frame.time - seat.start.time) if frame.kickoff else None
             if target is None:
@@ -800,14 +821,14 @@ class Arena:
             self.drill.override(self.sim, controls, self.ticks)
         if self.adaptive:
             self.cycle.action(self.ticks, controls[self.slot])
-        if (self.review and not self.review.pending and not self.joint and not self.pro
+        if (self.review and not self.review.pending and not self.joint and not self.pro and not self.attempt
                 and self.ticks % 3 == 0 and "first" in roles):
             seat = self.learners[roles.index("first")]
             if seat.lane is None and not seat.history.fresh and seat.history.jump <= 0:
                 self.review.begin(self.sim, seat, self.stats)
                 if not self.review.pending:
                     self.pursuit.begin(self.sim, seat, self.stats)
-        cover = self.cover if not self.joint and not self.pro else None
+        cover = self.cover if not (self.joint or self.pro or self.attempt) else None
         if cover:
             cover.begin(self.sim, self.learners)
         goal = self.sim.step_neural(*controls)
@@ -938,6 +959,8 @@ class Arena:
             rewards[0] += self._drill(before[0], done)
         if self.exercise or self.skill:
             rewards[0] = self._practice_reward(rewards[0], done)
+        if self.retaining:
+            self._retain(commands, rewards, done)
         shared = 0
         if goal:
             scores = self.sim.frame(self.slot).scores
@@ -992,3 +1015,30 @@ class Arena:
                 self.stats[self.skill] += 1
                 self.stats[self.skill + "_won"] += int(self.succeeded)
         return [reward + shared for reward in rewards], done, teachers
+
+    def _retain(self, commands, rewards, done):
+        """Score one car's own execution. Keep playing out the consequences."""
+        trial = self.attempt
+        retry = self.sparring.retry
+        if trial:
+            key = "retention_" + trial.skill + "_"
+            self.stats[key + "decisions"] += self.learner_count
+            if not trial.closed:
+                i = self.focal
+                trial.observe(self.sim, self.learners[i].slot, commands[i])
+                if trial.success:
+                    rewards[i] += .65
+                elif (trial.closed or done) and trial.skill == "recovery":
+                    # Missing the landing matters. Losing an aerial race can
+                    # instead call for conceding the challenge and defending.
+                    rewards[i] -= .15
+            if done:
+                self.stats[key + "attempts"] += 1
+                self.stats[key + "successes"] += int(trial.success)
+        else:
+            self.stats["retention_retries" if retry else "retention_gameplay"] += self.learner_count
+            if retry and done:
+                self.stats["retention_attempts"] += 1
+                self.stats["retention_held"] += int(not self.sim.frame(self.slot).scores[1-self.team])
+        if done and not self.match:
+            self.budget.finish(self.ticks, trial.skill if trial else None, retry)

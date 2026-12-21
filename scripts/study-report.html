@@ -219,9 +219,9 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiGPUDrills{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));gap:12px}
 #aiNeuralTiming,#aiNeuralLibrary,#aiGPUDrills>div{background:#0c1722;border-radius:9px;padding:12px 14px;margin-top:12px}
 #aiNeuralTiming .row,#aiNeuralLibrary .row,#aiGPUDrills .row{gap:3px 14px;font-size:14px}
-#aiNeuralTiming .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
-#aiNeuralTiming .inline{font-size:13px;gap:4px 16px}
-#aiNeuralTiming .inline span:before{content:"";display:inline-block;background:currentColor;width:8px;height:8px;margin-right:6px;border-radius:2px}
+#aiNeural .track{display:flex;margin:10px 0 8px;height:7px;overflow:hidden;border-radius:5px}
+#aiNeural .inline.legend{font-size:13px;gap:4px 16px}
+#aiNeural .legend span:before{content:"";display:inline-block;background:currentColor;width:8px;height:8px;margin-right:6px;border-radius:2px}
 #aiNeuralTiming small{display:block;margin-top:6px}
 #aiGPUDrills .inline,#aiNeuralLibrary .inline{gap:3px 16px;font-size:13px;margin:5px 0}
 #aiGPUDrills small,#aiNeuralLibrary small{display:block}
@@ -1459,6 +1459,18 @@ footer{margin:20px 3px;max-width:1030px}
     if(gpu.elapsedMs>0&&gpu.batches!==0)summary.append(el('span','Average batch this generation · '+duration(gpu.elapsedMs)));
     box.append(title,summary,el('small','The GPU explores short paths from training clips and drills while the CPU simulates play. RocketSim checks the best choices against Norm’s own steering and boost. Only clear improvements become training targets. Qualification uses separate tests.'));
   }
+  function neuralBreakdown(box,parts){
+    const bar=el('div',null,'track'),legend=el('div',null,'inline legend');
+    bar.setAttribute('aria-hidden','true');
+    for(const [label,value,color] of parts){
+      const segment=el('i'),key=el('span',label);
+      segment.style.flex=String(value);
+      segment.style.background=key.style.color='var('+color+')';
+      bar.append(segment);
+      legend.append(key);
+    }
+    box.append(bar,legend);
+  }
   function showNeuralTiming(n){
     const box=list('aiNeuralTiming');
     box.hidden=!n?.timing;
@@ -1470,24 +1482,18 @@ footer{margin:20px 3px;max-width:1030px}
       ['Model update and validation',updateMs,'--violet'],
       [parallel?'Setup, checks and saving':'Setup and saving',Math.max(0,totalMs-rolloutMs-updateMs),'--muted']
     ];
-    const title=el('div',null,'row'),bar=el('div',null,'track'),legend=el('div',null,'inline');
+    const title=el('div',null,'row');
     const longest=Math.max(...stages.map(([,ms])=>ms));
     const winners=stages.filter(([,ms])=>ms===longest);
     title.append(el('b','Gen '+fmt(n.generation)+' took '+duration(totalMs)),
       el('span',fmt(workers)+(workers===1?' simulation worker':' simulation workers'),'sub'));
-    bar.setAttribute('aria-hidden','true');
-    for(const [label,ms,color] of stages){
-      const segment=el('i'),key=el('span',label+' · '+duration(ms));
-      segment.style.flex=String(ms);
-      segment.style.background=key.style.color='var('+color+')';
-      bar.append(segment);
-      legend.append(key);
-    }
+    box.append(title);
+    neuralBreakdown(box,stages.map(([label,ms,color])=>[label+' · '+duration(ms),ms,color]));
     const summary=winners.length===1?winners[0][0]+' took the most time. ':'Several stages took the same time. ';
     const device=parallel?'GPU practice runs alongside CPU simulation. The bar shows elapsed time and doesn’t measure GPU utilization.':
       n.device==='cuda'?'Update time includes GPU training, data transfers and validation. It doesn’t measure GPU utilization.':
       'This trainer runs on the CPU.';
-    box.append(title,bar,legend,el('small',summary+device));
+    box.append(el('small',summary+device));
   }
   const drillGroups={
     'Movement and possession':{
@@ -1541,18 +1547,28 @@ footer{margin:20px 3px;max-width:1030px}
     $('aiQualityGuide').textContent=f?.gameplay?'Isolated drill totals show past practice. Match play and independent tests are tracked separately.':
       'Compare held-out tests and inspect what Norm practices.';
     if(!f)return;
-    const fields=el('div',null,'inline'),active=neuralRunning(n);
-    fields.append(el('b',(active?'Training focus':'Last reported focus')+' · '+(f.gameplay?'Match play':'Mixed practice'),active?'violet':'sub'),
+    const fields=el('div',null,'inline'),active=neuralRunning(n),r=n.retention;
+    const focus=r?'Match play, mechanics and retries':f.gameplay?'Match play':'Mixed practice';
+    fields.append(el('b',(active?'Training focus':'Last reported focus')+' · '+focus,active?'violet':'sub'),
       el('span','Simulation fields'),el('span','Full matches '+fmt(f.matches)),
       el('span','Short situations '+fmt(f.situations)),el('span','Isolated drills '+fmt(f.drills)));
     box.append(fields);
+    if(r){
+      const total=r.gameplay+r.mechanics+r.retries;
+      const share=(label,count,target,color)=>[
+        label+' '+drillRate(count,total)+' · '+fmt(count)+(count===1?' decision':' decisions')+' · target '+target+'%',count,color
+      ];
+      neuralBreakdown(box,[share('Gameplay',r.gameplay,80,'--mint'),share('Mechanics',r.mechanics,15,'--blue'),
+        share('Loss retries',r.retries,5,'--amber')]);
+      box.append(el('p','Counts include all learning cars since this schedule began. When there are no losses to retry, gameplay gets the remaining share.'));
+    }
     if(f.gameplay||f.replayStarts||f.fallbackStarts)box.append(el('p','Short situations in match play · '+
       fmt(f.replayStarts)+' started from replays · '+fmt(f.fallbackStarts)+' started without a replay available'));
     if(f.gameplay)box.append(el('small','Isolated drill counters are paused. Skill tests remain separate.'));
   }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1564,6 +1580,17 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(!size&&n.retention){
+      const r=n.retention,box=card('Mechanics and retries · All modes');
+      aiTable(box,['Skill','Decisions','Solved','Rate'],r.skills.map(s=>[skillNames[s.name],fmt(s.decisions),
+        s.attempts?pair(s.successes,s.attempts):'—',drillRate(s.successes,s.attempts)]));
+      box.append(el('small','Each situation tests one car without cues. Decisions count all learning cars.'),
+        aiRow('Retries without conceding',r.attempts?pair(r.held,r.attempts)+' · '+drillRate(r.held,r.attempts):'—'),
+        aiRow('Correction checks',fmt(r.compared)),
+        aiRow('Verified corrections',fmt(r.verified)),
+        aiRow('Training decisions sampled',fmt(r.used)),
+        el('small','Avoiding a goal doesn’t require a save. Corrections count only when the learner misses and the approved model succeeds. Training samples include repeats.'));
+    }
     if(!size&&n.network){
       const net=n.network,box=card('Network checks · Gen '+fmt(net.generation));
       const names={trunk:'shared layers',context:'memory',actor:'controls',value:'value estimate',future:'predictions'};

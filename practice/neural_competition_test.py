@@ -109,6 +109,95 @@ class CompetitionTests(TestCase):
         self.assertEqual((row["starts"], row["retries"], row["held"], row["conceded"]), (2, 1, 0, 2))
         self.assertEqual(row["games"], 0)
 
+    def retention_start(self, field, clock=180.):
+        field.reset(TEACHER, [], [], {"gameplay": True})
+        field.sim.reset("midfield")
+        field.clock = clock
+        field.new_play()
+        field.sparring.delay = 0
+        field.sparring.begin(field, "local", retention=True)
+        self.assertIsNotNone(field.sparring.rival)
+        saved = {}
+        for tick in range(57):
+            if tick in (0, 10, 20, 30):
+                frame = field.read(field.team)
+                saved[frame.remaining] = frame
+            self.assertFalse(field.act_team([Controls()] * field.size)[1])
+        return saved
+
+    def test_retention_retries_distinct_earlier_states_once_across_other_episodes(self):
+        field = Arena(2, Random(4), lane="situations")
+        saved = self.retention_start(field)
+        team, original = field.team, field.sim
+        field.scores = (team, 1-team)
+        field.sparring.finish(field)
+        self.assertIsNone(field.sparring.pending)
+        for _ in range(3):
+            # A different lesson can run before the scheduler asks for a retry.
+            field.sparring.begin(field, None, retention=True)
+            field.sim, field.clock, field.team = field.sparring.take_retry(field.rng)
+            self.assertEqual(field.team, team)
+            self.assertIsNot(field.sim._arena, original._arena)
+            self.assertEqual(field.sim.neural_frame(team, field.clock), saved.pop(field.clock))
+            field.sparring.begin(field, "local", retry=True, retention=True)
+            self.assertIs(self.factory.call_args.args[1], field.sim)
+            field.ticks = 0
+            field.scores = (0, 0)
+            field.new_play()
+            for _ in range(27):
+                field.act_team([Controls()] * field.size)
+            field.scores = (team, 1-team)
+            field.sparring.finish(field)
+        self.assertIsNone(field.sparring.take_retry(field.rng))
+        self.assertIsNone(field.sparring.pending)
+        row = report(field.stats, True)["rows"][1]
+        self.assertEqual((row["starts"], row["retries"], row["held"], row["conceded"]), (4, 3, 0, 4))
+
+    def test_retention_requires_a_concession_and_seven_seconds_of_playable_clock(self):
+        field = Arena(1, Random(8), lane="situations")
+        self.retention_start(field)
+        field.sparring.finish(field)
+        self.assertIsNone(field.sparring.take_retry(field.rng))
+        self.retention_start(field, clock=7.)
+        field.scores = (field.team, 1-field.team)
+        field.sparring.finish(field)
+        self.assertEqual(field.sparring.take_retry(field.rng)[1], 7.)
+        self.assertIsNone(field.sparring.take_retry(field.rng))
+
+    def test_only_an_empty_retention_bank_accelerates_short_rotation(self):
+        field = Arena(1, Random(10), lane="situations")
+        self.retention_start(field)
+        field.scores = (field.team, 1-field.team)
+        field.sparring.finish(field)
+
+        def starts():
+            field.sparring.begin(field, "local", retention=True)
+            return field.sparring.rival is not None
+
+        self.assertEqual([starts() for _ in range(5)], [False] * 4 + [True])
+        for _ in range(3):
+            self.assertIsNotNone(field.sparring.take_retry(field.rng))
+        self.assertEqual([starts() for _ in range(4)], [False, True] * 2)
+        field.match = True
+        self.assertEqual([starts() for _ in range(5)], [False] * 4 + [True])
+
+    def test_failed_retry_start_discards_bank_and_never_records_a_nexto_result(self):
+        field = Arena(1, Random(7), lane="situations")
+        self.retention_start(field)
+        field.scores = (field.team, 1-field.team)
+        field.sparring.finish(field)
+        field.sim, field.clock, field.team = field.sparring.take_retry(field.rng)
+        self.factory.side_effect = ValueError("unavailable")
+        field.sparring.begin(field, "local", retry=True, retention=True)
+        self.assertTrue(field.sparring.disabled)
+        self.assertFalse(field.sparring.retry)
+        self.assertIsNone(field.sparring.take_retry(field.rng))
+        self.assertIsNone(field.sparring.rival)
+        field.sparring.finish(field)
+        row = report(field.stats, True)["rows"][0]
+        self.assertEqual((row["starts"], row["retries"], row["conceded"]), (1, 0, 1))
+        self.assertEqual(field.stats["sparring_failures"], 1)
+
     def test_probe_swaps_sides_and_binds_the_actual_field(self):
         def idle():
             return lambda frames, reset: [Controls()] * len(frames)

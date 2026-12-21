@@ -24,6 +24,7 @@ import neural_league
 import neural_match_lessons
 import neural_native
 import neural_outcomes
+import neural_retention
 import neural_sequences
 import neural_stability
 import neural_transfer
@@ -52,7 +53,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 25
+TRAINING_REVISION = 26
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -147,6 +148,7 @@ class Trainer:
         self.home = home
         self.root = home / "neural"
         self.gameplay = (self.root / "gameplay-only").is_file()
+        self.retention = self.gameplay and (self.root / "retention").is_file()
         self.layout = {}
         self.device, self.stop, self.horizon = device, stop, horizon
         self.rng = Random()
@@ -190,7 +192,7 @@ class Trainer:
             if self.counts["generation"] != saved["generation"]:
                 raise ValueError("Invalid neural training checkpoint")
         self.playing = neural_stability.PlayingPolicy(self.agent, saved, self.root)
-        self.repairs = Repairs()
+        self.repairs = Repairs(retention=self.retention)
         self.lessons = neural_match_lessons.MatchLessons(gameplay=self.gameplay)
         self.set_rate()
         mechanics_revision(self.counts)
@@ -227,6 +229,7 @@ class Trainer:
                       matchLessons=neural_match_lessons.report(c),
                       pace=neural_match_lessons.pace_report(c),
                       focus=dict(self.layout, replayStarts=c["gameplay_replays"], fallbackStarts=c["gameplay_fallback"]),
+                      retention=neural_retention.report(c) if self.retention else None,
                       positioning={k: c["position_"+k] for k in
                                    ("reads", "redirects", "conceded", "retried", "rescued", "early", "frames", "used")},
                       stability=dict(learningRate=neural_stability.rate(c["generation"]),
@@ -474,6 +477,7 @@ class Trainer:
         levels["match_focus"] = True
         levels["match_review"] = True
         levels["gameplay"] = self.gameplay
+        levels["retention"] = self.retention
         levels["sparring"] = self.sparring
         levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
@@ -508,11 +512,13 @@ class Trainer:
                 # them while all fields advance independently on the workers.
                 finish_ground()
                 verified_at = perf_counter()
+            if self.retention or (not self.gameplay and gen % 6 == 0):
+                self.repairs.compare(self.actor, self.rng, self.counts, self.check)
             if not self.gameplay:
-                if gen % 6 == 0:
-                    self.repairs.compare(self.actor, self.rng, self.counts, self.check)
                 self.lessons.practice(gen, self.actor, self.rng, self.counts, self.check)
 
+        if self.retention:
+            previous = {k: self.counts["repair_" + k] for k in ("compared", "verified", "used")}
         rollout, stats = self.rollouts.run(self.actor, self.horizon, levels, self.context, self.scenes,
                                            self.check, prepare=prepare)
         collected = perf_counter()
@@ -551,8 +557,11 @@ class Trainer:
                                    examples=None if self.gameplay else self.examples,
                                    library=self.library, replay_metrics=self.counts,
                                    choices=None if self.gameplay else self.choices,
-                                   repairs=None if self.gameplay else self.repairs,
+                                   repairs=self.repairs if self.retention or not self.gameplay else None,
                                    lessons=self.lessons, actor=self.actor, gameplay=self.gameplay)
+        if self.retention:
+            for key, prior in previous.items():
+                self.counts["retention_" + key] += self.counts["repair_" + key] - prior
         neural_health.validate(self.agent, self.optimizer)
         if sample is not None:
             self.network = dict(sample, generation=gen+1, updates=updates,
@@ -628,7 +637,7 @@ def main():
     parser.add_argument("--cpu", action="store_true")
     parser.add_argument("--episodes", type=int, help="Minimum completed episodes for a manual run.")
     parser.add_argument("--workers", type=int, choices=range(1, 13))
-    parser.add_argument("--focus", choices=("gameplay", "balanced"),
+    parser.add_argument("--focus", choices=("gameplay", "retention", "balanced"),
                         help="Select the field mix for the next trainer start, then exit.")
     parser.add_argument("--exhibition", choices=("on", "off"),
                         help="Allow the latest neural candidate on LAN (default) or use only approved models.")
@@ -637,11 +646,16 @@ def main():
         if args.exhibition or args.watch or args.episodes is not None:
             parser.error("--focus is a standalone setting")
         flag = HOME / "neural" / "gameplay-only"
-        if args.focus == "gameplay":
+        retention = flag.with_name("retention")
+        if args.focus in ("gameplay", "retention"):
             flag.parent.mkdir(parents=True, exist_ok=True)
             flag.touch()
         else:
             flag.unlink(missing_ok=True)
+        if args.focus == "retention":
+            retention.touch()
+        else:
+            retention.unlink(missing_ok=True)
         print(f"Next training start will use the {args.focus} schedule.")
         return
     if args.episodes is not None and (args.episodes <= 0 or args.watch):

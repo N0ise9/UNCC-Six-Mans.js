@@ -138,8 +138,18 @@ function fixture(before, after, fastRevision) {
               heldCorrect: 15, heldControls: 20, eligible: 266709,
             } }),
             champion: revision === 14 ? null : revision >= 6 ? 6 : null,
-            ...([10, 17].includes(revision) && { focus: { gameplay: true, matches: 6, situations: 6,
+            ...([10, 17, 18, 19].includes(revision) && { focus: { gameplay: true, matches: 6, situations: 6,
               drills: 0, replayStarts: 241, fallbackStarts: 13 } }),
+            ...(revision === 17 && { retention: { gameplay: 810, mechanics: 150, retries: 40, held: 3, attempts: 5,
+              compared: 12, verified: 4, used: 95, skills: [
+                { name: "recovery", decisions: 75, attempts: 10, successes: 7 },
+                { name: "aerial", decisions: 50, attempts: 8, successes: 2 },
+                { name: "wall", decisions: 25, attempts: 0, successes: 0 },
+              ] } }),
+            ...([18, 19].includes(revision) && { retention: { gameplay: revision === 18 ? 0 : 850,
+              mechanics: revision === 18 ? 0 : 150, retries: 0, held: 0, attempts: 0, compared: 0, verified: 0, used: 0,
+              skills: ["recovery", "aerial", "wall"].map(name => ({ name, attempts: 0, successes: 0,
+                decisions: revision === 18 ? 0 : 50 })) } }),
             ...(revision === 16 && { focus: { gameplay: false, matches: 4, situations: 4,
               drills: 4, replayStarts: 0, fallbackStarts: 0 } }),
             ...(revision === 14 && { sparring: { enabled: false, failures: 2, rows: [] } }),
@@ -515,6 +525,14 @@ async function verify(firstVisit) {
         check(!auto.checked, "Returning to Practice AI overrode an explicit opt-out");
         await pause(1200);
         check(window.polls === polls + 1, "Refresh continued despite opt-out");
+        window.fastRevision = 17;
+        byId("refresh").click();
+        await until(() => byId("aiPracticeFocus").querySelector(".track"), "Missing decision breakdown");
+        const bar = byId("aiPracticeFocus").querySelector(".track");
+        check([...bar.children].map(segment => Math.round(100 * segment.offsetWidth / bar.offsetWidth)).join() === "81,15,4",
+          "Mix bar shows targets instead of observed learner decisions");
+        byId("aiQuality").open = true;
+        check(byId("aiQualityGrid").textContent.includes("Mechanics and retries"), "Missing desktop skill results");
       } else await trainingControls();
       layout();
     } else if (location.hash === "#readiness") {
@@ -599,7 +617,8 @@ async function verify(firstVisit) {
       check(byId("aiNeuralDetails").open && byId("aiNeuralStatus").textContent.includes("Paused"),
         "Lost mobile trainer details or pause state");
       check(visible("aiPracticeFocus") && byId("aiPracticeFocus").textContent.includes("Last reported focus · Match play") &&
-        byId("aiDrillSummary").textContent.includes("Paused"), "Paused trainer presented live fields or lost the last focus");
+        !byId("aiPracticeFocus").querySelector(".track") && byId("aiDrillSummary").textContent.includes("Paused"),
+        "Paused trainer presented live fields, invented a decision mix or lost the last focus");
       check(byId("aiDrills").open && byId("aiDrillMode").value === "3" &&
         byId("aiDrillGroup").value === "Movement and possession" && drillRow() === "Ball control|80%|5|36%",
         "Practice refresh lost the mode or retained stale drill results");
@@ -744,11 +763,16 @@ async function verify(firstVisit) {
         focus.includes("Isolated drill counters are paused") && byId("aiQualityGuide").textContent.includes("past practice") &&
         byId("aiDrillSummary").textContent.includes("Paused · 3v3") && byId("aiDrillRows").textContent.includes("6 / 8"),
         "Gameplay focus lost filtered drill totals, the pause notice or replay coverage");
+      check(focus.includes("Gameplay 81% · 810 decisions · target 80%") &&
+        focus.includes("Mechanics 15% · 150 decisions · target 15%") &&
+        focus.includes("Loss retries 4% · 40 decisions · target 5%") && focus.includes("no losses to retry"),
+        "Decision mix used the field count, targets or all-time trainer steps as actual shares");
       check(!visible("aiApprovals") && !byId("aiApprovalRows").children.length, "Stale decisions in a legacy report");
       check(byId("aiQuality").open && byId("aiQualityMode").value === "2" &&
         byId("aiQualitySummary").textContent.includes("2v2 · 24 / 60 solved without cues"), "Lost quality mode on refresh");
       const updated = quality.textContent;
-      check(!updated.includes("High aerials") && !updated.includes("Corrections from simulated plays"),
+      check(!updated.includes("High aerials") && !updated.includes("Corrections from simulated plays") &&
+        !updated.includes("Mechanics and retries"),
         "All-mode aerial totals leaked into a single mode on refresh");
       check(updated.includes("Jump5 / 612") && updated.includes("Jump4 / 623") && updated.includes("Button down"),
         "Timing window overwrote exact or held counts");
@@ -804,6 +828,11 @@ async function verify(firstVisit) {
       const corrections = qualityCard("Corrections from simulated plays · All modes");
       const positioning = qualityCard("Team positioning · All modes");
       const network = qualityCard("Network checks · Gen 16");
+      const mechanics = () => qualityCard("Mechanics and retries · All modes");
+      check(mechanics().includes("Recovery757 / 1070%Aerial502 / 825%Wall25——") &&
+        mechanics().includes("Retries without conceding3 / 5 · 60%") &&
+        mechanics().includes("Correction checks12Verified corrections4Training decisions sampled95") &&
+        mechanics().includes("include repeats"), "Mechanics, goal prevention, corrections and sampled decisions mixed");
       check(network.includes("Simulator controls match95 / 96") && network.includes("LAN controls match96 / 96") &&
         network.includes("No parameter change in memory."), "Network consistency checks missing");
       check(positioning.includes("First-man decisions checked130Earlier challenges suggested9") &&
@@ -835,6 +864,18 @@ async function verify(firstVisit) {
       check(teamwork().includes("Attack drills2v23v3") && teamwork().includes("Third car stayed goal-side—5") &&
         teamwork().includes("Short20Long11Back pass30Wall pass01"), "Team attack modes mixed in all-mode view");
       layout();
+      window.fastRevision = 18;
+      await until(() => byId("aiPracticeFocus").textContent.includes("Gameplay — · 0 decisions"), "Empty mix invented a share");
+      check(visible("aiQuality") && mechanics().includes("Recovery0——") && mechanics().includes("Retries without conceding—"),
+        "Empty schedule dropped training quality or invented a success rate");
+      window.fastRevision = 19;
+      await until(() => byId("aiPracticeFocus").textContent.includes("Gameplay 85%"), "Unused retries lost from gameplay");
+      check(byId("aiPracticeFocus").textContent.includes("Loss retries 0% · 0 decisions · target 5%") &&
+        mechanics().includes("Retries without conceding—"), "Unused retry budget counted as retry attempts");
+      layout();
+      window.fastRevision = 20;
+      await until(() => !visible("aiPracticeFocus"), "Old report retained the last decision mix");
+      check(!mechanics(), "Old report retained mechanics results");
       auto.click();
       document.querySelector('a[href="#overview"]').click();
       await until(() => visible("overview"), "No return to overview");

@@ -678,6 +678,36 @@ test("training focus publishes only field counts and replay start totals, with n
     assert.equal(sample({ ...gameplay, ...bad }), undefined);
 });
 
+test("gameplay mix keeps team decisions separate from uncued attempts and approved corrections", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  const gameplay = { gameplay: true, matches: 6, situations: 6, drills: 0, replayStarts: 13, fallbackStarts: 1 };
+  function sample(retention, focus = gameplay) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, focus, retention });
+    const result = practiceReader(root, () => true)().neural;
+    assert.deepEqual(result.focus, focus);
+    return result.retention;
+  }
+  const skills = [
+    { name: "recovery", decisions: 75, attempts: 11, successes: 7 },
+    { name: "aerial", decisions: 50, attempts: 8, successes: 2 },
+    { name: "wall", decisions: 25, attempts: 0, successes: 0 },
+  ];
+  const stats = { gameplay: 810, mechanics: 150, retries: 40, held: 3, attempts: 5, skills,
+    compared: 12, verified: 4, used: 95 };
+  assert.deepEqual(sample({ ...stats, private: "secret", skills: skills.map(s => ({ ...s, replay: "secret" })).reverse() }), stats);
+  const idle = { gameplay: 0, mechanics: 0, retries: 0, held: 0, attempts: 0, compared: 0, verified: 0, used: 0,
+    skills: skills.map(({ name }) => ({ name, attempts: 0, successes: 0, decisions: 0 })) };
+  assert.deepEqual(sample(idle), idle);
+  assert.equal(sample(stats, { ...gameplay, gameplay: false }), undefined);
+  for (const bad of [undefined, null, [stats]]) assert.equal(sample(bad), undefined);
+  for (const bad of [{ gameplay: -1 }, { gameplay: Number.MAX_SAFE_INTEGER }, { mechanics: 151 }, { retries: 1.5 }, { retries: 4 },
+    { held: 6 }, { verified: 13 }, { compared: "private" }, { used: undefined }, { skills: null }, { skills: skills.slice(1) }])
+    assert.equal(sample({ ...stats, ...bad }), undefined);
+  for (const bad of [{ name: "private" }, { name: "wall" }, { decisions: -1 }, { attempts: 0.5 }, { attempts: 76 }, { successes: 12 }])
+    assert.equal(sample({ ...stats, skills: [{ ...skills[0], ...bad }, ...skills.slice(1)] }), undefined);
+});
+
 test("team positioning separates challenge guidance from verified defensive retries", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));
