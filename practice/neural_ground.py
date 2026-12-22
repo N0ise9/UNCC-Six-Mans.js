@@ -151,9 +151,29 @@ def _track(frame):
     return int(error > .06) - int(error < -.06)
 
 
+def _controlled_turn(frame):
+    """Aim through a rolling ball and unwind the wheel before the first touch."""
+    car = frame.me
+    dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
+    vx, vy = frame.velocity[:2]
+    gap = max(1., hypot(dx, dy))
+    speed = hypot(*car.vel[:2])
+    closing = max(650., min(2300., speed + 300.) - (vx*dx + vy*dy) / gap)
+    # Aim for the last decision before contact. The car and ball centers
+    # are still separated at impact, and a full steering pulse lasts 1/15 s.
+    lead = max(0., gap - 198.) / closing
+    bearing = atan2(dy + vy*lead, dx + vx*lead) - car.yaw
+    angle = atan2(sin(bearing), cos(bearing))
+    turn = angle - .056 * car.angular[2]
+    steer = (int(turn > .03) - int(turn < -.03)) if gap > 245. else 0
+    return Controls(throttle=1., steer=steer, boost=abs(angle) < .36 and speed < 2300.)
+
+
 def demonstration(name, frame0, rng):
     """Propose fixed actions or feedback controls. A separate simulation verifies them."""
-    if name in ("boost", "speed", "direction", "placement", "pathing", "save", "car_control"):
+    if name == "car_control":
+        return [_controlled_turn] * 42
+    if name in ("boost", "speed", "direction", "placement", "pathing", "save"):
         speed = rng.choice((1270, 1370, 1450))
         # Aim slightly behind the moving ball. A shot needs a contact point
         # toward the unguarded side, a save needs the projected crossing.

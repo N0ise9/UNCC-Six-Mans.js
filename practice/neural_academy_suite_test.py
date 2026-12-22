@@ -71,6 +71,19 @@ class SuiteTests(unittest.TestCase):
                                         [dict(valid, success=False, progress=0., error=0.)])
         self.assertEqual(inactive.total[0], 0.)
 
+    def test_car_control_teacher_finishes_turns_on_both_sides_before_contact(self):
+        skill = curriculum("car_control")
+        spec = skill.levels[2]
+        starts = training.cases("car_control", 912827, 36, 3, None)
+        rows = [training.episode(*args) for _, args in starts]
+        self.assertEqual({row["actions"][0, 1] for row in rows}, {0, 2})
+        # A late steering correction can look accurate but leave the car
+        # spinning at impact. Require the native maneuver as well as aim.
+        result, _ = training.measures(skill, dict(level=3, practiceRadius=spec.radius), rows)
+        self.assertTrue(skill.passes(result, len(rows), spec, skill.deadline))
+        self.assertLess(result["p95"], 4.)
+        self.assertLessEqual(result["seconds"], 1.4)
+
     def test_perfect_precision_cannot_cover_a_slow_or_wasteful_attempt(self):
         for key in ORDER[1:]:
             skill = curriculum(key)

@@ -78,6 +78,8 @@ The eight-control network receives two observations and the certified driving ne
 
 Each mechanics update splits 24 practice starts evenly across the eight workers, three per worker. Each start produces a matched pair of attempts and a separately scored instructor demonstration. Only demonstrations that perform the native mechanic can supply examples. Both successful controls and small increments of verified physical progress can guide learning. The fixed development set and every exam run without demonstrations, exploration or updates. The three exams cover open, competitive and full-field play, each split into standard, varied and pressure starts. The same count, precision, retention and graduation requirements apply as in driving. Six starts from a failed random graduation set can return for practice once that test is retired. No exam is certified through a practice score.
 
+For Car control, the practice instructor projects the rolling ball's position, accounts for the car's current turn rate and releases the steering before impact. A touch fails if the car is still turning at 2.6 radians per second or faster, even with a small heading error. The learner takes every assessment without instructor input.
+
 ### Adding a skill
 
 Define a `Skill` in `academy_curriculum.py` with meaningful error units, at least three distinct scenario groups, three separate exams and progressively tighter `Standard` entries. Use task-specific measures, such as miss distance at goal crossing for shooting. Make success depend on an action the car caused. Test the scorer with idle, fixed and replayed inputs. Randomize the setup and hold back changes that demand a different response. Avoid using the instructor to drive the learner during evaluation.
