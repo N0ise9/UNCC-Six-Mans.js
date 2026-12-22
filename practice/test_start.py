@@ -118,6 +118,16 @@ class PracticeStartTests(TestCase):
         self.host.assert_not_called()
         self.open.assert_called_once()
 
+    def test_academy_report_retries_a_concurrent_windows_publication(self):
+        record = dict(version=1, skill="Ground driving", phase="learning", generation=33)
+        with patch.object(Path, "read_bytes", side_effect=[PermissionError(), json.dumps(record).encode()]), \
+                patch("start.sleep") as delay:
+            self.assertEqual(start.academy_report(), record)
+            delay.assert_called_once()
+        with patch.object(Path, "read_bytes", side_effect=PermissionError()), patch("start.sleep"), \
+                self.assertRaises(PermissionError):
+            start.academy_report()
+
     def test_academy_control_allows_the_venv_child_but_ignores_a_previous_pid(self):
         academy = self.enable_academy()
         def report(pid):

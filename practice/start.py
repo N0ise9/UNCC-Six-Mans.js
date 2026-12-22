@@ -120,10 +120,18 @@ def start_lan():
 
 
 def academy_report():
-    try:
-        data = json.loads((HOME / "academy/status.json").read_bytes())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    # A reader can briefly lose access as the trainer replaces the report on
+    # Windows. Keep checking readiness without hiding a persistent denial.
+    for delay in (.005, .01, .025, None):
+        try:
+            data = json.loads((HOME / "academy/status.json").read_bytes())
+            break
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+        except PermissionError:
+            if delay is None:
+                raise
+            sleep(delay)
     if (isinstance(data, dict) and data.get("version") == 1
             and data.get("skill") in {title(key) for key in ORDER}):
         return data
