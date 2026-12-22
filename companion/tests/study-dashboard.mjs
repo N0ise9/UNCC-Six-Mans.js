@@ -417,6 +417,7 @@ async function verify(firstVisit, skills) {
     await until(() => visible("academy"), "No academy view");
     check(!visible("lessonPath"), "A report without a curriculum invented training levels");
     check(!visible("driveReward"), "A report without practice results invented a reward");
+    check(!visible("driveHolds"), "A report without hold measurements invented late stops");
     check(!visible("driveSkills") && !visible("driveSkillRule"), "A report without measurements invented proficiency");
     check(!visible("drivePace") && !visible("driveSpeed"), "An idle report invented throughput");
     check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
@@ -662,6 +663,25 @@ async function verify(firstVisit, skills) {
       byId("driveMastery").textContent === "1 / 3 passed", "An error over two units counted as a pass");
     check(visible("graduation") && byId("graduationTally").textContent === "0 / 3 passed" &&
       byId("graduationStatus").textContent.includes("qualification and all earlier-level retests"), "Graduation conflated with qualification");
+    Object.assign(window.lesson, {
+      current: { ...fresh, insideLate: 5, shortHolds: 4, holdRestarts: 12 },
+      reward: { profile: "controlled-stop", level: 7, generation: 13, passed: 9, attempts: 10, slope: 2,
+        mean: .83, completion: .54, precision: .03, speed: .1, efficiency: .08, stability: .08,
+        comparisons: 10, improved: 4 },
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("driveHolds"), "Missing development hold information");
+    check(byId("driveHolds").textContent.includes("12 of 300 starts") &&
+      byId("driveHolds").textContent.includes("4 of 5 late stops") &&
+      byId("driveMisses").textContent.includes("1 ended outside"), "Mixed up interrupted and late holds");
+    const parts = byId("driveRewardParts").textContent, explanation = byId("driveRewardPrecision").textContent;
+    check(visible("driveReward") && byId("driveRewardMean").textContent === "83 / 100" &&
+      parts.includes("54 / 60") && parts.includes("3 / 5") && parts.includes("8 / 10") &&
+      explanation.includes("uninterrupted first hold") && explanation.includes((3.75).toLocaleString()) &&
+      explanation.includes("two-unit limit") && explanation.includes((1.8).toLocaleString()+" of 5 precision points"),
+      "The final-level driving practice reward used the wrong scale or changed the exam limits");
+    layout();
     const slow = { ...fresh, passed: 288, qualified: false, insideLate: 0,
       groups: { straight: [96,100], turn: [96,100], reverse: [96,100] },
       proficiency: { ...proficiency(300), speed: 288 } };
@@ -669,6 +689,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("driveNext").textContent.includes("98% speed"), "Speed failure did not block qualification");
+    check(!visible("driveHolds"), "Old hold counts were carried into a new score");
     const skillRows = byId("driveSkillRows");
     check(visible("driveSkills") && skillRows.children.length === 5 && byId("driveTarget").textContent.includes("98%") &&
       skillRows.querySelectorAll("tr.amber").length === 1 && skillRows.querySelector("tr.amber").textContent.includes("Speed") &&
@@ -745,6 +766,7 @@ async function verify(firstVisit, skills) {
       byId("lessonDescription").textContent.includes("Heading error") && byId("driveAngles").textContent.includes("Pressure") &&
       byId("driveComparison").textContent.includes("°") && byId("driveExamRows").textContent.includes("Competitive") &&
       byId("driveExams").textContent.includes("Varied") && byId("graduationTally").textContent === "1 / 3 passed" &&
+      byId("driveRewardParts").textContent.includes("14 / 30") && !visible("driveHolds") &&
       byId("driveRewardRuns").textContent.includes("practice attempts") && !byId("academy").innerText.includes("instructor") &&
       byId("driveSkillRule").textContent.includes("drill clock") && byId("driveRewardPrecision").textContent.includes("12 of 15"),
       "Mechanical skill inherited driving-only measurements");

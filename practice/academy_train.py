@@ -16,9 +16,9 @@ import numpy as np
 import torch
 
 from academy_curriculum import DRIVING, GROUND, completed, lesson, tighten
-from academy_drive import HZ, run_batch
+from academy_drive import HOLD_TICKS, HZ, run_batch
 from academy_fields import DrivingFields
-from academy_model import NEUTRAL, Driver, controller, instructor, learn
+from academy_model import NEUTRAL, TURN_CLEARANCE, Driver, controller, instructor, learn
 from academy_rewards import driving_rewards, preferred_actions
 from academy_suite import roadmap
 from policy import HOME, publish_checkpoint, save_snapshot
@@ -32,6 +32,8 @@ ROLLOUT = 192
 DEVELOPMENT = 300
 EXAM = 600
 ROUNDS = len(GROUND.exams)
+STOP_PROFILE = "controlled-stop"
+PRECISION_LR = .00016
 
 
 def utc():
@@ -56,6 +58,9 @@ def load(path):
     if data.get("format") != FORMAT:
         raise ValueError("Incompatible driving checkpoint")
     data["model"].setdefault("neutral", torch.tensor(0.))
+    if "pedals.0.weight" in data["model"]:
+        for name in ("release_distance", "turn_clearance"):
+            data["model"].setdefault(name, torch.tensor(0.))
     return data
 
 
@@ -64,10 +69,12 @@ def score(result):
     passed = result["passed"]
     if int(successful.sum()) != passed:
         raise ValueError("Inconsistent RocketSim results")
+    late = ~np.isfinite(result["durations"]) & (result["errors"] <= result["radius"])
     return {"passed": passed, "total": result["total"], "groups": result["groups"],
             "proficiency": result["proficiency"],
-            "insideLate": int(np.count_nonzero(~np.isfinite(result["durations"])
-                                                & (result["errors"] <= result["radius"]))),
+            "insideLate": int(late.sum()),
+            "shortHolds": int((late & (result["holdTicks"] > 0) & (result["holdTicks"] < HOLD_TICKS)).sum()),
+            "holdRestarts": int((result["holdBreaks"] > 0).sum()),
             "seconds": round(float(np.median(result["durations"][successful])), 3) if passed else None,
             "miss": float(np.median(result["errors"][successful])) if passed else None,
             "worst": float(np.max(result["errors"][successful])) if passed else None,
@@ -142,19 +149,61 @@ def course(seed, count, level, *, variant=0, practice=None, timing=None, standar
 
 
 def braking_states(batch, reference):
-    """Pair a missed practice stop with a demonstrably successful approach.
+    """Pair a missed stop or interrupted hold with a successful approach.
 
-    Keep the last moving approach, excluding the stationary hold. The same
-    course ID maps to identical spawns and redirects in both simulations.
+    Include the first decision of each hold, where another tap could undo
+    a good stop. Never multiply its training weight by the stationary tail.
     """
-    missed = ~batch["proficient"] & (batch["errors"] <= batch["radius"])
+    missed = ~batch["proficient"] | (batch["holdBreaks"] > 0)
     solved = missed & np.isfinite(reference["durations"])
     def approaching(run):
         states = run["states"]
-        close = np.hypot(states[:, 0], states[:, 1]) <= 350
-        moving = np.abs(states[:, 2]) > 2
-        return states[solved[run["owners"]] & close & moving]
+        close = np.hypot(states[:, 0], states[:, 1]) <= TURN_CLEARANCE
+        # Collected rows are time-major with one row for each active car.
+        owners = run["owners"]
+        prior = np.argsort(owners, kind="stable")
+        repeat = ((owners[prior[1:]] == owners[prior[:-1]]) & run["holding"][prior[:-1]]
+                  & run["holding"][prior[1:]])
+        close[prior[1:][repeat]] = False
+        return states[solved[owners] & close]
     return np.concatenate((approaching(batch), approaching(reference)))
+
+
+def tune_stop(driver, generation):
+    """Try one change to a discrete maneuver on a matched practice run."""
+    # Explore the recovery and coast actions separately. Include the old
+    # behavior so a setting that stops helping can be learned away.
+    if generation % 2:
+        options = (1.8, 1.65, 1.9, 1.75, 1.85, 0.)
+        setting = driver.release_distance
+    else:
+        options = (TURN_CLEARANCE, 380., 440., 0.)
+        setting = driver.turn_clearance
+    index = generation // 2 % len(options) if setting.item() else 0
+    if abs(options[index] - setting.item()) < 1e-5:
+        index = (index + 1) % len(options)
+    setting.fill_(options[index])
+
+
+def prefer_update(stage, candidate, incumbent):
+    """More reliable stops come first. Never buy them with failing precision."""
+    if candidate["passed"] < incumbent["passed"]:
+        return False
+    if stage["level"] == len(DRIVING):
+        if not GROUND.practice_credit(stage, score(candidate)):
+            return False
+        def weakest(run):
+            return min(p / n for p, n in run["groups"].values() if n)
+        if weakest(candidate) < weakest(incumbent):
+            return False
+        if candidate["passed"] == incumbent["passed"]:
+            def clean(run):
+                return int((run["proficient"] & (run["holdBreaks"] == 0)).sum())
+            if clean(candidate) != clean(incumbent):
+                return clean(candidate) > clean(incumbent)
+    return (candidate["passed"] > incumbent["passed"] or
+            driving_rewards(GROUND, stage, candidate).total.mean() >
+            driving_rewards(GROUND, stage, incumbent).total.mean())
 
 
 def explore(policy, count, seed):
@@ -168,10 +217,10 @@ def explore(policy, count, seed):
     return policy
 
 
-def examine_course(seed, count, level, variant, drive, standard=None, *, retired=None):
+def examine_course(seed, count, level, variant, drive, standard=None, *, retired=None, fields=None):
     timing = {}
     spec = standard or DRIVING[level - 1]
-    options = course(seed, count, level, variant=variant, timing=timing, standard=spec)
+    options = course(seed, count, level, variant=variant, timing=timing, standard=spec, fields=fields)
     run = run_batch(seed, count, drive, collect=retired is not None, **options)
     result = score(run)
     result.update(timing)
@@ -232,7 +281,7 @@ class Academy:
         expanded.net.load_state_dict(self.model.net.state_dict())
         expanded.neutral.fill_(.08)
         self.model = expanded
-        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=.0008, fused=True)
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=PRECISION_LR, fused=True)
 
     def record(self, result):
         r = self.report
@@ -270,6 +319,9 @@ class Academy:
                 self.precision_model()
             self.model.load_state_dict(saved["model"])
             self.optimizer.load_state_dict(saved["optimizer"])
+            if self.model.pedals is not None:
+                for group in self.optimizer.param_groups:
+                    group["lr"] = PRECISION_LR
             GROUND.refresh_requirements(self.report["curriculum"])
             if self.certificate().exists():
                 verify_skill(load(self.certificate()), self.run_id, self.report, self.model)
@@ -285,7 +337,8 @@ class Academy:
                         row.update(radius=old.radius, maxSpeed=old.max_speed)
                     self.report["curriculum"] = lesson(self.level + 1, stage["cleared"])
                     self.begin_level()
-            elif "proficiency" not in self.report.get("current", {}):
+            elif ("proficiency" not in self.report.get("current", {}) or
+                  self.level == len(DRIVING) and "holdRestarts" not in self.report["current"]):
                 self.regrade()
         self.report["gpu"] = torch.cuda.get_device_name()
         self.report.pop("throughput", None)
@@ -357,12 +410,16 @@ class Academy:
         stage = self.report["curriculum"]
         normal = driving_rewards(GROUND, stage, batch)
         challenger = deepcopy(self.model).cpu().eval()
-        # The precision network can learn discrete pedal release. Test whether
-        # the old fixed dead zone is suppressing useful small corrections.
+        # Multiplying a neutral pedal by a random factor still yields zero.
+        # Try a different release point or turn recovery on identical starts.
         calibrate = (challenger.pedals is not None and challenger.neutral.item() > 0
                      and ("reward" not in self.report or generation % 4 == 0))
+        tune = self.level == len(DRIVING) and not calibrate and generation % 3 != 0
         if calibrate:
             challenger.neutral.zero_()
+            drive = controller(challenger)
+        elif tune:
+            tune_stop(challenger, generation - generation // 3)
             drive = controller(challenger)
         else:
             drive = explore(controller(challenger), batch["total"], self.seed(15, generation))
@@ -373,6 +430,12 @@ class Academy:
         self.report["reward"] = dict(**normal.summary(), level=self.level, generation=generation,
                                      attempts=batch["total"], passed=batch["passed"],
                                      comparisons=trial["total"], improved=int((gain > 0).sum()))
+        if self.level == len(DRIVING):
+            self.report["reward"]["profile"] = STOP_PROFILE
+        if tune and prefer_update(stage, trial, batch):
+            self.model.release_distance.copy_(challenger.release_distance)
+            self.model.turn_clearance.copy_(challenger.turn_clearance)
+            return samples, trial
         if (calibrate and trial["passed"] >= max(batch["passed"], .85 * batch["total"])
                 and gain.mean() > .01):
             self.model.neutral.zero_()
@@ -410,8 +473,6 @@ class Academy:
         protect = self.model.pedals is not None and incumbent["passed"] >= .85 * ROLLOUT
         if protect:
             saved = deepcopy((self.model.state_dict(), self.optimizer.state_dict()))
-        stage["retention"] = []
-        stage["graduation"] = []
         visits = batch["states"]
         if demos:
             corrections = braking_states(batch, demos[0])
@@ -439,22 +500,22 @@ class Academy:
                 self.next_course = ahead.result()
         accepted = True
         if protect:
-            # Re-drive the same practice starts. A sharper median cannot buy
-            # a lower completion count. Exams and development stay untouched.
+            # Re-drive the same practice starts before accepting any changes.
             updated = run_batch(seed, ROLLOUT, self.policy(), **options)
-            if (updated["passed"] < incumbent["passed"] or
-                    (updated["passed"] == incumbent["passed"] and
-                     driving_rewards(GROUND, stage, updated).total.mean() <
-                     driving_rewards(GROUND, stage, incumbent).total.mean())):
+            if not prefer_update(stage, updated, incumbent):
                 self.model.load_state_dict(saved[0])
                 self.optimizer.load_state_dict(saved[1])
                 accepted = False
         # Only the unmodified policy counts toward the next difficulty.
         tighten(stage, GROUND.practice_credit(stage, score(batch)))
         r.update(generation=generation, attempts=r["attempts"] + ROLLOUT, steps=r["steps"] + UPDATES,
-                 examples=r["examples"] + BATCH * UPDATES, exams=[],
+                 examples=r["examples"] + BATCH * UPDATES,
                  examplesPerSecond=round(BATCH * UPDATES / elapsed))
         if accepted or incumbent is not batch:
+            # A rollback preserves a failed exam. An unchanged candidate
+            # must never draw new tests repeatedly until it gets lucky.
+            r["exams"] = []
+            stage.update(retention=[], graduation=[])
             self.record(self.develop(self.policy()))
         else:
             # Exact model and fixed development course from the last report.
@@ -490,7 +551,7 @@ class Academy:
                 if self.stopped():
                     return False
                 seed = self.seed(4 + i, r["generation"])
-                mark = examine_course(seed, EXAM, self.level, i, drive)
+                mark = examine_course(seed, EXAM, self.level, i, drive, fields=self.fields)
                 r["exams"].append(mark)
                 self.checkpoint()
                 self.publish("exam")
@@ -502,7 +563,8 @@ class Academy:
                 return False
             seed = self.seed(6 + level, r["generation"])
             strict = GROUND.retention_standard(self.level, level)
-            mark = examine_course(seed, DEVELOPMENT, level, 2 if level >= 3 else 0, drive, strict)
+            mark = examine_course(seed, DEVELOPMENT, level, 2 if level >= 3 else 0, drive, strict,
+                                  fields=self.fields)
             passed = mark["qualified"]
             stage["retention"].append(dict(**mark, level=level, name=DRIVING[level-1].name))
             self.checkpoint()
@@ -516,7 +578,8 @@ class Academy:
                     return False
                 # Draw a fresh, disjoint set only after formal qualification.
                 seed = (1 << 128) | secrets.randbits(128)
-                result = examine_course(seed, EXAM, self.level, (0, 1, 3)[index], drive, retired=self.retired)
+                result = examine_course(seed, EXAM, self.level, (0, 1, 3)[index], drive,
+                                        retired=self.retired, fields=self.fields)
                 result["seed"] = str(seed)
                 result["qualified"] = GROUND.graduation_passes(result, EXAM)
                 tests.append(result)

@@ -120,6 +120,10 @@ function score(row, driving) {
   if (row.worst === null || measurement(row.worst)) result.worst = measured(row.worst);
   if (count(row.insideLate) && row.insideLate <= attempts - (result.proficiency?.completion ?? successes))
     result.insideLate = row.insideLate;
+  if (driving && count(row.holdRestarts) && row.holdRestarts <= attempts)
+    result.holdRestarts = row.holdRestarts;
+  if (driving && count(row.shortHolds) && row.shortHolds <= result.insideLate)
+    result.shortHolds = row.shortHolds;
   if (measurement(row.timeBudget)) result.timeBudget = row.timeBudget;
   if (typeof row.qualified === "boolean") result.qualified = row.qualified;
   return result;
@@ -127,7 +131,7 @@ function score(row, driving) {
 
 // Practice runs precede the weight update. Never carry their reward into a
 // different generation or a newly unlocked level with the same generation ID.
-function practiceReward(row, course, generation) {
+function practiceReward(row, course, generation, driving) {
   if (!course || !generation || row?.level !== course.level || row.generation !== generation ||
       !validCounts(row.passed, row.attempts) || !count(row.comparisons) || row.comparisons > row.attempts ||
       !count(row.improved) || row.improved > row.comparisons ||
@@ -135,10 +139,15 @@ function practiceReward(row, course, generation) {
       !measurement(row.mean) || row.mean > 1) return null;
   const { level, attempts, passed, comparisons, improved, mean, slope } = row;
   const result = { level, generation, attempts, passed, comparisons, improved, mean, slope };
+  if (row.profile !== undefined) {
+    if (row.profile !== "controlled-stop" || !driving || level !== drivingLevels || level !== course.levels)
+      return null;
+    result.profile = row.profile;
+  }
   // Failed runs only retain a quarter of their precision and efficiency points.
   const rate = passed / attempts, quality = rate + (1 - rate) / 4;
-  const caps = { completion: .4 * rate, precision: .3 * quality, speed: .15 * rate,
-    efficiency: .1 * quality, stability: .05 * rate };
+  const caps = { completion: (result.profile ? .6 : .4) * rate, precision: (result.profile ? .05 : .3) * quality,
+    speed: .15 * rate, efficiency: .1 * quality, stability: (result.profile ? .1 : .05) * rate };
   let sum = 0;
   for (const [key, cap] of Object.entries(caps)) {
     if (!measurement(row[key]) || row[key] > cap + 1e-9) return null;
@@ -208,7 +217,7 @@ export function academySnapshot(row) {
   const project = entry => score(entry, driving);
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving);
-  const reward = practiceReward(row.reward, course, counters.generation);
+  const reward = practiceReward(row.reward, course, counters.generation, driving);
   const throughput = driving && row.phase === "learning" && trainingSpeed(row.throughput, counters.generation);
   return {
     pid: row.pid,

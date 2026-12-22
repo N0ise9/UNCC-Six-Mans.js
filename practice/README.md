@@ -18,21 +18,25 @@ When `academy/enabled` exists, **Start Norm Practice** opens the dashboard and r
 
 **Average practice reward** describes the unmodified policy on the latest practice starts before the weight update. The same starts are repeated with alternative decisions. Only the first run can advance practice difficulty. Neither run counts as an exam.
 
-| Component | Maximum points | Measurement |
-| --- | ---: | --- |
-| Completion | 40 | Full maneuver inside the current limits |
-| Precision | 30 | `30 × exp(−slope × error / current tolerance)` |
-| Speed | 15 | 12 points at instructor pace in driving or at the drill deadline in mechanics, up to 3 extra for faster execution |
-| Efficiency | 10 | Progress along the driving route or distance relative to boost spent |
-| Stability | 5 | Speed margin across the hold or smoothness of rotation |
+| Component | Usual maximum | Final driving maximum | Measurement |
+| --- | ---: | ---: | --- |
+| Completion | 40 | 60 | Full maneuver inside the current limits |
+| Precision | 30 | 5 | `maximum × exp(−slope × error / current tolerance)` |
+| Speed | 15 | 15 | 12 points at instructor pace in driving or at the drill deadline in mechanics, up to 3 extra for faster execution |
+| Efficiency | 10 | 10 | Progress along the driving route or distance relative to boost spent |
+| Stability | 5 | 10 | Speed margin across the hold or smoothness of rotation. Final driving adds 5 points for an uninterrupted first hold on a passing stop. |
 
-Slope rises from 1 to 2 across seven levels. A failure can receive only a quarter of the precision and efficiency points, at most 10 points. Mechanic attempts without active progress receive zero. A valid execution always scores higher than a failure. Reward guides updates while independent physical tests control advancement.
+Slope rises from 1 to 2 across seven levels. A failure can receive only a quarter of the precision and efficiency points, at most 3.75 points in final driving and 10 elsewhere. Mechanic attempts without active progress receive zero. A valid execution always scores higher than a failure. Reward guides updates while independent physical tests control advancement. Compare practice rewards only within the same scoring profile.
 
 Every qualifying attempt must meet **completion, precision, speed, efficiency and stability together**. The dashboard reports each requirement on completed maneuvers as a count out of all starts. A result of 98% in each column can still fall short if different attempts miss different requirements. Only joint passes count toward practice progress, development, exams, retests and graduation. On resume, an unfinished level with older scores keeps its weights, optimizer, practice count and completed levels. Norm measures the current policy again before taking fresh exams.
 
 ### Ground driving
 
-The car steers, accelerates and brakes to stop at a specified point. The policy only sees the target and velocity relative to the car plus yaw rate. A geometric instructor labels practice states. Half of each batch comes from simulation and half covers random approaches, close braking and turns. When the two attempts differ in reward, up to one eighth of the batch trains on successful winners' actual controls, weighted by the reward advantage. Repeated stationary frames carry no extra weight. The final network tests finer pedal control against its saved setting. At high completion rates it repeats the practice starts after an update and restores both the previous weights and optimizer if fewer stops succeed, or if the same number succeed for lower average reward. PyTorch uses CUDA for example generation, labeling and weight updates. The dashboard counts sampled training examples, which can reuse observations, and excludes simulation time from throughput.
+The car steers, accelerates and brakes to stop at a specified point. The policy only sees the target and velocity relative to the car plus yaw rate. A geometric instructor labels practice states. Half of each batch comes from simulation and half covers random approaches, close braking and turns. When the two attempts differ in reward, up to one eighth of the batch trains on successful winners' actual controls, weighted by the reward advantage. Practice revisits missed approaches and interrupted holds, including the first decision to stay still. Repeated stationary frames carry no extra weight. PyTorch uses CUDA for example generation, labeling and weight updates. The dashboard counts sampled training examples, which can reuse observations, and excludes simulation time from throughput.
+
+At the last level the instructor drives straight to open space when the target sits inside the car's turning circle. The learner tests turn clearance and low-speed pedal release independently on matched practice starts. These two settings begin disabled, are stored with the network, and use only the car's own observations during evaluation. The pedal head also learns the selected release point. No instructor actions are substituted in exams.
+
+At high completion rates the trainer repeats the practice starts after each update and restores the weights and optimizer if the candidate falls short. Final driving protects the pass count, weakest direction and practice accuracy limits. Ties favor more passes on the first uninterrupted hold, then higher mean reward. A rolled-back driver retains any failed exams until its controls change. The dashboard counts interrupted holds across all starts separately from unfinished holds still in progress at the deadline. These counts can overlap.
 
 The car must stay inside the required radius and below the speed limit for 120 consecutive physics ticks, one full second, before the deadline. The dashboard shows a recorded drive at 15 decisions per second. The speed limit applies throughout the hold. Median and 95th percentile (P95) measure the final distance to center across successful stops. Each failed stop counts against the overall and per-direction rates.
 

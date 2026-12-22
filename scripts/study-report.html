@@ -781,6 +781,7 @@ footer{margin:20px 3px;max-width:1030px}
         </div>
         <div id="driveHistory" role="img" hidden></div>
         <p id="driveMisses" hidden></p>
+        <small id="driveHolds" hidden></small>
         <p id="driveStopRule"></p>
         <dl id="driveAngles"></dl>
         <table id="driveSkills" aria-label="Development results for each required skill" hidden>
@@ -2973,8 +2974,10 @@ footer{margin:20px 3px;max-width:1030px}
   }
   const driveStarts={straight:'Straight',turn:'Turning',reverse:'Facing away'};
   const mechanicStarts={standard:'Standard',varied:'Varied',pressure:'Pressure'};
-  const drivePoints=[['completion','Completion',40],['precision','Precision',30],
-    ['speed','Speed',15],['efficiency','Efficiency',10],['stability','Stability',5]];
+  const drivePoints=[['completion','Completion'],['precision','Precision'],
+    ['speed','Speed'],['efficiency','Efficiency'],['stability','Stability']];
+  const practiceCaps={completion:40,precision:30,speed:15,efficiency:10,stability:5};
+  const stopCaps={...practiceCaps,completion:60,precision:5,stability:10};
   function showProficiency(score,limits){
     const body=list('driveSkillRows'),note=$('driveSkillRule');
     $('driveSkills').hidden=!score?.proficiency;
@@ -3114,23 +3117,28 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showPracticeReward(a,mechanic){
     const r=a.reward,panel=$('driveReward');
-    panel.hidden=!r||r.generation!==a.generation||r.level!==a.curriculum?.level;
+    const controlled=r?.profile==='controlled-stop';
+    panel.hidden=!r||r.generation!==a.generation||r.level!==a.curriculum?.level||
+      (r.profile!==undefined&&(!controlled||mechanic||r.level!==7||r.level!==a.curriculum.levels));
     if(panel.hidden)return;
     $('driveRewardMean').textContent=fmt(r.mean*100,1)+' / 100';
     $('driveRewardRuns').textContent='Before the update to generation '+fmt(r.generation)+', Norm passed '+
       fmt(r.passed)+' of '+fmt(r.attempts)+' random practice '+(mechanic?'attempts':'stops')+'. Exams are scored separately.';
-    const parts=list('driveRewardParts');
-    for(const [key,label,max] of drivePoints){
+    const parts=list('driveRewardParts'),caps=controlled?stopCaps:practiceCaps;
+    for(const [key,label] of drivePoints){
+      const max=caps[key];
       const points=r[key]*100,part=desc(label,fmt(points,1)+' / '+max);
       const track=el('span',null,'ticks blue'),bar=el('i');
       bar.style.width=Math.min(100,100*points/max)+'%';
       track.append(bar);part.querySelector('dd').prepend(track);parts.append(part);
     }
-    $('driveRewardPrecision').textContent='Precision points rise exponentially as error falls. A pass at half the allowed error earns '+
-      fmt(30*Math.exp(-r.slope/2),1)+' of 30 precision points. Zero error earns all 30. '+
+    $('driveRewardPrecision').textContent=(controlled?
+      'Each pass earns 60 completion points. Stability adds up to 5 points for staying still and 5 for an uninterrupted first hold. The two-unit limit still applies. ':'')+
+      'Precision points rise exponentially as error falls. A pass at half the allowed error earns '+
+      fmt(caps.precision*Math.exp(-r.slope/2),1)+' of '+caps.precision+' precision points. Zero error earns all '+caps.precision+'. '+
       (mechanic?'Finishing at the drill deadline':'Matching the instructor’s pace on the same start')+
       ' earns 12 of 15 speed points on a pass. Faster finishes earn up to three extra points.'+
-      ' A miss earns only a quarter of its precision and efficiency points, up to 10 points in total.';
+      ' A miss earns only a quarter of its precision and efficiency points, up to '+fmt((caps.precision+caps.efficiency)/4,2)+' points in total.';
     $('driveRewardTrials').textContent=r.comparisons?
       fmt(r.improved)+' of '+fmt(r.comparisons)+' alternate runs earned more points from the same starts.':
       'No alternate runs tested in this batch.';
@@ -3164,6 +3172,14 @@ footer{margin:20px 3px;max-width:1030px}
         completed>score.passed&&fmt(completed-score.passed)+' completed the hold but missed another requirement.',
       ].filter(Boolean).join(' ');
     }
+    const holds=$('driveHolds');
+    holds.textContent=mechanic?'':[
+      number(score?.holdRestarts)&&(score.holdRestarts?
+        'Norm lost the hold at least once on '+fmt(score.holdRestarts)+' of '+fmt(score.total)+' starts.':'No holds were interrupted.'),
+      number(score?.shortHolds)&&score.insideLate&&'On '+fmt(score.shortHolds)+' of '+fmt(score.insideLate)+
+        ' late stops inside the target, Norm was still holding when time ran out.',
+    ].filter(Boolean).join(' ');
+    holds.hidden=!holds.textContent;
     const angles=list('driveAngles');
     for(const [key,title] of Object.entries(limits.starts)){
       const [done,total]=score?.groups?.[key]??[];

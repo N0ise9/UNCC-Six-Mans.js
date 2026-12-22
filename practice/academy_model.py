@@ -7,6 +7,17 @@ from torch import nn
 
 
 NEUTRAL = .09
+TURN_CLEARANCE = 410.
+
+
+def _open_turn(x, distance, clearance):
+    # At steering lock, a target alongside the car can sit inside its
+    # turning circle forever. Straighten to make room for another approach.
+    return (distance > 80) & (distance < clearance) & (x < .2 * distance)
+
+
+def _settle(distance, forward, lateral, release):
+    return (distance < release) & (forward.square() + lateral.square() < 25**2)
 
 
 def instructor(states, aim=65., *, precision=False):
@@ -32,6 +43,9 @@ def instructor(states, aim=65., *, precision=False):
         throttle = ((desired - forward) / 145).clamp(-1, 1)
         throttle = torch.where((distance < 1.3) & (forward.abs() < 35), 0., throttle)
         steer = (angle * 5 - spin * .22 - lateral / 900).clamp(-1, 1)
+        escape = _open_turn(x, distance, TURN_CLEARANCE)
+        throttle = torch.where(escape, 1., throttle)
+        steer = torch.where(escape, 0., steer)
     return torch.stack((throttle, steer), dim=-1)
 
 
@@ -47,6 +61,10 @@ class Driver(nn.Module):
                                  nn.Linear(128, 64), nn.SiLU(), nn.Linear(64, 2))
         self.pedals = None
         if precision:
+            # Two discrete motor choices calibrated by matched practice,
+            # independent of backpropagation. Zero disables each choice.
+            self.register_buffer("release_distance", torch.tensor(0.))
+            self.register_buffer("turn_clearance", torch.tensor(0.))
             # Learn the tiny corrections and a discrete decision to coast.
             # The decision is distinct from predicting a small throttle.
             self.pedals = nn.Sequential(nn.Linear(8, 64), nn.SiLU(),
@@ -72,7 +90,11 @@ class Driver(nn.Module):
             adjust, coast = self.pedals(fine).unbind(-1)
             throttle = throttle + adjust
             if not self.training:
-                throttle = torch.where(coast > 0., 0., throttle)
+                settle = _settle(distance, forward, lateral, self.release_distance)
+                throttle = torch.where((coast > 0.) | settle, 0., throttle)
+                escape = _open_turn(x, distance, self.turn_clearance)
+                throttle = torch.where(escape, 1., throttle)
+                steer = torch.where(escape, 0., steer)
         if not self.training:
             # A single neutral pedal region, independent of the target and
             # the scoring rule. Learn continuous values before quantization.
@@ -128,6 +150,12 @@ def learn(model, optimizer, visits, *, steps, batch_size, aim=65., preferred=Non
         indices = torch.randint(len(pool), (real,), device=device)
         states = torch.cat((pool[indices], scenarios(batch_size - real - paired, device)))
         target = instructor(states, aim, precision=model.pedals is not None)
+        if model.pedals is not None:
+            # Distill the release point earned on paired starts into the
+            # pedal head instead of teaching a conflicting last-moment tap.
+            distance = torch.linalg.vector_norm(states[:, :2], dim=1)
+            settle = _settle(distance, states[:, 2], states[:, 3], model.release_distance)
+            target[:, 0].masked_fill_(settle, 0.)
         if paired:
             winners = examples[torch.randint(len(examples), (paired,), device=device)]
             states = torch.cat((states, winners[:, :5]))

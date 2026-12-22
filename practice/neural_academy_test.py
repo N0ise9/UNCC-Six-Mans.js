@@ -208,6 +208,7 @@ class DrivingTests(unittest.TestCase):
         elapsed = 3 + np.array([-1, 0, 1, 2, 0, 0, 0, 0, 2])/15
         run = dict(elapsed=elapsed, durations=elapsed.copy(), deadlines=np.full(n, 3.2),
                    radius=2., errors=np.ones(n), stability=np.ones(n), efficiency=np.full(n, .8),
+                   holdBreaks=np.zeros(n, dtype=int),
                    groups={name: [3, 3] for name in GROUND.groups}, trace={})
         run["efficiency"][4] = .7
         run["stability"][5] = .9
@@ -243,13 +244,67 @@ class DrivingTests(unittest.TestCase):
     def test_late_stop_training_requires_a_matched_reference_success(self):
         batch = dict(radius=2, durations=np.array([np.inf, 2, np.inf, np.inf]),
                      proficient=np.array([False, True, False, False]),
+                     holdBreaks=np.array([1, 0, 0, 0]), holding=np.array([False, True, False, False, False]),
                      errors=np.array([1, 1, 22, 1]), owners=np.array([0, 0, 1, 2, 3]),
                      states=np.array([[8, 0, 100, 0, 0], [1, 0, 0, 0, 0], [40, 0, 10, 0, 0],
                                       [20, 0, 50, 0, 0], [40, 0, 50, 0, 0]]))
         example = dict(batch, durations=np.array([2, 2, 2, np.inf]), states=batch["states"].copy())
         example["states"][0, 2] = 60
         fixes = academy.braking_states(batch, example)
-        np.testing.assert_array_equal(fixes[:, 2], [100, 60])
+        np.testing.assert_array_equal(fixes[:, 2], [100, 0, 50, 60, 0, 50])
+
+    def test_first_hold_and_early_finish_beat_a_last_correction_to_dead_center(self):
+        stage = lesson(7)
+        tighten(stage, stage["needed"])
+        sample = dict(radius=2., proficient=np.array([True, True, False]), errors=np.array([1.8, 0., 0.]),
+                      pace=np.array([1., .8, 1.]), efficiency=np.ones(3), stability=np.ones(3),
+                      holdBreaks=np.array([0, 1, 0]))
+        reward = driving_rewards(GROUND, stage, sample)
+        self.assertGreater(reward.total[0], reward.total[1])
+        self.assertGreater(reward.components["precision"][1], reward.components["precision"][0])
+        np.testing.assert_allclose(reward.components["completion"], [.6, .6, 0])
+        np.testing.assert_allclose(reward.components["stability"], [.1, .05, 0])
+        self.assertLessEqual(reward.total[2], .03751)
+
+    def test_turn_escape_and_pedal_calibration_are_learned_and_saved(self):
+        states = torch.tensor([[25., 300., 610., 0., 2.2], [25., -300., 610., 0., -2.2],
+                               [1.65, 0., 0., 0., 0.], [1.65, 0., 32., 0., 0.],
+                               [300., 10., 610., 0., 2.2]])
+        labels = instructor(states, aim=.12, precision=True)
+        torch.testing.assert_close(labels[:2], torch.tensor([[1., 0.], [1., 0.]]))
+        model = Driver(precision=True).eval()
+        with torch.no_grad():
+            for param in model.parameters():
+                param.zero_()
+            model.net[-1].bias.copy_(torch.tensor([.25, .5]))
+        before = model(states)
+        self.assertEqual(before[2, 0], .25)
+        academy.tune_stop(model, 1)
+        self.assertEqual(model(states)[2, 0], 0)
+        torch.testing.assert_close(model(states)[:2], before[:2])
+        academy.tune_stop(model, 2)
+        fresh = Driver(precision=True).eval()
+        fresh.load_state_dict(model.state_dict())
+        torch.testing.assert_close(fresh(states)[:2], labels[:2])
+        torch.testing.assert_close(fresh(states)[3:], before[3:])
+        self.assertEqual(fresh(states)[2, 0], 0)
+
+    def test_practice_update_cannot_trade_away_passes_or_accuracy(self):
+        stage = lesson(7)
+        tighten(stage, stage["needed"])
+        def batch(count, broken=0, error=.6):
+            ok = np.arange(6) < count
+            return dict(total=6, passed=count, proficient=ok, holdBreaks=(np.arange(6)<broken).astype(int),
+                        holdTicks=120*ok, radius=2., errors=np.full(6,error), pace=np.full(6,.8),
+                        durations=np.where(ok,4.,np.inf), efficiency=np.ones(6), stability=np.ones(6),
+                        groups={key:[int(ok[i::3].sum()),2] for i,key in enumerate(GROUND.groups)},
+                        proficiency=dict.fromkeys(COMPONENTS,count))
+        incumbent = batch(5, 2)
+        self.assertTrue(academy.prefer_update(stage,batch(6,2,1.5),incumbent))
+        self.assertTrue(academy.prefer_update(stage,batch(5,1,1.5),incumbent))
+        self.assertFalse(academy.prefer_update(stage,batch(4,0,0.),incumbent))
+        self.assertFalse(academy.prefer_update(stage,batch(6,0,1.7),incumbent))
+        self.assertFalse(academy.prefer_update(stage,batch(5,3,0.),incumbent))
 
     def test_only_retired_random_cases_can_feed_the_next_update(self):
         data = []

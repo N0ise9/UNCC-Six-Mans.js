@@ -61,6 +61,8 @@ class AcademyDriveTests(unittest.TestCase):
         np.testing.assert_array_equal(result["states"], np.concatenate(observed))
         np.testing.assert_array_equal(result["actions"], np.concatenate(applied))
         np.testing.assert_array_equal(result["holding"], np.zeros(steps.sum(), dtype=bool))
+        np.testing.assert_array_equal(result["holdBreaks"], np.zeros(count))
+        np.testing.assert_array_equal(result["holdTicks"], np.zeros(count))
 
     def test_batch_shape_body_frame_balanced_courses_and_no_finished_padding(self):
         def policy(obs):
@@ -161,6 +163,9 @@ class AcademyDriveTests(unittest.TestCase):
         np.testing.assert_allclose(early["deadlines"], times - 1 / HZ)
         np.testing.assert_array_equal(early["elapsed"], early["deadlines"])
         np.testing.assert_array_equal(early["stability"], np.zeros(9))
+        np.testing.assert_array_equal(early["holdTicks"], np.full(9, HOLD_TICKS - TICKS))
+        self.assertTrue(np.issubdtype(early["holdTicks"].dtype, np.integer))
+        self.assertTrue(np.issubdtype(early["holdBreaks"].dtype, np.integer))
 
     def test_path_efficiency_only_rewards_car_motion_toward_each_active_target(self):
         result = run_batch(55, 1, driver, level=4, redirects=2, deadlines=[15], collect=True)
@@ -235,12 +240,22 @@ class AcademyDriveTests(unittest.TestCase):
         self.assertTrue(result["holding"][round(duration * HZ) - HOLD_TICKS // TICKS + 1])
         self.assertFalse(result["holding"][round(duration * HZ) - HOLD_TICKS // TICKS + 2])
         self.assertEqual(result["passed"], 1)
+        self.assertEqual(result["holdBreaks"][0], 1)
+        self.assertEqual(result["holdTicks"][0], HOLD_TICKS)
         self.assertGreater(result["durations"][0], duration)
         frames = np.asarray(result["trace"]["frames"])
         samples = HOLD_TICKS // TICKS + 1
         self.assertGreater(frames[-samples - 1, 5], MAX_SPEED)
         self.assertTrue(np.all(frames[-samples:, 5] <= MAX_SPEED))
         self.assertEqual(result["durations"][0], (len(frames) - 1) / HZ)
+        # The same interruption just before a deadline cannot retain credit
+        # for any valid physics ticks from the first hold.
+        step = 0
+        deadline = (round(duration * HZ) - HOLD_TICKS // TICKS + 2) / HZ
+        cutoff = run_batch(2, 1, interrupt, deadlines=[deadline])
+        self.assertEqual(cutoff["holdBreaks"][0], 1)
+        self.assertEqual(cutoff["holdTicks"][0], 0)
+        self.assertEqual(cutoff["passed"], 0)
 
     def test_transfer_shares_start_but_defeats_recorded_inputs(self):
         original = run_batch(55, 1, driver)["trace"]

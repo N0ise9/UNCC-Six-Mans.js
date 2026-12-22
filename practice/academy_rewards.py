@@ -60,8 +60,16 @@ def driving_rewards(skill, state, run):
     """Reward time relative to the same start's instructor, excluding the hold."""
     if run["radius"] != state["practiceRadius"]:
         raise ValueError("Practice tolerances changed before scoring")
-    return skill.rewards(state, completed=run["proficient"], error=run["errors"],
-                         speed=run["pace"], efficiency=run["efficiency"], stability=run["stability"])
+    result = skill.rewards(state, completed=run["proficient"], error=run["errors"],
+                           speed=run["pace"], efficiency=run["efficiency"], stability=run["stability"])
+    if state["level"] == len(skill.levels):
+        # The last fractions of a unit are worth less than getting the
+        # stop right the first time. No partial hold ever earns a bonus.
+        parts = result.components
+        parts["completion"] = .60 * run["proficient"]
+        parts["precision"] /= 6
+        parts["stability"] += .05 * (run["proficient"] & (run["holdBreaks"] == 0))
+    return result
 
 
 def preferred_actions(first, second, advantage):

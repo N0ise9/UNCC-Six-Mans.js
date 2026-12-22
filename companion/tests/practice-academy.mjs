@@ -107,6 +107,59 @@ test("only consistent practice reward measurements for this level and update rea
   assert.equal(read().academy.reward, undefined);
 });
 
+test("controlled stop rewards are exclusive to the final driving level and retain the legacy scale", t => {
+  const { save, read } = setup(t);
+  const curriculum = course(drivingLevels);
+  const reward = { profile: "controlled-stop", generation: 3, level: drivingLevels, passed: 9, attempts: 10,
+    mean: .83, slope: 2, completion: .54, precision: .03, speed: .1, efficiency: .08, stability: .08,
+    comparisons: 10, improved: 4 };
+  save({ curriculum, reward: { ...reward, weights: "private" } });
+  assert.deepEqual(read().academy.reward, reward);
+  for (const change of [{ profile: "unknown" }, { profile: undefined }, { stability: .091, mean: .841 },
+    { completion: .53, mean: .82 }, { precision: .047, mean: .847 }]) {
+    save({ curriculum, reward: { ...reward, ...change } });
+    assert.equal(read().academy.reward, undefined);
+  }
+  const missed = { ...reward, passed: 0, mean: .0375, completion: 0, precision: .0125,
+    speed: 0, efficiency: .025, stability: 0 };
+  save({ curriculum, reward: missed });
+  assert.deepEqual(read().academy.reward, missed);
+  save({ curriculum, reward: { ...missed, precision: .013, mean: .038 } });
+  assert.equal(read().academy.reward, undefined);
+  save({ curriculum: course(6), reward: { ...reward, level: 6 } });
+  assert.equal(read().academy.reward, undefined);
+  save({ curriculum: { ...curriculum, levels: 8 }, reward });
+  assert.equal(read().academy.reward, undefined);
+  const suite = roadmap(1);
+  save({ suite, skill: suite.lessons[1].name, curriculum, reward });
+  assert.equal(read().academy.reward, undefined);
+  const legacy = { ...reward, completion: .36, precision: .14, stability: .04, mean: .72 };
+  delete legacy.profile;
+  save({ curriculum, reward: legacy });
+  assert.deepEqual(read().academy.reward, legacy);
+});
+
+test("the dashboard counts interrupted and incomplete driving holds only within their measured populations", t => {
+  const { save, read, score } = setup(t);
+  for (const holdRestarts of [0, 3, 6]) {
+    const current = { ...score, insideLate: 1, shortHolds: 1, holdRestarts };
+    save({ current });
+    assert.deepEqual(read().academy.current, current);
+  }
+  for (const invalid of [-1, .5, "private", null, 7]) {
+    save({ current: { ...score, insideLate: 1, holdRestarts: invalid, shortHolds: invalid } });
+    assert.deepEqual(read().academy.current, { ...score, insideLate: 1 });
+  }
+  save({ current: { ...score, insideLate: 1, shortHolds: 2 } });
+  assert.deepEqual(read().academy.current, { ...score, insideLate: 1 });
+  save({ current: { ...score, insideLate: 2, shortHolds: 1 } });
+  assert.deepEqual(read().academy.current, score);
+  const suite = roadmap(1);
+  const mechanic = { ...score, groups: { standard: [2, 2], varied: [2, 2], pressure: [1, 2] }, insideLate: 1 };
+  save({ suite, skill: suite.lessons[1].name, current: { ...mechanic, holdRestarts: 2, shortHolds: 1 } });
+  assert.deepEqual(read().academy.current, mechanic);
+});
+
 test("the academy dashboard follows only a current trainer, independent of legacy status and PIDs", t => {
   const { folder, save, read, score, live } = setup(t);
   fs.writeFileSync(path.join(folder, "training.paused"), "");

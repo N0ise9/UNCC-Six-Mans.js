@@ -126,6 +126,7 @@ class _Attempt:
 
     def open(self, config):
         x, y, yaw, forward, lateral, spin = self.spawn
+        self.hold_breaks = 0
         self.arena = rs.Arena(rs.GameMode.SOCCAR, config=config)
         self.arena.set_car_ball_collision(False)
         self.arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 4700, rs.RLConst.BALL_REST_Z)))
@@ -187,6 +188,7 @@ class _Attempt:
             state = self.car.get_state()
             speed = hypot(*state.vel.as_tuple())
             if not self.qualifies(state, speed):
+                self.hold_breaks += 1
                 self.hold = None
                 if tick + 1 < TICKS:
                     self.arena.step(TICKS - tick - 1)
@@ -268,8 +270,10 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     Elapsed and deadlines are finite seconds on the controller clock. Efficiency
     is net progress toward the active target over the sampled ground path.
     Stability measures unused speed margin during the final uninterrupted
-    hold, or zero for a failure. Collected actions and pre-action holding flags
-    are aligned with the states and owners, without padding finished attempts.
+    hold, or zero for a failure. holdBreaks counts failed holds and holdTicks
+    reports the current uninterrupted streak at the deadline or completion.
+    Collected actions and pre-action holding flags are aligned with the
+    states and owners, without padding finished attempts.
     """
     if type(count) is not int or count < 1:
         raise ValueError("Driving requires at least one attempt")
@@ -391,6 +395,8 @@ def simulate(attempts, sample, policy, collect):
         "passed": sum(run.passed for run in attempts), "total": count, "groups": groups,
         "trace": trace, "durations": durations, "errors": errors,
         "deadlines": limits, "elapsed": elapsed,
+        "holdBreaks": np.array([run.hold_breaks for run in attempts], dtype=np.int32),
+        "holdTicks": np.array([run.hold or 0 for run in attempts], dtype=np.int32),
         "arrival": np.array([run.arrival if run.arrival is not None else np.inf for run in attempts]),
         "efficiency": np.array([run.efficiency() for run in attempts]),
         "stability": np.array([max(0., 1 - run.hold_speed / HOLD_TICKS / max_speed)
