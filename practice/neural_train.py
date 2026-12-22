@@ -637,6 +637,20 @@ def training_workers(home, device, override=None):
     return count
 
 
+def start_experiment(home):
+    """Run a separately checkpointed CPU experiment only on opted-in machines."""
+    folder = home / "neural" / "experiments" / "routes-v1"
+    if not (folder / "enabled").is_file() or not (home / "neural" / "training.pt").is_file():
+        return None
+    try:
+        child = Path(__file__).with_name("neural_experiment.py")
+        return subprocess.Popen([sys.executable, "-u", "-B", str(child), "--parent", str(os.getpid())],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as error:
+        print(f"Navigation experiment unavailable ({type(error).__name__}).", flush=True)
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--watch", action="store_true", help="Keep learning and evaluating independently.")
@@ -700,6 +714,7 @@ def main():
         # rebuilds can run independently while the previous tables stay valid.
         trainer.data.background = args.watch
         evaluator, retry = None, 0
+        experiment = start_experiment(HOME) if args.watch else None
         try:
             while not stopped():
                 if args.watch and (evaluator is None or evaluator.poll() is not None) and monotonic() >= retry:
@@ -724,6 +739,11 @@ def main():
                 trainer.library.close()
             trainer.rollouts.close()
             trainer.examples.save(force=True)
+            if experiment and experiment.poll() is None and stopped():
+                try:
+                    experiment.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    print("Navigation experiment is finishing its update.", flush=True)
             if evaluator and evaluator.poll() is None and stopped():
                 try:
                     evaluator.wait(timeout=12)

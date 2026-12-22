@@ -160,9 +160,10 @@ def _controls(command):
 
 class History:
     """One car's causal context. Record only actions from completed decisions."""
-    __slots__ = ("frames", "jump", "fresh", "objective", "match")
+    __slots__ = ("frames", "jump", "fresh", "objective", "match", "routes")
 
-    def __init__(self, objective=None, match=None):
+    def __init__(self, objective=None, match=None, *, routes=False):
+        self.routes = routes
         self.objective = OBJECTIVES[objective] if objective else ()
         self.match = match if match is not None else Memory()
         self.match.clear_play()
@@ -185,7 +186,7 @@ class History:
         self.fresh = not frames
         if self.fresh:
             self.jump = 0.
-            result = observe(frame)
+            result = observe(frame, routes=self.routes)
         else:
             while now - frames[0].time > _HORIZON + 1e-6:
                 frames.popleft()
@@ -195,7 +196,7 @@ class History:
             held = inputs[5]
             elapsed = abs(self.jump) if self.jump * held > 0 else 0.
             self.jump = held * min(_HORIZON, elapsed + (now - last.time))
-            result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON))
+            result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON), routes=self.routes)
         for index in self.objective:
             result[index] = 1.
         result[V5_WIDTH:V6_WIDTH] = self.match.observe(frame)
@@ -203,7 +204,7 @@ class History:
         return result
 
 
-def observe(frame: Frame, *, past=None, controls=None):
+def observe(frame: Frame, *, past=None, controls=None, routes=False):
     me = frame.me
     d = me.direction
 
@@ -275,7 +276,7 @@ def observe(frame: Frame, *, past=None, controls=None):
         data.extend(change(me.vel, past.me.vel, 4600))
         data.extend(progress)
     data.extend((0.,) * (V6_WIDTH - V4_WIDTH))
-    data.extend(positioning(frame, pads))
+    data.extend(positioning(frame, pads, routes=routes))
     return np.asarray(data, dtype=np.float32)
 
 

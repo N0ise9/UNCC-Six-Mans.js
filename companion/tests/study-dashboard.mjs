@@ -42,6 +42,8 @@ function fixture(before, after, fastRevision) {
     after: {drills:128, scored:15, conceded:6, with_touch:96},
   };
   const legacy = revision < 6;
+  const routeResult = { iteration: 0, games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 1, goalsAgainst: 6,
+    shots: 2, touches: 31, speed: 1150, emptyRate: .42, small: 15, large: 3 };
   const outcomes = { scored: 1, saved: 1, received: 0, retained: 0, recovered: 0, conceded: 0,
     neutral: 0, danger: 0, interrupted: 1, turnover: 1 };
   const panel = generation => ({ generation, rows: [1, 2, 3].flatMap(size =>
@@ -153,6 +155,16 @@ function fixture(before, after, fastRevision) {
             ...(revision === 16 && { focus: { gameplay: false, matches: 4, situations: 4,
               drills: 4, replayStarts: 0, fallbackStarts: 0 } }),
             ...(revision === 14 && { sparring: { enabled: false, failures: 2, rows: [] } }),
+            ...([13, 17, 18, 19].includes(revision) && { experiment: {
+              phase: revision === 13 ? "warming" : revision === 19 ? "testing" : "learning",
+              active: revision !== 18, updated: at + revision * 30000, baseGeneration: 9, updates: 8, decisions: 960,
+              levels: [2, 1, 5], refuel: { attempts: 10, verified: 5, big: 3, used: 68 },
+              baseline: revision === 13 ? null : routeResult,
+              ...(revision === 17 && { fresh: { baseline: routeResult, initial: routeResult,
+                candidate: { ...routeResult, iteration: 6, wins: 1, losses: 2, goalsFor: 2, goalsAgainst: 5 } } }),
+              candidate: [17, 18].includes(revision) ? { ...routeResult, iteration: 6, wins: 1, losses: 2,
+                goalsFor: 3, goalsAgainst: 4, shots: 5, touches: 40, speed: 1290, emptyRate: .25, small: 28, large: 5 } : null,
+            } }),
             ...(revision === 17 && { network: { generation: 16, decisions: 96, updates: 29, workerMatches: 95, driverMatches: 96,
               units: 128, varying: 126, changed: { trunk: true, context: false, actor: true, value: true, future: true } } }),
             ...(revision === 17 && { positioning: { reads: 130, redirects: 9, conceded: 21, retried: 12,
@@ -688,6 +700,8 @@ async function verify(firstVisit) {
       window.fastRevision = 13;
       await until(() => byId("aiNeuralHandoff").textContent.includes("Waiting for neural inputs"), "No handoff during replay");
       check(visible("aiExhibition") && roster.querySelectorAll(".row").length === 6, "Replay cleared assignments");
+      check(!byId("aiQuality").hidden && byId("aiQualityGrid").textContent.includes("No completed baseline test yet.") &&
+        !byId("aiQualityGrid").querySelector("table"), "An isolated experiment needs no other quality data or invented results");
       window.fastRevision = 14;
       await until(() => !visible("aiExhibition") && !roster.children.length, "Stale exhibition after normal play resumed");
       check(!byId("aiQuality").hidden && byId("aiQualityGrid").textContent.includes("Nexto practice is off") &&
@@ -796,6 +810,8 @@ async function verify(firstVisit) {
       const transfer = mode => qualityCard("Using skills in open play · " + mode);
       const paired = mode => qualityCard("Same drills with and without cues · " + mode);
       const sparring = mode => qualityCard("Practice against Nexto · " + mode);
+      const experiment = () => qualityCard("Boost route experiment");
+      check(!experiment(), "A 3v3 experiment appeared in 2v2 results");
       check(sparring("2v2").includes("Completed4Wins / draws / losses1 / 1 / 2Goals for / against5 / 12") &&
         sparring("2v2").includes("Advanced / tried8 / 20Goals for / against2 / 4Held / retried4 / 7") &&
         !updated.includes("High saves") && !updated.includes("Ground races and boost") && !updated.includes("Team positioning"),
@@ -835,6 +851,17 @@ async function verify(firstVisit) {
       check(focused("1v1").includes("Created a goal1 / 1010%") && !focused("1v1").includes("Pass received"),
         "Duel attacks included team passes or another mode's goals");
       change("aiQualityMode", "3");
+      check(experiment().includes("Fresh starts · 4 games per version") &&
+        experiment().includes("Routes only0 / 1 / 31 / 631Trained1 / 1 / 22 / 531"),
+        "Fresh starts must compare the trained driver with the same route choices before training");
+      check(experiment().includes("Diagnostic only. This experiment never promotes a model or changes the live driver.") &&
+        experiment().includes("45-second 3v3 games against full-strength Nexto") && experiment().includes("LAN kickoff rules") &&
+        experiment().includes("3v3 · 4 gamesBaselineCandidateIteration06") &&
+        experiment().includes("Wins / draws / losses0 / 1 / 31 / 1 / 2Goals for / against1 / 63 / 4") &&
+        experiment().includes("Estimated shots25Open-play touches3140") && experiment().includes("Under 1 boost42%25%") &&
+        experiment().includes("Mean speed (units/s)" + (1150).toLocaleString() + (1290).toLocaleString()) &&
+        experiment().includes("Small / large pickups15 / 328 / 5") && !experiment().includes("Verified routes"),
+        "The matched 3v3 comparison lost diagnostic scope or mixed test results with training");
       check(focused("3v3").includes("Created a shot on target6 / 3020%"), "Lost the 3v3 shot rate");
       check(paired("3v3").includes("Total30 / 6036 / 6018 / 60"), "3v3 results retained another mode");
       check(teamwork().includes("Safe pass available—Created by teammate—Tried a pass4Pass completed2 / 4") &&
@@ -845,6 +872,10 @@ async function verify(firstVisit) {
       const positioning = qualityCard("Team positioning · All modes");
       const network = qualityCard("Network checks · Gen 16");
       const mechanics = () => qualityCard("Mechanics and retries · All modes");
+      check(experiment().includes("Learning") && experiment().includes("Base modelGen 9") &&
+        experiment().includes("8 iterations · 960 decisions") && experiment().includes("1v1 · 2 / 2v2 · 1 / 3v3 · 5") &&
+        experiment().includes("Verified routes / attempts5 / 10Verified with a large pad3Training uses68"),
+        "Missing experiment training counts or opponent levels");
       const combined = focused("All modes");
       check(combined.includes("since attack tracking began, through Gen 17. Approval tests are separate.") &&
         combined.includes("Completed attacks60Replay / generated setups23 / 37") &&
@@ -888,17 +919,22 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 18;
       await until(() => byId("aiPracticeFocus").textContent.includes("Gameplay — · 0 decisions"), "Empty mix invented a share");
+      check(experiment().includes("Offline") && experiment().includes("Iteration06") &&
+        byId("aiNeuralStatus").textContent.includes("Learning"), "Stale experiment affected the main trainer or lost its last test");
       check(visible("aiQuality") && mechanics().includes("Recovery0——") && mechanics().includes("Retries without conceding—"),
         "Empty schedule dropped training quality or invented a success rate");
       check(focused("All modes").includes("Completed attacks0") && focused("All modes").includes("Created a goal——"),
         "Empty gameplay reported an attack conversion rate");
       window.fastRevision = 19;
       await until(() => byId("aiPracticeFocus").textContent.includes("Gameplay 85%"), "Unused retries lost from gameplay");
+      check(experiment().includes("Testing") && experiment().includes("Iteration0—") &&
+        experiment().includes("No completed candidate test yet."), "Pending experiment retained the previous candidate");
       check(byId("aiPracticeFocus").textContent.includes("Loss retries 0% · 0 decisions · target 5%") &&
         mechanics().includes("Retries without conceding—"), "Unused retry budget counted as retry attempts");
       layout();
       window.fastRevision = 20;
       await until(() => !visible("aiPracticeFocus"), "Old report retained the last decision mix");
+      check(!experiment(), "Removed experiment persisted in the quality panel");
       check(!mechanics() && !quality.textContent.includes("Focused attacks"), "Old report retained newer gameplay results");
       auto.click();
       document.querySelector('a[href="#overview"]').click();

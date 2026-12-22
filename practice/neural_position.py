@@ -31,7 +31,7 @@ def _clip(x):
     return max(-1., min(1., x))
 
 
-def positioning(frame, pads):
+def positioning(frame, pads, *, routes=False):
     """Compare the intercept, off-ball assignment and costs of two boost detours.
 
     Every direction uses the car's own nose. A turn that is already in
@@ -77,11 +77,21 @@ def positioning(frame, pads):
     result.append(guarding)
     end = lane or own.point
     direct = hypot(end[0]-x, end[1]-y)
+    choice = None
+    if routes:
+        # The experimental policy still gets the nearest two pads in the
+        # base observation. These slots describe options along its route.
+        from neural_routes import plan, route_pads
+        pads = route_pads(frame, end)
+        choice = plan(frame, role, end, guarding=guarding, pads=pads)
     for pad in pads:
         if pad is None:
             result.extend((0.,)*6)
             continue
         via = hypot(pad[0]-x, pad[1]-y) + hypot(end[0]-pad[0], end[1]-pad[1])
         result.extend(route(pad)[:4])
-        result.extend((_clip((via-direct)/1100), pad[3] <= 0))
+        # A signed flag distinguishes the viable detour from an ordinary
+        # available pad. Only experimental checkpoints use negative values.
+        chosen = choice is not None and choice.pad == pad
+        result.extend((_clip((via-direct)/1100), -1. if chosen else pad[3] <= 0))
     return result

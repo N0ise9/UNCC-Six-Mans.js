@@ -96,7 +96,7 @@ class Sparring:
             return actions
         return field.rivals(frames, field.first)
 
-    def finish(self, field):
+    def finish(self, field, *, handicapped=False):
         """One independent score per completed fixture. Never count a training draw as a save."""
         if self.rival is None:
             return
@@ -108,10 +108,11 @@ class Sparring:
             field.stats[prefix + "goalsFor"] += scored
             field.stats[prefix + "goalsAgainst"] += allowed
             return
-        field.stats[prefix + "starts"] += 1
-        field.stats[prefix + "forwards"] += int(scored > 0 or "advanced" in field.attack.stages)
-        field.stats[prefix + "scored"] += int(scored > 0)
-        field.stats[prefix + "conceded"] += int(allowed > 0)
+        if not handicapped:
+            field.stats[prefix + "starts"] += 1
+            field.stats[prefix + "forwards"] += int(scored > 0 or "advanced" in field.attack.stages)
+            field.stats[prefix + "scored"] += int(scored > 0)
+            field.stats[prefix + "conceded"] += int(allowed > 0)
         if self.retry:
             field.stats[prefix + "retries"] += 1
             field.stats[prefix + "held"] += int(not allowed)

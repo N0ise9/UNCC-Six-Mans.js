@@ -15,7 +15,15 @@ from neural_sequences import reinforce
 from neural_transfer import recover, reinforce_entry
 
 
-def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
+DEFAULT_TRACE_DECAY = .96
+
+
+def _check_trace_decay(decay):
+    if not 0 <= decay <= 1:
+        raise ValueError("GAE trace decay must be in [0, 1]")
+
+
+def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=DEFAULT_TRACE_DECAY):
     """Carry credit across rollout boundaries via the critic, never across resets."""
     trace = np.zeros_like(bootstrap)
     result = np.empty_like(rewards)
@@ -27,7 +35,7 @@ def advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
     return result
 
 
-def device_advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=.96):
+def device_advantages(rewards, values, terminals, bootstrap, gamma=GAMMA, decay=DEFAULT_TRACE_DECAY):
     """Parallel backward credit scan over time, independently for every seat."""
     live = (~terminals).to(values.dtype) * gamma
     following = torch.cat((values[1:], bootstrap.unsqueeze(0)))
@@ -77,7 +85,8 @@ class Experience(_Sampling):
     temperature: np.ndarray | None = None
 
     @torch.no_grad()
-    def targets(self, agent, x, actions):
+    def targets(self, agent, x, actions, *, trace_decay=DEFAULT_TRACE_DECAY):
+        _check_trace_decay(trace_decay)
         # Workers save the exact, already tempered sampling logits. Do not
         # reconstruct them with a CUDA forward pass or divide a second time.
         logits = torch.as_tensor(self.logits, device=x.device)
@@ -90,14 +99,17 @@ class Experience(_Sampling):
         seats = len(last)
         rewards = torch.as_tensor(self.rewards, device=x.device).view(-1, seats)
         done = torch.as_tensor(self.terminals, device=x.device).view_as(rewards)
-        adv = device_advantages(rewards, values[:-seats].view_as(rewards), done, values[-seats:]).flatten()
+        adv = device_advantages(rewards, values[:-seats].view_as(rewards), done, values[-seats:],
+                                decay=trace_decay).flatten()
         std, mean = torch.std_mean(adv, correction=0)
         return old, adv + values[:-seats], (adv - mean) / (std + 1e-6)
 
 
 @torch.inference_mode()
-def collect(agent, arenas, horizon, reset, check, noise=None, *, match_temperature=1.):
-    """One immutable policy for the entire rollout, including all parallel fields."""
+def collect(agent, arenas, horizon, reset, check, noise=None, *, match_temperature=1.,
+            trace_decay=DEFAULT_TRACE_DECAY):
+    """Sample one immutable policy. Batched workers defer GAE to learn()."""
+    _check_trace_decay(trace_decay)
     history = []
     seats = sum(arena.learner_count for arena in arenas)
     if not 0 < match_temperature <= 1:
@@ -170,7 +182,7 @@ def collect(agent, arenas, horizon, reset, check, noise=None, *, match_temperatu
     states, actions, logp, values, rewards, done, teacher = map(np.concatenate, zip(*history))
     shape = (horizon, seats)
     adv = advantages(rewards.astype(np.float32).reshape(shape), values.reshape(shape),
-                     done.astype(np.float32).reshape(shape), bootstrap.numpy()).flatten()
+                     done.astype(np.float32).reshape(shape), bootstrap.numpy(), decay=trace_decay).flatten()
     return Rollout(states, actions, logp, adv + values, adv, teacher, temperature)
 
 
@@ -424,13 +436,15 @@ class CudaGradients(_GradientGraph):
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
           practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None,
-          repairs=None, lessons=None, actor=None, gameplay=False):
+          repairs=None, lessons=None, actor=None, gameplay=False, *, trace_decay=DEFAULT_TRACE_DECAY):
+    """Use the same trace decay as collect() for any deferred targets."""
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     temperature = torch.as_tensor(rollout.temperature, device=device)
     if isinstance(rollout, Experience):
-        old, returns, adv = rollout.targets(agent, x, action)
+        old, returns, adv = rollout.targets(agent, x, action, trace_decay=trace_decay)
     else:
+        _check_trace_decay(trace_decay)
         old, returns, adv = (torch.as_tensor(a, device=device) for a in
                              (rollout.old_logp, rollout.returns, rollout.advantage))
     steps = imitated = 0

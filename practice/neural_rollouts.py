@@ -14,7 +14,7 @@ import torch
 from neural_features import INPUTS
 from neural_model import Agent, NeuralTeam
 from neural_play import Arena
-from neural_ppo import Experience, Rollout, collect, combine
+from neural_ppo import DEFAULT_TRACE_DECAY, Experience, Rollout, collect, combine
 
 
 def worker_limit(device, requested=None):
@@ -229,7 +229,10 @@ class Fields:
             self.teacher, pool = context
             # A game can outlive a trainer snapshot. Every opponent keeps
             # its own frozen weights, including across pool refreshes.
-            self.opponents = [partial(NeuralTeam, restore(deepcopy(actor), weights)) for weights in pool]
+            # Experimental learners can have extra layers. Keep the frozen
+            # opponents on their original observation and policy format.
+            base = Agent() if getattr(actor, "uses_routes", False) else actor
+            self.opponents = [partial(NeuralTeam, restore(deepcopy(base), weights)) for weights in pool]
         if scenes is not None:
             self.scenes = scenes
 
@@ -241,7 +244,8 @@ class Fields:
             if arena.frame is None:
                 reset(arena)
         batch = collect(actor, self.arenas, horizon, reset, check, noise,
-                        match_temperature=levels.get("match_temperature", 1.))
+                        match_temperature=levels.get("match_temperature", 1.),
+                        trace_decay=levels.get("trace_decay", DEFAULT_TRACE_DECAY))
         counts = Counter()
         for arena in self.arenas:
             counts.update(arena.stats)

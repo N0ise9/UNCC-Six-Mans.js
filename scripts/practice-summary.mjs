@@ -607,6 +607,42 @@ function paceReport(data) {
   return { pursuit, refuel };
 }
 
+function routeResult(row) {
+  if (row === null) return null; // The test hasn't finished yet.
+  const totals = qualityTotals(row, ["iteration", "games", ...matchCounters, "shots", "touches", "small", "large"]);
+  // The probe plays every start on both sides.
+  if (!totals || !totals.games || totals.games % 2 || totals.wins + totals.draws + totals.losses !== totals.games ||
+      totals.goalsFor < totals.wins || totals.goalsAgainst < totals.losses ||
+      !Number.isFinite(row.speed) || row.speed < 0 || row.speed > 2300 ||
+      !Number.isFinite(row.emptyRate) || row.emptyRate < 0 || row.emptyRate > 1) return;
+  return { ...totals, speed: row.speed, emptyRate: row.emptyRate };
+}
+
+function routeExperiment(data) {
+  const { pid, updated, phase, levels } = data;
+  const totals = qualityTotals(data, ["baseGeneration", "updates", "decisions"]);
+  const refuel = qualityTotals(data.refuel, ["attempts", "verified", "big", "used"]);
+  if (!valid(pid) || !pid || !valid(updated) || !updated || !Number.isFinite(new Date(updated).getTime()) ||
+      !["warming", "learning", "testing", "paused", "error"].includes(phase) || !totals ||
+      !refuel || refuel.verified > refuel.attempts || refuel.big > refuel.verified || (refuel.used && !refuel.verified) ||
+      !Array.isArray(levels) || levels.length !== sizes.length ||
+      !levels.every(level => valid(level) && level >= 1 && level <= 5)) return null;
+  const baseline = routeResult(data.baseline), candidate = routeResult(data.candidate);
+  if (baseline === undefined || candidate === undefined || (baseline && baseline.iteration !== 0) ||
+      (candidate && (candidate.games !== baseline?.games || !candidate.iteration || candidate.iteration > totals.updates)))
+    return null;
+  const metrics = { updated, phase, ...totals, refuel, levels, baseline, candidate };
+  if (data.fresh != null) {
+    const base = routeResult(data.fresh.baseline), initial = routeResult(data.fresh.initial),
+      learned = routeResult(data.fresh.candidate);
+    if (candidate && base && initial && learned && !base.iteration && !initial.iteration &&
+        learned.iteration === candidate.iteration && base.games === candidate.games &&
+        initial.games === base.games && learned.games === base.games)
+      metrics.fresh = { baseline: base, initial, candidate: learned };
+  }
+  return { pid, metrics };
+}
+
 function sparringReport(data) {
   if (!record(data) || typeof data.enabled !== "boolean" || !valid(data.failures) || !Array.isArray(data.rows))
     return null;
@@ -947,6 +983,12 @@ export function practiceReader(studyRoot, alive) {
     const replay = archived ? null : read("replays", replaySnapshot);
     const progress = archived ? null : read("batch", batch);
     if (trainer) {
+      const experiment = read("neural/experiments/routes-v1/status", routeExperiment);
+      if (experiment) {
+        // A matched test can take a minute. Recheck freshness even when the file is cached.
+        const age = Date.now() - experiment.metrics.updated;
+        trainer.experiment = { ...experiment.metrics, active: age >= -500 && age < 120_000 && alive(experiment.pid) };
+      }
       const completed = read("neural/last-result", previousAssessment);
       if (completed && completed.generation <= trainer.generation) {
         const { skills, ...previous } = completed;

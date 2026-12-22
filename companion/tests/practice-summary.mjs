@@ -103,6 +103,65 @@ test("neural reports project only counters and track the trainer independently o
   assert.equal(load().neural, null);
 });
 
+test("the isolated route experiment publishes only matched totals and tracks its own heartbeat", (t) => {
+  const { root, folder, write, read } = setup(t);
+  const name = "neural/experiments/routes-v1/status.json";
+  fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+  const result = { iteration: 0, games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 1, goalsAgainst: 7,
+    shots: 3, touches: 38, speed: 1202.5, emptyRate: 0.32, small: 10, large: 2 };
+  const report = { phase: "learning", updated: Date.now(), baseGeneration: 10, decisions: 900, updates: 7,
+    refuel: { attempts: 13, verified: 5, big: 2, used: 64 }, levels: [1, 5, 2],
+    baseline: result, candidate: { ...result, iteration: 6, wins: 1, losses: 2, emptyRate: 0.21 } };
+  let running = true;
+  const load = practiceReader(root, pid => pid === 23 || (running && pid === process.pid));
+  const save = change => write(name, { version: 1, pid: process.pid, ...report, ...change });
+  save({ private: "secret", refuel: { ...report.refuel, private: true },
+    baseline: { ...result, weights: "secret" }, candidate: { ...report.candidate, path: "secret" } });
+  assert.equal(load().neural, null);
+  write("neural/status.json", { version: 1, pid: 23, ...neuralReport, neuralOnly: true });
+  const trainer = { ...neuralReport, neuralOnly: true, active: true };
+  assert.deepEqual(load().neural, { ...trainer, experiment: { ...report, active: true } });
+  const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
+  watcher.publish(true);
+  assert.deepEqual(read().neural.experiment, { ...report, active: true });
+  const fresh = { baseline: result, initial: result, candidate: report.candidate };
+  save({ fresh: { ...fresh, seed: 127, initial: { ...result, private: true } } });
+  assert.deepEqual(load().neural.experiment.fresh, fresh);
+  for (const change of [{ baseline: null }, { initial: report.candidate },
+    { candidate: { ...report.candidate, iteration: 3 } }, { initial: { ...result, games: 6, draws: 3 } }]) {
+    save({ fresh: { ...fresh, ...change } });
+    assert.deepEqual(load().neural.experiment, { ...report, active: true });
+  }
+  save({});
+  running = false;
+  assert.deepEqual(load().neural, { ...trainer, experiment: { ...report, active: false } });
+  running = true;
+  const now = t.mock.method(Date, "now", () => report.updated + 90_000);
+  assert.equal(load().neural.experiment.active, true);
+  now.mock.mockImplementation(() => report.updated + 120_000);
+  assert.equal(load().neural.experiment.active, false);
+  now.mock.restore();
+  for (const phase of ["warming", "testing", "paused", "error"]) {
+    const change = { phase, baseline: phase === "warming" ? null : result, candidate: null };
+    save(change);
+    assert.deepEqual(load().neural.experiment, { ...report, ...change, active: true });
+  }
+  for (const change of [
+    { version: 2 }, { pid: 0 }, { updated: -1 }, { phase: "unknown" }, { updates: -1 }, { decisions: 0.5 },
+    { levels: [1, 3] }, { levels: [1, 0, 3] }, { levels: [1, 3, 6] }, { levels: ["1", 2, 3] },
+    { refuel: { ...report.refuel, big: 6 } }, { refuel: { ...report.refuel, verified: 14 } },
+    { baseline: null }, { baseline: { ...result, iteration: 1 } }, { candidate: undefined },
+    { baseline: { ...result, games: 3, draws: 0 }, candidate: null },
+    ...[{ iteration: 8 }, { speed: -1 }, { speed: 2301 }, { wins: 3 }, { goalsAgainst: 1 }, { emptyRate: 1.1 },
+      { emptyRate: "0.5" }, { small: -1 }, { games: 6, draws: 3 }].map(patch => ({ candidate: { ...report.candidate, ...patch } })),
+  ]) {
+    save(change);
+    assert.deepEqual(practiceReader(root, () => true)().neural, trainer, JSON.stringify(change));
+  }
+  fs.unlinkSync(path.join(folder, name));
+  assert.deepEqual(load().neural, trainer);
+});
+
 test("neural replay passes keep only aggregate training and evaluation counters", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

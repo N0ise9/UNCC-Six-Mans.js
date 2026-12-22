@@ -17,8 +17,9 @@ from neural_save_lessons import SaveLessons
 
 
 class MatchLessons:
-    def __init__(self, *, gameplay=False, finishing=False):
+    def __init__(self, *, gameplay=False, finishing=False, routes=False):
         self.gameplay = gameplay
+        self.routes = routes
         self.finishing = FinishingExamples() if finishing else None
         self.air = AirLessons()
         self.loft = HighAir()
@@ -99,6 +100,8 @@ class MatchLessons:
                        ("branch", 4, self.branches(4 * batches, rng, actor)))
             if self.finishing is not None:
                 sources += (("attack", 6, self.finishing.sample(6 * batches, rng, actor)),)
+            if self.routes:
+                sources += (("refuel", 6, self.refuel.sample(6 * batches, rng)),)
             return sources
         keep = self.rehearsal(4 * batches, rng)
         # A faster return is only useful if we still defend. Pair new

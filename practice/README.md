@@ -209,6 +209,23 @@ Training revision 23 adds two kinds of feedback. The live driver continues to ma
 
 In **Practice AI → Training quality → All modes**, the first-try rate measures Norm's own boost routes. Verified corrections count successful teaching examples. Frames count the decisions they supplied, and uses include repeat samples. The trainer keeps at most 160 race corrections and 128 boost routes in memory. Each source needs eight verified examples and eight successful low saves before it can join the training batches. The trainer mixes in those saves to rehearse defense. The pools refill after a restart. Cumulative counts persist with the checkpoint. These lessons leave match scores, rewards and approval tests unchanged.
 
+### Boost route experiment
+
+Open **Practice AI → Training quality → Boost route experiment**. Choose all modes for practice totals or 3v3 for the match comparison. This learner runs offline. It has no path to approval, the exhibition list or LAN. Its iteration count starts at zero when the original playing model is frozen.
+
+The experiment uses one low-priority CPU process with one Torch thread. Three fields play full matches and three play shorter situations, with one of each for 1v1, 2v2 and 3v3. Each update covers 1,536 player decisions. The learner reads the existing replay sample and training scenes. It uses no extra replay importer. A longer advantage trace gives decisions about 2.4 seconds of direct reward half-life at 15 Hz, compared with about one second in the regular trainer. Credit stops at play boundaries.
+
+The learner still sees the nearest small and large pads. It also checks available routes to intercept or support, including pad respawn times, turning room, crossing traffic, teammates and threats to goal. A trainable layer adjusts the initial steering, acceleration, jump, boost and slide preferences on eligible ground runs. The controller samples its own actions. Four extra practice draws per update can supply up to six refueling examples per minibatch. The instructor must earn the pickup and return to support from a start the learner missed and a coasting car could not solve. Training uses count repeated examples.
+
+In fresh short plays against Nexto, each mode starts with an opponent that holds each move for nine decisions. Harder levels hold moves for five, three, two and finally one decision. Across 24 plays, at least two goals created by Norm and at least as many as conceded earn the next level. Conceding four more than Norm created drops one level. Rematches, full-length games and benchmarks always use full-strength Nexto when facing it.
+
+* **Fixed starts** compare the original model with the experiment over eight 45-second 3v3 games against full-strength Nexto. The four starts cover kickoff, midfield, attack and defense on both colors. Norm uses the LAN kickoff rule. The first test runs at iteration 12.
+* **Fresh starts** begin at iteration 70. New starts are shared across the original model, the original with the new route preferences and the trained version. Both tests repeat every 250 iterations. Compare wins and goals first. Extra touches and faster driving can come at the cost of defense. These short tests never supply training examples.
+
+The local folder is `neural/experiments/routes-v1` under the AI data folder. An empty `enabled` file opts in on the next training start with a saved main checkpoint and a verified Nexto installation. The experiment follows dashboard training stops and resumes on the next start. Remove only `enabled` to stop the experiment independently. A restart preserves the model, optimizer, counters and opponent levels. In-progress games, partial 24-play windows and short-lived lesson buffers start over.
+
+`baseline.pt` freezes the original model and `baseline.json` records its fixed test. `experiment.pt` is the resumable learner, `status.json` supplies the dashboard and `comparison.json` keeps the latest test and up to 64 comparison summaries. For a bounded session while the experiment is idle, run `practice/.local/neural311/Scripts/python.exe practice/neural_experiment.py --iterations 10` from the repository root. A training pause also blocks bounded runs.
+
 ### Learning from missed plays
 
 Training revision 21 adds high aerials to the existing match lessons. The simulator tests alternatives during training. The live neural driver uses the team kickoff rule below for standard team spawns.

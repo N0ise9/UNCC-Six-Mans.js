@@ -130,6 +130,7 @@ class NeuralTeam:
     def __init__(self, agent):
         self.agent = agent
         self.history = {}
+        self.routes = getattr(agent, "uses_routes", False)
 
     @torch.inference_mode()
     def __call__(self, frames, reset):
@@ -142,12 +143,12 @@ class NeuralTeam:
         if reset:
             # A kickoff in an ongoing match keeps only player tendencies.
             continued = frames and any(frames[0].scores)
-            self.history = {slot: (History(match=saved[0].match), None, None, None)
+            self.history = {slot: (History(match=saved[0].match, routes=self.routes), None, None, None)
                             for slot, saved in self.history.items()} if continued else {}
         rows, contexts = [], []
         for frame in frames:
             saved = self.history.get(frame.me.id)
-            memory, previous, last, control = saved or (History(), None, None, None)
+            memory, previous, last, control = saved or (History(routes=self.routes), None, None, None)
             current = memory.observe(frame, control)
             if memory.fresh:
                 previous = last = current

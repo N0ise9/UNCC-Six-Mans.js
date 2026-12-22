@@ -1566,9 +1566,49 @@ footer{margin:20px 3px;max-width:1030px}
       fmt(f.replayStarts)+' started from replays · '+fmt(f.fallbackStarts)+' started without a replay available'));
     if(f.gameplay)box.append(el('small','Isolated drill counters are paused. Skill tests remain separate.'));
   }
+  function showRouteExperiment(box,e,size){
+    const {baseline,candidate,refuel}=e;
+    const states={warming:'Warming up',learning:'Learning',testing:'Testing',paused:'Paused',error:'Experiment error'};
+    const state=neuralRunning(e)||['paused','error'].includes(e.phase)?states[e.phase]:'Offline';
+    box.append(el('small','Diagnostic only. This experiment never promotes a model or changes the live driver.','violet'),
+      aiRow(state,'Last report '+date(e.updated)),
+      aiRow('Base model','Gen '+fmt(e.baseGeneration)));
+    if(!size){
+      const count=(n,label)=>fmt(n)+' '+label+(n===1?'':'s');
+      box.append(aiRow('Training across all modes',count(e.updates,'iteration')+' · '+count(e.decisions,'decision')),
+        aiRow('Opponent level (1–5)',e.levels.map((level,i)=>format(i+1)+' · '+level).join(' / ')),
+        aiRow('Verified routes / attempts',fmt(refuel.verified)+' / '+fmt(refuel.attempts)),
+        aiRow('Verified with a large pad',fmt(refuel.big)),aiRow('Training uses',fmt(refuel.used)));
+    }
+    box.append(el('small','Both models play the same 45-second 3v3 games against full-strength Nexto, swapping sides and using LAN kickoff rules.'));
+    if(!baseline){
+      box.append(el('small','No completed baseline test yet.'));
+      return;
+    }
+    const row=(label,value)=>[label,value(baseline),candidate?value(candidate):'—'];
+    aiTable(box,['3v3 · '+fmt(baseline.games)+' games','Baseline','Candidate'],[
+      row('Iteration',r=>fmt(r.iteration)),
+      row('Wins / draws / losses',r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ')),
+      row('Goals for / against',r=>fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst)),
+      row('Estimated shots',r=>fmt(r.shots)),row('Open-play touches',r=>fmt(r.touches)),
+      row('Mean speed (units/s)',r=>fmt(r.speed,1)),row('Under 1 boost',r=>pc(r.emptyRate,1)),
+      row('Small / large pickups',r=>fmt(r.small)+' / '+fmt(r.large))
+    ]);
+    box.append(el('small','Touches, speed and boost stats exclude kickoffs. The percentage shows how often Norm had less than one boost point when choosing a move.'));
+    if(e.fresh){
+      const {baseline:base,initial,candidate:learned}=e.fresh;
+      box.append(el('strong','Fresh starts · '+fmt(base.games)+' games per version'),
+        el('small','The same new starts for each driver. Compare the last two rows to see what training added to the new route choices.'));
+      const result=(name,r)=>[name,[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / '),fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst),fmt(r.touches)];
+      aiTable(box,['Version','W / D / L','For / against','Touches'],[
+        result('Original',base),result('Routes only',initial),result('Trained',learned)
+      ]);
+    }
+    if(!candidate)box.append(el('small','No completed candidate test yet.'));
+  }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention&&!n?.attackPlay;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention&&!n?.attackPlay&&!n?.experiment;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1580,6 +1620,7 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(n.experiment&&(!size||size===3))showRouteExperiment(card('Boost route experiment'),n.experiment,size);
     if(n.attackPlay){
       const {rows,verified,used}=n.attackPlay,attacks=selected(rows),box=card('Focused attacks · '+scope);
       const total=key=>sum(attacks,r=>r[key]),plays=total('plays');

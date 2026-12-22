@@ -116,7 +116,7 @@ def _pickup(arena, car, boost_pad, data):
     data.append((car.team, boost_pad.is_big))
 
 
-def _match(sim, size, start, teams, seconds, clock):
+def _match(sim, size, start, teams, seconds, clock, stop=None):
     elapsed, regulation, scores = 0, 60 * seconds, (0, 0)
     events = []
     sim._arena.set_boost_pickup_callback(_pickup, events)
@@ -124,7 +124,7 @@ def _match(sim, size, start, teams, seconds, clock):
         sim.reset(start if not elapsed else "kickoff")
         before = sim.frame(0)
         events.clear()
-        for count, goal, touched in _play(sim, size, teams, None, regulation-elapsed, elapsed, scores, 60*clock):
+        for count, goal, touched in _play(sim, size, teams, stop, regulation-elapsed, elapsed, scores, 60*clock):
             elapsed += count
             if not before.kickoff:
                 for team, big in events:
@@ -142,7 +142,7 @@ def _match(sim, size, start, teams, seconds, clock):
 
 
 def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15, seed=82271, clock=None,
-              nexto=None, lan_kickoff=False):
+              nexto=None, lan_kickoff=False, stop=None):
     """Play each fixed start in both colors, counting draws at the time limit.
 
     Accept an Agent, its state dictionary, exported tensors or a zero-argument
@@ -185,7 +185,7 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
                 teams = [_Side(make_candidate(), ours, lan_kickoff=lan_kickoff), _Side(rival, theirs)]
                 if side:
                     teams.reverse()
-                score = _match(sim, size, STARTS[index % len(STARTS)], teams, seconds, clock)
+                score = _match(sim, size, STARTS[index % len(STARTS)], teams, seconds, clock, stop)
                 a, b = score[side], score[1-side]
                 results["goalsFor"] += a
                 results["goalsAgainst"] += b
