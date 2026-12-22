@@ -918,7 +918,52 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => !visible("lastExamNote"), "Prior mastery exam still visible in a new attempt");
     check(!byId("driveExamRows").innerText.includes("59 / 60"), "Prior exam counted for a new generation");
+    // Regression for a perfect Speed development test followed by a failed
+    // short sprint retest. The time budget and approach speed are independent.
+    const speed = lessons.find(s => s.id === "speed");
+    Object.assign(speed, { name: "Speed", metric: "Approach speed below the 2300 limit", units: "percent" });
+    suite.active = speed.id;
+    const short = { ...mechanic, name: "Foundation", level: 1, total: 300, passed: 281, qualified: false,
+      groups: { standard: [92,100], varied: [93,100], pressure: [96,100] },
+      proficiency: { ...proficiency(299), precision: 281 } };
+    Object.assign(curriculum, { retention: [], graduation: [], description: speed.metric });
+    Object.assign(window.lesson, { skill: speed.name, phase: "learning", exams: [],
+      lastExam: { skill: speed.id, level: 7, generation: 20, overall: .98, direction: .98,
+        accuracy: 1.6, radius: 2, tail: 1.95, exams: [mechanic,mechanic,mechanic],
+        retention: [short], graduation: [] } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("graduationHeadline").textContent.includes("281/300"), "Lost failed Speed retest");
+    check(visible("graduationReason") && byId("graduation").getBoundingClientRect().top <
+      byId("driveProgress").getBoundingClientRect().top && byId("driveScore").textContent === "100%" &&
+      byId("graduationSource").textContent.includes("Last exam · Speed · Gen 20") &&
+      byId("examCount").textContent === "3 / 3 passed" && byId("retestCount").textContent === "0 / 6 passed" &&
+      byId("graduationHeadline").textContent.includes("Level 1 retest · Short sprints") &&
+      byId("graduationHeadline").textContent.includes("13 short of 294") &&
+      byId("graduationReason").textContent.includes("1 incomplete") &&
+      byId("graduationReason").textContent.includes("18 completed runs were below "+(2254).toLocaleString()+" uu/s") &&
+      byId("graduationGroups").textContent.includes("6 short of 98") && !byId("graduationDetails").open,
+      "Speed retest gap, physical threshold or generation is unclear");
+    byId("graduationDetails").open = true;
+    check(byId("retestRows").innerText.includes("Foundation") && byId("retestRows").innerText.includes("281 / 300"),
+      "Retest not available under graduation tests");
+    layout();
     delete window.lesson.lastExam;
+    Object.assign(window.lesson, { phase: "exam", exams: [mechanic,mechanic,mechanic] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent.includes("Retesting level 1"), "Missing live retest phase");
+    check(!byId("graduation").textContent.includes("281/300") && byId("graduationDetails").open &&
+      !visible("graduationGroups") && byId("graduationHeadline").textContent.includes("Level 1 retest"),
+      "A new exam counted old retests or closed the breakdown");
+    curriculum.retention = records.map(row => ({ ...row, ...mechanic }));
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent.includes("Random graduation batch 1"),
+      "First random batch reported as qualification");
+    check(byId("retestCount").textContent === "6 / 6 passed" &&
+      byId("graduationHeadline").textContent.includes("Random batch 1"), "Retest progress was lost");
+    byId("graduationDetails").open = false;
     Object.assign(suite, { finished: true, active: lessons.at(-1).id, completed: lessons.map(row => row.id) });
     curriculum.graduation = [mechanic,mechanic,mechanic];
     Object.assign(window.lesson, { skill: lessons.at(-1).name, phase: "mastered", active: false,

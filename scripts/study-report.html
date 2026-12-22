@@ -300,6 +300,35 @@ details[open] .topic:before{transform:rotate(90deg)}
 #academy thead th{color:var(--muted);font-size:12px}
 #driveSkills :is(th,td){padding-block:5px}
 #graduation{grid-column:1/-1;border-color:#385876}
+#academy.atFinal #graduation{order:-2;gap:12px;background:linear-gradient(115deg,#14293b,var(--panel) 76%)}
+#academy.atFinal :is(#driveProgress,#driveReplay,#mechanicReplay){order:-1}
+#graduationSource{color:var(--blue);font-weight:600}
+#graduationSteps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0;padding:0;list-style:none}
+#graduationSteps li{border-top:3px solid currentColor;background:#0c1823;border-radius:5px;padding:10px 13px}
+#graduationSteps strong{display:block;font-size:15px;line-height:1.4}
+#graduationSteps small{display:block;margin-top:2px}
+#examInfo{white-space:pre-wrap}
+#graduationSteps .tag{background:none;border:0;padding:0;color:inherit}
+#graduationFocus{display:flex;align-items:center;gap:12px 24px;flex-wrap:wrap}
+#graduationFocus>div{flex:1 1 430px}
+#graduationReason{margin-top:4px;font-size:14px;color:var(--text)}
+#graduationGroups{flex:1 1 360px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+#graduationGroups dd{font-size:16px;font-weight:650}
+#graduationGroups small{display:block;font-size:12px}
+#graduationDetails{margin:0;padding-top:8px}
+#graduationDetails h3{margin:14px 0 4px}
+#graduationDetails table{table-layout:fixed}
+#graduationDetails th:first-child{width:24%}
+#graduationDetails tbody th small{display:block}
+#graduationStatus{font-size:13px}
+@media(max-width:690px){
+  #graduationSteps{grid-template-columns:1fr;gap:5px}
+  #graduationSteps li{border-top:0;border-left:3px solid currentColor;padding:6px 10px}
+  #graduationSteps strong{font-size:14px}
+  #graduationGroups dd{font-size:14px}
+  #graduationGroups dt{font-size:10px}
+  #graduationDetails table :is(th,td){font-size:11px}
+}
 #graduationRows small,#driveExamRows small,#lessonRows small{display:block;font-size:12px;font-weight:400}
 #academy .accuracyRow td{background:#0d1620;padding:5px 8px}
 #academy .accuracyRow div{display:flex;flex-wrap:wrap;gap:2px 14px;justify-content:space-between;text-align:left;font-size:12px}
@@ -812,7 +841,7 @@ footer{margin:20px 3px;max-width:1030px}
       </section>
       <section id="driveProgress">
         <div class="row">
-          <h2>Current level results</h2>
+          <h2>Development test</h2>
           <span class="tag mint" id="driveGeneration"></span>
         </div>
         <small id="driveAssessment" class="blue" hidden></small>
@@ -940,14 +969,31 @@ footer{margin:20px 3px;max-width:1030px}
         <p id="drivingMeasure">Time is the median including the hold. Error measures distance from center. <span id="driveTailNote">P95 shows how close 95% of successful stops were. </span>Only successful stops count toward time and error. Norm drives the tests alone.</p>
         <p id="mechanicMeasure" hidden>Time and error cover successful attempts. P95 is the error that 95% of those attempts stayed at or below.</p>
       </section>
-      <section id="graduation" hidden>
-        <div class="row"><h2>Graduation tests</h2><b class="tag" id="graduationTally"></b></div>
-        <p id="graduationRule"></p>
-        <table aria-label="Results on unseen graduation batches">
-          <thead><tr><th>Batch</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
-          <tbody id="graduationRows"></tbody>
-        </table>
-        <p id="graduationStatus"></p>
+      <section id="graduation" aria-labelledby="graduationTitle" hidden>
+        <div class="row"><h2 id="graduationTitle">Graduation tests</h2><small id="graduationSource"></small></div>
+        <ol id="graduationSteps" aria-label="Required in order">
+          <li id="examStep"><div class="row"><strong>Qualification exams</strong><b class="tag" id="examCount"></b></div><small id="examInfo"></small></li>
+          <li id="retestStep"><div class="row"><strong>Earlier-level retests</strong><b class="tag" id="retestCount"></b></div><small id="retestInfo"></small></li>
+          <li id="randomStep"><div class="row"><strong>Random batches</strong><b class="tag" id="graduationTally"></b></div><small id="graduationStatus"></small></li>
+        </ol>
+        <div id="graduationFocus">
+          <div><h3 id="graduationHeadline"></h3><p id="graduationReason"></p></div>
+          <dl id="graduationGroups" aria-label="Results by starting group"></dl>
+        </div>
+        <details id="graduationDetails">
+          <summary>Retest and random batch scores</summary>
+          <p id="graduationRule"></p>
+          <h3>Earlier levels at the final standard</h3>
+          <table aria-label="Final retests by level">
+            <thead><tr><th>Level</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
+            <tbody id="retestRows"></tbody>
+          </table>
+          <h3>Unseen random batches</h3>
+          <table aria-label="Results on unseen graduation batches">
+            <thead><tr><th>Batch</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
+            <tbody id="graduationRows"></tbody>
+          </table>
+        </details>
       </section>
       <section id="driveCompute">
         <div class="row"><h2>Training workload</h2><span id="driveDevice" class="tag blue"></span></div>
@@ -3308,10 +3354,11 @@ footer{margin:20px 3px;max-width:1030px}
     const gate=remaining?fmt(remaining)+' more qualifying '+(mechanic?'attempt':'stop')+(remaining===1?'':'s')+' to reach exam limits. ':'';
     const passedRetest=r=>r.qualified&&(!finalLevel||r.passed/r.total>=overall&&
       (r.groups?Object.keys(starts).every(key=>r.groups[key]?.[0]/r.groups[key]?.[1]>=direction):passed));
-    const retention=c?.retention??[],failed=retention.find(r=>!passedRetest(r));
+    const retention=c?.retention??[];
     const archived=a.lastExam?.skill===a.suite?.active&&a.lastExam?.level===level&&a.phase!=='exam'&&
       !a.exams?.length&&a.lastExam?.retention?.length;
     const shownRetests=archived?a.lastExam.retention:retention;
+    const failed=shownRetests.find(r=>!passedRetest(r));
     $('lessonGate').textContent=finished?'Qualification and all three graduation tests passed. All skills are complete.':
       passed&&level===levels?'Skill passed. Continue training to load the next skill.':
       passed?'Continue training to begin level '+(level+1)+' with this saved model.':
@@ -3394,18 +3441,21 @@ footer{margin:20px 3px;max-width:1030px}
         (checks.length?' Targets to watch · '+checks.join(' · '):'');
     return checks.length?'Still needed · '+checks.join(' · '):'Development targets met. Ready for new exams.';
   }
-  function driveResults(a,limits,graduation=false){
-    const rows=list(graduation?'graduationRows':'driveExamRows');
-    const tests=graduation?a.curriculum.graduation:a.exams;
+  function driveResults(a,limits,stage='exams'){
+    const graduation=stage==='graduation',retest=stage==='retention';
+    const rows=list(graduation?'graduationRows':retest?'retestRows':'driveExamRows');
+    const tests=stage==='exams'?a.exams:a.curriculum[stage];
     const {accuracy,tail}=limits,overall=graduation ? .98 : limits.overall,direction=graduation ? .98 : limits.direction;
-    let passed=0;
+    const results=[];
     const headings=rows.closest('table').tHead.rows[0].cells;
     Object.values(limits.starts).forEach((name,i)=>{headings[i+2].textContent=name;});
-    const kinds=limits.mechanic?['Open','Competitive','Full field']:
+    const kinds=retest?Array.from({length:limits.level-1},(_,i)=>'Level '+(i+1)):
+      limits.mechanic?['Open','Competitive','Full field']:
       ['Standard','High speed',graduation?'High speed with two redirects':'New target'];
     for(const [i,kind] of kinds.entries()){
-      const score=tests?.[i],tr=el('tr');
+      const score=retest?tests?.find(row=>row.level===i+1):tests?.[i],tr=el('tr');
       const name=el('th',kind);
+      if(retest&&score?.name)name.append(el('small',score.name));
       if(score?.total)name.append(el('small',fmt(score.passed)+' / '+fmt(score.total)));
       tr.append(name);
       let meets=!!score?.proficiency;
@@ -3449,11 +3499,98 @@ footer{margin:20px 3px;max-width:1030px}
         }
         cell.colSpan=5;cell.append(checks);detail.append(cell);rows.append(detail);
       }
-      const pass=meets&&(graduation?score?.qualified===true:score?.qualified!==false);
-      if(pass)passed++;
-      if(graduation&&score?.total)name.append(el('small',pass?'Passed':'Missed',pass?'mint':'amber'));
+      const pass=meets&&(stage==='exams'?score?.qualified!==false:score?.qualified===true);
+      if(score?.total)results.push({score,pass,kind});
+      if((graduation||retest)&&score?.total)name.append(el('small',pass?'Passed':'Missed',pass?'mint':'amber'));
     }
-    return passed;
+    return {passed:results.filter(r=>r.pass).length,failed:results.find(r=>!r.pass),total:kinds.length};
+  }
+  function graduationReason(score,limits,radius){
+    const p=score.proficiency,notes=[];
+    if(p){
+      const incomplete=score.total-p.completion;
+      if(incomplete)notes.push(fmt(incomplete)+' incomplete');
+      // Proficiency counts are conditional on completion and can overlap.
+      // In Speed, approach velocity is the precision metric. The separate
+      // speed column checks the time allowed to finish the exercise.
+      const below=p.completion-p.precision;
+      if(below&&limits.mechanic?.id==='speed'){
+        const minimum=num(2300*(1-radius/100),' uu/s',2);
+        notes.push(fmt(below)+' completed '+(below===1?'run was':'runs were')+' below '+minimum+' just before impact');
+      }else if(below)notes.push(fmt(below)+' outside the precision limit of '+num(radius,limits.unit,2));
+      for(const [key,reason] of [['speed','over the time limit'],['efficiency','below the efficiency target'],['stability','below the stability target']]){
+        if(p[key]<p.completion)notes.push(fmt(p.completion-p[key])+' '+reason);
+      }
+    }
+    for(const [label,value,max,unit] of [['Median error',score.miss,limits.accuracy,limits.unit],
+      ['P95 error',score.p95,limits.tail,limits.unit],['Worst error',score.worst,radius,limits.unit],
+      ['Median time',score.seconds,score.timeBudget,' s']]){
+      if(number(value)&&number(max)&&value>max)notes.push(label+' '+num(value,unit,3)+' exceeds '+num(max,unit,3));
+    }
+    return notes.join(' · ')||'Every group must meet its target in the same test.';
+  }
+  function examStage(a){
+    const c=a.curriculum,exams=a.exams??[],checks=c?.retention??[],batches=c?.graduation??[];
+    if([...exams,...checks,...batches].some(s=>s.qualified===false))return 'Mastery exam fell short';
+    if(exams.length<3)return 'Qualification exam '+(exams.length+1)+' of 3';
+    if(checks.length<c?.level-1)return 'Retesting level '+(checks.length+1)+' of '+(c.level-1);
+    if(c&&c.level===c.levels&&batches.length<3)return 'Random graduation batch '+(batches.length+1)+' of 3';
+    return 'Checking exam results';
+  }
+  function showGraduation(a,limits,exams,previous){
+    const c=a.curriculum,testing=a.phase==='exam'&&a.active&&!previous;
+    const retests=driveResults(a,limits,'retention'),random=driveResults(a,limits,'graduation');
+    const stages=[exams,retests,random];
+    const index=stages.findIndex(r=>r.passed<r.total);
+    const failed=stages[index]?.failed,score=failed?.score;
+    const skill=limits.mechanic?.name||'Ground driving',short=limits.mechanic?.id==='speed';
+    const next=a.suite?.lessons[a.suite.lessons.findIndex(s=>s.id===a.suite.active)+1]?.name;
+    const source=previous?'Last exam':failed?'Exam results':testing?'Testing now':a.phase==='mastered'?'Passed':
+      a.exams?.length?'Exam results':'Practice';
+    $('graduationSource').textContent=source+' · '+skill+' · Gen '+fmt(previous?.generation??a.generation);
+    $('graduationRule').textContent='One generation must pass all three exams, every earlier level at the final standard and three unseen random batches. Each test requires '+
+      pc(limits.overall,1)+' overall and '+pc(limits.direction,1)+' in every '+(limits.mechanic?'scenario group.':'starting direction.')+
+      ' Error and time limits still apply.';
+    for(const [i,key] of ['exam','retest','random'].entries()){
+      const r=stages[i];
+      $(key+'Step').className=r.failed?'amber':r.passed===r.total?'mint':i===index?'blue':'sub';
+      $(['examCount','retestCount','graduationTally'][i]).textContent=r.passed+' / '+r.total+' passed';
+    }
+    const examNames=limits.mechanic?[limits.mechanic.id==='joint_pass'?'2v2 open':'1v1','2v2','3v3']:['Standard','High speed','New target'];
+    $('examInfo').textContent=a.exams?.length?a.exams.map((row,i)=>examNames[i]+' · '+fmt(row.passed)+'/'+fmt(row.total)).join('   '):
+      'One generation must pass all three exams.';
+    $('retestInfo').textContent=retests.failed?'Stopped at level '+retests.failed.score.level+' · '+retests.failed.score.name:
+      index===0?'Starts after qualification.':index===1?'Next up · Level '+(retests.passed+1):'Every earlier level met the final standard.';
+    $('graduationStatus').textContent=index<0?'All three unseen batches passed.':
+      index<2?'Waiting for qualification and all earlier-level retests.':
+      random.failed?'Each batch must pass on its own.':'Three fresh sets of random starts.';
+    const headline=$('graduationHeadline'),reason=$('graduationReason'),groups=list('graduationGroups');
+    groups.hidden=!score?.groups;
+    headline.className=failed?'amber':index<0?'mint':'blue';
+    if(failed){
+      const target=Math.ceil(limits.overall*score.total);
+      const step=index===0?examNames[exams.passed]+' qualification':index===1?
+        'Level '+score.level+' retest'+(short&&score.level===1?' · Short sprints':''):'Random batch '+(random.passed+1);
+      const gap=target-score.passed;
+      headline.textContent=step+' · '+fmt(score.passed)+'/'+fmt(score.total)+' ('+stopRate(score.passed,score.total)+')'+
+        (gap>0?' · '+fmt(gap)+' short of '+fmt(target):' · Missed');
+      reason.textContent=graduationReason(score,limits,c.radius);
+      for(const [key,name] of Object.entries(limits.starts)){
+        const [done,total]=score.groups?.[key]??[];
+        if(!total)continue;
+        const need=Math.ceil(total*limits.direction),ok=done>=need;
+        groups.append(desc(name,fmt(done)+' / '+fmt(total),ok?'Passed':fmt(need-done)+' short of '+fmt(need),ok?'mint':'amber'));
+      }
+    }else{
+      const step=index===0?'Qualification · '+examNames[exams.passed]:index===1?'Level '+(retests.passed+1)+' retest':
+        'Random batch '+(random.passed+1)+' of 3';
+      headline.textContent=index<0?'Graduation tests passed':testing?'Testing now · '+step:
+        a.exams?.length?'Next check · '+step:'Preparing for qualification';
+      reason.textContent=index<0?(next?'Next skill · '+next:'All graduation checks complete.'):
+        !testing&&!a.exams?.length?driveRequirements(a,limits):
+        short&&index<2&&!retests.passed?'The level 1 retest uses short sprints. Norm needs at least '+num(2300*(1-c.radius/100),' uu/s',2)+' just before impact.':
+        'The same generation must pass '+pc(limits.overall,1)+' overall and '+pc(limits.direction,1)+' in every group.';
+    }
   }
   function driveExams(a,limits){
     // The frozen candidate and the current practice policy can be different
@@ -3470,24 +3607,14 @@ footer{margin:20px 3px;max-width:1030px}
       limits=driveStandards(a);
     }
     const {overall,direction,accuracy,tail,timeLimit,level,seconds,mechanic,unit}=limits;
-    const passed=driveResults(a,limits);
-    $('graduationRule').textContent=(previous&&limits.finalLevel?note.textContent+'. ':'')+
-      'After qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every '+
-      (mechanic?'scenario group. The final accuracy and timing limits still apply.':'starting direction. The two-unit radius, hold, accuracy and timing limits still apply.');
-    $('graduation').hidden=!limits.finalLevel&&!Array.isArray(a.curriculum?.graduation);
-    $('graduationRows').closest('table').hidden=$('graduationStatus').hidden=!limits.finalLevel;
-    const result=$('graduationTally');
-    if(limits.finalLevel){
-      const grades=a.curriculum.graduation??[],count=driveResults(a,limits,true);
-      result.textContent=count+' / 3 passed';
-      result.className='tag '+(count===3?'mint':count<grades.length?'amber':'blue');
-      $('graduationStatus').textContent=count===3?'All three batches passed. Results apply to these sampled starts.':
-        count<grades.length?'A batch fell short. Each batch must pass on its own.':
-        count?'Waiting for the next batch.':'Waiting for qualification and all earlier-level retests.';
-    }else if(a.curriculum){
-      result.textContent='After level '+a.curriculum.levels;
-      result.className='tag';
-    }
+    const exams=driveResults(a,limits),passed=exams.passed;
+    // A previous level's exam can remain in the qualification table, but
+    // only this skill's final-level results belong in the graduation steps.
+    const same=!previous||previous.skill===live.suite.active&&previous.level===liveLimits.level;
+    $('academy').classList.toggle('atFinal',liveLimits.finalLevel);
+    $('graduation').hidden=!liveLimits.finalLevel&&!limits.finalLevel;
+    if(liveLimits.finalLevel&&!same)showGraduation(live,liveLimits,{total:3,passed:0},null);
+    else if(limits.finalLevel)showGraduation(a,limits,exams,previous);
     const badge=$('driveMastery'),mastered=a.phase==='mastered';
     $('driveRates').textContent='Norm needs '+pc(overall,1)+' overall and '+pc(direction,1)+
       ' for each '+(mechanic?'scenario group':'starting direction')+'. One frozen model must repeat that on three new exams.';
@@ -3714,7 +3841,7 @@ footer{margin:20px 3px;max-width:1030px}
     if(a){
       if(mastered)label='All skills mastered';
       else if(passed&&!trainingRequest)label='Level '+(a.curriculum?.level??1)+' passed';
-      else if(state==='running')label=a.phase==='exam'?(a.curriculum?.graduation?.length?'Taking graduation tests':'Taking a mastery exam'):
+      else if(state==='running')label=a.phase==='exam'?examStage(a):
         a.phase==='starting'?'Starting '+a.skill+'…':'Training · '+a.skill;
       else if(!trainingRequest&&a.phase==='error')label='Training interrupted';
       else if(memoryPause)label='Training paused to protect memory';
@@ -3722,6 +3849,8 @@ footer{margin:20px 3px;max-width:1030px}
     $('aiTrainingScope').textContent=!a?'Start or pause practice, replay learning and local study together.':
       memoryPause?'Free up system memory before starting training again.':
       passed?'The saved model keeps its progress. The previous Norm and replay learning remain paused.':
+      a.curriculum&&a.curriculum.level===a.curriculum.levels?
+        'The development test checks readiness. One generation must pass all three stages below to graduate.':
       a.suite&&a.suite.active!=='driving'?'Norm practices one skill at a time. New scenarios test the same mechanic under different conditions.':
       number(a.curriculum?.tail)?'Every batch has fresh starts. Successful stops tighten the next batch’s limits only when the batch meets both error targets.':
       a.curriculum?.needed?'Every batch has fresh starts. Each successful stop tightens the next batch’s limits until they match the exam.':
