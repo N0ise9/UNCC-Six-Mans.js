@@ -1,0 +1,138 @@
+"""Car control learns the response from transitions and predicts from current observations only."""
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from academy_decisions import Decisions
+from academy_episode import episode, episodes_batch
+from academy_mechanics import Instruction, Player, _upgrade, cases, controls, learn
+from academy_model import Driver
+from academy_steering import Steering, _features
+from neural_features import INPUTS, LEGACY_WIDTH, OBJECTIVES, V2_WIDTH
+
+
+class SteeringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rows = [episode(*args) for _, args in cases("car_control", 1 << 243, 36, 7, None)]
+
+    def test_learned_inverse_predicts_held_out_steering_from_real_response(self):
+        model = Steering()
+        model.fit(self.rows[:24])
+        self.assertTrue(model.weights.any())
+        held = self.rows[24:]
+        frames = np.concatenate([r["states"][:-1] for r in held])
+        following = np.concatenate([r["states"][1:] for r in held])
+        wheel = np.concatenate([r["actions"][:-1, 1] for r in held])-1
+        x, ok = _features(frames, following)
+        self.assertGreater(ok.sum(), 12)
+        self.assertGreater(np.abs(wheel[ok]).sum(), 3)
+        self.assertLess(np.abs(x[ok] @ model.weights.numpy() - wheel[ok]).mean(), .1)
+
+    def test_cold_start_scope_mirror_and_restore(self):
+        player = Player(Driver(precision=True))
+        weights = {k: v for k, v in player.state_dict().items() if not k.startswith("steering.")}
+        player.load_state_dict(_upgrade(weights))
+        x = np.zeros((6, INPUTS), np.float32)
+        x[:, OBJECTIVES["car_control"]] = 1
+        x[:, 25] = x[:, 35] = 1
+        x[:, 22] = 1800/2300
+        x[:, 9] = 340/5200
+        x[:, 10] = 5/5200
+        x[1, 10] *= -1
+        x[2, OBJECTIVES["car_control"]] = 0
+        x[2, OBJECTIVES["speed"]] = 1
+        x[3, 35] = 0
+        x[4, 9] = 900/5200
+        x[5, 9] = 180/5200
+        choices = np.tile([2, 1, 1, 1, 1, 0, 1, 0], (len(x), 1))
+        np.testing.assert_array_equal(player.steering.apply_to(x, choices), choices)
+        player.steering.fit(self.rows)
+        result = player.steering.apply_to(x, choices)
+        self.assertTrue(1 < result[0, 1] < 2)
+        self.assertAlmostEqual(result[0, 1], 2 - result[1, 1], places=6)
+        np.testing.assert_array_equal(result[2:], choices[2:])
+        np.testing.assert_array_equal(result[:, 2:], choices[:, 2:])
+        restored = Player(Driver(precision=True))
+        restored.load_state_dict(player.state_dict())
+        np.testing.assert_array_equal(restored.steering.apply_to(x, choices), result)
+        self.assertTrue(torch.equal(restored.steering.moments, player.steering.moments))
+
+    def test_serial_batch_and_retry_run_the_same_frozen_steering(self):
+        class Approach:
+            steering = Steering()
+
+            def __call__(self, states):
+                # Replay a straight run-up in car coordinates, with a turn
+                # driven by the sightline and angular velocity at each tick.
+                logits = torch.zeros((len(states), 8, 3))
+                logits[:, 0, 2] = 1
+                logits[:, 2:5, 1] = 1
+                turn = states[:, LEGACY_WIDTH]*np.pi - .33*states[:, 33]
+                logits[:, 1, 1] = .03
+                logits[:, 1, 0] = -turn
+                logits[:, 1, 2] = turn
+                logits[:, 6, 1] = (turn.abs() < .4).float()
+                return logits
+
+        pilot = Approach()
+        pilot.steering.fit(self.rows)
+        args = [case for _, case in cases("car_control", 1 << 244, 9, 7, None)]
+        frozen = pilot.steering.moments.clone()
+        trials = episodes_batch(args, Decisions(pilot, args))
+        retry = Decisions(pilot, args, trials)
+        changed = episodes_batch(args, retry)
+        self.assertTrue(any((r["actions"][:, 1] % 1 != 0).any() for r in trials))
+        for i, (original, alternative) in enumerate(zip(trials, changed)):
+            serial = episode(*args[i], controls(pilot))
+            np.testing.assert_array_equal(original["actions"], serial["actions"])
+            k = retry.change[i]
+            np.testing.assert_array_equal(original["actions"][:k], alternative["actions"][:k])
+            self.assertEqual(np.sum(original["actions"][k] != alternative["actions"][k]), 1)
+        self.assertTrue(torch.equal(frozen, pilot.steering.moments))
+
+    def test_pressure_demonstration_requires_a_lost_race_and_a_verified_repair(self):
+        args = ("car_control", 2, 22, .96)
+        guide = Instruction(7, 2., 3)
+        states = np.zeros((1, INPUTS), np.float32)
+        states[0, [34, 35]] = 1
+        miss = dict(states=states, success=False)
+        good = dict(success=True, error=.75, progress=1., seconds=1.3, stability=.75, efficiency=.8)
+
+        def retry(*params):
+            self.assertEqual(params[:-1], args)
+            self.assertEqual(params[-1](states)[0, 6], 1)
+            return dict(good)
+
+        pilot = lambda x: torch.zeros((len(x), 8, 3))
+        with patch.object(Instruction, "demonstrate", return_value={"proposals": 1}) as original, \
+                patch("academy_mechanics.episode", side_effect=retry) as replay:
+            guide.for_attempt(args, pilot, miss)
+            states[0, V2_WIDTH+26] = -.4
+            guide.for_attempt(args, pilot, dict(miss, success=True))
+            self.assertFalse(replay.called)
+            self.assertEqual(guide.for_attempt(args, pilot, miss), dict(good, proposals=1))
+            good["error"] = 2.01
+            self.assertEqual(guide.for_attempt(args, pilot, miss), {"proposals": 2})
+            self.assertEqual(original.call_count, 3)
+            self.assertFalse(miss["success"])
+
+    def test_fractional_steering_target_and_mask_are_preserved_in_loss(self):
+        class Policy(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.net = torch.nn.Linear(1, 24, bias=False)
+                torch.nn.init.zeros_(self.net.weight)
+
+            def forward(self, states):
+                return self.net(states).view(-1, 8, 3)
+
+        model = Policy()
+        hint = dict(states=np.ones((1, 1), np.float32), actions=np.full((1, 8), -100, np.float32))
+        hint["actions"][0, 1] = 1.25
+        learn(model, torch.optim.SGD(model.parameters(), lr=.1), [(hint, 1.)], 9, 1)
+        weights = model.net.weight.detach().view(8, 3)
+        self.assertEqual(torch.where(weights.any(1))[0].tolist(), [1])
+        torch.testing.assert_close(weights[1], .1*(torch.tensor([0., .75, .25])-1/3))

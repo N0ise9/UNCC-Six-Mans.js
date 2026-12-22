@@ -13,7 +13,7 @@ def perturb(choices, states, rng):
     if states[row, 34] > 0:
         axes.append(6)
     channel = rng.choice(axes)
-    choices[row, channel] = (choices[row, channel] + rng.choice((1, 2) if channel < 5 else (1,))) % (
+    choices[row, channel] = (round(choices[row, channel]) + rng.choice((1, 2) if channel < 5 else (1,))) % (
         3 if channel < 5 else 2)
 
 
@@ -32,7 +32,7 @@ def predict(actor, states, sizes):
         raise ValueError("Non-finite mechanics policy prediction")
     choices = logits.argmax(axis=2)
     if len(sizes) == 1 and cpu is actor:
-        return choices
+        return cpu.steering.apply_to(states, choices) if hasattr(cpu, "steering") else choices
     top = np.sort(logits, axis=2)
     near = (top[:, :, 2] - top[:, :, 1] <= .002).any(axis=1)
     if near.any():
@@ -42,7 +42,7 @@ def predict(actor, states, sizes):
             if near[offset:end].any():
                 choices[offset:end] = cpu(torch.from_numpy(states[offset:end])).argmax(-1).numpy()
             offset = end
-    return choices
+    return cpu.steering.apply_to(states, choices) if hasattr(cpu, "steering") else choices
 
 
 class Decisions:
@@ -54,6 +54,7 @@ class Decisions:
         self.originals = originals
         self.tick = 0
         if originals is not None:
+            self.dtype = np.float32 if any(r["actions"].dtype.kind == "f" for r in originals) else np.int64
             self.rng = [Random(f"retry/{case[2]}") for case in args]
             self.change = [rng.randrange(len(row["actions"]) // size)
                            for rng, row, size in zip(self.rng, originals, self.roles, strict=True)]
@@ -62,7 +63,7 @@ class Decisions:
         sizes = [self.roles[i] for i in indices]
         if self.originals is None:
             return predict(self.actor, states, sizes)
-        choices = np.empty((len(states), 8), dtype=np.int64)
+        choices = np.empty((len(states), 8), dtype=self.dtype)
         pending, spans = [], []
         offset = 0
         for i, size in zip(indices, sizes):

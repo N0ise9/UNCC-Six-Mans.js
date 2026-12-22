@@ -49,7 +49,7 @@ class EpisodeTests(unittest.TestCase):
                     self.assertEqual(states.shape[1], INPUTS)
                     self.assertEqual(states.dtype, np.float32)
                     self.assertTrue(np.isfinite(states).all())
-                    self.assertEqual(result["actions"].dtype, np.int64)
+                    self.assertEqual(result["actions"].dtype, np.float32 if skill == "car_control" else np.int64)
                     np.testing.assert_array_equal(result["actions"], idle(states))
                     np.testing.assert_array_equal(states[0, :WIDTH], states[0, WIDTH:])
                     self.assertTrue(np.all(states[0, list(OBJECTIVES[skill])] == 1.))

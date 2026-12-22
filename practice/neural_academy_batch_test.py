@@ -11,7 +11,9 @@ from academy_episode import episode, episodes_batch
 from academy_feedback import measures
 from academy_mechanics import controls
 from academy_suite import curriculum
-from neural_features import INPUTS
+from arena import Controls
+from neural_features import INPUTS, V3_WIDTH
+from simulation import Simulation
 
 
 class BatchTests(TestCase):
@@ -22,6 +24,51 @@ class BatchTests(TestCase):
                 np.testing.assert_array_equal(actual[key], expected[key], strict=True)
             else:
                 self.assertEqual(actual[key], expected[key], key)
+
+    def test_analog_steering_reaches_simulation_history_and_demonstration_replay(self):
+        args = ("car_control", 1, 42, .3)
+        applied = []
+        step = Simulation.step_neural
+        def capture(sim, *commands):
+            applied.append(commands[0].steer)
+            return step(sim, *commands)
+        with patch.object(Simulation, "step_neural", capture), patch(
+                "academy_episode._Proposal.command", return_value=Controls(throttle=1., steer=.25)):
+            demo = episode(*args)
+        self.assertGreater(len(applied), 2)
+        self.assertEqual(demo["actions"].dtype, np.float32)
+        np.testing.assert_array_equal(applied, [.25]*len(applied))
+        np.testing.assert_array_equal(demo["actions"][:, 1], [1.25]*len(applied))
+        np.testing.assert_array_equal(demo["states"][1:, V3_WIDTH+1], applied[:-1])
+        replay = iter(demo["actions"])
+        self.assert_same(episode(*args, lambda _: [next(replay)]), demo)
+
+    def test_mixed_batch_limits_fractional_labels_to_car_control_rows(self):
+        args = [("joint_pass", 2, 9, .2), ("car_control", 1, 7, .1), ("speed", 1, 6, .4)]
+        def actions(states, indices):
+            values = np.tile(np.array([2, 1, 1, 1, 1, 0, 0, 0], np.float32), (len(states), 1))
+            if 1 in indices:
+                values[2 if 0 in indices else 0, 1] = .625
+            return values
+        rows = episodes_batch(args, actions)
+        for i, row in enumerate(rows):
+            self.assertEqual(row["actions"].dtype, np.float32 if i == 1 else np.int64)
+            self.assertTrue((row["actions"][:, 1] == (.625 if i == 1 else 1)).all())
+        self.assert_same(rows[1], episode(*args[1], lambda x: actions(x, [1])))
+        for slot in (0, 1, 3):
+            invalid = np.ones((4, 8), np.float32)
+            invalid[slot, 1] = .5
+            with self.subTest(slot=slot), self.assertRaises(ValueError):
+                episodes_batch(args, lambda *_: invalid)
+
+    def test_reject_fractional_other_controls_and_invalid_steering(self):
+        bad = [(i, .25) for i in range(8) if i != 1]
+        bad.extend((1, value) for value in (-.001, 2.001, np.nan, np.inf, -np.inf))
+        for channel, value in bad:
+            invalid = np.ones((1, 8), np.float32)
+            invalid[0, channel] = value
+            with self.subTest(channel=channel, value=value), self.assertRaises(ValueError):
+                episode("car_control", 1, 3, .2, lambda *_: invalid)
 
     def test_replay_with_different_finish_times_and_joint_roles(self):
         args = [("joint_pass", 2, 0, 0.), ("car_control", 2, 42, 0.),

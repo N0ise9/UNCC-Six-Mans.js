@@ -14,15 +14,16 @@ from torch import nn
 from torch.nn import functional as F
 
 from academy_curriculum import completed, lesson, tighten
-from academy_decisions import Decisions, perturb
+from academy_decisions import Decisions, perturb, predict
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures
 from academy_inference import Accelerator
 from academy_rewards import valid_focus
+from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
 from academy_train import DEVELOPMENT, EXAM, save, throughput, utc
 from academy_workers import DEFAULT_WORKERS, MemoryPressure, SimulationPool
-from neural_features import INPUTS
+from neural_features import INPUTS, LEGACY_WIDTH, V2_WIDTH
 from policy import save_snapshot
 
 
@@ -61,6 +62,7 @@ class Player(nn.Module):
         prior[5:, 1] = -1.
         prior[5:, 2] = -1e9
         self.register_buffer("prior", prior)
+        self.steering = Steering()
 
     def forward(self, x):
         # Team-relative XY, velocities and forward vector from neural_features.
@@ -73,6 +75,13 @@ class Player(nn.Module):
         return self.net(torch.cat((x, steering * x[:, 35:36]), dim=1)).view(-1, 8, 3) + self.prior
 
 
+def _upgrade(weights):
+    """Old policies keep their exact three-way steering until they learn a response."""
+    if not any(key.startswith("steering.") for key in weights):
+        weights.update(Steering().state_dict(prefix="steering."))
+    return weights
+
+
 def controls(model, rng=None, decisions=1):
     """Change one usable input at one decision on a practice retry only."""
     change = rng.randrange(decisions) if rng is not None else -1
@@ -80,8 +89,7 @@ def controls(model, rng=None, decisions=1):
     @torch.inference_mode()
     def act(states):
         nonlocal tick
-        logits = model(torch.from_numpy(states)).numpy()
-        choices = logits.argmax(axis=2)
+        choices = predict(model, states, [len(states)])
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -198,6 +206,32 @@ class Instruction:
         best["proposals"] = attempts
         return best
 
+    def for_attempt(self, args, actor, original):
+        # On a lost race, test an earlier burn using the learner's own line.
+        # The signed intercept margin comes from the visible starting field.
+        # Keep the full search budget for sparse courses.
+        if (args[0] != "car_control" or actor is None or self.refine or original["success"]
+                or original["states"][0, V2_WIDTH + 26] > -.16):
+            return self.demonstrate(args)
+        pilot = controls(actor)
+
+        def earlier(states):
+            actions = pilot(states)
+            # Only try accelerating when grounded, facing into the approach
+            # and still carrying boost. The resulting turn may be too wide.
+            facing = np.abs(states[:, LEGACY_WIDTH]) < .48
+            actions[facing & (states[:, 35] > 0) & (states[:, 34] > 0), 6] = 1
+            return actions
+
+        candidate = episode(*args, earlier)
+        state = dict(level=self.level, practiceRadius=self.radius)
+        if measures(curriculum(args[0]), state, [candidate])[0]["passed"]:
+            candidate["proposals"] = 1
+            return candidate
+        demo = self.demonstrate(args)
+        demo["proposals"] += 1
+        return demo
+
 
 def _simulate(actor, batch, practice):
     """Workers only see frozen policies. Never export exam observations."""
@@ -205,7 +239,7 @@ def _simulate(actor, batch, practice):
     trials = episodes_batch(starts, Decisions(actor, starts))
     if practice:
         retries = episodes_batch(starts, Decisions(actor, starts, trials))
-        return [(first, second, practice.demonstrate(args))
+        return [(first, second, practice.for_attempt(args, actor, first))
                 for first, second, args in zip(trials, retries, starts, strict=True)]
     for row in trials:
         del row["states"], row["actions"]
@@ -249,6 +283,15 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
     device = next(model.net.parameters()).device
     x = torch.as_tensor(np.concatenate([row["states"] for row, _ in examples]), device=device)
     y = torch.as_tensor(np.concatenate([row["actions"] for row, _ in examples]), device=device)
+    steering = None
+    if y.is_floating_point():
+        # Preserve fractional steering during imitation. A quarter turn is
+        # 75% straight and 25% wheel, with the same mean as the input used.
+        wheel = (y[:, 1] - 1).clamp(-1, 1)
+        steering = torch.stack(((-wheel).relu(), 1 - wheel.abs(), wheel.relu()), dim=1)
+        steering = steering * (y[:, 1:2] != -100)
+        y = y.round().long()
+        y[:, 1] = -100
     weight = np.concatenate([np.full(len(row["states"]), gain / len(row["states"]), np.float64)
                              for row, gain in examples])
     # Sample the exact normalized distribution without repeatedly copying
@@ -260,8 +303,15 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
         # single changed control its row's weight, without dividing by eight
         # again for the other controls that have no training target.
         targets = y[ids]
-        losses = F.cross_entropy(model(x[ids]).flatten(0, 1), targets.flatten(), reduction="none")
-        loss = (losses.view_as(targets).sum(1) / (targets != -100).sum(1).clamp_min(1)).mean()
+        logits = model(x[ids])
+        losses = F.cross_entropy(logits.flatten(0, 1), targets.flatten(), reduction="none")
+        total = losses.view_as(targets).sum(1)
+        count = (targets != -100).sum(1)
+        if steering is not None:
+            labels = steering[ids]
+            total = total + F.cross_entropy(logits[:, 1], labels, reduction="none")
+            count = count + labels.sum(1)
+        loss = (total / count.clamp_min(1)).mean()
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.net.parameters(), 1., error_if_nonfinite=True)
@@ -342,7 +392,7 @@ class Mechanics:
                 or entry["report"]["skill"] != self.skill.name
                 or entry["report"]["generation"] < self.entry_generation):
             raise ValueError("Incompatible Academy skill checkpoint")
-        self.model.load_state_dict(entry["model"])
+        self.model.load_state_dict(_upgrade(entry["model"]))
         self.optimizer.load_state_dict(entry["optimizer"])
         self.report = entry["report"]
         self.report.pop("throughput", None)
@@ -452,12 +502,17 @@ class Mechanics:
         for group in self.optimizer.param_groups:
             group["lr"] = practice_rate(stage, result, examples)
         steps = learn(self.model, self.optimizer, examples, self.seed(4, number), steps=budget)
+        if self.key == "car_control" and steps:
+            self.model.steering.fit(trials + retries)
         elapsed = time.perf_counter() - start
         needed = stage["successes"] < stage["needed"]
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)
         # A batch without usable evidence cannot give an unchanged model
         # another shot at a failed test by drawing a fresh examination.
         if steps:
+            checks = r["exams"] + stage["retention"] + stage["graduation"]
+            if any(not result["qualified"] for result in checks):
+                r["examSetbacks"] = min(2, r.get("examSetbacks", 0) + 1)
             stage.update(retention=[], graduation=[])
             r["exams"] = []
         self.generation = number
@@ -467,11 +522,12 @@ class Mechanics:
                  reward=dict(**original.summary(), focus=self.memory.focus, level=stage["level"], generation=number,
                              attempts=PRACTICE, passed=result["passed"], comparisons=PRACTICE,
                              improved=improved))
-        # Keep training on fresh weights after each 24 starts. Reassess early
-        # at the practice threshold and after changing an exam-ready model.
+        # The first refit gets a quick recheck. After repeated exam misses
+        # spend a normal practice cycle learning between full assessments.
         if (number - r.get("developmentGeneration", number - ASSESSMENT_INTERVAL) >= ASSESSMENT_INTERVAL
                 or (needed and stage["successes"] >= stage["needed"])
-                or (steps and r["current"]["qualified"] and stage["successes"] >= stage["needed"])):
+                or (steps and r["current"]["qualified"] and stage["successes"] >= stage["needed"]
+                    and r.get("examSetbacks", 0) < 2)):
             self.record()
         self.checkpoint()
         self.times.append((time.perf_counter() - started, elapsed, steps > 0))
@@ -531,6 +587,7 @@ class Mechanics:
         if not path.exists():
             self.checkpoint(path)
         certified = torch.load(path, map_location="cpu", weights_only=True)
+        _upgrade(certified["model"])
         weights = self.model.state_dict()
         if (certified["format"] != FORMAT or certified["run"] != self.run_id
                 or certified["key"] != self.key or certified["report"]["generation"] != self.generation
@@ -545,7 +602,7 @@ class Mechanics:
         self.times.clear()
         self.memory = PracticeMemory()
         for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration",
-                     "throughput", "guidance"):
+                     "throughput", "guidance", "examSetbacks"):
             r.pop(name, None)
         r.update(curriculum=self.stage, exams=[], history=[])
         self.checkpoint()

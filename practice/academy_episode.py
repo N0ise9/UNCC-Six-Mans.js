@@ -77,7 +77,7 @@ def _recover(frame, variant):
 
 
 class _Proposal:
-    """Cold-start candidates. Verify the exact discrete inputs in the same simulator."""
+    """Cold-start candidates. Verify the exact inputs in the same simulator."""
 
     def __init__(self, skill, initial, passing, rng, variant=0):
         self.skill, self.initial, self.passing = skill, initial, passing
@@ -133,11 +133,24 @@ class _Proposal:
         return self.driver.drive(frame, "strike" if self.skill == "ground" else "challenge")
 
 
-def _choices(values, count):
+def _proposal_labels(command, analog):
+    row = labels({key: getattr(command, key) for key in CHANNELS})
+    if analog:
+        row[1] = 1. + command.steer
+    return row
+
+
+def _choices(values, count, steering=None):
+    """Only Car control may use a fractional steering label in [0, 2]."""
     a = np.asarray(values)
-    if (a.shape != (count, len(CHANNELS)) or a.dtype.kind not in "iu"
+    if (a.shape != (count, len(CHANNELS)) or a.dtype.kind not in ("iu" if steering is None else "iuf")
             or (a < 0).any() or (a[:, :5] > 2).any() or (a[:, 5:] > 1).any()):
         raise ValueError("Expected eight valid action indices per learning car")
+    if a.dtype.kind == "f":
+        fractional = a != np.floor(a)
+        fractional[:, 1] &= np.logical_not(steering)
+        if not np.isfinite(a).all() or fractional.any():
+            raise ValueError("Only Car control steering permits finite fractional actions")
     return a
 
 
@@ -208,7 +221,7 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
             states = run.send(choices)
         except StopIteration as finished:
             return finished.value
-        choices = _choices(act(states), len(states))
+        choices = _choices(act(states), len(states), True if skill == "car_control" else None)
 
 
 def episodes_batch(args_list, act):
@@ -220,13 +233,21 @@ def episodes_batch(args_list, act):
     """
     if not callable(act):
         raise ValueError("Batched Academy attempts require a policy")
+    args_list = list(args_list)
+    analog = [args[0] == "car_control" for args in args_list]
+    mixed = any(analog) and not all(analog)
+    steering = True if all(analog) else None
     runs = [_attempt(*args, scripted=False) for args in args_list]
     results = [None] * len(runs)
     pending = [(i, next(run)) for i, run in enumerate(runs)]
     while pending:
         indices = [i for i, _ in pending]
         states = np.concatenate([rows for _, rows in pending])
-        choices = _choices(act(states, indices), len(states))
+        if mixed:
+            # A float batch can outlive its last Car control arena. Keep the
+            # row mask aligned with active roles, including multiple teammates.
+            steering = [analog[i] for i, rows in pending for _ in rows]
+        choices = _choices(act(states, indices), len(states), steering)
         following = []
         start = 0
         for i, rows in pending:
@@ -258,7 +279,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0):
     length = 90 if drill else 75
     limit = length + (FOLLOW_TICKS if passing else 0)
     states = np.empty((limit, len(slots), INPUTS), np.float32)
-    actions = np.empty((limit, len(slots), len(CHANNELS)), np.int64)
+    analog = skill == "car_control"
+    actions = np.empty((limit, len(slots), len(CHANNELS)), np.float32 if analog else np.int64)
 
     def frames(tick):
         return [sim.neural_frame(i, max(0, length-tick) / 15) for i in range(size*2)]
@@ -283,8 +305,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0):
             proposals = (teacher.command(tick, i, before[i]) for i in slots)
             if skill == "air_dribble" and variant % 2 and drill.task.count:
                 proposals = [neural_air.carry_follow(before[0])]
-            choice = [labels({key: getattr(c, key) for key in CHANNELS}) for c in proposals]
-            actions[tick] = _choices(choice, len(slots))
+            choice = [_proposal_labels(c, analog) for c in proposals]
+            actions[tick] = _choices(choice, len(slots), True if analog else None)
         else:
             actions[tick] = yield states[tick]
         controls[1::2] = opponents(before[1::2], tick == 0)

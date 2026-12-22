@@ -228,7 +228,8 @@ class SuiteTests(unittest.TestCase):
         trainer.report.update(current=mark0, blind=dict(total=300, passed=0),
                               developmentGeneration=start, bestGeneration=start, best=mark0)
         miss = dict(error=12., seconds=3., success=False, efficiency=.4, stability=.5,
-                    progress=.1, proposals=1)
+                    progress=.1, proposals=1, states=np.zeros((2, training.INPUTS), np.float32),
+                    actions=np.ones((2, 8), np.float32))
         with patch.object(trainer, "simulate", return_value=[(miss, miss, miss)]*24), \
                 patch.object(trainer, "evaluate", return_value=mark0) as evaluate, \
                 patch.object(training, "learn", return_value=16) as learn:
@@ -262,7 +263,7 @@ class SuiteTests(unittest.TestCase):
             trainer.advance()
         self.assertFalse(trainer.path.with_name("level-1.pt").exists())
 
-    def test_reaching_practice_minimum_and_refitting_after_exam_force_immediate_check(self):
+    def test_recheck_first_refit_then_resume_full_practice_cycles_after_repeated_failures(self):
         trainer = self.trainer
         trainer.begin("car_control")
         full = mark(300, trainer.skill.deadline)
@@ -281,3 +282,16 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(evaluate.call_count, 2)
             self.assertFalse(trainer.report["exams"])
             self.assertEqual(trainer.report["developmentGeneration"], trainer.generation)
+            checked = trainer.generation
+            trainer.report["exams"] = [mark(600, trainer.skill.deadline, 100)]
+            for i in range(1, 8):
+                trainer.update()
+                self.assertEqual(trainer.report["developmentGeneration"], checked)
+                self.assertFalse(trainer.qualify())
+                self.assertEqual(evaluate.call_count, 2)
+                if i == 3:
+                    trainer.restore(trainer.path)
+                    self.assertEqual(trainer.report["examSetbacks"], 2)
+            trainer.update()
+            self.assertEqual(evaluate.call_count, 3)
+            self.assertEqual(trainer.report["developmentGeneration"], checked + 8)
