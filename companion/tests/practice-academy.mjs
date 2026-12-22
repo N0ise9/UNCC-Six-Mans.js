@@ -55,6 +55,36 @@ function setup(t) {
   return { local, folder, academy, score, trace, save, live, read };
 }
 
+test("mechanic assessments stay on the measured generation while practice advances", t => {
+  const { save, read, score } = setup(t);
+  const suite = roadmap(1);
+  const current = { ...score, groups: { standard: [2, 2], varied: [2, 2], pressure: [1, 2] } };
+  const history = [1, 9].map(generation => ({ generation, passed: 5, total: 6 }));
+  const row = { suite, skill: suite.lessons[1].name, curriculum: course(2), generation: 12, current,
+    assessmentInterval: 8, developmentGeneration: 9, history: [...history, { generation: 12, passed: 6, total: 6 }] };
+  save(row);
+  const { academy } = read();
+  assert.equal(academy.generation, 12);
+  assert.equal(academy.developmentGeneration, 9);
+  assert.equal(academy.assessmentInterval, 8);
+  assert.deepEqual(academy.current, current);
+  assert.deepEqual(academy.history, history);
+  save({ ...row, phase: "paused", assessmentInterval: "private" });
+  assert.equal(read().academy.developmentGeneration, 9);
+  assert.equal(read().academy.assessmentInterval, undefined);
+  for (const developmentGeneration of [13, -1, 2.5, "private", undefined]) {
+    save({ ...row, developmentGeneration });
+    assert.equal(read().academy.current, null);
+    assert.equal(read().academy.developmentGeneration, undefined);
+  }
+  save({ ...row, developmentGeneration: undefined, assessmentInterval: undefined });
+  assert.deepEqual(read().academy.current, current);
+  save({ assessmentInterval: 8, developmentGeneration: 2 });
+  assert.equal(read().academy.developmentGeneration, undefined);
+  assert.equal(read().academy.assessmentInterval, undefined);
+  assert.deepEqual(read().academy.current, score);
+});
+
 test("mechanics guidance shows only valid current practice totals", t => {
   const { save, read } = setup(t);
   const suite = roadmap(1);
@@ -238,6 +268,12 @@ test("end-to-end speed describes only recent live generations, including rejecte
   const mechanics = { ...throughput, kind: "mechanics" };
   save({ suite, skill: suite.lessons[1].name, throughput: { ...mechanics, pid: 51 } });
   assert.deepEqual(read().academy.throughput, mechanics);
+  for (const practicePerMinute of [960, 201.25, 0, -5, "private", null]) {
+    save({ suite, skill: suite.lessons[1].name, throughput: { ...mechanics, practicePerMinute } });
+    assert.equal(read().academy.throughput.practicePerMinute, practicePerMinute > 0 ? practicePerMinute : undefined);
+  }
+  save({ throughput: { ...throughput, practicePerMinute: 120 } });
+  assert.deepEqual(read().academy.throughput, throughput);
   save({ throughput: mechanics });
   assert.equal(read().academy.throughput, undefined);
 });

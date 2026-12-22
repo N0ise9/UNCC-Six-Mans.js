@@ -95,7 +95,7 @@ class SimulationPool:
         else:
             self.evaluation = count
 
-    def wave(self, function, jobs):
+    def wave(self, function, jobs, *, inference=None):
         if not 1 <= len(jobs) <= self.workers:
             raise ValueError("Expected at most one job per simulation worker")
         if self.workers == 1:
@@ -111,7 +111,10 @@ class SimulationPool:
                 self.lanes.append(ProcessPoolExecutor(
                     1, mp_context=multiprocessing.get_context("spawn"), initializer=_init_worker))
             try:
-                futures = [lane.submit(_dispatch, function, job) for lane, job in zip(self.lanes, jobs)]
+                if inference is None:
+                    futures = [lane.submit(_dispatch, function, job) for lane, job in zip(self.lanes, jobs)]
+                else:
+                    futures = inference.submit(self.lanes, _dispatch, function, jobs)
                 parts = [future.result() for future in futures]
             except (BrokenProcessPool, IndexError):
                 # Nothing from an interrupted wave has reached the learner.

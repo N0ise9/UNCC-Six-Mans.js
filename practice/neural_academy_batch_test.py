@@ -1,0 +1,129 @@
+"""Batched decisions must preserve physics, role order and episode scores."""
+from random import Random
+from unittest import TestCase
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from academy_decisions import Decisions, predict
+from academy_episode import episode, episodes_batch
+from academy_feedback import measures
+from academy_mechanics import controls
+from academy_suite import curriculum
+from neural_features import INPUTS
+
+
+class BatchTests(TestCase):
+    def assert_same(self, actual, expected):
+        self.assertEqual(actual.keys(), expected.keys())
+        for key in actual:
+            if key in ("states", "actions"):
+                np.testing.assert_array_equal(actual[key], expected[key], strict=True)
+            else:
+                self.assertEqual(actual[key], expected[key], key)
+
+    def test_replay_with_different_finish_times_and_joint_roles(self):
+        args = [("joint_pass", 2, 0, 0.), ("car_control", 2, 42, 0.),
+                ("joint_pass", 3, 0, 0.), ("kickoff", 3, 2, 0.), ("air_dribble", 2, 0, 0.)]
+        demos = [episode(*a) for a in args]
+        self.assertTrue(all(r["success"] for r in demos))
+        roles = [2, 1, 3, 1, 1]
+        durations = [len(r["actions"]) // n for r, n in zip(demos, roles)]
+        calls = []
+
+        def replay(states, indices):
+            tick = len(calls)
+            self.assertEqual(indices, [i for i, end in enumerate(durations) if tick < end])
+            self.assertEqual(states.shape, (sum(roles[i] for i in indices), INPUTS))
+            calls.append(indices)
+            return np.concatenate([demos[i]["actions"][tick*roles[i]:(tick+1)*roles[i]] for i in indices])
+
+        with patch("academy_episode._Proposal", side_effect=AssertionError("Instructor interference")):
+            batch = episodes_batch(args, replay)
+        self.assertEqual(len(calls), max(durations))
+        self.assertLess(len(calls[-1]), len(args))
+        for actual, expected in zip(batch, demos, strict=True):
+            self.assert_same(actual, expected)
+
+    def test_simultaneous_kickoff_collision_preserves_each_physical_grade(self):
+        # RocketSim can resolve simultaneous impacts in a different order
+        # even on repeated serial runs. Compare the exact approach, controls,
+        # contact angle, time and every real grade across the follow-through.
+        args = ("kickoff", 3, 0, 0.)
+        first = episode(*args)
+        self.assertTrue(first["success"])
+        inputs = iter(first["actions"])
+        rows = episodes_batch([args]*4, lambda x, _: np.tile(next(inputs), (len(x), 1)))
+        skill = curriculum("kickoff")
+        for row in rows:
+            np.testing.assert_array_equal(row["actions"], first["actions"])
+            np.testing.assert_array_equal(row["states"][:30], first["states"][:30])
+            for key in ("success", "seconds", "error", "progress"):
+                self.assertEqual(row[key], first[key])
+            for i, spec in enumerate(skill.levels, 1):
+                stage = dict(level=i, practiceRadius=spec.radius)
+                self.assertEqual(measures(skill, stage, [row])[0], measures(skill, stage, [first])[0])
+
+    def test_independent_policy_history_and_seeded_fields_match_serial(self):
+        def steer(states):
+            choices = np.zeros((len(states), 8), np.int64)
+            choices[:, :5] = 1
+            choices[:, 0] = 2
+            choices[:, 1] = np.where(states[:, 9] < 0., 0, 2)
+            choices[:, 6] = states[:, 34] > 0
+            return choices
+
+        args = [("car_control", 3, (1 << 188) + 14, .85), ("ground", 1, 10, 0.),
+                ("speed_flip", 2, 32, .5), ("joint_pass", 3, 917, .2), ("car_control", 3, 14, .85)]
+        serial = [episode(*a, steer) for a in args]
+        self.assertFalse(np.array_equal(serial[0]["states"][0], serial[-1]["states"][0]))
+        for order in ([0, 1, 2, 3, 4], [4, 2, 0, 3, 0, 1]):
+            batch = episodes_batch([args[i] for i in order], lambda states, _: steer(states))
+            for actual, index in zip(batch, order, strict=True):
+                self.assert_same(actual, serial[index])
+
+    def test_does_not_broadcast_bad_controls_or_swallow_policy_errors(self):
+        self.assertEqual(episodes_batch([], lambda *_: self.fail("Unexpected inference")), [])
+        args = [("joint_pass", 3, 3, 0.), ("speed", 1, 1, 0.)]
+        for values in ([[1]*8], [[1]*8]*5, [[2]*8]*4, [[1.]*8]*4):
+            with self.assertRaises(ValueError):
+                episodes_batch(args, lambda *_: values)
+        with self.assertRaises(ValueError):
+            episodes_batch(args, None)
+        with self.assertRaises(StopIteration):
+            episodes_batch(args, lambda *_: next(iter(())))
+
+    def test_retry_uses_original_seed_tick_and_role_after_other_arenas_finish(self):
+        args = [("car_control", 1, 3, .1), ("joint_pass", 2, 73, .3),
+                ("speed", 3, 111, .8), ("joint_pass", 3, 12, .7)]
+        def model(x):
+            logits = torch.zeros((len(x), 8, 3))
+            logits[:, :5, 1] = 1.
+            logits[:, 0, 2] = 2.
+            logits[:, 5:, 0] = 1.
+            logits[:, 1, 2] = torch.where(x[:, 9] < 0., 2., 0.)
+            return logits
+        originals = episodes_batch(args, Decisions(model, args))
+        retries = episodes_batch(args, Decisions(model, args, originals))
+        for case, original, retry in zip(args, originals, retries, strict=True):
+            self.assert_same(original, episode(*case, controls(model)))
+            roles = case[1] if case[0] == "joint_pass" else 1
+            reference = controls(model, Random(f"retry/{case[2]}"), len(original["actions"]) // roles)
+            self.assert_same(retry, episode(*case, reference))
+
+    def test_near_tie_is_recomputed_with_original_team_shape(self):
+        calls = []
+        class Remote:
+            def logits(self, x):
+                result = np.zeros((len(x), 8, 3), dtype=np.float32)
+                result[:, :, 0] = 1.
+                result[2, 1, 1] = 1.00001
+                return result
+
+            def actor(self, x):
+                calls.append(len(x))
+                return torch.zeros(len(x), 8, 3)
+        decisions = predict(Remote(), np.zeros((6, INPUTS), np.float32), [1, 3, 2])
+        self.assertEqual(calls, [3])
+        self.assertFalse(decisions.any())

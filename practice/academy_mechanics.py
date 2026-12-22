@@ -14,8 +14,10 @@ from torch import nn
 from torch.nn import functional as F
 
 from academy_curriculum import completed, lesson, tighten
-from academy_episode import episode
+from academy_decisions import Decisions, perturb
+from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures
+from academy_inference import Accelerator
 from academy_suite import ORDER, curriculum, roadmap
 from academy_train import DEVELOPMENT, EXAM, save, throughput, utc
 from academy_workers import DEFAULT_WORKERS, MemoryPressure, SimulationPool
@@ -25,6 +27,8 @@ from policy import save_snapshot
 
 FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
+ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
+EVALUATION_ARENAS = 16
 MINIBATCH = 1024
 
 
@@ -64,15 +68,7 @@ def controls(model, rng=None, decisions=1):
         logits = model(torch.from_numpy(states)).numpy()
         choices = logits.argmax(axis=2)
         if tick == change:
-            row = rng.randrange(len(choices))
-            axes = [0, 1, 5, 7] if states[row, 35] else [2, 3, 4]
-            if not states[row, 35] and states[row, 6]:
-                axes.append(5)
-            if states[row, 34] > 0:
-                axes.append(6)
-            channel = rng.choice(axes)
-            choices[row, channel] = (choices[row, channel] + rng.choice((1, 2) if channel < 5 else (1,))) % (
-                3 if channel < 5 else 2)
+            perturb(choices, states, rng)
         tick += 1
         return choices
     return act
@@ -180,20 +176,16 @@ class Instruction:
 
 
 def _simulate(actor, batch, practice):
-    """Workers only see a frozen CPU snapshot. Never export exam observations."""
-    act = controls(actor) if actor is not None else _idle
-    results = []
-    for _, args in batch:
-        first = episode(*args, act)
-        if practice:
-            roles = args[1] if args[0] == "joint_pass" else 1
-            alternate = controls(actor, Random(f"retry/{args[2]}"), len(first["actions"]) // roles)
-            demo = practice.demonstrate(args)
-            results.append((first, episode(*args, alternate), demo))
-        else:
-            del first["states"], first["actions"]
-            results.append(first)
-    return results
+    """Workers only see frozen policies. Never export exam observations."""
+    starts = [args for _, args in batch]
+    trials = episodes_batch(starts, Decisions(actor, starts))
+    if practice:
+        retries = episodes_batch(starts, Decisions(actor, starts, trials))
+        return [(first, second, practice.demonstrate(args))
+                for first, second, args in zip(trials, retries, starts, strict=True)]
+    for row in trials:
+        del row["states"], row["actions"]
+    return trials
 
 
 def cases(key, seed, count, level, variant):
@@ -258,12 +250,19 @@ class Mechanics:
         self.model = Player(driver).to(next(driver.parameters()).device)
         self.generation = generation
         self.pool = SimulationPool(workers)
+        # The workers never create their own CUDA contexts. Sending the small
+        # practice batches through the trainer costs as much as predicting locally.
+        self.accelerator = Accelerator() if workers > 1 and next(self.model.parameters()).is_cuda else None
         self.times = deque(maxlen=30)
         self.last_report = time.monotonic()
 
     def publish(self, phase, **status):
         self.last_report = time.monotonic()
         self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
+        if self.accelerator is not None:
+            status["assessmentInference"] = dict(cudaEnabled=self.accelerator.enabled,
+                                                  cudaBatches=self.accelerator.calls,
+                                                  cudaRows=self.accelerator.rows)
         save_snapshot(self.folder / "status.json", dict(self.report, resources=self.pool.snapshot(), **status))
 
     def check(self):
@@ -280,12 +279,19 @@ class Mechanics:
         # Keep a start, its retry and its demonstration on the same worker.
         participants = 0
         starts = iter(starts)
-        while batch := list(islice(starts, workers * 4)):
+        arenas = 4 if practice else EVALUATION_ARENAS
+        while batch := list(islice(starts, workers * arenas)):
             self.check()
             size = len(batch)
             n = min(workers, size)
             jobs = [(actor, batch[i*size//n:(i+1)*size//n], practice) for i in range(n)]
-            parts = self.pool.wave(_simulate, jobs)
+            if (not practice and actor is not None and self.accelerator is not None
+                    and self.accelerator.enabled and size >= 4 * workers):
+                parts = self.pool.wave(_simulate, jobs, inference=self.accelerator)
+                if not self.accelerator.enabled:
+                    print(f"Continuing assessments on CPU: {self.accelerator.reason}", flush=True)
+            else:
+                parts = self.pool.wave(_simulate, jobs)
             participants = max(participants, n)
             self.check()
             for part in parts:
@@ -325,8 +331,16 @@ class Mechanics:
                 # trusting any unfinished tests scored under the old rules.
                 self.stage.update(retention=[], graduation=[])
                 self.report["exams"] = []
-                for name in ("best", "bestGeneration", "reward", "blind", "current"):
+                for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration"):
                     self.report.pop(name, None)
+        if "current" in self.report and "developmentGeneration" not in self.report:
+            # Old versions tested every saved generation. If a newer checkpoint
+            # lost its assessment ID, require a fresh test instead of guessing.
+            if "assessmentInterval" not in self.report:
+                self.report["developmentGeneration"] = self.generation
+            else:
+                self.report.pop("current")
+        self.report["assessmentInterval"] = ASSESSMENT_INTERVAL
 
     def begin(self, key):
         self.times.clear()
@@ -340,6 +354,7 @@ class Mechanics:
         self.stage = lesson(standards=self.skill.levels)
         self.report = dict(version=1, skill=self.skill.name, suite=roadmap(key),
                            generation=self.generation, curriculum=self.stage, attempts=0, steps=0,
+                           assessmentInterval=ASSESSMENT_INTERVAL,
                            batchSize=MINIBATCH, examples=0, examplesPerSecond=0, startedAt=utc(),
                            gpu=torch.cuda.get_device_name() if next(self.model.parameters()).is_cuda else "CPU",
                            history=[], exams=[])
@@ -367,6 +382,7 @@ class Mechanics:
             r["blind"] = self.evaluate(None, self.seed(1), DEVELOPMENT)
             if r["blind"]["passed"]:
                 raise RuntimeError("An unassisted spawn passed a mechanics course")
+        if "current" not in r:
             self.record()
             self.checkpoint()
             self.publish("learning")
@@ -375,6 +391,7 @@ class Mechanics:
         r = self.report
         result = self.evaluate(deepcopy(self.model).cpu().eval(), self.seed(1), DEVELOPMENT)
         r["current"] = result
+        r["developmentGeneration"] = self.generation
         r["history"] = (r["history"] + [dict(generation=self.generation, passed=result["passed"],
                                            total=DEVELOPMENT)])[-100:]
         def rank(row):
@@ -404,6 +421,7 @@ class Mechanics:
         start = time.perf_counter()
         steps = learn(self.model, self.optimizer, examples, self.seed(4, number), steps=budget)
         elapsed = time.perf_counter() - start
+        needed = stage["successes"] < stage["needed"]
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)
         # A batch without usable evidence cannot give an unchanged model
         # another shot at a failed test by drawing a fresh examination.
@@ -417,16 +435,23 @@ class Mechanics:
                  reward=dict(**original.summary(), level=stage["level"], generation=number,
                              attempts=PRACTICE, passed=result["passed"], comparisons=PRACTICE,
                              improved=improved))
-        self.record()
+        # Keep training on fresh weights after each 24 starts. Reassess early
+        # at the practice threshold and after changing an exam-ready model.
+        if (number - r.get("developmentGeneration", number - ASSESSMENT_INTERVAL) >= ASSESSMENT_INTERVAL
+                or (needed and stage["successes"] >= stage["needed"])
+                or (steps and r["current"]["qualified"] and stage["successes"] >= stage["needed"])):
+            self.record()
         self.checkpoint()
         self.times.append((time.perf_counter() - started, elapsed, steps > 0))
         r["throughput"] = throughput(self.times, self.pool.workers, kind="mechanics")
+        r["throughput"]["practicePerMinute"] = PRACTICE * r["throughput"]["generationsPerMinute"]
         self.publish("learning")
 
     def qualify(self):
         stage, r = self.stage, self.report
         level = stage["level"]
         if (stage["successes"] < stage["needed"]
+                or r.get("developmentGeneration") != self.generation
                 or not self.skill.passes(r["current"], DEVELOPMENT, self.skill.levels[level-1], self.skill.deadline)
                 or any(not s["qualified"] for s in r["exams"] + stage["retention"] + stage["graduation"])):
             return False
@@ -467,7 +492,8 @@ class Mechanics:
         if len(self.stage["cleared"]) != level:
             return False
         r = self.report
-        if not self.skill.can_advance(self.stage, r["current"], None, r["blind"], r["exams"], DEVELOPMENT, EXAM):
+        if (r.get("developmentGeneration") != self.generation
+                or not self.skill.can_advance(self.stage, r["current"], None, r["blind"], r["exams"], DEVELOPMENT, EXAM)):
             raise ValueError("Cannot advance an uncertified mechanic")
         path = self.path.with_name(f"level-{level}.pt")
         if not path.exists():
@@ -486,7 +512,8 @@ class Mechanics:
         self.stage = lesson(level + 1, self.stage["cleared"], self.skill.levels)
         self.times.clear()
         self.memory = PracticeMemory()
-        for name in ("best", "bestGeneration", "reward", "blind", "current", "throughput", "guidance"):
+        for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration",
+                     "throughput", "guidance"):
             r.pop(name, None)
         r.update(curriculum=self.stage, exams=[], history=[])
         self.checkpoint()

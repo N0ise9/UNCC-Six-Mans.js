@@ -171,11 +171,12 @@ function practiceGuidance(row, course, generation) {
 
 function trainingSpeed(row, generation, driving) {
   if (!row || row.kind !== (driving ? undefined : "mechanics")) return null;
-  const { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted } = row;
+  const { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted, practicePerMinute } = row;
   if (!validCounts(accepted, window) || window > generation || !count(workers) || !workers || workers > 16 ||
       ![generationsPerMinute, secondsPerGeneration, updateSeconds].every(n => Number.isFinite(n) && n > 0) ||
       updateSeconds > secondsPerGeneration) return null;
   return { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted,
+    ...(!driving && measurement(practicePerMinute) && practicePerMinute > 0 && { practicePerMinute }),
     ...(!driving && { kind: "mechanics" }) };
 }
 
@@ -226,15 +227,21 @@ export function academySnapshot(row) {
   const counters = {};
   for (const key of ["generation", "steps", "examples", "attempts", "batchSize", "bestGeneration"])
     counters[key] = count(row[key]) ? row[key] : 0;
+  // Mechanics can train several generations between measured results. Never
+  // extend the development history to the latest practice update by inference.
+  const scheduled = !driving && (row.developmentGeneration !== undefined || row.assessmentInterval !== undefined);
+  const assessed = scheduled && count(row.developmentGeneration) && row.developmentGeneration <= counters.generation;
+  const through = assessed ? row.developmentGeneration : counters.generation;
   const history = [];
   if (Array.isArray(row.history)) {
     for (const item of row.history.slice(-100)) {
-      if (count(item?.generation) && item.generation <= counters.generation &&
+      if (count(item?.generation) && item.generation <= through &&
           item.generation > (history.at(-1)?.generation ?? -1) && validCounts(item.passed, item.total))
         history.push({ generation: item.generation, passed: item.passed, total: item.total });
     }
   }
   const project = entry => score(entry, driving);
+  const current = !scheduled || assessed ? project(row.current) : null;
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving);
   const reward = practiceReward(row.reward, course, counters.generation, driving);
@@ -246,6 +253,9 @@ export function academySnapshot(row) {
     metrics: {
       version: 1, skill: row.skill, phase: row.phase,
       ...(suite && { suite }),
+      ...(assessed && current && { developmentGeneration: through }),
+      ...(scheduled && count(row.assessmentInterval) && row.assessmentInterval > 0 &&
+        { assessmentInterval: row.assessmentInterval }),
       ...(course && { curriculum: course }),
       ...(reward && { reward }),
       ...(guidance && { guidance }),
@@ -258,7 +268,7 @@ export function academySnapshot(row) {
         ? row.examplesPerSecond : 0,
       baseline: project(row.baseline), blind: project(row.blind),
       teacher: driving ? project(row.teacher) : null,
-      current: project(row.current), best: project(row.best),
+      current, best: project(row.best),
       history, exams: exams.every(Boolean) ? exams : [], trace: driving ? trace(row.trace) : null,
       ...(row.phase === "error" && { error: "Trainer interrupted. Check academy.log." }),
     },

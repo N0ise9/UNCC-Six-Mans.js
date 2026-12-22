@@ -201,6 +201,49 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
     """
     if variant and act is not None:
         raise ValueError("Instructor variations are restricted to demonstrations")
+    run = _attempt(skill, size, seed, difficulty, scripted=act is None, variant=variant)
+    choices = None
+    while True:
+        try:
+            states = run.send(choices)
+        except StopIteration as finished:
+            return finished.value
+        choices = _choices(act(states), len(states))
+
+
+def episodes_batch(args_list, act):
+    """Advance independent arenas together, asking the policy once per decision.
+
+    act(states, indices) gets the original indices of active attempts and their
+    observations in that order. Joint passing contributes one row per teammate.
+    Finished arenas leave the next call, while results retain their input order.
+    """
+    if not callable(act):
+        raise ValueError("Batched Academy attempts require a policy")
+    runs = [_attempt(*args, scripted=False) for args in args_list]
+    results = [None] * len(runs)
+    pending = [(i, next(run)) for i, run in enumerate(runs)]
+    while pending:
+        indices = [i for i, _ in pending]
+        states = np.concatenate([rows for _, rows in pending])
+        choices = _choices(act(states, indices), len(states))
+        following = []
+        start = 0
+        for i, rows in pending:
+            end = start + len(rows)
+            try:
+                observations = runs[i].send(choices[start:end])
+            except StopIteration as finished:
+                results[i] = finished.value
+            else:
+                following.append((i, observations))
+            start = end
+        pending = following
+    return results
+
+
+def _attempt(skill, size, seed, difficulty, *, scripted, variant=0):
+    """Own the complete physics and grading state of one arena until it finishes."""
     sim, drill, passing = _start(skill, size, seed, difficulty)
     slots = tuple(range(0, 2*size, 2)) if passing else (0,)
     histories = [History(pass_role(passing.drill, i) if passing else skill) for i in slots]
@@ -224,7 +267,7 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
     trial = CoreAttempt(skill, before[0]) if not drill and not passing else None
     precision = Precision(skill, before[0])
     proposal_seed = f"demo/{seed}/{variant}" if variant else f"demo/{seed}"
-    teacher = _Proposal(skill, before[0], passing, Random(proposal_seed), variant) if act is None else None
+    teacher = _Proposal(skill, before[0], passing, Random(proposal_seed), variant) if scripted else None
     controls = [None] * (2*size)
     progress = credit = 0.
     success = False
@@ -241,9 +284,9 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
             if skill == "air_dribble" and variant % 2 and drill.task.count:
                 proposals = [neural_air.carry_follow(before[0])]
             choice = [labels({key: getattr(c, key) for key in CHANNELS}) for c in proposals]
+            actions[tick] = _choices(choice, len(slots))
         else:
-            choice = act(states[tick])
-        actions[tick] = _choices(choice, len(slots))
+            actions[tick] = yield states[tick]
         controls[1::2] = opponents(before[1::2], tick == 0)
         if not passing and size > 1:
             controls[2::2] = partners(before[2::2], tick == 0)

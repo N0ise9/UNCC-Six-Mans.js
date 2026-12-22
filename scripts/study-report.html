@@ -769,6 +769,7 @@ footer{margin:20px 3px;max-width:1030px}
           <h2>Current level results</h2>
           <span class="tag mint" id="driveGeneration"></span>
         </div>
+        <small id="driveAssessment" class="blue" hidden></small>
         <div id="driveResult" class="row">
           <div>
             <div id="driveScore" class="mint"></div>
@@ -2892,7 +2893,8 @@ footer{margin:20px 3px;max-width:1030px}
       a.phase==='paused'?'Paused':!a.active?'Idle':a.phase==='exam'?'Testing':a.phase==='starting'?'Starting':'Training';
     const score=a.current;
     $('lessonNow').textContent=phase+' · '+completed+' of '+c.levels+' levels passed'+
-      (!passed&&score?.total?' · '+fmt(score.passed)+'/'+fmt(score.total)+(mechanic?' attempts':' stops'):'');
+      (mechanic&&number(a.developmentGeneration)?' · Gen '+fmt(a.generation):
+        !passed&&score?.total?' · '+fmt(score.passed)+'/'+fmt(score.total)+(mechanic?' attempts':' stops'):'');
     document.title=a.skill+' · '+$('lessonLevel').textContent+' · '+c.name+' · Norm';
     // Keep the same list in the accessibility tree while the score updates.
     const revision=JSON.stringify(steps);
@@ -3027,6 +3029,9 @@ footer{margin:20px 3px;max-width:1030px}
     if(number(limits.tail)&&(!number(score.p95)||score.p95>limits.tail))checks.push('P95 error ≤ '+num(limits.tail,limits.unit,2));
     if(limits.finalLevel&&(!number(score.worst)||score.worst>c.radius))checks.push('worst error ≤ '+num(c.radius,limits.unit,2));
     if(limits.seconds>0&&score.seconds>limits.seconds)checks.push('median time ≤ '+num(limits.seconds,' s',3));
+    if(limits.mechanic&&a.developmentGeneration<a.generation)
+      return 'Gen '+fmt(a.generation)+' needs a full assessment before exams.'+
+        (checks.length?' Targets to watch · '+checks.join(' · '):'');
     return checks.length?'Still needed · '+checks.join(' · '):'Development targets met. Ready for new exams.';
   }
   function driveResults(a,limits,graduation=false){
@@ -3161,7 +3166,14 @@ footer{margin:20px 3px;max-width:1030px}
       (number(a.curriculum?.allowance)?' Each deadline adds '+num(a.curriculum.allowance,' s',3)+
         ' to the instructor’s time, rounded up to a control frame. If the instructor misses, the deadline is 12 seconds.':
         ' Driving through the circle does not count as a stop.');
-    $('driveGeneration').textContent=number(a.generation)?'Generation '+fmt(a.generation):'Awaiting first report';
+    const assessed=mechanic&&score&&number(a.developmentGeneration);
+    const behind=assessed&&a.developmentGeneration<a.generation;
+    $('driveGeneration').textContent=assessed?'Assessed · Gen '+fmt(a.developmentGeneration):
+      number(a.generation)?'Generation '+fmt(a.generation):'Awaiting first report';
+    const assessment=$('driveAssessment');
+    assessment.hidden=!assessed;
+    assessment.textContent=assessed?((behind?'Latest model · Gen '+fmt(a.generation)+' awaits assessment. ':'')+
+      (a.assessmentInterval?'Full checks every '+fmt(a.assessmentInterval)+' updates and before exams.':'')):'';
     $('driveScore').textContent=stopRate(score?.passed,score?.total);
     $('driveScore').className=score?.total&&score.passed/score.total<limits.overall?'amber':'mint';
     $('driveTotal').textContent=score?.total?fmt(score.passed)+' of '+fmt(score.total)+' development starts':'Waiting for the first development test';
@@ -3198,7 +3210,7 @@ footer{margin:20px 3px;max-width:1030px}
     $('qualitySource').textContent=mechanic?'Model':'Driver';
     $('qualityMethod').hidden=$('drivingMeasure').hidden=!!mechanic;
     $('mechanicMeasure').hidden=!mechanic;
-    const drivers=[['Norm now',score,'mint']];
+    const drivers=[[assessed?'Gen '+fmt(a.developmentGeneration):'Norm now',score,'mint']];
     if(mechanic){
       drivers.push(['Best',a.best,'blue']);
       if(a.baseline)drivers.push(['At entry',a.baseline,'']);
@@ -3283,7 +3295,8 @@ footer{margin:20px 3px;max-width:1030px}
     }
     if(a.phase!=='learning'||!speed||speed.kind!==(mechanic?'mechanics':undefined))return;
     const rate=fmt(speed.generationsPerMinute,1);
-    pace.textContent=rate+' generations/min';
+    const practiceRate=mechanic&&speed.practicePerMinute>0?fmt(speed.practicePerMinute):'';
+    pace.textContent=rate+' generations/min'+(practiceRate?' · '+practiceRate+' practice starts/min':'');
     list('driveSpeedStats').append(
       desc('Generations / min',rate,null,'mint'),
       desc('Generation time',num(speed.secondsPerGeneration,' s',2)),
@@ -3291,6 +3304,7 @@ footer{margin:20px 3px;max-width:1030px}
       desc(mechanic?'Generations trained':'Updates kept',fmt(speed.accepted)+' / '+fmt(speed.window)));
     $('driveSpeedNote').textContent='Averages over the last '+(speed.window===1?'generation':fmt(speed.window)+' generations')+
       ' with '+fmt(speed.workers)+(speed.workers===1?' simulation worker.':' simulation workers.')+
+      (practiceRate?' Norm practices '+practiceRate+' starts per minute.':'')+
       ' Generation time includes simulation, learning and testing.'+(mechanic?'':' Each generation proposes one update.');
     pace.hidden=panel.hidden=false;
   }

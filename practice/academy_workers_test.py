@@ -104,7 +104,7 @@ class WorkerTests(unittest.TestCase):
         def inspect(function, jobs):
             self.assertEqual(len(jobs), 8)
             sizes = [len(group) for _, group, _ in jobs]
-            self.assertLessEqual(max(sizes), 4)
+            self.assertLessEqual(max(sizes), 4 if jobs[0][2] else mechanics.EVALUATION_ARENAS)
             self.assertLessEqual(max(sizes) - min(sizes), 1)
             if jobs[0][2]:
                 self.assertEqual(sizes, [3] * 8)

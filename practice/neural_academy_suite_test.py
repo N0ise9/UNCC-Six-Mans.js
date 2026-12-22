@@ -183,7 +183,8 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(trainer.stage["level"], level)
             self.assertFalse(trainer.advance())
             budget = trainer.skill.deadline
-            trainer.report.update(current=mark(300, budget), blind=dict(total=300, passed=0))
+            trainer.report.update(current=mark(300, budget), blind=dict(total=300, passed=0),
+                                  developmentGeneration=trainer.generation)
             self.assertFalse(trainer.qualify())
             tighten(trainer.stage, trainer.stage["needed"], trainer.skill.levels)
             calls = []
@@ -210,10 +211,73 @@ class SuiteTests(unittest.TestCase):
         trainer = self.trainer
         trainer.begin("speed")
         budget = trainer.skill.deadline
-        trainer.report.update(current=mark(300, budget), blind=dict(total=300, passed=0))
+        trainer.report.update(current=mark(300, budget), blind=dict(total=300, passed=0),
+                              developmentGeneration=trainer.generation)
         tighten(trainer.stage, trainer.stage["needed"], trainer.skill.levels)
         with patch.object(trainer, "evaluate", return_value=mark(600, budget, 80)) as evaluate:
             self.assertFalse(trainer.qualify())
             self.assertFalse(trainer.qualify())
             evaluate.assert_called_once()
         self.assertFalse(trainer.advance())
+
+    def test_eight_sequential_updates_checkpoint_every_start_and_test_once(self):
+        trainer = self.trainer
+        trainer.begin("car_control")
+        start = trainer.generation
+        mark0 = mark(300, trainer.skill.deadline, 100)
+        trainer.report.update(current=mark0, blind=dict(total=300, passed=0),
+                              developmentGeneration=start, bestGeneration=start, best=mark0)
+        miss = dict(error=12., seconds=3., success=False, efficiency=.4, stability=.5,
+                    progress=.1, proposals=1)
+        with patch.object(trainer, "simulate", return_value=[(miss, miss, miss)]*24), \
+                patch.object(trainer, "evaluate", return_value=mark0) as evaluate, \
+                patch.object(training, "learn", return_value=16) as learn:
+            for update in range(1, 9):
+                trainer.update()
+                self.assertEqual(trainer.report["attempts"], 24 * update)
+                self.assertEqual(trainer.report["steps"], 16 * update)
+                self.assertEqual(trainer.report["developmentGeneration"], start + 8*(update//8))
+                self.assertEqual(evaluate.call_count, update // 8)
+                if update == 3:
+                    trainer.restore(trainer.path)
+                    self.assertEqual((trainer.generation, trainer.report["developmentGeneration"]), (start+3, start))
+            self.assertEqual(len({call.args[3] for call in learn.call_args_list}), 8)
+            self.assertEqual([row["generation"] for row in trainer.report["history"]], [start+8])
+            self.assertAlmostEqual(trainer.report["throughput"]["practicePerMinute"],
+                                   trainer.report["throughput"]["generationsPerMinute"] * 24)
+
+    def test_stale_perfect_marks_cannot_unlock_exams_or_a_certificate(self):
+        trainer = self.trainer
+        trainer.begin("car_control")
+        full = mark(300, trainer.skill.deadline)
+        trainer.report.update(current=full, blind=dict(total=300, passed=0),
+                              developmentGeneration=trainer.generation-1)
+        tighten(trainer.stage, trainer.stage["needed"], trainer.skill.levels)
+        trainer.checkpoint()
+        trainer.restore(trainer.path)
+        with patch.object(trainer, "evaluate", side_effect=AssertionError("stale exam")):
+            self.assertFalse(trainer.qualify())
+        trainer.stage["cleared"].append({"level": 1})
+        with self.assertRaises(ValueError):
+            trainer.advance()
+        self.assertFalse(trainer.path.with_name("level-1.pt").exists())
+
+    def test_reaching_practice_minimum_and_refitting_after_exam_force_immediate_check(self):
+        trainer = self.trainer
+        trainer.begin("car_control")
+        full = mark(300, trainer.skill.deadline)
+        trainer.report.update(current=full, blind=dict(total=300, passed=0),
+                              developmentGeneration=trainer.generation)
+        tighten(trainer.stage, trainer.stage["needed"]-1, trainer.skill.levels)
+        valid = dict(error=.5, seconds=1., success=True, efficiency=.8, stability=.9,
+                     progress=1., proposals=1, states=np.ones((2, training.INPUTS)), actions=np.ones((2, 8)))
+        with patch.object(trainer, "simulate", return_value=[(valid, valid, valid)]*24), \
+                patch.object(trainer, "evaluate", return_value=full) as evaluate, \
+                patch.object(training, "learn", return_value=16):
+            trainer.update()
+            self.assertEqual(evaluate.call_count, 1)
+            trainer.report["exams"] = [mark(600, trainer.skill.deadline, 100)]
+            trainer.update()
+            self.assertEqual(evaluate.call_count, 2)
+            self.assertFalse(trainer.report["exams"])
+            self.assertEqual(trainer.report["developmentGeneration"], trainer.generation)

@@ -1,0 +1,93 @@
+"""Batch independent mechanics decisions while keeping each retry on its own clock."""
+from random import Random
+
+import numpy as np
+import torch
+
+
+def perturb(choices, states, rng):
+    row = rng.randrange(len(choices))
+    axes = [0, 1, 5, 7] if states[row, 35] else [2, 3, 4]
+    if not states[row, 35] and states[row, 6]:
+        axes.append(5)
+    if states[row, 34] > 0:
+        axes.append(6)
+    channel = rng.choice(axes)
+    choices[row, channel] = (choices[row, channel] + rng.choice((1, 2) if channel < 5 else (1,))) % (
+        3 if channel < 5 else 2)
+
+
+@torch.inference_mode()
+def predict(actor, states, sizes):
+    """Recheck near ties using the original CPU shape, including all joint-pass roles."""
+    if actor is None:
+        return np.tile([1, 1, 1, 1, 1, 0, 0, 0], (len(states), 1))
+    if hasattr(actor, "logits"):
+        logits = actor.logits(states)
+        cpu = actor.actor
+    else:
+        logits = actor(torch.from_numpy(states)).numpy()
+        cpu = actor
+    if not np.isfinite(logits).all():
+        raise ValueError("Non-finite mechanics policy prediction")
+    choices = logits.argmax(axis=2)
+    if len(sizes) == 1 and cpu is actor:
+        return choices
+    top = np.sort(logits, axis=2)
+    near = (top[:, :, 2] - top[:, :, 1] <= .002).any(axis=1)
+    if near.any():
+        offset = 0
+        for size in sizes:
+            end = offset + size
+            if near[offset:end].any():
+                choices[offset:end] = cpu(torch.from_numpy(states[offset:end])).argmax(-1).numpy()
+            offset = end
+    return choices
+
+
+class Decisions:
+    """One policy snapshot for a wave. A retry changes one input at its seeded tick."""
+
+    def __init__(self, actor, args, originals=None):
+        self.actor = actor
+        self.roles = [size if key == "joint_pass" else 1 for key, size, *_ in args]
+        self.originals = originals
+        self.tick = 0
+        if originals is not None:
+            self.rng = [Random(f"retry/{case[2]}") for case in args]
+            self.change = [rng.randrange(len(row["actions"]) // size)
+                           for rng, row, size in zip(self.rng, originals, self.roles, strict=True)]
+
+    def __call__(self, states, indices):
+        sizes = [self.roles[i] for i in indices]
+        if self.originals is None:
+            return predict(self.actor, states, sizes)
+        choices = np.empty((len(states), 8), dtype=np.int64)
+        pending, spans = [], []
+        offset = 0
+        for i, size in zip(indices, sizes):
+            span = slice(offset, offset+size)
+            # Repeat only *inference* on the divergent suffix. Physics, motion,
+            # history and rewards still run for every tick of both attempts.
+            old = slice(self.tick*size, (self.tick+1)*size)
+            if self.tick <= self.change[i] and np.array_equal(
+                    states[span], self.originals[i]["states"][old]):
+                choices[span] = self.originals[i]["actions"][old]
+            else:
+                pending.append(states[span])
+                spans.append(span)
+            offset += size
+        if pending:
+            forecasts = predict(self.actor, np.concatenate(pending), [len(x) for x in pending])
+            start = 0
+            for span, rows in zip(spans, pending):
+                choices[span] = forecasts[start:start+len(rows)]
+                start += len(rows)
+        offset = 0
+        for i, size in zip(indices, sizes):
+            if self.tick == self.change[i]:
+                span = slice(offset, offset+size)
+                perturb(choices[span], states[span], self.rng[i])
+            offset += size
+        self.tick += 1
+        return choices

@@ -790,9 +790,12 @@ async function verify(firstVisit, skills) {
     checkLessonPath(6, 7);
     check(visible("driveResources") && workerStats()[0] === "—" && workerStats()[1] === "8 / 8",
       "Mechanics exam invented practice participation or lost evaluation counts");
-    Object.assign(window.lesson, { phase: "learning", resources,
+    check(!visible("driveAssessment"), "Legacy mechanics report invented an assessment schedule");
+    Object.assign(window.lesson, { phase: "learning", resources, exams: [],
+      assessmentInterval: 8, developmentGeneration: 16,
+      history: [8,16].map(generation => ({ generation, passed: 60, total: 60 })),
       guidance: { level: 7, generation: 21, starts: 120, passed: 81, rescued: 14, verified: 88, stalled: true },
-      throughput: { ...window.lesson.throughput, kind: "mechanics", workers: 8 } });
+      throughput: { ...window.lesson.throughput, kind: "mechanics", workers: 8, practicePerMinute: 1800 } });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveSpeed"), "Missing mechanics throughput");
@@ -801,7 +804,24 @@ async function verify(firstVisit, skills) {
       "Practice feedback mixed up instructor alternatives and verified starts");
     check(workerStats()[0] === "8 / 8" && byId("driveSpeedNote").textContent.includes("8 simulation workers") &&
       !byId("driveSpeedNote").textContent.includes("proposes"), "Mechanics borrowed driving update rules");
+    check(byId("drivePace").textContent.includes("generations/min") &&
+      byId("drivePace").textContent.includes((1800).toLocaleString()+" practice starts/min") &&
+      byId("driveGeneration").textContent.includes("Gen 16") && byId("lessonNow").textContent.includes("Gen 21") &&
+      visible("driveAssessment") && byId("driveAssessment").textContent.includes("Gen 21") &&
+      byId("driveAssessment").textContent.includes("8 updates") && byId("driveNext").textContent.includes("before exams") &&
+      byId("driveComparison").querySelector("th").textContent === "Gen 16" &&
+      byId("driveHistory").querySelectorAll("circle").length === 2 &&
+      byId("driveHistory").getAttribute("aria-label").includes("generation 16"),
+      "Between assessments, the latest generation inherited an older score or training speed went missing");
     layout();
+    window.lesson.developmentGeneration = 21;
+    window.lesson.history.push({ generation: 21, passed: 60, total: 60 });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("driveGeneration").textContent.includes("Gen 21"), "New full assessment missing");
+    check(!byId("driveAssessment").textContent.includes("awaits") &&
+      byId("driveHistory").querySelectorAll("circle").length === 3 &&
+      byId("driveComparison").querySelector("th").textContent === "Gen 21", "Assessment label remained stale");
     Object.assign(suite, { finished: true, active: lessons.at(-1).id, completed: lessons.map(row => row.id) });
     curriculum.graduation = [mechanic,mechanic,mechanic];
     Object.assign(window.lesson, { skill: lessons.at(-1).name, phase: "mastered", active: false,
