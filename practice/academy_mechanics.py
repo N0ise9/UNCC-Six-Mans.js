@@ -34,7 +34,8 @@ FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
 CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
-COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2)}
+COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
+                    "powerslide": ("powerslideCourse", 2)}
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -176,6 +177,10 @@ class Instruction:
         state = dict(level=self.level, practiceRadius=self.radius)
         best = None
         variants = list(range(self.candidates))
+        if args[0] == "powerslide" and self.candidates > 1:
+            # When the usual release loses the race, try accelerating
+            # earlier out of the same slide before trying a later burn.
+            variants = [0, 2, 1][:self.candidates]
         if args[0] == "speed" and self.level == 7 and args[3] < .35 and len(variants) > 1:
             # On short run-ups, teach the two-jump acceleration sequence
             # consistently, including starts where a ground rush barely passes.
@@ -218,6 +223,9 @@ class Instruction:
         return best
 
     def for_attempt(self, args, actor, original):
+        if (args[0] == "powerslide" and actor is not None and not self.refine
+                and (not original["success"] or original["error"] > self.radius)):
+            return self._retry_slide(args, actor, original)
         # On a lost race, test an earlier burn using the learner's own line.
         # The signed intercept margin comes from the visible starting field.
         # Keep the full search budget for sparse courses.
@@ -245,6 +253,43 @@ class Instruction:
                 return candidate
         demo = self.demonstrate(args)
         demo["proposals"] += attempts
+        return demo
+
+    def _retry_slide(self, args, actor, original):
+        """Practice only. Change one exit input, then let the frozen learner react."""
+        actions = original["actions"]
+        edits = []
+        burn = np.flatnonzero(actions[:, 6])
+        if len(burn) and burn[0] > 0 and actions[:burn[0], 7].any() and not actions[burn[0]-1, 7]:
+            # Try accelerating one decision sooner without changing the pivot.
+            edits.append((burn[0]-1, 6, 1))
+        if original["success"]:
+            # Precision uses pre-impact velocity. Steering on impact is too late.
+            for i in (len(actions)-2, len(actions)-3):
+                if i >= 0 and not actions[i, 7]:
+                    edits.extend((i, 1, steer) for steer in (1, 0, 2) if steer != actions[i, 1])
+        skill = curriculum(args[0])
+        state = dict(level=self.level, practiceRadius=self.radius)
+        for attempts, (tick, axis, value) in enumerate(edits, 1):
+            pilot = controls(actor)
+            clock = 0
+
+            def retry(states):
+                nonlocal clock
+                choice = pilot(states)
+                if clock == tick:
+                    choice[0, axis] = value
+                clock += 1
+                return choice
+
+            candidate = episode(*args, retry)
+            if measures(skill, state, [candidate])[0]["passed"]:
+                candidate["proposals"] = attempts
+                if axis == 6 and (self.capture is None or args[2] >> CASE_BITS == self.capture[0]):
+                    candidate["earlierBoost"] = True
+                return candidate
+        demo = self.demonstrate(args)
+        demo["proposals"] += len(edits)
         return demo
 
 

@@ -1,4 +1,5 @@
 """The same retry is reproducible, but fresh opponents and pressure vary."""
+from dataclasses import replace
 from math import dist, hypot
 from random import Random
 from unittest import TestCase
@@ -26,6 +27,9 @@ class PracticeVariationTests(TestCase):
 
     def test_pathing_spacing_keeps_lanes_teams_and_pad_clearance_at_both_ends(self):
         self._check_spacing("pathing")
+
+    def test_powerslide_spacing_keeps_lanes_teams_and_pad_clearance_at_both_ends(self):
+        self._check_spacing("powerslide")
 
     def _check_spacing(self, name):
         sim = Simulation(89, 3)
@@ -90,6 +94,37 @@ class PracticeVariationTests(TestCase):
             self.assertEqual(race(True), (False, True))
         self.assertEqual(race(True), (True, False))
         self.assertEqual(race(False), (False, True))
+
+    def test_powerslide_needs_a_fast_clean_turn_even_with_room_to_pivot(self):
+        sim = Simulation(9876, 1)
+
+        def race(boost=True, brake=None):
+            sim.fresh_cars()
+            drill = start("powerslide", {}, sim, 1, 0, Random(0), difficulty=1.)
+            vary(sim, 0, "powerslide", Random(392081), drill)
+            before = sim.frame(0)
+            opponent = Controller()
+            plan = MODULES["powerslide"].demonstration("powerslide", before, Random(0))
+            for i, action in enumerate(plan):
+                command = action(before)
+                if not boost:
+                    command = replace(command, boost=False)
+                if brake is not None:
+                    command = replace(command, handbrake=i in brake)
+                done = sim.step_neural(command, opponent.drive(sim.frame(1), "challenge"))
+                after = sim.frame(0)
+                _, passed = drill.step(sim, before, after, command, done)
+                if done or drill.finished:
+                    return passed, sim.frame(1).touched
+                before = after
+            self.fail("Missing first touch")
+
+        with patch("neural_variation._powerslide_race"):
+            self.assertEqual(race(), (False, True))
+        self.assertEqual(race(), (True, False))
+        self.assertEqual(race(boost=False), (False, True))
+        self.assertFalse(race(brake=())[0])
+        self.assertFalse(race(brake=(0, 6))[0])
 
     def test_every_mode_and_exercise_keeps_its_initial_contact_and_task(self):
         for size in (1, 2, 3):

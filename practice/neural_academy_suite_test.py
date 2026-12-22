@@ -146,7 +146,8 @@ class SuiteTests(unittest.TestCase):
         self.assertIn("proficiency", trainer.report["current"])
 
     def test_race_revisions_refresh_open_assessments_once_without_forgetting_prior_work(self):
-        for key, field in (("speed", "speedCourse"), ("pathing", "pathingCourse")):
+        for key, field in (("speed", "speedCourse"), ("pathing", "pathingCourse"),
+                           ("powerslide", "powerslideCourse")):
             with self.subTest(key=key):
                 self._check_race_revision(key, field)
 

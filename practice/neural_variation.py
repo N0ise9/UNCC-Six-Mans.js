@@ -120,6 +120,26 @@ def _pathing_race(sim, slot, frame, pads):
     _space_challengers(sim, slot, pads, frame.me.direction, tx, ty, eta)
 
 
+def _powerslide_race(sim, slot, frame, pads):
+    """Allow for braking and turning away from the initial 1,200 uu/s velocity."""
+    state = sim._cars[slot].get_state()
+    bx, by, _ = frame.ball
+    vx, vy, _ = frame.velocity
+    x, y = state.pos.x, state.pos.y
+    # The initial velocity follows the varied heading, before any steering.
+    turn = abs(remainder(atan2(by-y, bx-x) - atan2(state.vel.y, state.vel.x), tau))
+    # Unopposed RocketSim slides lose about 450 + 900 uu per radian of
+    # approach angle against a flying start at the speed cap. The slow ball
+    # rolls about 72.5% of its constant-velocity distance over these turns.
+    lost = 450. + 900.*turn
+    cap, reach = rs.RLConst.CAR_MAX_SPEED, 150.
+    eta = (hypot(bx-x, by-y) + lost - reach) / cap
+    for _ in range(3):
+        tx, ty = bx + .725*vx*eta, by + .725*vy*eta
+        eta = (hypot(tx-x, ty-y) + lost - reach) / cap
+    _space_challengers(sim, slot, pads, frame.me.direction, tx, ty, eta)
+
+
 def _space_challengers(sim, slot, pads, d, bx, target, eta):
     cap, reach = rs.RLConst.CAR_MAX_SPEED, 150.
     for i in range(1 - slot % 2, len(sim._cars), 2):
@@ -178,6 +198,8 @@ def vary(sim, slot, name, rng, drill=None):
         _speed_race(sim, slot, frame, pads)
     elif name == "pathing":
         _pathing_race(sim, slot, frame, pads)
+    elif name == "powerslide":
+        _powerslide_race(sim, slot, frame, pads)
     sim._observe()
     if isinstance(getattr(task, "start", None), Frame):
         task.start = sim.frame(slot)

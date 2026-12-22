@@ -1,5 +1,6 @@
 """First touches and controlled follow-through in both attacking directions."""
 from dataclasses import replace
+from math import cos, sin
 from random import Random
 from unittest import TestCase
 
@@ -112,6 +113,58 @@ class GroundTests(TestCase):
             self.assertGreaterEqual(sum(row["actions"][:, 7]), 2)
             self.assertFalse(row["actions"][-1, 7])
             self.assertGreater(row["stability"], .5)
+
+    def test_slide_cannot_be_assembled_from_disconnected_taps_or_a_late_handbrake(self):
+        # Keep the instructor's feedback and replace only the handbrake.
+        # These separated taps used to pass despite no continuous slide.
+        for seed in range(24):
+            def replay(brakes):
+                self.sim.fresh_cars()
+                task = ground.reset(self.sim, 1, 0, "powerslide", Random(seed), .4)
+                plan = ground.demonstration("powerslide", task.start, Random(seed))
+                for tick, drive in enumerate(plan):
+                    before = self.sim.frame(0)
+                    command = replace(drive(before), handbrake=tick in brakes)
+                    done = self.sim.step_neural(command, Controls())
+                    _, passed = task.step(self.sim, before, self.sim.frame(0), command, done)
+                    if task.closed or done:
+                        return passed
+                return False
+            self.assertTrue(replay((0, 1)))
+            for taps in ((), (0,), (0, 6), (5, 10), (10, 14), (15, 16), range(42)):
+                with self.subTest(seed=seed, taps=taps):
+                    self.assertFalse(replay(taps))
+
+    def test_slide_needs_sustained_sideslip_before_impact_and_regained_grip(self):
+        # Isolate the telemetry checks. Same handbrake and yaw, varying only
+        # the sideways component of velocity or the source of the final skid.
+        def pivot(slips, *, impact=False, airborne=False):
+            task = ground.reset(self.sim, 1, 0, "powerslide", Random(2), .4)
+            car = replace(task.start.me, pos=(0., 0., 17.), vel=(1200., 0., 0.), yaw=0.,
+                          angular=(0., 0., 2.), grounded=True)
+            old = replace(task.start, me=car, ball=(-500., 1500., 92.))
+            for i, slip in enumerate(slips, 1):
+                yaw = .12*i
+                vel = (1200*cos(yaw) + slip*sin(yaw), 1200*sin(yaw) - slip*cos(yaw), 0.)
+                me = replace(car, yaw=yaw, vel=vel, grounded=not (airborne and i == 4))
+                frame = replace(old, me=me, time=i/15, touched=impact and i == 4)
+                task._slide(old, frame, Controls(steer=1, handbrake=i <= 2), .4)
+                old = frame
+            return task, old
+
+        for slips in ((0, 0, 0, 0), (0, 0, -150, -150), (0, 0, 99, 150), (0, 150, 0, 150)):
+            self.assertFalse(pivot(slips)[0].slid)
+        skid = (0, 0, 150, 150)
+        self.assertFalse(pivot(skid, impact=True)[0].slid)
+        self.assertFalse(pivot(skid, airborne=True)[0].slid)
+        task, old = pivot(skid)
+        self.assertTrue(task.slid)
+        self.assertFalse(task.released_slide)
+        next_frame = replace(old, time=old.time+1/15)
+        task._slide(old, replace(next_frame, touched=True), Controls(), 0.)
+        self.assertFalse(task.released_slide)
+        task._slide(old, next_frame, Controls(), 0.)
+        self.assertTrue(task.released_slide)
 
     def test_short_run_up_can_use_a_dodge_and_boost_can_wait_for_alignment(self):
         for seed in range(25, 28):

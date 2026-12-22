@@ -3,7 +3,7 @@ from unittest import TestCase
 
 import numpy as np
 
-from academy_episode import _attempt, episodes_batch
+from academy_episode import _attempt, episode, episodes_batch
 from academy_execution import Execution, summarize
 from academy_feedback import measures
 from academy_suite import ORDER, curriculum
@@ -19,6 +19,25 @@ def demonstration(skill, seed, size, difficulty):
 
 
 class ExecutionTests(TestCase):
+    def test_blind_controls_do_not_complete_mechanics_on_varied_fields(self):
+        # Use the actual Academy episode, including its teammates, rivals and
+        # timing. Blind policies cannot use observations to adjust their inputs.
+        for group, (size, difficulty) in enumerate(((1, .07), (2, .50), (3, .96))):
+            for index, skill in enumerate(ORDER[1:]):
+                players = max(2, size) if skill == "joint_pass" else size
+                seed = 1 + group*850 + index
+                for pattern in ("idle", "boost", "turn", "wiggle", "coast"):
+                    ticks = iter(range(145))
+                    def act(states):
+                        tick = next(ticks)
+                        steer = 2 if pattern == "turn" else 1
+                        if pattern == "wiggle":
+                            steer = 0 if tick % 2 else 2
+                        active = pattern != "idle" and (pattern != "coast" or tick < 2)
+                        return np.tile([2 if active else 1, steer, 1, 1, 1, 0, int(active), 0], (len(states), 1))
+                    with self.subTest(skill=skill, seed=seed, pattern=pattern):
+                        self.assertFalse(episode(skill, players, seed, difficulty, act)["success"])
+
     def test_all_mechanics_report_measured_steps_on_real_plays(self):
         for skill in ORDER[1:]:
             with self.subTest(skill=skill):

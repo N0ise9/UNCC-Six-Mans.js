@@ -7,6 +7,12 @@ from arena import Controls
 from neural_trials import _car
 
 FLICKS = ("flick", "flick_45", "flick_90", "delayed_flick")
+SLIDE_HOLD = .12
+SLIDE_SPEED = 600.
+SLIDE_YAW = .6
+SLIDE_LATERAL = 100.
+SLIDE_ROTATION = .35
+SLIDE_GRIP = .05
 SKILLS = ("control", "ground_dribble", "pacing", "speed", "boost", "pathing",
           "direction", "placement", "save", "car_control", *FLICKS, "powerslide")
 DEMOS = SKILLS
@@ -364,6 +370,9 @@ class _Ground:
         self.slot, self.skill, self.start = slot, skill, start
         self.side, self.level = side, level
         self.paid = self.used = self.path = self.held = self.slide = 0.
+        self.pivot = None
+        self.skid_time = 0.
+        self.slid = self.released_slide = False
         self.closed = self.contact = self.loaded = self.saving = False
         self.driving = 0.
         self.following = self.turn = 0.
@@ -449,6 +458,8 @@ class _Ground:
         if skill in ("control", "ground_dribble", "pacing", *FLICKS):
             return self._possession(sim, before, after, command, progress)
         if skill in ("car_control", "powerslide"):
+            if skill == "powerslide":
+                self._slide(before, after, command, sim._cars[self.slot].get_state().handbrake_val)
             return self._turn(before, after, command, progress)
         if skill == "save":
             if first and _threat(before) and dist(after.velocity, before.velocity) > 550:
@@ -602,16 +613,51 @@ class _Ground:
                 fraction = .85
         return self._credit(.18 + .50 * fraction, fraction >= 1)
 
+    def _slide(self, before, frame, command, brake):
+        """Verify one on-ground handbrake pivot, independent of the impact."""
+        old, car = before.me, frame.me
+        loaded = brake > SLIDE_GRIP
+        if self.slid:
+            # Recover on the approach. A landing or release on impact is too late.
+            self.released_slide = (not (command.handbrake or loaded) and car.grounded
+                                   and (self.released_slide or not frame.touched))
+            return
+        # Neither the impact nor a jump can supply the required yaw or slip.
+        if frame.touched or not (old.grounded and car.grounded) or not loaded:
+            self.slide = self.skid_time = 0.
+            self.pivot = None
+            return
+        dt = frame.time - before.time
+        if self.slide < SLIDE_HOLD:
+            # Do not add disconnected taps or count a token press after
+            # the turn is already complete. Initiate toward the target.
+            if self.pivot is None:
+                dx, dy = before.ball[0]-old.pos[0], before.ball[1]-old.pos[1]
+                if _aligned(old, before.ball) >= .10:
+                    return
+                self.pivot = old.yaw
+                self.slide_sign = 1 if dy*cos(old.yaw) - dx*sin(old.yaw) > 0 else -1
+            if (not command.handbrake or command.steer*self.slide_sign <= 0
+                    or hypot(*old.vel[:2]) <= SLIDE_SPEED or car.angular[2]*self.slide_sign <= SLIDE_YAW):
+                self.slide = self.skid_time = 0.
+                self.pivot = None
+                return
+            self.slide += dt
+        # Grip returns gradually in RocketSim. A quick handbrake turn can
+        # reach peak sideslip AFTER button release while the brake is loaded.
+        lateral = car.vel[0]*sin(car.yaw) - car.vel[1]*cos(car.yaw)
+        self.skid_time = self.skid_time + dt if lateral*self.slide_sign >= SLIDE_LATERAL else 0.
+        turn = car.yaw - self.pivot
+        self.slid = (self.slide >= SLIDE_HOLD and self.skid_time >= SLIDE_HOLD and
+                     self.slide_sign * atan2(sin(turn), cos(turn)) >= SLIDE_ROTATION)
+
     def _turn(self, before, frame, command, progress):
         car = frame.me
-        if (command.handbrake and command.steer and before.me.grounded
-                and hypot(*before.me.vel[:2]) > 600 and abs(car.angular[2]) > .6):
-            self.slide += frame.time - before.time
         aimed = _aligned(car, frame.ball)
         moving = car.vel[0] * cos(car.yaw) + car.vel[1] * sin(car.yaw)
         if self.skill == "powerslide":
             turned = cos(car.yaw - self.start.me.yaw) < .10
-            valid = turned and self.slide >= .12 and not command.handbrake
+            valid = turned and self.released_slide and cos(car.yaw - self.pivot) < .10
         else:
             valid = True
         clean = valid and aimed > .90 and moving > 740 and car.grounded and abs(car.angular[2]) < 2.6

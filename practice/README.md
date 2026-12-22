@@ -132,6 +132,16 @@ Pathing requires a clean first touch on a ball moving across the field. A simult
 
 When the revised setup first loads on an unfinished Pathing level, Norm remeasures the idle baseline and current development set. The old score history, best score and pending exam grades for that level are no longer comparable. Weights, optimizer, practice credit, completed level certificates and the last displayed exam are retained.
 
+### Powerslide
+
+Norm must start a handbrake turn toward a ball more than 84.26° off his heading. The handbrake and steering must stay engaged for at least 0.12 seconds above 600 units per second with yaw speed above 0.6 radians per second in the direction of the turn. While RocketSim reports reduced grip, the car must turn at least 0.35 radians and sustain sideways slip in the expected direction at 100 units per second or more for at least 0.12 seconds. Slip can peak after the button is released. Separate taps, airborne rotation and the impact itself cannot supply the required slide.
+
+Norm must recover grip on the ground before contact. At the first uncontested touch he must have turned more than 84.26° from both his starting heading and his heading at slide entry. The original hit requirements still apply, including the 2.8-second deadline, facing the ball, controlling yaw, driving forward above 740 units per second and sending the ball upfield above 450 units per second. Another car touching in the same 1/15-second interval fails the attempt.
+
+The setup estimates arrival from the varied starting angle, typical speed lost turning and the rolling ball's motion. As in Pathing, only approaching rivals inside the estimated clearance may move back along their lanes. Slow exits can still lose. Loading an unfinished Powerslide lesson refreshes the same assessment data as Pathing and preserves training progress.
+
+During practice, a miss can trigger a retry on the same field using Norm's frozen model. The trainer changes one decision, either accelerating one step earlier after releasing the handbrake or steering differently shortly before an inaccurate contact. Norm reacts to the resulting trajectory. Only a retry meeting every requirement can become a demonstration. The original miss stands and exams always run independently.
+
 ### Speed training
 
 Speed grades the approach immediately before the first impact. Norm must turn, accelerate, reach the rolling ball on time and hit it forward. A competing touch in the same 1/15-second frame still fails. After varying the field, the simulator estimates where a fully boosted car starting at 820 units per second can first reach the rolling ball. If an approaching challenger starts inside the distance it could cover by then plus one frame, the setup moves its starting depth back along its lane. This estimate uses straight-line RocketSim acceleration and preserves the challenger's heading, velocity, boost and controls. It does not guarantee a win.
@@ -141,6 +151,8 @@ The final level checks shorter approaches at the same 2% speed tolerance as long
 When an unfinished Speed checkpoint first loads with the revised race setup, the trainer rechecks the idle baseline and development set. The current level's old assessment history and pending qualification scores are cleared. Learned weights, optimizer, practice progress, completed certificates and the previous exam display are preserved.
 
 ### Checking instructors
+
+Run `python -m unittest neural_academy_execution_test neural_ground_test neural_variation_test` in the neural environment to check the scoring rules. Five blind input patterns run on three varied fields per mechanic. Powerslide also tests removing the handbrake, separating the taps, releasing late, turning without sideways slip and losing a race after delaying acceleration. These checks cover specific shortcuts. A passing test does not demonstrate that a trained player can perform the skill in open play.
 
 See the [instructor audit](ACADEMY_INSTRUCTOR_AUDIT.md) for sampled results across all 82 lessons after Car control. From this directory in the neural environment, run `python academy_audit.py --output results.jsonl` with a new output filename. This runs independent simulations and saves aggregate scores only. It never opens a live checkpoint or advances a lesson. Choose a new `--seed` for independent samples. The `--count` must be a multiple of nine to cover the three pressure groups across field sizes. Use `--candidates 1` to isolate the primary instructor or `--refine` to test the extra simulations on unresolved starts.
 

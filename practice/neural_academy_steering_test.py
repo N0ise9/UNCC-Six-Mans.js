@@ -138,6 +138,37 @@ class SteeringTests(unittest.TestCase):
         self.assertTrue(row["earlierBoost"])
         self.assertEqual(row["proposals"], 2)
 
+    def test_slide_repairs_a_lost_race_or_inaccurate_exit_without_crediting_the_miss(self):
+        args = ("powerslide", 1, 0, .96)
+        guide = Instruction(7, 2., 2)
+        clean = episode(*args)
+        self.assertTrue(clean["success"])
+        self.assertLess(clean["error"], 2.)
+
+        def pilot(actions):
+            it = iter(actions)
+            return lambda states: next(it, actions[-1]).copy()[None, :]
+
+        for race in (True, False):
+            actions = clean["actions"].copy()
+            if race:
+                actions[np.flatnonzero(actions[:, 6])[0], 6] = 0
+            else:
+                actions[-2, 1] = (actions[-2, 1]+1) % 3
+            miss = episode(*args, pilot(actions))
+            self.assertEqual(miss["success"], not race)
+            self.assertGreater(miss["error"], 2.)
+            with patch("academy_mechanics.controls", side_effect=pilot), \
+                    patch.object(Instruction, "demonstrate", side_effect=AssertionError("Unexpected fallback")):
+                repair = guide.for_attempt(args, actions, miss)
+            self.assertEqual(bool(repair.get("earlierBoost")), race)
+            self.assertTrue(repair["success"])
+            self.assertLess(repair["error"], 2.)
+            np.testing.assert_array_equal(repair["actions"], clean["actions"])
+            self.assertGreater(miss["error"], 2.)
+            with patch.object(Instruction, "_retry_slide", side_effect=AssertionError("Unexpected retry")):
+                guide.for_attempt(args, clean["actions"], clean)
+
     def test_fractional_steering_target_and_mask_are_preserved_in_loss(self):
         class Policy(torch.nn.Module):
             def __init__(self):

@@ -44,17 +44,19 @@ class Execution:
                 other = any(car.touched for car in after[1:])
                 if skill == "kickoff":
                     other = any(car.touched for car in after[2::2]) or (other and not first)
-                reason = ("Another car touched in the same frame" if first and other else
+                reason = ("Another car also touched within the same 1/15 s decision" if first and other else
                           "A teammate got there first" if any(f.touched for f in after[2::2]) else
                           "An opponent got there first" if other else "No contact before the attempt ended")
-                check("Reach the ball first" + (" or tie the opponent" if skill == "kickoff" else ""),
+                check("Reach the ball first or tie the opponent" if skill == "kickoff" else "Make the first uncontested touch",
                       first and not other, reason)
                 if first or other:
                     self.touched = True
             if trial:
                 _core(check, skill, trial, old, frame, first, success)
             else:
-                _ground(check, skill, task, old, frame, command, first, success)
+                # A second impact in the same interval changes the outgoing
+                # ball. Do not diagnose the resulting shot as the learner's.
+                _ground(check, skill, task, old, frame, command, first and task.contact, success)
         elif skill in academy_air_checks.SKILLS:
             academy_air_checks.observe(check, skill, task, old, frame, command, success)
         elif skill in academy_trick_checks.SKILLS:
@@ -158,9 +160,18 @@ def _ground(check, skill, task, before, after, command, first, success):
         return
     if skill in ("car_control", "powerslide"):
         if skill == "powerslide":
-            check("Slide for ≥ 0.12 s, turn over 84.26° and release the handbrake",
-                  task.slide >= .12 and cos(car.yaw-task.start.me.yaw) < .10 and not command.handbrake if first else None,
-                  "The turn was too shallow, the slide too short or the handbrake still on")
+            held = task.slide >= neural_ground.SLIDE_HOLD
+            check(f"Hold handbrake and steer toward the ball for ≥ {neural_ground.SLIDE_HOLD} s "
+                  f"above {neural_ground.SLIDE_SPEED:g} uu/s with yaw speed > {neural_ground.SLIDE_YAW} rad/s",
+                  held, "No continuous handbrake turn at the required speed")
+            check(f"Slide sideways at ≥ {neural_ground.SLIDE_LATERAL:g} uu/s for ≥ {neural_ground.SLIDE_HOLD} s "
+                  f"and turn ≥ {neural_ground.SLIDE_ROTATION} rad while grip is reduced",
+                  task.slid if held else None, "Insufficient sustained sideways motion or rotation during the slide")
+            check("Release the handbrake and recover grip on the ground before contact",
+                  task.released_slide if task.slid else None, "Grip did not return after the slide")
+            check("Complete a turn over 84.26° from both spawn and slide entry by contact",
+                  cos(car.yaw-task.start.me.yaw) < .10 and cos(car.yaw-task.pivot) < .10
+                  if first and task.slid else None, "The turn was too shallow")
         moving = car.vel[0]*cos(car.yaw) + car.vel[1]*sin(car.yaw)
         check("Face the ball with alignment > 0.90 and yaw speed < 2.6 rad/s",
               neural_ground._aligned(car, after.ball) > .9 and abs(car.angular[2]) < 2.6 if first else None,
