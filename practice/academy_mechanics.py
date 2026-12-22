@@ -36,6 +36,7 @@ CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
                     "powerslide": ("powerslideCourse", 3)}
+STEERING_REVISION = 1
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -84,8 +85,8 @@ class Player(nn.Module):
 
 def _upgrade(weights):
     """Old policies keep their exact three-way steering until they learn a response."""
-    if not any(key.startswith("steering.") for key in weights):
-        weights.update(Steering().state_dict(prefix="steering."))
+    for key, value in Steering().state_dict(prefix="steering.").items():
+        weights.setdefault(key, value)
     return weights
 
 
@@ -96,7 +97,7 @@ def controls(model, rng=None, decisions=1):
     @torch.inference_mode()
     def act(states):
         nonlocal tick
-        choices = predict(model, states, [len(states)])
+        choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -130,8 +131,13 @@ def _edit(row, rng, roles, attempt):
         if x[34] > 0:
             axes.append(6)
         axis = rng.choice(axes)
-    actions[index, axis] = (actions[index, axis] + (1 if attempt < 2 or axis >= 5 else 2)) % (
-        3 if axis < 5 else 2)
+    if axis == 1 and actions.dtype.kind == "f":
+        value = actions[index, axis]
+        options = [v for v in (0., .25, .5, .75, 1., 1.25, 1.5, 1.75, 2.) if v != value]
+        actions[index, axis] = rng.choice(options)
+    else:
+        actions[index, axis] = (actions[index, axis] + (1 if attempt < 2 or axis >= 5 else 2)) % (
+            3 if axis < 5 else 2)
     commands = iter(actions.reshape(ticks, roles, -1))
     def replay(observations):
         item = next(commands, None)
@@ -267,7 +273,8 @@ class Instruction:
             # Precision uses pre-impact velocity. Steering on impact is too late.
             for i in (len(actions)-2, len(actions)-3):
                 if i >= 0 and not actions[i, 7]:
-                    edits.extend((i, 1, steer) for steer in (1, 0, 2) if steer != actions[i, 1])
+                    edits.extend((i, 1, steer) for steer in (1., .5, 1.5, 0., 2., .75, 1.25)
+                                 if steer != actions[i, 1])
         skill = curriculum(args[0])
         state = dict(level=self.level, practiceRadius=self.radius)
         for attempts, (tick, axis, value) in enumerate(edits, 1):
@@ -403,6 +410,8 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
     """Use one weight per play, evenly divided across its decisions and roles."""
     if not examples:
         return 0
+    if hasattr(model, "steering"):
+        model.steering.observe_examples(examples)
     device = next(model.net.parameters()).device
     x = torch.as_tensor(np.concatenate([row["states"] for row, _ in examples]), device=device)
     y = torch.as_tensor(np.concatenate([row["actions"] for row, _ in examples]), device=device)
@@ -540,7 +549,8 @@ class Mechanics:
             checks = self.report["exams"] + self.stage["retention"] + self.stage["graduation"]
             revision = COURSE_REVISIONS.get(self.key)
             changed = revision and self.report.get(revision[0]) != revision[1]
-            if changed or ("current" in self.report and any("proficiency" not in row
+            steering_changed = self.report.get("steeringRevision") != STEERING_REVISION
+            if changed or steering_changed or ("current" in self.report and any("proficiency" not in row
                                                            for row in [self.report["current"], *checks])):
                 # Keep the model and practice progress. Re-evaluate before
                 # trusting any unfinished tests scored under the old rules.
@@ -562,6 +572,7 @@ class Mechanics:
             else:
                 self.report.pop("current")
         self.report["assessmentInterval"] = ASSESSMENT_INTERVAL
+        self.report["steeringRevision"] = STEERING_REVISION
         self.memory.focus = _saved_focus(self.report, self.stage["level"], self.generation)
 
     def begin(self, key):
@@ -578,7 +589,7 @@ class Mechanics:
         last_exam = self.report.get("lastExam")
         self.report = dict(version=1, skill=self.skill.name, suite=roadmap(key),
                            generation=self.generation, curriculum=self.stage, attempts=0, steps=0,
-                           assessmentInterval=ASSESSMENT_INTERVAL,
+                           assessmentInterval=ASSESSMENT_INTERVAL, steeringRevision=STEERING_REVISION,
                            batchSize=MINIBATCH, examples=0, examplesPerSecond=0, startedAt=utc(),
                            gpu=torch.cuda.get_device_name() if next(self.model.parameters()).is_cuda else "CPU",
                            history=[], exams=[])

@@ -43,21 +43,18 @@ class BatchTests(TestCase):
         replay = iter(demo["actions"])
         self.assert_same(episode(*args, lambda _: [next(replay)]), demo)
 
-    def test_mixed_batch_limits_fractional_labels_to_car_control_rows(self):
+    def test_mixed_batch_preserves_fractional_wheel_for_every_learning_car(self):
         args = [("joint_pass", 2, 9, .2), ("car_control", 1, 7, .1), ("speed", 1, 6, .4)]
         def actions(states, indices):
-            values = np.tile(np.array([2, 1, 1, 1, 1, 0, 0, 0], np.float32), (len(states), 1))
-            if 1 in indices:
-                values[2 if 0 in indices else 0, 1] = .625
-            return values
+            return np.tile(np.array([2, .625, 1, 1, 1, 0, 0, 0], np.float32), (len(states), 1))
         rows = episodes_batch(args, actions)
         for i, row in enumerate(rows):
-            self.assertEqual(row["actions"].dtype, np.float32 if i == 1 else np.int64)
-            self.assertTrue((row["actions"][:, 1] == (.625 if i == 1 else 1)).all())
-        self.assert_same(rows[1], episode(*args[1], lambda x: actions(x, [1])))
+            self.assertEqual(row["actions"].dtype, np.float32)
+            self.assertTrue((row["actions"][:, 1] == .625).all())
+            self.assert_same(row, episode(*args[i], lambda x: actions(x, [i])))
         for slot in (0, 1, 3):
             invalid = np.ones((4, 8), np.float32)
-            invalid[slot, 1] = .5
+            invalid[slot, 0] = .5
             with self.subTest(slot=slot), self.assertRaises(ValueError):
                 episodes_batch(args, lambda *_: invalid)
 
@@ -133,7 +130,7 @@ class BatchTests(TestCase):
     def test_does_not_broadcast_bad_controls_or_swallow_policy_errors(self):
         self.assertEqual(episodes_batch([], lambda *_: self.fail("Unexpected inference")), [])
         args = [("joint_pass", 3, 3, 0.), ("speed", 1, 1, 0.)]
-        for values in ([[1]*8], [[1]*8]*5, [[2]*8]*4, [[1.]*8]*4):
+        for values in ([[1]*8], [[1]*8]*5, [[2]*8]*4, [[1.5]*8]*4):
             with self.assertRaises(ValueError):
                 episodes_batch(args, lambda *_: values)
         with self.assertRaises(ValueError):

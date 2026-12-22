@@ -140,18 +140,18 @@ def _proposal_labels(command, analog):
     return row
 
 
-def _choices(values, count, steering=None):
-    """Only Car control may use a fractional steering label in [0, 2]."""
+def _choices(values, count):
+    """Every mechanic may choose fractional steering; other controls stay discrete."""
     a = np.asarray(values)
-    if (a.shape != (count, len(CHANNELS)) or a.dtype.kind not in ("iu" if steering is None else "iuf")
-            or (a < 0).any() or (a[:, :5] > 2).any() or (a[:, 5:] > 1).any()):
+    if (a.shape != (count, len(CHANNELS)) or a.dtype.kind not in "iuf"
+            or not np.isfinite(a).all() or (a < 0).any()
+            or (a[:, :5] > 2).any() or (a[:, 5:] > 1).any()):
         raise ValueError("Expected eight valid action indices per learning car")
-    if a.dtype.kind == "f":
-        fractional = a != np.floor(a)
-        fractional[:, 1] &= np.logical_not(steering)
-        if not np.isfinite(a).all() or fractional.any():
-            raise ValueError("Only Car control steering permits finite fractional actions")
-    return a
+    fractional = a != np.floor(a)
+    fractional[:, 1] = False
+    if fractional.any():
+        raise ValueError("Only steering permits finite fractional actions")
+    return a.astype(np.float32, copy=False)
 
 
 def _core_progress(trial, after):
@@ -221,7 +221,7 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
             states = run.send(choices)
         except StopIteration as finished:
             return finished.value
-        choices = _choices(act(states), len(states), True if skill == "car_control" else None)
+        choices = _choices(act(states), len(states))
 
 
 def episodes_batch(args_list, act, *, recordings=None, diagnose=False):
@@ -235,9 +235,6 @@ def episodes_batch(args_list, act, *, recordings=None, diagnose=False):
     if not callable(act):
         raise ValueError("Batched Academy attempts require a policy")
     args_list = list(args_list)
-    analog = [args[0] == "car_control" for args in args_list]
-    mixed = any(analog) and not all(analog)
-    steering = True if all(analog) else None
     runs = [_attempt(*args, scripted=False, recording=recordings.get(i) if recordings else None, diagnose=diagnose)
             for i, args in enumerate(args_list)]
     results = [None] * len(runs)
@@ -245,11 +242,7 @@ def episodes_batch(args_list, act, *, recordings=None, diagnose=False):
     while pending:
         indices = [i for i, _ in pending]
         states = np.concatenate([rows for _, rows in pending])
-        if mixed:
-            # A float batch can outlive its last Car control arena. Keep the
-            # row mask aligned with active roles, including multiple teammates.
-            steering = [analog[i] for i, rows in pending for _ in rows]
-        choices = _choices(act(states, indices), len(states), steering)
+        choices = _choices(act(states, indices), len(states))
         following = []
         start = 0
         for i, rows in pending:
@@ -284,8 +277,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     length = 90 if drill else 75
     limit = length + (FOLLOW_TICKS if passing else 0)
     states = np.empty((limit, len(slots), INPUTS), np.float32)
-    analog = skill == "car_control"
-    actions = np.empty((limit, len(slots), len(CHANNELS)), np.float32 if analog else np.int64)
+    actions = np.empty((limit, len(slots), len(CHANNELS)), np.float32)
 
     def frames(tick):
         return [sim.neural_frame(i, max(0, length-tick) / 15) for i in range(size*2)]
@@ -312,8 +304,10 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             proposals = (teacher.command(tick, i, before[i]) for i in slots)
             if skill == "air_dribble" and variant % 2 and drill.task.count:
                 proposals = [neural_air.carry_follow(before[0])]
-            choice = [_proposal_labels(c, analog) for c in proposals]
-            actions[tick] = _choices(choice, len(slots), True if analog else None)
+            # Preserve established instructor trajectories. Fractional
+            # learner retries and verified examples are available on any skill.
+            choice = [_proposal_labels(c, skill == "car_control") for c in proposals]
+            actions[tick] = _choices(choice, len(slots))
         else:
             actions[tick] = yield states[tick]
         controls[1::2] = opponents(before[1::2], tick == 0)

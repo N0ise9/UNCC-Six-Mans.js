@@ -60,6 +60,40 @@ class SteeringTests(unittest.TestCase):
         np.testing.assert_array_equal(restored.steering.apply_to(x, choices), result)
         self.assertTrue(torch.equal(restored.steering.moments, player.steering.moments))
 
+    def test_powerslide_inherits_the_learned_fine_steering_after_release(self):
+        player = Player(Driver(precision=True))
+        player.steering.fit(self.rows)
+        x = np.zeros((3, INPUTS), np.float32)
+        x[:, OBJECTIVES["powerslide"]] = 1
+        x[:, 25] = x[:, 35] = 1
+        x[:, 22] = 1800/2300
+        x[:, 9] = 340/5200
+        x[:, 10] = 5/5200
+        choices = np.tile([2, 1, 1, 1, 1, 0, 1, 0], (len(x), 1))
+        choices[1, 7] = 1
+        choices[2, 5] = 1
+        actual = player.steering.apply_to(x, choices)
+        self.assertTrue(1 < actual[0, 1] < 2)
+        np.testing.assert_array_equal(actual[1:], choices[1:])
+
+    def test_verified_analog_labels_enable_all_task_specific_wheel_choices(self):
+        player = Player(Driver(precision=True))
+        x = np.zeros((8, INPUTS), np.float32)
+        x[:, OBJECTIVES["air_dribble"]] = 1
+        actions = np.tile([2., 1.25, 1, 1, 1, 0, 0, 0], (8, 1)).astype(np.float32)
+        logits = np.tile([[[0., 3., 1.9]]*8], (8, 1, 1)).astype(np.float32)
+        choices = logits.argmax(axis=2)
+        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
+        player.steering.observe_examples([(dict(states=x, actions=actions, success=False), 1.)])
+        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
+        player.steering.observe_examples([(dict(states=x, actions=actions, success=True), 1.)])
+        output = player.steering.apply_to(x, choices, logits)
+        self.assertTrue(np.all((output[:, 1] > 1) & (output[:, 1] < 2)))
+        np.testing.assert_array_equal(output[:, 2:], choices[:, 2:])
+        x[:, OBJECTIVES["air_dribble"]] = 0
+        x[:, OBJECTIVES["speed"]] = 1
+        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
+
     def test_serial_batch_and_retry_run_the_same_frozen_steering(self):
         class Approach:
             steering = Steering()

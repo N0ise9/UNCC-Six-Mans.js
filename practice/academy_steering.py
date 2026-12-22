@@ -9,6 +9,8 @@ from neural_features import OBJECTIVES
 DT = 1. / 15
 FEATURES = 9
 FAMILY, TASK = OBJECTIVES["car_control"]
+SLIDE_FAMILY, SLIDE_TASK = OBJECTIVES["powerslide"]
+OBJECTIVE_KEYS = tuple(OBJECTIVES.values())
 
 
 def _relative(x):
@@ -64,6 +66,9 @@ class Steering(nn.Module):
         super().__init__()
         self.register_buffer("weights", torch.zeros(FEATURES, dtype=torch.float64))
         self.register_buffer("moments", torch.zeros(FEATURES + 1, FEATURES + 1, dtype=torch.float64))
+        # Each objective learns its own use of the fractional wheel. Old
+        # certificates retain their exact policy until verified evidence exists.
+        self.register_buffer("analog_examples", torch.zeros(len(OBJECTIVE_KEYS), dtype=torch.int64))
 
     def fit(self, trials):
         pairs = [r for r in trials if len(r["states"]) >= 2]
@@ -87,8 +92,57 @@ class Steering(nn.Module):
                 raise ValueError("Non-finite Car control steering calibration")
             self.weights.copy_(torch.from_numpy(fit))
 
-    def apply_to(self, states, choices):
-        selected = (states[:, FAMILY] > 0) & (states[:, TASK] > 0)
+    def observe_examples(self, examples):
+        """Enable learned interpolation only from verified fractional trajectories."""
+        for row, _ in examples:
+            if not row.get("success"):
+                continue
+            wheel = row["actions"][:, 1]
+            mask = (wheel >= 0) & (wheel <= 2) & (wheel != np.floor(wheel))
+            if not mask.any():
+                continue
+            observations = row["states"][mask]
+            # The existing inverse controller already produces fractional
+            # labels on its straight intercept. Do not let those labels enable
+            # the separate generic blend on unverified turns elsewhere.
+            _, usable = _features(observations)
+            straight = (((observations[:, FAMILY] > 0) & (observations[:, TASK] > 0)) |
+                        ((observations[:, SLIDE_FAMILY] > 0) & (observations[:, SLIDE_TASK] > 0)))
+            calibration = straight & usable & (row["actions"][mask, 5] == 0) & (row["actions"][mask, 7] == 0)
+            observations = observations[~calibration]
+            if len(observations):
+                indices = np.array(OBJECTIVE_KEYS)
+                counts = ((observations[:, indices[:, 0]] > 0) &
+                          (observations[:, indices[:, 1]] > 0)).sum(axis=0)
+                self.analog_examples.add_(torch.as_tensor(counts, device=self.analog_examples.device))
+
+    def apply_to(self, states, choices, logits=None):
+        # A learned soft label is a weighted mixture of adjacent controls, not
+        # uncertainty between opposite turns. Preserve decisive full steering.
+        if logits is not None:
+            evidence = self.analog_examples.cpu().numpy()
+            active = np.zeros(len(states), bool)
+            for i, (family, task) in enumerate(OBJECTIVE_KEYS):
+                if evidence[i] >= 8:
+                    active |= (states[:, family] > 0) & (states[:, task] > 0)
+            if active.any():
+                wheel = logits[:, 1] - logits[:, 1].max(axis=1, keepdims=True)
+                prob = np.exp(wheel)
+                prob /= prob.sum(axis=1, keepdims=True)
+                # Only blend adjacent wheel and neutral instructions. Never
+                # average conflicting full turns or dilute a decisive command.
+                left = prob[:, 0] >= prob[:, 2]
+                side = np.where(left, prob[:, 0], prob[:, 2])
+                opposite = np.where(left, prob[:, 2], prob[:, 0])
+                total = side + prob[:, 1]
+                mask = active & (opposite < .08) & (side > .08) & (prob[:, 1] > .08)
+                if mask.any():
+                    choices = choices.astype(np.float32)
+                    choices[mask, 1] = 1 + np.where(left, -side/total, side/total)[mask]
+        # Apply learned straight-line intercept calibration only to appropriate
+        # tasks after grip returns, not to arbitrary aim/air/rotation objectives.
+        selected = (((states[:, FAMILY] > 0) & (states[:, TASK] > 0)) |
+                    ((states[:, SLIDE_FAMILY] > 0) & (states[:, SLIDE_TASK] > 0)))
         if not selected.any():
             return choices
         weights = self.weights.cpu().numpy()

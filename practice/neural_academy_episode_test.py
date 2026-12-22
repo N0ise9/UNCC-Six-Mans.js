@@ -49,7 +49,7 @@ class EpisodeTests(unittest.TestCase):
                     self.assertEqual(states.shape[1], INPUTS)
                     self.assertEqual(states.dtype, np.float32)
                     self.assertTrue(np.isfinite(states).all())
-                    self.assertEqual(result["actions"].dtype, np.float32 if skill == "car_control" else np.int64)
+                    self.assertEqual(result["actions"].dtype, np.float32)
                     np.testing.assert_array_equal(result["actions"], idle(states))
                     np.testing.assert_array_equal(states[0, :WIDTH], states[0, WIDTH:])
                     self.assertTrue(np.all(states[0, list(OBJECTIVES[skill])] == 1.))
@@ -110,7 +110,7 @@ class EpisodeTests(unittest.TestCase):
         self.assertIsNone(lessons.demonstration("ground", 1, 0, 0.))
 
     def test_reject_bad_controls_and_courses(self):
-        for values in ([[1] * 7], [[1.] * 8], [[-1] * 8], [[2] * 8], [[3] * 5 + [0] * 3]):
+        for values in ([[1] * 7], [[1.5] * 8], [[-1] * 8], [[2] * 8], [[3] * 5 + [0] * 3]):
             with self.assertRaises(ValueError):
                 lessons.episode("ground", 1, 9, .33, lambda x: values)
         for args in (("unknown", 1, 9, .1), ("joint_pass", 1, 9, .1),

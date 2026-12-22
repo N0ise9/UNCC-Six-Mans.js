@@ -13,8 +13,13 @@ def perturb(choices, states, rng):
     if states[row, 34] > 0:
         axes.append(6)
     channel = rng.choice(axes)
-    choices[row, channel] = (round(choices[row, channel]) + rng.choice((1, 2) if channel < 5 else (1,))) % (
-        3 if channel < 5 else 2)
+    if channel == 1 and choices.dtype.kind == "f" and rng.random() < .5:
+        value = choices[row, channel]
+        options = [value + delta for delta in (-.5, -.25, .25, .5) if 0. <= value + delta <= 2.]
+        choices[row, channel] = rng.choice(options)
+    else:
+        choices[row, channel] = (round(choices[row, channel]) + rng.choice((1, 2) if channel < 5 else (1,))) % (
+            3 if channel < 5 else 2)
 
 
 @torch.inference_mode()
@@ -32,7 +37,7 @@ def predict(actor, states, sizes):
         raise ValueError("Non-finite mechanics policy prediction")
     choices = logits.argmax(axis=2)
     if len(sizes) == 1 and cpu is actor:
-        return cpu.steering.apply_to(states, choices) if hasattr(cpu, "steering") else choices
+        return cpu.steering.apply_to(states, choices, logits) if hasattr(cpu, "steering") else choices
     top = np.sort(logits, axis=2)
     near = (top[:, :, 2] - top[:, :, 1] <= .002).any(axis=1)
     if near.any():
@@ -40,9 +45,11 @@ def predict(actor, states, sizes):
         for size in sizes:
             end = offset + size
             if near[offset:end].any():
-                choices[offset:end] = cpu(torch.from_numpy(states[offset:end])).argmax(-1).numpy()
+                checked = cpu(torch.from_numpy(states[offset:end])).numpy()
+                logits[offset:end] = checked
+                choices[offset:end] = checked.argmax(-1)
             offset = end
-    return cpu.steering.apply_to(states, choices) if hasattr(cpu, "steering") else choices
+    return cpu.steering.apply_to(states, choices, logits) if hasattr(cpu, "steering") else choices
 
 
 class Decisions:
