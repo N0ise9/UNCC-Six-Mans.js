@@ -790,7 +790,8 @@ async function verify(firstVisit, skills) {
     checkLessonPath(6, 7);
     check(visible("driveResources") && workerStats()[0] === "—" && workerStats()[1] === "8 / 8",
       "Mechanics exam invented practice participation or lost evaluation counts");
-    check(!visible("driveAssessment"), "Legacy mechanics report invented an assessment schedule");
+    check(!visible("driveAssessment") && !visible("driveFocus"), "Legacy report invented a schedule or training emphasis");
+    window.lesson.reward.focus = { completion: .1, precision: .425, speed: .175, efficiency: .2, stability: .1 };
     Object.assign(window.lesson, { phase: "learning", resources, exams: [],
       assessmentInterval: 8, developmentGeneration: 16,
       history: [8,16].map(generation => ({ generation, passed: 60, total: 60 })),
@@ -799,6 +800,14 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveSpeed"), "Missing mechanics throughput");
+    const focus = byId("driveFocusParts");
+    check(visible("driveFocus") && focus.children.length === 5 &&
+      [...focus.querySelectorAll("dt")].map(n => n.textContent).join("|") === "Completion|Precision|Speed|Efficiency|Stability" &&
+      [...focus.querySelectorAll("dd")].map(n => n.textContent).join("|") ===
+        [10, 42.5, 17.5, 20, 10].map(n => n.toLocaleString()+"%").join("|") &&
+      byId("driveFocus").textContent.includes("recent practice") && byId("driveFocus").textContent.includes("all five") &&
+      byId("driveRewardMean").textContent === "69 / 100" && byId("driveRewardParts").textContent.includes("14 / 30"),
+      "Training emphasis replaced or mixed up raw reward points");
     check(visible("driveGuidance") && byId("driveGuidance").textContent.includes("No new best") &&
       byId("driveGuidance").textContent.includes("14 after") && byId("driveGuidance").textContent.includes("88 starts"),
       "Practice feedback mixed up instructor alternatives and verified starts");
@@ -814,11 +823,14 @@ async function verify(firstVisit, skills) {
       byId("driveHistory").getAttribute("aria-label").includes("generation 16"),
       "Between assessments, the latest generation inherited an older score or training speed went missing");
     layout();
+    delete window.lesson.reward.focus;
     window.lesson.developmentGeneration = 21;
     window.lesson.history.push({ generation: 21, passed: 60, total: 60 });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("driveGeneration").textContent.includes("Gen 21"), "New full assessment missing");
+    check(!visible("driveFocus") && !focus.children.length && visible("driveRewardParts"),
+      "A legacy report kept earlier priorities or lost its raw points");
     check(!byId("driveAssessment").textContent.includes("awaits") &&
       byId("driveHistory").querySelectorAll("circle").length === 3 &&
       byId("driveComparison").querySelector("th").textContent === "Gen 21", "Assessment label remained stale");

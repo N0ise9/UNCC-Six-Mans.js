@@ -305,6 +305,80 @@ class DrivingTests(unittest.TestCase):
         self.assertFalse(academy.prefer_update(stage,batch(6,0,1.7),incumbent))
         self.assertFalse(academy.prefer_update(stage,batch(5,3,0.),incumbent))
 
+    def test_driving_learns_from_one_frozen_focus_and_reports_unweighted_points(self):
+        trainer = academy.Academy(Path("."))
+        trainer.run_id = 75
+        trainer.model = Driver()
+        stage = trainer.report["curriculum"]
+        n = 6
+        batch = dict(radius=stage["practiceRadius"], total=n, passed=n, proficient=np.ones(n, bool),
+                     errors=np.full(n, 10.), pace=np.full(n, .8), efficiency=np.ones(n),
+                     stability=np.ones(n), states=np.zeros((n, 5)), actions=np.ones((n, 2)),
+                     deadlines=np.full(n, 12.), owners=np.arange(n), holding=np.zeros(n, bool))
+        trial = dict(batch, errors=np.zeros(n), pace=np.full(n, .75), actions=-batch["actions"])
+        normal = driving_rewards(GROUND, stage, batch)
+        self.assertTrue(np.all(driving_rewards(GROUND, stage, trial).total > normal.total))
+        prior = dict.fromkeys(COMPONENTS, .2)
+        # The slower alternative wins on raw points but loses when the
+        # original's weaker speed is taken into account.
+        for level in (1, 2):
+            trainer.report["reward"] = dict(level=level, focus=prior)
+            with patch.object(academy, "run_batch", return_value=trial), \
+                    patch.object(academy, "training_focus", wraps=academy.training_focus) as choose, \
+                    patch.object(academy, "learning_values", wraps=academy.learning_values) as values:
+                samples, incumbent = trainer.compare(11, 7, {}, batch)
+                focus = trainer.report["reward"]["focus"]
+                self.assertGreater(focus["speed"], focus["precision"])
+                self.assertFalse(academy.prefer_update(stage, trial, batch, focus))
+            choose.assert_called_once()
+            self.assertEqual(choose.call_args.args[0].summary(), normal.summary())
+            self.assertIs(choose.call_args.args[1], prior if level == 1 else None)
+            self.assertEqual(choose.call_args.kwargs, dict(controlled=False))
+            self.assertEqual(values.call_count, 4)
+            for call in values.call_args_list:
+                self.assertIs(call.args[1], focus)
+                self.assertEqual(call.kwargs, dict(controlled=False))
+            self.assertIs(incumbent, batch)
+            np.testing.assert_array_equal(samples[:, 5:7], batch["actions"])
+            reward = trainer.report["reward"]
+            self.assertEqual(reward["improved"], n)
+            self.assertEqual(reward["mean"], normal.summary()["mean"])
+
+    def test_final_calibration_cannot_trade_passes_or_clean_holds_for_higher_value(self):
+        trainer = academy.Academy(Path("."))
+        trainer.model = Driver(precision=True)
+        stage = trainer.report["curriculum"] = lesson(len(DRIVING))
+        tighten(stage, stage["needed"])
+        n = 12
+        batch = dict(radius=2., total=n, passed=n, proficient=np.ones(n, bool),
+                     holdBreaks=np.zeros(n, int), holdTicks=np.full(n, 120), durations=np.full(n, 3.),
+                     errors=np.ones(n), pace=np.full(n, .8), efficiency=np.ones(n), stability=np.ones(n),
+                     groups={key: [4, 4] for key in GROUND.groups}, proficiency=dict.fromkeys(COMPONENTS, n))
+        focus = dict.fromkeys(COMPONENTS, .2)
+        for loses_pass in (True, False):
+            trial = deepcopy(batch)
+            trial["pace"].fill(1.)
+            if loses_pass:
+                trial["passed"] -= 1
+                trial["proficient"][0] = False
+                trial["groups"]["straight"][0] -= 1
+                trial["proficiency"]["efficiency"] -= 1
+                trial["efficiency"][0] = .1
+            else:
+                trial["holdBreaks"][0] = 1
+            with patch.object(academy, "run_batch", return_value=trial), \
+                    patch.object(academy, "training_focus", return_value=focus) as choose, \
+                    patch.object(academy, "learning_values",
+                                 side_effect=lambda r, f, **kwargs: r.components["speed"]) as values, \
+                    patch.object(academy, "preferred_actions") as actions:
+                _, incumbent = trainer.compare(11, 4, {}, batch)
+            self.assertGreater(actions.call_args.args[2].mean(), .01)
+            self.assertIs(incumbent, batch)
+            self.assertGreater(trainer.model.neutral.item(), 0)
+            self.assertEqual(choose.call_args.kwargs, dict(controlled=True))
+            self.assertTrue(all(call.kwargs["controlled"] for call in values.call_args_list))
+            self.assertEqual(trainer.report["reward"]["profile"], academy.STOP_PROFILE)
+
     def test_only_retired_random_cases_can_feed_the_next_update(self):
         data = []
         fixed = academy.examine_course(4401, 60, 1, 0, academy.blind_driver())
@@ -462,6 +536,7 @@ class DrivingTests(unittest.TestCase):
             self.assertNotIn(trainer.seed(1), collected)
             reward = trainer.report["reward"]
             self.assertEqual((reward["level"], reward["generation"]), (1, 1))
+            self.assertEqual(set(reward["focus"]), set(COMPONENTS))
             self.assertEqual(reward["comparisons"], academy.ROLLOUT)
             self.assertTrue(0 <= reward["mean"] <= 1.)
             self.assertEqual(trainer.report["attempts"], academy.ROLLOUT)

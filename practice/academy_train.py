@@ -19,7 +19,7 @@ from academy_curriculum import DRIVING, GROUND, completed, lesson, tighten
 from academy_drive import HOLD_TICKS, HZ, run_batch
 from academy_fields import DrivingFields
 from academy_model import NEUTRAL, TURN_CLEARANCE, Driver, controller, instructor, learn
-from academy_rewards import driving_rewards, preferred_actions
+from academy_rewards import driving_rewards, learning_values, preferred_actions, training_focus
 from academy_suite import roadmap
 from academy_workers import DEFAULT_WORKERS, MemoryPressure, require_capacity
 from policy import HOME, publish_checkpoint, save_snapshot
@@ -202,11 +202,12 @@ def tune_stop(driver, generation):
     setting.fill_(options[index])
 
 
-def prefer_update(stage, candidate, incumbent):
+def prefer_update(stage, candidate, incumbent, focus=None):
     """More reliable stops come first. Never buy them with failing precision."""
     if candidate["passed"] < incumbent["passed"]:
         return False
-    if stage["level"] == len(DRIVING):
+    controlled = stage["level"] == len(DRIVING)
+    if controlled:
         if not GROUND.practice_credit(stage, score(candidate)):
             return False
         def weakest(run):
@@ -218,9 +219,14 @@ def prefer_update(stage, candidate, incumbent):
                 return int((run["proficient"] & (run["holdBreaks"] == 0)).sum())
             if clean(candidate) != clean(incumbent):
                 return clean(candidate) > clean(incumbent)
-    return (candidate["passed"] > incumbent["passed"] or
-            driving_rewards(GROUND, stage, candidate).total.mean() >
-            driving_rewards(GROUND, stage, incumbent).total.mean())
+    if candidate["passed"] > incumbent["passed"]:
+        return True
+    before = driving_rewards(GROUND, stage, incumbent)
+    after = driving_rewards(GROUND, stage, candidate)
+    if focus is None:
+        focus = training_focus(before, controlled=controlled)
+    return (learning_values(after, focus, controlled=controlled).mean() >
+            learning_values(before, focus, controlled=controlled).mean())
 
 
 def explore(policy, count, seed):
@@ -428,12 +434,18 @@ class Academy:
         """Use the same frozen network, starts, target changes and deadlines twice."""
         stage = self.report["curriculum"]
         normal = driving_rewards(GROUND, stage, batch)
+        # Freeze the priorities before testing a change. Neither the alternative
+        # nor the post-update replay can set its own criteria for winning.
+        controlled = self.level == len(DRIVING)
+        prior = self.report.get("reward", {})
+        previous = prior.get("focus") if prior.get("level") == self.level else None
+        focus = training_focus(normal, previous, controlled=controlled)
         challenger = deepcopy(self.model).cpu().eval()
         # Multiplying a neutral pedal by a random factor still yields zero.
         # Try a different release point or turn recovery on identical starts.
         calibrate = (challenger.pedals is not None and challenger.neutral.item() > 0
                      and ("reward" not in self.report or generation % 4 == 0))
-        tune = self.level == len(DRIVING) and not calibrate and generation % 3 != 0
+        tune = controlled and not calibrate and generation % 3 != 0
         if calibrate:
             challenger.neutral.zero_()
             drive = controller(challenger)
@@ -444,19 +456,20 @@ class Academy:
             drive = explore(controller(challenger), batch["total"], self.seed(15, generation))
         trial = run_batch(seed, batch["total"], drive, collect=True, **options)
         alternate = driving_rewards(GROUND, stage, trial)
-        gain = alternate.total - normal.total
+        gain = (learning_values(alternate, focus, controlled=controlled) -
+                learning_values(normal, focus, controlled=controlled))
         samples = preferred_actions(batch, trial, gain)
         self.report["reward"] = dict(**normal.summary(), level=self.level, generation=generation,
-                                     attempts=batch["total"], passed=batch["passed"],
-                                     comparisons=trial["total"], improved=int((gain > 0).sum()))
-        if self.level == len(DRIVING):
+                                     attempts=batch["total"], passed=batch["passed"], focus=focus,
+                                     comparisons=trial["total"], improved=int((alternate.total > normal.total).sum()))
+        if controlled:
             self.report["reward"]["profile"] = STOP_PROFILE
-        if tune and prefer_update(stage, trial, batch):
+        if tune and prefer_update(stage, trial, batch, focus):
             self.model.release_distance.copy_(challenger.release_distance)
             self.model.turn_clearance.copy_(challenger.turn_clearance)
             return samples, trial
-        if (calibrate and trial["passed"] >= max(batch["passed"], .85 * batch["total"])
-                and gain.mean() > .01):
+        if (calibrate and trial["passed"] >= .85 * batch["total"] and gain.mean() > .01
+                and prefer_update(stage, trial, batch, focus)):
             self.model.neutral.zero_()
             return samples, trial
         return samples, batch
@@ -521,7 +534,7 @@ class Academy:
         if protect:
             # Re-drive the same practice starts before accepting any changes.
             updated = run_batch(seed, ROLLOUT, self.policy(), **options)
-            if not prefer_update(stage, updated, incumbent):
+            if not prefer_update(stage, updated, incumbent, r["reward"]["focus"]):
                 self.model.load_state_dict(saved[0])
                 self.optimizer.load_state_dict(saved[1])
                 accepted = False

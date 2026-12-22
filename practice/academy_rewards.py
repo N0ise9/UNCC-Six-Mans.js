@@ -5,6 +5,52 @@ from math import isfinite
 import numpy as np
 
 
+# Dashboard points stay comparable across generations. Training compares the
+# fraction of each available award so even the five-point categories matter.
+CAPS = dict(completion=.40, precision=.30, speed=.15, efficiency=.10, stability=.05)
+STOP_CAPS = dict(CAPS, completion=.60, precision=.05, stability=.10)
+
+
+def _shares(reward, controlled, mechanics):
+    for key, cap in (STOP_CAPS if controlled else CAPS).items():
+        share = reward.components[key] / cap
+        if mechanics and key == "speed":
+            # The first twelve points are guaranteed by a pass. Only
+            # three extra points measure the pace of a successful play.
+            share = np.clip((share - .8) / .2, 0., 1.)
+        yield key, share
+
+
+def valid_focus(prior):
+    return (isinstance(prior, dict) and prior.keys() == CAPS.keys()
+            and all(type(x) in (float, int) and .10 <= x <= .60 for x in prior.values())
+            and abs(sum(prior.values()) - 1.) < 1e-9)
+
+
+def training_focus(reward, previous=None, *, controlled=False, mechanics=False):
+    """Set a shared priority for all alternatives from unmodified practice only."""
+    # Half the weight is shared equally. Distribute the other half according
+    # to remaining headroom, with a small floor for nearly perfect batches.
+    need = {key: .05 + max(0., 1. - float(share.mean()))
+            for key, share in _shares(reward, controlled, mechanics)}
+    total = sum(need.values())
+    focus = {key: .10 + .50 * value / total for key, value in need.items()}
+    if valid_focus(previous):
+        # Smooth noisy practice batches. No exam results enter this average.
+        focus = {key: (7 * previous[key] + value) / 8 for key, value in focus.items()}
+    return focus
+
+
+def learning_values(reward, focus, *, controlled=False, mechanics=False):
+    """Rank comparable attempts. A joint pass always outranks a partial result."""
+    full = reward.components["completion"] > 0
+    value = .5 * full
+    for key, share in _shares(reward, controlled, mechanics):
+        # Smaller marginal gains near the maximum, still strictly increasing.
+        value += .5 * focus[key] * share * (1.5 - .5 * share)
+    return value
+
+
 def proficiency(completion, *, precision, speed, efficiency, stability):
     """Count each requirement on executed maneuvers and their joint pass mask."""
     checks = dict(completion=completion, precision=precision, speed=speed,

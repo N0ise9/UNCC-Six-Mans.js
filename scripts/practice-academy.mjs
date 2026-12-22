@@ -156,6 +156,13 @@ function practiceReward(row, course, generation, driving) {
   }
   if (Math.abs(sum - mean) > 1e-9 || Math.abs(result.completion - caps.completion) > 1e-9)
     return null;
+  // Optional training priorities are independent of the raw point totals.
+  if (row.focus && typeof row.focus === "object" && !Array.isArray(row.focus)) {
+    const entries = Object.keys(caps).map(key => [key, row.focus[key]]);
+    if (entries.every(([, n]) => Number.isFinite(n) && n >= .1 && n <= .6) &&
+        Math.abs(entries.reduce((total, [, n]) => total + n, 0) - 1) <= 1e-9)
+      result.focus = Object.fromEntries(entries);
+  }
   return result;
 }
 

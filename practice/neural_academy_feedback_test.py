@@ -10,9 +10,10 @@ import torch
 
 from academy_audit import probe, starts
 from academy_episode import episode
-from academy_feedback import PracticeMemory
-from academy_mechanics import Instruction, Mechanics, _edit, controls, learn
+from academy_feedback import PracticeMemory, improvement, measures
+from academy_mechanics import LEARNING_RATE, Instruction, Mechanics, _edit, controls, learn, practice_rate
 from academy_model import Driver
+from academy_rewards import CAPS, STOP_CAPS, Rewards, learning_values, training_focus
 from academy_suite import ORDER, curriculum
 from neural_features import INPUTS
 
@@ -154,6 +155,123 @@ class FeedbackTests(unittest.TestCase):
             self.skill, self.stage, [self.miss], [student], [trial(error=1.9)])
         self.assertIs(examples[0][0], student)
         self.assertEqual(result["passed"], 0)
+
+    def test_all_five_categories_have_a_floor_and_focus_tracks_only_original_attempts(self):
+        for controlled, caps in ((False, CAPS), (True, STOP_CAPS)):
+            for weak in caps:
+                scores = Rewards(1., {k: np.full(3, cap * (.2 if k == weak else 1.))
+                                      for k, cap in caps.items()})
+                focus = training_focus(scores, controlled=controlled)
+                self.assertEqual(max(focus, key=focus.get), weak)
+                self.assertAlmostEqual(sum(focus.values()), 1.)
+                self.assertGreaterEqual(min(focus.values()), .1)
+                self.assertLessEqual(max(focus.values()), .6)
+                perfect = Rewards(1., {k: np.full(3, v) for k, v in caps.items()})
+                eased = training_focus(perfect, focus, controlled=controlled)
+                self.assertLess(eased[weak], focus[weak])
+                self.assertGreater(eased[weak], .2)
+                self.assertTrue((learning_values(perfect, focus, controlled=controlled)
+                                 > learning_values(scores, focus, controlled=controlled)).all())
+        a, b = PracticeMemory(), PracticeMemory()
+        a.examples(self.skill, self.stage, [trial()], [self.miss], [self.miss])
+        b.examples(self.skill, self.stage, [trial()], [trial(error=.01)], [trial(error=0.)])
+        self.assertEqual(a.focus, b.focus)
+
+    def test_each_category_changes_the_selected_target_and_the_learned_control(self):
+        class Policy(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.net = torch.nn.Linear(1, 24, bias=False)
+                torch.nn.init.zeros_(self.net.weight)
+
+            def forward(self, x):
+                return self.net(x[:, :1]).view(-1, 8, 3)
+        for key, weaker in dict(completion=dict(success=False, progress=.3), precision=dict(error=1.7),
+                                speed=dict(seconds=5.), efficiency=dict(efficiency=.54),
+                                stability=dict(stability=.57)).items():
+            for reverse in (False, True):
+                with self.subTest(key=key, reverse=reverse):
+                    first, second = (trial(**weaker), trial()) if reverse else (trial(), trial(**weaker))
+                    first["actions"][:, 1] = 0
+                    second["actions"][:, 1] = 2
+                    memory = PracticeMemory()
+                    *_, examples, steps, stats = memory.examples(self.skill, self.stage, [first], [second], [self.miss])
+                    self.assertEqual((len(memory.recent), stats["verified"], steps), (1, 1, 2))
+                    self.assertEqual(len(examples), 2 if reverse else 1)
+                    if reverse:
+                        correction, weight = examples[1]
+                        np.testing.assert_array_equal(correction["actions"], [[-100, 2]+[-100]*6])
+                        self.assertGreater(weight, 0.)
+                        self.assertLessEqual(weight, .0125)
+                    policy = Policy()
+                    learn(policy, torch.optim.SGD(policy.parameters(), lr=.1), examples, seed=32, steps=steps)
+                    self.assertEqual(policy.net.weight.view(8, 3)[1].argmax().item(), 2 if reverse else 0)
+
+    def test_practice_rate_preserves_learning_and_recovers_after_a_drop(self):
+        stage = dict(successes=23, needed=24)
+        result = dict(passed=24, total=24)
+        confirmed = [(trial(), .95)]
+        self.assertEqual(practice_rate(stage, result, confirmed), LEARNING_RATE)
+        stage.update(successes=24)
+        self.assertEqual(practice_rate(stage, result, confirmed), .25 * LEARNING_RATE)
+        result.update(passed=21)
+        self.assertAlmostEqual(practice_rate(stage, result, confirmed), .5 * LEARNING_RATE)
+        result.update(passed=18)
+        self.assertEqual(practice_rate(stage, result, confirmed), LEARNING_RATE)
+        result.update(passed=0)
+        hint = [(self.miss, .001)]
+        self.assertAlmostEqual(practice_rate(stage, result, hint), LEARNING_RATE * .01)
+        self.assertEqual(practice_rate(stage, result, hint + confirmed), LEARNING_RATE)
+
+    def test_only_extra_pace_counts_towards_mechanics_speed_emphasis(self):
+        slow = trial(seconds=self.skill.deadline, error=0., efficiency=.5, stability=1.)
+        memory = PracticeMemory()
+        _, scores, *_ = memory.examples(self.skill, self.stage, [slow], [self.miss], [self.miss])
+        self.assertAlmostEqual(scores.summary()["speed"], .12)
+        self.assertGreater(memory.focus["speed"], memory.focus["efficiency"])
+        self.assertGreater(training_focus(scores)["efficiency"], training_focus(scores)["speed"])
+
+    def test_every_mechanic_can_learn_an_improvement_even_when_both_attempts_miss(self):
+        for key in ORDER[1:]:
+            skill = curriculum(key)
+            bad = trial(error=3., seconds=4., efficiency=.6, stability=.6)
+            for change in (dict(seconds=3.), dict(efficiency=.9), dict(stability=.9), dict(error=2.5)):
+                better = dict(bad, **change)
+                better["actions"] = bad["actions"].copy()
+                better["actions"][1, 0] = 2
+                result, _, _, examples, steps, guidance = PracticeMemory().examples(
+                    skill, self.stage, [bad], [better], [self.miss])
+                self.assertEqual((result["passed"], guidance["verified"], steps), (0, 0, 1))
+                np.testing.assert_array_equal(examples[0][0]["actions"], [[2]+[-100]*7])
+        # Do not teach a faster miss that also loses a requirement or a
+        # microscopic difference in a simultaneous collision.
+        self.assertEqual(improvement(bad, dict(bad, seconds=2., efficiency=.49), skill, self.stage), 0.)
+        self.assertEqual(improvement(bad, dict(bad, stability=.60005), skill, self.stage), 0.)
+
+    def test_better_control_can_win_with_fewer_points_and_a_tied_original_can_win(self):
+        original, rival = trial(error=.5, stability=.5), trial(error=.7, stability=1.)
+        _, scores = measures(self.skill, self.stage, [original, rival])
+        self.assertGreater(scores.total[0], scores.total[1])
+        memory = PracticeMemory()
+        *_, examples, _, _ = memory.examples(self.skill, self.stage, [original], [rival], [self.miss])
+        self.assertIs(examples[0][0], rival)
+        *_, examples, _, _ = PracticeMemory().examples(self.skill, self.stage, [rival], [rival], [original])
+        self.assertIs(examples[0][0], rival)
+
+    def test_resume_only_uses_priorities_from_the_current_checkpoint_and_level(self):
+        with TemporaryDirectory() as folder:
+            trainer = Mechanics(Path(folder), 79, Driver(precision=True), 213, workers=1)
+            trainer.begin("speed")
+            priority = dict.fromkeys(CAPS, .2)
+            valid = dict(level=1, generation=213, focus=priority)
+            for reward in (valid, dict(valid, level=2), dict(valid, generation=212),
+                           dict(valid, focus={"precision": 1.}), dict(valid, focus=dict(priority, speed=.5))):
+                trainer.report["reward"] = reward
+                trainer.checkpoint()
+                trainer.restore(trainer.path)
+                guide, _ = Instruction.for_update(trainer.stage, 214, trainer.report)
+                self.assertEqual(trainer.memory.focus, priority if reward == valid else None)
+                self.assertEqual(guide.focus, trainer.memory.focus)
 
     def test_stalls_and_sparse_teaching_increase_the_search_budget(self):
         report = dict(bestGeneration=1, current=dict(qualified=False))

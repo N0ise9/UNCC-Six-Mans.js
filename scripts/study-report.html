@@ -240,6 +240,9 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveRewardParts dt{letter-spacing:.05em}
 #driveRewardParts dd{display:grid;grid-template-columns:1fr 6em;align-items:center;text-align:right}
 #driveRewardParts .ticks{margin-top:0}
+#driveFocusParts{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px;margin-bottom:8px}
+#driveFocusParts dt{letter-spacing:.04em}
+#driveFocusParts dd{font-size:17px;font-weight:650}
 #driveStage{display:flex;flex-direction:column;gap:12px}
 #driveField{width:100%;display:block;border:1px solid #2d4a57;background:#0c1822;border-radius:10px}
 #driveTimeline{flex-wrap:nowrap;gap:10px}
@@ -797,6 +800,11 @@ footer{margin:20px 3px;max-width:1030px}
           <dl id="driveRewardParts" aria-label="Average points earned out of each maximum"></dl>
           <p id="driveRewardPrecision"></p>
           <small id="driveRewardTrials"></small>
+          <div id="driveFocus" class="separate" hidden>
+            <h3 id="driveFocusTitle">Training emphasis</h3>
+            <dl id="driveFocusParts" aria-labelledby="driveFocusTitle"></dl>
+            <p>Norm adjusts these priorities based on recent practice. Every full example must meet all five requirements. Exam standards stay the same.</p>
+          </div>
         </details>
       </section>
       <section id="driveReplay">
@@ -3130,6 +3138,8 @@ footer{margin:20px 3px;max-width:1030px}
     const controlled=r?.profile==='controlled-stop';
     panel.hidden=!r||r.generation!==a.generation||r.level!==a.curriculum?.level||
       (r.profile!==undefined&&(!controlled||mechanic||r.level!==7||r.level!==a.curriculum.levels));
+    const focus=list('driveFocusParts');
+    $('driveFocus').hidden=panel.hidden||!r.focus;
     if(panel.hidden)return;
     $('driveRewardMean').textContent=fmt(r.mean*100,1)+' / 100';
     $('driveRewardRuns').textContent='Before the update to generation '+fmt(r.generation)+', Norm passed '+
@@ -3141,6 +3151,7 @@ footer{margin:20px 3px;max-width:1030px}
       const track=el('span',null,'ticks blue'),bar=el('i');
       bar.style.width=Math.min(100,100*points/max)+'%';
       track.append(bar);part.querySelector('dd').prepend(track);parts.append(part);
+      if(r.focus)focus.append(desc(label,pc(r.focus[key],1),null,'blue'));
     }
     $('driveRewardPrecision').textContent=(controlled?
       'Each pass earns 60 completion points. Stability adds up to 5 points for staying still and 5 for an uninterrupted first hold. The two-unit limit still applies. ':'')+

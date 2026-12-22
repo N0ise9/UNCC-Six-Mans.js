@@ -3,9 +3,13 @@ from collections import deque
 
 import numpy as np
 
-from academy_rewards import proficiency
+from academy_rewards import learning_values, proficiency, training_focus
 
 UPDATES = 16
+
+
+def _minimum(skill, state):
+    return .25 + .25 * (state["level"] - 1) / (len(skill.levels) - 1)
 
 
 def _measure(skill, state, trials):
@@ -19,7 +23,7 @@ def _measure(skill, state, trials):
     stability = np.array([t["stability"] for t in trials])
     # At the final level require 15 units of travel per boost point and
     # limit reversals to half the measured rotation. Sustained spins qualify.
-    minimum = .25 + .25 * (state["level"] - 1) / (len(skill.levels) - 1)
+    minimum = _minimum(skill, state)
     passed, counts = proficiency(success, precision=errors <= state["practiceRadius"],
                                  speed=times <= skill.deadline, efficiency=efficiency >= minimum,
                                  stability=stability >= minimum)
@@ -66,41 +70,71 @@ def _correction(first, second, advantage):
     return row, .025 * abs(advantage)
 
 
-def improvement(first, second, gain):
-    if first["success"] and second["success"]:
-        # Both finished the maneuver. Demand better aim and better reward.
-        return gain if gain * (first["error"] - second["error"]) > 0 else 0.
-    return second["progress"] - first["progress"]
+def improvement(first, second, skill, stage, focus=None):
+    """Compare two misses for one control correction, never a full example."""
+    if not (first["success"] and second["success"]):
+        # A failed maneuver cannot win by conserving fuel or ending early.
+        progress = second["progress"] - first["progress"]
+        return progress if abs(progress) > .0001 else 0.
+    # Both executed the maneuver. Speed and stability earn zero raw points
+    # on misses, so use observed quantities. Ignore tiny collision noise.
+    radius, minimum = stage["practiceRadius"], _minimum(skill, stage)
+    def margins(row):
+        return dict(precision=1. - row["error"] / radius, speed=1. - row["seconds"] / skill.deadline,
+                    efficiency=row["efficiency"] - minimum, stability=row["stability"] - minimum)
+    a, b = margins(first), margins(second)
+    changes = {key: b[key] - a[key] for key in a}
+    # Require an unambiguous improvement. A lost threshold disqualifies
+    # the change even when the numerical difference is tiny.
+    better = any(x > .0001 for x in changes.values())
+    worse = any(x < -.0001 for x in changes.values())
+    if better == worse or (better and any(b[k] < 0 <= a[k] for k in a)) or (
+            worse and any(a[k] < 0 <= b[k] for k in a)):
+        return 0.
+    return sum((focus[k] if focus else .2) * max(-1., min(1., delta))
+               for k, delta in changes.items() if abs(delta) > .0001)
 
 
 class PracticeMemory:
     """A small in-memory queue for one level. No assessments or saved replay data."""
 
-    def __init__(self):
+    def __init__(self, focus=None):
         self.recent = deque(maxlen=48)
         self.history = deque(maxlen=30)
+        self.focus = focus
 
     def examples(self, skill, stage, trials, retries, demos):
         result, original, original_ok = _measure(skill, stage, trials)
         _, changed, retry_ok = _measure(skill, stage, retries)
         report, instructor, eligible = _measure(skill, stage, demos)
-        gain = changed.total - original.total
+        self.focus = training_focus(original, self.focus, mechanics=True)
+        base, alternate, teacher = [learning_values(outcome, self.focus, mechanics=True)
+                                    for outcome in (original, changed, instructor)]
         verified, corrections = [], []
         for i, (first, second, demo) in enumerate(zip(trials, retries, demos, strict=True)):
             # Keep at most one verified trajectory from each start. A good
             # student play can beat the instructor and supply its own target.
             candidates = []
             if eligible[i]:
-                candidates.append((instructor.total[i], demo))
-            if original_ok[i] and gain[i] < 0:
-                candidates.append((original.total[i], first))
-            if retry_ok[i] and gain[i] > 0:
-                candidates.append((changed.total[i], second))
+                candidates.append((teacher[i], demo))
+            if original_ok[i]:
+                candidates.append((base[i], first))
+            if retry_ok[i]:
+                candidates.append((alternate[i], second))
             if candidates:
                 quality, row = max(candidates, key=lambda pair: pair[0])
-                verified.append((row, .1 + float(quality)))
+                # Give more sample weight to verified improvements over
+                # Norm's original play, especially repairs of outright misses.
+                repair = min(.5, max(0., float(quality - base[i])))
+                verified.append((row, .1 + float(quality) + repair))
+                # Retries perturb one control on the original start. Give
+                # that decision a separate, bounded share of this update
+                # when it wins. Never rehearse the extra hint or count it
+                # as another verified play.
+                if row is second and repair > .0001:
+                    corrections.append(_correction(first, second, repair))
             else:
-                delta = improvement(first, second, gain[i])
+                delta = improvement(first, second, skill, stage, self.focus)
                 hint = _correction(first, second, delta) if delta else None
                 corrections.append(hint or demo.get("hint"))
 
@@ -127,4 +161,4 @@ class PracticeMemory:
                                  verified=evidence))
         guidance = {key: sum(row[key] for row in self.history) for key in self.history[0]}
         guidance["window"] = len(self.history)
-        return result, original, int((gain > 0).sum()), examples, steps, guidance
+        return result, original, int((changed.total > original.total).sum()), examples, steps, guidance

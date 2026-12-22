@@ -190,6 +190,29 @@ test("controlled stop rewards are exclusive to the final driving level and retai
   assert.deepEqual(read().academy.reward, legacy);
 });
 
+test("training emphasis projects only valid priorities without changing the practice score", t => {
+  const { save, read } = setup(t);
+  const suite = roadmap(1);
+  const lesson = { suite, skill: suite.lessons[1].name, curriculum: course(2) };
+  const reward = { generation: 3, level: 2, passed: 9, attempts: 10, mean: .65, slope: 1.2,
+    completion: .36, precision: .08, speed: .1, efficiency: .08, stability: .03, comparisons: 8, improved: 3 };
+  const focus = { completion: .1, precision: .6, speed: .1, efficiency: .1, stability: .1 };
+  for (const phase of ["learning", "paused"]) {
+    save({ ...lesson, phase, reward: { ...reward, focus: { ...focus, diagnostics: { path: "private" } } } });
+    assert.deepEqual(read().academy.reward, { ...reward, focus });
+  }
+  for (const invalid of [undefined, null, "private", [], { ...focus, stability: undefined },
+    { ...focus, speed: { weight: .1 } }, { ...focus, efficiency: ".1" }, { ...focus, precision: .5 },
+    { ...focus, speed: .09, efficiency: .11 }, { ...focus, precision: .61, speed: .09 }]) {
+    save({ ...lesson, reward: { ...reward, focus: invalid } });
+    assert.deepEqual(read().academy.reward, reward);
+  }
+  save({ ...lesson, reward: { ...reward, mean: .75, focus } });
+  assert.equal(read().academy.reward, undefined);
+  save({ ...lesson, reward: { ...reward, generation: 2, focus } });
+  assert.equal(read().academy.reward, undefined);
+});
+
 test("the dashboard counts interrupted and incomplete driving holds only within their measured populations", t => {
   const { save, read, score } = setup(t);
   for (const holdRestarts of [0, 3, 6]) {

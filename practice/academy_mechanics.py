@@ -18,6 +18,7 @@ from academy_decisions import Decisions, perturb
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures
 from academy_inference import Accelerator
+from academy_rewards import valid_focus
 from academy_suite import ORDER, curriculum, roadmap
 from academy_train import DEVELOPMENT, EXAM, save, throughput, utc
 from academy_workers import DEFAULT_WORKERS, MemoryPressure, SimulationPool
@@ -30,6 +31,20 @@ PRACTICE = 24
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
+LEARNING_RATE = .00045
+
+
+def practice_rate(stage, result, examples):
+    """Limit steps for weak evidence and for already reliable performance."""
+    rate = LEARNING_RATE
+    if stage["successes"] >= stage["needed"]:
+        misses = 1. - result["passed"] / result["total"]
+        rate *= max(.25, min(1., 4 * misses))
+    # Sampling normalizes away absolute evidence. A lone hint must never
+    # get the same step as a verified play, even with a full minibatch.
+    if examples:
+        rate *= min(1., sum(weight for _, weight in examples) / .1)
+    return rate
 
 
 class Player(nn.Module):
@@ -109,12 +124,21 @@ def _edit(row, rng, roles, attempt):
     return replay
 
 
+def _saved_focus(report, level, generation):
+    reward = report.get("reward")
+    if (isinstance(reward, dict) and reward.get("level") == level
+            and reward.get("generation") == generation and valid_focus(reward.get("focus"))):
+        return reward["focus"]
+    return None
+
+
 @dataclass(frozen=True)
 class Instruction:
     level: int
     radius: float
     candidates: int
     refine: bool = False
+    focus: dict | None = None
 
     def __post_init__(self):
         if self.candidates not in (1, 2, 3):
@@ -128,7 +152,8 @@ class Instruction:
                         report["exams"] + stage["retention"] + stage["graduation"])))
         sparse = previous and previous["passed"] * 2 < previous["starts"]
         scarce = bool(previous and previous.get("verified", previous["passed"]) * 6 < previous["starts"])
-        return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, scarce), stalled
+        return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, scarce,
+                   _saved_focus(report, stage["level"], generation - 1)), stalled
 
     def demonstrate(self, args):
         """Keep the field, clock and opponents identical across instructor attempts."""
@@ -148,21 +173,20 @@ class Instruction:
         if self.refine and not result["passed"]:
             roles = args[1] if args[0] == "joint_pass" else 1
             rng = Random(f"refine/{args[2]}")
-            _, prior = measures(skill, state, [best])
             keep = None
             for i in range(4):
                 candidate = episode(*args, _edit(best, rng, roles, i))
                 attempts += 1
-                score, reward = measures(skill, state, [candidate])
+                score, _ = measures(skill, state, [candidate])
                 if score["passed"]:
                     best = candidate
                     break
-                gain = improvement(best, candidate, float(reward.total[0] - prior.total[0]))
+                gain = improvement(best, candidate, skill, state, self.focus)
                 if gain > 1e-8:
                     hint = _correction(best, candidate, gain)
                     if hint is not None:
                         candidate["hint"] = hint
-                        best, prior = candidate, reward
+                        best = candidate
                 elif gain < -1e-8 and "hint" not in best:
                     # A worse outcome also identifies a necessary input,
                     # for example releasing jump before a second jump.
@@ -232,7 +256,12 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
     rng = np.random.default_rng(seed)
     sample = rng.choice(len(weight), (steps, MINIBATCH), p=weight / weight.sum())
     for ids in torch.as_tensor(sample, device=device):
-        loss = F.cross_entropy(model(x[ids]).flatten(0, 1), y[ids].flatten())
+        # The sampling weights already limit partial evidence. Give a
+        # single changed control its row's weight, without dividing by eight
+        # again for the other controls that have no training target.
+        targets = y[ids]
+        losses = F.cross_entropy(model(x[ids]).flatten(0, 1), targets.flatten(), reduction="none")
+        loss = (losses.view_as(targets).sum(1) / (targets != -100).sum(1).clamp_min(1)).mean()
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.net.parameters(), 1., error_if_nonfinite=True)
@@ -341,6 +370,7 @@ class Mechanics:
             else:
                 self.report.pop("current")
         self.report["assessmentInterval"] = ASSESSMENT_INTERVAL
+        self.memory.focus = _saved_focus(self.report, self.stage["level"], self.generation)
 
     def begin(self, key):
         self.times.clear()
@@ -350,7 +380,7 @@ class Mechanics:
         self.entry_generation = self.generation
         self.path = self.folder / "mechanics" / key / "training.pt"
         self.path.parent.mkdir(exist_ok=True, parents=True)
-        self.optimizer = torch.optim.AdamW(self.model.net.parameters(), lr=.00045)
+        self.optimizer = torch.optim.AdamW(self.model.net.parameters(), lr=LEARNING_RATE)
         self.stage = lesson(standards=self.skill.levels)
         self.report = dict(version=1, skill=self.skill.name, suite=roadmap(key),
                            generation=self.generation, curriculum=self.stage, attempts=0, steps=0,
@@ -419,6 +449,8 @@ class Mechanics:
             self.skill, stage, trials, retries, demos)
 
         start = time.perf_counter()
+        for group in self.optimizer.param_groups:
+            group["lr"] = practice_rate(stage, result, examples)
         steps = learn(self.model, self.optimizer, examples, self.seed(4, number), steps=budget)
         elapsed = time.perf_counter() - start
         needed = stage["successes"] < stage["needed"]
@@ -432,7 +464,7 @@ class Mechanics:
         r.update(generation=number, attempts=r["attempts"]+PRACTICE, steps=r["steps"]+steps,
                  examples=r["examples"]+steps*MINIBATCH, examplesPerSecond=round(steps*MINIBATCH/elapsed),
                  guidance=dict(**guidance, level=stage["level"], generation=number, stalled=stalled),
-                 reward=dict(**original.summary(), level=stage["level"], generation=number,
+                 reward=dict(**original.summary(), focus=self.memory.focus, level=stage["level"], generation=number,
                              attempts=PRACTICE, passed=result["passed"], comparisons=PRACTICE,
                              improved=improved))
         # Keep training on fresh weights after each 24 starts. Reassess early
