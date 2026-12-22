@@ -10,7 +10,7 @@ import torch
 
 from academy_audit import probe, starts
 from academy_episode import episode
-from academy_feedback import PracticeMemory, improvement, measures
+from academy_feedback import PracticeMemory, improvement, measures, speed_dodges
 from academy_mechanics import LEARNING_RATE, Instruction, Mechanics, _edit, controls, learn, practice_rate
 from academy_model import Driver
 from academy_rewards import CAPS, STOP_CAPS, Rewards, learning_values, training_focus
@@ -40,6 +40,27 @@ class FeedbackTests(unittest.TestCase):
                     *_, examples, steps, stats = PracticeMemory().examples(
                         skill, self.stage, [self.miss], [self.miss], [bad])
                     self.assertEqual((examples, steps, stats["passed"]), ([], 0, 0))
+
+    def test_speed_rehearses_dodge_timing_only_on_verified_sequences(self):
+        args = ("speed", 1, 22, .13)
+        guide = Instruction(7, 2., 2)
+        demo = guide.demonstrate(args)
+        self.assertEqual(demo["proposals"], 1)
+        self.assertEqual(demo["actions"][:, 5].sum(), 2)
+        original = demo["actions"].copy()
+        result, _, _, examples, _, stats = PracticeMemory().examples(
+            self.skill, self.stage, [self.miss], [self.miss], [demo])
+        self.assertEqual((result["passed"], stats["verified"]), (0, 1))
+        [(example, weight)] = speed_dodges(examples)
+        np.testing.assert_array_equal(example["actions"][:, 5], [0, 0, 1, 0, 1, 0, 0])
+        np.testing.assert_array_equal(example["actions"][2:5, 2], [1, 1, 0])
+        self.assertTrue(np.all(example["actions"][:, [0, 1, 3, 4, 6, 7]] == -100))
+        self.assertAlmostEqual(weight, examples[0][1]*.35)
+        np.testing.assert_array_equal(demo["actions"], original)
+        self.assertEqual(list(speed_dodges([(self.miss, 1.), (trial(), 1.), (example, 1.)])), [])
+        *_, rejected, _, _ = PracticeMemory().examples(
+            self.skill, self.stage, [self.miss], [self.miss], [dict(demo, error=2.01)])
+        self.assertFalse(list(speed_dodges(rejected)))
 
     def test_search_reuses_the_exact_start_and_stops_at_first_pass(self):
         args = ("speed", 2, 794, .6)

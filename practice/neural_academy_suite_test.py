@@ -144,6 +144,45 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(verify.call_count, 2)
         self.assertIn("proficiency", trainer.report["current"])
 
+    def test_speed_refreshes_open_assessments_once_without_forgetting_prior_work(self):
+        trainer = self.trainer
+        trainer.begin("speed")
+        tighten(trainer.stage, 41, trainer.skill.levels)
+        score = mark(300, trainer.skill.deadline)
+        trainer.report.pop("speedCourse")
+        trainer.report.update(current=score, best=score, bestGeneration=98, developmentGeneration=98,
+                              blind=dict(total=300, passed=0), exams=[score], history=[score], examSetbacks=2)
+        trainer.stage.update(retention=[score], graduation=[score])
+        trainer.checkpoint()
+        trainer.restore(trainer.path)
+        self.assertEqual(trainer.stage["successes"], 41)
+        for name in ("current", "best", "bestGeneration", "blind", "developmentGeneration", "examSetbacks"):
+            self.assertNotIn(name, trainer.report)
+        self.assertEqual(trainer.report["lastExam"]["generation"], 98)
+        self.assertFalse(trainer.report["history"] or trainer.report["exams"])
+        self.assertFalse(trainer.stage["retention"] or trainer.stage["graduation"])
+        trainer.report.update(current=score, developmentGeneration=98)
+        trainer.checkpoint()
+        trainer.restore(trainer.path)
+        self.assertEqual(trainer.report["current"], score)
+
+    def test_final_speed_practice_rehearses_short_sprints_without_changing_exam_sampling(self):
+        stage = lesson(7, standards=curriculum("speed").levels)
+        modes = set()
+        for seed in range(40):
+            base = list(training.cases("speed", seed, training.PRACTICE, 7, None))
+            starts = list(training.practice_cases("speed", seed, stage))
+            self.assertEqual(starts, list(training.practice_cases("speed", seed, stage)))
+            self.assertEqual([(g, a[:3]) for g, a in base], [(g, a[:3]) for g, a in starts])
+            earlier = [row for row, original in zip(starts, base, strict=True) if row != original]
+            self.assertEqual([g for g, _ in earlier], [0, 1, 2]*2)
+            modes.update(a[1] for _, a in earlier if a[3] < 1/8.8)
+            self.assertTrue(all(a[3] >= 6/8.8 for _, a in base))
+        self.assertEqual(modes, {1, 2, 3})
+        old = lesson(6, standards=curriculum("speed").levels)
+        self.assertEqual(list(training.practice_cases("speed", 42, old)),
+                         list(training.cases("speed", 42, training.PRACTICE, 6, None)))
+
     def test_only_failed_random_graduation_sets_can_be_replayed(self):
         stage = lesson(7, standards=curriculum("joint_pass").levels)
         stage["graduation"] = [dict(seed="55667788", qualified=True)]

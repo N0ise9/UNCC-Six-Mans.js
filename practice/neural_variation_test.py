@@ -2,6 +2,7 @@
 from math import dist, hypot
 from random import Random
 from unittest import TestCase
+from unittest.mock import patch
 
 from arena import Controls, Frame
 from neural_drills import MODULES, start
@@ -19,6 +20,40 @@ def place(sim, name, slot, size, seed):
 
 
 class PracticeVariationTests(TestCase):
+    def test_speed_spacing_changes_only_approaching_rivals_depth_on_both_teams(self):
+        sim = Simulation(89, 3)
+        for team in (0, 1):
+            slot = 4 + team
+
+            def sample(seed):
+                drill = start("speed", {}, sim, 3, slot, Random(seed), difficulty=1.)
+                vary(sim, slot, "speed", Random(seed ^ 392081), drill)
+                return [sim.frame(i).me for i in range(6)]
+
+            changed = unchanged = 0
+            for seed in range(12):
+                with patch("neural_variation._speed_race"):
+                    original = sample(seed)
+                revised = sample(seed)
+                for i, (a, b) in enumerate(zip(original, revised, strict=True)):
+                    if a == b:
+                        unchanged += i % 2 != team
+                        continue
+                    changed += 1
+                    self.assertNotEqual(i % 2, team)
+                    self.assertGreater(abs(b.pos[1]), abs(a.pos[1]))
+                    # RocketSim converts game units to native metres on set_state.
+                    self.assertAlmostEqual(a.pos[0], b.pos[0], delta=.001)
+                    self.assertEqual(a.pos[2], b.pos[2])
+                    self.assertLess(dist(a.vel, b.vel), .001)
+                    self.assertEqual(a.boost, b.boost)
+                    self.assertAlmostEqual(a.yaw, b.yaw, places=5)
+                    self.assertLessEqual(abs(b.pos[1]), 4650)
+                    self.assertLessEqual(abs(b.pos[0]) + abs(b.pos[1]), 7350)
+                    for pad in sim._arena.get_boost_pads():
+                        self.assertGreaterEqual(dist(pad.get_pos().as_tuple()[:2], b.pos[:2]), 229.99)
+            self.assertTrue(changed and unchanged)
+
     def test_every_mode_and_exercise_keeps_its_initial_contact_and_task(self):
         for size in (1, 2, 3):
             sim = Simulation(167, size)

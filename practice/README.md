@@ -110,6 +110,14 @@ The practice instructor projects the rolling ball's position, accounts for the c
 
 When a verified earlier burn wins on a fresh practice start, Norm can rehearse the first changed boost decision. The observations must match exactly and boost must be the only changed input at that moment. The trainer holds at most eight such decisions for up to 16 updates, reducing their weight by 10% each update. Rehearsal requires fresh verified examples, earns no practice credit and ends when the original result no longer meets the precision limit.
 
+### Speed training
+
+Speed grades the approach immediately before the first impact. Norm must turn, accelerate, reach the rolling ball on time and hit it forward. A competing touch in the same 1/15-second frame still fails. After varying the field, the simulator estimates where a fully boosted car starting at 820 units per second can first reach the rolling ball. If an approaching challenger starts inside the distance it could cover by then plus one frame, the setup moves its starting depth back along its lane. This estimate uses straight-line RocketSim acceleration and preserves the challenger's heading, velocity, boost and controls. It does not guarantee a win.
+
+The final level checks shorter approaches at the same 2% speed tolerance as long runs. Six of 24 practice starts revisit earlier sprints with fresh seeds and the current precision limits. The instructor tries a forward dodge first on short sprints. A verified sequence gives its jump and pitch inputs extra training weight around takeoff, release and recovery. These samples earn no additional credit. Exams always run the frozen learner independently.
+
+When an unfinished Speed checkpoint first loads with the revised race setup, the trainer rechecks the idle baseline and development set. The current level's old assessment history and pending qualification scores are cleared. Learned weights, optimizer, practice progress, completed certificates and the previous exam display are preserved.
+
 ### Checking instructors
 
 See the [instructor audit](ACADEMY_INSTRUCTOR_AUDIT.md) for sampled results across all 82 lessons after Car control. From this directory in the neural environment, run `python academy_audit.py --output results.jsonl` with a new output filename. This runs independent simulations and saves aggregate scores only. It never opens a live checkpoint or advances a lesson. Choose a new `--seed` for independent samples. The `--count` must be a multiple of nine to cover the three pressure groups across field sizes. Use `--candidates 1` to isolate the primary instructor or `--refine` to test the extra simulations on unresolved starts.

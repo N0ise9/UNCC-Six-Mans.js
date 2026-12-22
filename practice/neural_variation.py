@@ -82,6 +82,41 @@ def _support(state, i, positions, ball, pads, rng):
     return False
 
 
+def _speed_race(sim, slot, frame, pads):
+    """Keep random challengers, but give a full-speed approach a race to win."""
+    # Speed always launches at 820 uu/s. Over a straight boosted run in
+    # RocketSim it covers ~875 uu less than a car already at 2300. Project
+    # the rolling ball to that intercept, leaving room for nose contact.
+    me, (bx, by, _), (_, vy, _) = frame.me, frame.ball, frame.velocity
+    d = me.direction
+    cap, reach = rs.RLConst.CAR_MAX_SPEED, 150.
+    eta = (hypot(bx - me.pos[0], by - me.pos[1]) - reach + 875) / (cap - d * vy)
+    target = by + vy * eta
+    for i in range(1 - slot % 2, len(sim._cars), 2):
+        car = sim._cars[i]
+        state = car.get_state()
+        x, y = state.pos.x, state.pos.y
+        dx, dy = bx - x, target - y
+        gap = hypot(dx, dy)
+        closing = (dx * state.vel.x + dy * state.vel.y) / max(1., gap)
+        if closing <= 0:
+            continue
+        # The varied rivals launch at 165–660 uu/s. Their acceleration
+        # costs ~1,475–1,010 uu. Same-frame hits fail, so allow one tick.
+        cost = 1630 - .94 * closing
+        minimum = cap * (eta + 1/15) - cost + reach
+        if gap >= minimum:
+            continue
+        # Slide only the challenger's starting depth. Keep its lane, speed,
+        # heading, boost and behavior. Don't place it on a free boost pad.
+        depth = d * target + (minimum**2 - dx**2)**.5
+        for px, py in sorted(pads, key=lambda p: d*p[1]):
+            if hypot(px-x, d*py-depth) < 230:
+                depth = d*py + (230**2 - (px-x)**2)**.5
+        state.pos = rs.Vec(x, d * min(depth, 4650., 7350. - abs(x)), state.pos.z)
+        car.set_state(state)
+
+
 def vary(sim, slot, name, rng, drill=None):
     """Change only the starting state, never the score, controls or clock."""
     frame = sim.frame(slot)
@@ -104,6 +139,8 @@ def vary(sim, slot, name, rng, drill=None):
         elif not _support(state, i, positions, frame.ball, pads, rng):
             continue
         car.set_state(state)
+    if name == "speed":
+        _speed_race(sim, slot, frame, pads)
     sim._observe()
     if isinstance(getattr(task, "start", None), Frame):
         task.start = sim.frame(slot)

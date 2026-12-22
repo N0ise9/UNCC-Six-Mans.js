@@ -16,7 +16,7 @@ from torch.nn import functional as F
 from academy_curriculum import completed, lesson, remember_exam, tighten
 from academy_decisions import Decisions, perturb, predict
 from academy_episode import episode, episodes_batch
-from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures
+from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
 from academy_inference import Accelerator
 import academy_replay
 from academy_rewards import valid_focus
@@ -31,6 +31,7 @@ from policy import save_snapshot
 FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
 CASE_BITS = 12
+SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -171,7 +172,12 @@ class Instruction:
         skill = curriculum(args[0])
         state = dict(level=self.level, practiceRadius=self.radius)
         best = None
-        for variant in range(self.candidates):
+        variants = list(range(self.candidates))
+        if args[0] == "speed" and self.level == 7 and args[3] < .35 and len(variants) > 1:
+            # On short run-ups, teach the two-jump acceleration sequence
+            # consistently, including starts where a ground rush barely passes.
+            variants[0], variants[1] = variants[1], variants[0]
+        for attempts, variant in enumerate(variants, 1):
             demo = episode(*args, variant=variant)
             result, _ = measures(skill, state, [demo])
             if result["passed"]:
@@ -180,7 +186,6 @@ class Instruction:
             if best is None or (demo["success"], demo["progress"], -demo["error"]) > (
                     best["success"], best["progress"], -best["error"]):
                 best = demo
-        attempts = variant + 1
         if self.refine and not result["passed"]:
             roles = args[1] if args[0] == "joint_pass" else 1
             rng = Random(f"refine/{args[2]}")
@@ -289,7 +294,7 @@ def _simulate(actor, batch, practice):
     return trials
 
 
-def cases(key, seed, count, level, variant):
+def cases(key, seed, count, level, variant, *, rehearsal=None):
     """Each group sees all legal modes in practice. Exams also separate field sizes."""
     if count % 3 or variant not in (None, 0, 1, 2):
         raise ValueError("Expected balanced mechanics groups and a known exam")
@@ -301,7 +306,8 @@ def cases(key, seed, count, level, variant):
             size = max(2, size)
         # Keep easier entries in rotation. Increase spread and pressure as
         # the objective tightens, including full-difficulty probes at level 7.
-        difficulty = min(1., (level - 1 + group + rng.random()) / 8.8)
+        course = rehearsal.get(i // 3, level) if rehearsal else level
+        difficulty = min(1., (course - 1 + group + rng.random()) / 8.8)
         yield group, (key, size, (seed << CASE_BITS) + i, difficulty)
 
 
@@ -316,7 +322,14 @@ def practice_cases(key, seed, stage):
         for index in Random(seed).sample(range(0, EXAM, 3), 2):
             yield from old[index:index+3]
         count -= 6
-    yield from cases(key, seed, count, stage["level"], None)
+    rehearsal = {}
+    if key == "speed" and stage["level"] == 7 and count >= 9:
+        # Graduation rechecks short sprints at the final speed tolerance.
+        # Rotate two complete triples among the fresh practice starts only.
+        rng = Random(f"speed-rehearsal/{seed}")
+        short, other = rng.sample(range(count // 3), 2)
+        rehearsal = {short: 1, other: rng.randint(2, 6)}
+    yield from cases(key, seed, count, stage["level"], None, rehearsal=rehearsal)
 
 
 def learn(model, optimizer, examples, seed, steps=UPDATES):
@@ -457,12 +470,16 @@ class Mechanics:
         if len(self.stage["cleared"]) < self.stage["level"]:
             self.skill.refresh_requirements(self.stage)
             checks = self.report["exams"] + self.stage["retention"] + self.stage["graduation"]
-            if "current" in self.report and any("proficiency" not in row
-                                                for row in [self.report["current"], *checks]):
+            changed = self.key == "speed" and self.report.get("speedCourse") != SPEED_COURSE
+            if changed or ("current" in self.report and any("proficiency" not in row
+                                                           for row in [self.report["current"], *checks])):
                 # Keep the model and practice progress. Re-evaluate before
                 # trusting any unfinished tests scored under the old rules.
                 self.stage.update(retention=[], graduation=[])
                 self.report["exams"] = []
+                if changed:
+                    self.report.update(speedCourse=SPEED_COURSE, history=[])
+                    self.report.pop("examSetbacks", None)
                 for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration"):
                     self.report.pop(name, None)
         if "current" in self.report and "developmentGeneration" not in self.report:
@@ -493,6 +510,8 @@ class Mechanics:
                            batchSize=MINIBATCH, examples=0, examplesPerSecond=0, startedAt=utc(),
                            gpu=torch.cuda.get_device_name() if next(self.model.parameters()).is_cuda else "CPU",
                            history=[], exams=[])
+        if key == "speed":
+            self.report["speedCourse"] = SPEED_COURSE
         if self.path.exists():
             self.restore(self.path)
         elif any(self.path.parent.glob("level-*.pt")):
@@ -568,6 +587,8 @@ class Mechanics:
         start = time.perf_counter()
         for group in self.optimizer.param_groups:
             group["lr"] = practice_rate(stage, result, examples)
+        if self.key == "speed" and stage["level"] == 7:
+            examples = examples + list(speed_dodges(examples))
         steps = learn(self.model, self.optimizer, examples, self.seed(4, number), steps=budget)
         if self.key == "car_control" and steps:
             self.model.steering.fit(trials + retries)

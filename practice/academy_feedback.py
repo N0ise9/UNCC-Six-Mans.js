@@ -99,6 +99,28 @@ def improvement(first, second, skill, stage, focus=None):
                for k, delta in changes.items() if abs(delta) > .0001)
 
 
+def speed_dodges(examples):
+    """Give jump and pitch timing a second look on verified sprint examples."""
+    for row, gain in examples:
+        # Partial corrections lack a verified trajectory. Never build a
+        # sequence from them, or treat a held jump as a second press.
+        if not row.get("success"):
+            continue
+        actions = row["actions"]
+        presses = np.flatnonzero(actions[:, 5] == 1)
+        if len(presses) != 2:
+            continue
+        start, flip = presses
+        if flip != start + 2 or actions[start, 2] != 1 or actions[flip, 2] != 0:
+            continue
+        # Include waiting, takeoff, release, forward dodge and recovery.
+        # No extra votes for steering, boost or the other four controls.
+        window = slice(max(0, start - 2), flip + 3)
+        target = np.full_like(actions[window], -100)
+        target[:, [2, 5]] = actions[window][:, [2, 5]]
+        yield dict(states=row["states"][window], actions=target), .35 * gain
+
+
 class PracticeMemory:
     """A small in-memory queue for one level. No assessments or saved replay data."""
 

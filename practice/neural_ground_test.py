@@ -83,6 +83,27 @@ class GroundTests(TestCase):
             self.assertLess(ground.hypot(*after.me.vel[:2]), 2150)
             self.assertGreater(after.velocity[1] * before.me.direction, 2400)
 
+    def test_speed_races_allow_a_clean_touch_but_still_require_a_fast_approach(self):
+        # These head-on challenges previously ended before a car travelling
+        # at the speed cap from the first frame could make a clean contact.
+        for seed, level in ((68929, .9), (43286, 1.), (485382, 1.)):
+            with self.subTest(seed=seed):
+                args = ("speed", 1, seed, level)
+                example = episode(*args, variant=1)
+                self.assertTrue(example["success"])
+                self.assertLessEqual(example["error"], 2.)
+                self.assertLessEqual(example["seconds"], 1.58 + .2 * level)
+
+                # Reuse the very same turn and throttle without acceleration.
+                # A changed starting position alone must not complete the race.
+                actions = iter(example["actions"])
+                def coast(states):
+                    row = next(actions, example["actions"][-1]).copy()
+                    row[6] = 0
+                    return row[None, :]
+
+                self.assertFalse(episode(*args, coast)["success"])
+
     def test_slide_exits_under_control_on_varied_approaches(self):
         for seed in range(24, 30):
             row = episode("powerslide", seed % 3 + 1, seed, .5)
