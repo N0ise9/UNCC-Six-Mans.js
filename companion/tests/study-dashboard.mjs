@@ -806,7 +806,10 @@ async function verify(firstVisit, skills) {
     });
     window.lesson.replays = [replay(true,19),replay(false,18)];
     window.lesson.lastExam = { skill: "car_control", level: 7, generation: 16, overall: .98, direction: .98,
-      accuracy: 1.6, radius: 2, tail: 1.95, exams: [mechanic], retention: [], graduation: [] };
+      accuracy: 1.6, radius: 2, tail: 1.95, exams: [{ ...mechanic, qualified: false, passed: 59,
+        groups: { ...mechanic.groups, pressure: [19,20] },
+        proficiency: { completion: 59, precision: 59, speed: 59, efficiency: 59, stability: 59 } }],
+      retention: [], graduation: [] };
     window.lesson.reward.focus = { completion: .1, precision: .425, speed: .175, efficiency: .2, stability: .1 };
     Object.assign(window.lesson, { phase: "learning", resources, exams: [],
       assessmentInterval: 8, developmentGeneration: 16,
@@ -820,7 +823,10 @@ async function verify(firstVisit, skills) {
       byId("clipMetric").textContent.includes("0.083°") && byId("clipPass").ariaPressed === "true",
       "Missing real mechanics replay or incorrect practice grade");
     check(visible("lastExamNote") && byId("lastExamNote").textContent.includes("Gen 16") &&
-      byId("driveExamRows").innerText.includes("60 / 60"), "Discarded the last mastery exam during practice");
+      byId("driveExamRows").innerText.includes("59 / 60") &&
+      byId("driveExamRows").innerText.includes("Pressure 19/20 · 1 short of 20") &&
+      byId("driveExamRows").innerText.includes("1 incomplete · 0 completed but outside the limits"),
+      "Discarded the last mastery exam or lost the reason an overall pass missed a scenario requirement");
     if (innerWidth > 950) check(byId("mechanicReplay").getBoundingClientRect().left >
       byId("driveProgress").getBoundingClientRect().left, "Replay is missing from the right pane");
     byId("clipMiss").click();
@@ -889,7 +895,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => !visible("lastExamNote"), "Prior mastery exam still visible in a new attempt");
-    check(!byId("driveExamRows").innerText.includes("60 / 60"), "Prior exam counted for a new generation");
+    check(!byId("driveExamRows").innerText.includes("59 / 60"), "Prior exam counted for a new generation");
     delete window.lesson.lastExam;
     Object.assign(suite, { finished: true, active: lessons.at(-1).id, completed: lessons.map(row => row.id) });
     curriculum.graduation = [mechanic,mechanic,mechanic];

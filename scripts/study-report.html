@@ -303,6 +303,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #graduationRows small,#driveExamRows small,#lessonRows small{display:block;font-size:12px;font-weight:400}
 #academy .accuracyRow td{background:#0d1620;padding:5px 8px}
 #academy .accuracyRow div{display:flex;flex-wrap:wrap;gap:2px 14px;justify-content:space-between;text-align:left;font-size:12px}
+#academy .accuracyRow .examGap{flex-basis:100%;font-size:13px;white-space:normal;padding:3px 0}
 #driveComparison .ticks{margin-top:2px}
 #driveComparison td{width:18%}
 #driveComparison:has(.worst) td{width:15%}
@@ -3406,10 +3407,15 @@ footer{margin:20px 3px;max-width:1030px}
       if(score?.total)name.append(el('small',fmt(score.passed)+' / '+fmt(score.total)));
       tr.append(name);
       let meets=!!score?.proficiency;
+      const gaps=[];
       for(const key of ['overall',...Object.keys(limits.starts)]){
         const all=key==='overall';
         const [done,total]=(all?[score?.passed,score?.total]:score?.groups?.[key])??[];
         const ok=total>0&&done/total>=(all?overall:direction);
+        if(!all&&total>0&&!ok){
+          const required=Math.ceil(total*direction);
+          gaps.push(limits.starts[key]+' '+fmt(done)+'/'+fmt(total)+' · '+fmt(required-done)+' short of '+fmt(required));
+        }
         const cell=el('td',stopRate(done,total),total>0?ok?'mint':'amber':'sub');
         if(total>0)cell.title=fmt(done)+' of '+fmt(total);
         tr.append(cell);
@@ -3418,6 +3424,13 @@ footer{margin:20px 3px;max-width:1030px}
       rows.append(tr);
       if(number(tail)&&score?.total){
         const detail=el('tr',null,'accuracyRow'),cell=el('td'),checks=el('div');
+        if(gaps.length)checks.append(el('strong',gaps.join('  /  '),'examGap amber'));
+        if(limits.mechanic&&score.proficiency&&score.passed<score.total){
+          const incomplete=score.total-score.proficiency.completion;
+          const missed=score.proficiency.completion-score.passed;
+          checks.append(el('span',fmt(incomplete)+' incomplete · '+fmt(missed)+
+            ' completed but outside the limits','examGap'));
+        }
         const criteria=[['Median',score.miss,accuracy,limits.unit],['P95',score.p95,tail,limits.unit]];
         if(limits.finalLevel)criteria.push(['Worst',score.worst,a.curriculum.radius,limits.unit]);
         criteria.push(['Time',score.seconds,score.timeBudget,' s']);
