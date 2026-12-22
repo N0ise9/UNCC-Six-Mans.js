@@ -122,6 +122,18 @@ def _seats(group, lanes):
     return sum(n if lane in ("matches", "situations") else 1 for n, lane in zip(group, lanes, strict=True))
 
 
+def _contact_grid(groups, batches, horizon):
+    """Keep each worker's seats adjacent on every tick, exactly like combine()."""
+    grids = []
+    for events, batch in zip(groups, batches, strict=True):
+        grid = np.asarray(events)
+        if (grid.ndim != 2 or grid.shape[0] != horizon or grid.size != len(batch.states)
+                or grid.dtype.kind not in "iu" or np.any(grid < -1) or np.any(grid > 4)):
+            raise ValueError("Invalid contact log for simulation worker")
+        grids.append(grid)
+    return np.concatenate(grids, axis=1).astype(np.int8, copy=False)
+
+
 def exploration(groups, lanes, horizon, device):
     """One independent draw per action, shared with workers in a single transfer."""
     sizes = [_seats(group, row) for group, row in zip(groups, lanes, strict=True)]
@@ -224,15 +236,12 @@ class Fields:
                     arena.cover.lessons.clear()
         return paths, pursuits, cover, finishes
 
-    def run(self, actor, horizon, levels, context, scenes, check, noise=None):
+    def run(self, actor, horizon, levels, context, scenes, check, noise=None, *, contact_log=None):
         if context is not None:
             self.teacher, pool = context
             # A game can outlive a trainer snapshot. Every opponent keeps
             # its own frozen weights, including across pool refreshes.
-            # Experimental learners can have extra layers. Keep the frozen
-            # opponents on their original observation and policy format.
-            base = Agent() if getattr(actor, "uses_routes", False) else actor
-            self.opponents = [partial(NeuralTeam, restore(deepcopy(base), weights)) for weights in pool]
+            self.opponents = [partial(NeuralTeam, restore(deepcopy(actor), weights)) for weights in pool]
         if scenes is not None:
             self.scenes = scenes
 
@@ -245,6 +254,7 @@ class Fields:
                 reset(arena)
         batch = collect(actor, self.arenas, horizon, reset, check, noise,
                         match_temperature=levels.get("match_temperature", 1.),
+                        contact_log=contact_log,
                         trace_decay=levels.get("trace_decay", DEFAULT_TRACE_DECAY))
         counts = Counter()
         for arena in self.arenas:
@@ -273,8 +283,9 @@ def _worker(channel, sizes, lanes, cancelled, policies, shard):
             check()
             if horizon <= shard.capacity:
                 noise = shard.noise(horizon)
+            contacts = [] if levels.get("field_play") else None
             batch, counts = fields.run(restore(actor, snapshot), horizon, levels, policies.resolve(context),
-                                       scenes, check, noise)
+                                       scenes, check, noise, contact_log=contacts)
             if horizon <= shard.capacity:
                 shard.write(batch, horizon)
                 batch = None
@@ -284,7 +295,7 @@ def _worker(channel, sizes, lanes, cancelled, policies, shard):
             # actual field completion time, independent of when it reads us.
             # Send rare successful alternatives separately. They must never
             # enter the on-policy buffers or affect the real episode length.
-            channel.send((batch, counts, perf_counter(), fields.take_lessons()))
+            channel.send((batch, counts, perf_counter(), fields.take_lessons(), contacts))
     except (EOFError, BrokenPipeError, InterruptedError):
         pass
     finally:
@@ -302,6 +313,7 @@ class Rollouts:
         self.local = None if device == "cuda" and workers > 1 else Fields(self.groups[0], self.lanes[0])
         self.children = []
         self.context = self.scenes = None
+        self.contact_log = None
         self.process = multiprocessing.get_context("spawn")
         self.cancelled = self.process.RawValue("b", 0) if workers > 1 else None
         self.policies = None
@@ -340,6 +352,8 @@ class Rollouts:
     def run(self, actor, horizon, levels, context, scenes, check, prepare=None):
         if self.inflight:
             raise RuntimeError("Cannot overwrite an unfinished rollout")
+        # Never let a cancelled or disabled generation inherit earlier labels.
+        self.contact_log = None
         if len(self.groups) > 1 and not self.children:
             self.start(check, actor, horizon)
         # Reuse the last teacher, opponent pool and scene bank until they
@@ -362,18 +376,25 @@ class Rollouts:
         if prepare is not None:
             prepare()
         batches, stats = [], Counter()
+        contacts = [] if levels.get("field_play") else None
         self.lessons = []
         self.pursuits = []
         self.cover = []
         self.finishes = []
         self.finished_at = 0.
         if self.local is not None:
-            batch, stats = self.local.run(actor, *options, check, noise[0])
+            local_log = [] if contacts is not None else None
+            batch, stats = self.local.run(actor, *options, check, noise[0], contact_log=local_log)
+            if contacts is not None:
+                contacts.append(local_log)
             self.lessons, self.pursuits, self.cover, self.finishes = self.local.take_lessons()
             self.finished_at = perf_counter()
             batches.append(batch)
         for (child, channel), shard in zip(self.children, self.shards, strict=True):
-            extra, counts, finished, (lessons, pursuits, cover, finishes) = self.receive(child, channel, check)
+            extra, counts, finished, paths, worker_log = self.receive(child, channel, check)
+            lessons, pursuits, cover, finishes = paths
+            if contacts is not None:
+                contacts.append(worker_log)
             self.lessons.extend(lessons)
             self.pursuits.extend(pursuits)
             self.cover.extend(cover)
@@ -386,6 +407,8 @@ class Rollouts:
         # The combined arrays must survive the next dispatch. Ground search
         # reads the preceding states while workers fill their next buffers.
         result = combine(batches, horizon)
+        if contacts is not None:
+            self.contact_log = _contact_grid(contacts, batches, horizon)
         self.inflight = False
         return result, stats
 

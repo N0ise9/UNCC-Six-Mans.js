@@ -7,6 +7,7 @@ from unittest.mock import patch
 import torch
 
 from arena import Car, Controls, Frame
+from neural_intercept import Intercept
 from neural_match_probe import _Side, _match, _summary, benchmark
 from neural_model import Agent, NeuralTeam
 from neural_trials import _car
@@ -28,7 +29,74 @@ class MatchProbeTests(TestCase):
         totals = _summary(team.totals)
         self.assertEqual((totals["touches"], totals["kickoffTouches"]), (2, 1))
         self.assertEqual(totals["openPlay"], dict(decisions=2, meanSpeed=1100, meanBoost=25, emptyRate=.5,
-                        boostRate=.5, floorDecisions=1, floorSteerRate=1., smallPickups=0, largePickups=0, touches=1))
+                        boostRate=.5, floorDecisions=1, floorSteerRate=1., smallPickups=0, largePickups=0, touches=1,
+                        highTouches=0, usefulHighTouches=0, highWindows=0, wonHighWindows=0, usefulHighWindows=0,
+                        closestDecisions=1, closestShare=1., landings=0, movingLandings=0))
+
+    def test_closest_counts_each_team_once_ignoring_demolitions_and_splitting_ties(self):
+        sides = [_Side(lambda frames, reset: [Controls()]*len(frames), Counter()) for _ in range(2)]
+        cars = [Car(i, i % 2, (0, y, 17), (0, 0, 0), 0, 0) for i, y in enumerate((-500, 500, -500, 800))]
+
+        def measure(team_cars, kickoff=False):
+            frames = [Frame(0., c, tuple(o for o in team_cars if o != c), (0, 0, 93), (0, 0, 0),
+                            kickoff=kickoff) for c in team_cars]
+            for team, side in enumerate(sides):
+                side(frames[team::2], False)
+
+        measure(cars, kickoff=True)
+        measure(cars)  # Two blue and one orange cars tied. Half a point per team.
+        measure([replace(c, demolished=True) for c in cars])
+        measure([replace(c, demolished=c.team == 0) for c in cars])
+        measure([replace(cars[0], pos=(0, 0, 1100)), *cars[1:2],
+                 replace(cars[2], demolished=True), cars[3]])  # 3D distance
+        measure([cars[0], replace(cars[1], demolished=True), *cars[2:]])
+        blue, orange = [_summary(side.totals)["openPlay"] for side in sides]
+        self.assertEqual((blue["closestDecisions"], orange["closestDecisions"]), (4, 4))
+        self.assertEqual((blue["closestShare"], orange["closestShare"]), (.375, .625))
+
+    def test_open_aerial_windows_close_on_any_contact_timeout_or_reset(self):
+        car = Car(2, 1, (0, 950, 17), (0, -980, 0), -pi/2, 5)
+        start = Frame(0., car, (), (0, -130, 200), (0, -220, 570))
+        hit = Intercept(.82, (0, -310, 456), (0, -200, 50), car)
+        air = replace(start, me=replace(car, grounded=False, pos=(0, -320, 390)))
+        shot = replace(air, velocity=(0, -1400, 200))
+        for case in ("won", "weak", "mate", "timeout", "reset", "rival", "contested", "kickoff"):
+            with self.subTest(case=case), patch("neural_match_probe.intercepts", return_value={2: hit}):
+                side = _Side(lambda *_: [Controls()], Counter())
+                first = replace(start, kickoff=case == "kickoff")
+                side([first], True)
+                if first.kickoff:
+                    side.observe(first, shot, 4, True)
+                else:
+                    for _ in range(30 if case == "timeout" else 2):
+                        side.observe(start, air, 4, False, other_contact=case in ("rival", "contested"))
+                        side([air], case == "reset")
+                    after = replace(shot, me=replace(shot.me, id=6)) if case == "mate" else shot
+                    side.observe(air, air if case == "weak" else after, 4, True)
+                result = _summary(side.totals)
+                play = result["openPlay"]
+                self.assertEqual(result["highTouches"], 1)
+                self.assertEqual(play["highTouches"], int(case != "kickoff"))
+                self.assertEqual(play["highWindows"], int(case != "kickoff"))
+                self.assertEqual(play["wonHighWindows"], int(case in ("won", "weak")))
+                self.assertEqual(play["usefulHighWindows"], int(case == "won"))
+                self.assertEqual(play["usefulHighTouches"], int(case not in ("weak", "kickoff")))
+
+    def test_flight_landings_require_floor_and_forward_momentum(self):
+        side = _Side(lambda *_: [Controls()], Counter())
+        car = Car(1, 0, (0, 0, 17), (1200, 0, 0), 0, 50)
+        ground = Frame(0., car, (), (0, 100, 93), (0, 0, 0))
+        air = replace(ground, me=replace(car, grounded=False, pos=(0, 0, 350)))
+        for change in (dict(), dict(yaw=pi), dict(vel=(950, 1200, 0)), dict(vel=(600, 0, 0)),
+                       dict(demolished=True), dict(pos=(0, 4090, 130))):
+            side([air], False)
+            side([air], False)
+            side([replace(ground, me=replace(car, **change))], False)
+            side([ground], False)
+        side([air], False)
+        side([ground], True)
+        play = _summary(side.totals)["openPlay"]
+        self.assertEqual((play["landings"], play["movingLandings"]), (4, 1))
 
     def test_real_pickup_events_distinguish_partial_topoffs_and_ignore_kickoffs(self):
         sim = Simulation(8, 1, reference=True)
@@ -89,6 +157,19 @@ class MatchProbeTests(TestCase):
         for index, start in enumerate(starts[0]):
             self.assertEqual(start[0][0], index % 2)
             self.assertEqual(start, starts[1][index ^ 1])
+
+    def test_stable_pickups_require_verified_ties_only_when_requested(self):
+        def idle():
+            return lambda frames, reset: [Controls()] * len(frames)
+
+        options = dict(sizes=(3,), pairs=2, seconds=1)
+        row, = benchmark(idle, idle, **options, stable_pickups=True)
+        self.assertEqual(row["candidate"], row["opponent"])
+        self.assertEqual(row["candidate"]["openPlay"]["closestShare"], .5)
+        with patch("simulation._pickup_order", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "pickup order"):
+                benchmark(idle, idle, **options, stable_pickups=True)
+            benchmark(idle, idle, **options)
 
     def test_score_always_belongs_to_the_candidate_even_after_swapping_teams(self):
         scores = [(3, 0), (1, 2), (0, 1), (0, 0), (0, 2), (0, 2)]

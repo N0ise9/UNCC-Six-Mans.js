@@ -1,4 +1,4 @@
-"""Preserve verified v6 demonstrations across the tactical observation upgrade."""
+"""Preserve verified v6 and v7 demonstrations across the field upgrade."""
 from hashlib import sha256
 from pathlib import Path
 from struct import pack
@@ -37,8 +37,22 @@ class DemonstrationUpgradeTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
 
-    def test_both_banks_retain_every_slice_and_action_across_a_v7_save(self):
-        self.assertEqual((VERSION, V6_WIDTH, WIDTH, INPUTS), (7, 368, 400, 800))
+    def test_v7_routes_survive_in_both_slices_without_inventing_field_history(self):
+        path = self.root / "routes.bin"
+        kind, name, x, y = legacy_path(0, "wave_dash", 19)
+        routes = np.zeros((4, 2, 32), dtype="<f4")
+        routes[:, 0, -1] = .7
+        routes[:, 1, -1] = .25
+        original = np.concatenate((x, routes), axis=2)
+        path.write_bytes(legacy_archive(False, [(kind, name, original, y)], version=7, columns=800))
+        (states, actions), = archive.load(path)[0][name]
+        expanded = states.reshape(4, 2, WIDTH)
+        np.testing.assert_array_equal(expanded[:, :, :400], original)
+        np.testing.assert_array_equal(expanded[:, :, 400:], 0)
+        np.testing.assert_array_equal(actions, y)
+
+    def test_both_banks_retain_every_slice_and_action_across_a_v8_save(self):
+        self.assertEqual((VERSION, V6_WIDTH, WIDTH, INPUTS), (8, 368, 640, 1280))
         for paired, names in ((False, ("wave_dash", "lix_jump")), (True, ("2-back", "2-back"))):
             with self.subTest(paired=paired):
                 paths = [legacy_path(i, name, i) for i, name in enumerate(names)]
@@ -49,7 +63,7 @@ class DemonstrationUpgradeTests(unittest.TestCase):
                 banks = archive.load(old, paired=paired)
                 self.assertEqual(old.read_bytes(), original)
                 archive.save(current, banks, paired=paired)
-                self.assertEqual(current.read_bytes()[8:12], pack("<HH", 7, 800))
+                self.assertEqual(current.read_bytes()[8:12], pack("<HH", 8, 1280))
                 for loaded in (banks, archive.load(current, paired=paired)):
                     for kind, name, x, y in paths:
                         (states, actions), = loaded[kind][name]

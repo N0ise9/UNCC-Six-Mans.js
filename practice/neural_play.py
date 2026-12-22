@@ -13,6 +13,7 @@ import neural_competition
 import neural_contested
 import neural_curriculum
 import neural_drills
+import neural_field_play
 import neural_finishing
 import neural_ground
 import neural_joint
@@ -34,7 +35,7 @@ from controller import Controller
 from driver import Driver
 from neural_coordination import (clear_lane, outlet, owns_ball, recovered_pad, recovery_pad,
                                  rotate_to, support_lane)
-from neural_features import CHANNELS, POSITION, History, labels, pass_role
+from neural_features import CHANNELS, ROUTES, History, labels, pass_role
 from neural_intercept import intercepts
 from neural_position import priority as challenge_priority
 from neural_kickoff import kickoff_priority, kickoff_target
@@ -265,10 +266,10 @@ def guidance(frame, role, target, tactic, lane=None):
 
 class _Seat:
     """A car owns its history and reward estimates even when its role changes."""
-    def __init__(self, slot, frame, role, objective=None, match=None, *, routes=False):
+    def __init__(self, slot, frame, role, objective=None, match=None):
         self.slot = slot
         self.start = self.frame = frame
-        self.history = History(objective, match, routes=routes)
+        self.history = History(objective, match)
         self.previous = self.last = self.now = self.history.observe(frame)
         self.follow = None
         self.role, self.lane = role, _lane(frame, role)
@@ -382,6 +383,8 @@ class Arena:
         self.sparring = neural_competition.Sparring(size)
         self.ladder = None
         self.graded = self.routes = False
+        self.field_inputs = False
+        self.field_play = False
         self.budget = neural_retention.Schedule()
         self.retaining = False
         self.attempt = None
@@ -400,6 +403,7 @@ class Arena:
                               and pro_case is None)
         self.finishing = self.retaining and bool(levels.get("finishing"))
         self.routes = bool(levels.get("routes"))
+        self.field_inputs = bool(levels.get("field_play"))
         self.focus_attack = None
         self.attempt = None
         self.joint = None
@@ -568,6 +572,7 @@ class Arena:
                 # Exclude special starts and external fixtures from league scores.
                 self.opposition = None
         self.finishing = self.finishing and not technique and not retry
+        self.field_play = self.finishing and bool(levels.get("field_play"))
         self.graded = (self.finishing and not self.match and self.sparring.rival is not None
                        and "ladder" in levels)
         if self.graded:
@@ -597,6 +602,7 @@ class Arena:
         self.attack = (neural_sequences.Attack(self.size)
                        if not joint and self.lane in ("matches", "situations") else None)
         self.conversion = neural_finishing.Conversion(self.size) if self.finishing else None
+        self.sequence = neural_field_play.Sequence(self.size) if self.field_play and self.attack else None
         self.first = self.first_target = True
         ours = range(self.team, 2 * self.size, 2)
         self.rival_slots = range(1 - self.team, 2 * self.size, 2)
@@ -606,7 +612,7 @@ class Arena:
         profiles = {seat.slot: seat.history.match for seat in self.learners} if after_goal else {}
         self.learners = [_Seat(i, frame, role,
                                 None if self.uncued else pass_role(joint, i) if joint else self.skill or self.exercise,
-                                profiles.get(i), routes=self.routes)
+                                profiles.get(i))
                          for i, frame, role in zip(slots, frames, rotation(frames), strict=True)]
         self.moves = (neural_transfer.Moves(self.size, self.match)
                       if self.transfer and self.attack else None)
@@ -670,10 +676,10 @@ class Arena:
                 if self.routes:
                     # Avoid teaching a simultaneous generic drive straight
                     # through a different lane. Never change the sampled action.
-                    p = seat.now[POSITION]
-                    if p[25] < 0 or p[31] < 0:
-                        big = p[31] < 0
-                        offset = 26 if big else 20
+                    p = seat.now[ROUTES]
+                    if p[5] < 0 or p[11] < 0:
+                        big = p[11] < 0
+                        offset = 6 if big else 0
                         teachers[i] = labels(dict(throttle=1., steer=float(p[offset + 2])))
                         self.stats["route_big" if big else "route_small"] += 1
                         continue
@@ -898,6 +904,15 @@ class Arena:
         contacts = sum(frame.touched for frame in after)
         if follow and self.ally_slots:
             contacts += sum(self.sim.frame(i).touched for i in self.ally_slots)
+        if self.field_inputs:
+            # Outcomes go only to post-rollout supervision. Never append them
+            # to the policy observation or count a kickoff as an open race.
+            self.field_contacts = [
+                -1 if not self.field_play or old.kickoff or old.me.demolished else
+                4 if contacts + len(rival_hits) > 1 else
+                3 if rival_hits else 1 if new.touched else 2 if contacts else
+                -1 if done or goal or new.me.demolished else 0
+                for old, new in zip(before, after, strict=True)]
         goal_diff = 0
         if goal:
             scored = self.sim.frame(self.slot).scores
@@ -969,6 +984,9 @@ class Arena:
                                      self.attack, rewards, self.finishes)
                 if self.focus_attack and done:
                     self.conversion.record(self.stats, self.focus_attack, self.attack)
+                if self.sequence:
+                    self.sequence.step(self.ticks, before, after, commands, roles, bool(rival_hits),
+                                       goal_diff, self.attack, self.conversion.shot, rewards, self.stats, threat)
             if self.moves:
                 self.moves.step(self.ticks, before, after, commands, roles, bool(rival_hits), goal_diff,
                                 rewards, self.stats, threat)

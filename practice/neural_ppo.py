@@ -107,7 +107,7 @@ class Experience(_Sampling):
 
 @torch.inference_mode()
 def collect(agent, arenas, horizon, reset, check, noise=None, *, match_temperature=1.,
-            trace_decay=DEFAULT_TRACE_DECAY):
+            trace_decay=DEFAULT_TRACE_DECAY, contact_log=None):
     """Sample one immutable policy. Batched workers defer GAE to learn()."""
     _check_trace_decay(trace_decay)
     history = []
@@ -151,9 +151,13 @@ def collect(agent, arenas, horizon, reset, check, noise=None, *, match_temperatu
             record = old_logp.numpy(), values.numpy()
         controls = [commands(a) for a in actions.tolist()]
         rewards, done, teachers = [], [], []
+        if contact_log is not None:
+            contact_log.append([])
         for arena in arenas:
             offset, count = len(rewards), arena.learner_count
             credit, terminal, targets = arena.act_team(controls[offset:offset + count])
+            if contact_log is not None:
+                contact_log[-1].extend(arena.field_contacts)
             for seat, age in getattr(arena, "confirmed", ()):
                 reinforce(history, offset + seat, age)
             if getattr(arena, "entry", None):
@@ -334,8 +338,11 @@ def pace_loss(logits, inputs, teacher):
 
 
 def objective(agent, inputs, action, old, returns, adv, teacher, targets, future, weights,
-              verified=None, temperature=None):
-    policy, values, forecasts = agent(inputs)
+              verified=None, temperature=None, contact_targets=None):
+    if contact_targets is None:
+        policy, values, forecasts = agent(inputs)
+    else:
+        policy, values, forecasts = agent(inputs, with_contact=True)
     count = len(action)
     logits = policy[:count]
     # Match the distribution that produced each action for the PPO ratio,
@@ -349,6 +356,10 @@ def objective(agent, inputs, action, old, returns, adv, teacher, targets, future
     actor = -surrogate - .0008 * entropy.mean()
     critic = .5 * F.mse_loss(values[:count], returns)
     loss = actor + critic + weights[0] * imitation_loss(logits, teacher[:count])
+    if contact_targets is not None:
+        contact_loss = F.cross_entropy(forecasts[:count, 24:], contact_targets, ignore_index=-1, reduction="sum")
+        loss = loss + .08 * contact_loss / (contact_targets >= 0).sum().clamp_min(1)
+        forecasts = forecasts[:, :24]
     if len(weights) > 4:
         loss = loss + weights[4] * pace_loss(logits, inputs[:count], teacher[:count])
     # Successful trajectories are off-policy. Give them no advantage,
@@ -401,7 +412,8 @@ class _GradientGraph:
         self.graph = graph
 
     def run(self, inputs):
-        if self.graph is not None and any(a.shape != b.shape for a, b in zip(self.inputs, inputs, strict=True)):
+        if self.graph is not None and (len(self.inputs) != len(inputs) or
+                                       any(a.shape != b.shape for a, b in zip(self.inputs, inputs, strict=True))):
             self.graph = None
         if self.graph is None:
             try:
@@ -436,11 +448,17 @@ class CudaGradients(_GradientGraph):
 
 def learn(agent, optimizer, rollout, data, rng, generation, device, check, minibatch=256, epochs=4,
           practice=None, gradients=None, examples=None, library=None, replay_metrics=None, choices=None,
-          repairs=None, lessons=None, actor=None, gameplay=False, *, trace_decay=DEFAULT_TRACE_DECAY):
+          repairs=None, lessons=None, actor=None, gameplay=False, *, trace_decay=DEFAULT_TRACE_DECAY,
+          contacts=None):
     """Use the same trace decay as collect() for any deferred targets."""
     x, action, teacher = (torch.as_tensor(a, device=device) for a in
                           (rollout.states, rollout.actions, rollout.teacher))
     temperature = torch.as_tensor(rollout.temperature, device=device)
+    if contacts is not None:
+        contacts = torch.as_tensor(contacts, device=device)
+        if contacts.shape != (len(x),):
+            raise ValueError("Expected one future contact label per local rollout decision")
+
     if isinstance(rollout, Experience):
         old, returns, adv = rollout.targets(agent, x, action, trace_decay=trace_decay)
     else:
@@ -530,6 +548,8 @@ def learn(agent, optimizer, rollout, data, rng, generation, device, check, minib
             # temperatures as data so graph replay sees each new permutation.
             batch = (inputs, action[ids], old[ids], returns[ids], adv[ids], teachers, labels, prediction,
                      weights, verified if teach else teachers[:0], temperature[ids])
+            if contacts is not None:
+                batch += (contacts[ids],)
             drift = None
             if (gradients is not None and len(ids) == 256 and labels is not None and len(labels) == 128
                     and (not teach or verified_count <= gradients.VERIFIED_ROWS)):

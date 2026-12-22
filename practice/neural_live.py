@@ -98,8 +98,8 @@ def load_approved(path, size=None):
         raise ValueError("Invalid controller mode")
     shapes = SHAPES if size is None else {**SHAPES, "size": ()}
     with path.open("rb") as file:
-        raw = file.read(1_200_001)
-    if not 0 < len(raw) <= 1_200_000:
+        raw = file.read(1_700_001)
+    if not 0 < len(raw) <= 1_700_000:
         raise ValueError("Invalid controller size")
     weights = {}
     projections = {}
@@ -203,11 +203,13 @@ def logits(weights, inputs):
         active = (inputs[PRESENT] == 1) & (inputs[DEMOLISHED] == 0)
         if weights["context.merge.weight"].any():
             x += _context(weights, inputs, active)
-        movement = linear("future", x)[9:].reshape(5, 3) + motion_prior(inputs)
+        forecast = linear("future", x)
+        movement = forecast[9:24].reshape(5, 3) + motion_prior(inputs)
         movement = np.exp(movement - movement.max(axis=1, keepdims=True))
         movement /= movement.sum(axis=1, keepdims=True)
         movement[~active] = 0
-        policy = linear("actor", np.concatenate((x, movement.ravel())))
+        contact = np.exp(forecast[24:] - forecast[24:].max())
+        policy = linear("actor", np.concatenate((x, movement.ravel(), contact / contact.sum())))
         result = policy.reshape(8, 3) + weights["prior"]
     if not np.isfinite(result).all():
         raise ValueError("Nonfinite controller output")

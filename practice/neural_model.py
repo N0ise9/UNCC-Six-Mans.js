@@ -95,16 +95,23 @@ class Agent(nn.Module):
     def encode(self, x):
         return self.trunk(x) + self.context(x)
 
-    def forward(self, x):
+    def forward(self, x, *, with_contact=False):
         hidden = self.encode(x)
         forecast = self.future(hidden)
         # Learn corrections when players turn, brake or otherwise change pace.
-        movement = forecast[..., 9:].unflatten(-1, (5, 3)) + motion_prior(x)
+        movement = forecast[..., 9:24].unflatten(-1, (5, 3)) + motion_prior(x)
         future = torch.cat((forecast[..., :9], movement.flatten(-2)), -1)
         # The actor sees the prediction for each active car. Only the
         # observed future can supervise what these three categories mean.
         active = (x[..., PRESENT] == 1) & (x[..., DEMOLISHED] == 0)
         context = (movement.detach().softmax(-1) * active.unsqueeze(-1)).flatten(-2)
+        # Predict whose touch comes next. The actor learns to use the
+        # probabilities, never the ground-truth label or its gradient.
+        if self.future.out_features == FORECASTS:
+            contacts = forecast[..., 24:]
+            context = torch.cat((context, contacts.detach().softmax(-1)), -1)
+            if with_contact:
+                future = torch.cat((future, contacts), -1)
         policy = self.actor(torch.cat((hidden, context), -1))
         return policy.view(-1, 8, 3) + self.prior, self.value(hidden).squeeze(-1), future
 
@@ -130,7 +137,6 @@ class NeuralTeam:
     def __init__(self, agent):
         self.agent = agent
         self.history = {}
-        self.routes = getattr(agent, "uses_routes", False)
 
     @torch.inference_mode()
     def __call__(self, frames, reset):
@@ -143,12 +149,12 @@ class NeuralTeam:
         if reset:
             # A kickoff in an ongoing match keeps only player tendencies.
             continued = frames and any(frames[0].scores)
-            self.history = {slot: (History(match=saved[0].match, routes=self.routes), None, None, None)
+            self.history = {slot: (History(match=saved[0].match), None, None, None)
                             for slot, saved in self.history.items()} if continued else {}
         rows, contexts = [], []
         for frame in frames:
             saved = self.history.get(frame.me.id)
-            memory, previous, last, control = saved or (History(routes=self.routes), None, None, None)
+            memory, previous, last, control = saved or (History(), None, None, None)
             current = memory.observe(frame, control)
             if memory.fresh:
                 previous = last = current

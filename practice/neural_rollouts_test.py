@@ -10,7 +10,7 @@ import torch
 from neural_features import INPUTS
 from neural_model import Agent
 from neural_ppo import Experience, combine
-from neural_rollouts import Rollouts, _Policies, _Shard, arrays, curriculum, partition, restore
+from neural_rollouts import Rollouts, _Policies, _Shard, _contact_grid, arrays, curriculum, partition, restore
 
 
 class CurriculumTests(TestCase):
@@ -148,6 +148,70 @@ class SharedWorkerTests(TestCase):
             np.frombuffer(shard.raw, np.uint8).fill(0)
         for key in vars(expected):
             np.testing.assert_array_equal(getattr(actual, key), getattr(expected, key))
+
+    def test_field_contact_order_matches_worker_rows_on_cpu_and_cuda(self):
+        for device in ("cpu", "cuda"):
+            with self.subTest(device=device):
+                fields = Rollouts(2, 2, device, gameplay=True)
+                self.addCleanup(fields.close)
+                logs = [[[2, -1], [1, 4], [0, 0]], [[3], [0], [2]]]
+                shards = [_Shard(self.process, seats, 3, device == "cuda") for seats in (2, 1)]
+                for shard, log in zip(shards, logs, strict=True):
+                    shard.view(3).states[:, 0] = np.ravel(log)
+                offset = int(fields.local is not None)
+                if fields.local:
+                    def local_run(*args, contact_log=None):
+                        if contact_log is not None:
+                            contact_log.extend(logs[0])
+                        return shards[0].view(3), Counter()
+                    fields.local.run = local_run
+                fields.policies = Mock()
+                fields.shards = shards[offset:]
+                fields.children = [(Mock(), Mock()) for _ in fields.shards]
+                def run(enabled):
+                    fields.receive = Mock(side_effect=[
+                        (None, Counter(), 2., ([], [], [], []), log if enabled else None)
+                        for log in logs[offset:]])
+                    with patch("neural_rollouts.exploration", return_value=[None, None]):
+                        return fields.run(None, 3, {"field_play": enabled}, None, None, lambda: None)[0]
+                batch = run(True)
+                previous = fields.contact_log
+                self.assertEqual(previous.shape, (3, 3))
+                np.testing.assert_array_equal(previous.ravel(), batch.states[:, 0])
+                run(False)
+                self.assertIsNone(fields.contact_log)
+                logs[1][0][0] = 0
+                np.testing.assert_array_equal(previous, [[2, -1, 3], [1, 4, 0], [0, 0, 2]])
+
+    def test_invalid_worker_contacts_never_realign_other_players(self):
+        batch = Mock(states=np.zeros((4, 1)))
+        for bad in (None, [[1], [2]], [[0, 1], [2, 5]], [[0, -2], [1, 2]], [[1., 2.], [0., 3.]]):
+            with self.assertRaisesRegex(ValueError, "contact log"):
+                _contact_grid([bad], [batch], 2)
+
+    def test_spawned_field_contacts_exclude_every_kickoff_across_buffer_sizes(self):
+        levels = dict(gameplay=True, retention=True, finishing=True, field_play=True)
+        context = ({"live": {}, "prior": {}, "timing": {}, "replays": {}}, [])
+        scenes = {1: [], 2: [], 3: []}
+        actor = Agent().eval()
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                fields = Rollouts(3, 2, device, gameplay=True)
+                try:
+                    for horizon in (2, 5):
+                        batch, _ = fields.run(actor, horizon, levels, context, scenes, lambda: None)
+                        self.assertEqual(fields.contact_log.shape, (horizon, 6))
+                        kickoff = batch.states[:, 3] > 0
+                        self.assertTrue(kickoff.any() and not kickoff.all())
+                        codes = fields.contact_log.ravel()
+                        self.assertTrue((codes[kickoff] == -1).all())
+                        self.assertTrue((codes[~kickoff] >= 0).any())
+                    with self.assertRaises(InterruptedError):
+                        fields.run(actor, 2, levels, context, scenes, lambda: None,
+                                   prepare=Mock(side_effect=InterruptedError))
+                    self.assertIsNone(fields.contact_log)
+                finally:
+                    fields.close()
 
     def test_spawned_worker_uses_fresh_policy_and_signals_only_finished_batches(self):
         fields = Rollouts(3, 2)

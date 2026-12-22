@@ -3,15 +3,16 @@ import argparse
 from collections import Counter
 from functools import partial
 import json
-from math import dist, hypot
+from math import cos, dist, hypot, sin
 from pathlib import Path
 
 import torch
 
+from neural_intercept import intercepts
 from neural_kickoff import TeamKickoff
 from neural_live import MODE_FILES, driver_path, load_approved
 from neural_model import NeuralTeam
-from neural_play import threat
+from neural_play import rotation, threat
 from neural_rollouts import rollout_actor
 from neural_trials import _play
 from policy import HOME
@@ -36,11 +37,77 @@ def _factory(model):
     return partial(NeuralTeam, actor)
 
 
+def aerial_window(frame, hits):
+    """Check approach, height, time and competing cars without requiring a full tank."""
+    car = frame.me
+    if frame.kickoff or frame.touched or car.demolished or not car.grounded or car.pos[2] > 35:
+        return False
+    hit = hits[car.id]
+    x, y, z = hit.point
+    if not .4 <= hit.time <= 1.65 or z < 320 or abs(x) > 3750 or abs(y) > 4800:
+        return False
+    dx, dy = x - car.pos[0], y - car.pos[1]
+    if dx*cos(car.yaw) + dy*sin(car.yaw) < .65 * max(450., hypot(dx, dy)):
+        return False
+    for rival in hits.values():
+        if rival.car.id == car.id:
+            continue
+        buffer = (.14 if rival.car.grounded else .30) if rival.car.team == car.team else -.06
+        if rival.time < hit.time + buffer:
+            return False
+    return True
+
+
+def _closest(frame, totals):
+    """Count one team decision, irrespective of the number of active seats."""
+    best = [float("inf"), float("inf")]
+    for car in (frame.me, *frame.others):
+        if not car.demolished:
+            best[car.team] = min(best[car.team], dist(car.pos, frame.ball))
+    ours, theirs = best[frame.me.team], best[1-frame.me.team]
+    if ours == theirs == float("inf"):
+        return
+    totals["closestDecisions"] += 1
+    totals["closest"] += .5 if abs(ours - theirs) < 1e-6 else int(ours < theirs)
+
+
 class _Side:
     def __init__(self, policy, totals, *, lan_kickoff=False):
         self.policy = policy
         self.totals = totals
         self.lan_kickoff = lan_kickoff
+        self.flights = set()
+        self.challenger = None
+
+    def _track(self, frames, reset):
+        if reset or frames[0].kickoff:
+            self.challenger = None
+            self.flights.clear()
+        if frames[0].kickoff:
+            return
+        _closest(frames[0], self.totals)
+        for frame in frames:
+            car = frame.me
+            if car.demolished:
+                self.flights.discard(car.id)
+            elif car.grounded and car.id in self.flights:
+                self.flights.remove(car.id)
+                # A wall catch followed by driving onto the floor is not a landing.
+                if car.pos[2] < 45:
+                    vx, vy, _ = car.vel
+                    forward = vx*cos(car.yaw) + vy*sin(car.yaw)
+                    self.totals["landings"] += 1
+                    self.totals["movingLandings"] += int(forward >= max(900, .8*hypot(vx, vy)))
+            elif not car.grounded and car.pos[2] > 250:
+                self.flights.add(car.id)
+        if self.challenger is None:
+            roles = rotation(frames)
+            if "first" in roles:
+                first = frames[roles.index("first")]
+                if aerial_window(first, intercepts(first)):
+                    self.challenger = first.me.id
+                    self.remaining = 120  # two seconds in 60 Hz steps
+                    self.totals["highWindows"] += 1
 
     def __call__(self, frames, reset):
         commands = self.policy(frames, reset)
@@ -54,6 +121,7 @@ class _Side:
                 for f, a in zip(frames, commands, strict=True):
                     history = self.policy.history[f.me.id]
                     self.policy.history[f.me.id] = (*history[:-1], a)
+        self._track(frames, reset)
         for frame, cmd in zip(frames, commands, strict=True):
             if not frame.me.demolished:
                 speed = hypot(*frame.me.vel)
@@ -73,25 +141,37 @@ class _Side:
                     self.totals["steering"] += int(cmd.steer != 0.)
         return commands
 
-    def observe(self, before, after, steps, sole):
+    def observe(self, before, after, steps, sole, *, other_contact=False):
         """Award a useful contact only to a sole toucher changing the play."""
         c = self.totals
         direction = after.me.direction
         danger = threat(after, direction)
         c["pressure"] += steps * int(after.ball[1] * direction > 1700)
         c["threat"] += steps * int(danger > .15)
+        won = self.challenger == after.me.id and sole
+        if self.challenger is not None:
+            self.remaining -= steps
+            if sole or other_contact or self.remaining <= 0:
+                self.challenger = None
         if not sole or after.me.demolished:
             return
         c["touches"] += 1
         c["kickoffTouches"] += int(before.kickoff)
-        c["highTouches"] += int(not after.me.grounded and after.me.pos[2] > 250)
+        high = not after.me.grounded and after.me.pos[2] > 250
+        c["highTouches"] += int(high)
+        high = high and not before.kickoff
+        c["openHigh"] += int(high)
+        c["wonHighWindows"] += int(high and won)
         if dist(before.velocity, after.velocity) < 220:
             return
         shot = danger > .15 and danger - threat(before, direction) > .10
         save = threat(before, -direction) - threat(after, -direction) > .10
         forward = direction * after.velocity[1] > 300 and direction * (after.velocity[1] - before.velocity[1]) > 180
         c["shots"] += int(shot)
-        c["useful"] += int(save or shot or forward)
+        useful = save or shot or forward
+        c["useful"] += int(useful)
+        c["usefulHighTouches"] += int(useful and high)
+        c["usefulHighWindows"] += int(useful and high and won)
 
 
 def _summary(c):
@@ -102,7 +182,11 @@ def _summary(c):
                 boostRate=round(c["openBurn"]/active, 4), floorDecisions=c["floor"],
                 floorSteerRate=round(c["steering"]/max(1, c["floor"]), 4),
                 smallPickups=c["smallPickups"], largePickups=c["largePickups"],
-                touches=c["touches"] - c["kickoffTouches"])
+                touches=c["touches"] - c["kickoffTouches"], highTouches=c["openHigh"],
+                usefulHighTouches=c["usefulHighTouches"], highWindows=c["highWindows"],
+                wonHighWindows=c["wonHighWindows"], usefulHighWindows=c["usefulHighWindows"],
+                closestDecisions=c["closestDecisions"], closestShare=round(c["closest"]/max(1, c["closestDecisions"]), 4),
+                landings=c["landings"], movingLandings=c["movingLandings"])
     return dict(openPlay=play, kickoffTouches=c["kickoffTouches"],
                 touches=c["touches"], useful=c["useful"], highTouches=c["highTouches"],
                 shots=c["shots"], threatSeconds=round(c["threat"]/60, 2),
@@ -134,7 +218,8 @@ def _match(sim, size, start, teams, seconds, clock, stop=None):
             sole = touched.index(True) if sum(touched) == 1 else None
             for team, policy in enumerate(teams):
                 ours = sole is not None and sole % 2 == team
-                policy.observe(before, sim.frame(sole if ours else team), count, ours)
+                policy.observe(before, sim.frame(sole if ours else team), count, ours,
+                               other_contact=not ours and any(touched))
             before = sim.frame(0)
         if goal:
             scores = tuple(a + b for a, b in zip(scores, before.scores, strict=True))
@@ -142,7 +227,7 @@ def _match(sim, size, start, teams, seconds, clock, stop=None):
 
 
 def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15, seed=82271, clock=None,
-              nexto=None, lan_kickoff=False, stop=None):
+              nexto=None, lan_kickoff=False, stop=None, stable_pickups=False):
     """Play each fixed start in both colors, counting draws at the time limit.
 
     Accept an Agent, its state dictionary, exported tensors or a zero-argument
@@ -152,6 +237,12 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
     to show both policies the start of regulation during a shorter trial.
     lan_kickoff applies live team kickoff assignments on the candidate side
     only. Open play excludes all decisions up to and including kickoff impact.
+    Closest share splits ties between live teams by 3D distance. Aerial
+    opportunities follow the original car to first contact or two seconds.
+    Moving landings return from above 250 to the floor at 900+ forward
+    units/s with at least 80% of horizontal speed along the nose.
+    stable_pickups requires verified, seed-matched native pad tie ordering.
+    Native collisions can still vary between games.
     """
     sizes = tuple(sizes)
     if clock is None:
@@ -176,7 +267,9 @@ def benchmark(candidate, opponent=None, *, sizes=(1, 2, 3), pairs=6, seconds=15,
             key = f"match-probe-v1/{seed}/{size}/{index}"
             pair_diff = 0
             for side in (0, 1):
-                sim = Simulation(key, size, reference=True)
+                sim = Simulation(key, size, reference=True, stable_pickups=stable_pickups)
+                if stable_pickups and not sim.stable_pickups:
+                    raise RuntimeError("Could not verify matched boost pickup order")
                 if nexto is not None:
                     from neural_sparring import NextoTeam
                     rival = NextoTeam(nexto, sim, range(1 - side, 2 * size, 2))
@@ -207,6 +300,7 @@ if __name__ == "__main__":
     rival.add_argument("--opponent", type=Path, help="Optional frozen general-purpose opponent .npz")
     rival.add_argument("--nexto", action="store_true", help="Use the installed offline Nexto opponent")
     parser.add_argument("--lan-kickoff", action="store_true", help="Apply LAN team kickoffs to the candidate only")
+    parser.add_argument("--stable-pickups", action="store_true", help="Require matched boost pickup order")
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 2, 3])
     parser.add_argument("--pairs", type=int, default=6)
     parser.add_argument("--seconds", type=int, default=15)
@@ -218,5 +312,6 @@ if __name__ == "__main__":
     other, rival = load_approved(args.opponent) if args.opponent else ("Nexto" if args.nexto else None, None)
     rows = benchmark(model, rival, sizes=args.sizes, pairs=args.pairs, seconds=args.seconds,
                      seed=args.seed, clock=args.clock, nexto=HOME / "sparring" / "nexto" if args.nexto else None,
-                     lan_kickoff=args.lan_kickoff)
-    print(json.dumps(dict(generation=generation, opponent=other, seed=args.seed, lanKickoff=args.lan_kickoff, rows=rows)))
+                     lan_kickoff=args.lan_kickoff, stable_pickups=args.stable_pickups)
+    print(json.dumps(dict(generation=generation, opponent=other, seed=args.seed, lanKickoff=args.lan_kickoff,
+                          stablePickups=args.stable_pickups, rows=rows)))

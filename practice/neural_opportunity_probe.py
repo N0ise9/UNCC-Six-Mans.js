@@ -7,7 +7,7 @@ The race teacher is queried for diagnostics only, after both policies have acted
 import argparse
 from collections import Counter
 import json
-from math import cos, dist, hypot, sin
+from math import dist
 from pathlib import Path
 
 import torch
@@ -15,7 +15,7 @@ import torch
 from neural_aerial_teacher import plan
 from neural_intercept import intercepts
 from neural_live import MODE_FILES, driver_path, load_approved
-from neural_match_probe import ROOT, STARTS, _factory
+from neural_match_probe import ROOT, STARTS, _factory, aerial_window as _open
 from neural_play import _lane, rotation, threat
 from neural_races import advice
 from neural_trials import _play
@@ -32,27 +32,6 @@ def _offered(frame):
     if _lane(frame, "first") is not None:
         return False
     return bool((advice(frame) or {}).get("jump"))
-
-
-def _open(frame, hits):
-    """Check approach, height, time and competing cars without requiring a full tank."""
-    car = frame.me
-    if frame.kickoff or frame.touched or car.demolished or not car.grounded or car.pos[2] > 35:
-        return False
-    hit = hits[car.id]
-    x, y, z = hit.point
-    if not .4 <= hit.time <= 1.65 or z < 320 or abs(x) > 3750 or abs(y) > 4800:
-        return False
-    dx, dy = x - car.pos[0], y - car.pos[1]
-    if dx*cos(car.yaw) + dy*sin(car.yaw) < .65 * max(450., hypot(dx, dy)):
-        return False
-    for rival in hits.values():
-        if rival.car.id == car.id:
-            continue
-        buffer = (.14 if rival.car.grounded else .30) if rival.car.team == car.team else -.06
-        if rival.time < hit.time + buffer:
-            return False
-    return True
 
 
 class _Watch:

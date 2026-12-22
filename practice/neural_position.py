@@ -79,7 +79,7 @@ def positioning(frame, pads, *, routes=False):
     direct = hypot(end[0]-x, end[1]-y)
     choice = None
     if routes:
-        # The experimental policy still gets the nearest two pads in the
+        # The controller still gets the nearest two pads in the
         # base observation. These slots describe options along its route.
         from neural_routes import plan, route_pads
         pads = route_pads(frame, end)
@@ -91,7 +91,7 @@ def positioning(frame, pads, *, routes=False):
         via = hypot(pad[0]-x, pad[1]-y) + hypot(end[0]-pad[0], end[1]-pad[1])
         result.extend(route(pad)[:4])
         # A signed flag distinguishes the viable detour from an ordinary
-        # available pad. Only experimental checkpoints use negative values.
+        # available pad. Only the extra route slots use negative values.
         chosen = choice is not None and choice.pad == pad
         result.extend((_clip((via-direct)/1100), -1. if chosen else pad[3] <= 0))
     return result

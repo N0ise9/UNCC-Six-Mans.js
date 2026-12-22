@@ -163,8 +163,8 @@ def _trial(sim, run, check, *, driver=None, idle=False):
     return "miss", path
 
 
-def _encode(path, *, routes=False):
-    history = History(routes=routes)
+def _encode(path):
+    history = History()
     rows, targets = [], []
     previous = None
     for frame, command in path:
@@ -205,7 +205,7 @@ class RefuelLessons:
         result, path = _trial(sim, run, check)
         if result != "ready" or _trial(sim, run, check, idle=True)[0] != "clear":
             return
-        self.paths[run] = _encode(path, routes=getattr(actor, "uses_routes", False))
+        self.paths[run] = _encode(path)
         if len(self.paths) > 128:
             self.paths.popitem(last=False)
         counts["refuel_verified"] += 1

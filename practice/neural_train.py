@@ -16,6 +16,10 @@ import torch
 
 import lan_models
 import neural_competition
+import neural_competitive
+import neural_field
+import neural_field_play
+import neural_ladder
 import neural_curriculum
 from neural_choices import Choices
 import neural_drills
@@ -54,7 +58,8 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 27
+TRAINING_REVISION = 28
+GAMEPLAY_TRACE = .986
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -194,7 +199,14 @@ class Trainer:
                 raise ValueError("Invalid neural training checkpoint")
         self.playing = neural_stability.PlayingPolicy(self.agent, saved, self.root)
         self.repairs = Repairs(retention=self.retention)
-        self.lessons = neural_match_lessons.MatchLessons(gameplay=self.gameplay, finishing=self.retention)
+        self.lessons = neural_match_lessons.MatchLessons(gameplay=self.gameplay, finishing=self.retention,
+                                                        routes=self.gameplay)
+        if self.gameplay:
+            self.field_start = self.counts["generation"]
+            base = self.root / "competitive-base.pt"
+            if base.exists():
+                self.field_start = load_tensors(base)["generation"]
+            self.freeze_reference()
         self.set_rate()
         mechanics_revision(self.counts)
         if self.counts["revision"] != TRAINING_REVISION:
@@ -212,6 +224,31 @@ class Trainer:
         self.layout = dict(gameplay=self.gameplay, matches=lanes["matches"], situations=lanes["situations"],
                            drills=fields-lanes["matches"]-lanes["situations"])
         self.publish("warming")
+
+    def freeze_reference(self):
+        """Keep the original playing policy fixed across restarts and promotions."""
+        path = self.root / "competitive-base.pt"
+        if self.counts["generation"] and not path.exists():
+            candidate = self.playing.candidate(self.agent)
+            save_tensors(path, dict(generation=self.counts["generation"], agent=candidate.state_dict()))
+            self.field_start = self.counts["generation"]
+
+    def publish_gameplay(self, status):
+        c = self.counts
+        start = self.field_start
+        match = report_file(self.root / "competitive.json") or {}
+        if match.get("baseGeneration") != start:
+            match = {}
+        report = {key: match.get(key) for key in
+                  ("baseline", "candidate", "fresh", "history", "contest", "testingGeneration")}
+        report.update(version=1, pid=os.getpid(), updated=status["updated"], phase=status["phase"],
+                      baseGeneration=start, updates=c["generation"], decisions=c["field_decisions"],
+                      refuel={k: c["refuel_" + k] for k in ("attempts", "verified", "big", "used")},
+                      levels=[neural_ladder.Ladder(n, counts=c).level for n in MODES],
+                      ladder=neural_ladder.report(c, self.sparring is not None),
+                      field=dict(start=start, decisions=c["field_decisions"], labels=c["field_labels"],
+                                 traceSeconds=2.42, sequences=neural_field_play.report(c)))
+        save_snapshot(self.root / "gameplay.json", report)
 
     def set_rate(self):
         # Loading Adam restores the previous rate along with its moments.
@@ -281,6 +318,8 @@ class Trainer:
                                  curriculum=neural_curriculum.report(c),
                                  panel=self.panel)
         save_snapshot(self.root / "status.json", status)
+        if self.gameplay and hasattr(self, "field_start"):
+            self.publish_gameplay(status)
         self.last_report = monotonic()
 
     def check(self):
@@ -482,6 +521,9 @@ class Trainer:
         levels["retention"] = self.retention
         levels["finishing"] = self.retention
         levels["sparring"] = self.sparring
+        if self.gameplay:
+            levels.update(routes=True, field_play=self.retention, trace_decay=GAMEPLAY_TRACE,
+                          ladder={k: v for k, v in self.counts.items() if k.startswith("ladder_")})
         levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
         tactics, worlds = None, 0
@@ -519,6 +561,10 @@ class Trainer:
                 self.repairs.compare(self.actor, self.rng, self.counts, self.check)
             if not self.gameplay:
                 self.lessons.practice(gen, self.actor, self.rng, self.counts, self.check)
+            else:
+                # Verify routes in parallel with the simulation workers.
+                for _ in range(2):
+                    self.lessons.refuel.practice(self.actor, self.rng, self.counts, self.check)
 
         if self.retention:
             previous = {k: self.counts["repair_" + k] for k in ("compared", "verified", "used")}
@@ -558,13 +604,20 @@ class Trainer:
         self.set_rate()
         sample = (neural_health.probe(self.agent, self.actor, rollout, self.device)
                   if self.network is None or (gen + 1) % 100 == 0 else None)
+        contacts = None
+        if self.retention:
+            contacts = neural_field.contact_targets(self.rollouts.contact_log)
+            self.counts["field_labels"] += int(np.count_nonzero(contacts >= 0))
+        if self.gameplay:
+            self.counts["field_decisions"] += len(rollout.actions)
         updates, imitation = learn(self.agent, self.optimizer, rollout, self.data, self.rng,
                                    gen, self.device, lambda: None, practice=examples, gradients=self.gradients,
                                    examples=None if self.gameplay else self.examples,
                                    library=self.library, replay_metrics=self.counts,
                                    choices=None if self.gameplay else self.choices,
                                    repairs=self.repairs if self.retention or not self.gameplay else None,
-                                   lessons=self.lessons, actor=self.actor, gameplay=self.gameplay)
+                                   lessons=self.lessons, actor=self.actor, gameplay=self.gameplay,
+                                   contacts=contacts, trace_decay=levels.get("trace_decay", .96))
         if self.retention:
             for key, prior in previous.items():
                 self.counts["retention_" + key] += self.counts["repair_" + key] - prior
@@ -604,6 +657,8 @@ class Trainer:
         self.counts.update(generation=1, steps=len(rollout.actions), updates=updates, imitation=imitation,
                            teacher=int((rollout.teacher >= 0).any(axis=1).sum()))
         self.save()
+        if self.gameplay and gen == 0:
+            self.freeze_reference()
         elapsed = perf_counter() - started
         self.rate = round(len(rollout.actions) / max(.001, elapsed), 1)
         self.timing = dict(rolloutMs=round((collected - start) * 1000, 2),
@@ -635,20 +690,6 @@ def training_workers(home, device, override=None):
     if requested and requested != count:
         print(f"Using {count} of {requested} requested workers with current device and resources.", flush=True)
     return count
-
-
-def start_experiment(home):
-    """Run a separately checkpointed CPU experiment only on opted-in machines."""
-    folder = home / "neural" / "experiments" / "routes-v1"
-    if not (folder / "enabled").is_file() or not (home / "neural" / "training.pt").is_file():
-        return None
-    try:
-        child = Path(__file__).with_name("neural_experiment.py")
-        return subprocess.Popen([sys.executable, "-u", "-B", str(child), "--parent", str(os.getpid())],
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except OSError as error:
-        print(f"Navigation experiment unavailable ({type(error).__name__}).", flush=True)
-        return None
 
 
 def main():
@@ -714,9 +755,13 @@ def main():
         # rebuilds can run independently while the previous tables stay valid.
         trainer.data.background = args.watch
         evaluator, retry = None, 0
-        experiment = start_experiment(HOME) if args.watch else None
+        competitive, next_check = None, 0
         try:
             while not stopped():
+                if (args.watch and trainer.gameplay and trainer.sparring and
+                        (competitive is None or competitive.poll() is not None) and monotonic() >= next_check):
+                    competitive = neural_competitive.start(HOME, os.getpid())
+                    next_check = monotonic() + 60
                 if args.watch and (evaluator is None or evaluator.poll() is not None) and monotonic() >= retry:
                     evaluator = subprocess.Popen([sys.executable, "-u", str(Path(__file__).with_name("neural_evaluation.py")),
                                                   "--watch", "--parent", str(os.getpid()),
@@ -739,11 +784,11 @@ def main():
                 trainer.library.close()
             trainer.rollouts.close()
             trainer.examples.save(force=True)
-            if experiment and experiment.poll() is None and stopped():
+            if competitive and competitive.poll() is None and stopped():
                 try:
-                    experiment.wait(timeout=8)
+                    competitive.wait(timeout=8)
                 except subprocess.TimeoutExpired:
-                    print("Navigation experiment is finishing its update.", flush=True)
+                    print("Competitive test is saving its progress.", flush=True)
             if evaluator and evaluator.poll() is None and stopped():
                 try:
                     evaluator.wait(timeout=12)

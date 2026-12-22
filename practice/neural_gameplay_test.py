@@ -49,7 +49,7 @@ class GameplayTests(TestCase):
             arena.rng.seed(107+i)
         return trainer
 
-    def test_only_full_team_decisions_train_without_isolated_instructors(self):
+    def test_full_team_decisions_include_verified_refueling_without_specialist_archive(self):
         self.focus("gameplay")
         trainer = self.start()
         before = trainer.agent.actor.weight.detach().clone()
@@ -69,7 +69,8 @@ class GameplayTests(TestCase):
         self.assertIsNone(options["choices"])
         self.assertIs(options["lessons"], trainer.lessons)
         sources = {name for name, _, _ in trainer.lessons.sample(1, trainer.rng, trainer.actor)}
-        self.assertEqual(sources, {"pursuit", "branch", "position"})
+        self.assertEqual(sources, {"pursuit", "branch", "position", "refuel"})
+        self.assertEqual(options["trace_decay"], .986)
         rows = optimizer.call_args.args[2].states
         self.assertFalse(rows.reshape(-1, WIDTH)[:, V4_WIDTH:V5_WIDTH].any())
         self.assertFalse(torch.equal(before, trainer.agent.actor.weight))

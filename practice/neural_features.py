@@ -6,6 +6,7 @@ import numpy as np
 
 from arena import Controls, Frame
 from neural_coordination import nearest_pads
+from neural_field import WIDTH as FIELD_WIDTH, features as field_features
 from neural_memory import BINS, EVENTS, SIZE, TRAITS, Memory
 from neural_pressure import awareness
 from neural_position import positioning
@@ -19,13 +20,16 @@ V3_WIDTH = V2_WIDTH + 32
 V4_WIDTH = V3_WIDTH + 27
 V5_WIDTH = V4_WIDTH + 32
 V6_WIDTH = V5_WIDTH + SIZE
-WIDTH = V6_WIDTH + 32
+V7_WIDTH = V6_WIDTH + 32
+WIDTH = V7_WIDTH + FIELD_WIDTH + 12
 INPUTS = 2 * WIDTH
-VERSION = 7
-FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, 5: V5_WIDTH, 6: V6_WIDTH, VERSION: WIDTH}
+VERSION = 8
+FRAME_WIDTHS = {1: LEGACY_WIDTH, 2: V2_WIDTH, 3: V3_WIDTH, 4: V4_WIDTH, 5: V5_WIDTH, 6: V6_WIDTH, 7: V7_WIDTH, VERSION: WIDTH}
 PLAY = slice(V5_WIDTH, V5_WIDTH + BINS * EVENTS)
 PLAYERS = slice(PLAY.stop, V6_WIDTH)
-POSITION = slice(V6_WIDTH, WIDTH)
+POSITION = slice(V6_WIDTH, V7_WIDTH)
+FIELD = slice(V7_WIDTH, V7_WIDTH + FIELD_WIDTH)
+ROUTES = slice(FIELD.stop, WIDTH)
 RECURRENT, KEY, VALUE = 16, 8, 12
 CONTEXT_SHAPES = {
     "context.events.weight": (2 * RECURRENT, EVENTS),
@@ -66,16 +70,16 @@ _HORIZON = .5
 # two flags in each 19-value slot, in teammate then rival order.
 DEMOLISHED = slice(38 + 17, 133, 19)
 PRESENT = slice(38 + 18, 133, 19)
-ACTOR_INPUTS = 128 + 5 * 3
-FORECASTS = 9 + 5 * 3
+ACTOR_INPUTS = 128 + 5 * 3 + 5
+FORECASTS = 9 + 5 * 3 + 5
 
 
 def projection_shapes(version):
     """The only tensors that changed dimensions across controller formats."""
     width = FRAME_WIDTHS[version]
-    forecasts = FORECASTS if version >= 3 else 9
+    forecasts = FORECASTS if version >= 8 else 24 if version >= 3 else 9
     return {"trunk.0.weight": (256, 2 * width),
-            "actor.weight": (24, ACTOR_INPUTS if version >= 3 else 128),
+            "actor.weight": (24, ACTOR_INPUTS if version >= 8 else 143 if version >= 3 else 128),
             "future.weight": (forecasts, 128), "future.bias": (forecasts,)}
 
 
@@ -160,10 +164,9 @@ def _controls(command):
 
 class History:
     """One car's causal context. Record only actions from completed decisions."""
-    __slots__ = ("frames", "jump", "fresh", "objective", "match", "routes")
+    __slots__ = ("frames", "jump", "fresh", "objective", "match")
 
-    def __init__(self, objective=None, match=None, *, routes=False):
-        self.routes = routes
+    def __init__(self, objective=None, match=None):
         self.objective = OBJECTIVES[objective] if objective else ()
         self.match = match if match is not None else Memory()
         self.match.clear_play()
@@ -186,7 +189,7 @@ class History:
         self.fresh = not frames
         if self.fresh:
             self.jump = 0.
-            result = observe(frame, routes=self.routes)
+            result = observe(frame)
         else:
             while now - frames[0].time > _HORIZON + 1e-6:
                 frames.popleft()
@@ -196,7 +199,7 @@ class History:
             held = inputs[5]
             elapsed = abs(self.jump) if self.jump * held > 0 else 0.
             self.jump = held * min(_HORIZON, elapsed + (now - last.time))
-            result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON), routes=self.routes)
+            result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON))
         for index in self.objective:
             result[index] = 1.
         result[V5_WIDTH:V6_WIDTH] = self.match.observe(frame)
@@ -204,7 +207,7 @@ class History:
         return result
 
 
-def observe(frame: Frame, *, past=None, controls=None, routes=False):
+def observe(frame: Frame, *, past=None, controls=None):
     me = frame.me
     d = me.direction
 
@@ -276,7 +279,11 @@ def observe(frame: Frame, *, past=None, controls=None, routes=False):
         data.extend(change(me.vel, past.me.vel, 4600))
         data.extend(progress)
     data.extend((0.,) * (V6_WIDTH - V4_WIDTH))
-    data.extend(positioning(frame, pads, routes=routes))
+    # Keep the v7 columns unchanged for older models. Alternative routes
+    # and the rest of the visible field have separate v8 input weights.
+    data.extend(positioning(frame, pads))
+    data.extend(field_features(frame))
+    data.extend(positioning(frame, pads, routes=True)[20:])
     return np.asarray(data, dtype=np.float32)
 
 

@@ -607,7 +607,7 @@ function paceReport(data) {
   return { pursuit, refuel };
 }
 
-function routeResult(row) {
+function matchResult(row) {
   if (row === null) return null; // The test hasn't finished yet.
   const totals = qualityTotals(row, ["iteration", "games", ...matchCounters, "shots", "touches", "small", "large"]);
   // The probe plays every start on both sides.
@@ -618,27 +618,80 @@ function routeResult(row) {
   return { ...totals, speed: row.speed, emptyRate: row.emptyRate };
 }
 
-function routeExperiment(data) {
+function fieldReport(data, totals) {
+  const usage = qualityTotals(data, ["start", "decisions"]);
+  if (!usage || usage.start !== totals.baseGeneration || usage.decisions > totals.decisions ||
+      !Number.isFinite(data.traceSeconds) || data.traceSeconds <= 0) return;
+  const field = { ...usage, traceSeconds: data.traceSeconds };
+  if (valid(data.labels) && data.labels <= usage.decisions) field.labels = data.labels;
+  const rows = qualityRows(data.sequences, null, [null],
+    ["approaches", "controlled", "advanced", "shots", "goals", "recoveries"],
+    r => r.advanced <= r.controlled && r.controlled <= r.approaches &&
+      r.goals <= r.shots && r.shots <= r.approaches && r.recoveries <= Math.min(r.approaches, r.advanced + r.shots));
+  if (rows.length === sizes.length) field.sequences = rows.sort((a, b) => a.size - b.size);
+  return field;
+}
+
+function contestTeam(data) {
+  const totals = qualityTotals(data, ["touches", "shots", "small", "large", "highTouches",
+    "highWindows", "wonHighWindows", "landings", "movingLandings"]);
+  if (!totals || totals.highTouches > totals.touches || totals.wonHighWindows > totals.highWindows ||
+      totals.movingLandings > totals.landings) return;
+  if (valid(data.closestDecisions)) totals.closestDecisions = data.closestDecisions;
+  if (valid(data.usefulHighWindows) && data.usefulHighWindows <= totals.wonHighWindows)
+    totals.usefulHighWindows = data.usefulHighWindows;
+  for (const [key, max] of Object.entries({ closestShare: 1, emptyRate: 1, speed: 2300, meanBoost: 100 })) {
+    if (!Number.isFinite(data[key]) || data[key] < 0 || data[key] > max) return;
+    totals[key] = data[key];
+  }
+  return totals;
+}
+
+function competitiveGameplay(data) {
   const { pid, updated, phase, levels } = data;
   const totals = qualityTotals(data, ["baseGeneration", "updates", "decisions"]);
   const refuel = qualityTotals(data.refuel, ["attempts", "verified", "big", "used"]);
   if (!valid(pid) || !pid || !valid(updated) || !updated || !Number.isFinite(new Date(updated).getTime()) ||
-      !["warming", "learning", "testing", "paused", "error"].includes(phase) || !totals ||
+      !["warming", "learning", "testing", "waiting", "paused", "error"].includes(phase) ||
+      !totals || totals.baseGeneration > totals.updates ||
       !refuel || refuel.verified > refuel.attempts || refuel.big > refuel.verified || (refuel.used && !refuel.verified) ||
       !Array.isArray(levels) || levels.length !== sizes.length ||
       !levels.every(level => valid(level) && level >= 1 && level <= 5)) return null;
-  const baseline = routeResult(data.baseline), candidate = routeResult(data.candidate);
-  if (baseline === undefined || candidate === undefined || (baseline && baseline.iteration !== 0) ||
-      (candidate && (candidate.games !== baseline?.games || !candidate.iteration || candidate.iteration > totals.updates)))
+  const baseline = matchResult(data.baseline), candidate = matchResult(data.candidate);
+  if (baseline === undefined || candidate === undefined || (baseline && baseline.iteration !== totals.baseGeneration) ||
+      (candidate && (candidate.games !== baseline?.games || candidate.iteration <= totals.baseGeneration ||
+        candidate.iteration > totals.updates)))
     return null;
   const metrics = { updated, phase, ...totals, refuel, levels, baseline, candidate };
+  if (valid(data.testingGeneration) && data.testingGeneration > (candidate?.iteration ?? totals.baseGeneration) &&
+      data.testingGeneration <= totals.updates) metrics.testingGeneration = data.testingGeneration;
+  // Training is independent of the slower matched tests. Only pair statistics
+  // that belong to the same completed generation and number of games.
+  const field = fieldReport(data.field, totals);
+  if (field) metrics.field = field;
+  if (data.ladder?.enabled === true) {
+    const rows = qualityRows(data.ladder.rows, "level", [1, 2, 3, 4, 5],
+      ["starts", "earned", "conceded"], r => r.earned + r.conceded <= r.starts);
+    if (rows.length && rows.length === data.ladder.rows.length)
+      metrics.ladder = rows.sort((a, b) => a.size - b.size || a.level - b.level);
+  } else if (data.ladder?.enabled === false) metrics.ladder = null;
+  const contest = data.contest;
+  if (candidate && contest?.iteration === candidate.iteration && contest.games === candidate.games) {
+    const norm = contestTeam(contest.norm), nexto = contestTeam(contest.nexto);
+    if (norm && nexto && ["speed", "touches", "shots", "small", "large", "emptyRate"].every(k => norm[k] === candidate[k]))
+      metrics.contest = { iteration: contest.iteration, games: contest.games, norm, nexto };
+  }
+  if (candidate && Array.isArray(data.history) && data.history.length && data.history.length <= 64) {
+    const history = data.history.map(matchResult);
+    if (history.every((r, i) => r && r.games === candidate.games && r.iteration <= candidate.iteration &&
+        r.iteration > (i ? history[i-1].iteration : totals.baseGeneration)) &&
+        Object.keys(candidate).every(k => history.at(-1)[k] === candidate[k])) metrics.history = history.slice(-5);
+  }
   if (data.fresh != null) {
-    const base = routeResult(data.fresh.baseline), initial = routeResult(data.fresh.initial),
-      learned = routeResult(data.fresh.candidate);
-    if (candidate && base && initial && learned && !base.iteration && !initial.iteration &&
-        learned.iteration === candidate.iteration && base.games === candidate.games &&
-        initial.games === base.games && learned.games === base.games)
-      metrics.fresh = { baseline: base, initial, candidate: learned };
+    const base = matchResult(data.fresh.baseline), learned = matchResult(data.fresh.candidate);
+    if (candidate && base && learned && base.iteration === totals.baseGeneration &&
+        learned.iteration === candidate.iteration && base.games === learned.games)
+      metrics.fresh = { baseline: base, candidate: learned };
   }
   return { pid, metrics };
 }
@@ -983,11 +1036,10 @@ export function practiceReader(studyRoot, alive) {
     const replay = archived ? null : read("replays", replaySnapshot);
     const progress = archived ? null : read("batch", batch);
     if (trainer) {
-      const experiment = read("neural/experiments/routes-v1/status", routeExperiment);
-      if (experiment) {
-        // A matched test can take a minute. Recheck freshness even when the file is cached.
-        const age = Date.now() - experiment.metrics.updated;
-        trainer.experiment = { ...experiment.metrics, active: age >= -500 && age < 120_000 && alive(experiment.pid) };
+      const gameplay = read("neural/gameplay", competitiveGameplay);
+      if (gameplay && gameplay.pid === challenger.pid && gameplay.metrics.updates <= trainer.generation) {
+        const age = Date.now() - gameplay.metrics.updated;
+        trainer.gameplay = { ...gameplay.metrics, active: age >= -500 && age < 120_000 && trainer.active };
       }
       const completed = read("neural/last-result", previousAssessment);
       if (completed && completed.generation <= trainer.generation) {

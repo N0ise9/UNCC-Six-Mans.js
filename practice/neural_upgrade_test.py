@@ -55,7 +55,7 @@ class MechanicsTests(TestCase):
         frame = Frame(0., me, (mate, rival, out), (900, 0, 100), (0, 160, 0))
         features = observe(frame)
         self.assertEqual((VERSION, LEGACY_WIDTH, V2_WIDTH, V3_WIDTH, V6_WIDTH, WIDTH, INPUTS),
-                         (7, 141, 165, 197, 368, 400, 800))
+                         (8, 141, 165, 197, 368, 640, 1280))
         self.assertEqual(features.shape, (WIDTH,))
         extra = features[LEGACY_WIDTH:]
         self.assertEqual(extra[1], 0.)  # straight ahead now
@@ -95,6 +95,8 @@ class LegacyAgent(Agent):
         else:
             del self.context
         if width >= V3_WIDTH:
+            self.actor = torch.nn.Linear(143, 24)
+            self.future = torch.nn.Linear(128, 24)
             return
         self.actor = torch.nn.Linear(128, 24)
         self.future = torch.nn.Linear(128, 9)
@@ -129,23 +131,23 @@ class UpgradeTests(TestCase):
             current = new.reshape(256, 2, WIDTH)
             self.assertTrue(torch.equal(current[:, :, :self.width], old.reshape(256, 2, self.width)))
             self.assertEqual(torch.count_nonzero(current[:, :, self.width:]).item(), 0)
-        elif self.width >= V3_WIDTH:
+        elif key in CONTEXT_SHAPES:
             self.assertTrue(torch.equal(new, old))
         elif key == "actor.weight":
-            self.assertTrue(torch.equal(new[:, :128], old))
-            self.assertEqual(torch.count_nonzero(new[:, 128:]).item(), 0)
+            self.assertTrue(torch.equal(new[:, :old.shape[1]], old))
+            self.assertEqual(torch.count_nonzero(new[:, old.shape[1]:]).item(), 0)
         else:
-            self.assertTrue(torch.equal(new[:9], old))
-            self.assertEqual(torch.count_nonzero(new[9:]).item(), 0)
+            self.assertTrue(torch.equal(new[:len(old)], old))
+            self.assertEqual(torch.count_nonzero(new[len(old):]).item(), 0)
 
     def test_actor_uses_separate_detached_movement_predictions_for_active_cars_only(self):
         agent = Agent()
         with torch.no_grad():
             agent.actor.weight.zero_()
-            agent.actor.weight[:15, 128:].copy_(torch.eye(15))
+            agent.actor.weight[:15, 128:143].copy_(torch.eye(15))
             agent.future.weight.zero_()
             # Different winning classes, including logits requiring stable softmax.
-            agent.future.bias[9:].copy_(torch.tensor([1000., 0., -1., 0., 2., 3., -1., 3., 0.,
+            agent.future.bias[9:24].copy_(torch.tensor([1000., 0., -1., 0., 2., 3., -1., 3., 0.,
                                                        2., 1., 0., 1., 2., 5.]))
         self.x[0, 75] = 0.  # Missing second teammate.
         self.x[0, 112] = 1.  # Demolished second opponent.

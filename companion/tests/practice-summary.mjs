@@ -103,51 +103,52 @@ test("neural reports project only counters and track the trainer independently o
   assert.equal(load().neural, null);
 });
 
-test("the isolated route experiment publishes only matched totals and tracks its own heartbeat", (t) => {
+test("competitive gameplay publishes only matched totals from the running trainer", (t) => {
   const { root, folder, write, read } = setup(t);
-  const name = "neural/experiments/routes-v1/status.json";
+  const name = "neural/gameplay.json";
   fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
-  const result = { iteration: 0, games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 1, goalsAgainst: 7,
+  const result = { iteration: 4, games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 1, goalsAgainst: 7,
     shots: 3, touches: 38, speed: 1202.5, emptyRate: 0.32, small: 10, large: 2 };
-  const report = { phase: "learning", updated: Date.now(), baseGeneration: 10, decisions: 900, updates: 7,
+  const report = { phase: "learning", updated: Date.now(), baseGeneration: 4, decisions: 900, updates: 7,
     refuel: { attempts: 13, verified: 5, big: 2, used: 64 }, levels: [1, 5, 2],
     baseline: result, candidate: { ...result, iteration: 6, wins: 1, losses: 2, emptyRate: 0.21 } };
   let running = true;
-  const load = practiceReader(root, pid => pid === 23 || (running && pid === process.pid));
+  const load = practiceReader(root, pid => running && pid === process.pid);
   const save = change => write(name, { version: 1, pid: process.pid, ...report, ...change });
   save({ private: "secret", refuel: { ...report.refuel, private: true },
     baseline: { ...result, weights: "secret" }, candidate: { ...report.candidate, path: "secret" } });
   assert.equal(load().neural, null);
-  write("neural/status.json", { version: 1, pid: 23, ...neuralReport, neuralOnly: true });
+  write("neural/status.json", { version: 1, pid: process.pid, ...neuralReport, neuralOnly: true });
   const trainer = { ...neuralReport, neuralOnly: true, active: true };
-  assert.deepEqual(load().neural, { ...trainer, experiment: { ...report, active: true } });
+  assert.deepEqual(load().neural, { ...trainer, gameplay: { ...report, active: true } });
   const watcher = observer({ root, companion: root, owner: "local", fit: () => null });
   watcher.publish(true);
-  assert.deepEqual(read().neural.experiment, { ...report, active: true });
-  const fresh = { baseline: result, initial: result, candidate: report.candidate };
-  save({ fresh: { ...fresh, seed: 127, initial: { ...result, private: true } } });
-  assert.deepEqual(load().neural.experiment.fresh, fresh);
-  for (const change of [{ baseline: null }, { initial: report.candidate },
-    { candidate: { ...report.candidate, iteration: 3 } }, { initial: { ...result, games: 6, draws: 3 } }]) {
+  assert.deepEqual(read().neural.gameplay, { ...report, active: true });
+  const fresh = { baseline: result, candidate: report.candidate };
+  save({ fresh: { ...fresh, seed: 127, baseline: { ...result, private: true } } });
+  assert.deepEqual(load().neural.gameplay.fresh, fresh);
+  for (const change of [{ baseline: null }, { baseline: report.candidate },
+    { candidate: { ...report.candidate, iteration: 3 } }, { baseline: { ...result, games: 6, draws: 3 } }]) {
     save({ fresh: { ...fresh, ...change } });
-    assert.deepEqual(load().neural.experiment, { ...report, active: true });
+    assert.deepEqual(load().neural.gameplay, { ...report, active: true });
   }
   save({});
   running = false;
-  assert.deepEqual(load().neural, { ...trainer, experiment: { ...report, active: false } });
+  assert.deepEqual(load().neural, { ...trainer, active: false, gameplay: { ...report, active: false } });
   running = true;
   const now = t.mock.method(Date, "now", () => report.updated + 90_000);
-  assert.equal(load().neural.experiment.active, true);
+  assert.equal(load().neural.gameplay.active, true);
   now.mock.mockImplementation(() => report.updated + 120_000);
-  assert.equal(load().neural.experiment.active, false);
+  assert.equal(load().neural.gameplay.active, false);
   now.mock.restore();
   for (const phase of ["warming", "testing", "paused", "error"]) {
     const change = { phase, baseline: phase === "warming" ? null : result, candidate: null };
     save(change);
-    assert.deepEqual(load().neural.experiment, { ...report, ...change, active: true });
+    assert.deepEqual(load().neural.gameplay, { ...report, ...change, active: true });
   }
   for (const change of [
     { version: 2 }, { pid: 0 }, { updated: -1 }, { phase: "unknown" }, { updates: -1 }, { decisions: 0.5 },
+    { pid: process.pid + 1 }, { updates: neuralReport.generation + 1 }, { candidate: result },
     { levels: [1, 3] }, { levels: [1, 0, 3] }, { levels: [1, 3, 6] }, { levels: ["1", 2, 3] },
     { refuel: { ...report.refuel, big: 6 } }, { refuel: { ...report.refuel, verified: 14 } },
     { baseline: null }, { baseline: { ...result, iteration: 1 } }, { candidate: undefined },
@@ -160,6 +161,57 @@ test("the isolated route experiment publishes only matched totals and tracks its
   }
   fs.unlinkSync(path.join(folder, name));
   assert.deepEqual(load().neural, trainer);
+});
+
+test("gameplay reports separate field training, opponent levels and competitive test evidence", t => {
+  const { root, folder, write } = setup(t);
+  const pathName = "neural/gameplay.json";
+  fs.mkdirSync(path.dirname(path.join(folder, pathName)), { recursive: true });
+  write("neural/status.json", { version: 1, pid: 23, ...neuralReport, neuralOnly: true });
+  const baseline = { iteration: 0, games: 8, wins: 1, losses: 6, draws: 1, goalsFor: 3, goalsAgainst: 14,
+    shots: 4, touches: 45, speed: 1150, emptyRate: .3, small: 34, large: 2 };
+  const candidate = { ...baseline, iteration: 6 };
+  const team = { touches: 45, shots: 4, small: 34, large: 2, highTouches: 5, highWindows: 8, wonHighWindows: 3,
+    usefulHighWindows: 2, closestDecisions: 1218,
+    landings: 15, movingLandings: 11, closestShare: .32, emptyRate: .3, meanBoost: 25.4, speed: 1150 };
+  const contest = { iteration: 6, games: 8, norm: team, nexto: { ...team, closestShare: .68 } };
+  const ladder = [1, 2, 3].flatMap(size => [1, 2, 3, 4, 5].map(level =>
+    ({ size, level, starts: 12, earned: 2, conceded: 3 })));
+  const field = { start: 0, decisions: 640, traceSeconds: 2.42, labels: 441, sequences: [1, 2, 3].map(size =>
+    ({ size, approaches: 20, controlled: 10, advanced: 5, shots: 6, goals: 2, recoveries: 4 })) };
+  const history = [1, 2, 3, 4, 5, 6].map(iteration => ({ ...baseline, iteration }));
+  const fresh = { baseline, candidate };
+  function projected(change) {
+    write(pathName, { version: 1, pid: 23, phase: "learning", updated: Date.now(), baseGeneration: 0,
+      updates: 8, decisions: 1280, levels: [2, 3, 4], refuel: { attempts: 4, verified: 1, big: 0, used: 2 },
+      baseline, candidate, ...change });
+    return practiceReader(root, () => true)().neural.gameplay;
+  }
+  const report = projected({ field: { ...field, extra: 1 }, history, fresh, ladder: { enabled: true, rows: ladder },
+    contest: { ...contest, norm: { ...team, path: "private" } } });
+  assert.deepEqual(report.field, field);
+  assert.deepEqual(report.fresh, fresh);
+  assert.deepEqual(report.ladder, ladder);
+  assert.deepEqual(report.contest, contest);
+  assert.deepEqual(report.history, history.slice(-5));
+  assert.equal(projected({ testingGeneration: 8 }).testingGeneration, 8);
+  for (const testingGeneration of [5, 6, 9, 7.5]) assert.equal(projected({ testingGeneration }).testingGeneration, undefined);
+  for (const change of [{ games: 4 }, { iteration: 5 }, { norm: null }, { norm: { ...team, speed: 702 } },
+    { nexto: { ...team, meanBoost: 103 } },
+    ...[{ closestShare: 2 }, { highTouches: 56 }, { movingLandings: 16 }, { wonHighWindows: 9 },
+      { shots: "3" }].map(extra => ({ norm: { ...team, ...extra } }))]) {
+    assert.equal(projected({ contest: { ...contest, ...change } }).contest, undefined);
+  }
+  const invalid = projected({ field: { ...field, decisions: 2000 }, fresh: { baseline, candidate: baseline },
+    history: [candidate, candidate],
+    ladder: { enabled: true, rows: [ladder[0], ladder[0]] } });
+  for (const name of ["field", "fresh", "history", "ladder"]) assert.equal(invalid[name], undefined);
+  assert.deepEqual(invalid.candidate, candidate);
+  assert.equal(projected({ ladder: { enabled: false, rows: ladder } }).ladder, null);
+  assert.equal(projected({ field: { ...field, labels: field.decisions + 1 } }).field.labels, undefined);
+  assert.equal(projected({ field: { ...field, sequences: field.sequences.map(r => ({ ...r, goals: 10 })) } })
+    .field.sequences, undefined);
+  assert.equal(projected({ ladder: { enabled: true, rows: [{ ...ladder[0], earned: 11 }] } }).ladder, undefined);
 });
 
 test("neural replay passes keep only aggregate training and evaluation counters", (t) => {

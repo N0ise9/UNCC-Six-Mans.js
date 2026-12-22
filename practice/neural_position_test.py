@@ -8,7 +8,7 @@ import numpy as np
 
 from arena import Car, Controls, Frame
 from neural_coordination import rotate_to, support_lane
-from neural_features import History, POSITION, V4_WIDTH, V5_WIDTH, V6_WIDTH, WIDTH, labels, observe
+from neural_features import History, POSITION, V4_WIDTH, V5_WIDTH, V6_WIDTH, V7_WIDTH, WIDTH, labels, observe
 from neural_intercept import intercepts
 from neural_play import Arena, _Seat, rotation
 from neural_races import free_intercept, read
@@ -129,8 +129,8 @@ class PositionTests(TestCase):
 
     def test_position_independent_of_drill_cues_and_history(self):
         f, _ = crossing()
-        self.assertEqual(POSITION, slice(V6_WIDTH, WIDTH))
-        self.assertEqual(WIDTH - V6_WIDTH, 32)
+        self.assertEqual(POSITION, slice(V6_WIDTH, V7_WIDTH))
+        self.assertEqual(V7_WIDTH - V6_WIDTH, 32)
         expected = observe(f)[POSITION]
         for objective in (None, "ground_dribble", "save"):
             history = History(objective)

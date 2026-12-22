@@ -243,6 +243,11 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiQualityGrid small,#aiDrillRows small{display:block;margin-top:6px}
 #aiQualityGrid table{margin-top:8px;font-variant-numeric:tabular-nums}
 #aiQualityGrid th,#aiQualityGrid td{max-width:115px}
+#aiQualityGrid .competitive{grid-column:1/-1;border:1px solid #454266}
+#aiQualityGrid .competitive .inline{margin:8px 0;font-size:13px;gap:4px 16px}
+.competitiveGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(354px,100%),1fr));gap:8px 24px}
+.competitiveGrid>div{min-width:0}
+.competitiveGrid h4{margin:14px 0 0;font-size:14px;color:var(--blue)}
 #aiDrillRows small{color:var(--muted);text-align:left}
 #aiDrills .row{margin:10px 0 12px}
 #aiDrills p{flex:1 1 440px}
@@ -1566,49 +1571,119 @@ footer{margin:20px 3px;max-width:1030px}
       fmt(f.replayStarts)+' started from replays · '+fmt(f.fallbackStarts)+' started without a replay available'));
     if(f.gameplay)box.append(el('small','Isolated drill counters are paused. Skill tests remain separate.'));
   }
-  function showRouteExperiment(box,e,size){
-    const {baseline,candidate,refuel}=e;
-    const states={warming:'Warming up',learning:'Learning',testing:'Testing',paused:'Paused',error:'Experiment error'};
-    const state=neuralRunning(e)||['paused','error'].includes(e.phase)?states[e.phase]:'Offline';
-    box.append(el('small','Diagnostic only. This experiment never promotes a model or changes the live driver.','violet'),
-      aiRow(state,'Last report '+date(e.updated)),
-      aiRow('Base model','Gen '+fmt(e.baseGeneration)));
-    if(!size){
-      const count=(n,label)=>fmt(n)+' '+label+(n===1?'':'s');
-      box.append(aiRow('Training across all modes',count(e.updates,'iteration')+' · '+count(e.decisions,'decision')),
-        aiRow('Opponent level (1–5)',e.levels.map((level,i)=>format(i+1)+' · '+level).join(' / ')),
-        aiRow('Verified routes / attempts',fmt(refuel.verified)+' / '+fmt(refuel.attempts)),
-        aiRow('Verified with a large pad',fmt(refuel.big)),aiRow('Training uses',fmt(refuel.used)));
+  function showCompetitiveGameplay(box,e,size){
+    const {baseline,candidate,field,refuel,contest}=e;
+    const states={warming:'Warming up',learning:'Learning',testing:'Testing',waiting:'Waiting',paused:'Paused',error:'Training error'};
+    const state=e.active||['paused','error'].includes(e.phase)?states[e.phase]:'Offline';
+    const header=el('div',null,'inline'),grid=el('div',null,'competitiveGrid');
+    box.classList.add('competitive');
+    header.append(el('b',state,neuralRunning(e)?'mint':'amber'),el('span','Last report '+date(e.updated)),
+      el('span','Frozen baseline · Gen '+fmt(e.baseGeneration)),el('span','Training · Gen '+fmt(e.updates)),
+      el('span','All modes · '+fmt(e.decisions)+' decisions since the upgrade'));
+    box.append(header);
+    if(field){
+      box.append(el('small','Norm sees all 34 boost pad timers, arrival times for every car, the ball forecast and opponent pressure. '+
+        'The direct learning signal halves every '+fmt(field.traceSeconds,2)+' seconds.'));
+      if(field.labels!=null)box.append(el('small',fmt(field.labels)+' examples for predicting who touches the ball in the next two seconds across all modes.'));
     }
-    box.append(el('small','Both models play the same 45-second 3v3 games against full-strength Nexto, swapping sides and using LAN kickoff rules.'));
-    if(!baseline){
-      box.append(el('small','No completed baseline test yet.'));
-      return;
+    box.append(grid);
+    const column=title=>{
+      const part=el('div');
+      part.append(el('h4',title));
+      grid.append(part);
+      return part;
+    };
+    const pair=(a,b)=>fmt(a)+' / '+fmt(b);
+    const record=r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ');
+    if(!size||size===3){
+      const tests=column('Fixed starts · 3v3');
+      tests.append(el('small','Both models play the same 45-second 3v3 games against full-strength Nexto, swapping sides and using LAN kickoff rules.'));
+      if(e.testingGeneration&&neuralRunning(e))
+        tests.append(el('small','Testing Gen '+fmt(e.testingGeneration)+'. Results update after both sets of games finish.','mint'));
+      if(baseline){
+        const row=(label,value)=>[label,value(baseline),candidate?value(candidate):'—'];
+        aiTable(tests,['3v3 · '+fmt(baseline.games)+' games','Baseline','Candidate'],[
+          row('Generation',r=>fmt(r.iteration)),
+          row('Wins / draws / losses',record),
+          row('Goals for / against',r=>pair(r.goalsFor,r.goalsAgainst)),
+          row('Estimated shots',r=>fmt(r.shots)),row('Open-play touches',r=>fmt(r.touches)),
+          row('Mean speed (units/s)',r=>fmt(r.speed,1)),row('Under 1 boost',r=>pc(r.emptyRate,1)),
+          row('Small / large pickups',r=>pair(r.small,r.large))
+        ]);
+        tests.append(el('small','Touches, speed and boost stats exclude kickoffs. Under 1 boost measures decisions made with less than one boost point.'));
+      }
+      if(!candidate&&!(e.testingGeneration&&neuralRunning(e)))tests.append(el('small','Waiting for the first matched test.'));
+      if(e.fresh){
+        const {baseline:base,candidate:learned}=e.fresh;
+        tests.append(el('h4','Fresh starts · '+fmt(base.games)+' games per version'),
+          el('small','The same two generations face new situations to check how well training carries over.'));
+        aiTable(tests,['Generation','W / D / L','For / against','Touches'],[base,learned].map(r=>[
+          fmt(r.iteration),record(r),pair(r.goalsFor,r.goalsAgainst),fmt(r.touches)
+        ]));
+      }
+      if(contest||e.history?.length>1){
+        const comparison=column(contest?'Open play · Gen '+fmt(contest.iteration):'Recent fixed tests');
+        if(contest){
+          const row=(label,value)=>[label,value(contest.norm),value(contest.nexto)];
+          aiTable(comparison,['Same '+fmt(contest.games)+' games','Norm','Nexto'],[
+            row('Closest to the ball',r=>r.closestDecisions===0?'—':pc(r.closestShare,1)),
+            row('Open-play touches',r=>fmt(r.touches)),
+            row('High touches',r=>fmt(r.highTouches)),
+            row('High balls won / chances',r=>r.highWindows?pair(r.wonHighWindows,r.highWindows):'—'),
+            ...(contest.norm.usefulHighWindows!=null&&contest.nexto.usefulHighWindows!=null?
+              [row('Useful wins / high balls won',r=>r.wonHighWindows?pair(r.usefulHighWindows,r.wonHighWindows):'—')]:[]),
+            row('Moving landings / total',r=>r.landings?pair(r.movingLandings,r.landings):'—'),
+            row('Mean speed (units/s)',r=>fmt(r.speed,1)),
+            row('Average boost',r=>fmt(r.meanBoost,1)),
+            row('Under 1 boost',r=>pc(r.emptyRate,1)),
+            row('Small / large pickups',r=>pair(r.small,r.large)),
+            row('Estimated shots',r=>fmt(r.shots))
+          ]);
+          comparison.append(el('small','Closest measures the share of play with the nearest car, splitting ties. High touches are solo airborne contacts above 250 units. A useful win creates a shot, save or upfield hit within a two-second chance.'));
+        }
+        if(e.history?.length>1){
+          if(contest)comparison.append(el('h4','Recent fixed tests'));
+          aiTable(comparison,['Generation','W / D / L','For / against','Shots'],e.history.map(r=>[
+            fmt(r.iteration),record(r),pair(r.goalsFor,r.goalsAgainst),fmt(r.shots)
+          ]));
+        }
+      }
     }
-    const row=(label,value)=>[label,value(baseline),candidate?value(candidate):'—'];
-    aiTable(box,['3v3 · '+fmt(baseline.games)+' games','Baseline','Candidate'],[
-      row('Iteration',r=>fmt(r.iteration)),
-      row('Wins / draws / losses',r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ')),
-      row('Goals for / against',r=>fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst)),
-      row('Estimated shots',r=>fmt(r.shots)),row('Open-play touches',r=>fmt(r.touches)),
-      row('Mean speed (units/s)',r=>fmt(r.speed,1)),row('Under 1 boost',r=>pc(r.emptyRate,1)),
-      row('Small / large pickups',r=>fmt(r.small)+' / '+fmt(r.large))
-    ]);
-    box.append(el('small','Touches, speed and boost stats exclude kickoffs. The percentage shows how often Norm had less than one boost point when choosing a move.'));
-    if(e.fresh){
-      const {baseline:base,initial,candidate:learned}=e.fresh;
-      box.append(el('strong','Fresh starts · '+fmt(base.games)+' games per version'),
-        el('small','The same new starts for each driver. Compare the last two rows to see what training added to the new route choices.'));
-      const result=(name,r)=>[name,[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / '),fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst),fmt(r.touches)];
-      aiTable(box,['Version','W / D / L','For / against','Touches'],[
-        result('Original',base),result('Routes only',initial),result('Trained',learned)
+    const selected=rows=>rows.filter(r=>!size||r.size===size);
+    const plays=field?.sequences&&column('Creating chances in training');
+    if(plays){
+      const rows=selected(field.sequences);
+      const row=(name,key)=>[name,...rows.map(r=>fmt(r[key]))];
+      aiTable(plays,['From distance',...rows.map(r=>format(r.size))],[
+        row('Qualifying approaches','approaches'),row('Kept control or passed','controlled'),
+        row('Advanced in control','advanced'),row('Shots on target','shots'),
+        row('Goals','goals'),row('Useful landings','recoveries')
       ]);
+      plays.append(el('small','Norm must approach efficiently and earn a solo touch with cover. Direct shots count too. A landing counts when it leads to progress or a shot. Training includes easier opponents.'));
     }
-    if(!candidate)box.append(el('small','No completed candidate test yet.'));
+    const training=plays&&(!size||size===3)?plays:column('Opponent progression');
+    if(training===plays)training.append(el('h4','Opponent progression'));
+    if(e.ladder===null)training.append(el('small','Nexto practice is off.','amber'));
+    else training.append(aiRow('Opponent level (1–5)',e.levels.map((level,i)=>format(i+1)+' · '+level)
+      .filter((_,i)=>!size||i+1===size).join(' / ')));
+    if(e.ladder){
+      const rows=selected(e.ladder).filter(r=>size||r.level===e.levels[r.size-1]);
+      if(rows.length)aiTable(training,[size?'Level':'Current level','Starts','Earned','Conceded'],rows.map(r=>[
+        size?fmt(r.level):format(r.size)+' · '+fmt(r.level),fmt(r.starts),fmt(r.earned),fmt(r.conceded)
+      ]));
+    }
+    if(e.ladder!==null)training.append(el('small','Nexto reacts faster at each level. Level 5 is full strength. Earned goals come from Norm’s own shots or buildup in short plays.'+
+      (size||!e.ladder?'':' Choose one mode to see all five levels.')));
+    if(!size){
+      training.append(el('h4','Boost training · All modes'),
+        aiRow('Verified routes / attempts',fmt(refuel.verified)+' / '+fmt(refuel.attempts)),
+        aiRow('Verified with a large pad',fmt(refuel.big)),aiRow('Training uses',fmt(refuel.used)),
+        el('small','Cumulative totals include earlier training. Verified routes are instructor corrections. Training uses include repeats.'));
+    }
   }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention&&!n?.attackPlay&&!n?.experiment;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention&&!n?.attackPlay&&!n?.gameplay;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1620,7 +1695,7 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
-    if(n.experiment&&(!size||size===3))showRouteExperiment(card('Boost route experiment'),n.experiment,size);
+    if(n.gameplay)showCompetitiveGameplay(card('Competitive gameplay'),n.gameplay,size);
     if(n.attackPlay){
       const {rows,verified,used}=n.attackPlay,attacks=selected(rows),box=card('Focused attacks · '+scope);
       const total=key=>sum(attacks,r=>r[key]),plays=total('plays');
@@ -1918,6 +1993,10 @@ footer{margin:20px 3px;max-width:1030px}
       if(mode.setbacks)box.append(aiRow('Ground plays tested again',pair(mode.paired,mode.setbacks)),
         aiRow('Better alternatives found',pair(mode.corrected,mode.paired)),
         el('small','After a turnover, dangerous touch or concession, Norm tests an alternative when the approach can be reconstructed. Both simulations must favor it before it changes a training label.'));
+    }
+    if(n.gameplay&&(!size||size===3)){
+      const r=n.gameplay.candidate;
+      summary.textContent+=' · 3v3 vs Nexto'+(r?' · Gen '+fmt(r.iteration)+' · '+fmt(r.wins)+'W '+fmt(r.draws)+'D '+fmt(r.losses)+'L':' · awaiting results');
     }
     if(!grid.childElementCount)empty(grid,'Waiting for quality checks in '+scope.toLowerCase()+'.');
     if(q.outcomes){
