@@ -1,0 +1,452 @@
+"""One offline skill at a time, with separate checkpoints and closed-loop exams."""
+import argparse
+from copy import deepcopy
+from datetime import datetime, timezone
+from functools import partial
+import math
+import os
+from pathlib import Path
+import secrets
+import tempfile
+import time
+
+import numpy as np
+import torch
+
+from academy_curriculum import DRIVING, GROUND, completed, lesson, tighten
+from academy_drive import HZ, run_batch
+from academy_model import NEUTRAL, Driver, controller, instructor, learn
+from policy import HOME, publish_checkpoint, save_snapshot
+from run import exclusive
+
+
+FORMAT = "norm-ground-1"
+BATCH = 16384
+UPDATES = 32
+ROLLOUT = 192
+DEVELOPMENT = 300
+EXAM = 600
+ROUNDS = len(GROUND.exams)
+
+
+def utc():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def save(path, payload):
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
+            torch.save(payload, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        publish_checkpoint(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def load(path):
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    if data.get("format") != FORMAT:
+        raise ValueError("Incompatible driving checkpoint")
+    data["model"].setdefault("neutral", torch.tensor(0.))
+    return data
+
+
+def score(result):
+    successful = np.isfinite(result["durations"])
+    passed = result["passed"]
+    if int(successful.sum()) != passed:
+        raise ValueError("Inconsistent RocketSim results")
+    return {"passed": passed, "total": result["total"], "groups": result["groups"],
+            "insideLate": int(np.count_nonzero(~successful & (result["errors"] <= result["radius"]))),
+            "seconds": round(float(np.median(result["durations"][successful])), 3) if passed else None,
+            "miss": float(np.median(result["errors"][successful])) if passed else None,
+            "worst": float(np.max(result["errors"][successful])) if passed else None,
+            "p95": float(np.percentile(result["errors"][successful], 95)) if passed else None}
+
+
+def qualifies(result, count, standard=DRIVING[0]):
+    return GROUND.rates_pass(result, count, standard)
+
+
+def ready(result, teacher, standard=DRIVING[0]):
+    return GROUND.passes(result, DEVELOPMENT, standard, standard.time_limit * teacher["seconds"])
+
+
+def verify_skill(bundle, run_id, report, driver):
+    state = driver.state_dict()
+    if (bundle["run"] != run_id or bundle["generation"] != report["generation"]
+            or bundle["exams"] != report["exams"] or state.keys() != bundle["model"].keys()
+            or not all(torch.equal(v.cpu(), bundle["model"][k]) for k, v in state.items())):
+        raise RuntimeError("The saved driving skill does not match this training run")
+
+
+def rank(result, teacher, standard):
+    return (ready(result, teacher, standard), result["passed"],
+            min(row[0] for row in result["groups"].values()),
+            -(result["seconds"] or math.inf), -(result["miss"] or 0))
+
+
+def blind_driver():
+    """A timed straight drive, brake and coast that never sees the target."""
+    frame = 0
+
+    def drive(states):
+        nonlocal frame
+        inputs = np.zeros((len(states), 2), np.float32)
+        inputs[:, 0] = 1 if frame < 25 else -1 if frame < 30 else 0
+        frame += 1
+        return inputs
+
+    return drive
+
+
+def course(seed, count, level, *, variant=0, practice=None, timing=None, standard=None, demos=None):
+    """Time the reference on these exact spawns before the learner drives.
+
+    A reference miss never discards the scenario or earns a free pass. Keep
+    it with a finite timeout. A route that another driver solved cannot be
+    made artificially easier by taking a detour before a target changes.
+    """
+    spec = standard or DRIVING[level - 1]
+    radius = practice["practiceRadius"] if practice else spec.radius
+    allowance = practice["practiceAllowance"] if practice else spec.allowance
+    changes = int(variant in (2, 3)) * (2 if level >= 3 else 1)
+    speed = practice["practiceSpeed"] if practice else spec.max_speed
+    options = dict(fast=variant in (1, 3), redirects=changes, level=level, radius=radius, max_speed=speed)
+    if allowance is not None or timing is not None:
+        demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2))
+        collect = practice is not None and demos is not None
+        reference = run_batch(seed, count, demo, **options, deadlines=np.full(count, 12.), collect=collect)
+        if collect:
+            demos.append(reference)
+        times = reference["durations"]
+        if timing is not None:
+            if not qualifies(reference, count):
+                raise RuntimeError("Reference could not demonstrate the exam reliably")
+            timing["timeBudget"] = float(np.median(times[np.isfinite(times)])) * spec.time_limit
+        if allowance is not None:
+            options["deadlines"] = np.where(np.isfinite(times), np.ceil((times + allowance) * HZ - 1e-6) / HZ, 12.)
+    return options
+
+
+def braking_states(batch, reference):
+    """Pair a missed practice stop with a demonstrably successful approach.
+
+    Keep the last moving approach, excluding the stationary hold. The same
+    course ID maps to identical spawns and redirects in both simulations.
+    """
+    missed = ~np.isfinite(batch["durations"]) & (batch["errors"] <= batch["radius"])
+    solved = missed & np.isfinite(reference["durations"])
+    def approaching(run):
+        states = run["states"]
+        close = np.hypot(states[:, 0], states[:, 1]) <= 350
+        moving = np.abs(states[:, 2]) > 2
+        return states[solved[run["owners"]] & close & moving]
+    return np.concatenate((approaching(batch), approaching(reference)))
+
+
+def examine_course(seed, count, level, variant, drive, standard=None, *, retired=None):
+    timing = {}
+    spec = standard or DRIVING[level - 1]
+    options = course(seed, count, level, variant=variant, timing=timing, standard=spec)
+    run = run_batch(seed, count, drive, collect=retired is not None, **options)
+    result = score(run)
+    result.update(timing)
+    result["qualified"] = GROUND.passes(result, count, spec, result["timeBudget"])
+    if retired is not None:
+        # Score before learning. Each random test is single-use, so after
+        # scoring its observations can teach the next candidate. Never expose
+        # the fixed development or qualifying courses to the optimizer.
+        retired.append(torch.from_numpy(run["states"][::6].copy()))
+    return result
+
+
+class Academy:
+    def __init__(self, folder):
+        self.folder = folder
+        self.path = folder / "training.pt"
+        self.report = dict(version=1, skill=GROUND.name, generation=0, steps=0, examples=0,
+                           attempts=0, batchSize=BATCH, examplesPerSecond=0, bestGeneration=0,
+                           history=[], exams=[], startedAt=utc(), curriculum=lesson())
+        self.development = None
+        self.retired = []
+
+    @property
+    def level(self):
+        return self.report["curriculum"]["level"]
+
+    @property
+    def standard(self):
+        return DRIVING[self.level - 1]
+
+    def publish(self, phase):
+        self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
+        save_snapshot(self.folder / "status.json", self.report)
+
+    def stopped(self):
+        return (self.folder / "paused").exists() or not (self.folder / "enabled").is_file()
+
+    def seed(self, split, generation=0):
+        # Disjoint IDs for initialization, data sampling, driving, development
+        # and each attempt at a closed exam. A resumed exam reuses its own ID.
+        # Python's scenario RNG accepts arbitrary-width seeds. CUDA receives
+        # a separate 64-bit stream below, never a scenario or exam identifier.
+        return ((self.level - 1) << 62) + (self.run_id << 24) + 16 * generation + split
+
+    def checkpoint(self):
+        save(self.path, dict(format=FORMAT, run=self.run_id, report=self.report, retired=self.retired,
+                             model=self.model.state_dict(), optimizer=self.optimizer.state_dict()))
+
+    def precision_model(self):
+        # Keep learned movement weights. The additional pedal head learns at
+        # a smaller step size with a fresh optimizer for the expanded model.
+        expanded = Driver(precision=True).cuda()
+        expanded.net.load_state_dict(self.model.net.state_dict())
+        expanded.neutral.fill_(.08)
+        self.model = expanded
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=.0008, fused=True)
+
+    def record(self, result):
+        r = self.report
+        r["current"], r["trace"] = score(result), result["trace"]
+        r["history"] = (r["history"] + [dict(generation=r["generation"], passed=result["passed"],
+                                           total=result["total"])])[-100:]
+        if not r.get("best") or (rank(r["current"], r["teacher"], self.standard) >=
+                                rank(r["best"], r["teacher"], self.standard)):
+            r["best"], r["bestGeneration"] = r["current"], r["generation"]
+            save(self.folder / "best.pt", dict(format=FORMAT, run=self.run_id,
+                 generation=r["generation"], model=self.model.state_dict(), score=r["best"]))
+
+    def initialize(self):
+        if not torch.cuda.is_available():
+            raise RuntimeError("Driving practice requires CUDA in the neural Python environment")
+        saved = load(self.path) if self.path.exists() else None
+        if saved is None and any((self.folder / name).exists() for name in ("best.pt", "ground.pt")):
+            raise RuntimeError("Missing training.pt. Preserve the existing driving checkpoints before restarting.")
+        self.run_id = saved["run"] if saved else secrets.randbits(38)
+        torch.manual_seed(self.seed(0))
+        self.untrained = Driver()
+        self.model = deepcopy(self.untrained).cuda()
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=.003, fused=True)
+        if saved:
+            self.report = saved["report"]
+            self.retired = saved.get("retired", [])
+            # The original controlled-stop checkpoint predates level metadata.
+            if "curriculum" not in self.report:
+                first = self.report["curriculum"] = lesson()
+                if (self.folder / "ground.pt").exists():
+                    # Do not invent a practice tally for an existing certificate.
+                    first["needed"] = 0
+                    tighten(first, 0)
+            if "pedals.0.weight" in saved["model"]:
+                self.precision_model()
+            self.model.load_state_dict(saved["model"])
+            self.optimizer.load_state_dict(saved["optimizer"])
+            if self.certificate().exists():
+                verify_skill(load(self.certificate()), self.run_id, self.report, self.model)
+                if self.level < len(DRIVING):
+                    stage = self.report["curriculum"]
+                    if len(stage["cleared"]) < self.level:
+                        exams = self.report["exams"]
+                        row = dict(level=self.level, name=stage["name"], generation=self.report["generation"],
+                                   passed=sum(s["passed"] for s in exams), total=sum(s["total"] for s in exams))
+                        stage["cleared"].append(row)
+                    for row in stage["cleared"]:
+                        old = DRIVING[row["level"] - 1]
+                        row.update(radius=old.radius, maxSpeed=old.max_speed)
+                    self.report["curriculum"] = lesson(self.level + 1, stage["cleared"])
+                    self.begin_level()
+        self.report["gpu"] = torch.cuda.get_device_name()
+        if not saved:
+            self.begin_level()
+
+    def certificate(self):
+        return self.folder / ("ground.pt" if self.level == 1 else f"ground-{self.level}.pt")
+
+    def develop(self, policy):
+        if self.development is None:
+            options = course(self.seed(1), DEVELOPMENT, self.level, variant=2 if self.level >= 3 else 0)
+            self.development = partial(run_batch, self.seed(1), DEVELOPMENT, **options)
+        return self.development(policy)
+
+    def begin_level(self):
+        self.development = None
+        r = self.report
+        if self.standard.radius <= 2 and self.model.pedals is None:
+            self.precision_model()
+        r.update(exams=[], history=[], best=None)
+        r["blind"] = score(self.develop(blind_driver()))
+        r["teacher"] = score(self.develop(controller(partial(
+            instructor, aim=self.standard.aim, precision=self.standard.radius <= 2))))
+        if r["blind"]["passed"] >= DEVELOPMENT // 10:
+            raise RuntimeError("Driving course awards too much credit for fixed inputs")
+        if not qualifies(r["teacher"], DEVELOPMENT):
+            raise RuntimeError("Reference driver failed the development course")
+        r["baseline"] = score(self.develop(controller(self.untrained.eval())))
+        self.record(self.develop(self.policy()))
+        self.checkpoint()
+        self.publish("learning")
+
+    def policy(self):
+        # Keep physics and small control batches together on the host. The
+        # entire optimizer, scenario generator and label calculation run on CUDA.
+        return controller(deepcopy(self.model).cpu().eval())
+
+    def generation(self):
+        r = self.report
+        generation = r["generation"] + 1
+        # Finer stops need a wider neutral region to avoid oscillating
+        # between forward and reverse. The same setting is used in exams.
+        self.model.neutral.fill_(.14 if self.model.pedals is not None else
+                                 .20 if self.standard.max_speed < 20 else NEUTRAL)
+        stage = r["curriculum"]
+        seed = self.seed(2, generation)
+        # Vary both the start and type of approach. Earlier situations stay
+        # in rotation while the *current* pass conditions keep tightening.
+        variant = (0, 1, 2, 0, 2)[generation % 5] if self.level > 1 else 0
+        if self.level == len(DRIVING):
+            # Even after a perfect development score, keep training on
+            # random combinations. Revisit the failed family on fresh starts.
+            variant = secrets.randbelow(4)
+            if stage.get("graduation") and not stage["graduation"][-1]["qualified"]:
+                variant = (0, 1, 3)[len(stage["graduation"]) - 1]
+        demos = []
+        options = course(seed, ROLLOUT, self.level, variant=variant, practice=stage, demos=demos)
+        batch = run_batch(seed, ROLLOUT, self.policy(), collect=True, **options)
+        tighten(stage, GROUND.practice_credit(stage, score(batch)))
+        stage["retention"] = []
+        stage["graduation"] = []
+        visits = batch["states"]
+        if demos:
+            corrections = braking_states(batch, demos[0])
+            # Up to a quarter of the simulator samples focus on late stops.
+            # Keep the full distribution, including clean stops, for retention.
+            if len(corrections):
+                n = min(len(visits) // 3, 4 * len(corrections))
+                visits = np.concatenate((visits, corrections[np.arange(n) % len(corrections)]))
+        if self.retired:
+            visits = np.concatenate((visits, torch.cat(self.retired).numpy()))
+            self.retired.clear()
+        torch.manual_seed((self.seed(3, generation) ^ (self.level << 48)) % (1 << 64))
+        start = time.perf_counter()
+        loss = learn(self.model, self.optimizer, visits, steps=UPDATES,
+                     batch_size=BATCH, aim=self.standard.aim)
+        elapsed = time.perf_counter() - start
+        r.update(generation=generation, attempts=r["attempts"] + ROLLOUT, steps=r["steps"] + UPDATES,
+                 examples=r["examples"] + BATCH * UPDATES, exams=[],
+                 examplesPerSecond=round(BATCH * UPDATES / elapsed))
+        self.record(self.develop(self.policy()))
+        self.checkpoint()
+        self.publish("learning")
+        print(f"Generation {generation} | loss {loss:.5f} | development {r['current']}", flush=True)
+
+    def examine(self):
+        r = self.report
+        stage = r["curriculum"]
+        if stage["successes"] < stage["needed"] or not ready(r["current"], r["teacher"], self.standard):
+            return False
+        # Reload the saved candidate once. No updates, demonstrations or replay
+        # buffers during exams. A failed round retires this candidate.
+        if (any(not s.get("qualified") for s in r["exams"])
+                or any(not s["qualified"] for s in stage["retention"] + stage.get("graduation", []))):
+            return False
+        frozen = Driver(precision=self.model.pedals is not None)
+        frozen.load_state_dict(load(self.path)["model"])
+        drive = controller(frozen.eval())
+        if len(r["exams"]) < ROUNDS:
+            self.publish("exam")
+            for i in range(len(r["exams"]), ROUNDS):
+                if self.stopped():
+                    return False
+                seed = self.seed(4 + i, r["generation"])
+                mark = examine_course(seed, EXAM, self.level, i, drive)
+                r["exams"].append(mark)
+                self.checkpoint()
+                self.publish("exam")
+                print(f"Exam {i + 1} | {mark}", flush=True)
+                if not mark["qualified"]:
+                    return False
+        for level in range(len(stage["retention"]) + 1, self.level):
+            if self.stopped():
+                return False
+            seed = self.seed(6 + level, r["generation"])
+            strict = self.standard if self.standard.overall == 1 else None
+            mark = examine_course(seed, DEVELOPMENT, level, 2 if level >= 3 else 0, drive, strict)
+            passed = mark["qualified"]
+            stage["retention"].append(dict(level=level, name=DRIVING[level-1].name,
+                                           passed=mark["passed"], total=mark["total"], qualified=passed))
+            self.checkpoint()
+            self.publish("exam")
+            if not passed:
+                return False
+        if self.level == len(DRIVING):
+            tests = stage["graduation"]
+            for index in range(len(tests), ROUNDS):
+                if self.stopped():
+                    return False
+                # Draw a fresh, disjoint set only after formal qualification.
+                seed = (1 << 128) | secrets.randbits(128)
+                result = examine_course(seed, EXAM, self.level, (0, 1, 3)[index], drive, retired=self.retired)
+                result["seed"] = str(seed)
+                result["qualified"] = GROUND.graduation_passes(result, EXAM)
+                tests.append(result)
+                self.checkpoint()
+                self.publish("exam")
+                if not result["qualified"]:
+                    return False
+        if not GROUND.can_advance(stage, r["current"], r["teacher"], r["blind"],
+                                  r["exams"], DEVELOPMENT, EXAM):
+            raise ValueError("Incomplete evidence for skill certification")
+        self.retired.clear()
+        # Only a fully examined snapshot may become the transferable skill.
+        mastered = self.certificate()
+        if not mastered.exists():
+            save(mastered, dict(format=FORMAT, run=self.run_id, generation=r["generation"],
+                                model=self.model.state_dict(), exams=r["exams"], curriculum=stage))
+        verify_skill(load(mastered), self.run_id, r, self.model)
+        if len(stage["cleared"]) < self.level:
+            stage["cleared"].append(completed(stage, r["generation"], r["exams"]))
+            self.checkpoint()
+        if self.level < len(DRIVING):
+            r["curriculum"] = lesson(self.level + 1, stage["cleared"])
+            self.begin_level()
+            return False
+        self.publish("mastered")
+        return True
+
+    def run(self, watch):
+        self.publish("starting")
+        try:
+            self.initialize()
+            self.publish("learning")
+            if self.examine():
+                return
+            while not self.stopped():
+                self.generation()
+                if self.examine():
+                    return
+                if not watch:
+                    break
+            self.publish("paused")
+        except Exception:
+            self.publish("error")
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--watch", action="store_true", help="Practice until paused or qualified.")
+    args = parser.parse_args()
+    folder = HOME / "academy"
+    torch.set_num_threads(1)
+    with exclusive("academy"), exclusive("neural"):
+        trainer = Academy(folder)
+        if not trainer.stopped():
+            trainer.run(args.watch)
+
+
+if __name__ == "__main__":
+    main()

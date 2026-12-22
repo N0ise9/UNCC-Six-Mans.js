@@ -11,6 +11,10 @@ import run
 
 
 class PracticeCommands(TestCase):
+    def setUp(self):
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(run, "HOME", Path(home)))
+
     def test_manual_training_uses_neural_environment_and_propagates_exit_code(self):
         root = Path(run.__file__).resolve().parent
         for args in ([], ["--episodes", "125", "--workers", "2", "--cpu"], ["--workers", "12"]):
@@ -40,3 +44,21 @@ class PracticeCommands(TestCase):
             for label in ("generation 125", "7,000 decisions", "37 trained", "8 held out", "2v2"):
                 self.assertIn(label, out.getvalue())
             self.assertNotIn("9999", out.getvalue())
+
+    def test_academy_manual_train_and_status_do_not_use_legacy_model(self):
+        root = Path(run.__file__).resolve().parent
+        folder = run.HOME / "academy"
+        folder.mkdir()
+        (folder / "enabled").touch()
+        with patch("sys.argv", ["run.py", "train"]), patch.object(run.subprocess, "call", return_value=0) as launch, \
+                self.assertRaises(SystemExit) as result:
+            run.main()
+        self.assertEqual(result.exception.code, 0)
+        launch.assert_called_once_with(
+            [root / ".local/neural311/Scripts/python.exe", "-u", "-B", root / "academy_train.py"], cwd=root)
+        (folder / "status.json").write_text(json.dumps(dict(
+            generation=2, steps=550, phase="exam", current=dict(passed=17, total=20), exams=[dict(passed=46, total=50)])))
+        with redirect_stdout(StringIO()) as out:
+            run.status()
+        for text in ("Ground driving", "generation 2", "550 optimizer updates", "Current 17/20", "Exam 1 46/50"):
+            self.assertIn(text, out.getvalue())

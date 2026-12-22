@@ -1,8 +1,9 @@
-// Only publish counters. The policy keys, weights and replay corpus stay in Norm Practice.
+// Only publish metrics and simulation previews. Policy keys, weights and the replay corpus stay in Norm Practice.
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { builds, runtimeReceipt } from "./practice-versions.mjs";
+import { academyPractice, academySnapshot } from "./practice-academy.mjs";
 
 const actions = ["strike", "control", "challenge", "shadow", "support", "cover"];
 const sizes = [1, 2, 3];
@@ -1020,6 +1021,10 @@ export function practiceReader(studyRoot, alive) {
     return metrics && { metrics, hash: createHash("sha256").update(bytes).digest("hex") };
   }
   return () => {
+    if (fs.existsSync(path.join(folder, "academy", "enabled"))) {
+      return academyPractice(read("academy/status", academySnapshot),
+        fs.existsSync(path.join(folder, "academy", "paused")), alive);
+    }
     // A promotion or a process exit can change status without another driver write.
     const challenger = read("neural/status", neural);
     const trainer = challenger && { ...challenger.metrics, active: alive(challenger.pid) };

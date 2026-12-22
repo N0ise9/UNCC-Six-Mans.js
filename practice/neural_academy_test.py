@@ -1,0 +1,222 @@
+import contextlib
+from dataclasses import replace
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+import academy_train as academy
+from academy_curriculum import DRIVING, GROUND, lesson, tighten
+from academy_model import Driver, controller, instructor, learn
+
+
+def mark(a=100, b=100, c=100, *, seconds=4., miss=80.):
+    return dict(passed=a + b + c, total=300, seconds=seconds, miss=miss, p95=miss+1,
+                groups=dict(straight=[a, 100], turn=[b, 100], reverse=[c, 100]))
+
+
+class DrivingTests(unittest.TestCase):
+    def test_every_skill_needs_independent_cases_and_shrinking_tolerances(self):
+        with self.assertRaises(ValueError):
+            replace(GROUND, exams=("easy",) * 3)
+        with self.assertRaises(ValueError):
+            replace(GROUND, levels=DRIVING + (DRIVING[-1],))
+        with self.assertRaises(ValueError):
+            replace(GROUND, levels=DRIVING[:3])
+        spec = DRIVING[-2]
+        good = mark(95, 99, 100, miss=5)
+        self.assertTrue(GROUND.passes(good, 300, spec, 4))
+        for change in (dict(p95=8.01), dict(p95=None), dict(miss=5.01), dict(seconds=4.01)):
+            self.assertFalse(GROUND.passes({**good, **change}, 300, spec, 4))
+        self.assertFalse(GROUND.passes(mark(94, 100, 100, miss=4), 300, spec, 4))
+
+    def test_perfect_skill_and_random_graduation_are_separate_requirements(self):
+        level = len(DRIVING)
+        state = lesson(level, [dict(level=i) for i in range(1, level)])
+        tighten(state, state["needed"])
+        state["retention"] = [dict(level=i, passed=300, total=300, qualified=True)
+                              for i in range(1, level)]
+        reference = mark()
+        dev = dict(mark(miss=0.9), worst=2.)
+        blind = mark(0, 0, 0)
+        perfect = dict(dev, passed=600, total=600, timeBudget=4.,
+                       groups={g: [200, 200] for g in GROUND.groups})
+        exams = [perfect.copy() for _ in range(3)]
+        def passes():
+            return GROUND.can_advance(state, dev, reference, blind, exams, 300, 600)
+        self.assertFalse(passes())
+        for index in range(3):
+            state["graduation"].append(dict(perfect, seed=str(2**128+index), passed=588,
+                                            groups={g: [196, 200] for g in GROUND.groups}))
+        self.assertTrue(passes())
+        state["graduation"][1]["groups"]["straight"][0] -= 1
+        state["graduation"][1]["groups"]["turn"][0] += 1
+        self.assertFalse(passes(), "An aggregate 98% cannot hide an individual weak group")
+        state["graduation"][1] = dict(state["graduation"][0], seed=str(2**128+1))
+        exams[1]["worst"] = 2.00001
+        self.assertFalse(passes())
+        exams[1]["worst"] = 2.
+        self.assertTrue(passes())
+        state["retention"][0]["passed"] -= 1
+        self.assertFalse(passes())
+        state["retention"][0]["passed"] += 1
+        exams[1] = dict(perfect, passed=599, groups=dict(straight=[199,200], turn=[200,200], reverse=[200,200]))
+        self.assertFalse(passes())
+
+    def test_wide_error_tail_earns_no_practice_credit(self):
+        stage = lesson(len(DRIVING))
+        tighten(stage, stage["needed"])
+        self.assertEqual(GROUND.practice_credit(stage, mark(miss=.5)), 300)
+        self.assertEqual(GROUND.practice_credit(stage, dict(mark(miss=.5), p95=1.96)), 0)
+
+    def test_late_stop_training_requires_a_matched_reference_success(self):
+        batch = dict(radius=2, durations=np.array([np.inf, 2, np.inf, np.inf]),
+                     errors=np.array([1, 1, 22, 1]), owners=np.array([0, 0, 1, 2, 3]),
+                     states=np.array([[8, 0, 100, 0, 0], [1, 0, 0, 0, 0], [40, 0, 10, 0, 0],
+                                      [20, 0, 50, 0, 0], [40, 0, 50, 0, 0]]))
+        example = dict(batch, durations=np.array([2, 2, 2, np.inf]), states=batch["states"].copy())
+        example["states"][0, 2] = 60
+        fixes = academy.braking_states(batch, example)
+        np.testing.assert_array_equal(fixes[:, 2], [100, 60])
+
+    def test_only_retired_random_cases_can_feed_the_next_update(self):
+        data = []
+        fixed = academy.examine_course(4401, 60, 1, 0, academy.blind_driver())
+        self.assertEqual(data, [])
+        scored = academy.examine_course(4401, 60, 1, 0, academy.blind_driver(), retired=data)
+        self.assertEqual(fixed, scored)
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0].shape[1], 5)
+        self.assertTrue(torch.isfinite(data[0]).all())
+
+    def test_each_pass_tightens_the_next_batch_and_failure_never_relaxes_it(self):
+        for level in range(1, len(DRIVING) + 1):
+            stage = lesson(level)
+            before = stage.copy()
+            tighten(stage, 1)
+            self.assertLess(stage["practiceRadius"], before["practiceRadius"])
+            if before["practiceAllowance"] is not None:
+                self.assertLess(stage["practiceAllowance"], before["practiceAllowance"])
+            once = stage.copy()
+            tighten(stage, 0)
+            self.assertEqual(stage, once)
+            tighten(stage, stage["needed"])
+            self.assertEqual(stage["practiceRadius"], stage["radius"])
+            self.assertEqual(stage["practiceAllowance"], stage["allowance"])
+
+    def test_neutral_pedal_calibration_is_reproduced_on_reload(self):
+        policy = Driver()
+        with torch.no_grad():
+            policy.net[-1].weight.zero_()
+            policy.net[-1].bias.copy_(torch.tensor([.04, .45]))
+        saved = Driver().eval()
+        saved.load_state_dict(policy.state_dict())
+        states = torch.ones(1, 5)
+        self.assertTrue(torch.allclose(policy(states), torch.tensor([[.04, .45]])))
+        self.assertTrue(torch.allclose(saved(states), torch.tensor([[0., .45]])))
+
+    def test_entry_requires_accuracy_speed_and_every_heading(self):
+        self.assertTrue(academy.ready(mark(90, 95, 100, seconds=4.4, miss=100), mark()))
+        self.assertFalse(academy.ready(mark(89), mark()))
+        self.assertFalse(academy.ready(mark(94, 95, 95), mark()))
+        self.assertFalse(academy.ready(mark(miss=101), mark()))
+        self.assertFalse(academy.ready(mark(seconds=4.41), mark()))
+        self.assertFalse(academy.qualifies(mark(), academy.EXAM))
+
+    def test_policy_is_mirrored_and_separate_from_demonstrator(self):
+        batch = np.array([[101, 380, 70, -51, .8], [101, -380, 70, 51, -.8]], np.float32)
+        with patch("academy_model.instructor", side_effect=AssertionError("override")):
+            first, second = controller(Driver())(batch)
+        np.testing.assert_allclose(first, second * [1, -1], atol=1e-6)
+        self.assertTrue(np.all(np.abs(first) <= 1))
+        self.assertEqual(controller(instructor)(np.array([[60, 1, 0, 0, 0]], np.float32))[0, 0], 0)
+
+    def test_lesson_update_requires_real_visits(self):
+        driver = Driver()
+        optimizer = torch.optim.AdamW(driver.parameters())
+        with self.assertRaises(ValueError):
+            learn(driver, optimizer, [], steps=1, batch_size=128)
+
+    def test_a_different_saved_skill_cannot_inherit_the_current_exams(self):
+        driver = Driver()
+        report = dict(generation=3, exams=[mark()] * 3)
+        bundle = dict(**report, run=4, model=driver.state_dict())
+        academy.verify_skill(bundle, 4, report, driver)
+        with self.assertRaises(RuntimeError):
+            academy.verify_skill(bundle, 5, report, driver)
+        with self.assertRaises(RuntimeError):
+            academy.verify_skill(bundle, 4, report, Driver())
+
+    def test_exam_seeds_are_isolated_and_one_failure_ends_candidate(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "enabled").touch()
+            trainer = academy.Academy(root)
+            trainer.run_id = 29
+            trainer.model = Driver()
+            trainer.optimizer = torch.optim.AdamW(trainer.model.parameters())
+            trainer.report.update(generation=5, current=mark(), teacher=mark())
+            stage = trainer.report["curriculum"]
+            tighten(stage, stage["needed"])
+            trainer.checkpoint()
+            seen = []
+            def attempt(seed, count, policy, **opts):
+                if "deadlines" in opts:
+                    return dict(durations=np.full(600, 4.), **exam(200))
+                seen.append((seed, opts))
+                self.assertFalse(opts.get("collect", False))
+                self.assertEqual(count, 600)
+                self.assertNotIn(seed, [trainer.seed(1), trainer.seed(2, 5)])
+                # The saved model controls every exam, even if a different
+                # live model is available.
+                self.assertEqual(policy(np.ones((3, 5), np.float32)).shape, (3, 2))
+                return None
+
+            def exam(n):
+                return dict(passed=400+n, total=600, seconds=4, miss=50, p95=80,
+                            groups=dict(straight=[200, 200], turn=[200, 200], reverse=[n, 200]))
+            with patch.object(academy, "score", side_effect=[exam(200), exam(179)]), \
+                    patch.object(academy, "run_batch", side_effect=attempt), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(trainer.examine())
+                self.assertFalse(trainer.examine())
+            self.assertEqual(len(seen), 2)
+            self.assertNotEqual(seen[0][0], seen[1][0])
+            self.assertTrue(seen[1][1]["fast"])
+            self.assertFalse((root / "ground.pt").exists())
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires the neural CUDA environment")
+    def test_fresh_gpu_checkpoint_resume_and_disjoint_training(self):
+        with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(name)
+            folder = root / "academy"
+            folder.mkdir()
+            (folder / "enabled").touch()
+            (root / "neural").mkdir()
+            legacy = root / "neural" / "training.pt"
+            legacy.write_bytes(b"never load or overwrite")
+            trainer = academy.Academy(folder)
+            with patch.object(academy.secrets, "randbits", return_value=6517), \
+                    patch.object(academy, "run_batch", wraps=academy.run_batch) as batches, \
+                    patch.object(academy, "ready", return_value=False):
+                trainer.run(False)
+            collected = [call.args[0] for call in batches.call_args_list if call.kwargs.get("collect")]
+            self.assertEqual(collected, [trainer.seed(2, 1)])
+            self.assertNotIn(trainer.seed(1), collected)
+            self.assertEqual(trainer.report["attempts"], academy.ROLLOUT)
+            self.assertEqual(trainer.report["examples"], academy.UPDATES * academy.BATCH)
+            self.assertEqual(trainer.report["generation"], 1)
+            (folder / "paused").touch()
+            resumed = academy.Academy(folder)
+            resumed.run(True)
+            self.assertEqual(resumed.run_id, trainer.run_id)
+            self.assertEqual(resumed.report["history"], trainer.report["history"])
+            self.assertEqual(json.loads((folder / "status.json").read_bytes())["phase"], "paused")
+            for a, b in zip(trainer.model.parameters(), resumed.model.parameters()):
+                self.assertTrue(torch.equal(a, b))
+            self.assertEqual(legacy.read_bytes(), b"never load or overwrite")

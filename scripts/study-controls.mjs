@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseWatchRoute } from "./study-drills.mjs";
+import { drivingLevels } from "./practice-academy.mjs";
 
 const practice = fileURLToPath(new URL("../practice/", import.meta.url));
 const python = path.join(practice, ".local", "test311", "Scripts", "python.exe");
@@ -16,21 +17,36 @@ function mark(file) {
   if (!fs.existsSync(file)) fs.writeFileSync(file, "true", { flag: "wx", mode: 0o600 });
 }
 
+function completed(lesson) {
+  const stage = lesson?.curriculum;
+  return lesson?.phase === "mastered" && stage?.levels >= drivingLevels && stage.level === stage.levels;
+}
+
 export function trainingCommands(folder, status, launch = launchTraining) {
   const pause = path.join(folder, "training.paused");
+  const enabled = () => fs.existsSync(path.join(folder, "academy", "enabled"));
   return async action => {
     const ai = status();
-    if (action === "stop") {
+    const academy = enabled();
+    if (academy || action === "stop") {
       fs.mkdirSync(folder, { recursive: true });
       mark(pause);
       mark(path.join(folder, "replays.stop"));
+    }
+    if (action === "stop") {
+      if (academy) mark(path.join(folder, "academy", "paused"));
       return ai.watching ? "stopping" : "stopped";
     }
     if (action !== "start" || ai.stopping || (ai.watching && !ai.continuous))
       throw Error("Training is busy.");
+    if (academy && completed(ai.academy)) return "stopped";
     if (!ai.continuous) await launch();
-    if (!status().continuous) throw Error("Trainer did not start.");
-    fs.rmSync(pause, { force: true });
+    // start.py alone clears academy/paused, after checking the worker lock.
+    // Never clear the legacy pause on a switch between training modes.
+    const next = status();
+    if (academy && completed(next.academy)) return "stopped";
+    if (!next.continuous || enabled() !== academy) throw Error("Trainer did not start.");
+    if (!academy) fs.rmSync(pause, { force: true });
     return "running";
   };
 }

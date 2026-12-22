@@ -1,0 +1,126 @@
+"""A fresh, goal-conditioned driving policy. Inputs are car-relative, in game units."""
+from math import pi
+
+import numpy as np
+import torch
+from torch import nn
+
+
+NEUTRAL = .09
+
+
+def instructor(states, aim=65., *, precision=False):
+    """An analytic demonstration, never mixed into the learner's controls."""
+    x, y, forward, lateral, spin = states.unbind(-1)
+    angle = torch.atan2(y, x)
+    distance = torch.sqrt(x.square() + y.square())
+    # Turn tightly while facing away. Allow speed to build as the nose comes
+    # around. Account for one controller interval before braking to a stop.
+    corner = 510 + 900 * torch.exp(-1.75 * angle.abs())
+    stopping = torch.sqrt(5400 * (distance - aim - forward.clamp_min(0) / 15).relu())
+    desired = torch.minimum(corner, stopping)
+    throttle = ((desired - forward) / 160).clamp(-1, 1)
+    # Avoid alternating forward and reverse on consecutive ticks at rest.
+    throttle = torch.where((distance < aim + min(45., aim + 17)) & (forward.abs() < 115), 0., throttle)
+    steer = (angle * 3.7 - spin * .22 - lateral / 900).clamp(-1, 1)
+    if precision:
+        # Demonstrate smooth low-speed corrections and explicitly releasing
+        # the pedal. This branch only produces labels and reference times.
+        corner = 550 + 980 * torch.exp(-1.55 * angle.abs())
+        stop = torch.sqrt(5400 * (distance - forward.clamp_min(0) / 15).relu())
+        desired = torch.minimum(torch.minimum(corner, stop), 12 * (distance - aim).relu())
+        throttle = ((desired - forward) / 145).clamp(-1, 1)
+        throttle = torch.where((distance < 1.3) & (forward.abs() < 35), 0., throttle)
+        steer = (angle * 5 - spin * .22 - lateral / 900).clamp(-1, 1)
+    return torch.stack((throttle, steer), dim=-1)
+
+
+class Driver(nn.Module):
+    """Steering is symmetric when an entire approach is reflected left/right."""
+
+    def __init__(self, precision=False):
+        super().__init__()
+        # Persist the pedal dead zone alongside the network for exact playback.
+        self.register_buffer("neutral", torch.tensor(NEUTRAL))
+        self.net = nn.Sequential(nn.Linear(8, 128), nn.SiLU(),
+                                 nn.Linear(128, 128), nn.SiLU(),
+                                 nn.Linear(128, 64), nn.SiLU(), nn.Linear(64, 2))
+        self.pedals = None
+        if precision:
+            # Learn the tiny corrections and a discrete decision to coast.
+            # The decision is distinct from predicting a small throttle.
+            self.pedals = nn.Sequential(nn.Linear(8, 64), nn.SiLU(),
+                                        nn.Linear(64, 64), nn.SiLU(), nn.Linear(64, 2))
+            nn.init.zeros_(self.pedals[-1].weight)
+            nn.init.zeros_(self.pedals[-1].bias)
+
+    def forward(self, states, *, labels=False):
+        x, y, forward, lateral, spin = states.unbind(-1)
+        side = torch.where(y < 0, -1., 1.)
+        distance = torch.sqrt(x.square() + y.square())
+        angle = torch.atan2(y.abs(), x)
+        features = torch.stack((angle, angle.clamp_max(.5) * 4,
+                                distance / 2500, (distance / 400).clamp_max(1.5),
+                                forward / 1200, lateral * side / 450, spin * side / 4,
+                                forward.square() / 1440000), dim=-1)
+        throttle, steer = self.net(features).unbind(-1)
+        coast = None
+        if self.pedals is not None:
+            fine = torch.stack((distance / 3, distance / 20, distance / 100,
+                                forward / 30, forward / 150, (distance - forward / 15) / 20,
+                                x / 5, lateral * side / 80), dim=-1).clamp(-2, 2)
+            adjust, coast = self.pedals(fine).unbind(-1)
+            throttle = throttle + adjust
+            if not self.training:
+                throttle = torch.where(coast > 0., 0., throttle)
+        if not self.training:
+            # A single neutral pedal region, independent of the target and
+            # the scoring rule. Learn continuous values before quantization.
+            throttle = torch.where(throttle.abs() <= self.neutral, 0., throttle)
+        actions = torch.stack((throttle, steer * side), dim=-1).clamp(-1, 1)
+        return (actions, coast) if labels else actions
+
+
+def scenarios(size, device):
+    """Cover close braking and sharp turns even before the learner gets there."""
+    d, a, v, l, s, kind = torch.rand((6, size), device=device).unbind()
+    distance = torch.where(kind < .45, d * 550, 550 + d * 4350)
+    angle = (2 * a - 1) * torch.where(kind > .72, .5, pi)
+    return torch.stack((distance * angle.cos(), distance * angle.sin(),
+                        1700 * v - 170, 500 * (l - .5), 8 * (s - .5)), dim=1)
+
+
+def controller(model):
+    """Closed-loop evaluation on a frozen copy. Only the learned outputs drive."""
+    @torch.inference_mode()
+    def act(batch: np.ndarray):
+        return model(torch.from_numpy(batch)).numpy()
+    return act
+
+
+def learn(model, optimizer, visits, *, steps, batch_size, aim=65.):
+    """Relabel states reached by the learner, mixing them with independent starts."""
+    device = next(model.parameters()).device
+    pool = torch.as_tensor(visits, device=device, dtype=torch.float32)
+    if pool.ndim != 2 or pool.shape[1] != 5 or not len(pool):
+        raise ValueError("Driving practice needs a nonempty rollout")
+    real = batch_size // 2
+    loss_total = torch.zeros((), device=device)
+    for _ in range(steps):
+        indices = torch.randint(len(pool), (real,), device=device)
+        states = torch.cat((pool[indices], scenarios(batch_size - real, device)))
+        predictions, coast = model(states, labels=True)
+        target = instructor(states, aim, precision=coast is not None)
+        loss = (predictions - target).square().mean()
+        if coast is not None:
+            release = (target[:, 0] == 0).float()
+            loss += .02 * nn.functional.binary_cross_entropy_with_logits(coast, release)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        optimizer.step()
+        loss_total += loss.detach()
+    # Only one host synchronization per block of updates.
+    result = loss_total.item() / steps
+    if not np.isfinite(result):
+        raise FloatingPointError("Non-finite driving loss")
+    return result

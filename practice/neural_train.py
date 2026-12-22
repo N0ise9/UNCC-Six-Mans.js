@@ -703,6 +703,8 @@ def main():
     parser.add_argument("--exhibition", choices=("on", "off"),
                         help="Allow the latest neural candidate on LAN (default) or use only approved models.")
     args = parser.parse_args()
+    if (HOME / "academy/enabled").is_file():
+        parser.error("Legacy training is paused. Use Start Norm Practice to run the Academy.")
     if args.focus:
         if args.exhibition or args.watch or args.episodes is not None:
             parser.error("--focus is a standalone setting")
@@ -741,8 +743,9 @@ def main():
     parent = os.getppid()
 
     def stopped():
-        return (args.watch and (not psutil.pid_exists(parent) or
-                (HOME / "training.paused").exists() or (HOME / "replays.stop").exists()))
+        return ((HOME / "academy/enabled").is_file() or
+                (args.watch and (not psutil.pid_exists(parent) or
+                 (HOME / "training.paused").exists() or (HOME / "replays.stop").exists())))
 
     with exclusive("neural"):
         if stopped():

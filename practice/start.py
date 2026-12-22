@@ -9,6 +9,7 @@ from time import monotonic, sleep
 
 import psutil
 
+from academy_curriculum import DRIVING
 from local_server import ensure_local_server
 from policy import LOCAL
 from run import HOME, exclusive
@@ -84,13 +85,17 @@ def watcher(lock, script):
     raise RuntimeError(f"Cannot verify the owner of {lock.name}.")
 
 
-def host_running():
-    # The host holds the first byte of this lock for its entire lifetime.
+def running(task):
+    # Each worker holds the first byte of its own lock for its entire lifetime.
     try:
-        with exclusive("host"):
+        with exclusive(task):
             return False
     except RuntimeError:
         return True
+
+
+def host_running():
+    return running("host")
 
 
 def launch(name, command, cwd):
@@ -111,6 +116,62 @@ def start_lan():
         print("LAN watcher already running.")
         return None
     return launch("host", [sys.executable, "-u", "run.py", "host"], PRACTICE)
+
+
+def academy_report():
+    try:
+        data = json.loads((HOME / "academy/status.json").read_bytes())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    if isinstance(data, dict) and data.get("version") == 1 and data.get("skill") == "Ground driving":
+        return data
+    return {}
+
+
+def academy_complete(report):
+    # The original lesson and shorter curricula may have ended at an
+    # earlier checkpoint. Let the trainer carry them forward.
+    course = report.get("curriculum")
+    return (report.get("phase") == "mastered" and isinstance(course, dict)
+            and type(course.get("level")) is int
+            and len(DRIVING) <= course["level"] == course.get("levels"))
+
+
+def start_academy():
+    # Keep every legacy consumer paused, including the replay scanner and any
+    # existing match. Only this separate marker controls the fresh trainer.
+    for name in ("training.paused", "replays.stop"):
+        if not (HOME / name).exists():
+            (HOME / name).touch()
+    pause = HOME / "academy/paused"
+    if running("academy"):
+        if pause.exists():
+            raise RuntimeError("Norm is finishing a checkpoint. Wait for it to stop before resuming.")
+        print("Ground driving already running.")
+        return None
+    if academy_complete(academy_report()):
+        print("Ground driving complete. The checkpoint is ready.")
+        return None
+    if running("neural") or watcher(REPLAY_LOCK, "practice-replays.mjs"):
+        raise RuntimeError("The previous trainer is still stopping. Try again after it saves.")
+    python = PRACTICE / ".local/neural311/Scripts/python.exe"
+    pause.unlink(missing_ok=True)
+    return launch("academy", [str(python), "-u", "-B", "academy_train.py", "--watch"], PRACTICE)
+
+
+def academy_ready(child):
+    report = academy_report()
+    if academy_complete(report):
+        return True
+    if report.get("phase") not in ("starting", "learning", "exam"):
+        return False
+    # On Windows a venv's launcher can be the parent of the actual Python
+    # interpreter. Never accept another session's saved PID as readiness.
+    pid = report.get("pid")
+    try:
+        return (pid == child.pid or any(p.pid == pid for p in psutil.Process(child.pid).children()))
+    except psutil.NoSuchProcess:
+        return False
 
 
 def start_watcher(name, lock, script, train=False):
@@ -156,13 +217,17 @@ def start(*, training_only=False):
     LOGS.mkdir(parents=True, exist_ok=True)
     errors = []
     pending = {}
-    tasks = [
-        ("host", start_lan),
-        ("study", lambda: start_watcher("study", STUDY_LOCK, "study-watch.mjs")),
-        ("training", lambda: start_watcher("training", REPLAY_LOCK, "practice-replays.mjs", train=True)),
-    ]
+    study = ("study", lambda: start_watcher("study", STUDY_LOCK, "study-watch.mjs"))
+    if (HOME / "academy/enabled").is_file():
+        tasks = [("academy", start_academy), study]
+    else:
+        tasks = [
+            ("host", start_lan),
+            study,
+            ("training", lambda: start_watcher("training", REPLAY_LOCK, "practice-replays.mjs", train=True)),
+        ]
     for name, task in tasks:
-        if training_only and name != "training":
+        if training_only and name not in ("training", "academy"):
             continue
         try:
             child = task()
@@ -174,8 +239,12 @@ def start(*, training_only=False):
     deadline = monotonic() + 180
     while pending and monotonic() < deadline:
         for name, child in list(pending.items()):
-            if child and child.poll() is not None:
+            if name == "academy" and academy_ready(child):
+                pass
+            elif child and child.poll() is not None:
                 errors.append(f"{name} exited during startup.")
+            elif name == "academy":
+                continue
             elif name == "study":
                 if not dashboard_ready(child):
                     continue

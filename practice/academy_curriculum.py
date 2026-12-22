@@ -1,0 +1,179 @@
+"""Progressive requirements, shared by practice, held-out exams and retention."""
+from dataclasses import dataclass, replace
+from math import isfinite
+
+
+@dataclass(frozen=True)
+class Standard:
+    name: str
+    description: str
+    radius: float
+    accuracy: float
+    time_limit: float
+    allowance: float | None
+    aim: float
+    needed: int
+    tail: float
+    max_speed: float = 20.
+    overall: float = .95
+    direction: float = .90
+
+
+@dataclass(frozen=True)
+class Skill:
+    """A lesson must define its error units, scenario strata and pass limits.
+
+    Radius is the per-attempt error ceiling. Accuracy and tail are the median
+    and 95th percentile ceilings. max_speed limits residual motion at the goal.
+    """
+    name: str
+    units: str
+    groups: tuple[str, ...]
+    exams: tuple[str, ...]
+    levels: tuple[Standard, ...]
+
+    def __post_init__(self):
+        if (not self.name or not self.units or len(self.levels) < 2 or len(set(self.groups)) < 3
+                or len(set(self.exams)) < 3 or len(set(self.groups)) != len(self.groups)
+                or len(set(self.exams)) != len(self.exams)):
+            raise ValueError("Specify measurable errors, varied starts and independent exams")
+        for index, item in enumerate(self.levels):
+            if not (0 < item.accuracy <= item.tail < item.radius < float("inf")
+                    and 0 < item.max_speed < float("inf") and item.needed > 0
+                    and 1 <= item.time_limit <= 1.1
+                    and .95 <= item.overall <= 1 and .90 <= item.direction <= 1
+                    and (item.allowance is None or 0 <= item.allowance < float("inf"))):
+                raise ValueError("Incomplete or invalid precision requirements")
+            if index:
+                prior = self.levels[index-1]
+                if (item.radius >= prior.radius or item.accuracy >= prior.accuracy
+                        or item.tail >= prior.tail or item.max_speed > prior.max_speed
+                        or item.time_limit > prior.time_limit or item.overall < prior.overall
+                        or item.direction < prior.direction or item.allowance is None
+                        or (prior.allowance is not None and item.allowance >= prior.allowance)):
+                    raise ValueError("Later levels must tighten precision and preserve pass rates")
+        last = self.levels[-1]
+        if last.overall != 1 or last.direction != 1 or last.radius > 2 or last.max_speed > 2:
+            raise ValueError("Every final attempt must succeed within two units")
+
+    def rates_pass(self, result, count, spec):
+        if not result or result["total"] != count or result["passed"] < spec.overall * count:
+            return False
+        groups = result["groups"]
+        return (set(groups) == set(self.groups) and sum(g[0] for g in groups.values()) == result["passed"]
+                and all(n * len(self.groups) == count and spec.direction * n <= p <= n
+                        for p, n in groups.values()))
+
+    def passes(self, result, count, spec, time_budget):
+        """The same bar applies to development, examinations and retention."""
+        if not self.rates_pass(result, count, spec):
+            return False
+        values = (result.get("miss"), result.get("p95"), result.get("seconds"), time_budget)
+        if not all(type(v) in (int, float) and isfinite(v) and v >= 0 for v in values):
+            return False
+        median, tail, elapsed, budget = values
+        if spec.radius <= 2 and not (type(result.get("worst")) in (float, int)
+                                     and tail <= result["worst"] <= spec.radius):
+            return False
+        return median <= spec.accuracy and median <= tail <= spec.tail and 0 < elapsed <= budget
+
+    def graduation_passes(self, result, count):
+        # Cross a new family of unseen starts only after the full perfect
+        # qualification. Keep the physical, error and timing limits unchanged.
+        spec = replace(self.levels[-1], overall=.98, direction=.98)
+        return self.passes(result, count, spec, result.get("timeBudget"))
+
+    def practice_credit(self, state, result):
+        """Count successful attempts only from batches meeting today's precision bar."""
+        if (not result["passed"] or not result["miss"] <= state["practiceAccuracy"]
+                or not result["p95"] <= state["practiceTail"]):
+            return 0
+        return result["passed"]
+
+    def can_advance(self, state, development, reference, blind, exams, dev_count, exam_count):
+        """Recheck the recorded evidence before issuing a skill certificate."""
+        level = state["level"]
+        spec = self.levels[level - 1]
+        checks = state["retention"]
+        if level == len(self.levels):
+            random_tests = state.get("graduation", [])
+            if (len(random_tests) != len(self.exams)
+                    or len({row.get("seed") for row in random_tests if row.get("seed")}) != len(self.exams)
+                    or not all(self.graduation_passes(row, exam_count) for row in random_tests)):
+                return False
+        if (state["successes"] < spec.needed or len(exams) != len(self.exams)
+                or dev_count < 300 or exam_count < 600
+                or blind["total"] != dev_count or blind["passed"] >= dev_count / 10
+                or not self.rates_pass(reference, dev_count, self.levels[0])
+                or not self.passes(development, dev_count, spec, reference["seconds"] * spec.time_limit)
+                or [row["level"] for row in checks] != list(range(1, level))
+                or [row["level"] for row in state["cleared"] if row["level"] < level] != list(range(1, level))):
+            return False
+        return (all(self.passes(row, exam_count, spec, row.get("timeBudget")) for row in exams)
+                and all(row["qualified"] and row["total"] == dev_count
+                        and row["passed"] >= (1 if spec.overall == 1 else self.levels[row["level"] - 1].overall) * dev_count
+                        for row in checks))
+
+
+DRIVING = (
+    Standard("Controlled stops", "Approach a fixed target from three directions.",
+             170, 100, 1.10, None, 65, 600, 135),
+    Standard("Speed and turning", "Recover from sideways motion and steer from faster starts.",
+             115, 85, 1.10, .8, 45, 1200, 100),
+    Standard("Momentum and redirects", "Adjust to moving targets while carrying speed and spin.",
+             78, 55, 1.08, .55, 25, 1800, 67),
+    Standard("Precision at speed", "Brake accurately from starts approaching the 2,300 unit/s speed cap.",
+             48, 30, 1.05, .33, 10, 2400, 40),
+    Standard("Fine braking", "Control the final approach and settle with very little residual movement.",
+             24, 13, 1.045, .26, 1, 3600, 18, 8, .98, .95),
+    Standard("Center accuracy", "Stop on center after sharp turns, high speed and late changes of target.",
+             12, 5, 1.04, .20, -3, 4800, 8, 2, .98, .95),
+    Standard("Two-unit precision", "Every stop must finish within two units, including all earlier courses.",
+             2, 1.6, 1.03, .13, .12, 6000, 1.95, 2, 1., 1.),
+)
+GROUND = Skill("Ground driving", "game units", ("straight", "turn", "reverse"),
+               ("standard", "high speed", "changed target"), DRIVING)
+
+
+def lesson(level=1, cleared=(), standards=DRIVING):
+    if not 1 <= level <= len(standards):
+        raise ValueError("Invalid curriculum level")
+    target = standards[level - 1]
+    state = dict(level=level, levels=len(standards), name=target.name, description=target.description,
+                 radius=target.radius, accuracy=target.accuracy, timeLimit=target.time_limit,
+                 allowance=target.allowance, cleared=list(cleared), retention=[], tail=target.tail,
+                 maxSpeed=target.max_speed, overall=target.overall, direction=target.direction,
+                 successes=0, needed=target.needed, graduation=[])
+    tighten(state, 0, standards)
+    return state
+
+
+def tighten(state, passes, standards=DRIVING):
+    """One increment per successful attempt, shared at the next parallel reset.
+
+    Practice can never get easier after a failure. Stop at the exam standard,
+    then require an independent demonstration before moving to the next level.
+    """
+    if type(passes) is not int or passes < 0:
+        raise ValueError("Invalid number of completed stops")
+    state["successes"] += passes
+    progress = min(1., state["successes"] / state["needed"]) if state["needed"] else 1.
+    before = standards[max(0, state["level"] - 2)]
+    target = standards[state["level"] - 1]
+    start_radius = before.radius if state["level"] > 1 else target.radius * 1.4
+    state["practiceRadius"] = target.radius + (start_radius - target.radius) * (1 - progress)
+    for name, attr in (("practiceSpeed", "max_speed"), ("practiceTail", "tail"),
+                       ("practiceAccuracy", "accuracy")):
+        final = getattr(target, attr)
+        state[name] = final + (getattr(before, attr) - final) * (1 - progress)
+    state["practiceAllowance"] = None
+    if target.allowance is not None:
+        start = before.allowance if before.allowance is not None else 1.6
+        state["practiceAllowance"] = target.allowance + (start - target.allowance) * (1 - progress)
+
+
+def completed(state, generation, exams):
+    return dict(level=state["level"], name=state["name"], generation=generation,
+                radius=state["radius"], maxSpeed=state["maxSpeed"],
+                miss=max(s["miss"] for s in exams), p95=max(s["p95"] for s in exams),
+                passed=sum(s["passed"] for s in exams), total=sum(s["total"] for s in exams))

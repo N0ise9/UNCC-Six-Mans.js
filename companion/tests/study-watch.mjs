@@ -106,6 +106,30 @@ function setup(t, decode) {
   return { startWatch, addFile, state, root };
 }
 
+test("the driving page omits old study history without decoding, fitting or rewriting the archive", async t => {
+  const { startWatch, addFile, root } = setup(t, () => match());
+  const study = startWatch();
+  addFile("existing", start + 4000);
+  await study.scanReplays();
+  study.publish(true, true);
+  addFile("later", start + 9000);
+  const archive = () => ["state.json", "model.json"].map(name => fs.statSync(path.join(root, name)).ino);
+  const before = archive();
+  const readOnly = observer({ root, companion: root, owner: "private_player_id", since,
+    practiceOnly: true, fit: assert.fail, decode: assert.fail });
+  await readOnly.scanLive();
+  await readOnly.scanReplays();
+  const result = readOnly.publish(true, true);
+  assert.equal(result.replays, 0);
+  assert.equal(result.models.length, 0);
+  assert.deepEqual(archive(), before);
+  assert.match(fs.readFileSync(path.join(root, "study-data.js"), "utf8"), /"enabled":false/);
+  const changed = observer({ root, companion: root, owner: "another_player", since,
+    practiceOnly: true, fit: assert.fail, decode: assert.fail });
+  assert.equal(changed.publish(false, true).replays, 0);
+  assert.deepEqual(archive(), before);
+});
+
 test("a finished live summary supersedes provisional observations without adding another game", () => {
   const s = { since, live: {} };
   const a = { id: "key", start: since, end: since, source: "live", finished: false };

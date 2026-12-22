@@ -24,6 +24,24 @@ def exclusive(task):
 
 
 def status():
+    if (HOME / "academy/enabled").is_file():
+        folder = HOME / "academy"
+        print(f"Norm Academy | Ground driving | {folder}")
+        try:
+            report = json.loads((folder / "status.json").read_bytes())
+        except FileNotFoundError:
+            print("No training report yet.")
+            return
+        print(f"Last report {report.get('updatedAt', 'unknown')} | {report.get('phase', 'unknown')} | "
+              f"{report.get('gpu', 'unknown')} | generation {report.get('generation', 0):,} | "
+              f"{report.get('steps', 0):,} optimizer updates")
+        for field in ("baseline", "blind", "current", "best"):
+            result = report.get(field)
+            if result:
+                print(f"{field.capitalize()} {result['passed']:,}/{result['total']:,}")
+        for index, exam in enumerate(report.get("exams") or [], 1):
+            print(f"Exam {index} {exam['passed']:,}/{exam['total']:,}")
+        return
     folder = HOME / "neural"
     print(f"Neural Norm | {folder}")
     try:
@@ -66,7 +84,14 @@ def main():
         if args.episodes is not None and args.episodes <= 0:
             parser.error("--episodes must be positive")
         root = Path(__file__).resolve().parent
-        command = [root / ".local" / "neural311" / "Scripts" / "python.exe", "-u", root / "neural_train.py"]
+        python = root / ".local" / "neural311" / "Scripts" / "python.exe"
+        if (HOME / "academy/enabled").is_file():
+            if args.episodes or args.workers or args.cpu:
+                parser.error("The Academy runs one GPU generation. Legacy training options are unavailable.")
+            if (HOME / "academy/paused").exists():
+                parser.error("The Academy is paused. Use Start Norm Practice to resume.")
+            raise SystemExit(subprocess.call([python, "-u", "-B", root / "academy_train.py"], cwd=root))
+        command = [python, "-u", root / "neural_train.py"]
         if args.episodes:
             command.extend(("--episodes", str(args.episodes)))
         if args.workers:

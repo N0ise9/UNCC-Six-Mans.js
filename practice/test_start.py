@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -57,7 +58,7 @@ class PracticeStartTests(TestCase):
         (self.bot / ".env").write_text("private credentials", encoding="utf-8")
         study = self.home / "study folder"
         study.mkdir()
-        self.enterContext(patch.multiple(start, PRACTICE=root / "practice", ROOT=root, LOGS=self.home / "logs",
+        self.enterContext(patch.multiple(start, HOME=self.home, PRACTICE=root / "practice", ROOT=root, LOGS=self.home / "logs",
                                          STUDY=study, STUDY_LOCK=study / "running.json",
                                          REPLAY_LOCK=self.home / "replays.pid", BOT_FOLDER=self.home / "bot-home.txt"))
         self.enterContext(patch.dict(os.environ, NORM_HOME=""))
@@ -82,6 +83,105 @@ class PracticeStartTests(TestCase):
         self.server.assert_not_called()
         self.host.assert_not_called()
         self.open.assert_not_called()
+
+    def enable_academy(self):
+        folder = self.home / "academy"
+        folder.mkdir()
+        (folder / "enabled").touch()
+        (folder / "paused").touch()
+        return folder
+
+    def test_academy_starts_only_new_gpu_learner_and_dashboard(self):
+        academy = self.enable_academy()
+        self.bot.joinpath(".env").unlink()
+        def launch(cmd, **opts):
+            self.assertTrue(opts["creationflags"] & start.subprocess.CREATE_NO_WINDOW)
+            if "academy_train.py" in cmd:
+                (academy / "status.json").write_text(json.dumps(
+                    dict(version=1, skill="Ground driving", pid=91, phase="learning")))
+                return Mock(pid=91, poll=Mock(return_value=None))
+            start.STUDY_LOCK.write_text(json.dumps({"pid": 93}))
+            self.publish()
+            return Mock(pid=93, poll=Mock(return_value=None))
+
+        self.popen.side_effect = launch
+        start.start()
+        self.assertEqual([call.args[0] for call in self.popen.call_args_list], [
+            [str(start.PRACTICE / ".local/neural311/Scripts/python.exe"), "-u", "-B", "academy_train.py", "--watch"],
+            ["node.exe", str(start.ROOT / "scripts/study-watch.mjs"), "--watch"],
+        ])
+        self.assertTrue((self.home / "training.paused").exists())
+        self.assertTrue((self.home / "replays.stop").exists())
+        self.assertFalse((academy / "paused").exists())
+        self.assertFalse(start.BOT_FOLDER.exists())
+        self.server.assert_not_called()
+        self.host.assert_not_called()
+        self.open.assert_called_once()
+
+    def test_academy_control_allows_the_venv_child_but_ignores_a_previous_pid(self):
+        academy = self.enable_academy()
+        def report(pid):
+            (academy / "status.json").write_text(json.dumps(
+                dict(version=1, skill="Ground driving", pid=pid, phase="starting")))
+
+        self.popen.return_value = Mock(pid=80, poll=Mock(return_value=None))
+        report(6)
+        with patch.object(start.psutil, "Process") as process, patch("start.sleep") as delay:
+            process.return_value.children.return_value = [Mock(pid=81)]
+            delay.side_effect = lambda seconds: report(81)
+            start.start(training_only=True)
+            delay.assert_called_once()
+        self.popen.assert_called_once()
+        self.server.assert_not_called()
+        self.open.assert_not_called()
+
+    def test_academy_wont_resume_a_stopping_worker_or_overlap_legacy(self):
+        academy = self.enable_academy()
+        with patch("start.running", return_value=True), self.assertRaisesRegex(RuntimeError, "checkpoint"):
+            start.start(training_only=True)
+        with patch("start.running", side_effect=lambda name: name == "neural"), \
+                self.assertRaisesRegex(RuntimeError, "previous trainer"):
+            start.start(training_only=True)
+        self.assertTrue((academy / "paused").exists())
+        (academy / "paused").unlink()
+        with patch("start.running", return_value=True):
+            start.start(training_only=True)
+        self.popen.assert_not_called()
+
+    def test_legacy_and_intermediate_passes_can_resume_the_next_level(self):
+        academy = self.enable_academy()
+        status = academy / "status.json"
+        self.popen.return_value = Mock(pid=80, poll=Mock(return_value=None))
+        for course in ({}, {"curriculum": {"level": 2, "levels": 4}},
+                       {"curriculum": {"level": 4, "levels": 4}}):
+            previous = dict(version=1, skill="Ground driving", pid=20, phase="mastered", **course)
+            status.write_text(json.dumps(previous))
+            with self.subTest(course=course), patch("start.sleep") as delay:
+                delay.side_effect = lambda seconds: status.write_text(json.dumps(
+                    dict(previous, pid=80, phase="starting")))
+                start.start(training_only=True)
+                delay.assert_called_once()
+        self.assertEqual(self.popen.call_count, 3)
+
+    def test_dashboard_and_launcher_agree_on_current_curriculum_length(self):
+        reader = Path(__file__).resolve().parent.parent / "scripts/practice-academy.mjs"
+        levels = re.search(r"export const drivingLevels\s*=\s*(\d+);", reader.read_text(encoding="utf-8"))
+        self.assertIsNotNone(levels)
+        self.assertEqual(int(levels[1]), len(start.DRIVING))
+
+    def test_mastered_lesson_only_opens_dashboard(self):
+        academy = self.enable_academy()
+        (academy / "status.json").write_text(json.dumps(
+            dict(version=1, skill="Ground driving", pid=20, phase="mastered",
+                 curriculum=dict(level=len(start.DRIVING), levels=len(start.DRIVING)))))
+        start.STUDY_LOCK.write_text('{"pid":21}')
+        self.publish()
+        with patch("start.start_watcher", return_value=None) as watcher:
+            start.start()
+            watcher.assert_called_once_with("study", start.STUDY_LOCK, "study-watch.mjs")
+        self.open.assert_called_once()
+        self.popen.assert_not_called()
+        self.server.assert_not_called()
 
     def test_after_reboot_launch_the_server_and_three_workers_then_open_a_fresh_dashboard(self):
         self.host.side_effect = [False, True]

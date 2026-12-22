@@ -239,26 +239,30 @@ function localFolders() {
   );
 }
 
-export function observer({ root, companion, folders, reader, owner, since, fit, decode }) {
+// Keep the driving dashboard independent of player selection, history, replay
+// decoding and the study fit. Leave both archive files untouched.
+export function observer({ root, companion, folders, reader, owner, since, fit, decode, practiceOnly = false }) {
   const index = path.join(root, "state.json"),
     model = path.join(root, "model.json");
-  const state = json(index, { version: 1, since, owner: hash(owner), live: {}, seen: {}, replays: {}, slot: 0 });
+  const empty = { version: 1, since, owner: hash(owner), live: {}, seen: {}, replays: {}, slot: 0 };
+  const state = practiceOnly ? empty : json(index, empty);
   if (state.version !== 1 || state.owner !== hash(owner)) throw Error("The study belongs to a different selection.");
-  let games = json(model, { version: 1, games: [] }).games;
+  let games = practiceOnly ? [] : json(model, { version: 1, games: [] }).games;
   const cutoff = Date.parse(state.since),
     revisions = new Map();
   const matches = path.join(companion, "captures", "matches");
   const readPractice = practiceReader(root, alive);
   let dirty = true,
-    modelDirty = true,
-      fastRevision,
+    modelDirty = !practiceOnly,
+    fastRevision,
     publishedPractice,
-    models;
+    models = [];
   const add = (row) => {
     if (mergeLive(state, row)) dirty = true;
   };
 
   async function scanLive(paused = () => false) {
+    if (practiceOnly) return;
     if (!fs.existsSync(matches)) return;
     for (const entry of fs.readdirSync(matches, { withFileTypes: true })) {
       if (!entry.isFile() || !/\.jsonl\.gz$/i.test(entry.name)) continue;
@@ -303,6 +307,7 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
   }
 
   async function scanReplays(time = Date.now(), paused = () => false) {
+    if (practiceOnly) return;
     for (const f of replayFiles(folders, cutoff, time)) {
       const prior = state.seen[f.key];
       if (prior && (!prior.retry || prior.retry > time)) continue;
@@ -364,14 +369,14 @@ export function observer({ root, companion, folders, reader, owner, since, fit, 
     const summary = {
       updated: new Date().toISOString(),
       since: state.since,
-      enabled,
+      enabled: enabled && !practiceOnly,
       issues: Object.values(state.seen).filter((f) => f.issue).length,
       models,
       practice,
       replays,
       live: live.map(({ id, ...rest }) => rest),
     };
-    if (dirty || force) save(index, JSON.stringify(state));
+    if (!practiceOnly && (dirty || force)) save(index, JSON.stringify(state));
     publishPractice(practice, summary.updated);
     save(path.join(root, "study-data.js"), script("STUDY", summary));
     if (dirty || force) save(path.join(root, "Study.html"), template("study-report.html"));
@@ -429,16 +434,22 @@ async function main() {
   const controlsFile = path.join(root, "training-controls.js");
   let controls;
   try {
-    const owner = fs.readFileSync(player, "utf8").trim();
-    if (!owner) throw Error("Select a player in Companion.");
-    const { fitStudy } = require("../src/runtime/walkthroughStudy.ts");
-    const reader = buildReviewReader(project);
+    const local = path.join(process.env.LOCALAPPDATA, "Norm Practice");
+    const folder = fs.existsSync(local) ? fs.realpathSync.native(local) : local;
+    const academy = fs.existsSync(path.join(folder, "academy", "enabled"));
+    if (academy && v["history-home"]) throw Error("History import is paused during Academy training.");
+    const selected = () => !academy && fs.existsSync(player) ? fs.readFileSync(player, "utf8").trim() : "";
+    const owner = selected();
+    if (!owner && !academy) throw Error("Select a player in Companion.");
+    const fitStudy = academy ? null : require("../src/runtime/walkthroughStudy.ts").fitStudy;
+    const reader = academy ? null : buildReviewReader(project);
     const midnight = new Date();
     midnight.setHours(0, 0, 0, 0);
     const scan = observer({
       root,
       companion,
-      folders: localFolders(),
+      folders: academy ? [] : localFolders(),
+      practiceOnly: academy,
       reader,
       owner,
       since: midnight.toISOString(),
@@ -450,14 +461,13 @@ async function main() {
       for (const row of await loadHistory({ since: scan.since, player: owner, env, includePartial: true }))
         scan.add(row);
     }
-    const samePlayer = () => fs.readFileSync(player, "utf8").trim() === owner;
+    const samePlayer = () => selected() === owner;
     if (!samePlayer()) throw Error("Player changed.");
-    const local = path.join(process.env.LOCALAPPDATA, "Norm Practice");
-    const folder = fs.existsSync(local) ? fs.realpathSync.native(local) : local;
-    const paused = () => fs.existsSync(path.join(folder, "training.paused"));
+    const paused = () => academy || fs.existsSync(path.join(folder, "training.paused"));
     if (v.watch) {
       try {
-        controls = await listenForTraining(trainingCommands(folder, scan.readPractice), watchCommands(), lanCommands());
+        controls = await listenForTraining(trainingCommands(folder, scan.readPractice),
+          academy ? null : watchCommands(), academy ? null : lanCommands());
       } catch {
         console.warn("Training controls unavailable. The study will continue.");
       }

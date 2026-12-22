@@ -5,7 +5,7 @@ from io import BytesIO
 from math import prod
 from functools import lru_cache
 from time import time_ns
-from zipfile import ZIP_STORED, ZipFile
+from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
 import numpy as np
 
@@ -88,6 +88,13 @@ def ready(folder, teams, self_play=False):
 
 
 def load_approved(path, size=None):
+    try:
+        return _read_approved(path, size)
+    except BadZipFile as exc:
+        raise ValueError("Invalid controller archive") from exc
+
+
+def _read_approved(path, size):
     # Validate the embedded team size even if someone renamed a valid export.
     # The trainer supplies it explicitly while verifying a temporary file.
     named_size = next((n for n, name in MODE_FILES.items()

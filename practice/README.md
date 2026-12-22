@@ -8,6 +8,50 @@ From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 a
 
 Run `npm run practice:setup-neural` once to install the neural trainer. The separate Python 3.11 environment contains the simulator and the CUDA 12.8 build of PyTorch. It uses CUDA when available and can train on CPU. Run `npm run test:neural` to check learning, checkpoints and qualification. The car only needs the regular practice environment to drive an approved model.
 
+## Norm Academy
+
+Academy mode starts with a randomly initialized driving network and uses its own `academy` folder inside the practice data directory. It never imports the match policy or replay library. The saved driving policy is for offline practice only. It cannot play a match or pick a tactical destination.
+
+When `academy/enabled` exists, **Start Norm Practice** opens the single-skill dashboard and resumes an unfinished lesson. It leaves replay processing, the old trainer, match evaluation and automatic LAN joins paused. **Stop training** saves at the next generation or exam boundary. **Start training** resumes the same run. After all levels pass, the launcher opens the dashboard and leaves the trainer idle. Earlier player reports, replays and model files stay on disk.
+
+### Ground driving
+
+The car steers, accelerates and brakes to stop at a specified point. The policy only sees the target and velocity relative to the car plus yaw rate. A geometric instructor labels practice states. Half of each batch comes from the network's own RocketSim drives, and the rest covers random approaches, close braking and turns. PyTorch uses CUDA for generating these examples, labeling the training batch, computing gradients and updating the weights in full precision. RocketSim and the small batches of driving inputs run on the CPU. Throughput on the dashboard counts training examples, which can reuse observations, and excludes simulation time.
+
+The car must stay inside the required radius and below the speed limit for 120 consecutive physics ticks, one full second, before the deadline. The dashboard shows a recorded drive at 15 decisions per second. The speed limit applies throughout the hold. Median and 95th percentile (P95) measure the final distance to center across successful stops. Each failed stop counts against the overall and per-direction rates.
+
+| Level | Radius | Median | P95 | Hold speed | Extra time per start | Required stops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Controlled stops | 170 | 100 | 135 | 20 | Based on length and angle | 600 |
+| Speed and turning | 115 | 85 | 100 | 20 | 0.80 s | 1,200 |
+| Momentum and redirects | 78 | 55 | 67 | 20 | 0.55 s | 1,800 |
+| Precision at speed | 48 | 30 | 40 | 20 | 0.33 s | 2,400 |
+| Fine braking | 24 | 13 | 18 | 8 | 0.26 s | 3,600 |
+| Center accuracy | 12 | 5 | 8 | 2 | 0.20 s | 4,800 |
+| Two-unit precision | 2 | 1.6 | 1.95 | 2 | 0.13 s | 6,000 |
+
+Distances are game units and speeds are game units per second. After the first level, an independent reference drive sets the deadline on each start. Allowances round up to the next control frame. A reference miss keeps its original 12-second timeout. Every successful attempt from a batch meeting both error limits tightens the next batch's requirements toward the current exam limits. Failing cannot earn easier conditions. The instructor supplies a feasible timing benchmark, without establishing a theoretical optimum.
+
+Practice varies speed, distance, heading, slip, spin and late changes of destination. Each level keeps 300 fixed development starts separate for comparing generations against the untrained network, fixed pedal inputs and the instructor. Three fresh exams of 600 attempts each cover standard, high-speed and redirected approaches. Later levels change the destination twice. A single frozen candidate must pass every exam and repeat a 300-attempt check of each earlier level. Passing saves `ground.pt` for the first level and `ground-<level>.pt` thereafter. Each certificate is kept as its own snapshot. Levels 1–4 require 95% overall and 90% in each direction. Levels 5–6 require 98% and 95%. Level 7 requires 100% on development, all three exams and all six earlier courses at the two-unit standard. Median completion time may exceed the instructor's by at most 10% initially and 3% at the final level. The precision network learns when to release the pedal separately from steering and braking.
+
+After a perfect qualification, graduation draws three more independent sets of 600 with new random seeds. They include high-speed starts combined with two changes of target. Each set and each direction must reach 98%, with the same physical, error and timing limits. A failure blocks the next skill. Normal randomized practice continues after a perfect development score. A failed graduation attempt also sends the scored sets' retired observations into the next training update and prioritizes the failed family on fresh starts. No weight changes occur during grading. Successful graduation preserves the exact model that passed. No finite exam guarantees success on every possible future start.
+
+### Adding a skill
+
+Define a `Skill` in `academy_curriculum.py` with meaningful error units, at least three distinct scenario groups, three separate exams and progressively tighter `Standard` entries. Use task-specific measures, such as miss distance at goal crossing for shooting. Make success depend on an action the car caused. Test the scorer with idle, fixed and replayed inputs. Randomize the setup and hold back changes that demand a different response. Avoid using the instructor to drive the learner during evaluation.
+
+Use `practice_credit`, `tighten`, `passes`, `graduation_passes` and `can_advance` for the lesson. Separate training, development, exam, retention and random graduation seeds. Keep development, exam and retention states out of updates. A missing precision measurement, a poor starting group, an easy blind baseline or a failed retention check must block certification. Require 100% at the two-unit standard before drawing the 98% graduation sets. Store skill-specific evidence and weights separately. Add a regression test for accidental credit and report both successes and misses on the dashboard. Only ground driving is implemented so far.
+
+Use `npm run practice -- status` to inspect progress. Files in `academy` include the resumable weights and optimizer in `training.pt`, the strongest development candidate in `best.pt`, and dashboard measurements in `status.json`. A generation is 192 new simulated drives and 32 CUDA updates of 16,384 examples each. Use the neural environment to run `python -m unittest academy_drive_test neural_academy_test` from this directory.
+
+### Switching modes
+
+To opt in on another PC, install both practice environments, stop the existing trainer, wait for its checkpoint, and run `npm run practice -- stop-host`. Create the empty marker file `academy/enabled` under `%LOCALAPPDATA%\Norm Practice` and restart the study watcher with **Start Norm Practice**. The launcher keeps the old pause markers in place. To restore match training, stop Academy and the study watcher, move only the `enabled` marker out of the folder and use the legacy launcher. The two sets of checkpoints remain independent.
+
+## Legacy match training
+
+The remaining instructions apply when Academy is disabled.
+
 ### After a restart
 
 Double-click [Start Norm Practice.cmd](../Start%20Norm%20Practice.cmd) in the project folder. A desktop shortcut can point to that file. The launcher starts or reuses the verified RLBot server, LAN watcher, neural training supervisor and local study watcher. It opens **Practice AI** once the dashboard is ready. Repeating the command reuses running workers. It leaves Windows startup, the Discord bot, Companion and Rocket League alone.

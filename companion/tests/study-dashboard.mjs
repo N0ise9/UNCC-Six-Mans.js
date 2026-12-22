@@ -368,6 +368,13 @@ function fixture(before, after, fastRevision) {
           tactics: [{ role: "first", scenario: "onBall", choice: "keepClose", outcome: "positive", t: 1000 }],
         })),
       };
+  if (window.lesson) {
+    const watching = window.lesson.active;
+    resultData.practice = {
+      modes: [], library: 0, local: 0, training: null, matches: null, validated: null,
+      watching, continuous: watching, paused: window.lesson.phase === "paused", academy: window.lesson,
+    };
+  }
   if (fastRevision == null) window.STUDY = resultData;
   else window.PRACTICE = { updated, practice: window.brokenPractice ? {} : resultData.practice };
 }
@@ -400,6 +407,222 @@ async function verify(firstVisit) {
   const auto = byId("autoRefresh");
   const visible = (id) => byId(id).getClientRects().length > 0;
   const scores = () => ["motionScores", "tacticScores"].every((id) => byId(id).querySelector(".meter"));
+  async function academyDashboard() {
+    if (!visible("practice")) document.querySelector('a[href="#practice"]').click();
+    await until(() => visible("practice") && !auto.checked, "Lost refresh preference on academy switch");
+    window.fastRevision = 100;
+    window.lesson = { skill: "Ground driving", active: false, phase: "paused" };
+    byId("refresh").click();
+    await until(() => visible("academy"), "No academy view");
+    check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
+      !visible("studyTabs") && !visible("studyNav") && !visible("studyFooter") &&
+      ![...document.querySelectorAll(".tabs a")].some(link => link.getClientRects().length),
+      "Old gameplay navigation still visible");
+    location.hash = "#readiness";
+    await until(() => location.hash === "#practice" && visible("academy") && !visible("readiness"),
+      "An old study bookmark opened a retired page");
+    check(!byId("aiStart").disabled && byId("aiStop").disabled && visible("driveEmpty") &&
+      byId("driveScore").textContent === "—" && !visible("driveHistory"), "Missing scores turned into results");
+    const score = (a, b, c) => ({
+      passed: a+b+c, total: 60, groups: { straight: [a,20], turn: [b,20], reverse: [c,20] },
+      seconds: a ? 3.2 : null, miss: a ? 61 : null,
+    });
+    const success = score(20,19,20);
+    Object.assign(window.lesson, {
+      active: true, phase: "exam", gpu: "Test GPU", generation: 3, bestGeneration: 3, examplesPerSecond: 81234,
+      baseline: score(0,0,0), blind: score(2,0,0), teacher: score(20,20,20), current: success, best: success,
+      history: [0, 25, 41, 59].map((passed, generation) => ({ generation, passed, total: 60 })),
+      exams: [success, score(20,20,17)], // 95% overall, but facing away fell below 90%.
+      trace: { passed: true, initialTarget: [0,750], retargetFrame: 1, target: [30,1800], frames: [
+        [0,0,1,1,.1,800],[20,900,1,0,0,650],...Array(16).fill([30,1770,1,0,0,0]),
+      ] },
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("driveStage"), "No recorded attempt");
+    check(byId("driveHistory").querySelectorAll("circle").length === 4 &&
+      byId("driveComparison").textContent.includes("61 uu") && byId("driveDevice").textContent === "Test GPU" &&
+      byId("driveCounts").textContent.includes((81234).toLocaleString()), "Missing trend, quality or GPU readings");
+    check(byId("driveMastery").textContent === "1 / 3 passed" && byId("driveExamRows").querySelector("td.amber") &&
+      byId("aiTrainingState").textContent.includes("exam") && !byId("aiStop").disabled, "Missed an exam failure");
+    layout();
+    const seek = byId("driveSeek"), field = byId("driveField").toDataURL();
+    seek.value = "0";
+    seek.dispatchEvent(new Event("input"));
+    check(field !== byId("driveField").toDataURL() && byId("driveReadout").textContent.includes("800 uu/s") &&
+      byId("driveReadout").textContent.includes("750 uu"), "Seeking lost the initial target or car state");
+    seek.value = "1";
+    seek.dispatchEvent(new Event("input"));
+    check(byId("driveReadout").textContent.includes("900 uu"), "A changed target did not update the replay");
+    seek.value = "0";
+    seek.dispatchEvent(new Event("input"));
+    Object.assign(window.lesson, { active: false, phase: "mastered", generation: 4, exams: [success,success,success] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("driveLatest"), "New report interrupted an inspected run");
+    check(seek.value === "0" && byId("driveSource").textContent.includes("Gen 3"), "New result replaced scrubbed frame");
+    byId("driveLatest").click();
+    check(byId("driveSource").textContent.includes("Gen 4") && !byId("aiStart").disabled && byId("aiStop").disabled &&
+      byId("lessonGate").textContent.includes("level 2") && byId("driveNext").textContent.includes("177 of 180"),
+      "A saved level-one certificate blocked continued training");
+    byId("drivePlay").click();
+    check(byId("drivePlay").textContent === "Pause", "No replay control");
+    byId("drivePlay").click();
+    byId("driveSeek").value = byId("driveSeek").max;
+    byId("driveSeek").dispatchEvent(new Event("input"));
+    const records = ["Controlled stops", "Speed and turning", "Momentum and redirects", "Precision at speed",
+      "Fine braking", "Center accuracy"]
+      .map((name, i) => ({ name, level: i+1, generation: 2*i+2, passed: 177, total: 180 }));
+    const curriculum = {
+      level: 3, levels: records.length, name: records[2].name, description: "Recover from a change of target.",
+      radius: 78, accuracy: 55, timeLimit: 1.08, allowance: .55,
+      successes: 900, needed: 1800, practiceRadius: 96.5, practiceAllowance: .675,
+      cleared: records.slice(0, 2), retention: [],
+    };
+    Object.assign(window.lesson, {
+      curriculum, active: true, phase: "learning", exams: [], history: [{ generation: 4, passed: 50, total: 60 }],
+      trace: { ...window.lesson.trace, targets: [[0,100,0],[1,20,1300],[2,30,1800]] },
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("lessonProgress"), "No progress on the harder level");
+    check(byId("lessonProgress").position === .5 && byId("lessonName").textContent === records[2].name &&
+      byId("lessonLimits").textContent.includes((96.5).toLocaleString()) &&
+      byId("driveExamRule").textContent.includes("twice") && byId("driveStopRule").textContent.includes("78") &&
+      byId("driveEntry").textContent.includes("55") && byId("driveEntry").textContent.includes("8%") &&
+      byId("driveNext").textContent.includes("median error") && byId("driveComparison").querySelector("td.amber") &&
+      byId("driveHistory").querySelectorAll("circle").length === 1, "Mixed standards across levels");
+    check(byId("driveSource").textContent.includes("Level 3"), "Replay stayed on a previous level");
+    for (const [frame, distance] of [100,400,30].entries()) {
+      seek.value = String(frame);
+      seek.dispatchEvent(new Event("input"));
+      check(byId("driveReadout").textContent.includes(distance + " uu"), "Wrong redirect on frame " + frame);
+    }
+    byId("lessonRecord").open = true;
+    Object.assign(curriculum, {
+      successes: 1936, practiceRadius: 78, practiceAllowance: .55, retention: [{ ...records[0], qualified: false }],
+    });
+    Object.assign(window.lesson, { phase: "exam", exams: [success,success,success] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("lessonGate").textContent.includes("fell short"), "A failed retention check was hidden");
+    check(byId("lessonProgress").position === 1 && byId("lessonRecord").open &&
+      byId("lessonRows").querySelector("td.amber") && byId("lessonRows").children.length === 2 &&
+      !byId("aiStop").disabled, "Failed retention reported as final mastery");
+    layout();
+    Object.assign(curriculum, {
+      level: 4, name: records[3].name, radius: 48, accuracy: 30, timeLimit: 1.05, allowance: .33,
+      practiceRadius: 48, practiceAllowance: .33, successes: 2456, needed: 2400, cleared: records.slice(0,4),
+      retention: records.slice(0,3).map(row => ({ ...row, qualified: true })),
+    });
+    Object.assign(window.lesson, { phase: "mastered", active: false, generation: 8 });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("lessonLevel").textContent.includes("4 of 6"), "New levels did not appear");
+    check(!byId("aiStart").disabled && byId("lessonGate").textContent.includes("level 5"),
+      "An old final certificate blocked narrower levels");
+    Object.assign(records[3], { radius: 48, maxSpeed: 20, miss: 26, p95: 39 });
+    Object.assign(curriculum, {
+      level: 5, name: records[4].name, radius: 24, accuracy: 13, tail: 18, maxSpeed: 8, timeLimit: 1.045,
+      allowance: .26, practiceRadius: 36, practiceAccuracy: 21.5, practiceTail: 29, practiceSpeed: 14,
+      practiceAllowance: .295, overall: .98, direction: .95, successes: 1800, needed: 3600, retention: [],
+    });
+    const precise = { ...success, miss: 12, p95: 17, timeBudget: 3.3 };
+    Object.assign(window.lesson, {
+      generation: 9, active: true, phase: "learning", exams: [], current: { ...precise, ...score(20,20,18), miss: 12, p95: 19 },
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("driveTail"), "New error measurements are hidden");
+    check(byId("driveRates").textContent.includes("98%") && byId("driveRates").textContent.includes("95%") &&
+      byId("driveScore").classList.contains("amber") && byId("driveAngles").querySelector("dd.amber") &&
+      byId("driveNext").textContent.includes("P95 error") && byId("driveComparison").querySelector("td:last-child.amber") &&
+      byId("lessonLimits").textContent.includes("14 → 8 uu/s") && byId("lessonLimits").textContent.includes("29 → 18 uu") &&
+      byId("lessonRows").textContent.includes("Highest P95 39 uu") && byId("lessonRows").textContent.includes("48 uu radius"),
+      "Tighter thresholds or prior accuracy records missing");
+    layout();
+    Object.assign(curriculum, { successes: 3700, practiceRadius: 24, practiceTail: 18, practiceAccuracy: 13, practiceSpeed: 8 });
+    Object.assign(window.lesson, {
+      phase: "exam", generation: 10, current: precise, exams: [precise, { ...precise, p95: 19 }, { ...precise, seconds: 3.31 }],
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("driveExamRows").querySelectorAll(".accuracyRow").length === 3, "Unseen exam margins missing");
+    check(byId("driveMastery").textContent === "1 / 3 passed" &&
+      byId("driveExamRows").querySelectorAll(".accuracyRow .amber").length === 2,
+      "Pass rates hid imprecise or late stops");
+    layout();
+    const centered = { ...precise, miss: 4, p95: 7 };
+    Object.assign(curriculum, {
+      level: 6, name: records[5].name, radius: 12, accuracy: 5, tail: 8, maxSpeed: 2, timeLimit: 1.04,
+      allowance: .2, successes: 4900, needed: 4800, cleared: records, retention: records.slice(0,5).map(row => ({ ...row, qualified: true })),
+    });
+    Object.assign(window.lesson, {
+      phase: "mastered", active: false, generation: 12, current: centered, exams: [centered,centered,centered],
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("driveMastery").textContent === "Mastered", "Final level did not finish the skill");
+    check(byId("driveStopRule").textContent.includes("at 2 units per second") &&
+      byId("lessonRetention").textContent.includes("5 of 5") && byId("aiStart").disabled &&
+      byId("aiStop").disabled && byId("driveNext").textContent.includes("177 of 180"), "Final certificate incomplete");
+    layout();
+    // A new level can supersede a previous final certificate. One miss must
+    // remain visible even when rounded percentages would call it perfect.
+    const sweep = { ...score(20,20,20), miss: .9, p95: 1.5, worst: 1.995, timeBudget: 3.25 };
+    const almost = { ...sweep, passed: 29999, total: 30000,
+      groups: { straight: [9999,10000], turn: [10000,10000], reverse: [10000,10000] } };
+    Object.assign(curriculum, {
+      levels: 7, level: 7, name: "Precision stop", radius: 2, accuracy: 1, tail: 1.7, maxSpeed: 1,
+      timeLimit: 1.03, overall: 1, direction: 1, successes: 6100, needed: 6000, cleared: records,
+      retention: [{ ...records[0], passed: 179, total: 180, qualified: false }],
+    });
+    Object.assign(window.lesson, {
+      phase: "exam", active: true, generation: 13, current: almost, best: almost,
+      history: [{ generation: 13, passed: almost.passed, total: almost.total }],
+      exams: [almost, { ...sweep, worst: 2.001 }, sweep],
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("lessonStrict"), "Final standard missing");
+    check(byId("lessonStrict").textContent.includes("single miss") &&
+      byId("lessonStrict").textContent.includes("2 units") && byId("lessonGate").textContent.includes("fell short") &&
+      byId("driveRates").textContent.includes("100% overall and 100%") && byId("lessonRetention").textContent.includes("0 of 6"),
+      "Earlier-level misses waived or final limits unclear");
+    check(byId("driveScore").textContent !== "100%" && !byId("driveBest").textContent.includes("100%") &&
+      !byId("driveHistory").getAttribute("aria-label").includes("100%") &&
+      byId("driveAngles").querySelector("dd").textContent === (99.99).toLocaleString() + "%" &&
+      byId("driveExamRows").querySelector("td").textContent !== "100%", "A near-perfect score rounded up to a pass");
+    check(byId("driveComparison").querySelector("td.worst").textContent.includes((1.995).toLocaleString()) &&
+      byId("driveExamRows").querySelector(".accuracyRow .amber").textContent.includes("Worst") &&
+      byId("driveMastery").textContent === "1 / 3 passed", "An error over two units counted as a pass");
+    check(visible("graduation") && byId("graduationTally").textContent === "0 / 3 passed" &&
+      byId("graduationStatus").textContent.includes("100% qualification"), "Graduation conflated with qualification");
+    const fresh = { ...sweep, qualified: true, passed: 294, total: 300,
+      groups: { straight: [98,100], turn: [98,100], reverse: [98,100] } };
+    Object.assign(curriculum, {
+      retention: records.map(row => ({ ...row, passed: row.total, qualified: true })),
+      graduation: [fresh, { ...fresh, passed: 297, qualified: false,
+        groups: { straight: [100,100], turn: [97,100], reverse: [100,100] } }],
+    });
+    Object.assign(window.lesson, { current: sweep, best: sweep, exams: [sweep,sweep,sweep] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("graduationTally").textContent === "1 / 3 passed", "Missing qualified graduation batch");
+    check(byId("graduationRows").querySelector("td.amber").textContent === "97%" &&
+      byId("graduationRows").textContent.includes("High speed with two redirects") &&
+      byId("driveMastery").textContent === "3 / 3 passed" && !byId("aiStop").disabled,
+      "A 97% direction passed or qualification changed during graduation");
+    layout();
+    curriculum.graduation = [fresh,fresh,fresh];
+    Object.assign(window.lesson, { phase: "mastered", active: false });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("graduationTally").textContent === "3 / 3 passed", "Final graduation result missing");
+    check(byId("aiStart").disabled && byId("aiStop").disabled && byId("driveMastery").textContent === "Mastered" &&
+      byId("lessonGate").textContent.includes("graduation tests passed"), "Final graduation status missing");
+    layout();
+  }
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");
     check(!auto.checked && !window.controlLoads, "Training controls should only connect on demand");
@@ -1183,6 +1406,7 @@ async function verify(firstVisit) {
       check(byId("aiTeams").textContent === "Self-play history", "Ordinary match inherited active copies");
       layout();
     }
+    if (innerWidth === 1160 || innerWidth === 360) await academyDashboard();
     document.body.dataset.result = "pass";
   } catch (error) {
     document.body.dataset.result = error.message;

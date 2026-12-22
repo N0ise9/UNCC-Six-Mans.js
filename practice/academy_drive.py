@@ -1,0 +1,287 @@
+"""Single-car, closed-loop driving lessons on RocketSim's standard soccar floor."""
+from math import atan2, ceil, cos, hypot, isfinite, pi, radians, sin, sqrt
+from numbers import Real
+from random import Random
+from typing import Callable
+
+import numpy as np
+
+from simulation import _init_field, rs
+
+
+HZ = 15
+TICKS = 120 // HZ
+RADIUS = 170
+MAX_SPEED = 20
+HOLD_TICKS = 120
+CHANGE_FRAME = 12  # 0.8 seconds, before even the shortest course could be passed
+BANDS = {"straight": (0, 25), "turn": (25, 105), "reverse": (105, 180)}
+# Shortest approach, longest approach, speed cap, side-slip cap, yaw rate cap.
+PROGRESSION = {2: (550, 4200, 1800, 350, 1.25),
+               3: (350, 4600, 2150, 650, 2.75),
+               4: (220, 5100, 2300, 1000, 4.5)}
+
+
+def _axis(rng, half, offset):
+    """Place both ends on the flat part of the field with room to turn."""
+    return rng.uniform(-half - min(0, offset), half - max(0, offset))
+
+
+def _deadline(length, offset):
+    return ceil(HZ * (length / 1150 + 2.6 + abs(offset) / 2))
+
+
+def _cutoffs(deadlines, count):
+    if deadlines is None:
+        return [None] * count
+    times = np.asarray(deadlines)
+    if (times.shape != (count,) or times.dtype.kind not in "fiu"
+            or not np.isfinite(times).all() or (times < 1 / HZ).any()):
+        raise ValueError("Supply one finite deadline in seconds per car, at least one frame")
+    # Resolve to the last attainable frame at or before the issued time.
+    # Compare in seconds so passing a recorded duration back tests it exactly.
+    cutoffs = []
+    for t in times.tolist():
+        frame = round(t * HZ)
+        cutoffs.append(frame - int(frame / HZ > t))
+    return cutoffs
+
+
+def _momentum(rng, group, level, fast):
+    # Beyond level four only scoring tightens. The physical limits stay put.
+    level = min(level, 4)
+    shortest, longest, top, slip, spin = PROGRESSION[level]
+    # Keep room for a turn or for braking on fast starts. Very short starts
+    # stress fine control without requiring a physically impossible stop.
+    minimum = max(shortest, 420 if fast else 0, 650 if group != "straight" else 0)
+    length = rng.uniform(minimum, 900) if rng.random() < .25 else rng.uniform(900, longest)
+    cap = min(2300 if fast else top, sqrt(6000 * (length - 120)))
+    mix = rng.random()
+    backward = not fast and mix < .05 * level
+    if backward:
+        cap = min(cap, 1200)
+    low = 1200 if fast else 0
+    if level == 4 and mix > .65:
+        low = min(2125, cap * .95)
+    # Sample speed magnitude first. Adding lateral motion must not give the
+    # car free extra speed or reduce a fast exam below its longitudinal band.
+    speed = rng.uniform(low, cap)
+    limit = min(slip, speed * .65, sqrt(max(0., speed**2 - 1200**2)) if fast else speed)
+    lateral = rng.uniform(-limit, limit)
+    forward = sqrt(max(0., speed**2 - lateral**2))
+    return length, -forward if backward else forward, lateral, rng.uniform(-spin, spin)
+
+
+def _shift(rng, target, bearing):
+    # Independent of car behavior. Bend the lateral change slightly near a
+    # boundary so even the alternate destination stays on the open floor.
+    side = rng.choice((-1, 1))
+    distance = rng.uniform(1450, 1850)
+    for angle in (90, 75, 105, 60, 120, 45, 135):
+        for sign in (side, -side):
+            turn = bearing + sign * radians(angle)
+            x = target[0] + distance * cos(turn)
+            y = target[1] + distance * sin(turn)
+            if abs(x) <= 3150 and abs(y) <= 4050:
+                return [x, y]
+    raise RuntimeError("Unable to place alternate driving target")
+
+
+class _Attempt:
+    def __init__(self, rng, group, config, fast, level, radius, max_speed):
+        self.group = group
+        self.radius = radius
+        self.max_speed = max_speed
+        if level == 1:
+            length = rng.uniform(900, 3900)
+        else:
+            length, forward, lateral, spin = _momentum(rng, group, level, fast)
+        bearing = rng.uniform(-pi, pi)
+        offset = radians(rng.uniform(*BANDS[group])) * rng.choice((-1, 1))
+        yaw = bearing - offset
+        if level == 1:
+            # Preserve the first lesson's RNG stream and checkpoint exams.
+            forward = rng.uniform(1200, 2300) if fast else rng.uniform(0, 1200)
+            lateral = spin = 0
+        dx, dy = length * cos(bearing), length * sin(bearing)
+        x, y = _axis(rng, 2700, dx), _axis(rng, 3650, dy)
+        self.bearing = bearing
+        self.target = [x + dx, y + dy]
+        self.targets = [[0, *self.target]]
+        self.next_target = 1
+        self.deadline = _deadline(length, offset)
+        self.hold = None
+        self.passed = False
+
+        self.arena = rs.Arena(rs.GameMode.SOCCAR, config=config)
+        self.arena.set_car_ball_collision(False)
+        self.arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 4700, rs.RLConst.BALL_REST_Z)))
+        self.car = self.arena.add_car(rs.Team.BLUE)
+        self.car.set_state(rs.CarState(
+            pos=rs.Vec(x, y, 17),
+            vel=rs.Vec(forward * cos(yaw) - lateral * sin(yaw),
+                       forward * sin(yaw) + lateral * cos(yaw), 0),
+            ang_vel=rs.Vec(0, 0, spin),
+            rot_mat=rs.Angle(yaw=yaw).as_rot_mat(), is_on_ground=True,
+            wheels_with_contact=(True,) * 4, boost=0))
+        self.controls = rs.CarControls()
+
+    def schedule(self, rng, level, redirects, cutoff):
+        self.timed = cutoff is not None
+        if self.timed:
+            self.deadline = cutoff
+        frame, origin, bearing = 0, self.target, self.bearing
+        for i in range(redirects):
+            frame += CHANGE_FRAME if level == 1 and i == 0 else rng.randint(7, 20)
+            next_point = _shift(rng, origin, bearing)
+            self.targets.append([frame, *next_point])
+            bearing = atan2(next_point[1] - origin[1], next_point[0] - origin[0])
+            origin = next_point
+
+    def redirect(self, step):
+        self.target = self.targets[self.next_target][1:]
+        self.next_target += 1
+        self.hold = None
+        if self.timed:
+            return
+        state = self.car.get_state()
+        dx, dy = self.target[0] - state.pos.x, self.target[1] - state.pos.y
+        offset = atan2(dy, dx) - state.rot_mat.as_angle().yaw
+        self.deadline = step + _deadline(hypot(dx, dy), atan2(sin(offset), cos(offset)))
+
+    def qualifies(self, state):
+        x, y, z = state.pos.as_tuple()
+        return (state.is_on_ground and z < 50
+                and hypot(self.target[0] - x, self.target[1] - y) <= self.radius
+                and hypot(*state.vel.as_tuple()) <= self.max_speed)
+
+    def verify_hold(self):
+        # Between decisions even one invalid tick breaks the continuous hold.
+        for tick in range(TICKS):
+            self.arena.step(1)
+            if not self.qualifies(self.car.get_state()):
+                self.hold = None
+                if tick + 1 < TICKS:
+                    self.arena.step(TICKS - tick - 1)
+                return
+        self.hold += TICKS
+        self.passed = self.hold >= HOLD_TICKS
+
+    def observe(self, row, frames):
+        state = self.car.get_state()
+        x, y, _ = state.pos.as_tuple()
+        vx, vy, vz = state.vel.as_tuple()
+        yaw = state.rot_mat.as_angle().yaw
+        c, s = cos(yaw), sin(yaw)
+        dx, dy = self.target[0] - x, self.target[1] - y
+        row[:] = (dx*c + dy*s, dy*c - dx*s, vx*c + vy*s, vy*c - vx*s, state.ang_vel.z)
+        if self.next_target == len(self.targets) and self.hold is None and self.qualifies(state):
+            self.hold = 0
+        if frames is not None:
+            frames.append([x, y, yaw, self.controls.throttle, self.controls.steer, hypot(vx, vy, vz)])
+
+
+def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray], *,
+              collect=False, retarget=False, fast=False, level: int = 1, radius: float = RADIUS,
+              redirects: int | None = None, deadlines: np.ndarray | None = None,
+              max_speed: float = MAX_SPEED) -> dict:
+    """Run a balanced seeded exam, or collect the learner's own practice states.
+
+    The policy sees a fixed (count, 5) float32 array of body-frame target XY,
+    velocity XY and yaw rate, and supplies throttle and steer in [-1, 1].
+    Finished rows are ignored. The trace includes spawn, then one frame per
+    decision with the inputs that led to each frame. Optional transfer tests
+    introduce up to two preplanned target changes. Only the final stop counts.
+    Every physics tick of the hold must satisfy both radius and max_speed.
+    Absolute deadlines in seconds from spawn override all default deadlines.
+    Durations include the hold in seconds (infinity on failure). Errors are
+    the final ground distances from the target, including misses.
+    """
+    if type(count) is not int or count < 1:
+        raise ValueError("Driving requires at least one attempt")
+    if type(level) is not int or not 1 <= level <= 7:
+        raise ValueError("Driving level must be between 1 and 7")
+    if not isinstance(radius, Real) or isinstance(radius, bool) or not isfinite(radius) or radius <= 0:
+        raise ValueError("Target radius must be positive and finite")
+    if (not isinstance(max_speed, Real) or isinstance(max_speed, bool)
+            or not isfinite(max_speed) or max_speed <= 0):
+        raise ValueError("Hold speed must be positive and finite")
+    if redirects is None:
+        redirects = int(bool(retarget))
+    if type(redirects) is not int or not 0 <= redirects <= 2:
+        raise ValueError("Use zero, one or two target changes")
+    cutoffs = _cutoffs(deadlines, count)
+    _init_field()
+    rng = Random(seed)
+    groups = {name: [0, 0] for name in BANDS}
+    labels = list(BANDS) * (count // len(BANDS)) + rng.sample(list(BANDS), count % len(BANDS))
+    rng.shuffle(labels)
+    sample = rng.randrange(count)
+    # One car per field needs no large custom collision grid. Fresh fields
+    # keep suspension impulses and wheel contacts independent across exams.
+    config = rs.ArenaConfig(use_custom_broadphase=False)
+    attempts = [_Attempt(rng, name, config, fast, level, radius, max_speed) for name in labels]
+    # A failed early deadline or a different policy must never shift RNG
+    # draws for other cars. Generate every change before asking for controls.
+    for run, cutoff in zip(attempts, cutoffs):
+        run.schedule(rng, level, redirects, cutoff)
+    observation = np.empty((count, 5), dtype=np.float32)
+    durations = np.full(count, np.inf)
+    errors = np.empty(count)
+    states, owners, frames = [], [], []
+    active = list(range(count))
+    for i, run in enumerate(attempts):
+        run.observe(observation[i], frames if i == sample else None)
+    step = 0
+    while active:
+        step += 1
+        if collect:
+            states.append(observation[active])
+            owners.append(np.asarray(active, dtype=np.int32))
+        actions = np.asarray(policy(observation), dtype=np.float32)
+        if actions.shape != (count, 2) or not np.isfinite(actions).all():
+            raise ValueError("Expected one finite throttle and steer pair per driving attempt")
+        actions = np.clip(actions, -1, 1).tolist()
+        advancing = []
+        for i in active:
+            run = attempts[i]
+            run.controls.throttle, run.controls.steer = actions[i]
+            run.car.set_controls(run.controls)
+            if run.hold is None:
+                advancing.append(run.arena)
+            else:
+                run.verify_hold()
+        if advancing:
+            rs.Arena.multi_step(advancing, TICKS)
+        continuing = []
+        for i in active:
+            run = attempts[i]
+            if run.next_target < len(run.targets) and step == run.targets[run.next_target][0]:
+                run.redirect(step)
+            run.observe(observation[i], frames if i == sample else None)
+            if run.passed or step >= run.deadline:
+                if run.next_target < len(run.targets):
+                    pos = run.car.get_state().pos
+                    _, x, y = run.targets[-1]
+                    errors[i] = hypot(x - pos.x, y - pos.y)
+                else:
+                    errors[i] = hypot(*observation[i, :2])
+                if run.passed:
+                    durations[i] = step / HZ
+            else:
+                continuing.append(i)
+        active = continuing
+    for run in attempts:
+        groups[run.group][0] += int(run.passed)
+        groups[run.group][1] += 1
+    example = attempts[sample]
+    trace = {"target": example.targets[-1][1:], "targets": example.targets,
+             "frames": frames, "passed": example.passed}
+    if redirects:
+        trace.update(initialTarget=example.targets[0][1:], retargetFrame=example.targets[1][0])
+    return {
+        "passed": sum(run.passed for run in attempts), "total": count, "groups": groups,
+        "trace": trace, "durations": durations, "errors": errors,
+        "radius": radius, "owners": np.concatenate(owners) if collect else None,
+        "states": np.concatenate(states) if collect else None,
+    }

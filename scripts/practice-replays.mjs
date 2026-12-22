@@ -153,6 +153,12 @@ async function main() {
     console.log(running ? v.stop ? "Stop requested" : "Replay learner running" : "Replay learner stopped");
     return;
   }
+  const academy = () => fs.existsSync(path.join(root, "academy", "enabled"));
+  if (academy()) {
+    console.error("Replay training is paused. Use Start Norm Practice to run the Academy.");
+    process.exitCode = 1;
+    return;
+  }
   if (!v["bot-home"]) throw Error("Missing bot folder.");
   fs.mkdirSync(root, { recursive: true });
   if (previous) fs.rmSync(lock);
@@ -165,7 +171,7 @@ async function main() {
       save(continuous, process.pid);
     } else fs.rmSync(continuous, { force: true });
     const home = path.resolve(v["bot-home"]);
-    const stopped = () => fs.existsSync(stop);
+    const stopped = () => fs.existsSync(stop) || academy();
     await runLearner({ watch: v.watch, train: v.train, stopped,
       neural: v.train && neuralTrainer(practiceDir, spawn, Boolean(v.watch)),
       collect: sceneRefresh(home, root) });
