@@ -113,11 +113,30 @@ class SteeringTests(unittest.TestCase):
             states[0, V2_WIDTH+26] = -.4
             guide.for_attempt(args, pilot, dict(miss, success=True))
             self.assertFalse(replay.called)
-            self.assertEqual(guide.for_attempt(args, pilot, miss), dict(good, proposals=1))
+            self.assertEqual(guide.for_attempt(args, pilot, miss), dict(good, proposals=1, earlierBoost=True))
             good["error"] = 2.01
-            self.assertEqual(guide.for_attempt(args, pilot, miss), {"proposals": 2})
+            self.assertEqual(guide.for_attempt(args, pilot, miss), {"proposals": 3})
             self.assertEqual(original.call_count, 3)
             self.assertFalse(miss["success"])
+
+    def test_wide_approach_gets_a_later_burn_only_after_first_line_fails(self):
+        states = np.zeros((2, INPUTS), np.float32)
+        states[:, [34, 35, V2_WIDTH+26]] = [1., 1., -.4]
+        states[:, LEGACY_WIDTH] = [.44, .32]
+        pilot = lambda x: torch.zeros((len(x), 8, 3))
+        actions = []
+
+        def try_line(*args):
+            actions.append(args[-1](states)[:, 6].tolist())
+            return dict(success=True, error=.3 if not actions[-1][0] else 2.1, progress=1.,
+                        seconds=1.3, stability=.75, efficiency=.8)
+
+        with patch("academy_mechanics.episode", side_effect=try_line):
+            row = Instruction(7, 2., 2).for_attempt(("car_control", 2, 22, .96), pilot,
+                                                  dict(states=states, success=False))
+        self.assertEqual(actions, [[1, 1], [0, 1]])
+        self.assertTrue(row["earlierBoost"])
+        self.assertEqual(row["proposals"], 2)
 
     def test_fractional_steering_target_and_mask_are_preserved_in_loss(self):
         class Policy(torch.nn.Module):

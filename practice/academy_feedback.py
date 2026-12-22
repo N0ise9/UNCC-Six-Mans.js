@@ -105,9 +105,12 @@ class PracticeMemory:
     def __init__(self, focus=None):
         self.recent = deque(maxlen=48)
         self.history = deque(maxlen=30)
+        self.races = deque(maxlen=8)
         self.focus = focus
 
     def examples(self, skill, stage, trials, retries, demos):
+        self.races = deque(((age+1, error, hint) for age, error, hint in self.races
+                            if age < 15 and error <= stage["practiceRadius"]), maxlen=8)
         result, original, original_ok = _measure(skill, stage, trials)
         _, changed, retry_ok = _measure(skill, stage, retries)
         report, instructor, eligible = _measure(skill, stage, demos)
@@ -137,6 +140,12 @@ class PracticeMemory:
                 # as another verified play.
                 if row is second and repair > .0001:
                     corrections.append(_correction(first, second, repair))
+                elif row is demo and demo.get("earlierBoost") and not first["success"] and repair > .0001:
+                    # Only teach the first differing input at an identical
+                    # observation. The rest of the new trajectory has diverged.
+                    hint = _correction(first, demo, repair)
+                    if hint and hint[0]["actions"][0, 6] == 1:
+                        self.races.append((0, demo["error"], hint))
             else:
                 delta = improvement(first, second, skill, stage, self.focus)
                 hint = _correction(first, second, delta) if delta else None
@@ -149,6 +158,10 @@ class PracticeMemory:
         examples = verified + [c for c in corrections if c is not None]
         if examples:
             examples.extend((r, .25*w) for r, w in self.recent)
+        if verified:
+            # A boost decision gets diluted among ~20 frames and eight controls.
+            # Rehearse briefly alongside fresh wins, never as stand-alone evidence.
+            examples.extend((r, w * .9**age) for age, _, (r, w) in self.races)
         self.recent.extend(verified)
         while sum(len(r["states"]) for r, _ in self.recent) > 8192:
             self.recent.popleft()

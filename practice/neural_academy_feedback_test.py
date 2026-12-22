@@ -71,6 +71,40 @@ class FeedbackTests(unittest.TestCase):
         self.assertFalse(examples)
         self.assertEqual(steps, 0)
 
+    def test_race_rehearsal_is_short_lived_and_teaches_only_the_verified_boost_input(self):
+        memory = PracticeMemory()
+        skill = curriculum("car_control")
+        first = trial(success=False, progress=.4)
+        first["actions"][1, 6] = 0
+        repair = trial(earlierBoost=True)
+        repair["actions"][2, 1] = 2  # later steering isn't a matched decision
+        *_, examples, steps, stats = memory.examples(skill, self.stage, [first], [first], [repair])
+        self.assertEqual((len(memory.races), len(examples), stats["verified"], steps), (1, 2, 1, 2))
+        hint, weight = examples[-1]
+        np.testing.assert_array_equal(hint["actions"], [[-100]*6+[1,-100]])
+        self.assertTrue(0 < weight <= .0125)
+        *_, examples, steps, _ = memory.examples(skill, self.stage, [first], [first], [first])
+        self.assertEqual((examples, steps), ([], 0))
+        for _ in range(15):
+            memory.examples(skill, self.stage, [trial()], [trial()], [first])
+        self.assertFalse(memory.races)
+
+    def test_unverified_or_unmatched_boost_is_never_rehearsed(self):
+        skill = curriculum("car_control")
+        first = trial(success=False, progress=.4)
+        first["actions"][1, 6] = 0
+        for case in ("late", "different state", "two changes", "ordinary demo"):
+            memory = PracticeMemory()
+            demo = trial(earlierBoost=case != "ordinary demo")
+            if case == "late":
+                demo["seconds"] = skill.deadline+.01
+            if case == "different state":
+                demo["states"][1, 0] = 0
+            if case == "two changes":
+                demo["actions"][1, 1] = 2
+            memory.examples(skill, self.stage, [first], [first], [demo])
+            self.assertFalse(memory.races, case)
+
     def test_sparse_refinement_teaches_only_a_proven_change_and_never_grants_credit(self):
         better = trial(success=False, progress=.5)
         better["actions"][1, 2] = 0

@@ -216,23 +216,27 @@ class Instruction:
         if (args[0] != "car_control" or actor is None or self.refine or original["success"]
                 or original["states"][0, V2_WIDTH + 26] > -.16):
             return self.demonstrate(args)
-        pilot = controls(actor)
-
-        def earlier(states):
-            actions = pilot(states)
-            # Only try accelerating when grounded, facing into the approach
-            # and still carrying boost. The resulting turn may be too wide.
-            facing = np.abs(states[:, LEGACY_WIDTH]) < .48
-            actions[facing & (states[:, 35] > 0) & (states[:, 34] > 0), 6] = 1
-            return actions
-
-        candidate = episode(*args, earlier)
         state = dict(level=self.level, practiceRadius=self.radius)
-        if measures(curriculum(args[0]), state, [candidate])[0]["passed"]:
-            candidate["proposals"] = 1
-            return candidate
+        skill = curriculum(args[0])
+        # Direct bearing is in half-turns. If accelerating immediately makes
+        # the arc too wide, let the wheels turn farther before adding boost.
+        for attempts, limit in enumerate((.48, .40), 1):
+            pilot = controls(actor)
+
+            def earlier(states, pilot=pilot, limit=limit):
+                actions = pilot(states)
+                facing = np.abs(states[:, LEGACY_WIDTH]) < limit
+                actions[facing & (states[:, 35] > 0) & (states[:, 34] > 0), 6] = 1
+                return actions
+
+            candidate = episode(*args, earlier)
+            if measures(skill, state, [candidate])[0]["passed"]:
+                candidate["proposals"] = attempts
+                if self.capture is None or args[2] >> CASE_BITS == self.capture[0]:
+                    candidate["earlierBoost"] = True
+                return candidate
         demo = self.demonstrate(args)
-        demo["proposals"] += 1
+        demo["proposals"] += attempts
         return demo
 
 
