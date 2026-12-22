@@ -166,6 +166,28 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiStart:enabled{background:#194339;border-color:#36856d;color:var(--mint)}
 #aiStop:enabled{background:#322a26;border-color:#75553b;color:var(--amber)}
 #aiTrainingButtons button:enabled:hover{border-color:currentColor}
+#academyHeading .inline{gap:4px 14px}
+#lessonLevel{display:inline-block;border:1px solid #4b81a8;background:#173550;color:#c8e7ff;border-radius:8px;padding:5px 11px;font-size:16px;font-weight:700;white-space:nowrap}
+#lessonSummary{display:flex;gap:3px 12px;align-items:baseline;flex-wrap:wrap;margin-top:4px}
+#lessonName{font-weight:650;color:var(--blue);font-size:18px;letter-spacing:-.015em}
+#lessonNow{color:var(--muted);font-size:14px}
+#lessonPath{padding:4px 0 0;margin:20px 0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);list-style:none}
+#lessonPath li{position:relative;display:flex;flex-direction:column;align-items:center;gap:9px;min-width:0;text-align:center;color:var(--muted);font-size:13px;line-height:1.3}
+#lessonPath li+li:before{content:"";position:absolute;right:calc(50% + 21px);top:15px;width:calc(100% - 42px);height:2px;background:var(--line)}
+#lessonPath li[data-state=cleared]+li:before{background:#387769}
+#lessonPath .levelMark{box-sizing:border-box;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;border:1px solid #486077;background:var(--panel);font-size:15px;font-weight:700}
+#lessonPath .levelLabel{padding:0 4px;text-wrap:balance;overflow-wrap:anywhere}
+#lessonPath [data-state=cleared] .levelMark{background:#16382f;border-color:#397b6c;color:var(--mint);font-size:17px}
+#lessonPath [aria-current]{font-weight:700;color:var(--blue)}
+#lessonPath [aria-current] .levelMark{color:#071c30;background:var(--blue);border-color:var(--blue);box-shadow:0 0 0 4px #20415d}
+@media(max-width:760px){
+  #lessonPath .levelLabel{display:none}
+  #lessonPath{margin:14px 0}
+  #lessonPath .levelMark{width:min(28px,6vw);height:min(28px,6vw);font-size:13px}
+  #lessonPath [data-state=cleared] .levelMark{font-size:14px}
+  #lessonPath li+li:before{top:min(13px,3vw);right:calc(50% + min(18px,4vw));width:calc(100% - min(36px,8vw))}
+  #lessonLevel{font-size:14px;padding:4px 8px}
+}
 #academy{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:16px;overflow-wrap:anywhere}
 #academy section{display:flex;flex-direction:column;gap:14px}
 #academy section>p{margin:0}
@@ -542,8 +564,8 @@ footer{margin:20px 3px;max-width:1030px}
       <p class="intro">Compare the car’s decisions with what followed and see which patterns held up in other matches.</p>
     </div>
     <div id="academyHeading" hidden>
-      <h1>Ground driving</h1>
-      <p class="intro">Skill 01 · Drive to the target and stop inside it using only steering, throttle and brakes.</p>
+      <div class="inline"><h1>Ground driving</h1><span id="lessonLevel"></span></div>
+      <p id="lessonSummary"><span id="lessonName"></span><span id="lessonNow"></span></p>
     </div>
   </div>
   <div class="right">
@@ -675,6 +697,7 @@ footer{margin:20px 3px;max-width:1030px}
     </div>
   </div>
   <div id="practice" hidden>
+    <ol id="lessonPath" aria-label="Ground driving levels" hidden></ol>
     <section id="aiControls" class="block row" aria-label="Local training">
       <div>
         <b id="aiTrainingState" role="status"></b>
@@ -687,9 +710,9 @@ footer{margin:20px 3px;max-width:1030px}
       </div>
     </section>
     <div id="academy" class="block" hidden>
-      <section id="academyLesson" aria-labelledby="lessonName">
+      <section id="academyLesson" aria-labelledby="lessonRequirements">
         <div class="row">
-          <div class="inline"><span class="tag blue" id="lessonLevel"></span><h2 id="lessonName"></h2></div>
+          <h2 id="lessonRequirements">Level requirements</h2>
           <b id="lessonTally" class="blue"></b>
         </div>
         <progress id="lessonProgress" aria-labelledby="lessonTally" hidden></progress>
@@ -706,18 +729,9 @@ footer{margin:20px 3px;max-width:1030px}
           </table>
         </details>
       </section>
-      <section id="graduation" hidden>
-        <div class="row"><h2>Graduation tests</h2><b class="tag" id="graduationTally"></b></div>
-        <p>After 100% qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every starting direction. The two-unit radius, hold, accuracy and timing limits still apply.</p>
-        <table aria-label="Results on unseen graduation batches">
-          <thead><tr><th>Batch</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
-          <tbody id="graduationRows"></tbody>
-        </table>
-        <p id="graduationStatus"></p>
-      </section>
       <section id="driveProgress">
         <div class="row">
-          <h2>Controlled stops</h2>
+          <h2>Current level results</h2>
           <span class="tag mint" id="driveGeneration"></span>
         </div>
         <div id="driveResult" class="row">
@@ -775,6 +789,15 @@ footer{margin:20px 3px;max-width:1030px}
           <tbody id="driveComparison"></tbody>
         </table>
         <p>Time is the median including the hold. Error measures distance from center. <span id="driveTailNote">P95 shows how close 95% of successful stops were. </span>Only successful stops count toward time and error. Norm drives the tests alone.</p>
+      </section>
+      <section id="graduation" hidden>
+        <div class="row"><h2>Graduation tests</h2><b class="tag" id="graduationTally"></b></div>
+        <p>After 100% qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every starting direction. The two-unit radius, hold, accuracy and timing limits still apply.</p>
+        <table aria-label="Results on unseen graduation batches">
+          <thead><tr><th>Batch</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
+          <tbody id="graduationRows"></tbody>
+        </table>
+        <p id="graduationStatus"></p>
       </section>
       <section id="driveCompute">
         <div class="row"><h2>Training workload</h2><span id="driveDevice" class="tag blue"></span></div>
@@ -2748,22 +2771,64 @@ footer{margin:20px 3px;max-width:1030px}
   // A saved certificate from before progressive levels counts as level one.
   const finishedLesson=a=>a?.phase==='mastered'&&!!a.curriculum&&a.curriculum.level===a.curriculum.levels&&
     (a.curriculum.overall!==1||(a.curriculum.graduation?.length===3&&a.curriculum.graduation.every(r=>r.qualified)));
+  function showLevelPath(a,finished){
+    const c=a.curriculum,path=$('lessonPath');
+    path.hidden=!c;
+    if(!c){
+      $('lessonNow').textContent='';
+      return;
+    }
+    const names=new Map((c.cleared??[]).map(row=>[row.level,row.name]));
+    const passed=finished||(a.phase==='mastered'&&c.level<c.levels);
+    const steps=Array.from({length:c.levels},(_,index)=>{
+      const n=index+1;
+      const done=finished||names.has(n)||(n===c.level&&passed);
+      const state=n===c.level&&!passed?'current':done?'cleared':'upcoming';
+      return {n,state,name:n===c.level?c.name:names.get(n)||'Level '+n};
+    });
+    const completed=steps.filter(step=>step.state==='cleared').length;
+    const phase=finished?'Complete':passed?'Level passed':a.phase==='error'?'Interrupted':
+      a.phase==='paused'?'Paused':!a.active?'Idle':a.phase==='exam'?'Testing':a.phase==='starting'?'Starting':'Training';
+    const score=a.current;
+    $('lessonNow').textContent=phase+' · '+completed+' of '+c.levels+' passed'+
+      (!passed&&score?.total?' · '+fmt(score.passed)+'/'+fmt(score.total)+' stops':'');
+    document.title=$('lessonLevel').textContent+' · '+c.name+' · Norm';
+    // Keep the same list in the accessibility tree while the score updates.
+    const revision=JSON.stringify(steps);
+    if(path.dataset.revision===revision)return;
+    path.dataset.revision=revision;
+    path.replaceChildren(...steps.map(({n,state,name})=>{
+      const item=el('li'),done=state==='cleared',current=state==='current';
+      item.dataset.state=state;
+      if(current)item.setAttribute('aria-current','step');
+      const label='Level '+n+(name==='Level '+n?'':' · '+name)+' · '+(done?'Passed':current?'Current':'Upcoming');
+      item.title=label;
+      item.setAttribute('aria-label',label);
+      const marker=el('span',done?'✓':n,'levelMark');
+      marker.setAttribute('aria-hidden','true');
+      item.append(marker,el('span',name,'levelLabel'));
+      return item;
+    }));
+  }
   function showLesson(a,strict){
     const c=a.curriculum,level=c?.level??1,levels=c?.levels;
     const successes=c?.successes??0,needed=c?.needed??0,remaining=Math.max(0,needed-successes);
     const passed=a.phase==='mastered',finished=finishedLesson(a);
-    $('lessonLevel').textContent='Level '+level+(levels?' of '+levels:'');
-    $('lessonName').textContent=c?.name||'Controlled stops';
+    const waiting=!c&&!a.current&&!passed;
+    $('lessonLevel').hidden=waiting;
+    $('lessonLevel').textContent=waiting?'':'Level '+level+(levels?' of '+levels:'');
+    $('lessonName').textContent=c?.name||(waiting?'Waiting for the first level report':'Controlled stops');
+    showLevelPath(a,finished);
     $('lessonDescription').textContent=c?.description||'Approach a target from three starting directions.';
     $('lessonStrict').hidden=!strict;
     $('lessonStrict').textContent=strict?'Final standard · 100% within '+fmt(c.radius,2)+
       ' units on this level. A single miss in development, any qualification exam or any earlier-level retest blocks graduation testing. Results cover only the tested starts.':'';
     const progress=$('lessonProgress');
-    progress.hidden=!needed;
+    progress.hidden=!remaining||passed;
     progress.max=needed||1;
     progress.value=Math.min(successes,needed);
     $('lessonTally').textContent=passed?(finished?'All levels passed':'Level passed'):
-      needed?(remaining?fmt(successes)+' / '+fmt(needed)+' practice stops':fmt(successes)+' practice stops · Exam limits reached'):'';
+      needed?(remaining?fmt(successes)+' / '+fmt(needed)+' practice stops':'Practicing at exam difficulty'):'';
     const limits=list('lessonLimits');
     limits.hidden=!c;
     if(c){
@@ -3067,6 +3132,7 @@ footer{margin:20px 3px;max-width:1030px}
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(previous&&!!ai?.academy!==!!previous.academy)switchView(ai);
     $('academy').hidden=!ai?.academy;
+    if(!ai?.academy)$('lessonPath').hidden=true;
     $('aiArchive').hidden=!!ai?.academy;
     showTrainingControls(ai);
     if(ai?.academy){

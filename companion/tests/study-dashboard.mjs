@@ -414,6 +414,7 @@ async function verify(firstVisit) {
     window.lesson = { skill: "Ground driving", active: false, phase: "paused" };
     byId("refresh").click();
     await until(() => visible("academy"), "No academy view");
+    check(!visible("lessonPath"), "A report without a curriculum invented training levels");
     check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
       !visible("studyTabs") && !visible("studyNav") && !visible("studyFooter") &&
       ![...document.querySelectorAll(".tabs a")].some(link => link.getClientRects().length),
@@ -479,6 +480,26 @@ async function verify(firstVisit) {
       successes: 900, needed: 1800, practiceRadius: 96.5, practiceAllowance: .675,
       cleared: records.slice(0, 2), retention: [],
     };
+    function checkLessonPath(cleared, currentLevel = null) {
+      const path = byId("lessonPath");
+      check(path?.matches("ol") && visible("lessonPath"), "Missing training level list");
+      const steps = path.querySelectorAll(":scope > li");
+      check(steps.length === curriculum.levels, "Wrong number of training levels");
+      check(visible("lessonLevel") && visible("lessonName") &&
+        byId("lessonLevel").textContent === "Level " + curriculum.level + " of " + curriculum.levels &&
+        byId("lessonName").textContent === curriculum.name, "Lesson heading out of sync with the curriculum");
+      for (const [index, step] of steps.entries()) {
+        const level = index + 1;
+        const state = level <= cleared ? "cleared" : level === currentLevel ? "current" : "upcoming";
+        check(step.getClientRects().length && step.dataset.state === state, "Expected level " + level + " to be " + state);
+        check(step.getAttribute("aria-current") === (level === currentLevel ? "step" : null),
+          "Incorrect current step marker on level " + level);
+        const name = level === curriculum.level ? curriculum.name : curriculum.cleared[index]?.name;
+        check(step.ariaLabel?.includes("Level " + level) && (!name || step.ariaLabel.includes(name)),
+          "Missing accessible label for level " + level);
+        if (name && innerWidth > 760) check(step.innerText.includes(name), "Missing level name " + name);
+      }
+    }
     Object.assign(window.lesson, {
       curriculum, active: true, phase: "learning", exams: [], history: [{ generation: 4, passed: 50, total: 60 }],
       trace: { ...window.lesson.trace, targets: [[0,100,0],[1,20,1300],[2,30,1800]] },
@@ -486,7 +507,8 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("lessonProgress"), "No progress on the harder level");
-    check(byId("lessonProgress").position === .5 && byId("lessonName").textContent === records[2].name &&
+    checkLessonPath(2, 3);
+    check(byId("lessonProgress").position === .5 &&
       byId("lessonLimits").textContent.includes((96.5).toLocaleString()) &&
       byId("driveExamRule").textContent.includes("twice") && byId("driveStopRule").textContent.includes("78") &&
       byId("driveEntry").textContent.includes("55") && byId("driveEntry").textContent.includes("8%") &&
@@ -506,6 +528,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("lessonGate").textContent.includes("fell short"), "A failed retention check was hidden");
+    checkLessonPath(2, 3);
     check(byId("lessonProgress").position === 1 && byId("lessonRecord").open &&
       byId("lessonRows").querySelector("td.amber") && byId("lessonRows").children.length === 2 &&
       !byId("aiStop").disabled, "Failed retention reported as final mastery");
@@ -519,6 +542,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("lessonLevel").textContent.includes("4 of 6"), "New levels did not appear");
+    checkLessonPath(4);
     check(!byId("aiStart").disabled && byId("lessonGate").textContent.includes("level 5"),
       "An old final certificate blocked narrower levels");
     Object.assign(records[3], { radius: 48, maxSpeed: 20, miss: 26, p95: 39 });
@@ -534,6 +558,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveTail"), "New error measurements are hidden");
+    checkLessonPath(4, 5);
     check(byId("driveRates").textContent.includes("98%") && byId("driveRates").textContent.includes("95%") &&
       byId("driveScore").classList.contains("amber") && byId("driveAngles").querySelector("dd.amber") &&
       byId("driveNext").textContent.includes("P95 error") && byId("driveComparison").querySelector("td:last-child.amber") &&
@@ -563,6 +588,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("driveMastery").textContent === "Mastered", "Final level did not finish the skill");
+    checkLessonPath(6);
     check(byId("driveStopRule").textContent.includes("at 2 units per second") &&
       byId("lessonRetention").textContent.includes("5 of 5") && byId("aiStart").disabled &&
       byId("aiStop").disabled && byId("driveNext").textContent.includes("177 of 180"), "Final certificate incomplete");
@@ -585,6 +611,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("lessonStrict"), "Final standard missing");
+    checkLessonPath(6, 7);
     check(byId("lessonStrict").textContent.includes("single miss") &&
       byId("lessonStrict").textContent.includes("2 units") && byId("lessonGate").textContent.includes("fell short") &&
       byId("driveRates").textContent.includes("100% overall and 100%") && byId("lessonRetention").textContent.includes("0 of 6"),
@@ -609,6 +636,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("graduationTally").textContent === "1 / 3 passed", "Missing qualified graduation batch");
+    checkLessonPath(6, 7);
     check(byId("graduationRows").querySelector("td.amber").textContent === "97%" &&
       byId("graduationRows").textContent.includes("High speed with two redirects") &&
       byId("driveMastery").textContent === "3 / 3 passed" && !byId("aiStop").disabled,
@@ -619,6 +647,7 @@ async function verify(firstVisit) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("graduationTally").textContent === "3 / 3 passed", "Final graduation result missing");
+    checkLessonPath(7);
     check(byId("aiStart").disabled && byId("aiStop").disabled && byId("driveMastery").textContent === "Mastered" &&
       byId("lessonGate").textContent.includes("graduation tests passed"), "Final graduation status missing");
     layout();
@@ -789,6 +818,8 @@ async function verify(firstVisit) {
         check(byId("aiQualityGrid").textContent.includes("Mechanics and retries"), "Missing desktop skill results");
       } else await trainingControls();
       layout();
+      // Chrome's outer window size can differ from the desktop viewport.
+      if (!firstVisit) await academyDashboard();
     } else if (location.hash === "#readiness") {
       check(innerWidth === 360, "Incorrect mobile viewport");
       check(auto.checked, "The auto-refresh preference was lost after reopening the file");
@@ -1191,6 +1222,7 @@ async function verify(firstVisit) {
       document.querySelector('a[href="#overview"]').click();
       await until(() => visible("overview"), "No return to overview");
       layout();
+      await academyDashboard();
     } else {
       check(!auto.checked && count() === 13, "The study should open with auto-refresh off");
       await pause(30500);
@@ -1406,7 +1438,6 @@ async function verify(firstVisit) {
       check(byId("aiTeams").textContent === "Self-play history", "Ordinary match inherited active copies");
       layout();
     }
-    if (innerWidth === 1160 || innerWidth === 360) await academyDashboard();
     document.body.dataset.result = "pass";
   } catch (error) {
     document.body.dataset.result = error.message;
