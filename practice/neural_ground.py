@@ -143,15 +143,15 @@ def reset(sim, size, slot, skill, rng, level):
     return _Ground(slot, skill, sim.frame(slot), side, level)
 
 
-def _track(frame):
+def _track(frame, lead=.35):
     """Match the ball's lateral drift and unwind the turn as the car catches up."""
     car = frame.me
-    miss = frame.ball[0] - car.pos[0] + .35 * (frame.velocity[0] - car.vel[0])
-    error = -car.direction * miss / max(100., .35 * abs(car.vel[1])) - .09 * car.angular[2]
+    miss = frame.ball[0] - car.pos[0] + lead * (frame.velocity[0] - car.vel[0])
+    error = -car.direction * miss / max(100., lead * abs(car.vel[1])) - .09 * car.angular[2]
     return int(error > .06) - int(error < -.06)
 
 
-def _controlled_turn(frame):
+def _controlled_turn(frame, variant=0):
     """Aim through a rolling ball and unwind the wheel before the first touch."""
     car = frame.me
     dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
@@ -161,59 +161,170 @@ def _controlled_turn(frame):
     closing = max(650., min(2300., speed + 300.) - (vx*dx + vy*dy) / gap)
     # Aim for the last decision before contact. The car and ball centers
     # are still separated at impact, and a full steering pulse lasts 1/15 s.
-    lead = max(0., gap - 198.) / closing
+    offset, damping, dead, release = ((198., .056, .03, 245.), (175., .065, .02, 260.),
+                                      (220., .05, .04, 235.))[variant]
+    lead = max(0., gap - offset) / closing
     bearing = atan2(dy + vy*lead, dx + vx*lead) - car.yaw
     angle = atan2(sin(bearing), cos(bearing))
-    turn = angle - .056 * car.angular[2]
-    steer = (int(turn > .03) - int(turn < -.03)) if gap > 245. else 0
+    turn = angle - damping * car.angular[2]
+    steer = (int(turn > dead) - int(turn < -dead)) if gap > release else 0
     return Controls(throttle=1., steer=steer, boost=abs(angle) < .36 and speed < 2300.)
 
 
-def demonstration(name, frame0, rng):
+def _flick(name, variant):
+    """Time the lift from actual hood contact and finish the turn in the air."""
+    contact = lift = None
+    turn = heading = 0.
+    dodge = {"flick": 4, "delayed_flick": 7, "flick_45": 7, "flick_90": 10}[name]
+    # Different balances change which part of the hood launches the ball.
+    target = (58 if name == "flick_90" else 54) + (0, -8, 5)[variant % 3]
+
+    def drive(frame):
+        nonlocal contact, lift, turn, heading
+        car = frame.me
+        if lift is None:
+            if frame.touched and contact is None:
+                contact = frame.time
+            x, y, z = (b - a for a, b in zip(car.pos, frame.ball))
+            vx, vy = (b - a for a, b in zip(car.vel[:2], frame.velocity))
+            gap = car.direction * (y + .25 * vy)
+            if contact is None or frame.time - contact < .2 - 1e-6 or gap < 0 or z > 150:
+                throttle = int(gap > target or (contact is None and z < 142))
+                return Controls(throttle=throttle, steer=_track(frame) if contact is None else 0)
+            lift, heading = frame.time, car.yaw
+            if name in ("flick_45", "flick_90"):
+                turn = car.direction * (1 if x + .2 * vx > 0 else -1)
+        tick = round((frame.time - lift) * 15)
+        yaw = -turn if tick == dodge else 0
+        if turn and tick < dodge:
+            remaining = (dodge - tick) / 15
+            desired = pi / 2 if name == "flick_90" else pi / 4
+            delta = car.yaw - heading
+            projected = atan2(sin(delta), cos(delta)) + remaining * car.angular[2]
+            if desired - turn * projected > .25 * remaining:
+                yaw = turn
+        return Controls(throttle=int(tick == 2), jump=tick < 3 or tick == dodge,
+                        boost=tick < (2 if variant % 3 == 1 else 3),
+                        pitch=(1 if name == "flick_90" else -1) if tick == dodge else 0,
+                        yaw=yaw)
+
+    return [drive] * 42
+
+
+def _cut_offset(name, frame):
+    """Estimate the horizontal offset for a shot into the unguarded lane."""
+    car = frame.me
+    defender = min((c for c in frame.others if c.team != car.team), key=lambda c: abs(c.pos[0]))
+    side = 1 if defender.pos[0] < 0 else -1
+    x, y = frame.ball[:2]
+    dx, dy = (x - car.pos[0]) * side, (y - car.pos[1]) * car.direction
+    drift = frame.velocity[0] * side
+    delta = car.yaw - car.direction * pi / 2
+    heading = atan2(sin(delta), cos(delta)) * car.direction * side
+    # Local linear estimates calibrated on independent simulated run-ups.
+    # Placement aims at a point on the goal line, direction at an angle.
+    if name == "placement":
+        offset = 20. - .10*x*side - .24*drift - .14*dx + .03*dy - 25*heading
+    else:
+        offset = 74. - .047*drift - .032*dx + .01*dy - 8*heading
+    return side * offset
+
+
+def demonstration(name, frame0, rng, *, variant=0):
     """Propose fixed actions or feedback controls. A separate simulation verifies them."""
     if name == "car_control":
-        return [_controlled_turn] * 42
-    if name in ("boost", "speed", "direction", "placement", "pathing", "save"):
-        speed = rng.choice((1270, 1370, 1450))
+        return [lambda frame: _controlled_turn(frame, variant)] * 42
+    if name in ("boost", "speed", "powerslide"):
+        lift = None
+        cruise = rng.choice((1270, 1370, 1450))
+
+        def accelerate(frame):
+            nonlocal lift
+            car = frame.me
+            dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
+            angle = atan2(dy, dx) - car.yaw
+            bearing = atan2(sin(angle), cos(angle))
+            turn = bearing - .09 * car.angular[2]
+            steer = int(turn > .075) - int(turn < -.075)
+            if not variant and name != "powerslide":
+                burn = car.boost >= 21 and hypot(*car.vel[:2]) < cruise if name == "boost" else abs(turn) < .36
+                return Controls(throttle=1., steer=steer, boost=burn)
+            if name == "boost":
+                # Wait for alignment, then spend one short burst. A pickup
+                # must not restart the burst near the point of contact.
+                burn = (abs(bearing) < (.14 if variant == 1 else .20)
+                        and .07 < frame.time < .45 and car.boost > 25)
+                return Controls(throttle=1., steer=steer, boost=burn)
+            if name == "powerslide":
+                # Initiate the slide, regain grip and steer through the exit
+                # toward the moving ball instead of coasting on a fixed arc.
+                if frame.time < .1:
+                    return Controls(throttle=-1., steer=1 if bearing > 0 else -1, handbrake=True)
+                return Controls(throttle=1., steer=_controlled_turn(frame).steer,
+                                boost=abs(bearing) < (1.15, .65, 1.4)[variant % 3])
+            # Short approaches can run out of space to reach supersonic.
+            # Use a forward dodge while there is room for the second jump.
+            if (lift is None and hypot(dx, dy) < (800 if variant == 1 else 900)
+                    and hypot(*car.vel[:2]) < 2100 and abs(bearing) < .2):
+                lift = frame.time
+            tick = round((frame.time - lift) * 15) if lift is not None else -1
+            return Controls(throttle=1., steer=steer, boost=True, jump=tick in (0, 2),
+                            pitch=-1 if tick == 2 else int(2 < tick <= 6))
+
+        return [accelerate] * 42
+    if name in ("direction", "placement", "pathing", "save"):
         # Aim slightly behind the moving ball. A shot needs a contact point
         # toward the unguarded side, a save needs the projected crossing.
-        if name in ("direction", "placement"):
-            defender = min((c for c in frame0.others if c.team != frame0.me.team),
-                           key=lambda c: abs(c.pos[0]))
-            side = 1 if defender.pos[0] < 0 else -1
+        shooting = name in ("direction", "placement")
+        cut = _cut_offset(name, frame0) + (0., -5., 5.)[variant % 3] if shooting else 0.
+        lift = None
 
         def approach(frame):
+            nonlocal lift
             car = frame.me
             if name == "placement" and frame.velocity[1] * car.direction > 600:
                 return Controls()
             dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
-            gap = hypot(dx, dy)
-            if name in ("direction", "placement"):
-                # Aim the nose through the chosen lane. Wider approaches
-                # need a cut across the ball rather than an extra turn.
-                dx -= side * (73 if name == "direction" else 25)
-                dy -= car.direction * 120
-            if name in ("pathing", "save"):
-                closing = max(1000, hypot(*car.vel[:2])) - car.direction * frame.velocity[1]
-                time = max(0., gap - 120) / max(300, closing)
-                dx += frame.velocity[0] * time
-                dy += frame.velocity[1] * time
-            error = atan2(dy, dx) - car.yaw - .09 * car.angular[2]
+            minimum = 1000. if name == "pathing" else 650.
+            closing = max(minimum, hypot(*car.vel[:2])) - car.direction * frame.velocity[1]
+            eta = max(0., hypot(dx, dy) - 130.) / max(300., closing)
+            dx += frame.velocity[0] * eta
+            dy += frame.velocity[1] * eta
+            if shooting:
+                dx -= cut
+                dy -= car.direction * 80
+            if name == "save":
+                # Intercept a fast incoming shot early enough to turn its
+                # momentum away from the net. Meet higher shots with a jump.
+                wing = 1 if dx + car.pos[0] > 0 else -1
+                dx -= wing * (15., -40., 40.)[variant % 3]
+                if (lift is None and hypot(dx, dy) < 550
+                        and frame.ball[2] > 125 and variant % 3 != 2):
+                    lift = frame.time
+            error = atan2(dy, dx) - car.yaw - (.056 if shooting else .09) * car.angular[2]
             angle = atan2(sin(error), cos(error))
-            steer = (1 if angle > 0 else -1) if abs(angle) > .075 else 0
-            burn = (car.boost >= 21 and hypot(*car.vel[:2]) < speed if name == "boost"
-                    else name != "save" and abs(angle) < .36)
-            return Controls(throttle=1, steer=steer, boost=burn)
+            dead = .03 if shooting else .075
+            steer = int(angle > dead) - int(angle < -dead)
+            tick = round((frame.time - lift) * 15) if lift is not None else -1
+            burn = abs(angle) < (.36 if shooting else (.6, .36, .8)[variant % 3])
+            return Controls(throttle=1, steer=steer, boost=burn, jump=tick in (0, 2),
+                            pitch=-1 if tick == 2 else 0)
 
         return [approach] * (60 if name == "placement" else 42)
     if name in ("control", "pacing"):
         # Slow down when closing too fast, then follow the resulting touch.
         closing = rng.uniform(320, 405)
+        touched = False
 
         def settle(frame):
+            nonlocal touched
+            touched |= frame.touched
             relative = (frame.me.vel[1] - frame.velocity[1]) * frame.me.direction
-            return Controls(throttle=-1 if relative > closing + 120 else int(relative < closing),
-                            steer=_track(frame))
+            # After catching up, try matching speed rather than continuing
+            # to accelerate into the ball on a second approach.
+            target = 0. if touched and variant else closing
+            return Controls(throttle=-1 if relative > closing + 120 else int(relative < target),
+                            steer=_track(frame, .25 if variant == 2 else .35))
 
         return [settle] * 40
     if name == "ground_dribble":
@@ -225,31 +336,11 @@ def demonstration(name, frame0, rng):
             gap = frame.ball[1] - frame.me.pos[1]
             drift = frame.velocity[1] - frame.me.vel[1]
             return Controls(throttle=int(frame.me.direction * (gap + .25 * drift) > target),
-                            steer=_track(frame))
+                            steer=_track(frame, (.35, .20, .14)[variant % 3]))
 
         return [balance] * 36
-    if name == "flick":
-        release = rng.choice((7, 8))
-        dodge = release + 4
-        return [Controls(throttle=int(i % 5 == 0), jump=release <= i < release + 3 or i == dodge,
-                         boost=release <= i < release + 3, pitch=-1 if i == dodge else 0) for i in range(20)]
-    if name in ("flick_45", "flick_90", "delayed_flick"):
-        # Settle the carry, then lift with the ball for three decisions.
-        # Yaw away from its lateral offset and dodge back through it.
-        side = 1 if frame0.ball[0] > frame0.me.pos[0] else -1
-        turn = side * frame0.me.direction if name != "delayed_flick" else 0
-        lift = 8
-        dodge = lift + (9 if name == "flick_90" else 7)
-        pitch = 1 if name == "flick_90" else -1
-        return [Controls(throttle=int(i % 5 == 0), jump=lift <= i < lift + 3 or i == dodge,
-                         boost=lift <= i < lift + 3, pitch=pitch if i == dodge else 0,
-                         yaw=turn if lift <= i < dodge else -turn if i == dodge else 0)
-                for i in range(dodge + 6)]
-    if name == "powerslide":
-        turn = 1 if cos(frame0.me.yaw) * frame0.me.direction > 0 else -1
-        release = rng.choice((6, 7, 7, 7, 8))
-        return [Controls(throttle=1, steer=turn if i < release else -turn if i < release + 3 else 0,
-                         handbrake=i < 12, boost=i >= release) for i in range(42)]
+    if name in FLICKS:
+        return _flick(name, variant)
     raise ValueError("Unknown ground demonstration")
 
 

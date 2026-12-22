@@ -124,9 +124,10 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn(os.getpid(), ids)
         actor = trainer.model.cpu().eval()
         cases = list(mechanics.cases("car_control", 68, 24, 1, None))
-        parallel = list(trainer.simulate(actor, cases, practice=True))
+        guide = mechanics.Instruction(1, 30., 2)
+        parallel = list(trainer.simulate(actor, cases, practice=guide))
         self.assertEqual(len(parallel), len(cases))
-        for actual, expected in zip(parallel, mechanics._simulate(actor, cases, True)):
+        for actual, expected in zip(parallel, mechanics._simulate(actor, cases, guide)):
             for attempt, reference in zip(actual, expected):
                 for key in reference:
                     np.testing.assert_array_equal(attempt[key], reference[key])

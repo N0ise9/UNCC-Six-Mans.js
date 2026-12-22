@@ -3,6 +3,7 @@ from dataclasses import replace
 from random import Random
 from unittest import TestCase
 
+from academy_episode import episode
 from arena import Controls
 from drill_audit import EXTENDED, probe
 from neural_drills import Attempt
@@ -82,6 +83,36 @@ class GroundTests(TestCase):
             self.assertLess(ground.hypot(*after.me.vel[:2]), 2150)
             self.assertGreater(after.velocity[1] * before.me.direction, 2400)
 
+    def test_slide_exits_under_control_on_varied_approaches(self):
+        for seed in range(24, 30):
+            row = episode("powerslide", seed % 3 + 1, seed, .5)
+            self.assertTrue(row["success"])
+            self.assertLess(row["error"], 4.)
+            self.assertGreaterEqual(sum(row["actions"][:, 7]), 2)
+            self.assertFalse(row["actions"][-1, 7])
+            self.assertGreater(row["stability"], .5)
+
+    def test_short_run_up_can_use_a_dodge_and_boost_can_wait_for_alignment(self):
+        for seed in range(25, 28):
+            speed = episode("speed", seed % 3 + 1, seed, .05, variant=1)
+            self.assertTrue(speed["success"])
+            self.assertLess(speed["error"], 2.)
+            self.assertEqual(sum(speed["actions"][:, 5]), 2)
+            boost = episode("boost", seed % 3 + 1, seed, .5, variant=1)
+            self.assertTrue(boost["success"])
+            self.assertFalse(boost["actions"][0, 6])
+            self.assertTrue(any(boost["actions"][:, 6]))
+            self.assertLess(boost["error"], 2.)
+
+    def test_flick_lift_follows_the_catch_instead_of_a_fixed_clock(self):
+        for name in ground.FLICKS:
+            rows = [episode(name, seed % 3 + 1, seed, .5) for seed in range(24, 30)]
+            self.assertTrue(any(row["success"] and row["error"] < 2. for row in rows), name)
+            lifts = {int(row["actions"][:, 5].argmax()) for row in rows if row["success"]}
+            self.assertGreater(min(lifts), 8)
+            if name == "flick_45":
+                self.assertGreater(len(lifts), 1)
+
     def test_plain_flick_is_not_a_delayed_or_angled_one(self):
         for variant in ground.FLICKS[1:]:
             for n in (0, 2, 3):
@@ -99,6 +130,8 @@ class GroundTests(TestCase):
                     before = sim.neural_frame(slot)
                     progress = False
                     for guide in ground.demonstration(name, before, rng):
+                        if callable(guide):
+                            guide = guide(before)
                         action = commands(labels({k: getattr(guide, k) for k in CHANNELS}))
                         pair = [Controls(), Controls()]
                         pair[slot] = action

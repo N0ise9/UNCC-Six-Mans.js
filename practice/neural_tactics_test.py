@@ -84,6 +84,29 @@ class TacticalTests(unittest.TestCase):
                     self.assertTrue(result.success)
                     self.assertTrue(sim.frame((slot + 2) % (2 * size)).touched)
 
+    def test_academy_proposals_survive_live_partners_and_quantized_controls(self):
+        from academy_episode import episode
+        for skill, minimum in (("joint_pass", 5), ("pass_play", 2), ("air_bump", 2)):
+            with self.subTest(skill=skill):
+                rows = [episode(skill, 2 + seed % 2 if skill == "joint_pass" else 1 + seed % 3,
+                                seed, .18) for seed in range(35, 44)]
+                # A release, aerial shot or receiver touch alone earns no win.
+                self.assertGreaterEqual(sum(r["success"] and r["error"] <= 15. for r in rows), minimum)
+
+    def test_fake_challenge_returns_the_heavy_touch_after_retreating(self):
+        from academy_episode import episode
+        rows = [episode("fake_challenge", seed % 3 + 1, seed, .85) for seed in range(35, 41)]
+        self.assertTrue(all(r["success"] and r["error"] < 4. for r in rows))
+
+    def test_tactical_alternates_correct_the_pickup_or_clearance_line(self):
+        from academy_episode import episode
+        for skill in ("small_pads", "boost_steal", "low_boost_save", "corner_clear"):
+            with self.subTest(skill=skill):
+                rows = [episode(skill, 2, 3, .8, variant=i) for i in range(3)]
+                self.assertTrue(rows[0]["success"])
+                corrected = [row for row in rows[1:] if row["success"]]
+                self.assertTrue(any(r["error"] < rows[0]["error"] for r in corrected))
+
     def test_small_pad_route_starts_at_the_first_pad_in_both_directions(self):
         for slot in (0, 1):
             sim = Simulation(7)

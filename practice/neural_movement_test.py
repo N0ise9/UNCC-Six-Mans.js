@@ -21,6 +21,8 @@ class MovementTests(unittest.TestCase):
         commands = [Controls()] * (2 * size)
         paid, successes = 0., 0
         for i, cmd in enumerate(plan):
+            if callable(cmd):
+                cmd = cmd(before)
             commands[slot] = change(i, cmd) if change else cmd
             done = sim.step_neural(*commands)
             after = sim.neural_frame(slot)
@@ -57,6 +59,16 @@ class MovementTests(unittest.TestCase):
                 for level in (0., 1.):
                     self.assertFalse(self.run_drive(sim, name, slot, slot, level,
                                                      lambda i, c: Controls(boost=bool(slot % 2))))
+
+    def test_instructor_handles_varied_entries_without_lucky_timing(self):
+        sim = Simulation(21)
+        for name in SKILLS:
+            with self.subTest(skill=name):
+                successes = 0
+                for seed in range(16):
+                    sim.fresh_cars()
+                    successes += self.run_drive(sim, name, seed % 2, seed, level=.5)
+                self.assertGreaterEqual(successes, 14)
 
     def test_omit_or_mistime_the_key_input(self):
         sim = Simulation(4)

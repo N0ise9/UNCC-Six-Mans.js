@@ -8,10 +8,10 @@ from simulation import Simulation
 
 
 class AttackTests(unittest.TestCase):
-    def run_play(self, sim, slot, name, change=None, *, seed=1):
+    def run_play(self, sim, slot, name, change=None, *, seed=1, level=0.):
         sim.fresh_cars()
         n = len(sim._cars)
-        task = reset(sim, n // 2, slot, name, Random(seed), 0.)
+        task = reset(sim, n // 2, slot, name, Random(seed), level)
         before = sim.neural_frame(slot)
         moves = demonstration(name, before, Random(1))
         self.assertLessEqual(len(moves), 90)
@@ -118,6 +118,11 @@ class AttackTests(unittest.TestCase):
             won, _, paid, _ = self.run_play(sim, 0, "catch", lambda *_: Controls(handbrake=True), seed=seed)
             self.assertFalse(won)
             self.assertEqual(paid, 0.)
+
+    def test_crossing_catches_match_lateral_speed_on_varied_drops(self):
+        sim = Simulation(101)
+        wins = [self.run_play(sim, seed % 2, "catch", seed=seed, level=.4)[0] for seed in range(16)]
+        self.assertGreaterEqual(sum(wins), 12)
 
     def test_random_starts_and_invalid_requests(self):
         sim = Simulation(101, 3)

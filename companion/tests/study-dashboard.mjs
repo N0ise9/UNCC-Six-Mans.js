@@ -791,10 +791,14 @@ async function verify(firstVisit, skills) {
     check(visible("driveResources") && workerStats()[0] === "—" && workerStats()[1] === "8 / 8",
       "Mechanics exam invented practice participation or lost evaluation counts");
     Object.assign(window.lesson, { phase: "learning", resources,
+      guidance: { level: 7, generation: 21, starts: 120, passed: 81, rescued: 14, verified: 88, stalled: true },
       throughput: { ...window.lesson.throughput, kind: "mechanics", workers: 8 } });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveSpeed"), "Missing mechanics throughput");
+    check(visible("driveGuidance") && byId("driveGuidance").textContent.includes("No new best") &&
+      byId("driveGuidance").textContent.includes("14 after") && byId("driveGuidance").textContent.includes("88 starts"),
+      "Practice feedback mixed up instructor alternatives and verified starts");
     check(workerStats()[0] === "8 / 8" && byId("driveSpeedNote").textContent.includes("8 simulation workers") &&
       !byId("driveSpeedNote").textContent.includes("proposes"), "Mechanics borrowed driving update rules");
     layout();

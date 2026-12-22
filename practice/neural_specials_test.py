@@ -55,6 +55,8 @@ class SpecialtyTests(unittest.TestCase):
                 task = reset(sim, 1, slot, name, rng, 0.)
                 before = sim.neural_frame(slot)
                 for i, proposed in enumerate(demonstration(name, before, rng)):
+                    if callable(proposed):
+                        proposed = proposed(before)
                     action = replace(proposed, yaw=-proposed.yaw, steer=-proposed.steer)
                     if mistake == "tap":
                         action = Controls(roll=int(i == 0), throttle=int(i == 0))
@@ -103,12 +105,79 @@ class SpecialtyTests(unittest.TestCase):
                 self.assertLess(drill.strike_at, after.time)
                 self.assertEqual(after.scores[slot % 2], 1)
 
+    def test_kuxir_alternates_score_from_both_walls_and_teams(self):
+        sim = Simulation(42)
+        finishes = set()
+        for seed in (0, 2, 15, 41):
+            slot = seed % 2
+            for variant in (1, 2):
+                sim.fresh_cars()
+                task = reset(sim, 1, slot, "kuxir", Random(seed), .1)
+                before = sim.neural_frame(slot)
+                right = before.me.pos[0] > 0
+                for action in demonstration("kuxir", before, Random(seed), variant=variant):
+                    commands = [Controls(), Controls()]
+                    commands[slot] = action
+                    done = sim.step_neural(*commands)
+                    after = sim.neural_frame(slot)
+                    _, won = task.step(sim, before, after, action, done)
+                    if won:
+                        self.assertLess(task.strike_at, after.time)
+                        self.assertEqual(after.scores[slot], 1)
+                        finishes.add((slot, right, variant))
+                    if task.closed or done:
+                        break
+                    before = after
+        self.assertEqual(len(finishes), 8)
+
     def test_chain_and_kuxir_demonstrations_reach_specialist_training(self):
         from neural_examples import Examples
         examples = Examples(78)
         for name in ("kuxir", "chain_reset"):
             self.assertTrue(any(examples.specialist(name) for _ in range(64)), name)
             self.assertTrue(examples.specialists.get(name))
+
+    def test_musty_alternates_reach_moving_targets_after_a_backflip(self):
+        sim = Simulation(42)
+        for name in ("musty_ceiling", "musty_wall"):
+            finishes = 0
+            for seed in range(16):
+                sim.fresh_cars()
+                task = reset(sim, 1, 0, name, Random(seed), .12 + .01 * seed)
+                before = sim.neural_frame(0)
+                for action in demonstration(name, before, Random(seed), variant=1):
+                    done = sim.step_neural(action, Controls())
+                    after = sim.neural_frame(0)
+                    _, won = task.step(sim, before, after, action, done)
+                    if won:
+                        self.assertTrue(task.departed and after.touched)
+                        self.assertIsNotNone(task.dodge)
+                        finishes += 1
+                    if task.closed or done:
+                        break
+                    before = after
+            self.assertGreaterEqual(finishes, 8, name)
+
+    def test_adaptive_proposals_follow_the_balls_actual_drop(self):
+        sim = Simulation(42)
+        for name in ("chip_shoot", "bounce_dribble"):
+            finishes = 0
+            for seed in range(16):
+                sim.fresh_cars()
+                drill = reset(sim, 1, 0, name, Random(seed), .4)
+                before = sim.neural_frame(0)
+                for follow in demonstration(name, before, Random(seed)):
+                    command = follow(before)
+                    done = sim.step_neural(command, Controls())
+                    after = sim.neural_frame(0)
+                    _, won = drill.step(sim, before, after, command, done)
+                    if won:
+                        self.assertTrue(drill.follow and after.touched)
+                        finishes += 1
+                    if drill.closed or done:
+                        break
+                    before = after
+            self.assertGreaterEqual(finishes, 9, name)
 
     def test_pace_a_real_bounce_dribble(self):
         sim = Simulation(42)

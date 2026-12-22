@@ -43,17 +43,79 @@ def _chain_proposal(frame0, rng):
     return [Controls(roll=side)] * 3 + [Controls(roll=-side)] * 2 + [balance] * 49
 
 
-def demonstration(name, frame0, rng):
+def _bounce_proposal(variant):
+    """Pace both ground contacts against the actual bounce trajectory."""
+    popped = False
+
+    def chase(frame):
+        nonlocal popped
+        popped |= frame.touched
+        car = frame.me
+        d = car.direction
+        x, y, z = frame.ball
+        vx, vy, vz = frame.velocity
+        gap = d * (y - car.pos[1])
+        pace, drift = d * car.vel[1], d * vy
+        impact = (vz*vz + 1300 * max(0., z - 93)) ** .5
+        eta = (vz + impact) / 650
+        # Line up just outside the hitbox as the ball meets the floor.
+        # If it will clearly bounce before we arrive, plan around the
+        # next drop instead of accelerating underneath a rising ball.
+        clearance = (215 if popped else 210) + (0, 10, -10)[variant % 3]
+        if not popped and vz < 0 and z > 175 and gap - eta * (pace - drift) > clearance + 700*eta**2 + 10:
+            eta += 1.2 * impact / 650
+        if z < 148 and vz > 0 and gap < 240:
+            eta = 0
+        target = drift + (gap - clearance) / max(.12, eta)
+        if not eta or z < 145 and abs(vz) < 80:
+            target = drift + 520
+        delta = target - pace
+        lateral = vx + (x - car.pos[0]) / max(.24, eta)
+        angle = remainder(atan2(d * max(300., pace), lateral) - car.yaw, tau) - .06 * car.angular[2]
+        steer = int(angle > .04) - int(angle < -.04) if gap >= 205 else 0
+        return Controls(throttle=int(delta > 10) - int(delta < -180), steer=steer,
+                        boost=delta > 130 and (not popped or pace < 1470))
+
+    return [chase] * 70
+
+
+def _chip_proposal(frame0, variant):
+    """Shape the first touch, then accelerate toward the actual drop."""
+    delay = max(3, round((dist(frame0.ball, frame0.me.pos) - 170) / 100)) + (0, -2, 2)[variant % 3]
+    chipped = False
+
+    def follow(frame):
+        nonlocal chipped
+        chipped |= frame.touched
+        car = frame.me
+        x, y = frame.ball[:2]
+        dx, dy = x - car.pos[0], y - car.pos[1]
+        vx, vy = frame.velocity[:2]
+        gap = hypot(dx, dy)
+        closing = hypot(*car.vel[:2]) + 200 - car.direction * vy
+        eta = max(0., gap - 170) / max(400., closing)
+        # Approach from the outside so the second hit can turn toward net.
+        offset = 144 * x / (5120 - car.direction * y) if car.direction * y < 4700 else 0.
+        if chipped:
+            target = atan2(car.vel[1], vx + (dx + offset) / max(.23, eta))
+        elif gap < 260:
+            target = car.direction * pi / 2
+        else:
+            target = atan2(dy + vy*eta, dx + vx*eta + offset)
+        error = remainder(target - car.yaw, tau) - .05 * car.angular[2]
+        tolerance = .095 if not chipped and gap < 260 else .045
+        steer = int(error > tolerance) - int(error < -tolerance)
+        return Controls(throttle=1, steer=steer, boost=chipped or frame.time >= delay/15 - 1e-5)
+
+    return [follow] * 48
+
+
+def demonstration(name, frame0, rng, *, variant=0):
     """Propose timings for simulated verification. No outcome is assumed."""
     if name == "bounce_dribble":
-        # Coast after the pop. Close the gap again as gravity takes over.
-        catch = rng.randrange(17, 32)
-        return [Controls(throttle=int(i < 7 or i > 20), boost=catch <= i < catch + 7)
-                for i in range(55)]
+        return _bounce_proposal(variant)
     if name == "chip_shoot":
-        delay = rng.choice((0, 2, 5, 9))
-        steer = neural_air.Approach(frame0.me.direction * pi / 2).turn(frame0.me)
-        return [Controls(throttle=1, steer=steer if i < 2 else 0, boost=i >= delay) for i in range(48)]
+        return _chip_proposal(frame0, variant)
     if name == "ground_air":
         # Pop on takeoff, pitch up under the ball and arrest the rotation
         # before chasing. Both subsequent touches must be earned in flight.
@@ -68,6 +130,17 @@ def demonstration(name, frame0, rng):
         return _chain_proposal(frame0, rng)
     if name == "kuxir":
         heading = atan2(frame0.me.vel[1], frame0.me.vel[0])
+        if variant:
+            # The pinch happens about five decisions into the approach. Turn
+            # toward the velocity vector, brake yaw before contact, then trim
+            # the nose. Turning away from the wall needs a longer first pulse.
+            turn = neural_air.Approach(heading).turn(frame0.me)
+            away = turn * frame0.me.pos[0] * frame0.me.direction > 0
+            if away:
+                pulses, burn = ((1, 1, -1, 0, 1), 1) if variant == 1 else ((1, 1, -1, -1, 1), 1)
+            else:
+                pulses, burn = ((1, 0, 0, 1, -1), 1) if variant == 1 else ((1, -1, 1, 1, -1), 0)
+            return [Controls(yaw=turn * v, boost=i >= burn) for i, v in enumerate(pulses)] + [Controls()] * 85
         return neural_air.line_up(frame0, heading, [Controls(boost=4 <= i < 9) for i in range(90)])
     if name in ("wall_pinch", "ceiling_pinch", "ground_pinch"):
         delay = rng.choice((0, 0, 1, 2))
@@ -78,8 +151,26 @@ def demonstration(name, frame0, rng):
         # the backflip. Wall yaw changes sign with both team and wall.
         wall = name == "musty_wall"
         turn = frame0.me.direction * (1 if frame0.me.pos[0] > 0 else -1)
-        dodge, burn = (10, 4) if wall else (8, 6)
-        return [Controls(jump=i < 2 or i == dodge, boost=i < burn,
+        dodge, burn, hold = (10, 4, 2) if wall else (8, 6, 2)
+        if variant:
+            # Gravity cancels in the relative height prediction. On the
+            # wall, leave with a short jump and turn down a beat earlier.
+            # Add one more boost pulse for a low target.
+            dz = frame0.ball[2] - frame0.me.pos[2]
+            vz = frame0.velocity[2] - frame0.me.vel[2]
+            # Retry the adjacent timing if the predicted contact was off.
+            retry = variant > 1
+            if wall:
+                low = dz + .7 * vz < 85
+                dodge, burn, hold = 9, 7 if low != retry else 6, 1
+            else:
+                # An inverted jump pushes the car down from the ceiling.
+                # Extend it for a deeper intercept, keeping boost through
+                # the backflip so the nose can get underneath the ball.
+                deep = dz + .6 * vz < -270
+                hold = 3 if deep != retry else 2
+                burn = 9
+        return [Controls(jump=i < hold or i == dodge, boost=i < burn,
                          yaw=turn if wall and i < dodge else 0,
                          pitch=int(i == dodge or (not wall and i < dodge))) for i in range(dodge + 9)]
     raise ValueError("No proposal for this specialty drill")

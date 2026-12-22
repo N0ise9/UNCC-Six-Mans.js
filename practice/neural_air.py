@@ -1,5 +1,5 @@
 """Aerial chains. Score only events observed during one uninterrupted flight."""
-from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
+from math import asin, atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -177,7 +177,43 @@ def reset(sim, size, slot, skill, rng, level):
     return drill
 
 
-def demonstration(name, frame0, rng):
+def _read_board(frame, variant):
+    """Estimate the rebound meeting point, climb above it, then pitch down."""
+    car = frame.me
+    dx, dy, dz = (b - p for b, p in zip(frame.ball, car.pos))
+    vx, vy, vz = frame.velocity
+    ax, ay, az = car.vel
+    d = car.direction
+    # The incoming ball returns at roughly 60% of its original normal
+    # speed. Solve for time to close under boost, allowing for the hitbox.
+    wall = (5025 - d * frame.ball[1]) / max(1., abs(vy))
+    distance = max(1., abs(dy) + 1.6 * wall * abs(vy) - 125)
+    closing = abs(ay) + .6 * abs(vy)
+    eta = ((closing**2 + 2000 * distance)**.5 - closing) / 1000
+    reach = max(1., 500 * eta**2)
+    height, turn = ((100., .4), (80., .33))[variant % 2]
+    rise = dz + (vz - az)*eta + height + .3*(650*wall - vz)*(eta - wall)
+    pitch = 1.45 * asin(min(.95, max(-.4, rise / reach))) - .45*car.pitch
+    cross = dx + (vx - ax)*eta + frame.ball[0]*.04
+    intercept = d*pi/2 - asin(max(-.8, min(.8, d * cross / reach)))
+    heading = atan2(ay, ax + dx)
+
+    def pursue(now):
+        me = now.me
+        wx, wy, wz = me.angular
+        rate = wx*sin(me.yaw) - wy*cos(me.yaw)
+        target = intercept if now.time < wall - .25 else heading
+        error = remainder(target - me.yaw, tau) - .12*wz
+        tilt = (pitch if now.time < eta - turn else -.12) - me.pitch - .12*rate
+        a, b = cos(me.roll), sin(me.roll)
+        def axis(value):
+            return int(value > .035) - int(value < -.035)
+        return Controls(boost=True, pitch=axis(a*tilt + b*error), yaw=axis(a*error - b*tilt))
+
+    return [pursue] * 26
+
+
+def demonstration(name, frame0, rng, *, variant=0):
     """Propose control inputs only. A simulated success is still required."""
     if name == "flip_reset":
         direction = 1 if frame0.me.roll > 0 else -1
@@ -186,6 +222,8 @@ def demonstration(name, frame0, rng):
         return [Controls(roll=direction if i < steps else -direction if i < steps + brake else 0)
                 for i in range(17)]
     if name == "backboard":
+        if variant:
+            return _read_board(frame0, variant)
         delay = rng.randrange(7)
         return line_up(frame0, frame0.me.direction * pi / 2, [Controls(boost=i >= delay) for i in range(26)])
     if name in _TOUCHES or name == "air_dribble":

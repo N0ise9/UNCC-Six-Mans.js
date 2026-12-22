@@ -10,15 +10,16 @@ SKILLS = ("demo", "avoid_demo", "fake", "reaction", "trajectory", "positioning")
 DEMOS = SKILLS
 
 
-def demonstration(name, frame0, rng):
+def demonstration(name, frame0, rng, *, variant=0):
     """Propose 15 Hz inputs for a fresh practice start, subject to replay verification."""
     me, ball = frame0.me, frame0.ball
     d = me.direction
+    option = variant % 3
     if name == "demo":
         def intercept(frame):
             target = min((c for c in frame.others if c.team != frame.me.team),
                          key=lambda c: dist(frame.me.pos, c.pos))
-            lead = min(.45, dist(frame.me.pos, target.pos) / 1800)
+            lead = min(.45, dist(frame.me.pos, target.pos) / (1800, 1450, 2200)[option])
             dx = target.pos[0] - frame.me.pos[0] + lead * target.vel[0]
             dy = target.pos[1] - frame.me.pos[1] + lead * target.vel[1]
             turn = _aim(frame.me, dx, dy) - .07 * frame.me.angular[2]
@@ -38,26 +39,60 @@ def demonstration(name, frame0, rng):
                 leap = 0 < gap < closing * .38
                 return Controls(float(leap or gap <= 0), jump=leap)
             turn = _aim(car, frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1])
-            turn -= .15 * car.angular[2]
+            turn -= (.15, .025, .065)[option] * car.angular[2]
             return Controls(1., steer=1. if turn > .05 else -1. if turn < -.05 else 0.)
         return [evade] * 52
     if name == "fake":
-        # Begin selling the shot, brake just as the challenge is drawn,
-        # then get back on the throttle under the airborne challenger.
-        brake = round((abs(ball[1] - me.pos[1]) - 380) / 56)
-        return [Controls(-1. if brake <= i < brake + 3 else 1.) for i in range(30)]
+        # An offset approach must sell a credible shot. Brake at closing
+        # distance, then play underneath the airborne challenger.
+        brake = None
+        def sell(frame):
+            nonlocal brake
+            car = frame.me
+            dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
+            if brake is None and dy*d < (375, 360, 395)[option]:
+                brake = frame.time
+            turn = _aim(car, dx, dy) - .068 * car.angular[2]
+            steer = int(turn > .04) - int(turn < -.04) if dy*d > 245 else 0
+            return Controls(-1. if brake is not None and frame.time - brake < .19 else 1., steer)
+        return [sell] * 30
     if name == "reaction":
         rival = min((c for c in frame0.others if c.team != me.team), key=lambda c: dist(c.pos, ball))
-        # Estimate the earliest possible deflection. The drill independently
-        # rejects a response issued before the actual opponent contact.
-        gap = abs(rival.pos[1] - ball[1]) - 125
-        cue = round(15 * gap / (abs(rival.vel[1]) + 185)) + 1
-        steer = d if rival.pos[0] > ball[0] else -d
-        turn = rng.randint(6, 10)
-        return [Controls(0. if 7 <= i < cue else 1., steer if cue <= i < cue + turn else 0.,
-                         jump=cue + 5 <= i < cue + 8) for i in range(30)]
+        # Shade toward the likely exit, then wait for the actual deflection.
+        # A change in opponent speed must not start the reaction clock early.
+        shade = d if rival.pos[0] > ball[0] else -d
+        prepare = .10 if abs(rival.vel[1]) > 980 else .04
+        cue = None
+        def respond(frame):
+            nonlocal cue
+            vx = frame.velocity[0]
+            if cue is None:
+                if abs(vx) < 320:
+                    return Controls(1., shade if frame.time < prepare else 0.)
+                cue = frame.time
+            age = frame.time - cue
+            jump = (.18, .25, .32)[option]
+            return Controls(1., (-d if vx > 0 else d) if age < .45 else 0.,
+                            jump=jump < age < jump + .20, boost=True)
+        return [respond] * 40
     if name == "positioning":
         def cover(frame):
+            car = frame.me
+            x, y = frame.ball[:2]
+            if option:
+                # Enter the shooting lane from the goal side, then lead the
+                # incoming ball once there is no more room to shadow it.
+                depth = (y - car.pos[1])*d
+                if depth > 850:
+                    ahead = 250 if option == 1 else 350
+                    x *= (5120 + d*car.pos[1] + ahead) / max(1., 5120 + d*y)
+                    y = car.pos[1] + d*ahead
+                else:
+                    eta = depth / max(500., (car.vel[1] - frame.velocity[1])*d)
+                    x += eta * frame.velocity[0]
+                    y += .8 * eta * frame.velocity[1]
+                turn = _aim(car, x - car.pos[0], y - car.pos[1]) - .068 * car.angular[2]
+                return Controls(1., int(turn > .04) - int(turn < -.04), boost=frame.time < .25)
             dx = frame.ball[0] + .5 * frame.velocity[0] - frame.me.pos[0]
             dy = frame.ball[1] - frame.me.pos[1]
             lead = min(.45, abs(dy) / 2500)
@@ -65,9 +100,20 @@ def demonstration(name, frame0, rng):
             return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0.)
         return [cover] * 35
     if name == "trajectory":
-        steering = -d if ball[0] > 0 else d
-        turn = rng.randint(2, 4)
-        return [Controls(1., steering if i < turn else 0.) for i in range(35)]
+        # Enter the rebound lane before the wall contact. Use the measured
+        # exit velocity to lead the ball and jump through the second bounce.
+        side = 1 if ball[0] > 0 else -1
+        outside = (90., 65., 115.)[option] + .7 * max(0., abs(frame0.velocity[0]) - 1660)
+        def rebound(frame):
+            car = frame.me
+            vx, vy = frame.velocity[:2]
+            if vx * side > 0:
+                return Controls(0., -side*d)
+            dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
+            eta = max(0., dy*d - 75) / max(400., d * (car.vel[1] - vy) + 200)
+            angle = _aim(car, dx + vx*eta + side*outside, dy + vy*eta) - .07 * car.angular[2]
+            return Controls(1., int(angle > .035) - int(angle < -.035), jump=eta < .18)
+        return [rebound] * 35
     raise ValueError("Unknown awareness demonstration")
 
 

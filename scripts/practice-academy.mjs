@@ -159,6 +159,16 @@ function practiceReward(row, course, generation, driving) {
   return result;
 }
 
+function practiceGuidance(row, course, generation) {
+  if (!row || !course || row.level !== course.level || row.generation !== generation) return null;
+  const { level, window, starts, passed, completed, alternatives, rescued, verified, stalled } = row;
+  if (!validCounts(window, Math.min(30, generation)) || !window || !validCounts(completed, starts) ||
+      !count(passed) || passed > completed || !validCounts(verified, starts) || verified < passed ||
+      !count(alternatives) || alternatives > 6 * starts || !count(rescued) ||
+      rescued > Math.min(alternatives, passed) || typeof stalled !== "boolean") return null;
+  return { level, generation, window, starts, passed, completed, alternatives, rescued, verified, stalled };
+}
+
 function trainingSpeed(row, generation, driving) {
   if (!row || row.kind !== (driving ? undefined : "mechanics")) return null;
   const { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted } = row;
@@ -228,6 +238,7 @@ export function academySnapshot(row) {
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving);
   const reward = practiceReward(row.reward, course, counters.generation, driving);
+  const guidance = !driving && row.phase === "learning" && practiceGuidance(row.guidance, course, counters.generation);
   const throughput = row.phase === "learning" && trainingSpeed(row.throughput, counters.generation, driving);
   const resources = activePhases.includes(row.phase) && trainingResources(row.resources);
   return {
@@ -237,6 +248,7 @@ export function academySnapshot(row) {
       ...(suite && { suite }),
       ...(course && { curriculum: course }),
       ...(reward && { reward }),
+      ...(guidance && { guidance }),
       ...(throughput && { throughput }),
       ...(resources && { resources }),
       ...(row.phase === "paused" && row.pauseReason === "memory" && { pauseReason: "memory" }),
@@ -263,6 +275,7 @@ export function academyPractice(snapshot, paused, alive) {
   if (!watching || paused) {
     delete academy.throughput;
     delete academy.resources;
+    delete academy.guidance;
   }
   return {
     academy,

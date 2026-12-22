@@ -55,6 +55,27 @@ function setup(t) {
   return { local, folder, academy, score, trace, save, live, read };
 }
 
+test("mechanics guidance shows only valid current practice totals", t => {
+  const { save, read } = setup(t);
+  const suite = roadmap(1);
+  const row = { suite, skill: suite.lessons[1].name, curriculum: course(2) };
+  const guidance = { generation: 3, level: 2, window: 2, starts: 48, passed: 27, completed: 39,
+    alternatives: 31, rescued: 8, verified: 33, stalled: false };
+  save({ ...row, guidance: { ...guidance, inputs: "private" } });
+  assert.deepEqual(read().academy.guidance, guidance);
+  save({ ...row, guidance: { ...guidance, alternatives: 288 } });
+  assert.equal(read().academy.guidance.alternatives, 288);
+  for (const change of [{ verified: 26 }, { completed: 24 }, { rescued: 30 }, { alternatives: 0 },
+    { alternatives: 289 }, { stalled: 5 }, { window: 0 }, { level: 1 }, { generation: 2 }]) {
+    save({ ...row, guidance: { ...guidance, ...change } });
+    assert.equal(read().academy.guidance, undefined);
+  }
+  for (const change of [{ phase: "exam" }, { phase: "paused" }, { updatedAt: new Date(0).toISOString() }]) {
+    save({ ...row, guidance, ...change });
+    assert.equal(read().academy.guidance, undefined);
+  }
+});
+
 test("98% qualification, retention and random graduation keep separate measurements without exposing seeds", t => {
   const { save, read, score } = setup(t);
   const proficiency = { completion: 6, precision: 6, speed: 5, efficiency: 6, stability: 6 };

@@ -111,14 +111,15 @@ def prerequisite(name, frame0, rng):
     raise ValueError("Unknown freestyle prerequisite")
 
 
-def demonstration(name, frame0, rng):
+def demonstration(name, frame0, rng, *, variant=0):
+    shift = (0, -1, 1)[variant]
     if name == "hel_jump":
         # Tilt slightly before the low backward dodge, counterpitch on
         # partial wheel contact and lift on boost with the reset intact.
         lean = rng.choice((-1, 1))
-        return [Controls(jump=i in (0, 16), roll=lean if i in (14, 15) else 0,
-                         pitch=-1 if i in (0, 17, 18) else int(i in (15, 16, 19, 20)),
-                         boost=i > 16) for i in range(55)]
+        return [Controls(jump=i in (0, 16+shift), roll=lean if i-shift in (14, 15) else 0,
+                         pitch=-1 if i == 0 or i-shift in (17, 18) else int(i-shift in (15, 16, 19, 20)),
+                         boost=i > 16+shift) for i in range(55)]
     if name in ("lix_jump", "shuffle"):
         wall = frame0.me.direction * (1 if frame0.me.pos[0] > 0 else -1)
         if name == "shuffle":
@@ -140,7 +141,7 @@ def demonstration(name, frame0, rng):
         # Pitch forward while inverted. Dodge backward as the nose passes
         # vertical, then boost into the path of the return. Only the second
         # touch after a verified rebound can count as a successful shot.
-        return [Controls(jump=i in (0, 1, 8), pitch=int(i <= 8), boost=i < 6 or 13 <= i < 17)
+        return [Controls(jump=i in (0, 1, 8+shift), pitch=int(i <= 8+shift), boost=i < 6 or 13 <= i < 17)
                 for i in range(42)]
     if name == "sonic_flip":
         # Release jump before each dodge. Pitch up after the second
@@ -149,15 +150,15 @@ def demonstration(name, frame0, rng):
                          pitch=-1 if i in (9, 39) else int(26 <= i <= 30)) for i in range(42)]
     if name == "two_wheel_drift":
         lean = 1 if frame0.me.roll > 0 else -1
-        return ([Controls(throttle=1, roll=lean, steer=-lean, yaw=-lean)] * 6
+        return ([Controls(throttle=1, roll=lean, steer=-lean, yaw=-lean)] * (6+shift)
                 + [Controls(throttle=1, roll=-lean, steer=lean, yaw=lean)] * 10)
     if name == "turtle":
         def follow_ramp(frame):
-            return Controls(throttle=1, boost=True, pitch=-int(abs(frame.me.pos[0]) < 3750))
+            return Controls(throttle=1, boost=True, pitch=-int(abs(frame.me.pos[0]) < 3750+80*shift))
         return [follow_ramp] * 24
     if name == "pogo":
         # Rotate the nose into the impact, check the spin and fly out.
-        return [Controls(pitch=-1 if i < 2 or i >= 5 else int(i < 4), boost=i > 6) for i in range(20)]
+        return [Controls(pitch=-1 if i < 2 or i >= 5 else int(i < 4), boost=i > 6+shift) for i in range(20)]
     if name == "pancake":
         roll = 1 if frame0.me.pos[0] * frame0.me.direction < 0 else -1
         duration = rng.choice((3, 3, 4))

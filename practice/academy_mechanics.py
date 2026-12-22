@@ -1,6 +1,7 @@
 """Sequential simulator lessons after Ground driving. No archived match weights."""
 from collections import deque
 from copy import deepcopy
+from dataclasses import dataclass
 from itertools import islice
 import os
 from random import Random
@@ -14,7 +15,7 @@ from torch.nn import functional as F
 
 from academy_curriculum import completed, lesson, tighten
 from academy_episode import episode
-from academy_rewards import proficiency
+from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures
 from academy_suite import ORDER, curriculum, roadmap
 from academy_train import DEVELOPMENT, EXAM, save, throughput, utc
 from academy_workers import DEFAULT_WORKERS, MemoryPressure, SimulationPool
@@ -25,7 +26,6 @@ from policy import save_snapshot
 FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
 MINIBATCH = 1024
-UPDATES = 16
 
 
 class Player(nn.Module):
@@ -54,22 +54,129 @@ class Player(nn.Module):
         return self.net(torch.cat((x, steering * x[:, 35:36]), dim=1)).view(-1, 8, 3) + self.prior
 
 
-def controls(model, rng=None):
-    """Frozen inference, with occasional alternate decisions only on practice retries."""
+def controls(model, rng=None, decisions=1):
+    """Change one usable input at one decision on a practice retry only."""
+    change = rng.randrange(decisions) if rng is not None else -1
+    tick = 0
     @torch.inference_mode()
     def act(states):
+        nonlocal tick
         logits = model(torch.from_numpy(states)).numpy()
         choices = logits.argmax(axis=2)
-        if rng is not None and rng.random() < .18:
-            row, channel = rng.randrange(len(choices)), rng.randrange(8)
+        if tick == change:
+            row = rng.randrange(len(choices))
+            axes = [0, 1, 5, 7] if states[row, 35] else [2, 3, 4]
+            if not states[row, 35] and states[row, 6]:
+                axes.append(5)
+            if states[row, 34] > 0:
+                axes.append(6)
+            channel = rng.choice(axes)
             choices[row, channel] = (choices[row, channel] + rng.choice((1, 2) if channel < 5 else (1,))) % (
                 3 if channel < 5 else 2)
+        tick += 1
         return choices
     return act
 
 
 def _idle(states):
     return np.tile([1, 1, 1, 1, 1, 0, 0, 0], (len(states), 1))
+
+
+def _edit(row, rng, roles, attempt):
+    """Replay the same inputs except for one control before contact or a transition."""
+    states, actions = row["states"], row["actions"].copy()
+    touches = np.flatnonzero(states[::roles, 8])
+    ticks = len(states) // roles
+    end = int(touches[-1]) if len(touches) and touches[-1] else ticks
+    if attempt % 2 == 0:
+        tick = max(0, end - rng.randint(2, 7))
+        car = 0
+    else:
+        tick = rng.randrange(ticks)
+        car = rng.randrange(roles)
+    index = tick * roles + car
+    x = states[index]
+    axis = 1 if x[35] else 3
+    if attempt % 2:
+        axes = [0, 1, 5, 7] if x[35] else [2, 3, 4]
+        if not x[35] and x[6]:
+            axes.append(5)
+        if x[34] > 0:
+            axes.append(6)
+        axis = rng.choice(axes)
+    actions[index, axis] = (actions[index, axis] + (1 if attempt < 2 or axis >= 5 else 2)) % (
+        3 if axis < 5 else 2)
+    commands = iter(actions.reshape(ticks, roles, -1))
+    def replay(observations):
+        item = next(commands, None)
+        return item if item is not None else _idle(observations)
+    return replay
+
+
+@dataclass(frozen=True)
+class Instruction:
+    level: int
+    radius: float
+    candidates: int
+    refine: bool = False
+
+    def __post_init__(self):
+        if self.candidates not in (1, 2, 3):
+            raise ValueError("Expected one to three instructor candidates")
+
+    @classmethod
+    def for_update(cls, stage, generation, report):
+        previous = report.get("guidance")
+        stalled = (generation - report.get("bestGeneration", generation) > 30
+                   and (not report["current"]["qualified"] or any(not e["qualified"] for e in
+                        report["exams"] + stage["retention"] + stage["graduation"])))
+        sparse = previous and previous["passed"] * 2 < previous["starts"]
+        scarce = bool(previous and previous.get("verified", previous["passed"]) * 6 < previous["starts"])
+        return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, scarce), stalled
+
+    def demonstrate(self, args):
+        """Keep the field, clock and opponents identical across instructor attempts."""
+        skill = curriculum(args[0])
+        state = dict(level=self.level, practiceRadius=self.radius)
+        best = None
+        for variant in range(self.candidates):
+            demo = episode(*args, variant=variant)
+            result, _ = measures(skill, state, [demo])
+            if result["passed"]:
+                best = demo
+                break
+            if best is None or (demo["success"], demo["progress"], -demo["error"]) > (
+                    best["success"], best["progress"], -best["error"]):
+                best = demo
+        attempts = variant + 1
+        if self.refine and not result["passed"]:
+            roles = args[1] if args[0] == "joint_pass" else 1
+            rng = Random(f"refine/{args[2]}")
+            _, prior = measures(skill, state, [best])
+            keep = None
+            for i in range(4):
+                candidate = episode(*args, _edit(best, rng, roles, i))
+                attempts += 1
+                score, reward = measures(skill, state, [candidate])
+                if score["passed"]:
+                    best = candidate
+                    break
+                gain = improvement(best, candidate, float(reward.total[0] - prior.total[0]))
+                if gain > 1e-8:
+                    hint = _correction(best, candidate, gain)
+                    if hint is not None:
+                        candidate["hint"] = hint
+                        best, prior = candidate, reward
+                elif gain < -1e-8 and "hint" not in best:
+                    # A worse outcome also identifies a necessary input,
+                    # for example releasing jump before a second jump.
+                    hint = _correction(best, candidate, gain)
+                    if hint and (keep is None or hint[1] > keep[1]):
+                        keep = hint
+            if keep and not score["passed"] and "hint" not in best:
+                best.update(hint=keep, preserved=True)
+        best["proposals"] = attempts
+        return best
 
 
 def _simulate(actor, batch, practice):
@@ -79,8 +186,10 @@ def _simulate(actor, batch, practice):
     for _, args in batch:
         first = episode(*args, act)
         if practice:
-            alternate = controls(actor, Random(f"retry/{args[2]}"))
-            results.append((first, episode(*args, alternate), episode(*args, None)))
+            roles = args[1] if args[0] == "joint_pass" else 1
+            alternate = controls(actor, Random(f"retry/{args[2]}"), len(first["actions"]) // roles)
+            demo = practice.demonstrate(args)
+            results.append((first, episode(*args, alternate), demo))
         else:
             del first["states"], first["actions"]
             results.append(first)
@@ -117,41 +226,7 @@ def practice_cases(key, seed, stage):
     yield from cases(key, seed, count, stage["level"], None)
 
 
-def measures(skill, state, trials):
-    errors = np.array([t["error"] for t in trials])
-    times = np.array([t["seconds"] for t in trials])
-    if (not np.isfinite(times).all() or np.any(times <= 0)
-            or not np.isfinite(errors).all() or np.any(errors < 0)):
-        raise ValueError("Invalid mechanics measurement")
-    success = np.array([t["success"] for t in trials], dtype=bool)
-    efficiency = np.array([t["efficiency"] for t in trials])
-    stability = np.array([t["stability"] for t in trials])
-    # At the final level require 15 units of travel per boost point and
-    # limit reversals to half the measured rotation. Sustained spins qualify.
-    minimum = .25 + .25 * (state["level"] - 1) / (len(skill.levels) - 1)
-    passed, counts = proficiency(success, precision=errors <= state["practiceRadius"],
-                                 speed=times <= skill.deadline, efficiency=efficiency >= minimum,
-                                 stability=stability >= minimum)
-    # The event validator has already required the correct timing, including
-    # any deliberate delay or follow-through. Reserve 3 of 15 points for pace.
-    speed = .8 + .2 * np.maximum(0., 1 - times / skill.deadline)
-    rewards = skill.rewards(state, completed=passed, error=errors, speed=speed,
-                            efficiency=efficiency, stability=stability)
-    # A helpful spawn alone does not earn even partial precision points.
-    inactive = ~success & np.array([row["progress"] <= 0 for row in trials])
-    for values in rewards.components.values():
-        values[inactive] = 0.
-    n = len(passed)
-    groups = {k: [int(passed[i::3].sum()), len(passed[i::3])] for i, k in enumerate(skill.groups)}
-    result = dict(passed=int(passed.sum()), total=n, groups=groups, proficiency=counts, timeBudget=skill.deadline,
-                  seconds=None, miss=None, p95=None, worst=None)
-    if passed.any():
-        result.update(seconds=float(np.median(times[passed])), miss=float(np.median(errors[passed])),
-                      p95=float(np.percentile(errors[passed], 95)), worst=float(errors[passed].max()))
-    return result, rewards
-
-
-def learn(model, optimizer, examples, seed):
+def learn(model, optimizer, examples, seed, steps=UPDATES):
     """Use one weight per play, evenly divided across its decisions and roles."""
     if not examples:
         return 0
@@ -163,14 +238,14 @@ def learn(model, optimizer, examples, seed):
     # Sample the exact normalized distribution without repeatedly copying
     # observations or running a new categorical sampler on every GPU step.
     rng = np.random.default_rng(seed)
-    sample = rng.choice(len(weight), (UPDATES, MINIBATCH), p=weight / weight.sum())
+    sample = rng.choice(len(weight), (steps, MINIBATCH), p=weight / weight.sum())
     for ids in torch.as_tensor(sample, device=device):
         loss = F.cross_entropy(model(x[ids]).flatten(0, 1), y[ids].flatten())
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.net.parameters(), 1., error_if_nonfinite=True)
         optimizer.step()
-    return UPDATES
+    return steps
 
 
 class Paused(Exception):
@@ -236,6 +311,8 @@ class Mechanics:
         self.optimizer.load_state_dict(entry["optimizer"])
         self.report = entry["report"]
         self.report.pop("throughput", None)
+        self.report.pop("guidance", None)
+        self.memory = PracticeMemory()
         self.report["suite"] = roadmap(self.key)
         self.stage = self.report["curriculum"]
         self.generation = self.report["generation"]
@@ -253,6 +330,7 @@ class Mechanics:
 
     def begin(self, key):
         self.times.clear()
+        self.memory = PracticeMemory()
         self.pool.practice = self.pool.evaluation = 0
         self.key, self.skill = key, curriculum(key)
         self.entry_generation = self.generation
@@ -311,44 +389,34 @@ class Mechanics:
         number = self.generation + 1
         stage, r = self.stage, self.report
         actor = deepcopy(self.model).cpu().eval()
-        trials, retries, examples = [], [], []
+        trials, retries, demos = [], [], []
         starts = practice_cases(self.key, self.seed(2, number), stage)
-        for first, second, demo in self.simulate(actor, starts, practice=True):
+        # Spend extra simulation time only on unsolved starts. Increase
+        # the search when recent instructors or the learner are struggling.
+        guide, stalled = Instruction.for_update(stage, number, r)
+        for first, second, demo in self.simulate(actor, starts, practice=guide):
             trials.append(first)
             retries.append(second)
-            # A scripted proposal must demonstrate the actual maneuver.
-            # It is never added to the learner's results or practice count.
-            if demo["success"]:
-                outcome, quality = measures(self.skill, stage, [demo])
-                gain = float(quality.total[0])
-                if gain > 0:
-                    examples.append((demo, .1 + gain if outcome["passed"] else min(.025, gain)))
-        result, original = measures(self.skill, stage, trials)
-        _, changed = measures(self.skill, stage, retries)
-        delta = changed.total - original.total
-        for first, second, gain in zip(trials, retries, delta):
-            winner = second if gain > 0 else first
-            if gain and winner["success"]:
-                examples.append((winner, float(abs(gain))))
-            elif not first["success"] and not second["success"]:
-                # Small, separately capped milestone guidance for cold starts.
-                # Never report a partial action as a completed skill.
-                better, worse = sorted((first, second), key=lambda t: -t["progress"])
-                progress = better["progress"] - worse["progress"]
-                if progress > 0:
-                    examples.append((better, .025 * progress))
+            demos.append(demo)
+        result, original, improved, examples, budget, guidance = self.memory.examples(
+            self.skill, stage, trials, retries, demos)
 
         start = time.perf_counter()
-        steps = learn(self.model, self.optimizer, examples, self.seed(4, number))
+        steps = learn(self.model, self.optimizer, examples, self.seed(4, number), steps=budget)
         elapsed = time.perf_counter() - start
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)
-        stage.update(retention=[], graduation=[])
+        # A batch without usable evidence cannot give an unchanged model
+        # another shot at a failed test by drawing a fresh examination.
+        if steps:
+            stage.update(retention=[], graduation=[])
+            r["exams"] = []
         self.generation = number
         r.update(generation=number, attempts=r["attempts"]+PRACTICE, steps=r["steps"]+steps,
-                 exams=[], examples=r["examples"]+steps*MINIBATCH, examplesPerSecond=round(steps*MINIBATCH/elapsed),
+                 examples=r["examples"]+steps*MINIBATCH, examplesPerSecond=round(steps*MINIBATCH/elapsed),
+                 guidance=dict(**guidance, level=stage["level"], generation=number, stalled=stalled),
                  reward=dict(**original.summary(), level=stage["level"], generation=number,
                              attempts=PRACTICE, passed=result["passed"], comparisons=PRACTICE,
-                             improved=int((delta > 0).sum())))
+                             improved=improved))
         self.record()
         self.checkpoint()
         self.times.append((time.perf_counter() - started, elapsed, steps > 0))
@@ -417,7 +485,8 @@ class Mechanics:
             return True
         self.stage = lesson(level + 1, self.stage["cleared"], self.skill.levels)
         self.times.clear()
-        for name in ("best", "bestGeneration", "reward", "blind", "current", "throughput"):
+        self.memory = PracticeMemory()
+        for name in ("best", "bestGeneration", "reward", "blind", "current", "throughput", "guidance"):
             r.pop(name, None)
         r.update(curriculum=self.stage, exams=[], history=[])
         self.checkpoint()

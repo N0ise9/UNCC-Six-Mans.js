@@ -789,6 +789,7 @@ footer{margin:20px 3px;max-width:1030px}
           <tbody id="driveSkillRows"></tbody>
         </table>
         <small id="driveSkillRule" hidden></small>
+        <p id="driveGuidance" hidden></p>
         <details id="driveReward" hidden>
           <summary>Average practice reward <span id="driveRewardMean" class="blue"></span></summary>
           <p id="driveRewardRuns"></p>
@@ -3241,7 +3242,8 @@ footer{margin:20px 3px;max-width:1030px}
   function showTrainingWorkload(a){
     clearTimeout(workloadExpiry);
     const pace=$('drivePace'),panel=$('driveSpeed'),resources=$('driveResources');
-    const hide=()=>{pace.hidden=panel.hidden=resources.hidden=true;};
+    const guidance=$('driveGuidance');
+    const hide=()=>{pace.hidden=panel.hidden=resources.hidden=guidance.hidden=true;};
     hide();
     if(!a?.active)return;
     const age=Date.now()-Date.parse(a?.updatedAt);
@@ -3269,6 +3271,16 @@ footer{margin:20px 3px;max-width:1030px}
       resources.hidden=false;
     }
     const speed=a.throughput,mechanic=a.suite&&a.suite.active!=='driving';
+    const g=a.guidance;
+    if(mechanic&&a.phase==='learning'&&g&&g.level===a.curriculum?.level&&g.generation===a.generation){
+      guidance.hidden=false;
+      guidance.className=g.stalled||!g.verified?'amber':'sub';
+      guidance.textContent=(g.stalled?'No new best in 30 generations. Norm is trying more alternatives. ':'')+
+        'Over the last '+fmt(g.starts)+' practice starts, the instructor passed '+fmt(g.passed)+
+        ', including '+fmt(g.rescued)+' after trying a different approach. '+
+        (g.verified?fmt(g.verified)+' starts supplied a passing example from Norm or the instructor.':
+          'No full examples qualified. Only individual corrections can guide learning.');
+    }
     if(a.phase!=='learning'||!speed||speed.kind!==(mechanic?'mechanics':undefined))return;
     const rate=fmt(speed.generationsPerMinute,1);
     pace.textContent=rate+' generations/min';

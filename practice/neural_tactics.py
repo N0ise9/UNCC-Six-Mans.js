@@ -28,29 +28,98 @@ def pass_controls(drill, sender, tick, launch, frame):
     return Controls(float(drill.first is not None and tick >= launch))
 
 
-def demonstration(name, frame0, rng):
+def joint_controls(passing, slot, tick, frame, variant=0):
+    """Line up a rolling release, then cushion its descent on the receiver's roof."""
+    me = frame.me
+    x, y, z = frame.ball
+    vx, vy, vz = frame.velocity
+    speed = hypot(*me.vel[:2])
+    if variant % 3 == 2:
+        # Also try the original ground reception when a lofted release
+        # would leave the passing lane open too long.
+        if slot == passing.drill.slot:
+            return pass_controls(passing.drill, True, tick, 0, frame)
+        c, s = cos(me.yaw), sin(me.yaw)
+        gap = (me.pos[0] - x)*c + (me.pos[1] - y)*s
+        closing = (vx - me.vel[0])*c + (vy - me.vel[1])*s
+        run = passing.released and (gap <= 0 or closing > 300 and gap < .45*closing)
+        return Controls(float(run))
+    # Vary the pace, catching height and run-up on separate verified trials.
+    pace, height, offset = ((1090, 125, 95), (1200, 110, 130))[variant % 3]
+    if slot == passing.drill.slot:
+        if passing.released:
+            return Controls(-1. if speed > 300 else 0.)
+        # Aim through the projected contact into the outlet's lane. The
+        # receiver can face either direction and may still be rolling.
+        outlet = min((c for c in frame.others if c.team == me.team),
+                     key=lambda c: dist(c.pos, frame.ball))
+        gap = max(0., hypot(x - me.pos[0], y - me.pos[1]) - 140.)
+        eta = gap / max(400., speed - hypot(vx, vy))
+        px, py = x + vx * eta, y + vy * eta
+        line = atan2(outlet.pos[1] - py, outlet.pos[0] - px)
+        return Controls(float(speed < pace), _steer(me, px - offset*cos(line), py - offset*sin(line)))
+    if not passing.released:
+        return Controls()
+    # A teammate checking back needs to reverse to match the incoming ball.
+    # Accelerating toward the sender often sends it straight back to a rival.
+    c, s = cos(me.yaw), sin(me.yaw)
+    along = c*vx + s*vy
+    direction = 1 if along > 0 else -1
+    if passing.receiver is not None:
+        target = abs(along) + 1.25 * me.direction * (y - me.pos[1])
+        return Controls(float(direction if speed < target else 0))
+    # Solve z + vz*t - 325*t^2 = height for the descending crossing. Leave
+    # room to accelerate onto the pass rather than waiting underneath it.
+    time = max(.04, (vz + max(0., vz*vz + 1300*(z - height))**.5) / 650)
+    dx, dy = x + vx*time - me.pos[0], y + vy*time - me.pos[1]
+    gap = direction * (c*dx + s*dy)
+    turn = atan2(direction * (c*dy - s*dx), max(140., gap)) - .07 * me.angular[2]
+    steer = direction * (int(turn > .07) - int(turn < -.07))
+    return Controls(float(direction if gap > speed*time + 500*time*time else 0), steer)
+
+
+def demonstration(name, frame0, rng, *, variant=0):
     """Short discrete-action candidates. Retain only physics-verified successes."""
     if name not in DEMOS:
         raise ValueError("Unknown tactical demonstration")
-    jump = {"challenge": (7, 10), "backboard_clear": (3, 5), "air_bump": (3, 4),
-            "squishy_save": (2, 3), "fake_challenge": (10, 13)}.get(name)
+    option = variant % 3
+    if name == "pass_play":
+        return _pass_demonstration(frame0, option)
+    if name == "air_bump":
+        # Release a glancing shot, then dip the nose to descend into the
+        # goalkeeper's lane. A lateral offset also needs a yaw correction.
+        side = frame0.me.direction if frame0.ball[0] > frame0.me.pos[0] else -frame0.me.direction
+        if option == 1:
+            start = rng.randint(3, 4)
+            return [Controls(1., jump=start <= i < start + 2, boost=i < 16) for i in range(36)]
+        goal = min((c for c in frame0.others if c.team != frame0.me.team),
+                   key=lambda c: dist(c.pos, frame0.ball))
+        # Delay the yaw pulse on a nearly straight run to the goalkeeper.
+        aligned = abs(goal.pos[0] - frame0.me.pos[0]) < 10
+        start, burn, yaw = (2, 14, 9 if aligned else 5) if not option else (2, 12, 4)
+        return [Controls(1., pitch=-1. if i == start + 1 else 0.,
+                         yaw=-side if i == start + yaw else 0.,
+                         jump=start <= i < start + 3, boost=i < burn) for i in range(36)]
+    jump = {"challenge": (7, 10), "backboard_clear": (3, 5), "squishy_save": (2, 3)}.get(name)
     start = rng.randint(*jump) if jump else -4
     # Try both a fast descent and a slower one. Timing depends on where
     # the approaching ball will meet the car, and only clean clears survive.
     descend_fast = name == "backboard_clear" and rng.random() < .7
-    bank = name == "pass_play" and len(frame0.others) == 1
+    retreat = None
     def drive(frame):
+        nonlocal retreat
         tick = round(frame.time * 15)
         me, d = frame.me, frame.me.direction
         x, y = frame.ball[:2]
         steer = 0.
         if name == "boost_steal":
-            steer = _steer(me, 3072 if me.pos[0] > 0 else -3072, d * 4096)
+            pad = (3072, 3066, 3078)[option]
+            steer = _steer(me, pad if me.pos[0] > 0 else -pad, d * 4096)
         elif name == "small_pads":
-            steer = _steer(me, 0., me.pos[1] + d * 700)
+            steer = _steer(me, 0., me.pos[1] + d * (700, 215, 320)[option])
         elif name == "low_boost_save":
             # Close the lateral gap before the shot reaches the box.
-            steer = _steer(me, x, me.pos[1] + d * 220)
+            steer = _steer(me, x, me.pos[1] + d * (220, 285, 325)[option])
         elif name in ("squishy_save", "backboard_clear"):
             # Steering toward the shot from the goal roof is reversed
             # relative to the same correction while descending the wall.
@@ -58,17 +127,52 @@ def demonstration(name, frame0, rng):
                 side = 1 if x > me.pos[0] else -1
                 steer = side * d * (1 if name == "squishy_save" else -1)
         elif name == "corner_clear":
-            steer = _steer(me, x, y - d * 140)
-        elif name == "challenge" or name == "pass_play" and hypot(*frame.velocity) < 350:
+            steer = _steer(me, x, y - d * (140, 180, 210)[option])
+        elif name == "challenge":
             steer = _steer(me, x, y)
-        brake = name == "fake_challenge" and 6 <= tick < 17
+        elif name == "fake_challenge":
+            # Close the lateral gap while selling the challenge. Brake into a
+            # retreat, then power the jump through the opponent's heavy touch.
+            if retreat is None and (y - me.pos[1])*d < 1240:
+                retreat = tick
+            age = tick - retreat if retreat is not None else -1
+            if age < 3:
+                steer = _steer(me, x, me.pos[1] + d * (280, 315, 245)[option])
+            return Controls(-1. if 0 <= age < 5 else 1., steer, jump=5 <= age < 8, boost=age >= 5)
         boost = (descend_fast and tick < 8
-                 or name == "corner_clear" and tick >= 7
-                 or name == "air_bump" and tick < 16
-                 or bank and 9 <= tick < 19)
-        hold = 2 if name == "air_bump" else 3
-        return Controls(-1. if brake else 1., steer, jump=start <= tick < start + hold, boost=boost)
+                 or name == "corner_clear" and tick >= 7)
+        return Controls(1., steer, jump=start <= tick < start + 3, boost=boost)
     return [drive] * (58 if name == "small_pads" else 36)
+
+
+def _pass_demonstration(initial, option):
+    """Lead a moving partner, or read the rebound from a solo wall pass."""
+    bank = len(initial.others) == 1
+    release = None
+    def drive(frame):
+        nonlocal release
+        me = frame.me
+        x, y = frame.ball[:2]
+        if release is None and frame.touched:
+            release = frame.time
+        if not bank:
+            if release is not None:
+                return Controls()
+            mate = min((c for c in frame.others if c.team == me.team),
+                       key=lambda c: dist(c.pos, frame.ball))
+            lateral = mate.pos[0] + .85 * mate.vel[0] - x
+            cut = max(-1., min(1., lateral / 175)) * (120, 105, 130)[option]
+            return Controls(1., _steer(me, x - cut, y + 30 * me.direction))
+        if release is None:
+            return Controls(1., _steer(me, x, y))
+        # A nearby side wall pops the ball up the curve. For deeper
+        # releases wait to accelerate so the car cannot overrun its own pass.
+        gap = 4096 - abs(initial.ball[0])
+        delay = max(0, round((gap - 560) / 32))
+        jump = (9 if gap < 475 else 4 + delay) + (0, 1, -1)[option]
+        age = round((frame.time - release) * 15)
+        return Controls(1., jump=jump <= age < jump + 3, boost=age >= delay)
+    return [drive] * 48
 
 
 def _pickup(arena, car, boost_pad, data):

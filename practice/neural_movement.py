@@ -1,5 +1,5 @@
 """Flight attitude and dodge mechanics with RocketSim-verified landings."""
-from math import atan2, cos, dist, hypot, pi, sin
+from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -62,29 +62,79 @@ def reset(sim, size, slot, skill, rng, level):
     return _Move(skill, slot, speed)
 
 
-def demonstration(name, frame0, rng):
+def _axis(error, tolerance):
+    return int(error > tolerance) - int(error < -tolerance)
+
+
+def _air_control(frame, delay):
+    """Roll upright while tracking the moving ball in the car's local axes."""
+    car = frame.me
+    dx, dy, dz = (b - p for b, p in zip(frame.ball, car.pos))
+    vx, vy, vz = (v - u for v, u in zip(frame.velocity, car.vel))
+    gap = hypot(dx, dy, dz)
+    closing = -(vx*dx + vy*dy + vz*dz) / max(1., gap)
+    # Both bodies fall together. Approximate the remaining powered approach
+    # with constant acceleration and shorten the lead as contact approaches.
+    eta = ((closing**2 + 2000 * max(0., gap - 140))**.5 - closing) / 1000
+    x, y, z = dx + vx*.75*eta, dy + vy*.75*eta, dz + vz*.75*eta
+    c, s = cos(car.yaw), sin(car.yaw)
+    a, b = cos(car.roll), sin(car.roll)
+    wx, wy, wz = car.angular
+    roll_rate = -(wx*c + wy*s)*cos(car.pitch) - wz*sin(car.pitch)
+    pitch_rate = wx*s - wy*c
+    yaw_rate = wz*cos(car.pitch) - (wx*c + wy*s)*sin(car.pitch)
+    yaw = remainder(atan2(y, x) - car.yaw, tau)*cos(car.pitch) - .11*yaw_rate
+    pitch = atan2(z, hypot(x, y)) - car.pitch - .11*pitch_rate
+    roll = remainder(-car.roll - .1*roll_rate, tau)
+    # Accelerate after establishing the line. A fixed roll pulse loses
+    # control on steeper banks and can boost away from a crossing ball.
+    return Controls(boost=frame.time >= delay, pitch=_axis(a*pitch + b*yaw, .025),
+                    yaw=_axis(a*yaw - b*pitch, .025), roll=_axis(roll, .04))
+
+
+def demonstration(name, frame0, rng, *, variant=0):
     """Discrete proposals for the simulator. Retain only verified sequences."""
-    side = rng.choice((-1, 1))
+    car = frame0.me
     if name == "air_control":
-        right = -1 if frame0.me.roll > 0 else 1
-        length = rng.choice((2, 3, 4))
-        return [Controls(boost=True, roll=right if i < length else 0) for i in range(18)]
+        delay = (.33, .2, .47)[variant % 3]
+        return [lambda frame: _air_control(frame, delay)] * 25
     if name == "wave_dash":
-        z, vz = frame0.me.pos[2], frame0.me.vel[2]
-        # Estimate when the rear wheels arrive, then sample nearby timings.
-        when = round(15 * (vz + (vz*vz + 1300 * (z - 29)) ** .5) / 650)
-        when += rng.choice((0, 0, 0, -1, 1))
-        lift = 3 if frame0.me.pitch < -.2 else 2
-        return [Controls(throttle=1, jump=i == when, pitch=1 if i < lift else -1 if i == when else 0)
-                for i in range(when + 4)]
+        lift = 3 if car.pitch < -.2 else 2
+
+        def descend(frame):
+            m = frame.me
+            # Wait for the actual low descent. A one-tick timing error can
+            # spend the dodge too high or let all four wheels touch first.
+            height = (57, 47, 51)[variant % 3]
+            dodge = m.pos[2] < height and not m.grounded and m.vel[2] < -40 and frame.flip_available
+            angle = remainder(m.direction*pi/2 - m.yaw, tau) - .12*m.angular[2]
+            return Controls(throttle=1, jump=bool(dodge), pitch=-1 if dodge else int(frame.time < lift/15 - 1e-5),
+                            yaw=_axis(angle, .03) if m.pos[2] >= 57 else 0)
+
+        return [descend] * 16
     if name not in ("half_flip", "speed_flip"):
         raise ValueError("Unknown movement demonstration")
     reverse = name == "half_flip"
+    # Correct the starting heading before takeoff. Give slower starts a
+    # run-up so the diagonal flip can actually reach supersonic speed.
+    heading = car.direction * (-pi/2 if reverse else pi/2)
+    error = remainder(car.yaw - heading, tau)
+    side = 1 if error > 0 else -1
+    if variant % 3 == 1 and abs(error) < .10:
+        side = -side
+    if reverse:
+        run = [Controls(-1., steer=side), Controls(-1.)] if abs(error) > .10 else []
+    else:
+        pace = (1330, 1450, 1220)[variant % 3]
+        ticks = min(7, max(0, round((pace - abs(car.vel[1])) / 85)))
+        turn = abs(error) > .16
+        run = [Controls(1., boost=True, steer=-side if turn and i == 0 else 0)
+               for i in range(max(ticks, 3 if turn else 0))]
     start = 7 if reverse else 3
-    stop = rng.choice((10, 11, 12))
-    return [Controls(throttle=-1 if reverse and i < 6 else 1,
+    # Releasing the cancel at tick 10 leaves both flips rolling on landing.
+    return run + [Controls(throttle=-1 if reverse and i < 6 else 1,
                      jump=i in (0, 2), boost=not reverse,
-                     pitch=(-1 if reverse else 1) * (-1 if i == 2 else int(start <= i <= stop)),
+                     pitch=(-1 if reverse else 1) * (-1 if i == 2 else int(start <= i <= 11)),
                      roll=side if reverse and 6 <= i <= 16 else 0,
                      yaw=side if ((reverse and 9 <= i < 16) or (not reverse and i == 2)) else 0)
             for i in range(24)]

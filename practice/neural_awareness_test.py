@@ -80,6 +80,28 @@ class AwarenessTests(unittest.TestCase):
                     with self.subTest(level=level, skill=skill, controls=fixed):
                         self.assertFalse(self.play(sim, 1, skill, level, fixed))
 
+    def test_academy_instructor_reads_varied_rebounds_deflections_and_approaches(self):
+        from academy_episode import episode
+        for skill in ("trajectory", "reaction", "fake"):
+            for difficulty in (.18, .85):
+                with self.subTest(skill=skill, difficulty=difficulty):
+                    rows = [episode(skill, seed % 3 + 1, seed, difficulty) for seed in range(35, 41)]
+                    self.assertTrue(all(row["success"] for row in rows))
+                    if skill == "reaction":
+                        # The validator measures actual deflection to first
+                        # steering response, excluding the input in flight.
+                        self.assertTrue(all(row["error"] == 0. for row in rows))
+                    else:
+                        self.assertTrue(all(row["error"] < 40. for row in rows))
+
+    def test_alternate_routes_keep_control_when_matching_the_shot_line(self):
+        from academy_episode import episode
+        for skill in ("positioning", "avoid_demo"):
+            row = episode(skill, 2, 3, .8, variant=1)
+            self.assertTrue(row["success"])
+            self.assertLess(row["error"], 2.)
+            self.assertGreater(row["stability"], .5)
+
     def test_blind_flip_and_single_turn_cannot_finish_tactical_drills(self):
         from drill_audit import probe
         for size in (1, 2, 3):

@@ -116,6 +116,27 @@ class AirTests(unittest.TestCase):
                 before = after
             self.assertEqual(successes, int(bool(roll) or skill == "backboard"))
 
+    def test_backboard_pursuit_can_meet_a_varied_return_after_the_bounce(self):
+        sim = Simulation(42)
+        finishes = 0
+        for seed in range(16):
+            sim.fresh_cars()
+            rng = Random(seed)
+            drill = reset(sim, 1, 0, "backboard", rng, .4)
+            before = sim.neural_frame(0)
+            for follow in demonstration("backboard", before, rng, variant=1):
+                command = follow(before)
+                done = sim.step_neural(command, Controls())
+                after = sim.neural_frame(0)
+                _, won = drill.step(sim, before, after, command, done)
+                if won:
+                    self.assertTrue(drill.rebound and after.touched)
+                    finishes += 1
+                if done or drill.closed:
+                    break
+                before = after
+        self.assertGreaterEqual(finishes, 3)
+
     def test_incoming_ball_is_not_a_read_and_a_roll_tap_is_not_a_reset(self):
         sim = Simulation(42)
         for name in SKILLS:

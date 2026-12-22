@@ -1,5 +1,5 @@
 """RocketSim jump control, catches and finishes from the floor, walls and ceiling."""
-from math import atan2, cos, dist, hypot, pi, sin
+from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -117,7 +117,7 @@ def reset(sim, size, slot, skill, rng, level):
     return _Attack(slot, skill, sim.frame(slot), side, level)
 
 
-def demonstration(name, frame0, rng):
+def demonstration(name, frame0, rng, *, variant=0):
     """Try discrete timing variations. Only the simulated sequence can earn credit."""
     if name not in SKILLS:
         raise ValueError("Unknown attack demonstration")
@@ -144,7 +144,15 @@ def demonstration(name, frame0, rng):
             slip = frame.velocity[1] - frame.me.vel[1]
             vz = frame.velocity[2]
             eta = .25 if touched else (vz + (vz*vz + 1300*max(0., frame.ball[2] - 150)) ** .5) / 650
-            return Controls(throttle=int(frame.me.direction * (gap + eta * slip) > 25))
+            # A crossing ball also needs a lateral speed match. A throttle
+            # correction alone can leave the ball rolling off the hood.
+            car = frame.me
+            lateral = frame.velocity[0] + (frame.ball[0] - car.pos[0]) / max(.2, eta)
+            target = atan2(car.vel[1], lateral)
+            damping = (.045, .07, .035)[variant % 3]
+            error = remainder(target - car.yaw, tau) - damping * car.angular[2]
+            return Controls(throttle=int(car.direction * (gap + eta * slip) > 25),
+                            steer=int(error > .04) - int(error < -.04))
         return [settle] * 42
     if name == "hook_shot":
         return [Controls(1., steer=direction if i < 7 + drift else 0, boost=True) for i in range(41)]

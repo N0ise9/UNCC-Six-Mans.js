@@ -1,5 +1,6 @@
 """One fresh 15 Hz Academy mechanics attempt, without any legacy policies."""
-from math import cos, dist, isfinite, sin
+from dataclasses import replace
+from math import atan2, cos, dist, hypot, isfinite, remainder, sin, tau
 from random import Random
 
 import numpy as np
@@ -7,14 +8,15 @@ import numpy as np
 from academy_metrics import Precision
 from arena import Controls
 from controller import Controller
+import neural_air
 import neural_drills
 import neural_entries
+import neural_tactics
 from neural_examples import PROPOSALS
 from neural_features import CHANNELS, INPUTS, WIDTH, History, commands, labels, pass_role
 from neural_joint import FOLLOW_TICKS
 from neural_kickoff import kickoff_target
 from neural_play import ScriptedTeam
-from neural_tactics import pass_controls
 from neural_trials import CoreAttempt
 from neural_variation import vary
 from neural_watch import SKILLS, _prepare
@@ -33,41 +35,101 @@ def _start(skill, size, seed, difficulty):
     return sim, drill, passing
 
 
+def _intercept(frame, defense, variant):
+    """Approach behind a moving shot or cut across the incoming shot line."""
+    me = frame.me
+    dx, dy = frame.ball[0] - me.pos[0], frame.ball[1] - me.pos[1]
+    vx, vy = frame.velocity[:2]
+    gap = max(1., hypot(dx, dy))
+    pace = min(2300., hypot(*me.vel[:2]) + 750.)
+    eta = max(0., gap - 145.) / max(650., pace - (vx*dx + vy*dy) / gap)
+    x, y = frame.ball[0] + vx*eta, frame.ball[1] + vy*eta
+    if defense:
+        # Vary the cut into the near-side outlet. The scorer observes the
+        # actual post-impact velocity, never this proposed aim.
+        wing = 1 if x > 0 else -1
+        offset = wing * (55., 95., 25.)[(variant-1) % 3]
+    else:
+        # Drive through the center of the goal from either side.
+        offset = -x * min(.6, (120. + 60.*variant) / max(300., 5120. - me.direction*y))
+    angle = remainder(atan2(y - me.pos[1], x - me.pos[0] - offset) - me.yaw, tau)
+    turn = angle - .07 * me.angular[2]
+    return Controls(throttle=1., steer=int(turn > .035) - int(turn < -.035),
+                    boost=abs(angle) < (.45 if defense else .28))
+
+
+def _recover(frame, variant):
+    """Level the wheels, then settle the yaw along the landing momentum."""
+    car = frame.me
+    if car.grounded:
+        return Controls(throttle=1.)
+    c, s = cos(car.yaw), sin(car.yaw)
+    wx, wy, wz = car.angular
+    slip = remainder(atan2(car.vel[1], car.vel[0]) - car.yaw, tau)
+    pitch_rate = wx*s - wy*c
+    roll_rate = -(wx*c + wy*s) * cos(car.pitch) - wz*sin(car.pitch)
+    horizon = (.15, .2, .11)[(variant-1) % 3]
+    def axis(error):
+        return int(error > .08) - int(error < -.08)
+    return Controls(throttle=1., pitch=axis(-car.pitch - horizon*pitch_rate),
+                    roll=axis(-car.roll - horizon*roll_rate),
+                    yaw=axis(slip - .2*wz) if abs(car.roll) < 1. else 0)
+
+
 class _Proposal:
     """Cold-start candidates. Verify the exact discrete inputs in the same simulator."""
 
-    def __init__(self, skill, initial, passing, rng):
+    def __init__(self, skill, initial, passing, rng, variant=0):
         self.skill, self.initial, self.passing = skill, initial, passing
+        self.variant = variant
         self.driver = Controller()
         if skill in neural_drills.MODULES:
-            self.plan = neural_drills.MODULES[skill].demonstration(skill, initial, rng)
-        self.lead = rng.uniform(.4, .5)
+            module = neural_drills.MODULES[skill]
+            self.plan = module.demonstration(skill, initial, rng, variant=variant)
+            # Probe an earlier/later transition on fixed sequences. Feedback
+            # controllers must still see each frame in its original order.
+            if (variant and skill in ("shuffle", "horse_dash", "sonic_flip", "lix_jump", "triple_touch",
+                                      "quad_touch", "double_touch") and not any(map(callable, self.plan))):
+                edges = [i for i in range(1, len(self.plan)) if self.plan[i] != self.plan[i-1]]
+                if edges:
+                    i = rng.choice(edges)
+                    self.plan = list(self.plan)
+                    if variant % 2:
+                        self.plan.insert(i, self.plan[i-1])
+                    else:
+                        self.plan.pop(i-1)
 
     def command(self, tick, slot, frame):
         if self.passing:
-            drill = self.passing.drill
-            if slot == 0:
-                return pass_controls(drill, True, tick, 0, frame)
-            if slot != drill.outlet:
+            if slot not in (0, self.passing.drill.outlet):
                 return self.driver.drive(frame, "cover")
-            # Match the incoming ball's speed as it catches the receiver.
-            car = frame.me
-            u, v = cos(car.yaw), sin(car.yaw)
-            gap = (car.pos[0] - frame.ball[0])*u + (car.pos[1] - frame.ball[1])*v
-            speed = (frame.velocity[0] - car.vel[0])*u + (frame.velocity[1] - car.vel[1])*v
-            run = self.passing.released and (gap <= 0 or speed > 300 and gap < speed * self.lead)
-            return Controls(float(run))
+            return neural_tactics.joint_controls(self.passing, slot, tick, frame, self.variant)
         if self.skill in neural_drills.MODULES:
             if tick >= len(self.plan):
                 return Controls()
             command = self.plan[tick]
             return command(frame) if callable(command) else command
         if self.skill in PROPOSALS:
+            if self.variant:
+                # Try a different takeoff time or lead distance. This affects
+                # the proposed input only, never the physical ball or clock.
+                shift = (-1, 1, -2)[(self.variant-1) % 3]
+                if self.skill == "aerial":
+                    tick = max(0, tick + shift)
+                    frame = replace(frame, time=tick/15)
+                else:
+                    frame = replace(frame, ball=tuple(x + v*shift/15
+                                                      for x, v in zip(frame.ball, frame.velocity)))
             if self.initial.ball[2] < 260:  # Full floor approach before the climb or launch.
                 return neural_entries.pilot(self.skill, frame, tick)
             return PROPOSALS[self.skill](frame)
         if self.skill == "kickoff":
-            return kickoff_target(frame, self.initial, frame.time) or Controls()
+            shift = (0, -1, 1, -2)[self.variant % 4] if tick >= 6 else 0
+            return kickoff_target(frame, self.initial, frame.time + shift/15) or Controls()
+        if self.variant and self.skill in ("ground", "defense"):
+            return _intercept(frame, self.skill == "defense", self.variant)
+        if self.variant and self.skill == "recovery":
+            return _recover(frame, self.variant)
         return self.driver.drive(frame, "strike" if self.skill == "ground" else "challenge")
 
 
@@ -130,13 +192,15 @@ class _Motion:
         return self.path / max(1., self.path + 15*self.fuel), 1 - self.reversal / max(1., self.turn)
 
 
-def episode(skill: str, size: int, seed: int, difficulty: float, act=None):
+def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, variant=0):
     """Score one attempt. Only act=None permits a scripted demonstration.
 
     The policy controls slot zero, and every teammate in joint passing.
     Rows are time-major, then Blue slot order. Each uses the current features
     and the same two-decision lookback as the eight-channel policy.
     """
+    if variant and act is not None:
+        raise ValueError("Instructor variations are restricted to demonstrations")
     sim, drill, passing = _start(skill, size, seed, difficulty)
     slots = tuple(range(0, 2*size, 2)) if passing else (0,)
     histories = [History(pass_role(passing.drill, i) if passing else skill) for i in slots]
@@ -159,7 +223,8 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None):
     start = before = frames(0)
     trial = CoreAttempt(skill, before[0]) if not drill and not passing else None
     precision = Precision(skill, before[0])
-    teacher = _Proposal(skill, before[0], passing, Random(f"demo/{seed}")) if act is None else None
+    proposal_seed = f"demo/{seed}/{variant}" if variant else f"demo/{seed}"
+    teacher = _Proposal(skill, before[0], passing, Random(proposal_seed), variant) if act is None else None
     controls = [None] * (2*size)
     progress = credit = 0.
     success = False
@@ -173,6 +238,8 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None):
             states[tick, row, WIDTH:] = states[prior, row, :WIDTH]
         if teacher:
             proposals = (teacher.command(tick, i, before[i]) for i in slots)
+            if skill == "air_dribble" and variant % 2 and drill.task.count:
+                proposals = [neural_air.carry_follow(before[0])]
             choice = [labels({key: getattr(c, key) for key in CHANNELS}) for c in proposals]
         else:
             choice = act(states[tick])
