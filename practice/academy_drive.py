@@ -336,17 +336,16 @@ def simulate(attempts, sample, policy, collect):
             applied.append(actions)
             holding.append([run.hold is not None for run in attempts])
         actions = actions.tolist()
-        advancing = []
         for i in active:
             run = attempts[i]
             run.controls.throttle, run.controls.steer = actions[i]
             run.car.set_controls(run.controls)
             if run.hold is None:
-                advancing.append(run.arena)
+                # RocketSim 2.2.1 multi_step retains a reference to every
+                # arena on every call. The fields already run in parallel.
+                run.arena.step(TICKS)
             else:
                 run.verify_hold()
-        if advancing:
-            rs.Arena.multi_step(advancing, TICKS)
         continuing = []
         for i in active:
             run = attempts[i]

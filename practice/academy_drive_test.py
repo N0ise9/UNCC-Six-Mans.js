@@ -1,3 +1,4 @@
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,22 @@ def driver(states):
 
 
 class AcademyDriveTests(unittest.TestCase):
+    def test_simulation_does_not_retain_native_arenas_between_drives(self):
+        # Count references while each car is still alive. Windows only frees
+        # the native field's committed memory when its last reference drops.
+        opened = []
+        original = _Attempt.open
+
+        def track(run, config):
+            original(run, config)
+            opened.append((run, sys.getrefcount(run.arena)))
+
+        with patch.object(_Attempt, "open", track):
+            run_batch(73, 12, driver, collect=True, level=7, redirects=2)
+        self.assertEqual(len(opened), 12)
+        for run, before in opened:
+            self.assertEqual(sys.getrefcount(run.arena), before)
+
     def test_staggered_timeouts_keep_actions_with_their_original_car_and_tick(self):
         # Mimic a full practice batch ending on sparse, nonadjacent rows.
         # Reuse a strided action buffer to catch aliasing between decisions.
