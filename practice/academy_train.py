@@ -1,5 +1,7 @@
 """One offline skill at a time, with separate checkpoints and closed-loop exams."""
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 from functools import partial
@@ -15,6 +17,7 @@ import torch
 
 from academy_curriculum import DRIVING, GROUND, completed, lesson, tighten
 from academy_drive import HZ, run_batch
+from academy_fields import DrivingFields
 from academy_model import NEUTRAL, Driver, controller, instructor, learn
 from academy_rewards import driving_rewards, preferred_actions
 from academy_suite import roadmap
@@ -105,7 +108,7 @@ def blind_driver():
     return drive
 
 
-def course(seed, count, level, *, variant=0, practice=None, timing=None, standard=None, demos=None):
+def course(seed, count, level, *, variant=0, practice=None, timing=None, standard=None, demos=None, fields=None):
     """Time the reference on these exact spawns before the learner drives.
 
     A reference miss never discards the scenario or earns a free pass. Keep
@@ -118,6 +121,8 @@ def course(seed, count, level, *, variant=0, practice=None, timing=None, standar
     changes = int(variant in (2, 3)) * (2 if level >= 3 else 1)
     speed = practice["practiceSpeed"] if practice else spec.max_speed
     options = dict(fast=variant in (1, 3), redirects=changes, level=level, radius=radius, max_speed=speed)
+    if fields is not None:
+        options["fields"] = fields
     if allowance is not None or timing is not None:
         demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2))
         collect = practice is not None and demos is not None
@@ -157,9 +162,8 @@ def explore(policy, count, seed):
     delta = rng.uniform(.025, .10, count) * rng.choice([-1, 1], count)
     scale[np.arange(count), rng.integers(2, size=count)] += delta
 
-    def drive(states):
-        return policy(states) * scale
-    return drive
+    policy.scale = scale
+    return policy
 
 
 def examine_course(seed, count, level, variant, drive, standard=None, *, retired=None):
@@ -187,6 +191,10 @@ class Academy:
                            history=[], exams=[], startedAt=utc(), curriculum=lesson())
         self.development = None
         self.retired = []
+        self.fields = None
+        self.times = deque(maxlen=30)
+        self.prefetch = False
+        self.next_course = None
 
     @property
     def level(self):
@@ -275,6 +283,7 @@ class Academy:
                     self.report["curriculum"] = lesson(self.level + 1, stage["cleared"])
                     self.begin_level()
         self.report["gpu"] = torch.cuda.get_device_name()
+        self.report.pop("throughput", None)
         if not saved:
             self.begin_level()
 
@@ -283,14 +292,18 @@ class Academy:
 
     def develop(self, policy):
         if self.development is None:
-            options = course(self.seed(1), DEVELOPMENT, self.level, variant=2 if self.level >= 3 else 0)
+            options = course(self.seed(1), DEVELOPMENT, self.level, variant=2 if self.level >= 3 else 0,
+                             fields=self.fields)
             self.development = partial(run_batch, self.seed(1), DEVELOPMENT, **options)
         return self.development(policy)
 
     def begin_level(self):
         self.development = None
+        self.next_course = None
         r = self.report
         r.pop("reward", None)
+        r.pop("throughput", None)
+        self.times.clear()
         if self.standard.radius <= 2 and self.model.pedals is None:
             self.precision_model()
         r.update(exams=[], history=[], best=None)
@@ -338,13 +351,7 @@ class Academy:
             return samples, trial
         return samples, batch
 
-    def generation(self):
-        r = self.report
-        generation = r["generation"] + 1
-        if self.model.pedals is None:
-            self.model.neutral.fill_(.20 if self.standard.max_speed < 20 else NEUTRAL)
-        stage = r["curriculum"]
-        seed = self.seed(2, generation)
+    def plan(self, generation, stage):
         # Vary both the start and type of approach. Earlier situations stay
         # in rotation while the *current* pass conditions keep tightening.
         variant = (0, 1, 2, 0, 2)[generation % 5] if self.level > 1 else 0
@@ -354,8 +361,23 @@ class Academy:
             variant = secrets.randbelow(4)
             if stage.get("graduation") and not stage["graduation"][-1]["qualified"]:
                 variant = (0, 1, 3)[len(stage["graduation"]) - 1]
+        seed = self.seed(2, generation)
         demos = []
-        options = course(seed, ROLLOUT, self.level, variant=variant, practice=stage, demos=demos)
+        options = course(seed, ROLLOUT, self.level, variant=variant, practice=stage, demos=demos,
+                         fields=self.fields)
+        return seed, options, demos
+
+    def generation(self):
+        started = time.perf_counter()
+        r = self.report
+        generation = r["generation"] + 1
+        if self.model.pedals is None:
+            self.model.neutral.fill_(.20 if self.standard.max_speed < 20 else NEUTRAL)
+        stage = r["curriculum"]
+        planned, self.next_course = self.next_course, None
+        if planned is None or planned[0] != self.seed(2, generation) or stage.get("graduation"):
+            planned = self.plan(generation, stage)
+        seed, options, demos = planned
         batch = run_batch(seed, ROLLOUT, self.policy(), collect=True, **options)
         preferred, incumbent = self.compare(seed, generation, options, batch)
         protect = self.model.pedals is not None and incumbent["passed"] >= .85 * ROLLOUT
@@ -375,10 +397,20 @@ class Academy:
             visits = np.concatenate((visits, torch.cat(self.retired).numpy()))
             self.retired.clear()
         torch.manual_seed((self.seed(3, generation) ^ (self.level << 48)) % (1 << 64))
-        start = time.perf_counter()
-        loss = learn(self.model, self.optimizer, visits, steps=UPDATES,
-                     batch_size=BATCH, aim=self.standard.aim, preferred=preferred)
-        elapsed = time.perf_counter() - start
+        # Once the practice requirements are fully tightened the next
+        # instructor run is independent of both the update and its rollback.
+        # Join before using the same physics workers to verify this candidate.
+        overlap = (self.prefetch and self.level == len(DRIVING)
+                   and stage["successes"] >= stage["needed"])
+        with ThreadPoolExecutor(max_workers=1) as background:
+            ahead = background.submit(self.plan, generation + 1, stage.copy()) if overlap else None
+            start = time.perf_counter()
+            loss = learn(self.model, self.optimizer, visits, steps=UPDATES,
+                         batch_size=BATCH, aim=self.standard.aim, preferred=preferred)
+            elapsed = time.perf_counter() - start
+            if ahead:
+                self.next_course = ahead.result()
+        accepted = True
         if protect:
             # Re-drive the same practice starts. A sharper median cannot buy
             # a lower completion count. Exams and development stay untouched.
@@ -389,13 +421,26 @@ class Academy:
                      driving_rewards(GROUND, stage, incumbent).total.mean())):
                 self.model.load_state_dict(saved[0])
                 self.optimizer.load_state_dict(saved[1])
+                accepted = False
         # Only the unmodified policy counts toward the next difficulty.
         tighten(stage, GROUND.practice_credit(stage, score(batch)))
         r.update(generation=generation, attempts=r["attempts"] + ROLLOUT, steps=r["steps"] + UPDATES,
                  examples=r["examples"] + BATCH * UPDATES, exams=[],
                  examplesPerSecond=round(BATCH * UPDATES / elapsed))
-        self.record(self.develop(self.policy()))
+        if accepted or incumbent is not batch:
+            self.record(self.develop(self.policy()))
+        else:
+            # Exact model and fixed development course from the last report.
+            # Preserve its trace and grade, without awarding a new best.
+            r["history"] = (r["history"] + [dict(generation=generation, passed=r["current"]["passed"],
+                                                 total=DEVELOPMENT)])[-100:]
         self.checkpoint()
+        self.times.append((time.perf_counter() - started, elapsed, accepted))
+        seconds, update, kept = map(sum, zip(*self.times))
+        n = len(self.times)
+        r["throughput"] = dict(window=n, generationsPerMinute=60*n/seconds,
+                               secondsPerGeneration=seconds/n, updateSeconds=update/n,
+                               accepted=kept, workers=self.fields.workers if self.fields else 1)
         self.publish("learning")
         print(f"Generation {generation} | loss {loss:.5f} | development {r['current']}", flush=True)
 
@@ -473,6 +518,7 @@ class Academy:
         return True
 
     def run(self, watch):
+        self.prefetch = bool(watch and self.fields and self.fields.workers > 1)
         self.publish("starting")
         try:
             self.initialize()
@@ -494,13 +540,20 @@ class Academy:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--watch", action="store_true", help="Practice until paused or qualified.")
+    parser.add_argument("--workers", type=int, choices=range(1, 17),
+                        default=min(8, max(1, (os.cpu_count() or 2) // 2)))
     args = parser.parse_args()
     folder = HOME / "academy"
     torch.set_num_threads(1)
     with exclusive("academy"), exclusive("neural"):
         trainer = Academy(folder)
         if not trainer.stopped():
-            if trainer.run(args.watch):
+            trainer.fields = DrivingFields(args.workers)
+            try:
+                mastered = trainer.run(args.watch)
+            finally:
+                trainer.fields.close()
+            if mastered:
                 from academy_mechanics import Mechanics
                 Mechanics(folder, trainer.run_id, trainer.model, trainer.report["generation"]).run(args.watch)
 

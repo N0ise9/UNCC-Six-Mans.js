@@ -229,9 +229,9 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveHistory span{position:absolute;color:var(--muted);font-size:12px;white-space:nowrap}
 #driveHistory .y{right:calc(100% + 9px);transform:translateY(-50%)}
 #driveHistory .x{top:calc(100% + 6px)}
-#driveAngles,.driveReadout,#driveCounts{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+#driveAngles,.driveReadout,#driveCompute dl{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
 #driveAngles{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
-#driveAngles dd,#driveCounts dd{font-size:20px;font-weight:650;letter-spacing:-.025em}
+#driveAngles dd,#driveCompute dd{font-size:20px;font-weight:650;letter-spacing:-.025em}
 #driveAngles small{display:block}
 #driveReward{margin:0}
 #driveRewardMean{display:inline-block;margin-left:6px}
@@ -246,7 +246,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveTimeline button{min-width:76px}
 #driveSeek{min-width:0;flex:1 1 70px;accent-color:var(--mint);cursor:pointer}
 #driveClock{white-space:nowrap}
-.driveReadout,#driveCounts{grid-template-columns:repeat(4,minmax(0,1fr))}
+.driveReadout,#driveCompute dl{grid-template-columns:repeat(4,minmax(0,1fr))}
 .driveReadout dd{font-weight:600}
 #academy table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
 #academy :is(th,td){padding:10px 2px;border-bottom:1px solid var(--line);font-weight:600}
@@ -260,7 +260,9 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveComparison td{width:18%}
 #driveComparison:has(.worst) td{width:15%}
 #driveCompute{grid-column:1/-1}
-#driveCounts>*{border-left:2px solid var(--line);padding-left:12px}
+#driveCompute dl>*{border-left:2px solid var(--line);padding-left:12px}
+#driveSpeed{padding-bottom:12px;border-bottom:1px solid var(--line)}
+#driveSpeed>p{margin-top:8px}
 @media(max-width:950px){
   #academy{grid-template-columns:minmax(0,1fr)}
   #academy.mechanic #driveQuality{grid-area:3/1}
@@ -271,8 +273,8 @@ details[open] .topic:before{transform:rotate(90deg)}
   #lessonLimits{grid-template-columns:repeat(2,minmax(0,1fr))}
   #lessonLimits dd{font-size:14px}
   #driveResult>div:last-child{text-align:left}
-  #driveCounts,.driveReadout{grid-template-columns:repeat(2,minmax(0,1fr))}
-  #driveCounts dd,#driveAngles dd{font-size:17px}
+  #driveCompute dl,.driveReadout{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #driveCompute dd,#driveAngles dd{font-size:17px}
   #academy :is(td,th){font-size:12px}
   #academy thead th{font-size:11px}
 }
@@ -732,7 +734,7 @@ footer{margin:20px 3px;max-width:1030px}
     <ol id="lessonPath" aria-label="Ground driving levels" hidden></ol>
     <section id="aiControls" class="block row" aria-label="Local training">
       <div>
-        <b id="aiTrainingState" role="status"></b>
+        <div class="inline"><b id="aiTrainingState" role="status"></b><small id="drivePace" class="blue" hidden></small></div>
         <p id="aiTrainingScope">Start or pause practice, replay learning and local study together.</p>
         <p id="aiTrainingError" class="amber" role="alert"></p>
       </div>
@@ -841,6 +843,10 @@ footer{margin:20px 3px;max-width:1030px}
       </section>
       <section id="driveCompute">
         <div class="row"><h2>Training workload</h2><span id="driveDevice" class="tag blue"></span></div>
+        <div id="driveSpeed" hidden>
+          <dl id="driveSpeedStats"></dl>
+          <p id="driveSpeedNote"></p>
+        </div>
         <dl id="driveCounts"></dl>
         <p id="driveWork"></p>
       </section>
@@ -3153,10 +3159,10 @@ footer{margin:20px 3px;max-width:1030px}
       comparison.append(entry);
     }
     $('driveDevice').textContent=a.gpu||'Waiting for GPU report';
-    list('driveCounts').append(desc('Practice runs',fmt(a.attempts)),desc('Weight updates',fmt(a.steps)),
-      desc('Training examples',fmt(a.examples)),desc('Examples / second',fmt(a.examplesPerSecond),null,'blue'));
+    list('driveCounts').append(desc('Practice runs',fmt(a.attempts)),desc('Optimizer steps',fmt(a.steps)),
+      desc('Training examples',fmt(a.examples)),desc('GPU examples / s',fmt(a.examplesPerSecond),null,'blue'));
     $('driveWork').textContent='The GPU trains the network'+(a.batchSize?' in batches of '+fmt(a.batchSize):'')+
-      '. Speed covers the last generation’s training time and excludes RocketSim physics on the CPU.'+
+      '. The GPU rate covers the last update and excludes RocketSim physics on the CPU.'+
       (a.updatedAt?' Last report '+date(a.updatedAt)+'.':'');
     driveReplay.load(mechanic?null:a.trace,a.generation,a.curriculum);
   }
@@ -3165,6 +3171,27 @@ footer{margin:20px 3px;max-width:1030px}
     stopped:'Training stopped',replays:'Replay learning only · Stop and start to add simulations',idle:'Training idle'
   };
   let trainingRequest=null;
+  let speedExpiry;
+  function showTrainingSpeed(a){
+    clearTimeout(speedExpiry);
+    const pace=$('drivePace'),panel=$('driveSpeed'),speed=a?.throughput;
+    const age=Date.now()-Date.parse(a?.updatedAt);
+    const hide=()=>{pace.hidden=panel.hidden=true;};
+    if(!a?.active||a.phase!=='learning'||!speed||!(age>=-1000&&age<120000))return hide();
+    const rate=fmt(speed.generationsPerMinute,1);
+    pace.textContent=rate+' generations/min';
+    list('driveSpeedStats').append(
+      desc('Generations / min',rate,null,'mint'),
+      desc('Generation time',num(speed.secondsPerGeneration,' s',2)),
+      desc('Learning time',num(speed.updateSeconds*1000,' ms',1)),
+      desc('Updates kept',fmt(speed.accepted)+' / '+fmt(speed.window)));
+    $('driveSpeedNote').textContent='Averages over the last '+(speed.window===1?'generation':fmt(speed.window)+' generations')+
+      ' with '+fmt(speed.workers)+(speed.workers===1?' simulation worker.':' simulation workers.')+
+      ' Generation time includes simulation, learning and testing. Each generation proposes one update.';
+    pace.hidden=panel.hidden=false;
+    // A local file may stay open after both trainer and dashboard service exit.
+    speedExpiry=setTimeout(hide,120000-age);
+  }
   function showTrainingControls(ai=practiceSnapshot?.practice){
     const a=ai?.academy,mastered=finishedLesson(a),passed=a?.phase==='mastered';
     const reported=passed?'stopped':ai?.stopping?'stopping':ai?.paused?'stopped':ai?.continuous?'running':ai?.watching?'replays':'idle';
@@ -3173,6 +3200,7 @@ footer{margin:20px 3px;max-width:1030px}
       trainingRequest=null;
     }
     const state=trainingRequest?.state??reported, status=$('aiTrainingState');
+    showTrainingSpeed(state==='running'?a:null);
     const only=ai?.neural?.neuralOnly===true;
     let label=only&&['running','replays','idle'].includes(state)?
       (neuralRunning(ai.neural)?'Neural trainer running':state==='idle'?'Training idle':'Waiting for neural trainer'):

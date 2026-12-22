@@ -118,6 +118,37 @@ test("the academy dashboard follows only a current trainer, independent of legac
   assert.equal(read().watching, false);
 });
 
+test("end-to-end speed describes only recent live generations, including rejected updates", t => {
+  const { academy, save, read, live } = setup(t);
+  const throughput = { generationsPerMinute: 40, secondsPerGeneration: 1.5, updateSeconds: .08,
+    workers: 6, accepted: 0, window: 3 };
+  save({ throughput: { ...throughput, tuning: "private" } });
+  assert.deepEqual(read().academy.throughput, throughput);
+  live.clear();
+  assert.equal(read().academy.throughput, undefined);
+  live.add(51);
+  assert.deepEqual(read().academy.throughput, throughput);
+  const pause = path.join(academy, "paused");
+  fs.writeFileSync(pause, "");
+  assert.equal(read().academy.throughput, undefined);
+  fs.rmSync(pause);
+  for (const phase of ["starting", "paused", "exam", "mastered", "error"]) {
+    save({ phase, throughput });
+    assert.equal(read().academy.throughput, undefined);
+  }
+  save({ updatedAt: new Date(Date.now() - 180000).toISOString(), throughput });
+  assert.equal(read().academy.throughput, undefined);
+  for (const change of [{ workers: -1 }, { workers: 0 }, { window: 0 }, { window: 4 }, { accepted: 4 },
+    { accepted: .5 }, { updateSeconds: 2 }, { updateSeconds: 0 }, { secondsPerGeneration: null },
+    { generationsPerMinute: 0 }, { generationsPerMinute: "private" }]) {
+    save({ throughput: { ...throughput, ...change } });
+    assert.equal(read().academy.throughput, undefined);
+  }
+  const suite = roadmap(1);
+  save({ suite, skill: suite.lessons[1].name, throughput });
+  assert.equal(read().academy.throughput, undefined);
+});
+
 test("the lesson projection drops private fields and inconsistent measurements", t => {
   const { save, read, score, trace } = setup(t);
   const secret = "do-not-publish";

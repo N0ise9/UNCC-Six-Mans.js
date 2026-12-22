@@ -417,6 +417,7 @@ async function verify(firstVisit, skills) {
     await until(() => visible("academy"), "No academy view");
     check(!visible("lessonPath"), "A report without a curriculum invented training levels");
     check(!visible("driveReward"), "A report without practice results invented a reward");
+    check(!visible("drivePace") && !visible("driveSpeed"), "An idle report invented throughput");
     check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
       !visible("studyTabs") && !visible("studyNav") && !visible("studyFooter") &&
       ![...document.querySelectorAll(".tabs a")].some(link => link.getClientRects().length),
@@ -504,6 +505,8 @@ async function verify(firstVisit, skills) {
     }
     Object.assign(window.lesson, {
       curriculum, active: true, phase: "learning", exams: [], history: [{ generation: 4, passed: 50, total: 60 }],
+      updatedAt: new Date().toISOString(), throughput: { generationsPerMinute: 75, secondsPerGeneration: .8,
+        updateSeconds: .075, workers: 6, window: 4, accepted: 2 },
       reward: { level: 3, generation: 4, attempts: 40, passed: 35, comparisons: 32, improved: 11,
         mean: .69, completion: .35, precision: .14, speed: .08, efficiency: .08, stability: .04, slope: 1.3 },
       trace: { ...window.lesson.trace, targets: [[0,100,0],[1,20,1300],[2,30,1800]] },
@@ -512,6 +515,12 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => visible("lessonProgress"), "No progress on the harder level");
     checkLessonPath(2, 3);
+    check(visible("drivePace") && byId("drivePace").textContent === "75 generations/min" &&
+      visible("driveSpeed") && byId("driveSpeedStats").textContent.includes((.8).toLocaleString()+" s") &&
+      byId("driveSpeedStats").textContent.includes("75 ms") &&
+      byId("driveSpeedStats").textContent.includes("2 / 4") &&
+      byId("driveSpeedNote").textContent.includes("4 generations with 6 simulation workers") &&
+      byId("driveCounts").textContent.includes((81234).toLocaleString()), "Generation speed confused with GPU speed");
     check(visible("driveReward") && byId("driveRewardMean").textContent === "69 / 100" &&
       !byId("driveReward").open, "Missing compact practice reward");
     byId("driveReward").open = true;
@@ -544,6 +553,7 @@ async function verify(firstVisit, skills) {
     await until(() => byId("lessonGate").textContent.includes("fell short"), "A failed retention check was hidden");
     checkLessonPath(2, 3);
     check(byId("driveReward").open, "Refresh closed the inspected reward");
+    check(!visible("drivePace") && !visible("driveSpeed"), "The exam kept showing active training speed");
     check(byId("lessonProgress").position === 1 && byId("lessonRecord").open &&
       byId("lessonRows").querySelector("td.amber") && byId("lessonRows").children.length === 2 &&
       !byId("aiStop").disabled, "Failed retention reported as final mastery");
@@ -570,11 +580,13 @@ async function verify(firstVisit, skills) {
     const precise = { ...success, miss: 12, p95: 17, timeBudget: 3.3 };
     Object.assign(window.lesson, {
       generation: 9, active: true, phase: "learning", exams: [], current: { ...precise, ...score(20,20,18), miss: 12, p95: 19 },
+      updatedAt: new Date(Date.now()-180000).toISOString(),
     });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveTail"), "New error measurements are hidden");
     checkLessonPath(4, 5);
+    check(!visible("drivePace") && !visible("driveSpeed"), "A stale report showed live speed");
     check(byId("driveRates").textContent.includes("98%") && byId("driveRates").textContent.includes("95%") &&
       byId("driveScore").classList.contains("amber") && byId("driveAngles").querySelector("dd.amber") &&
       byId("driveNext").textContent.includes("P95 error") && byId("driveComparison").querySelector("td:last-child.amber") &&

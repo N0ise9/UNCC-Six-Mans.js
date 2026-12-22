@@ -90,12 +90,24 @@ def scenarios(size, device):
                         1700 * v - 170, 500 * (l - .5), 8 * (s - .5)), dim=1)
 
 
-def controller(model):
-    """Closed-loop evaluation on a frozen copy. Only the learned outputs drive."""
+class Controller:
+    """A frozen, row-independent controller. Retry scales follow the original car IDs."""
+
+    def __init__(self, model, scale=None):
+        self.model, self.scale = model, scale
+
+    def shard(self, start, end):
+        scale = self.scale[start:end] if self.scale is not None else None
+        return Controller(self.model, scale)
+
     @torch.inference_mode()
-    def act(batch: np.ndarray):
-        return model(torch.from_numpy(batch)).numpy()
-    return act
+    def __call__(self, batch: np.ndarray):
+        actions = self.model(torch.from_numpy(batch)).numpy()
+        return actions if self.scale is None else actions * self.scale
+
+
+def controller(model):
+    return Controller(model)
 
 
 def learn(model, optimizer, visits, *, steps, batch_size, aim=65., preferred=None):

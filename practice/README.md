@@ -34,6 +34,10 @@ The car steers, accelerates and brakes to stop at a specified point. The policy 
 
 The car must stay inside the required radius and below the speed limit for 120 consecutive physics ticks, one full second, before the deadline. The dashboard shows a recorded drive at 15 decisions per second. The speed limit applies throughout the hold. Median and 95th percentile (P95) measure the final distance to center across successful stops. Each failed stop counts against the overall and per-direction rates.
 
+The trainer assigns complete driving attempts to up to eight persistent CPU workers, then reassembles their decisions in the original order. Original and alternate runs share the same spawn, redirects and deadline. Once the final practice limits have stopped changing, the CPU can prepare the next reference drives during the current GPU update. If verification rejects an update and restores exactly the previous driver, the trainer keeps that driver's score and replay on the unchanged development course. Qualification and graduation exams still run independently.
+
+**Training workload** shows the average generation time, generations per minute, learning time and number of updates kept across up to 30 recent driving generations. This includes practice simulation, verification, development checks and checkpoint writing. The first window includes worker startup. The separate GPU examples rate measures training batches only. For manual runs, `academy_train.py --watch --workers 1` keeps the driving simulator in the trainer process.
+
 | Level | Radius | Median | P95 | Hold speed | Extra time per start | Required stops |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Controlled stops | 170 | 100 | 135 | 20 | Based on length and angle | 600 |

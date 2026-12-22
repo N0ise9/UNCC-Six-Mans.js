@@ -88,7 +88,7 @@ def _shift(rng, target, bearing):
 
 
 class _Attempt:
-    def __init__(self, rng, group, config, fast, level, radius, max_speed):
+    def __init__(self, rng, group, fast, level, radius, max_speed):
         self.group = group
         self.radius = radius
         self.max_speed = max_speed
@@ -115,6 +115,12 @@ class _Attempt:
         self.previous = None
         self.path = 0.
 
+        # Keep the seed stream independent of worker count. Only the process
+        # running this start allocates its native physics objects.
+        self.spawn = (x, y, yaw, forward, lateral, spin)
+
+    def open(self, config):
+        x, y, yaw, forward, lateral, spin = self.spawn
         self.arena = rs.Arena(rs.GameMode.SOCCAR, config=config)
         self.arena.set_car_ball_collision(False)
         self.arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 4700, rs.RLConst.BALL_REST_Z)))
@@ -207,7 +213,7 @@ class _Attempt:
 def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray], *,
               collect=False, retarget=False, fast=False, level: int = 1, radius: float = RADIUS,
               redirects: int | None = None, deadlines: np.ndarray | None = None,
-              max_speed: float = MAX_SPEED) -> dict:
+              max_speed: float = MAX_SPEED, fields=None) -> dict:
     """Run a balanced seeded exam, or collect the learner's own practice states.
 
     The policy sees a fixed (count, 5) float32 array of body-frame target XY,
@@ -240,24 +246,35 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     if type(redirects) is not int or not 0 <= redirects <= 2:
         raise ValueError("Use zero, one or two target changes")
     cutoffs = _cutoffs(deadlines, count)
-    _init_field()
     rng = Random(seed)
-    groups = {name: [0, 0] for name in BANDS}
     labels = list(BANDS) * (count // len(BANDS)) + rng.sample(list(BANDS), count % len(BANDS))
     rng.shuffle(labels)
     sample = rng.randrange(count)
-    # One car per field needs no large custom collision grid. Fresh fields
-    # keep suspension impulses and wheel contacts independent across exams.
-    config = rs.ArenaConfig(use_custom_broadphase=False)
-    attempts = [_Attempt(rng, name, config, fast, level, radius, max_speed) for name in labels]
+    attempts = [_Attempt(rng, name, fast, level, radius, max_speed) for name in labels]
     # A failed early deadline or a different policy must never shift RNG
     # draws for other cars. Generate every change before asking for controls.
     for run, cutoff in zip(attempts, cutoffs):
         run.schedule(rng, level, redirects, cutoff)
+    if fields is not None and hasattr(policy, "shard"):
+        return fields.run(attempts, sample, policy, collect)
+    return simulate(attempts, sample, policy, collect)
+
+
+def simulate(attempts, sample, policy, collect):
+    """Simulate complete drives, including all 120 hold ticks, in one process."""
+    _init_field()
+    groups = {name: [0, 0] for name in BANDS}
+    count = len(attempts)
+    radius, max_speed = attempts[0].radius, attempts[0].max_speed
+    config = rs.ArenaConfig(use_custom_broadphase=False)
+    for run in attempts:
+        run.open(config)
     observation = np.empty((count, 5), dtype=np.float32)
     durations = np.full(count, np.inf)
     errors = np.empty(count)
-    states, owners, frames, applied, holding = [], [], [], [], []
+    frames = []
+    if collect:
+        states, applied, holding = [], [], []
     active = list(range(count))
     for i, run in enumerate(attempts):
         run.observe(observation[i], frames if i == sample else None)
@@ -265,15 +282,16 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     while active:
         step += 1
         if collect:
-            states.append(observation[active])
-            owners.append(np.asarray(active, dtype=np.int32))
+            # Keep the full controller batch until every car has finished.
+            # The simulation reuses the observation buffer on the next tick.
+            states.append(observation.copy())
         actions = np.asarray(policy(observation), dtype=np.float32)
         if actions.shape != (count, 2) or not np.isfinite(actions).all():
             raise ValueError("Expected one finite throttle and steer pair per driving attempt")
         actions = np.clip(actions, -1, 1)
         if collect:
-            applied.append(actions[owners[-1]])
-            holding.append([attempts[i].hold is not None for i in active])
+            applied.append(actions)
+            holding.append([run.hold is not None for run in attempts])
         actions = actions.tolist()
         advancing = []
         for i in active:
@@ -310,18 +328,30 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     example = attempts[sample]
     trace = {"target": example.targets[-1][1:], "targets": example.targets,
              "frames": frames, "passed": example.passed}
-    if redirects:
+    if len(example.targets) > 1:
         trace.update(initialTarget=example.targets[0][1:], retargetFrame=example.targets[1][0])
     limits = np.array([run.deadline / HZ for run in attempts])
+    elapsed = np.minimum(durations, limits)
+    if collect:
+        # Every car starts on frame zero and runs continuously through its
+        # last decision. A single shared mask removes finished rows from all
+        # three fields. Ownership is derived from the mask, never used to
+        # gather actions during a live policy call.
+        lengths = np.rint(elapsed * HZ).astype(np.intp)
+        valid = np.arange(step)[:, None] < lengths
+        owners = valid.nonzero()[1].astype(np.int32)
+        states = np.compress(valid.ravel(), np.concatenate(states), axis=0)
+        applied = np.compress(valid.ravel(), np.concatenate(applied), axis=0)
+        holding = np.compress(valid.ravel(), np.ravel(holding))
+    else:
+        states = owners = applied = holding = None
     return {
         "passed": sum(run.passed for run in attempts), "total": count, "groups": groups,
         "trace": trace, "durations": durations, "errors": errors,
-        "deadlines": limits, "elapsed": np.minimum(durations, limits),
+        "deadlines": limits, "elapsed": elapsed,
         "efficiency": np.array([run.efficiency() for run in attempts]),
         "stability": np.array([max(0., 1 - run.hold_speed / HOLD_TICKS / max_speed)
                                if run.passed else 0. for run in attempts]),
-        "radius": radius, "owners": np.concatenate(owners) if collect else None,
-        "states": np.concatenate(states) if collect else None,
-        "actions": np.concatenate(applied) if collect else None,
-        "holding": np.concatenate(holding) if collect else None,
+        "radius": radius, "owners": owners, "states": states,
+        "actions": applied, "holding": holding,
     }

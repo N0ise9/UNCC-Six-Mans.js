@@ -1,12 +1,14 @@
 import contextlib
 from copy import deepcopy
+from concurrent.futures.process import BrokenProcessPool
+from functools import partial
 from dataclasses import replace
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import torch
@@ -23,6 +25,42 @@ def mark(a=100, b=100, c=100, *, seconds=4., miss=80.):
 
 
 class DrivingTests(unittest.TestCase):
+    def test_parallel_drives_preserve_order_and_retry_scales(self):
+        fields = academy.DrivingFields(3)
+        self.addCleanup(fields.close)
+        teacher = controller(partial(instructor, aim=.12, precision=True))
+        for count, policy in ((49, teacher), (106, controller(Driver(precision=True).eval())),
+                              (192, academy.explore(
+                controller(Driver(precision=True).eval()), 192, 445))):
+            options = dict(level=7, redirects=2, fast=True, radius=2, max_speed=2,
+                           collect=True, deadlines=np.linspace(.15, 6., count))
+            serial = academy.run_batch(32462, count, policy, **options)
+            parallel = academy.run_batch(32462, count, policy, fields=fields, **options)
+            for key, expected in serial.items():
+                with self.subTest(key=key, count=count):
+                    if isinstance(expected, np.ndarray):
+                        np.testing.assert_array_equal(expected, parallel[key])
+                    else:
+                        self.assertEqual(expected, parallel[key])
+
+    def test_interrupted_batch_is_retried_only_once(self):
+        fields = academy.DrivingFields(2)
+        self.addCleanup(fields.close)
+        with patch("academy_fields.ProcessPoolExecutor") as create:
+            first, second = Mock(), Mock()
+            create.side_effect = [first, second]
+            first.submit.return_value.result.side_effect = BrokenProcessPool()
+            second.submit.return_value.result.side_effect = IndexError()
+            with self.assertRaises(IndexError), contextlib.redirect_stdout(io.StringIO()):
+                academy.run_batch(9871, 6, controller(instructor), fields=fields)
+            self.assertEqual(create.call_count, 2)
+            self.assertEqual(first.submit.call_count, 2)
+            self.assertEqual(second.submit.call_count, 2)
+            for before, after in zip(first.submit.call_args_list, second.submit.call_args_list):
+                self.assertEqual(before.args, after.args)
+            first.shutdown.assert_called_once()
+            second.shutdown.assert_called_once()
+
     def test_exponential_rewards_are_shared_and_tighten_at_every_level(self):
         for skill in (GROUND, replace(GROUND, name="Placement", units="distance to aim point",
                                       levels=(DRIVING[0], DRIVING[4], DRIVING[-1]))):

@@ -136,6 +136,15 @@ function practiceReward(row, course, generation) {
   return result;
 }
 
+function trainingSpeed(row, generation) {
+  if (!row) return null;
+  const { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted } = row;
+  if (!validCounts(accepted, window) || window > generation || !count(workers) || !workers ||
+      ![generationsPerMinute, secondsPerGeneration, updateSeconds].every(n => Number.isFinite(n) && n > 0) ||
+      updateSeconds > secondsPerGeneration) return null;
+  return { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted };
+}
+
 function trace(row) {
   const target = pair => Array.isArray(pair) && pair.length === 2 && pair.every(n => bounded(n, 6000));
   if (!row || typeof row.passed !== "boolean" || !target(row.target) ||
@@ -186,6 +195,7 @@ export function academySnapshot(row) {
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving);
   const reward = practiceReward(row.reward, course, counters.generation);
+  const throughput = driving && row.phase === "learning" && trainingSpeed(row.throughput, counters.generation);
   return {
     pid: row.pid,
     metrics: {
@@ -193,6 +203,7 @@ export function academySnapshot(row) {
       ...(suite && { suite }),
       ...(course && { curriculum: course }),
       ...(reward && { reward }),
+      ...(throughput && { throughput }),
       updatedAt: date(row.updatedAt), startedAt: date(row.startedAt), ...counters,
       gpu: typeof row.gpu === "string" && /^[\w ().+-]{1,96}$/.test(row.gpu) ? row.gpu : "",
       examplesPerSecond: Number.isFinite(row.examplesPerSecond) && row.examplesPerSecond > 0
@@ -212,8 +223,10 @@ export function academyPractice(snapshot, paused, alive) {
   };
   const age = Date.now() - Date.parse(lesson.updatedAt);
   const watching = activePhases.includes(lesson.phase) && age >= -1000 && age < 120_000 && alive(snapshot.pid);
+  const academy = { ...lesson, active: watching };
+  if (!watching || paused) delete academy.throughput;
   return {
-    academy: { ...lesson, active: watching },
+    academy,
     watching, continuous: watching, stopping: paused && watching, paused: paused || lesson.phase === "paused",
     library: 0, local: 0, updated: null, modes: [],
     neural: null, neuralLive: null, training: null, validated: null, matches: null,

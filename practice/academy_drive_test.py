@@ -17,6 +17,34 @@ def driver(states):
 
 
 class AcademyDriveTests(unittest.TestCase):
+    def test_staggered_timeouts_keep_actions_with_their_original_car_and_tick(self):
+        # Mimic a full practice batch ending on sparse, nonadjacent rows.
+        # Reuse a strided action buffer to catch aliasing between decisions.
+        count = 192
+        steps = 1 + np.arange(count) % 8
+        steps[[13, 121, 190]] = (11, 13, 15)
+        buffer = np.empty((count, 4), dtype=np.float32)[:, ::2]
+        observed, applied, owners = [], [], []
+
+        def policy(states):
+            tick = len(observed)
+            buffer[:, 0] = np.arange(count) / count
+            buffer[:, 1] = tick / 8
+            active = np.flatnonzero(steps > tick)
+            observed.append(states[active].copy())
+            applied.append(np.clip(buffer[active], -1., 1.))
+            owners.append(active)
+            return buffer
+
+        result = run_batch(1798, count, policy, collect=True, level=7,
+                           redirects=2, radius=2, max_speed=2, deadlines=steps / HZ)
+        self.assertEqual(len(observed), steps.max())
+        self.assertEqual(result["owners"].dtype, np.int32)
+        np.testing.assert_array_equal(result["owners"], np.concatenate(owners))
+        np.testing.assert_array_equal(result["states"], np.concatenate(observed))
+        np.testing.assert_array_equal(result["actions"], np.concatenate(applied))
+        np.testing.assert_array_equal(result["holding"], np.zeros(steps.sum(), dtype=bool))
+
     def test_batch_shape_body_frame_balanced_courses_and_no_finished_padding(self):
         def policy(obs):
             self.assertEqual(obs.shape, (18, 5))
