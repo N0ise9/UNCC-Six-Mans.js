@@ -17,6 +17,8 @@ from neural_watch import SKILLS
 def mark(count, budget, missed=0):
     size = count // 3
     return dict(passed=count-missed, total=count, timeBudget=budget,
+                proficiency=dict.fromkeys(("completion", "precision", "speed", "efficiency", "stability"),
+                                          count - missed),
                 groups={key: [size - (missed if i == 0 else 0), size]
                         for i, key in enumerate(("standard", "varied", "pressure"))},
                 miss=.6, p95=1., worst=1.5, seconds=1., qualified=not missed)
@@ -39,6 +41,7 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(roadmap(key)["completed"], list(ORDER[:i]))
             self.assertEqual(len(spec.levels), 7)
             self.assertEqual(spec.levels[-1].radius, 2)
+            self.assertEqual((spec.levels[-1].overall, spec.levels[-1].direction), (.98, .98))
             for level in range(1, 8):
                 stage = lesson(level, standards=spec.levels)
                 prior = stage["practiceRadius"]
@@ -61,11 +64,72 @@ class SuiteTests(unittest.TestCase):
                                           [valid, dict(valid, success=False), dict(valid, seconds=5.01),
                                            dict(valid, error=2.01), valid, valid])
         self.assertEqual(result["passed"], 3)
+        self.assertEqual(result["proficiency"], dict(completion=5, precision=4, speed=4, efficiency=5, stability=5))
         self.assertTrue((reward.total[1:4] <= .1).all())
         self.assertGreater(reward.total[0], .4)
         _, inactive = training.measures(skill, dict(level=7, practiceRadius=2.),
                                         [dict(valid, success=False, progress=0., error=0.)])
         self.assertEqual(inactive.total[0], 0.)
+
+    def test_perfect_precision_cannot_cover_a_slow_or_wasteful_attempt(self):
+        for key in ORDER[1:]:
+            skill = curriculum(key)
+            valid = dict(error=0., seconds=skill.deadline, success=True, efficiency=.5, stability=.5, progress=1.)
+            starts = [valid, dict(valid, seconds=skill.deadline/2), dict(valid, seconds=skill.deadline+.001),
+                      dict(valid, efficiency=.49), dict(valid, stability=.49), valid]
+            with self.subTest(skill=key):
+                final, reward = training.measures(skill, dict(level=7, practiceRadius=2.), starts)
+                self.assertEqual(final["passed"], 3)
+                self.assertEqual(final["proficiency"],
+                                 dict(completion=6, precision=6, speed=5, efficiency=5, stability=5))
+                self.assertTrue(all(row == [1, 2] for row in final["groups"].values()))
+                self.assertAlmostEqual(reward.components["speed"][0], .12)
+                self.assertGreater(reward.components["speed"][1], reward.components["speed"][0])
+                for component in ("completion", "speed", "stability"):
+                    np.testing.assert_array_equal(reward.components[component][2:5], 0.)
+                early, _ = training.measures(skill, dict(level=1, practiceRadius=2.), starts)
+                self.assertEqual(early["passed"], 5)
+
+    def test_mechanic_pass_rate_counts_only_joint_successes_in_each_group(self):
+        skill = curriculum("ground")
+        stage = dict(level=7, practiceRadius=2.)
+        valid = dict(error=1., seconds=1., success=True, efficiency=.7, stability=.8, progress=1.)
+        trials = [valid] * 300
+        trials[:3] = [dict(valid, seconds=skill.deadline+.1)] * 3
+        trials[3:6] = [dict(valid, stability=.2)] * 3
+        result, _ = training.measures(skill, stage, trials)
+        self.assertEqual(result["passed"], 294)
+        self.assertTrue(skill.passes(result, 300, skill.levels[-1], skill.deadline))
+        trials[6] = dict(valid, efficiency=.25)
+        result, _ = training.measures(skill, stage, trials)
+        self.assertTrue(all(n >= 294 for n in result["proficiency"].values()))
+        self.assertEqual(result["passed"], 293)
+        self.assertFalse(skill.passes(result, 300, skill.levels[-1], skill.deadline))
+
+    def test_verified_boost_flight_spin_and_team_examples_meet_the_motion_limits(self):
+        for key in ("boost", "fast_aerial", "air_dribble", "double_touch", "stall", "joint_pass"):
+            with self.subTest(skill=key):
+                example = training.episode(key, 2 if key == "joint_pass" else 1, 0, 0.)
+                score, _ = training.measures(curriculum(key), dict(level=7, practiceRadius=2.), [example])
+                self.assertEqual(score["passed"], 1)
+
+    def test_restore_rechecks_unfinished_legacy_scores_with_saved_weights(self):
+        trainer = self.trainer
+        trainer.begin("speed")
+        tighten(trainer.stage, 37, trainer.skill.levels)
+        score = mark(300, trainer.skill.deadline)
+        del score["proficiency"]
+        trainer.report.update(current=score, blind=dict(total=300, passed=0), exams=[score])
+        trainer.checkpoint()
+        trainer.restore(trainer.path)
+        self.assertEqual(trainer.stage["successes"], 37)
+        self.assertFalse(trainer.report["exams"])
+        self.assertNotIn("current", trainer.report)
+        with patch.object(trainer, "evaluate", side_effect=[dict(total=300, passed=0),
+                                                            mark(300, trainer.skill.deadline)]) as verify:
+            trainer.prepare()
+        self.assertEqual(verify.call_count, 2)
+        self.assertIn("proficiency", trainer.report["current"])
 
     def test_only_failed_random_graduation_sets_can_be_replayed(self):
         stage = lesson(7, standards=curriculum("joint_pass").levels)

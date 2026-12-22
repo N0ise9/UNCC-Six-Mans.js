@@ -1,5 +1,6 @@
 """Full mechanics catalog checks with the real Academy simulator."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -14,6 +15,25 @@ def idle(states):
 
 
 class EpisodeTests(unittest.TestCase):
+    def test_stability_distinguishes_oscillation_from_noise_and_intentional_spin(self):
+        def stability(before, after):
+            def frame(turn, time):
+                car = SimpleNamespace(pos=(0., 0., 0.), boost=0., angular=(turn, 0., 0.), demolished=False)
+                return SimpleNamespace(me=car, time=time)
+            motion = lessons._Motion()
+            for _ in range(20):
+                motion.observe(frame(before, 0.), frame(after, 1/15), lessons.Controls())
+            return motion.quality()[1]
+        self.assertEqual(stability(.08, -.08), 1.)
+        self.assertEqual(stability(4., 5.), 1.)
+        self.assertEqual(stability(3., -3.), 0.)
+
+    def test_joint_motion_uses_weakest_role_for_each_requirement(self):
+        with patch.object(lessons._Motion, "quality", side_effect=[(.3, 1.), (1., .4)]):
+            result = lessons.episode("joint_pass", 2, 0, 0.)
+        self.assertTrue(result["success"])
+        self.assertEqual((result["efficiency"], result["stability"]), (.3, .4))
+
     def test_no_idle_completions_for_any_skill_or_implied_demonstrations(self):
         with patch.object(lessons, "_Proposal", side_effect=AssertionError("Instructor interference")):
             for i, skill in enumerate(SKILLS):

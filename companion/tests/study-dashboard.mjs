@@ -417,6 +417,7 @@ async function verify(firstVisit, skills) {
     await until(() => visible("academy"), "No academy view");
     check(!visible("lessonPath"), "A report without a curriculum invented training levels");
     check(!visible("driveReward"), "A report without practice results invented a reward");
+    check(!visible("driveSkills") && !visible("driveSkillRule"), "A report without measurements invented proficiency");
     check(!visible("drivePace") && !visible("driveSpeed"), "An idle report invented throughput");
     check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
       !visible("studyTabs") && !visible("studyNav") && !visible("studyFooter") &&
@@ -427,14 +428,16 @@ async function verify(firstVisit, skills) {
       "An old study bookmark opened a retired page");
     check(!byId("aiStart").disabled && byId("aiStop").disabled && visible("driveEmpty") &&
       byId("driveScore").textContent === "—" && !visible("driveHistory"), "Missing scores turned into results");
+    const proficiency = n => ({ completion: n, precision: n, speed: n, efficiency: n, stability: n });
     const score = (a, b, c) => ({
       passed: a+b+c, total: 60, groups: { straight: [a,20], turn: [b,20], reverse: [c,20] },
-      seconds: a ? 3.2 : null, miss: a ? 61 : null,
+      seconds: a ? 3.2 : null, miss: a ? 61 : null, proficiency: proficiency(a+b+c),
     });
     const success = score(20,19,20);
     Object.assign(window.lesson, {
       active: true, phase: "exam", gpu: "Test GPU", generation: 3, bestGeneration: 3, examplesPerSecond: 81234,
-      baseline: score(0,0,0), blind: score(2,0,0), teacher: score(20,20,20), current: success, best: success,
+      baseline: score(0,0,0), blind: score(2,0,0), teacher: score(20,20,20),
+      current: { ...success, proficiency: undefined }, best: success,
       history: [0, 25, 41, 59].map((passed, generation) => ({ generation, passed, total: 60 })),
       exams: [success, score(20,20,17)], // 95% overall, but facing away fell below 90%.
       trace: { passed: true, initialTarget: [0,750], retargetFrame: 1, target: [30,1800], frames: [
@@ -444,6 +447,8 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveStage"), "No recorded attempt");
+    check(!visible("driveSkills") && byId("driveSkillRule").textContent.includes("unavailable"),
+      "A historical report invented current individual scores");
     check(byId("driveHistory").querySelectorAll("circle").length === 4 &&
       byId("driveComparison").textContent.includes("61 uu") && byId("driveDevice").textContent === "Test GPU" &&
       byId("driveCounts").textContent.includes((81234).toLocaleString()), "Missing trend, quality or GPU readings");
@@ -624,48 +629,64 @@ async function verify(firstVisit, skills) {
     // A new level can supersede a previous final certificate. One miss must
     // remain visible even when rounded percentages would call it perfect.
     const sweep = { ...score(20,20,20), miss: .9, p95: 1.5, worst: 1.995, timeBudget: 3.25 };
-    const almost = { ...sweep, passed: 29999, total: 30000,
+    const almost = { ...sweep, passed: 29999, total: 30000, proficiency: proficiency(29999),
       groups: { straight: [9999,10000], turn: [10000,10000], reverse: [10000,10000] } };
+    const fresh = { ...sweep, qualified: true, passed: 294, total: 300, proficiency: proficiency(294),
+      groups: { straight: [98,100], turn: [98,100], reverse: [98,100] } };
+    const weakTurn = { ...fresh, passed: 297, qualified: false, proficiency: proficiency(297),
+      groups: { straight: [100,100], turn: [97,100], reverse: [100,100] } };
     Object.assign(curriculum, {
       levels: 7, level: 7, name: "Precision stop", radius: 2, accuracy: 1, tail: 1.7, maxSpeed: 1,
-      timeLimit: 1.03, overall: 1, direction: 1, successes: 6100, needed: 6000, cleared: records,
-      retention: [{ ...records[0], passed: 179, total: 180, qualified: false }],
+      timeLimit: 1.03, overall: .98, direction: .98, successes: 6100, needed: 6000, cleared: records,
+      retention: [{ ...records[0], ...fresh }, { ...records[1], ...weakTurn }],
     });
     Object.assign(window.lesson, {
       phase: "exam", active: true, generation: 13, current: almost, best: almost,
       history: [{ generation: 13, passed: almost.passed, total: almost.total }],
-      exams: [almost, { ...sweep, worst: 2.001 }, sweep],
+      exams: [almost, { ...sweep, worst: 2.001 }, weakTurn],
     });
     window.fastRevision++;
     byId("refresh").click();
-    await until(() => visible("lessonStrict"), "Final standard missing");
+    await until(() => visible("lessonStrict") && byId("lessonLevel").textContent.includes("7 of 7"), "Final standard missing");
     checkLessonPath(6, 7);
-    check(byId("lessonStrict").textContent.includes("single miss") &&
+    check(byId("lessonStrict").textContent.includes("98% in every starting direction") &&
       byId("lessonStrict").textContent.includes("2 units") && byId("lessonGate").textContent.includes("fell short") &&
-      byId("driveRates").textContent.includes("100% overall and 100%") && byId("lessonRetention").textContent.includes("0 of 6"),
-      "Earlier-level misses waived or final limits unclear");
+      byId("driveRates").textContent.includes("98% overall and 98%") && byId("lessonRetention").textContent.includes("1 of 6"),
+      "Earlier-level retest ignored the final per-direction rates or final limits unclear");
     check(byId("driveScore").textContent !== "100%" && !byId("driveBest").textContent.includes("100%") &&
       !byId("driveHistory").getAttribute("aria-label").includes("100%") &&
       byId("driveAngles").querySelector("dd").textContent === (99.99).toLocaleString() + "%" &&
-      byId("driveExamRows").querySelector("td").textContent !== "100%", "A near-perfect score rounded up to a pass");
+      byId("driveExamRows").querySelector("td").textContent !== "100%", "A near-perfect score rounded up to 100%");
     check(byId("driveComparison").querySelector("td.worst").textContent.includes((1.995).toLocaleString()) &&
       byId("driveExamRows").querySelector(".accuracyRow .amber").textContent.includes("Worst") &&
       byId("driveMastery").textContent === "1 / 3 passed", "An error over two units counted as a pass");
     check(visible("graduation") && byId("graduationTally").textContent === "0 / 3 passed" &&
-      byId("graduationStatus").textContent.includes("100% qualification"), "Graduation conflated with qualification");
-    const fresh = { ...sweep, qualified: true, passed: 294, total: 300,
-      groups: { straight: [98,100], turn: [98,100], reverse: [98,100] } };
+      byId("graduationStatus").textContent.includes("qualification and all earlier-level retests"), "Graduation conflated with qualification");
+    const slow = { ...fresh, passed: 288, qualified: false, insideLate: 0,
+      groups: { straight: [96,100], turn: [96,100], reverse: [96,100] },
+      proficiency: { ...proficiency(300), speed: 288 } };
+    Object.assign(window.lesson, { current: slow, phase: "learning", exams: [] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("driveNext").textContent.includes("98% speed"), "Speed failure did not block qualification");
+    const skillRows = byId("driveSkillRows");
+    check(visible("driveSkills") && skillRows.children.length === 5 && byId("driveTarget").textContent.includes("98%") &&
+      skillRows.querySelectorAll("tr.amber").length === 1 && skillRows.querySelector("tr.amber").textContent.includes("Speed") &&
+      skillRows.querySelector("tr.amber").textContent.includes("6 short") && skillRows.textContent.includes("288 / 300") &&
+      byId("driveMisses").textContent.includes("12 completed the hold") &&
+      byId("driveSkillRule").textContent.includes("3% extra travel time"), "Quality failures were hidden or counted as physical misses");
+    layout();
     Object.assign(curriculum, {
-      retention: records.map(row => ({ ...row, passed: row.total, qualified: true })),
-      graduation: [fresh, { ...fresh, passed: 297, qualified: false,
-        groups: { straight: [100,100], turn: [97,100], reverse: [100,100] } }],
+      retention: records.map(row => ({ ...row, ...fresh })),
+      graduation: [fresh, weakTurn],
     });
-    Object.assign(window.lesson, { current: sweep, best: sweep, exams: [sweep,sweep,sweep] });
+    Object.assign(window.lesson, { phase: "exam", current: fresh, best: fresh, exams: [fresh,fresh,fresh] });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("graduationTally").textContent === "1 / 3 passed", "Missing qualified graduation batch");
     checkLessonPath(6, 7);
-    check(byId("graduationRows").querySelector("td.amber").textContent === "97%" &&
+    check(byId("lessonRetention").textContent.includes("6 of 6") && skillRows.querySelectorAll("tr.mint").length === 5 &&
+      byId("graduationRows").querySelector("td.amber").textContent === "97%" &&
       byId("graduationRows").textContent.includes("High speed with two redirects") &&
       byId("driveMastery").textContent === "3 / 3 passed" && !byId("aiStop").disabled,
       "A 97% direction passed or qualification changed during graduation");
@@ -704,6 +725,7 @@ async function verify(firstVisit, skills) {
     suite.completed = lessons.slice(0,index).map(row => row.id);
     const mechanic = { ...sweep, groups: { standard: [20,20], varied: [20,20], pressure: [20,20] }, timeBudget: 6, qualified: true };
     Object.assign(curriculum, { description: lessons[index].metric, graduation: [mechanic], allowance: null,
+      retention: records.map(row => ({ ...row, ...mechanic })),
       practiceAllowance: null, practiceRadius: 2, maxSpeed: null, practiceSpeed: null });
     Object.assign(window.lesson, { phase: "exam", skill: lessons[index].name, current: mechanic, best: mechanic,
       teacher: null, blind: null, baseline: null, exams: [mechanic], generation: 21,
@@ -723,7 +745,8 @@ async function verify(firstVisit, skills) {
       byId("lessonDescription").textContent.includes("Heading error") && byId("driveAngles").textContent.includes("Pressure") &&
       byId("driveComparison").textContent.includes("°") && byId("driveExamRows").textContent.includes("Competitive") &&
       byId("driveExams").textContent.includes("Varied") && byId("graduationTally").textContent === "1 / 3 passed" &&
-      byId("driveRewardRuns").textContent.includes("practice attempts") && !byId("academy").innerText.includes("instructor"),
+      byId("driveRewardRuns").textContent.includes("practice attempts") && !byId("academy").innerText.includes("instructor") &&
+      byId("driveSkillRule").textContent.includes("drill clock") && byId("driveRewardPrecision").textContent.includes("12 of 15"),
       "Mechanical skill inherited driving-only measurements");
     checkLessonPath(6, 7);
     layout();

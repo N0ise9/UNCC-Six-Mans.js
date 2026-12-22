@@ -55,15 +55,29 @@ function setup(t) {
   return { local, folder, academy, score, trace, save, live, read };
 }
 
-test("perfect qualification and random graduation are separate, without exposing seeds", t => {
+test("98% qualification, retention and random graduation keep separate measurements without exposing seeds", t => {
   const { save, read, score } = setup(t);
-  const row = { ...score, qualified: false, p95: 1.91, worst: 2, miss: 1.3 };
-  save({ current: row, curriculum: { ...course(drivingLevels), overall: 1, direction: 1,
-    graduation: [{ ...row, seed: "private" }] } });
+  const proficiency = { completion: 6, precision: 6, speed: 5, efficiency: 6, stability: 6 };
+  const row = { ...score, qualified: false, p95: 1.91, worst: 2, miss: 1.3, proficiency };
+  const entry = { ...row, proficiency: { ...proficiency, weights: "private" }, seed: "private" };
+  const retest = { level: 1, name: "Controlled stops" };
+  save({ current: entry, exams: [entry], curriculum: { ...course(drivingLevels), overall: .98, direction: .98,
+    retention: [{ ...retest, ...entry }], graduation: [entry] } });
   const { academy } = read();
-  assert.equal(academy.current.worst, 2);
-  assert.equal(academy.curriculum.direction, 1);
+  assert.deepEqual(academy.current, row);
+  assert.deepEqual(academy.exams, [row]);
+  assert.equal(academy.curriculum.overall, .98);
+  assert.equal(academy.curriculum.direction, .98);
+  assert.deepEqual(academy.curriculum.retention, [{ ...retest, ...row }]);
   assert.deepEqual(academy.curriculum.graduation, [row]);
+  for (const speed of [4, 5.5, 7, null, "private", undefined]) {
+    save({ current: { ...row, proficiency: { ...proficiency, speed } } });
+    assert.equal(read().academy.current, null);
+  }
+  save({ current: { ...row, proficiency: { ...proficiency, completion: 5 } } });
+  assert.equal(read().academy.current, null);
+  save({ current: { ...row, insideLate: 1 } });
+  assert.equal(read().academy.current.insideLate, undefined);
 });
 
 test("only consistent practice reward measurements for this level and update reach the dashboard", t => {

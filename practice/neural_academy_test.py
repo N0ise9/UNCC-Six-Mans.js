@@ -14,13 +14,15 @@ import numpy as np
 import torch
 
 import academy_train as academy
-from academy_curriculum import DRIVING, GROUND, lesson, tighten
+from academy_curriculum import COMPONENTS, DRIVING, GROUND, lesson, tighten
+from academy_drive import grade_drives
 from academy_model import Driver, controller, instructor, learn
 from academy_rewards import driving_rewards, preferred_actions
 
 
 def mark(a=100, b=100, c=100, *, seconds=4., miss=80.):
     return dict(passed=a + b + c, total=300, seconds=seconds, miss=miss, p95=miss+1,
+                proficiency=dict.fromkeys(COMPONENTS, a + b + c),
                 groups=dict(straight=[a, 100], turn=[b, 100], reverse=[c, 100]))
 
 
@@ -107,6 +109,7 @@ class DrivingTests(unittest.TestCase):
 
     def test_matched_practice_credits_the_actual_winning_inputs_once_per_attempt(self):
         run = dict(total=4, states=np.zeros((6, 5)), owners=np.array([0, 1, 2, 3, 0, 0]),
+                   proficient=np.array([True, True, True, False]),
                    durations=np.array([1., 2., 2., np.inf]), actions=np.ones((6, 2)),
                    holding=np.array([False]*5 + [True]), deadlines=np.full(4, 2.))
         alternative = dict(run, actions=-run["actions"])
@@ -151,38 +154,85 @@ class DrivingTests(unittest.TestCase):
             self.assertFalse(GROUND.passes({**good, **change}, 300, spec, 4))
         self.assertFalse(GROUND.passes(mark(94, 100, 100, miss=4), 300, spec, 4))
 
-    def test_perfect_skill_and_random_graduation_are_separate_requirements(self):
+    def test_final_level_needs_98_percent_jointly_in_every_group_and_every_exam(self):
         level = len(DRIVING)
         state = lesson(level, [dict(level=i) for i in range(1, level)])
         tighten(state, state["needed"])
-        state["retention"] = [dict(level=i, passed=300, total=300, qualified=True)
-                              for i in range(1, level)]
+        self.assertEqual((state["overall"], state["direction"]), (.98, .98))
         reference = mark()
-        dev = dict(mark(miss=0.9), worst=2.)
+        dev = dict(mark(98, 98, 98, miss=0.9), worst=2.)
+        state["retention"] = [dict(dev, level=i, qualified=True, timeBudget=4.)
+                              for i in range(1, level)]
         blind = mark(0, 0, 0)
-        perfect = dict(dev, passed=600, total=600, timeBudget=4.,
-                       groups={g: [200, 200] for g in GROUND.groups})
-        exams = [perfect.copy() for _ in range(3)]
+        exam = dict(dev, passed=588, total=600, timeBudget=4.,
+                    proficiency=dict.fromkeys(COMPONENTS, 588),
+                    groups={g: [196, 200] for g in GROUND.groups})
+        exams = [deepcopy(exam) for _ in range(3)]
         def passes():
             return GROUND.can_advance(state, dev, reference, blind, exams, 300, 600)
         self.assertFalse(passes())
         for index in range(3):
-            state["graduation"].append(dict(perfect, seed=str(2**128+index), passed=588,
-                                            groups={g: [196, 200] for g in GROUND.groups}))
+            state["graduation"].append(dict(deepcopy(exam), seed=str(2**128+index)))
         self.assertTrue(passes())
         state["graduation"][1]["groups"]["straight"][0] -= 1
         state["graduation"][1]["groups"]["turn"][0] += 1
         self.assertFalse(passes(), "An aggregate 98% cannot hide an individual weak group")
-        state["graduation"][1] = dict(state["graduation"][0], seed=str(2**128+1))
+        state["graduation"][1] = deepcopy(state["graduation"][0])
+        self.assertFalse(passes(), "Graduation must use three distinct seeds")
+        state["graduation"][1]["seed"] = str(2**128+1)
         exams[1]["worst"] = 2.00001
         self.assertFalse(passes())
         exams[1]["worst"] = 2.
         self.assertTrue(passes())
-        state["retention"][0]["passed"] -= 1
+        state["retention"][0].update(mark(100, 96, 99, miss=.9))
         self.assertFalse(passes())
-        state["retention"][0]["passed"] += 1
-        exams[1] = dict(perfect, passed=599, groups=dict(straight=[199,200], turn=[200,200], reverse=[200,200]))
+        state["retention"][0].update(mark(100, 98, 99, miss=.9), worst=2.01)
+        self.assertFalse(passes(), "Retests cannot use the easier first-level radius")
+        state["retention"][0]["worst"] = 2.
+        self.assertTrue(passes())
+        for stage in (dev, exams[1], state["retention"][0], state["graduation"][2]):
+            for key in COMPONENTS:
+                with self.subTest(component=key), patch.dict(stage["proficiency"], {key: stage["passed"]-1}):
+                    self.assertFalse(passes())
+        del dev["proficiency"]
         self.assertFalse(passes())
+
+    def test_driving_credits_pace_against_each_start_and_requires_joint_proficiency(self):
+        stage = lesson(7)
+        tighten(stage, stage["needed"])
+        n = 9
+        # The one-second hold is mandatory. Two seconds of travel gives
+        # one frame of leeway at 3%, despite a longer physical timeout.
+        teacher = dict(durations=np.full(n, 3.), arrival=np.full(n, 3.), efficiency=np.full(n, .8))
+        teacher["durations"][-1] = np.inf
+        elapsed = 3 + np.array([-1, 0, 1, 2, 0, 0, 0, 0, 2])/15
+        run = dict(elapsed=elapsed, durations=elapsed.copy(), deadlines=np.full(n, 3.2),
+                   radius=2., errors=np.ones(n), stability=np.ones(n), efficiency=np.full(n, .8),
+                   groups={name: [3, 3] for name in GROUND.groups}, trace={})
+        run["efficiency"][4] = .7
+        run["stability"][5] = .9
+        run["errors"][6] = 2.01
+        run["durations"][7] = np.inf
+        grade_drives(run, (teacher, 1.03), np.repeat(GROUND.groups, 3), 3)
+        self.assertFalse(run["trace"]["passed"])
+        self.assertEqual(run["groups"], dict(straight=[3, 3], turn=[0, 3], reverse=[0, 3]))
+        self.assertEqual(run["proficiency"], dict(completion=8, precision=7, speed=6,
+                                                  efficiency=7, stability=7))
+        self.assertEqual(run["passed"], 3)
+        reward = driving_rewards(GROUND, stage, run)
+        np.testing.assert_allclose(reward.components["speed"], [.15, .12, .09] + [0.] * 6)
+        self.assertTrue((reward.total[3:] <= .1).all())
+
+    def test_practice_and_exams_use_identical_standards_on_parallel_fields(self):
+        fields = academy.DrivingFields(2)
+        self.addCleanup(fields.close)
+        drive = controller(partial(instructor, aim=.12, precision=True))
+        options = academy.course(8052, 36, 7, variant=2, fields=fields)
+        parallel = academy.run_batch(8052, 36, drive, **options)
+        single = academy.examine_course(8052, 36, 7, 2, drive)
+        self.assertEqual(parallel["groups"], single["groups"])
+        self.assertEqual(parallel["proficiency"], single["proficiency"])
+        self.assertGreater(parallel["passed"], 32)
 
     def test_wide_error_tail_earns_no_practice_credit(self):
         stage = lesson(len(DRIVING))
@@ -192,6 +242,7 @@ class DrivingTests(unittest.TestCase):
 
     def test_late_stop_training_requires_a_matched_reference_success(self):
         batch = dict(radius=2, durations=np.array([np.inf, 2, np.inf, np.inf]),
+                     proficient=np.array([False, True, False, False]),
                      errors=np.array([1, 1, 22, 1]), owners=np.array([0, 0, 1, 2, 3]),
                      states=np.array([[8, 0, 100, 0, 0], [1, 0, 0, 0, 0], [40, 0, 10, 0, 0],
                                       [20, 0, 50, 0, 0], [40, 0, 50, 0, 0]]))
@@ -295,6 +346,7 @@ class DrivingTests(unittest.TestCase):
 
             def exam(n):
                 return dict(passed=400+n, total=600, seconds=4, miss=50, p95=80,
+                            proficiency=dict.fromkeys(COMPONENTS, 400+n),
                             groups=dict(straight=[200, 200], turn=[200, 200], reverse=[n, 200]))
             with patch.object(academy, "score", side_effect=[exam(200), exam(179)]), \
                     patch.object(academy, "run_batch", side_effect=attempt), \
@@ -305,6 +357,36 @@ class DrivingTests(unittest.TestCase):
             self.assertNotEqual(seen[0][0], seen[1][0])
             self.assertTrue(seen[1][1]["fast"])
             self.assertFalse((root / "ground.pt").exists())
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires the neural CUDA environment")
+    def test_existing_final_level_is_regraded_without_changing_weights_or_cleared_levels(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            trainer = academy.Academy(folder)
+            trainer.run_id = 54
+            trainer.model = Driver(precision=True)
+            trainer.optimizer = torch.optim.AdamW(trainer.model.parameters(), lr=.0008, fused=True)
+            cleared = [dict(level=i) for i in range(1, 7)]
+            stage = lesson(7, cleared)
+            tighten(stage, 7271)
+            stage.update(overall=1., direction=1., description="Old criteria")
+            trainer.report.update(curriculum=stage, generation=234, current={"passed": 300},
+                                  exams=[{"passed": 600}], best={"passed": 300}, bestGeneration=233)
+            trainer.checkpoint()
+            academy.save(folder / "best.pt", dict(format=academy.FORMAT, run=54, generation=233,
+                                                   model=trainer.model.state_dict()))
+            resumed = academy.Academy(folder)
+            resumed.initialize()
+            saved = academy.load(resumed.path)
+            report = saved["report"]
+            stage = report["curriculum"]
+            self.assertEqual((stage["level"], stage["overall"], stage["direction"]), (7, .98, .98))
+            self.assertEqual((stage["cleared"], stage["successes"], stage["practiceRadius"]), (cleared, 7271, 2.))
+            self.assertEqual((report["generation"], report["exams"]), (234, []))
+            for key in ("current", "best", "teacher", "baseline", "blind"):
+                self.assertEqual(set(report[key]["proficiency"]), set(COMPONENTS))
+            for key, weight in trainer.model.state_dict().items():
+                self.assertTrue(torch.equal(saved["model"][key], weight))
 
     @unittest.skipUnless(torch.cuda.is_available(), "requires the neural CUDA environment")
     def test_fresh_gpu_checkpoint_resume_and_disjoint_training(self):

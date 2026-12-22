@@ -5,6 +5,17 @@ from math import isfinite
 import numpy as np
 
 
+def proficiency(completion, *, precision, speed, efficiency, stability):
+    """Count each requirement on executed maneuvers and their joint pass mask."""
+    checks = dict(completion=completion, precision=precision, speed=speed,
+                  efficiency=efficiency, stability=stability)
+    if (completion.ndim != 1 or not completion.size or any(
+            v.dtype != np.bool_ or v.shape != completion.shape for v in checks.values())):
+        raise ValueError("Expected one boolean per requirement and attempt")
+    counts = {key: int((completion & v).sum()) for key, v in checks.items()}
+    return np.logical_and.reduce(list(checks.values())), counts
+
+
 @dataclass(frozen=True)
 class Rewards:
     slope: float
@@ -46,12 +57,11 @@ def rewards(completed, error, speed, efficiency, stability, *, radius, slope):
 
 
 def driving_rewards(skill, state, run):
-    """Speed is the fraction of this start's time budget saved by the driver."""
+    """Reward time relative to the same start's instructor, excluding the hold."""
     if run["radius"] != state["practiceRadius"]:
         raise ValueError("Practice tolerances changed before scoring")
-    remaining = 1 - run["elapsed"] / run["deadlines"]
-    return skill.rewards(state, completed=np.isfinite(run["durations"]), error=run["errors"],
-                         speed=remaining, efficiency=run["efficiency"], stability=run["stability"])
+    return skill.rewards(state, completed=run["proficient"], error=run["errors"],
+                         speed=run["pace"], efficiency=run["efficiency"], stability=run["stability"])
 
 
 def preferred_actions(first, second, advantage):
@@ -68,7 +78,7 @@ def preferred_actions(first, second, advantage):
     rows = []
     for run, gain in ((first, -advantage), (second, advantage)):
         ids = run["owners"]
-        eligible = (gain > 0) & np.isfinite(run["durations"])
+        eligible = (gain > 0) & run["proficient"]
         mask = eligible[ids] & ~run["holding"]
         if not mask.any():
             continue

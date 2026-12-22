@@ -57,6 +57,11 @@ function curriculum(course, driving) {
       const item = { level: row.level, name: name(row), passed: row.passed, total: row.total };
       if (retention) {
         if (row.level === level || typeof row.qualified !== "boolean") return [];
+        if (row.groups !== undefined) {
+          const measured = score(row, driving);
+          if (!measured) return [];
+          Object.assign(item, measured);
+        }
         item.qualified = row.qualified;
       } else {
         if (!count(row.generation)) return [];
@@ -103,9 +108,18 @@ function score(row, driving) {
   if (successes !== row.passed || attempts !== row.total) return null;
   const measured = n => successes && measurement(n) ? n : null;
   const result = { passed: successes, total: attempts, groups, seconds: measured(row.seconds), miss: measured(row.miss) };
+  if (row.proficiency !== undefined) {
+    result.proficiency = {};
+    for (const key of ["completion", "precision", "speed", "efficiency", "stability"]) {
+      const n = row.proficiency?.[key];
+      if (!count(n) || n < successes || n > attempts || n > row.proficiency.completion) return null;
+      result.proficiency[key] = n;
+    }
+  }
   if (row.p95 === null || measurement(row.p95)) result.p95 = measured(row.p95);
   if (row.worst === null || measurement(row.worst)) result.worst = measured(row.worst);
-  if (count(row.insideLate) && row.insideLate <= attempts - successes) result.insideLate = row.insideLate;
+  if (count(row.insideLate) && row.insideLate <= attempts - (result.proficiency?.completion ?? successes))
+    result.insideLate = row.insideLate;
   if (measurement(row.timeBudget)) result.timeBudget = row.timeBudget;
   if (typeof row.qualified === "boolean") result.qualified = row.qualified;
   return result;

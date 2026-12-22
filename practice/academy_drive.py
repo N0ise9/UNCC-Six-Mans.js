@@ -6,6 +6,7 @@ from typing import Callable
 
 import numpy as np
 
+from academy_rewards import proficiency
 from simulation import _init_field, rs
 
 
@@ -88,6 +89,10 @@ def _shift(rng, target, bearing):
 
 
 class _Attempt:
+    # A replacement worker can receive a start serialized before arrival
+    # timing was added. Only set the per-attempt value upon reaching it.
+    arrival = None
+
     def __init__(self, rng, group, fast, level, radius, max_speed):
         self.group = group
         self.radius = radius
@@ -190,7 +195,7 @@ class _Attempt:
         self.hold += TICKS
         self.passed = self.hold >= HOLD_TICKS
 
-    def observe(self, row, frames):
+    def observe(self, row, frames, step=0):
         state = self.car.get_state()
         x, y, _ = state.pos.as_tuple()
         vx, vy, vz = state.vel.as_tuple()
@@ -203,6 +208,12 @@ class _Attempt:
             self.path += hypot(x - self.previous[0], y - self.previous[1])
         self.previous = x, y
         row[:] = (dx*c + dy*s, dy*c - dx*s, vx*c + vy*s, vy*c - vx*s, state.ang_vel.z)
+        # If the instructor misses a fine stop, its arrival near the final
+        # target still makes a better pace reference than a 12-second timeout.
+        if (self.next_target == len(self.targets) and self.arrival is None
+                and abs(dx) <= 12 and abs(dy) <= 12 and hypot(dx, dy) <= 12
+                and hypot(vx, vy, vz) <= 20 and state.is_on_ground):
+            self.arrival = step / HZ + HOLD_TICKS / 120
         if self.next_target == len(self.targets) and self.hold is None and self.qualifies(state):
             self.hold = 0
             self.hold_speed = 0.
@@ -210,10 +221,37 @@ class _Attempt:
             frames.append([x, y, yaw, self.controls.throttle, self.controls.steer, hypot(vx, vy, vz)])
 
 
+def grade_drives(run, benchmark, headings, sample):
+    """Assess the same criteria on the same car, after joining all fields."""
+    reference, tolerance = benchmark
+    times = reference["durations"]
+    matched = np.isfinite(times)
+    # A missed demonstration can still supply an approach time. If neither
+    # is available keep the physical timeout and give no early-finish bonus.
+    target = np.where(matched, times, reference["arrival"])
+    timed = np.isfinite(target)
+    target = np.where(timed, target, run["deadlines"])
+    travel = np.maximum(0., target - HOLD_TICKS / 120)
+    slack = np.maximum(1., np.ceil(travel * (tolerance - 1) * HZ - 1e-6))
+    delta = np.rint((run["elapsed"] - target) * HZ)
+    # Meeting the instructor earns 12 of 15 points. One margin faster
+    # earns 15. Each decision interval late reduces the award.
+    run["pace"] = np.where(timed, np.clip(.8 - .2 * delta / slack, 0., 1.), .8)
+    complete = np.isfinite(run["durations"])
+    passed, counts = proficiency(
+        complete, precision=run["errors"] <= run["radius"], speed=delta <= slack,
+        efficiency=run["efficiency"] * tolerance >= reference["efficiency"],
+        stability=run["stability"] * tolerance >= 1.)
+    groups = {name: [int(passed[headings == name].sum()), totals[1]]
+              for name, totals in run["groups"].items()}
+    run.update(proficient=passed, proficiency=counts, passed=int(passed.sum()), groups=groups)
+    run["trace"]["passed"] = bool(passed[sample])
+
+
 def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray], *,
               collect=False, retarget=False, fast=False, level: int = 1, radius: float = RADIUS,
               redirects: int | None = None, deadlines: np.ndarray | None = None,
-              max_speed: float = MAX_SPEED, fields=None) -> dict:
+              max_speed: float = MAX_SPEED, fields=None, benchmark=None) -> dict:
     """Run a balanced seeded exam, or collect the learner's own practice states.
 
     The policy sees a fixed (count, 5) float32 array of body-frame target XY,
@@ -223,7 +261,8 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     introduce up to two preplanned target changes. Only the final stop counts.
     Every physics tick of the hold must satisfy both radius and max_speed.
     Absolute deadlines in seconds from spawn override all default deadlines.
-    Durations include the hold in seconds (infinity on failure). Errors are
+    Durations include the hold in seconds (infinity on physical failure).
+    With a benchmark, passed and groups count only proficient stops. Errors are
     the final ground distances from the target, including misses.
 
     Elapsed and deadlines are finite seconds on the controller clock. Efficiency
@@ -256,8 +295,12 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     for run, cutoff in zip(attempts, cutoffs):
         run.schedule(rng, level, redirects, cutoff)
     if fields is not None and hasattr(policy, "shard"):
-        return fields.run(attempts, sample, policy, collect)
-    return simulate(attempts, sample, policy, collect)
+        result = fields.run(attempts, sample, policy, collect)
+    else:
+        result = simulate(attempts, sample, policy, collect)
+    if benchmark is not None:
+        grade_drives(result, benchmark, np.asarray(labels), sample)
+    return result
 
 
 def simulate(attempts, sample, policy, collect):
@@ -309,7 +352,7 @@ def simulate(attempts, sample, policy, collect):
             run = attempts[i]
             if run.next_target < len(run.targets) and step == run.targets[run.next_target][0]:
                 run.redirect(step)
-            run.observe(observation[i], frames if i == sample else None)
+            run.observe(observation[i], frames if i == sample else None, step)
             if run.passed or step >= run.deadline:
                 if run.next_target < len(run.targets):
                     pos = run.car.get_state().pos
@@ -349,6 +392,7 @@ def simulate(attempts, sample, policy, collect):
         "passed": sum(run.passed for run in attempts), "total": count, "groups": groups,
         "trace": trace, "durations": durations, "errors": errors,
         "deadlines": limits, "elapsed": elapsed,
+        "arrival": np.array([run.arrival if run.arrival is not None else np.inf for run in attempts]),
         "efficiency": np.array([run.efficiency() for run in attempts]),
         "stability": np.array([max(0., 1 - run.hold_speed / HOLD_TICKS / max_speed)
                                if run.passed else 0. for run in attempts]),

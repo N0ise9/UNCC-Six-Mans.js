@@ -252,6 +252,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #academy :is(th,td){padding:10px 2px;border-bottom:1px solid var(--line);font-weight:600}
 #academy th:first-child{text-align:left}
 #academy thead th{color:var(--muted);font-size:12px}
+#driveSkills :is(th,td){padding-block:5px}
 #graduation{grid-column:1/-1;border-color:#385876}
 #graduationRows small,#driveExamRows small,#lessonRows small{display:block;font-size:12px;font-weight:400}
 #academy .accuracyRow td{background:#0d1620;padding:5px 8px}
@@ -782,6 +783,11 @@ footer{margin:20px 3px;max-width:1030px}
         <p id="driveMisses" hidden></p>
         <p id="driveStopRule"></p>
         <dl id="driveAngles"></dl>
+        <table id="driveSkills" aria-label="Development results for each required skill" hidden>
+          <thead><tr><th>Requirement</th><th>Met / starts</th><th>Rate</th><th id="driveTarget"></th></tr></thead>
+          <tbody id="driveSkillRows"></tbody>
+        </table>
+        <small id="driveSkillRule" hidden></small>
         <details id="driveReward" hidden>
           <summary>Average practice reward <span id="driveRewardMean" class="blue"></span></summary>
           <p id="driveRewardRuns"></p>
@@ -2899,7 +2905,7 @@ footer{margin:20px 3px;max-width:1030px}
       return item;
     }));
   }
-  function showLesson(a,{strict,mechanic,unit,seconds}){
+  function showLesson(a,{finalLevel,overall,direction,starts,mechanic,unit,seconds}){
     const c=a.curriculum,level=c?.level??1,levels=c?.levels;
     const successes=c?.successes??0,needed=c?.needed??0,remaining=Math.max(0,needed-successes);
     const passed=a.phase==='mastered',finished=finishedLesson(a);
@@ -2909,9 +2915,10 @@ footer{margin:20px 3px;max-width:1030px}
     $('lessonName').textContent=c?.name||(waiting||mechanic?'Waiting for the first level report':'Controlled stops');
     showLevelPath(a,passed,mechanic);
     $('lessonDescription').textContent=c?.description||mechanic?.metric||'Approach a target from three starting directions.';
-    $('lessonStrict').hidden=!strict;
-    $('lessonStrict').textContent=strict?'Final standard · 100% within '+fmt(c.radius,2)+
-      (mechanic?unit:' units')+' on this level. A single miss in development, any qualification exam or any earlier-level retest blocks graduation testing. Results cover only the tested starts.':'';
+    $('lessonStrict').hidden=!finalLevel;
+    $('lessonStrict').textContent=finalLevel?'Final standard · Each development test, exam and earlier-level retest requires '+
+      pc(overall,1)+' overall and '+pc(direction,1)+' in every '+(mechanic?'scenario group':'starting direction')+
+      '. Each pass must be within '+fmt(c.radius,2)+(mechanic?unit:' units')+'.':'';
     const progress=$('lessonProgress');
     progress.hidden=!remaining||passed;
     progress.max=needed||1;
@@ -2934,14 +2941,14 @@ footer{margin:20px 3px;max-width:1030px}
       }
     }
     const gate=remaining?fmt(remaining)+' more qualifying '+(mechanic?'attempt':'stop')+(remaining===1?'':'s')+' to reach exam limits. ':'';
-    const passedRetest=r=>r.qualified&&(!strict||r.passed===r.total);
+    const passedRetest=r=>r.qualified&&(!finalLevel||r.passed/r.total>=overall&&
+      (r.groups?Object.keys(starts).every(key=>r.groups[key]?.[0]/r.groups[key]?.[1]>=direction):passed));
     const retention=c?.retention??[],failed=retention.find(r=>!passedRetest(r));
     $('lessonGate').textContent=finished?'Qualification and all three graduation tests passed. All skills are complete.':
       passed&&level===levels?'Skill passed. Continue training to load the next skill.':
-      passed&&strict?'Continue training to complete the graduation tests.':
       passed?'Continue training to begin level '+(level+1)+' with this saved model.':
-      c?.graduation?.length?'The 100% qualification checks passed. All three graduation batches must pass separately.':
       failed?'The level '+failed.level+' retest fell short. Norm needs to pass all earlier levels again.':
+      c?.graduation?.length?'Qualification checks passed. All three graduation batches must pass separately.':
       gate+'Meet the development targets'+(level>1?', pass three exams and recheck every earlier level.':' and pass three exams.');
     const cleared=c?.cleared??[],rows=list('lessonRows');
     $('lessonRecord').hidden=!cleared.length;
@@ -2966,25 +2973,51 @@ footer{margin:20px 3px;max-width:1030px}
   }
   const driveStarts={straight:'Straight',turn:'Turning',reverse:'Facing away'};
   const mechanicStarts={standard:'Standard',varied:'Varied',pressure:'Pressure'};
+  const drivePoints=[['completion','Completion',40],['precision','Precision',30],
+    ['speed','Speed',15],['efficiency','Efficiency',10],['stability','Stability',5]];
+  function showProficiency(score,limits){
+    const body=list('driveSkillRows'),note=$('driveSkillRule');
+    $('driveSkills').hidden=!score?.proficiency;
+    note.hidden=!score?.total;
+    note.textContent='Separate skill scores are unavailable for this report.';
+    if(!score?.proficiency)return;
+    note.textContent='Each start counts as a pass only when Norm meets all five requirements together. '+
+      (limits.mechanic?'Speed follows the drill clock. Efficiency measures boost use over distance. Stability measures sudden reversals in rotation.':
+        'Speed allows '+pc(limits.timeLimit-1,1)+' extra travel time on the same start as the instructor, rounded up to a control frame. '+
+        'The one-second hold is excluded. Efficiency measures route directness. Stability measures movement during the hold.');
+    const needed=Math.ceil(score.total*limits.overall);
+    $('driveTarget').textContent='Target '+pc(limits.overall,1);
+    for(const [key,label] of drivePoints){
+      const done=score.proficiency[key],met=done>=needed;
+      const row=el('tr',null,met?'mint':'amber');
+      row.append(el('th',label),el('td',fmt(done)+' / '+fmt(score.total)),el('td',stopRate(done,score.total)),
+        el('td',met?'Met':fmt(needed-done)+' short'));
+      body.append(row);
+    }
+  }
   function driveStandards(a){
     const mechanic=a.suite&&a.suite.active!=='driving'?a.suite.lessons.find(row=>row.id===a.suite.active):null;
     const {overall=.95,direction=.90,accuracy=100,tail=null,timeLimit=1.1,level=1}=a.curriculum??{};
     return {mechanic,starts:mechanic?mechanicStarts:driveStarts,unit:mechanic?' '+mechanic.units:' uu',
       overall,direction,accuracy,tail,timeLimit,level,seconds:mechanic?a.current?.timeBudget:a.teacher?.seconds*timeLimit,
-      strict:overall===1&&direction===1};
+      finalLevel:level===a.curriculum?.levels};
   }
   function driveRequirements(a,limits){
     const score=a.current,c=a.curriculum,checks=[];
     if(!score?.total)return 'Waiting for development results.';
     if(c?.needed>c?.successes)checks.push(fmt(c.needed-c.successes)+(limits.mechanic?' practice successes':' practice stops'));
     if(score.passed/score.total<limits.overall)checks.push(pc(limits.overall,1)+' overall');
+    if(!score.proficiency)checks.push('individual skill results');
+    else for(const [key,label] of drivePoints){
+      if(score.proficiency[key]/score.total<limits.overall)checks.push(pc(limits.overall,1)+' '+label.toLowerCase());
+    }
     for(const [key,label] of Object.entries(limits.starts)){
       const [done,total]=score.groups?.[key]??[];
       if(done/total<limits.direction)checks.push(pc(limits.direction,1)+' '+label.toLowerCase());
     }
     if(score.miss>limits.accuracy)checks.push('median error ≤ '+num(limits.accuracy,limits.unit,2));
     if(number(limits.tail)&&(!number(score.p95)||score.p95>limits.tail))checks.push('P95 error ≤ '+num(limits.tail,limits.unit,2));
-    if(limits.strict&&(!number(score.worst)||score.worst>c.radius))checks.push('worst error ≤ '+num(c.radius,limits.unit,2));
+    if(limits.finalLevel&&(!number(score.worst)||score.worst>c.radius))checks.push('worst error ≤ '+num(c.radius,limits.unit,2));
     if(limits.seconds>0&&score.seconds>limits.seconds)checks.push('median time ≤ '+num(limits.seconds,' s',3));
     return checks.length?'Still needed · '+checks.join(' · '):'Development targets met. Ready for new exams.';
   }
@@ -3002,7 +3035,7 @@ footer{margin:20px 3px;max-width:1030px}
       const name=el('th',kind);
       if(score?.total)name.append(el('small',fmt(score.passed)+' / '+fmt(score.total)));
       tr.append(name);
-      let meets=true;
+      let meets=!!score?.proficiency;
       for(const key of ['overall',...Object.keys(limits.starts)]){
         const all=key==='overall';
         const [done,total]=(all?[score?.passed,score?.total]:score?.groups?.[key])??[];
@@ -3016,17 +3049,22 @@ footer{margin:20px 3px;max-width:1030px}
       if(number(tail)&&score?.total){
         const detail=el('tr',null,'accuracyRow'),cell=el('td'),checks=el('div');
         const criteria=[['Median',score.miss,accuracy,limits.unit],['P95',score.p95,tail,limits.unit]];
-        if(limits.strict)criteria.push(['Worst',score.worst,a.curriculum.radius,limits.unit]);
+        if(limits.finalLevel)criteria.push(['Worst',score.worst,a.curriculum.radius,limits.unit]);
         criteria.push(['Time',score.seconds,score.timeBudget,' s']);
         for(const [label,value,limit,unit] of criteria){
           const ok=number(value)&&number(limit)&&value<=limit;
-          const places=limits.strict||unit===' s'?3:2;
+          const places=limits.finalLevel||unit===' s'?3:2;
           checks.append(el('span',label+' '+fmt(value,places)+' / '+num(limit,unit,places),ok?'mint':'amber'));
           if(!ok)meets=false;
         }
+        if(!score.proficiency)checks.append(el('span','Individual skill scores unavailable','sub'));
+        else for(const [key,label] of drivePoints){
+          const done=score.proficiency[key];
+          if(done/score.total<overall)checks.append(el('span',label+' '+stopRate(done,score.total),'amber'));
+        }
         cell.colSpan=5;cell.append(checks);detail.append(cell);rows.append(detail);
       }
-      const pass=graduation?score?.qualified===true:meets&&score?.qualified!==false;
+      const pass=meets&&(graduation?score?.qualified===true:score?.qualified!==false);
       if(pass)passed++;
       if(graduation&&score?.total)name.append(el('small',pass?'Passed':'Missed',pass?'mint':'amber'));
     }
@@ -3035,18 +3073,18 @@ footer{margin:20px 3px;max-width:1030px}
   function driveExams(a,limits){
     const {overall,direction,accuracy,tail,timeLimit,level,seconds,mechanic,unit}=limits;
     const passed=driveResults(a,limits);
-    $('graduationRule').textContent='After 100% qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every '+
+    $('graduationRule').textContent='After qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every '+
       (mechanic?'scenario group. The final accuracy and timing limits still apply.':'starting direction. The two-unit radius, hold, accuracy and timing limits still apply.');
-    $('graduation').hidden=!limits.strict&&!Array.isArray(a.curriculum?.graduation);
-    $('graduationRows').closest('table').hidden=$('graduationStatus').hidden=!limits.strict;
+    $('graduation').hidden=!limits.finalLevel&&!Array.isArray(a.curriculum?.graduation);
+    $('graduationRows').closest('table').hidden=$('graduationStatus').hidden=!limits.finalLevel;
     const result=$('graduationTally');
-    if(limits.strict){
+    if(limits.finalLevel){
       const grades=a.curriculum.graduation??[],count=driveResults(a,limits,true);
       result.textContent=count+' / 3 passed';
       result.className='tag '+(count===3?'mint':count<grades.length?'amber':'blue');
       $('graduationStatus').textContent=count===3?'All three batches passed. Results apply to these sampled starts.':
         count<grades.length?'A batch fell short. Each batch must pass on its own.':
-        count?'Waiting for the next batch.':'Waiting for the 100% qualification checks.';
+        count?'Waiting for the next batch.':'Waiting for qualification and all earlier-level retests.';
     }else if(a.curriculum){
       result.textContent='After level '+a.curriculum.levels;
       result.className='tag';
@@ -3079,18 +3117,19 @@ footer{margin:20px 3px;max-width:1030px}
     panel.hidden=!r||r.generation!==a.generation||r.level!==a.curriculum?.level;
     if(panel.hidden)return;
     $('driveRewardMean').textContent=fmt(r.mean*100,1)+' / 100';
-    $('driveRewardRuns').textContent='Before the update to generation '+fmt(r.generation)+', Norm completed '+
+    $('driveRewardRuns').textContent='Before the update to generation '+fmt(r.generation)+', Norm passed '+
       fmt(r.passed)+' of '+fmt(r.attempts)+' random practice '+(mechanic?'attempts':'stops')+'. Exams are scored separately.';
     const parts=list('driveRewardParts');
-    for(const [key,label,max] of [['completion','Completion',40],['precision','Precision',30],
-      ['speed','Speed',15],['efficiency','Efficiency',10],['stability','Stability',5]]){
+    for(const [key,label,max] of drivePoints){
       const points=r[key]*100,part=desc(label,fmt(points,1)+' / '+max);
       const track=el('span',null,'ticks blue'),bar=el('i');
       bar.style.width=Math.min(100,100*points/max)+'%';
       track.append(bar);part.querySelector('dd').prepend(track);parts.append(part);
     }
     $('driveRewardPrecision').textContent='Precision points rise exponentially as error falls. A pass at half the allowed error earns '+
-      fmt(30*Math.exp(-r.slope/2),1)+' of 30 precision points. Zero error earns all 30. Speed measures the share of time left before the deadline.'+
+      fmt(30*Math.exp(-r.slope/2),1)+' of 30 precision points. Zero error earns all 30. '+
+      (mechanic?'Finishing at the drill deadline':'Matching the instructor’s pace on the same start')+
+      ' earns 12 of 15 speed points on a pass. Faster finishes earn up to three extra points.'+
       ' A miss earns only a quarter of its precision and efficiency points, up to 10 points in total.';
     $('driveRewardTrials').textContent=r.comparisons?
       fmt(r.improved)+' of '+fmt(r.comparisons)+' alternate runs earned more points from the same starts.':
@@ -3117,13 +3156,20 @@ footer{margin:20px 3px;max-width:1030px}
     driveHistory(a.history,limits.overall);
     const misses=$('driveMisses');
     misses.hidden=!!mechanic||!number(score?.insideLate)||score.passed===score.total;
-    if(!misses.hidden)misses.textContent=fmt(score.insideLate)+' ended inside the target without completing the hold in time. '+
-      fmt(score.total-score.passed-score.insideLate)+' ended outside the target.';
+    if(!misses.hidden){
+      const completed=score.proficiency?.completion??score.passed,outside=score.total-completed-score.insideLate;
+      misses.textContent=[
+        score.insideLate&&fmt(score.insideLate)+' ended inside the target without completing the hold in time.',
+        outside&&fmt(outside)+' ended outside the target.',
+        completed>score.passed&&fmt(completed-score.passed)+' completed the hold but missed another requirement.',
+      ].filter(Boolean).join(' ');
+    }
     const angles=list('driveAngles');
     for(const [key,title] of Object.entries(limits.starts)){
       const [done,total]=score?.groups?.[key]??[];
       angles.append(desc(title,stopRate(done,total),total?fmt(done)+' of '+fmt(total):'',total?done/total>=limits.direction?'mint':'amber':''));
     }
+    showProficiency(score,limits);
     driveExams(a,limits);
     const comparison=list('driveComparison');
     const shortUnit=unit===' degrees'?'°':unit===' percent'?'%':unit===' game units'?' uu':unit;
@@ -3139,7 +3185,7 @@ footer{margin:20px 3px;max-width:1030px}
     }else drivers.push(['Untrained Norm',a.baseline,''],['Fixed pedals',a.blind,'amber'],['Instructor',a.teacher,'blue']);
     const showTail=number(limits.tail)||drivers.some(([,r])=>number(r?.p95));
     $('driveTail').hidden=$('driveTailNote').hidden=!showTail;
-    $('driveWorst').hidden=!limits.strict;
+    $('driveWorst').hidden=!limits.finalLevel;
     for(const [name,result,color] of drivers){
       const entry=el('tr',null,color),rate=el('td',stopRate(result?.passed,result?.total)),track=el('div',null,'ticks'),bar=el('i');
       bar.style.width=result?.total?100*result.passed/result.total+'%':'0';
@@ -3154,7 +3200,7 @@ footer{margin:20px 3px;max-width:1030px}
       }
       entry.append(el('th',name),rate,time,error);
       if(showTail)entry.append(p95);
-      if(limits.strict)entry.append(el('td',num(result?.worst,shortUnit,3),
+      if(limits.finalLevel)entry.append(el('td',num(result?.worst,shortUnit,3),
         result===score&&result?.worst>a.curriculum.radius?'worst amber':'worst'));
       comparison.append(entry);
     }

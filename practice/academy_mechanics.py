@@ -15,6 +15,7 @@ from torch.nn import functional as F
 
 from academy_curriculum import completed, lesson, tighten
 from academy_episode import episode
+from academy_rewards import proficiency
 from academy_suite import ORDER, curriculum, roadmap
 from academy_train import DEVELOPMENT, EXAM, save, utc
 from neural_features import INPUTS
@@ -128,17 +129,26 @@ def measures(skill, state, trials):
             or not np.isfinite(errors).all() or np.any(errors < 0)):
         raise ValueError("Invalid mechanics measurement")
     success = np.array([t["success"] for t in trials], dtype=bool)
-    passed = success & (errors <= state["practiceRadius"]) & (times <= skill.deadline)
-    rewards = skill.rewards(
-        state, completed=passed, error=errors, speed=np.maximum(0, 1 - times/skill.deadline),
-        efficiency=[t["efficiency"] for t in trials], stability=[t["stability"] for t in trials])
+    efficiency = np.array([t["efficiency"] for t in trials])
+    stability = np.array([t["stability"] for t in trials])
+    # At the final level require 15 units of travel per boost point and
+    # limit reversals to half the measured rotation. Sustained spins qualify.
+    minimum = .25 + .25 * (state["level"] - 1) / (len(skill.levels) - 1)
+    passed, counts = proficiency(success, precision=errors <= state["practiceRadius"],
+                                 speed=times <= skill.deadline, efficiency=efficiency >= minimum,
+                                 stability=stability >= minimum)
+    # The event validator has already required the correct timing, including
+    # any deliberate delay or follow-through. Reserve 3 of 15 points for pace.
+    speed = .8 + .2 * np.maximum(0., 1 - times / skill.deadline)
+    rewards = skill.rewards(state, completed=passed, error=errors, speed=speed,
+                            efficiency=efficiency, stability=stability)
     # A helpful spawn alone does not earn even partial precision points.
     inactive = ~success & np.array([row["progress"] <= 0 for row in trials])
     for values in rewards.components.values():
         values[inactive] = 0.
     n = len(passed)
     groups = {k: [int(passed[i::3].sum()), len(passed[i::3])] for i, k in enumerate(skill.groups)}
-    result = dict(passed=int(passed.sum()), total=n, groups=groups, timeBudget=skill.deadline,
+    result = dict(passed=int(passed.sum()), total=n, groups=groups, proficiency=counts, timeBudget=skill.deadline,
                   seconds=None, miss=None, p95=None, worst=None)
     if passed.any():
         result.update(seconds=float(np.median(times[passed])), miss=float(np.median(errors[passed])),
@@ -229,6 +239,17 @@ class Mechanics:
         self.report["suite"] = roadmap(self.key)
         self.stage = self.report["curriculum"]
         self.generation = self.report["generation"]
+        if len(self.stage["cleared"]) < self.stage["level"]:
+            self.skill.refresh_requirements(self.stage)
+            checks = self.report["exams"] + self.stage["retention"] + self.stage["graduation"]
+            if "current" in self.report and any("proficiency" not in row
+                                                for row in [self.report["current"], *checks]):
+                # Keep the model and practice progress. Re-evaluate before
+                # trusting any unfinished tests scored under the old rules.
+                self.stage.update(retention=[], graduation=[])
+                self.report["exams"] = []
+                for name in ("best", "bestGeneration", "reward", "blind", "current"):
+                    self.report.pop(name, None)
 
     def begin(self, key):
         self.key, self.skill = key, curriculum(key)
@@ -295,8 +316,10 @@ class Mechanics:
             # A scripted proposal must demonstrate the actual maneuver.
             # It is never added to the learner's results or practice count.
             if demo["success"]:
-                _, quality = measures(self.skill, stage, [demo])
-                examples.append((demo, .1 + float(quality.total[0])))
+                outcome, quality = measures(self.skill, stage, [demo])
+                gain = float(quality.total[0])
+                if gain > 0:
+                    examples.append((demo, .1 + gain if outcome["passed"] else min(.025, gain)))
         result, original = measures(self.skill, stage, trials)
         _, changed = measures(self.skill, stage, retries)
         delta = changed.total - original.total
@@ -330,7 +353,8 @@ class Mechanics:
     def qualify(self):
         stage, r = self.stage, self.report
         level = stage["level"]
-        if (stage["successes"] < stage["needed"] or not r["current"]["qualified"]
+        if (stage["successes"] < stage["needed"]
+                or not self.skill.passes(r["current"], DEVELOPMENT, self.skill.levels[level-1], self.skill.deadline)
                 or any(not s["qualified"] for s in r["exams"] + stage["retention"] + stage["graduation"])):
             return False
         self.publish("exam")

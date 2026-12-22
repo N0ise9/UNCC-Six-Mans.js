@@ -1,6 +1,10 @@
 """Progressive requirements, shared by practice, held-out exams and retention."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from math import isfinite
+
+
+FINAL_RATE = .98
+COMPONENTS = ("completion", "precision", "speed", "efficiency", "stability")
 
 
 @dataclass(frozen=True)
@@ -62,8 +66,19 @@ class Skill:
                         or (prior.allowance is not None and item.allowance >= prior.allowance)):
                     raise ValueError("Later levels must tighten precision and preserve pass rates")
         last = self.levels[-1]
-        if last.overall != 1 or last.direction != 1 or last.radius > 2 or (not timed and last.max_speed > 2):
-            raise ValueError("Every final attempt must succeed within two units")
+        if (last.overall < FINAL_RATE or last.direction < FINAL_RATE or last.radius > 2
+                or (not timed and last.max_speed > 2)):
+            raise ValueError("Require at least 98% in every group within two units")
+
+    def refresh_requirements(self, state):
+        """Apply current requirements without resetting learned progress or certificates."""
+        if len(state["cleared"]) < state["level"]:
+            spec = self.levels[state["level"] - 1]
+            state.update(description=spec.description, overall=spec.overall, direction=spec.direction)
+
+    def retention_standard(self, level, course):
+        # The last level repeats all prior starts at the final physical limits.
+        return self.levels[-1] if level == len(self.levels) else self.levels[course - 1]
 
     def rates_pass(self, result, count, spec):
         if not result or result["total"] != count or result["passed"] < spec.overall * count:
@@ -87,6 +102,13 @@ class Skill:
         """The same bar applies to development, examinations and retention."""
         if not self.rates_pass(result, count, spec):
             return False
+        # Passed counts the intersection. Separate totals are also required
+        # so an older completion-only report cannot qualify a candidate.
+        evidence = result.get("proficiency")
+        if (not isinstance(evidence, dict) or set(evidence) != set(COMPONENTS)
+                or not all(type(n) is int and result["passed"] <= n <= count for n in evidence.values())
+                or max(evidence.values()) > evidence["completion"]):
+            return False
         values = (result.get("miss"), result.get("p95"), result.get("seconds"), time_budget)
         if not all(type(v) in (int, float) and isfinite(v) and v >= 0 for v in values):
             return False
@@ -97,10 +119,7 @@ class Skill:
         return median <= spec.accuracy and median <= tail <= spec.tail and 0 < elapsed <= budget
 
     def graduation_passes(self, result, count):
-        # Cross a new family of unseen starts only after the full perfect
-        # qualification. Keep the physical, error and timing limits unchanged.
-        spec = replace(self.levels[-1], overall=.98, direction=.98)
-        return self.passes(result, count, spec, result.get("timeBudget"))
+        return self.passes(result, count, self.levels[-1], result.get("timeBudget"))
 
     def practice_credit(self, state, result):
         """Count successful attempts only from batches meeting today's precision bar."""
@@ -129,9 +148,6 @@ class Skill:
             if any(row.get("timeBudget") != budget for row in
                    [development, *exams, *checks, *state["graduation"]]):
                 return False
-            if any(not self.passes(row, dev_count, spec if spec.overall == 1 else self.levels[i], budget)
-                   for i, row in enumerate(checks) if i < len(self.levels)):
-                return False
         if (state["successes"] < spec.needed or len(exams) != len(self.exams)
                 or dev_count < 300 or exam_count < 600
                 or blind["total"] != dev_count or blind["passed"] >= dev_count / 10
@@ -140,9 +156,9 @@ class Skill:
                 or [row["level"] for row in state["cleared"] if row["level"] < level] != list(range(1, level))):
             return False
         return (all(self.passes(row, exam_count, spec, row.get("timeBudget")) for row in exams)
-                and all(row["qualified"] and row["total"] == dev_count
-                        and row["passed"] >= (1 if spec.overall == 1 else self.levels[row["level"] - 1].overall) * dev_count
-                        for row in checks))
+                and all(row["qualified"] and self.passes(
+                    row, dev_count, self.retention_standard(level, row["level"]), row.get("timeBudget"))
+                    for row in checks))
 
 
 DRIVING = (
@@ -158,8 +174,8 @@ DRIVING = (
              24, 13, 1.045, .26, 1, 3600, 18, 8, .98, .95),
     Standard("Center accuracy", "Stop on center after sharp turns, high speed and late changes of target.",
              12, 5, 1.04, .20, -3, 4800, 8, 2, .98, .95),
-    Standard("Two-unit precision", "Every stop must finish within two units, including all earlier courses.",
-             2, 1.6, 1.03, .13, .12, 6000, 1.95, 2, 1., 1.),
+    Standard("Two-unit precision", "Reach 98% in each direction within two units, including earlier courses.",
+             2, 1.6, 1.03, .13, .12, 6000, 1.95, 2, FINAL_RATE, FINAL_RATE),
 )
 GROUND = Skill("Ground driving", "game units", ("straight", "turn", "reverse"),
                ("standard", "high speed", "changed target"), DRIVING)

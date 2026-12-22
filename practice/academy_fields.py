@@ -19,7 +19,7 @@ def _join(parts, sampled, collect):
                   trace=parts[sampled]["trace"], radius=parts[0]["radius"],
                   groups={key: [sum(p["groups"][key][i] for p in parts) for i in range(2)]
                           for key in BANDS}, states=None, actions=None, owners=None, holding=None)
-    for key in ("durations", "errors", "deadlines", "elapsed", "efficiency", "stability"):
+    for key in ("durations", "errors", "deadlines", "elapsed", "arrival", "efficiency", "stability"):
         result[key] = np.concatenate([p[key] for p in parts])
     if collect:
         lengths = np.rint(result["elapsed"] * HZ).astype(np.intp)

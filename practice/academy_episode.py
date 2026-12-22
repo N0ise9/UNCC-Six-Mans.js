@@ -117,9 +117,12 @@ class _Motion:
         burn = dt if command.boost else min(dt, max(0., self.burn_until - before.time))
         self.fuel += max(car.boost - new.boost, min(car.boost, burn * rs.RLConst.BOOST_USED_PER_SECOND))
         for old, now in zip(car.angular, new.angular):
-            self.turn += abs(old) + abs(now)
+            # Wheels settling on the ground can oscillate around zero. Ignore
+            # the first 0.1 rad/s on each axis when measuring reversals.
+            a, b = max(0., abs(old) - .1), max(0., abs(now) - .1)
+            self.turn += a + b
             if old * now < 0:
-                self.reversal += 2 * min(abs(old), abs(now))
+                self.reversal += 2 * min(a, b)
 
     def quality(self):
         # Sustained spins and intentional flips are valid in the air. Penalize
@@ -220,7 +223,8 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None):
     error = float(precision.error())
     if not isfinite(error) or error < 0 or not isfinite(progress):
         raise ValueError("Invalid simulated mechanics outcome")
-    efficiency, stability = np.mean([m.quality() for m in motion], axis=0)
+    # In coordinated play a smooth sender cannot cover for a wasteful receiver.
+    efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
                 efficiency=float(efficiency) if progress else 0., stability=float(stability) if progress else 0.,

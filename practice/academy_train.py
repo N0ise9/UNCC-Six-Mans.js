@@ -60,12 +60,14 @@ def load(path):
 
 
 def score(result):
-    successful = np.isfinite(result["durations"])
+    successful = result["proficient"]
     passed = result["passed"]
     if int(successful.sum()) != passed:
         raise ValueError("Inconsistent RocketSim results")
     return {"passed": passed, "total": result["total"], "groups": result["groups"],
-            "insideLate": int(np.count_nonzero(~successful & (result["errors"] <= result["radius"]))),
+            "proficiency": result["proficiency"],
+            "insideLate": int(np.count_nonzero(~np.isfinite(result["durations"])
+                                                & (result["errors"] <= result["radius"]))),
             "seconds": round(float(np.median(result["durations"][successful])), 3) if passed else None,
             "miss": float(np.median(result["errors"][successful])) if passed else None,
             "worst": float(np.max(result["errors"][successful])) if passed else None,
@@ -123,19 +125,19 @@ def course(seed, count, level, *, variant=0, practice=None, timing=None, standar
     options = dict(fast=variant in (1, 3), redirects=changes, level=level, radius=radius, max_speed=speed)
     if fields is not None:
         options["fields"] = fields
-    if allowance is not None or timing is not None:
-        demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2))
-        collect = practice is not None and demos is not None
-        reference = run_batch(seed, count, demo, **options, deadlines=np.full(count, 12.), collect=collect)
-        if collect:
-            demos.append(reference)
-        times = reference["durations"]
-        if timing is not None:
-            if not qualifies(reference, count):
-                raise RuntimeError("Reference could not demonstrate the exam reliably")
-            timing["timeBudget"] = float(np.median(times[np.isfinite(times)])) * spec.time_limit
-        if allowance is not None:
-            options["deadlines"] = np.where(np.isfinite(times), np.ceil((times + allowance) * HZ - 1e-6) / HZ, 12.)
+    demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2))
+    collect = allowance is not None and practice is not None and demos is not None
+    reference = run_batch(seed, count, demo, **options, deadlines=np.full(count, 12.), collect=collect)
+    if collect:
+        demos.append(reference)
+    times = reference["durations"]
+    if timing is not None:
+        if not qualifies(reference, count):
+            raise RuntimeError("Reference could not demonstrate the exam reliably")
+        timing["timeBudget"] = float(np.median(times[np.isfinite(times)])) * spec.time_limit
+    if allowance is not None:
+        options["deadlines"] = np.where(np.isfinite(times), np.ceil((times + allowance) * HZ - 1e-6) / HZ, 12.)
+    options["benchmark"] = (reference, spec.time_limit)
     return options
 
 
@@ -145,7 +147,7 @@ def braking_states(batch, reference):
     Keep the last moving approach, excluding the stationary hold. The same
     course ID maps to identical spawns and redirects in both simulations.
     """
-    missed = ~np.isfinite(batch["durations"]) & (batch["errors"] <= batch["radius"])
+    missed = ~batch["proficient"] & (batch["errors"] <= batch["radius"])
     solved = missed & np.isfinite(reference["durations"])
     def approaching(run):
         states = run["states"]
@@ -268,6 +270,7 @@ class Academy:
                 self.precision_model()
             self.model.load_state_dict(saved["model"])
             self.optimizer.load_state_dict(saved["optimizer"])
+            GROUND.refresh_requirements(self.report["curriculum"])
             if self.certificate().exists():
                 verify_skill(load(self.certificate()), self.run_id, self.report, self.model)
                 if self.level < len(DRIVING):
@@ -282,10 +285,35 @@ class Academy:
                         row.update(radius=old.radius, maxSpeed=old.max_speed)
                     self.report["curriculum"] = lesson(self.level + 1, stage["cleared"])
                     self.begin_level()
+            elif "proficiency" not in self.report.get("current", {}):
+                self.regrade()
         self.report["gpu"] = torch.cuda.get_device_name()
         self.report.pop("throughput", None)
         if not saved:
             self.begin_level()
+
+    def regrade(self):
+        """Re-drive unfinished legacy candidates before considering any exams."""
+        r = self.report
+        r["curriculum"].update(retention=[], graduation=[])
+        r.update(exams=[], history=[])
+        r.pop("reward", None)
+        r["blind"] = score(self.develop(blind_driver()))
+        r["baseline"] = score(self.develop(controller(self.untrained.eval())))
+        r["teacher"] = score(self.develop(controller(partial(
+            instructor, aim=self.standard.aim, precision=self.standard.radius <= 2))))
+        best = self.folder / "best.pt"
+        if r.get("best") and best.is_file():
+            saved = load(best)
+            if saved["run"] != self.run_id or saved["generation"] != r["bestGeneration"]:
+                raise RuntimeError("The saved best driver does not match this training run")
+            model = Driver(precision=self.model.pedals is not None)
+            model.load_state_dict(saved["model"])
+            r["best"] = score(self.develop(controller(model.eval())))
+        else:
+            r["best"] = None
+        self.record(self.develop(self.policy()))
+        self.checkpoint()
 
     def certificate(self):
         return self.folder / ("ground.pt" if self.level == 1 else f"ground-{self.level}.pt")
@@ -356,8 +384,7 @@ class Academy:
         # in rotation while the *current* pass conditions keep tightening.
         variant = (0, 1, 2, 0, 2)[generation % 5] if self.level > 1 else 0
         if self.level == len(DRIVING):
-            # Even after a perfect development score, keep training on
-            # random combinations. Revisit the failed family on fresh starts.
+            # Revisit the failed family on fresh starts.
             variant = secrets.randbelow(4)
             if stage.get("graduation") and not stage["graduation"][-1]["qualified"]:
                 variant = (0, 1, 3)[len(stage["graduation"]) - 1]
@@ -474,11 +501,10 @@ class Academy:
             if self.stopped():
                 return False
             seed = self.seed(6 + level, r["generation"])
-            strict = self.standard if self.standard.overall == 1 else None
+            strict = GROUND.retention_standard(self.level, level)
             mark = examine_course(seed, DEVELOPMENT, level, 2 if level >= 3 else 0, drive, strict)
             passed = mark["qualified"]
-            stage["retention"].append(dict(level=level, name=DRIVING[level-1].name,
-                                           passed=mark["passed"], total=mark["total"], qualified=passed))
+            stage["retention"].append(dict(**mark, level=level, name=DRIVING[level-1].name))
             self.checkpoint()
             self.publish("exam")
             if not passed:
