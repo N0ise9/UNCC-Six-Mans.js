@@ -131,6 +131,58 @@ test("98% qualification, retention and random graduation keep separate measureme
   assert.equal(read().academy.current.insideLate, undefined);
 });
 
+test("correction preserves the failed retest and separate fresh readiness results for every course type", t => {
+  const { save, read } = setup(t);
+  for (const driving of [false, true]) {
+    const index = driving ? 0 : watchSkills.indexOf("speed") + 1;
+    const suite = roadmap(index), skill = suite.lessons[index].name;
+    const curriculum = { ...course(7), radius: 2, accuracy: 1.6, tail: 1.95, overall: .98, direction: .98,
+      retention: [], graduation: [] };
+    const assessment = (n, qualified) => ({
+      passed: 3 * n, total: 300, qualified, seconds: 1.4, timeBudget: 6, miss: 1, p95: 1.85, worst: 2,
+      proficiency: { completion: 300, precision: 3 * n, speed: 300, efficiency: 300, stability: 300 },
+      groups: driving ? { straight: [n, 100], turn: [n, 100], reverse: [n, 100] } :
+        { standard: [n, 100], varied: [n, 100], pressure: [n, 100] },
+    });
+    const trigger = { ...assessment(90, false), level: 1, name: "Foundation" };
+    const target = driving ? 192 : 96;
+    const start = { active: true, level: 1, name: trigger.name, misses: 2, startedGeneration: 10,
+      practice: 0, focused: 0, target, checks: 0, checking: false, trigger };
+    const checking = { ...start, checking: true, focused: target, practice: 2 * target };
+    const miss = { ...start, checks: 1, checkedGeneration: 18, result: assessment(96, false) };
+    const ready = { ...miss, active: false, practice: 2 * target, focused: target, checks: 2,
+      checkedGeneration: 26, result: assessment(98, true) };
+    for (const status of [start, { ...start, practice: target, focused: target }, checking, miss,
+      { ...miss, practice: 2 * target, focused: target, checking: true }, ready]) {
+      const correction = { ...status, privateState: "private", trigger: { ...status.trigger, seed: "private" },
+        ...(status.result && { result: { ...status.result, weights: "private" } }) };
+      save({ suite, skill, generation: 26, exams: [], current: assessment(100, true),
+        curriculum: { ...curriculum, correction } });
+      const { academy } = read();
+      assert.deepEqual(academy.curriculum.correction, status);
+      assert.deepEqual(academy.curriculum.retention, []);
+      assert.deepEqual(academy.exams, []);
+      assert.equal(academy.current.passed, 300);
+      assert.ok(!JSON.stringify(academy).includes("private"));
+    }
+    const unbalanced = assessment(98, true);
+    const [a, b] = Object.values(unbalanced.groups);
+    a[0]--;
+    b[0]++;
+    for (const change of [{ level: 7 }, { level: 2 }, { active: true }, { checking: true }, { misses: 1 },
+      { startedGeneration: 27 }, { checkedGeneration: 25 }, { focused: -1 }, { practice: 0 }, { target: 0 },
+      { practice: target }, { focused: target - 1 }, { ...checking, practice: target }, { checks: 17 },
+      { checks: 0 }, { trigger: { ...trigger, qualified: true } }, { trigger: { ...trigger, total: 600 } },
+      { result: null }, { result: unbalanced }, { result: { ...ready.result, worst: 2.1 } },
+      { result: { ...ready.result, proficiency: undefined } }]) {
+      save({ suite, skill, generation: 26, curriculum: { ...curriculum, correction: { ...ready, ...change } } });
+      assert.equal(read().academy.curriculum.correction, undefined, JSON.stringify(change));
+    }
+    save({ suite, skill, generation: 26, curriculum: { ...course(6), correction: start } });
+    assert.equal(read().academy.curriculum.correction, undefined);
+  }
+});
+
 test("only consistent practice reward measurements for this level and update reach the dashboard", t => {
   const { save, read, score } = setup(t);
   const reward = { generation: 3, level: 2, passed: 9, attempts: 10, mean: .65, slope: 1.2,

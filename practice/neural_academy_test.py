@@ -489,6 +489,68 @@ class DrivingTests(unittest.TestCase):
             self.assertEqual((result["skill"], result["level"], result["generation"]), ("driving", 1, 5))
             self.assertEqual([r["passed"] for r in result["exams"]], [600, 579])
 
+    def test_driving_correction_alternates_courses_and_rechecks_only_changed_candidates(self):
+        with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(name)
+            (root / "enabled").touch()
+            trainer = academy.Academy(root)
+            trainer.run_id = 91
+            trainer.model = Driver(precision=True)
+            trainer.optimizer = torch.optim.AdamW(trainer.model.parameters())
+            cleared = [dict(level=i) for i in range(1, 7)]
+            stage = lesson(7, cleared)
+            tighten(stage, stage["needed"])
+            ready = dict(mark(miss=.6), worst=1.8, timeBudget=4., qualified=True)
+            miss = dict(mark(97, 100, 100, miss=.6), worst=1.8, timeBudget=4., qualified=False)
+            trainer.report.update(curriculum=stage, current=ready, teacher=ready, reward={"focus": None})
+            n = academy.ROLLOUT
+            batch = dict(total=n, passed=n, proficient=np.ones(n, bool), holdBreaks=np.zeros(n, int),
+                         holdTicks=np.full(n, 120), durations=np.full(n, 4.), radius=2., errors=np.ones(n),
+                         states=np.zeros((n, 5)), owners=np.arange(n), holding=np.zeros(n, bool),
+                         groups={key: [n//3, n//3] for key in GROUND.groups}, proficiency=dict.fromkeys(COMPONENTS, n))
+
+            def update(model, *args, **kwargs):
+                model.release_distance.add_(.01)
+                return .01
+
+            with patch.object(academy, "run_batch", return_value=batch), \
+                    patch.object(academy, "learn", side_effect=update), \
+                    patch.object(academy, "prefer_update", side_effect=[True, False, False, False, True, True]), \
+                    patch.object(trainer, "compare", return_value=(None, batch)) as compare, \
+                    patch.object(trainer, "record"), patch.object(trainer, "develop"), \
+                    patch.object(academy, "examine_course", side_effect=[miss, miss, miss, ready,
+                                                                        {"qualified": False}]) as exams:
+                # Miss the same formal retest on two successive candidates.
+                trainer.next_course = trainer.plan(12, stage)
+                trainer.prefetch = True
+                for generation in (10, 11):
+                    trainer.report.update(generation=generation, exams=[{"qualified": True}] * 3)
+                    stage["retention"] = [dict(ready, level=i) for i in (1, 2)]
+                    trainer.checkpoint()
+                    self.assertFalse(trainer.examine())
+                self.assertEqual(stage["correction"]["target"], n)
+                for i, checks in enumerate((2, 3, 3, 3, 3, 5)):
+                    trainer.generation()
+                    options = compare.call_args.args[2]
+                    self.assertEqual(options["level"], 3 if i % 2 == 0 else 7)
+                    self.assertEqual((options["radius"], options["max_speed"]), (2., 2.))
+                    if not i % 2:
+                        self.assertEqual((options["redirects"], options["fast"]), (2, False))
+                    self.assertFalse(trainer.examine())
+                    self.assertEqual(exams.call_count, checks)
+                    if i == 1:
+                        saved = academy.load(trainer.path)["report"]["curriculum"]["correction"]
+                        self.assertEqual((saved["checks"], saved["practice"], saved["result"]["passed"]), (1, 0, 297))
+                # The rejected pair earned no new draw. The successful 300-start
+                # check opened a fresh 600-start exam without crediting a retest.
+                for call, generation in zip(exams.call_args_list[2:4], (13, 17)):
+                    self.assertEqual(call.args[:4], (trainer.seed(13, generation), 300, 3, 2))
+                    self.assertIs(call.args[5], DRIVING[-1])
+                self.assertEqual(exams.call_args.args[:4], (trainer.seed(4, 17), 600, 7, 0))
+                self.assertNotIn("correction", stage)
+                self.assertEqual((stage["retention"], stage["cleared"]), ([], cleared))
+                self.assertFalse(trainer.certificate().exists())
+
     @unittest.skipUnless(torch.cuda.is_available(), "requires the neural CUDA environment")
     def test_existing_final_level_is_regraded_without_changing_weights_or_cleared_levels(self):
         with tempfile.TemporaryDirectory() as name:

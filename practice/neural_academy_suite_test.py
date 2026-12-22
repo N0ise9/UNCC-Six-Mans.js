@@ -8,7 +8,8 @@ import numpy as np
 import torch
 
 import academy_mechanics as training
-from academy_curriculum import lesson, tighten
+from academy_curriculum import (correcting, lesson, note_retest, practice_progress, readiness_due,
+                                record_readiness, tighten)
 from academy_model import Driver
 from academy_suite import ORDER, curriculum, roadmap
 from neural_watch import SKILLS
@@ -193,6 +194,118 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(len(retry), len(fresh))
         self.assertTrue(set(retry[:6]) <= set(training.cases("joint_pass", 996611, 600, 7, 1)))
         self.assertEqual(retry[6:], fresh[:-6])
+
+    def test_corrective_practice_tracks_only_consecutive_misses_at_the_final_standard(self):
+        miss = dict(mark(300, 6, 15), level=2, name="Second")
+        first = dict(miss, level=1, name="First")
+        early = lesson(6)
+        note_retest(early, miss, 1)
+        note_retest(early, miss, 2)
+        self.assertNotIn("retestMiss", early)
+        self.assertFalse(correcting(early))
+        stage = lesson(7)
+        note_retest(stage, first, 1)
+        note_retest(stage, miss, 2)
+        note_retest(stage, miss, 2)  # Same checkpoint, not a new attempt.
+        self.assertFalse(correcting(stage))
+        note_retest(stage, dict(miss, qualified=True), 3)
+        note_retest(stage, miss, 4)
+        self.assertFalse(correcting(stage))
+        note_retest(stage, dict(first, qualified=True), 5)
+        note_retest(stage, miss, 5)
+        self.assertEqual(correcting(stage)["level"], 2)
+        practice_progress(stage, 192, 96)
+        self.assertFalse(readiness_due(stage))  # Unchanged policy.
+        correcting(stage)["changed"] = True
+        self.assertTrue(readiness_due(stage))
+        record_readiness(stage, mark(300, 6, 15), 13)
+        self.assertFalse(readiness_due(stage))
+        self.assertEqual(correcting(stage)["practice"], 0)
+        with self.assertRaises(ValueError):
+            record_readiness(stage, mark(300, 6), 13)
+
+    def test_all_mechanics_rehearse_half_on_fresh_balanced_starts(self):
+        for key in ORDER[1:]:
+            skill = curriculum(key)
+            stage = lesson(7, standards=skill.levels)
+            for level in range(1, 7):
+                miss = dict(mark(300, skill.deadline, 12), level=level, name=skill.levels[level-1].name)
+                note_retest(stage, miss, 1)
+                note_retest(stage, miss, 2)
+                # At this level difficulty can saturate in the pressure
+                # group. The standard group's difficulty identifies the course.
+                for seed in (17, 81):
+                    rows = list(training.practice_cases(key, seed, stage))
+                    self.assertEqual(rows, list(training.practice_cases(key, seed, stage)))
+                    self.assertEqual(len(set(rows)), 24)
+                    self.assertEqual([g for g, _ in rows], [0, 1, 2]*8)
+                    courses = [int(args[3]*8.8) + 1 for _, args in rows[::3]]
+                    self.assertEqual((courses.count(level), courses.count(7)), (4, 2))
+                    self.assertEqual({args[1] for i, (_, args) in enumerate(rows[::3]) if courses[i] == level},
+                                     {2, 3} if key == "joint_pass" else {1, 2, 3})
+                    self.assertTrue(all(args[2] >> training.CASE_BITS == seed for _, args in rows))
+                stage.pop("correction")
+
+    def test_corrective_loop_survives_resume_and_never_credits_readiness_as_an_exam(self):
+        t = self.trainer
+        t.begin("speed")
+        t.stage = lesson(7, [dict(level=i) for i in range(1, 7)], t.skill.levels)
+        tighten(t.stage, t.stage["needed"], t.skill.levels)
+        t.report.update(curriculum=t.stage, current=mark(300, t.skill.deadline),
+                        blind=dict(total=300, passed=0), developmentGeneration=t.generation)
+        trial = dict(error=.5, seconds=1., success=True, efficiency=.8, stability=.9, progress=1.,
+                     proposals=1, states=np.ones((2, training.INPUTS)), actions=np.ones((2, 8)))
+        seen = []
+        def simulate(actor, starts, *, practice=False):
+            rows = list(starts)
+            seed = rows[0][1][2] >> training.CASE_BITS
+            if practice:
+                self.assertEqual(practice.radius, 2)
+                return [(trial, trial, trial)]*len(rows)
+            if seed == t.seed(1):
+                return [trial]*len(rows)
+            self.assertNotIn(seed, seen)
+            seen.append(seed)
+            if seed == t.seed(31, t.generation):
+                self.assertTrue(correcting(t.stage)["checking"])
+                self.assertEqual(t.report["phase"], "learning")
+                self.assertEqual(len(rows), 300)
+            if (seed == t.seed(21, t.generation) and len(seen) <= 8) or len(seen) == 9:
+                # Three marginal misses in one group. Fails only under
+                # the final two-unit and 98% per-group requirements.
+                return [dict(trial, error=2.1) if i in (0, 3, 6) else trial for i in range(len(rows))]
+            return [trial]*len(rows)
+        with patch.object(t, "simulate", side_effect=simulate), patch.object(training, "learn", return_value=16):
+            self.assertFalse(t.qualify())
+            t.restore(t.path)
+            self.assertFalse(correcting(t.stage))
+            t.update()
+            self.assertFalse(t.qualify())
+            self.assertEqual(len(seen), 8)
+            trigger = t.generation
+            self.assertEqual(correcting(t.stage)["startedGeneration"], trigger)
+            for _ in range(7):
+                t.update()
+                self.assertFalse(t.qualify())
+            t.restore(t.path)
+            self.assertEqual(correcting(t.stage)["focused"], 84)
+            self.assertEqual(len(seen), 8)
+            t.update()
+            self.assertFalse(t.qualify())
+            self.assertFalse(t.qualify())
+            self.assertEqual(len(seen), 9)
+            t.restore(t.path)
+            c = correcting(t.stage)
+            self.assertEqual((c["checks"], c["result"]["passed"], c["focused"]), (1, 297, 0))
+            self.assertEqual(t.report["lastExam"]["generation"], trigger)
+            self.assertFalse(t.report["exams"])
+            for _ in range(8):
+                t.update()
+            self.assertTrue(t.qualify())
+            self.assertEqual(seen[9], t.seed(31, t.generation))
+            self.assertEqual(len(seen[10:]), 3 + 6 + 3)
+            self.assertNotIn("correction", t.stage)
+            self.assertEqual(len(t.stage["cleared"]), 7)
 
     def test_real_training_update_and_interrupted_evaluation_restore(self):
         trainer = self.trainer

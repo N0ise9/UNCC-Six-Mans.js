@@ -35,7 +35,7 @@ function roadmap(plan, skill) {
   return { active, finished, completed, lessons };
 }
 
-function curriculum(course, driving) {
+function curriculum(course, driving, generation) {
   if (!course || !count(course.levels) || course.levels > 12 ||
       !count(course.level) || !course.level || course.level > course.levels)
     return null;
@@ -91,6 +91,8 @@ function curriculum(course, driving) {
     const rows = course.graduation.map(row => score(row, driving));
     target.graduation = rows.every(row => typeof row?.qualified === "boolean") ? rows : [];
   }
+  const correction = correctivePractice(course.correction, target, driving, generation);
+  if (correction) target.correction = correction;
   return target;
 }
 
@@ -130,6 +132,41 @@ function score(row, driving) {
   if (measurement(row.timeBudget)) result.timeBudget = row.timeBudget;
   if (typeof row.qualified === "boolean") result.qualified = row.qualified;
   return result;
+}
+
+// A readiness check measures a practice policy. Never mix its scores into
+// the frozen candidate's qualification exams or earlier-level retests.
+function correctivePractice(row, course, driving, generation) {
+  if (!row || course.level !== course.levels) return null;
+  const { active, level, misses, startedGeneration, practice, focused, target, checks, checking } = row;
+  if (typeof active !== "boolean" || typeof checking !== "boolean" || (!active && checking) ||
+      !count(level) || !level || level >= course.level || misses !== 2 ||
+      !count(startedGeneration) || startedGeneration > generation ||
+      !count(practice) || !count(focused) || focused > practice || !count(target) || !target || !count(checks))
+    return null;
+  // Driving alternates whole batches. Both halves must finish before testing.
+  if ((checking || !active) && (focused < target || practice - focused < target)) return null;
+  const mark = entry => {
+    const result = score(entry, driving);
+    if (!result?.proficiency || result.total !== 300 || !(result.timeBudget > 0) ||
+        Object.values(result.groups).some(([, n]) => n !== 100)) return null;
+    return result;
+  };
+  const trigger = mark(row.trigger);
+  if (trigger?.qualified !== false || row.trigger.level !== level) return null;
+  const name = label(row.name, 64) || "Level " + level;
+  const status = { active, level, name, misses, startedGeneration, practice, focused, target, checks, checking,
+    trigger: { ...trigger, level, name } };
+  if (!checks) return active && row.result == null && row.checkedGeneration == null ? status : null;
+  const { checkedGeneration } = row;
+  const result = mark(row.result);
+  if (!count(checkedGeneration) || checks > checkedGeneration - startedGeneration || checkedGeneration > generation ||
+      typeof result?.qualified !== "boolean" || active === result.qualified) return null;
+  if (result.qualified && (checkedGeneration !== generation || result.passed < 294 ||
+      Object.values(result.groups).some(([n]) => n < 98) || !(result.seconds > 0 && result.seconds <= result.timeBudget) ||
+      ![result.miss, result.p95, result.worst, course.tail].every(measurement) ||
+      result.miss > course.accuracy || result.p95 > course.tail || result.worst > course.radius)) return null;
+  return { ...status, checkedGeneration, result };
 }
 
 // Retained scores describe the course at the time of the exam. A newly
@@ -323,7 +360,7 @@ export function academySnapshot(row) {
   const project = entry => score(entry, driving);
   const current = !scheduled || assessed ? project(row.current) : null;
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
-  const course = curriculum(row.curriculum, driving);
+  const course = curriculum(row.curriculum, driving, counters.generation);
   const lastExam = row.phase !== "exam" && !exams.length &&
     previousExam(row.lastExam, suite, course, counters.generation);
   const replays = driving ? [] : practiceReplays(row.replays, suite.active, course, counters.generation);

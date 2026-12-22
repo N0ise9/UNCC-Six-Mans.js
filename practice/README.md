@@ -110,11 +110,19 @@ The practice instructor projects the rolling ball's position, accounts for the c
 
 When a verified earlier burn wins on a fresh practice start, Norm can rehearse the first changed boost decision. The observations must match exactly and boost must be the only changed input at that moment. The trainer holds at most eight such decisions for up to 16 updates, reducing their weight by 10% each update. Rehearsal requires fresh verified examples, earns no practice credit and ends when the original result no longer meets the precision limit.
 
+### Corrective training
+
+During graduation for any Academy skill, two consecutive misses on the same earlier-level retest start corrective training. Norm keeps his learned weights and completed levels. Passing that retest clears a prior miss. Passing earlier tests on the way to it does not. The trainer saves the missed level, practice counts and latest readiness score in the checkpoint.
+
+For mechanics, each batch contains 12 fresh starts from the missed level, six from other earlier levels and six from the final level. All 24 use the final limits. For ground driving, one 192-start batch from the missed course alternates with a full batch from the final course. The **Graduation tests** panel shows both practice counts and the last exam separately.
+
+After at least 96 focused and 96 mixed starts for mechanics, or 192 of each for driving, a changed candidate must pass development before attempting a fresh 300-start readiness check. Learning stays off during this check. A pass requires 294/300 overall, 98/100 in each group and all final skill, error and timing limits. A miss starts another practice cycle. A pass sends the same frozen model through all three qualification exams, every earlier retest and the three random batches from the beginning. Readiness and retest starts never enter the training queue.
+
 ### Speed training
 
 Speed grades the approach immediately before the first impact. Norm must turn, accelerate, reach the rolling ball on time and hit it forward. A competing touch in the same 1/15-second frame still fails. After varying the field, the simulator estimates where a fully boosted car starting at 820 units per second can first reach the rolling ball. If an approaching challenger starts inside the distance it could cover by then plus one frame, the setup moves its starting depth back along its lane. This estimate uses straight-line RocketSim acceleration and preserves the challenger's heading, velocity, boost and controls. It does not guarantee a win.
 
-The final level checks shorter approaches at the same 2% speed tolerance as long runs. Six of 24 practice starts revisit earlier sprints with fresh seeds and the current precision limits. The instructor tries a forward dodge first on short sprints. A verified sequence gives its jump and pitch inputs extra training weight around takeoff, release and recovery. These samples earn no additional credit. Exams always run the frozen learner independently.
+The final level checks shorter approaches at the same 2% speed tolerance as long runs. Outside corrective training, six of 24 practice starts revisit earlier sprints with fresh seeds and the current precision limits. The instructor tries a forward dodge first on short sprints. A verified sequence gives its jump and pitch inputs extra training weight around takeoff, release and recovery. These samples earn no additional credit. Exams always run the frozen learner independently.
 
 When an unfinished Speed checkpoint first loads with the revised race setup, the trainer rechecks the idle baseline and development set. The current level's old assessment history and pending qualification scores are cleared. Learned weights, optimizer, practice progress, completed certificates and the previous exam display are preserved.
 

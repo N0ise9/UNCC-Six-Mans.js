@@ -13,7 +13,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from academy_curriculum import completed, lesson, remember_exam, tighten
+from academy_curriculum import (completed, correcting, lesson, note_retest, practice_progress,
+                                readiness_due, record_readiness, remember_exam, tighten)
 from academy_decisions import Decisions, perturb, predict
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
@@ -312,8 +313,27 @@ def cases(key, seed, count, level, variant, *, rehearsal=None):
 
 
 def practice_cases(key, seed, stage):
-    """Use six retired starts only after a failed, already scored random exam."""
+    """Keep readiness, qualification and retention starts out of training."""
     count = PRACTICE
+    correction = correcting(stage)
+    if correction:
+        # Each triple contains one of each scenario group. Give the weak
+        # course every legal team size, then randomize the remaining slots.
+        rng = Random(f"correction/{seed}")
+        triples = list(range(count // 3))
+        half = count // 6
+        focused = [rng.choice(triples[mode::3]) for mode in range(min(half, 3))]
+        other = [i for i in triples if i not in focused]
+        rng.shuffle(other)
+        focused.extend(other[:half - len(focused)])
+        rehearsal = dict.fromkeys(focused, correction["level"])
+        # Mix other earlier courses with the current level, all graded at
+        # the same final limits. Never replay a held-out exam seed.
+        earlier = [i for i in range(1, stage["level"]) if i != correction["level"]]
+        for i in other[len(other) - half // 2:]:
+            rehearsal[i] = rng.choice(earlier)
+        yield from cases(key, seed, count, stage["level"], None, rehearsal=rehearsal)
+        return
     tests = stage["graduation"]
     if tests and not tests[-1]["qualified"]:
         # Sample balanced triples without retaining any serialized observations.
@@ -476,6 +496,8 @@ class Mechanics:
                 # Keep the model and practice progress. Re-evaluate before
                 # trusting any unfinished tests scored under the old rules.
                 self.stage.update(retention=[], graduation=[])
+                self.stage.pop("retestMiss", None)
+                self.stage.pop("correction", None)
                 self.report["exams"] = []
                 if changed:
                     self.report.update(speedCourse=SPEED_COURSE, history=[])
@@ -595,6 +617,11 @@ class Mechanics:
         elapsed = time.perf_counter() - start
         needed = stage["successes"] < stage["needed"]
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)
+        correction = correcting(stage)
+        if correction:
+            practice_progress(stage, PRACTICE, PRACTICE // 2)
+            if steps:
+                correction["changed"] = True
         # A batch without usable evidence cannot give an unchanged model
         # another shot at a failed test by drawing a fresh examination.
         if steps:
@@ -614,7 +641,7 @@ class Mechanics:
         # spend a normal practice cycle learning between full assessments.
         if (number - r.get("developmentGeneration", number - ASSESSMENT_INTERVAL) >= ASSESSMENT_INTERVAL
                 or (needed and stage["successes"] >= stage["needed"])
-                or (steps and r["current"]["qualified"] and stage["successes"] >= stage["needed"]
+                or (not correction and steps and r["current"]["qualified"] and stage["successes"] >= stage["needed"]
                     and r.get("examSetbacks", 0) < 2)):
             self.record()
         self.checkpoint()
@@ -633,10 +660,25 @@ class Mechanics:
                 or not self.skill.passes(r["current"], DEVELOPMENT, self.skill.levels[level-1], self.skill.deadline)
                 or any(not s["qualified"] for s in r["exams"] + stage["retention"] + stage["graduation"])):
             return False
-        if not r["exams"] and r.pop("lastExam", None):
+        correction = correcting(stage)
+        if correction and not readiness_due(stage):
+            return False
+        frozen = deepcopy(self.model).cpu().eval()
+        if correction:
+            correction["checking"] = True
+            self.publish("learning")
+            result = self.evaluate(frozen, self.seed(30 + correction["level"], self.generation),
+                                   DEVELOPMENT, level=correction["level"])
+            record_readiness(stage, result, self.generation)
+            self.checkpoint()
+            self.publish("learning")
+            if not result["qualified"]:
+                return False
+        if not r["exams"] and ("lastExam" in r or "correction" in stage):
+            r.pop("lastExam", None)
+            stage.pop("correction", None)
             self.checkpoint()
         self.publish("exam")
-        frozen = deepcopy(self.model).cpu().eval()
         for i in range(len(r["exams"]), len(self.skill.exams)):
             result = self.evaluate(frozen, self.seed(10+i, self.generation), EXAM, variant=i)
             r["exams"].append(result)
@@ -647,6 +689,8 @@ class Mechanics:
         for old in range(len(stage["retention"])+1, level):
             result = self.evaluate(frozen, self.seed(20+old, self.generation), DEVELOPMENT, level=old)
             stage["retention"].append(dict(**result, level=old, name=self.skill.levels[old-1].name))
+            note_retest(stage, stage["retention"][-1], self.generation,
+                        target=ASSESSMENT_INTERVAL * PRACTICE // 2)
             self.checkpoint()
             self.publish("exam")
             if not result["qualified"]:

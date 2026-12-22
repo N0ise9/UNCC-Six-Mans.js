@@ -729,7 +729,21 @@ async function verify(firstVisit, skills) {
       skillRows.querySelector("tr.amber").textContent.includes("6 short") && skillRows.textContent.includes("288 / 300") &&
       byId("driveMisses").textContent.includes("12 completed the hold") &&
       byId("driveSkillRule").textContent.includes("3% extra travel time"), "Quality failures were hidden or counted as physical misses");
+    // Driving alternates whole batches. Finishing the focused half alone
+    // cannot imply that the next readiness check is available.
+    curriculum.correction = {
+      active: true, level: 2, name: records[1].name, misses: 2, startedGeneration: 12, checking: false,
+      practice: 192, focused: 192, target: 192, checks: 0, trigger: curriculum.retention[1],
+    };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("correction"), "Driving corrective practice missing");
+    check(byId("correctionProgress").position === .5 && byId("correctionStats").textContent.includes("0 / 192 mixed") &&
+      byId("driveNext").textContent.includes("both sets") && byId("graduationHeadline").textContent.includes("Level 2 retest") &&
+      byId("graduationGroups").textContent.includes("Turning") && !visible("correctionCheck"),
+      "Half a driving practice cycle appeared ready or lost the original retest");
     layout();
+    delete curriculum.correction;
     Object.assign(curriculum, {
       retention: records.map(row => ({ ...row, ...fresh })),
       graduation: [fresh, weakTurn],
@@ -948,12 +962,51 @@ async function verify(firstVisit, skills) {
     check(byId("retestRows").innerText.includes("Foundation") && byId("retestRows").innerText.includes("281 / 300"),
       "Retest not available under graduation tests");
     layout();
+    const correction = curriculum.correction = {
+      active: true, level: 1, name: short.name, misses: 2, startedGeneration: 20,
+      practice: 24, focused: 12, target: 96, checks: 0, checking: false, trigger: short,
+    };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("correction"), "Missing corrective training after two misses");
+    check(byId("graduation").contains(byId("correction")) && byId("correctionTitle").textContent.includes("Short sprints") &&
+      byId("aiTrainingState").textContent.includes("Corrective training · Speed · Level 1") &&
+      byId("aiTrainingScope").textContent.includes("294 of 300") && byId("aiTrainingScope").textContent.includes("98 of 100") &&
+      byId("correctionPractice").textContent.includes("2 consecutive retest misses · 50%") &&
+      byId("correctionProgress").position === .125 && !visible("correctionCheck") &&
+      !byId("driveNext").textContent.includes("Ready for new exams"), "Correction lost its reason, targets or practice split");
+    Object.assign(correction, { practice: 192, focused: 96, checking: true });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent.includes("Readiness check"), "Readiness phase missing");
+    check(byId("correctionNext").textContent.includes("300 fresh starts") && visible("lastExamNote") &&
+      byId("graduationHeadline").textContent.includes("281/300"), "Readiness replaced graduation results");
+    Object.assign(correction, { checking: false, practice: 0, focused: 0, checks: 1, checkedGeneration: 21,
+      result: { ...short, passed: 297, groups: { standard: [100,100], varied: [97,100], pressure: [100,100] },
+        proficiency: { ...proficiency(300), precision: 297 } } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("correctionCheck"), "Readiness score missing");
+    check(byId("correctionProgress").position === 0 && byId("correctionHeadline").textContent.includes("Gen 21 · 297/300") &&
+      byId("correctionHeadline").textContent.includes("Missed") && byId("correctionGroups").textContent.includes("1 short of 98") &&
+      byId("correctionReason").textContent.includes("3 completed runs were below") &&
+      byId("graduationSource").textContent.includes("Gen 20"), "Group miss hidden by overall rate or attributed to wrong exam");
+    layout();
+    Object.assign(correction, { active: false, checks: 2, practice: 192, focused: 96,
+      result: { ...short, passed: 294, qualified: true, groups: { standard: [98,100], varied: [98,100], pressure: [98,100] },
+        proficiency: { ...proficiency(300), precision: 294 } } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent.includes("Readiness passed"), "Missing readiness pass");
+    check(!visible("correctionProgress") && byId("correctionNext").textContent.includes("three fresh exams") &&
+      byId("retestCount").textContent === "0 / 6 passed", "Readiness counted toward graduation");
+    delete curriculum.correction;
     delete window.lesson.lastExam;
     Object.assign(window.lesson, { phase: "exam", exams: [mechanic,mechanic,mechanic] });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("aiTrainingState").textContent.includes("Retesting level 1"), "Missing live retest phase");
-    check(!byId("graduation").textContent.includes("281/300") && byId("graduationDetails").open &&
+    check(!visible("correction") && !byId("graduation").textContent.includes("281/300") && byId("graduationDetails").open &&
       !visible("graduationGroups") && byId("graduationHeadline").textContent.includes("Level 1 retest"),
       "A new exam counted old retests or closed the breakdown");
     curriculum.retention = records.map(row => ({ ...row, ...mechanic }));

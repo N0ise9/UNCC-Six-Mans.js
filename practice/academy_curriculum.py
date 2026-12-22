@@ -130,6 +130,8 @@ class Skill:
 
     def can_advance(self, state, development, reference, blind, exams, dev_count, exam_count):
         """Recheck the recorded evidence before issuing a skill certificate."""
+        if correcting(state):
+            return False
         level = state["level"]
         spec = self.levels[level - 1]
         checks = state["retention"]
@@ -216,6 +218,62 @@ def tighten(state, passes, standards=DRIVING):
     if target.allowance is not None:
         start = before.allowance if before.allowance is not None else 1.6
         state["practiceAllowance"] = target.allowance + (start - target.allowance) * (1 - progress)
+
+
+def correcting(stage):
+    """The live training gate is independent of the last exam shown on screen."""
+    correction = stage.get("correction")
+    return correction if correction and correction["active"] else None
+
+
+def note_retest(stage, row, generation, target=96):
+    """Count distinct attempts at a final-standard retest, never dashboard snapshots."""
+    if stage["level"] != stage["levels"] or correcting(stage):
+        return
+    level = row["level"]
+    last = stage.get("retestMiss")
+    if row["qualified"]:
+        # Passing level one en route to level two must not erase a level-two miss.
+        if last and last["level"] == level:
+            stage.pop("retestMiss")
+        return
+    if not last or last["level"] != level:
+        stage["retestMiss"] = dict(level=level, generation=generation)
+        return
+    if generation <= last["generation"]:
+        return
+    stage.pop("retestMiss")
+    stage["correction"] = dict(active=True, level=level, name=row["name"], misses=2,
+                               startedGeneration=generation, trigger=dict(row),
+                               practice=0, focused=0, target=target, checks=0,
+                               changed=False, checking=False)
+
+
+def practice_progress(stage, count, focused):
+    correction = correcting(stage)
+    if correction:
+        correction["practice"] += count
+        correction["focused"] += focused
+
+
+def readiness_due(stage):
+    correction = correcting(stage)
+    if not correction or not correction["changed"]:
+        return False
+    return (correction["focused"] >= correction["target"]
+            and correction["practice"] - correction["focused"] >= correction["target"])
+
+
+def record_readiness(stage, result, generation):
+    """A fresh assessment can release the practice gate but earns no exam credit."""
+    correction = correcting(stage)
+    if (not readiness_due(stage) or result["total"] != 300
+            or generation <= correction.get("checkedGeneration", correction["startedGeneration"])):
+        raise ValueError("Readiness requires fresh mixed practice and a new candidate")
+    correction.update(active=not result["qualified"], result=dict(result), checkedGeneration=generation,
+                      checks=correction["checks"] + 1, checking=False, changed=False)
+    if correction["active"]:
+        correction.update(practice=0, focused=0)
 
 
 def remember_exam(report, skill):

@@ -15,7 +15,8 @@ import time
 import numpy as np
 import torch
 
-from academy_curriculum import DRIVING, GROUND, completed, lesson, remember_exam, tighten
+from academy_curriculum import (DRIVING, GROUND, completed, correcting, lesson, note_retest,
+                                practice_progress, readiness_due, record_readiness, remember_exam, tighten)
 from academy_drive import HOLD_TICKS, HZ, run_batch
 from academy_fields import DrivingFields
 from academy_model import NEUTRAL, TURN_CLEARANCE, Driver, controller, instructor, learn
@@ -95,6 +96,16 @@ def qualifies(result, count, standard=DRIVING[0]):
 
 def ready(result, teacher, standard=DRIVING[0]):
     return GROUND.passes(result, DEVELOPMENT, standard, standard.time_limit * teacher["seconds"])
+
+
+def practice_level(stage, generation):
+    # Driving fields share one course per rollout. Alternate complete batches
+    # so 192 fresh starts out of every 384 revisit the missed course. The
+    # generation also identifies the right course for prefetch and resume.
+    correction = correcting(stage)
+    if correction and (generation - correction["startedGeneration"]) % 2:
+        return correction["level"]
+    return stage["level"]
 
 
 def verify_skill(bundle, run_id, report, driver):
@@ -478,16 +489,19 @@ class Academy:
     def plan(self, generation, stage):
         # Vary both the start and type of approach. Earlier situations stay
         # in rotation while the *current* pass conditions keep tightening.
+        level = practice_level(stage, generation)
         variant = (0, 1, 2, 0, 2)[generation % 5] if self.level > 1 else 0
-        if self.level == len(DRIVING):
+        if level != self.level:
+            variant = 2 if level >= 3 else 0
+        elif self.level == len(DRIVING):
             # Revisit the failed family on fresh starts.
             variant = secrets.randbelow(4)
             if stage.get("graduation") and not stage["graduation"][-1]["qualified"]:
                 variant = (0, 1, 3)[len(stage["graduation"]) - 1]
         seed = self.seed(2, generation)
         demos = []
-        options = course(seed, ROLLOUT, self.level, variant=variant, practice=stage, demos=demos,
-                         fields=self.fields)
+        options = course(seed, ROLLOUT, level, variant=variant, practice=stage, demos=demos,
+                         standard=self.standard, fields=self.fields)
         return seed, options, demos
 
     def generation(self):
@@ -498,7 +512,9 @@ class Academy:
             self.model.neutral.fill_(.20 if self.standard.max_speed < 20 else NEUTRAL)
         stage = r["curriculum"]
         planned, self.next_course = self.next_course, None
-        if planned is None or planned[0] != self.seed(2, generation) or stage.get("graduation"):
+        # An exam between planning and use can start or finish correction.
+        if (planned is None or planned[0] != self.seed(2, generation) or stage.get("graduation")
+                or planned[1]["level"] != practice_level(stage, generation)):
             planned = self.plan(generation, stage)
         seed, options, demos = planned
         batch = run_batch(seed, ROLLOUT, self.policy(), collect=True, **options)
@@ -544,7 +560,12 @@ class Academy:
         r.update(generation=generation, attempts=r["attempts"] + ROLLOUT, steps=r["steps"] + UPDATES,
                  examples=r["examples"] + BATCH * UPDATES,
                  examplesPerSecond=round(BATCH * UPDATES / elapsed))
+        correction = correcting(stage)
+        if correction:
+            practice_progress(stage, ROLLOUT, ROLLOUT if options["level"] == correction["level"] else 0)
         if accepted or incumbent is not batch:
+            if correction:
+                correction["changed"] = True
             # A rollback preserves a failed exam. An unchanged candidate
             # must never draw new tests repeatedly until it gets lucky.
             r["exams"] = []
@@ -561,6 +582,15 @@ class Academy:
         self.publish("learning")
         print(f"Generation {generation} | loss {loss:.5f} | development {r['current']}", flush=True)
 
+    def retest(self, level, drive, *, readiness=False):
+        # Splits 7–12 are formal retests. The readiness check never supplies
+        # practice data and cannot substitute for any of the formal scores.
+        seed = self.seed(13 if readiness else 6 + level, self.report["generation"])
+        strict = GROUND.retention_standard(self.level, level)
+        mark = examine_course(seed, DEVELOPMENT, level, 2 if level >= 3 else 0, drive, strict,
+                              fields=self.fields)
+        return dict(**mark, level=level, name=DRIVING[level-1].name)
+
     def examine(self):
         r = self.report
         stage = r["curriculum"]
@@ -571,12 +601,27 @@ class Academy:
         if (any(not s.get("qualified") for s in r["exams"])
                 or any(not s["qualified"] for s in stage["retention"] + stage.get("graduation", []))):
             return False
+        correction = correcting(stage)
+        if correction and (not readiness_due(stage) or correction["practice"] != 2 * correction["focused"]
+                           or self.stopped()):
+            return False
         frozen = Driver(precision=self.model.pedals is not None)
         frozen.load_state_dict(load(self.path)["model"])
         drive = controller(frozen.eval())
+        if correction:
+            correction["checking"] = True
+            self.publish("learning")
+            mark = self.retest(correction["level"], drive, readiness=True)
+            record_readiness(stage, mark, r["generation"])
+            self.checkpoint()
+            self.publish("learning")
+            if not mark["qualified"] or self.stopped():
+                return False
         if len(r["exams"]) < ROUNDS:
-            if not r["exams"] and r.pop("lastExam", None):
-                self.checkpoint()
+            if not r["exams"]:
+                stage.pop("correction", None)
+                if r.pop("lastExam", None):
+                    self.checkpoint()
             self.publish("exam")
             for i in range(len(r["exams"]), ROUNDS):
                 if self.stopped():
@@ -592,15 +637,12 @@ class Academy:
         for level in range(len(stage["retention"]) + 1, self.level):
             if self.stopped():
                 return False
-            seed = self.seed(6 + level, r["generation"])
-            strict = GROUND.retention_standard(self.level, level)
-            mark = examine_course(seed, DEVELOPMENT, level, 2 if level >= 3 else 0, drive, strict,
-                                  fields=self.fields)
-            passed = mark["qualified"]
-            stage["retention"].append(dict(**mark, level=level, name=DRIVING[level-1].name))
+            mark = self.retest(level, drive)
+            stage["retention"].append(mark)
+            note_retest(stage, mark, r["generation"], target=ROLLOUT)
             self.checkpoint()
             self.publish("exam")
-            if not passed:
+            if not mark["qualified"]:
                 return False
         if self.level == len(DRIVING):
             tests = stage["graduation"]
