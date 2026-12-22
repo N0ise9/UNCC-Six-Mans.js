@@ -778,7 +778,8 @@ async function verify(firstVisit, skills) {
     check(!search.value && list.children[index].ariaCurrent === "step" &&
       list.firstChild.textContent.includes("Passed") && list.children[index+1].textContent.includes("Locked") &&
       byId("roadmapNext").textContent.includes(lessons[index+1].name), "Missed skill advancement");
-    check(!visible("driveReplay") && !visible("driveStage") && !visible("drivingMeasure") && !visible("studyTabs") &&
+    check(!visible("driveReplay") && !visible("driveStage") && visible("mechanicReplay") &&
+      visible("mechanicEmpty") && !visible("mechanicStage") && !visible("drivingMeasure") && !visible("studyTabs") &&
       byId("lessonLimits").textContent.includes("degrees") && byId("lessonLimits").textContent.includes("6 s") &&
       byId("lessonDescription").textContent.includes("Heading error") && byId("driveAngles").textContent.includes("Pressure") &&
       byId("driveComparison").textContent.includes("°") && byId("driveExamRows").textContent.includes("Competitive") &&
@@ -791,6 +792,21 @@ async function verify(firstVisit, skills) {
     check(visible("driveResources") && workerStats()[0] === "—" && workerStats()[1] === "8 / 8",
       "Mechanics exam invented practice participation or lost evaluation counts");
     check(!visible("driveAssessment") && !visible("driveFocus"), "Legacy report invented a schedule or training emphasis");
+    const replay = (passed, generation) => ({
+      skill: "car_control", level: 7, generation, group: "pressure", size: 2, passed, success: true,
+      failed: passed ? [] : ["precision"], radius: 2, error: passed ? .083 : 3.21,
+      frames: [0,1,2,3].map(i => [
+        [0, 200+i*40, 95+i*15],
+        [45, -750+i*300, 17, 1.5, 0, 0, 1200, 78-i, Number(i===3), 0],
+        [200, 800-i*70, 17, -1.5, 0, 0, 800, 54, 0, 0],
+        [850, -2000, 17, 1.25, 0, 0, 0, 22, 0, 0],
+        [0, 2200, 17, -1.2, 0, 0, 0, 45, 0, 0],
+        [1, .25, 0, 0, 0, 0, Number(i===1), 0],
+      ]),
+    });
+    window.lesson.replays = [replay(true,19),replay(false,18)];
+    window.lesson.lastExam = { skill: "car_control", level: 7, generation: 16, overall: .98, direction: .98,
+      accuracy: 1.6, radius: 2, tail: 1.95, exams: [mechanic], retention: [], graduation: [] };
     window.lesson.reward.focus = { completion: .1, precision: .425, speed: .175, efficiency: .2, stability: .1 };
     Object.assign(window.lesson, { phase: "learning", resources, exams: [],
       assessmentInterval: 8, developmentGeneration: 16,
@@ -800,6 +816,34 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveSpeed"), "Missing mechanics throughput");
+    check(visible("mechanicStage") && !visible("driveReplay") && byId("mechanicSource").textContent.includes("Gen 19") &&
+      byId("clipMetric").textContent.includes("0.083°") && byId("clipPass").ariaPressed === "true",
+      "Missing real mechanics replay or incorrect practice grade");
+    check(visible("lastExamNote") && byId("lastExamNote").textContent.includes("Gen 16") &&
+      byId("driveExamRows").innerText.includes("60 / 60"), "Discarded the last mastery exam during practice");
+    if (innerWidth > 950) check(byId("mechanicReplay").getBoundingClientRect().left >
+      byId("driveProgress").getBoundingClientRect().left, "Replay is missing from the right pane");
+    byId("clipMiss").click();
+    const slider = byId("clipSeek"), canvas = byId("mechanicField");
+    check(visible("clipContact") && byId("clipContact").textContent.includes("0.20 s"),
+      "Missing first contact timestamp");
+    byId("clipContact").click();
+    check(slider.value === slider.max && byId("clipActions").querySelector(".touch") &&
+      byId("clipPlay").textContent === "Replay" && byId("clipCursor").style.left === "100%",
+      "First contact did not pause at the corresponding speed and control sample");
+    slider.value = "1";
+    slider.dispatchEvent(new Event("input"));
+    check(byId("clipPlay").textContent === "Play" && byId("clipResult").textContent.includes("precision") &&
+      byId("clipReadout").textContent.includes("25% R") && byId("clipActions").querySelectorAll(".held").length === 2 &&
+      byId("mechanicSource").textContent.includes("Gen 18"), "Failed attempt, controls or timeline were lost");
+    const close = canvas.toDataURL();
+    byId("clipField").click();
+    const fieldView = canvas.toDataURL();
+    byId("clipSide").click();
+    check(fieldView !== close && canvas.toDataURL() !== fieldView && byId("clipSide").ariaPressed === "true",
+      "Replay camera did not change");
+    change("clipSpeed", ".25");
+    window.lesson.replays = [replay(false,20)];
     const focus = byId("driveFocusParts");
     check(visible("driveFocus") && focus.children.length === 5 &&
       [...focus.querySelectorAll("dt")].map(n => n.textContent).join("|") === "Completion|Precision|Speed|Efficiency|Stability" &&
@@ -829,11 +873,24 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("driveGeneration").textContent.includes("Gen 21"), "New full assessment missing");
+    check(visible("clipLatest") && byId("mechanicSource").textContent.includes("Gen 18") &&
+      slider.value === "1" && byId("clipSpeed").value === ".25" && byId("clipSide").ariaPressed === "true",
+      "Refresh replaced the paused replay");
+    byId("clipLatest").click();
+    check(byId("mechanicSource").textContent.includes("Gen 20") && !visible("clipLatest") &&
+      byId("clipPlay").textContent === "Pause", "New attempt did not play");
+    byId("clipPlay").click();
     check(!visible("driveFocus") && !focus.children.length && visible("driveRewardParts"),
       "A legacy report kept earlier priorities or lost its raw points");
     check(!byId("driveAssessment").textContent.includes("awaits") &&
       byId("driveHistory").querySelectorAll("circle").length === 3 &&
       byId("driveComparison").querySelector("th").textContent === "Gen 21", "Assessment label remained stale");
+    window.lesson.phase = "exam";
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !visible("lastExamNote"), "Prior mastery exam still visible in a new attempt");
+    check(!byId("driveExamRows").innerText.includes("60 / 60"), "Prior exam counted for a new generation");
+    delete window.lesson.lastExam;
     Object.assign(suite, { finished: true, active: lessons.at(-1).id, completed: lessons.map(row => row.id) });
     curriculum.graduation = [mechanic,mechanic,mechanic];
     Object.assign(window.lesson, { skill: lessons.at(-1).name, phase: "mastered", active: false,
@@ -841,7 +898,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("aiTrainingState").textContent === "All skills mastered", "Missing final suite result");
-    check(byId("aiStart").disabled && byId("aiStop").disabled && byId("driveMastery").textContent === "Mastered" &&
+    check(!visible("mechanicStage") && byId("aiStart").disabled && byId("aiStop").disabled && byId("driveMastery").textContent === "Mastered" &&
       byId("roadmapProgress").textContent.includes("84 of 84") && !list.querySelector("[aria-current]") &&
       byId("lessonGate").textContent.includes("graduation tests passed"), "Finished suite retained pending skills");
     layout();

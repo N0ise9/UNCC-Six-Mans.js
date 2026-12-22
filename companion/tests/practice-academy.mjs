@@ -355,6 +355,134 @@ test("the lesson projection drops private fields and inconsistent measurements",
   assert.ok(!JSON.stringify(read()).includes(secret));
 });
 
+function replayFixture(size = 1, length = 2) {
+  const suite = roadmap(watchSkills.indexOf("car_control") + 1);
+  const curriculum = { ...course(7), radius: 2, practiceRadius: 2 };
+  const report = { suite, skill: "car control", curriculum, generation: 12, developmentGeneration: 8 };
+  const frames = Array.from({ length }, (_, i) => [
+    [2.25 * i, -500.125, 93.15],
+    ...Array.from({ length: 2 * size }, (_, id) => [
+      125.125 * id, id % 2 ? 4300 : -2900, 17.01, 1.57, -.02, .3, 1320.5, 55, Number(!id && i === length - 1), 0,
+    ]),
+    i ? [1, -1, 0, 0, 0, 0, 1, 0] : Array(8).fill(0),
+  ]);
+  const pass = { skill: suite.active, level: 7, generation: 11, group: "standard", size,
+    passed: true, success: true, error: 1.9, radius: 2, failed: [], frames };
+  const miss = { ...pass, passed: false, generation: 7, group: "pressure",
+    error: 3.05, radius: 2.8, failed: ["precision"] };
+  return { report, pass, miss };
+}
+
+test("the latest exam keeps its original course and limits until another exam starts", t => {
+  const { save, read, score } = setup(t);
+  const { report } = replayFixture();
+  const mark = { ...score, qualified: true, p95: 1.7, miss: 1.2 };
+  const retest = { ...mark, level: 1, name: "Controlled stops" };
+  const final = { ...mark, qualified: false, p95: 1.98 };
+  const lastExam = { skill: "driving", level: 7, generation: 10, overall: .98, direction: .98,
+    accuracy: 1.6, tail: 1.95, radius: 2, exams: [mark, mark, mark], retention: [retest], graduation: [final] };
+  const next = { ...report, curriculum: course(1), exams: [] };
+  const privateFields = { seed: "private", path: "private" };
+  save({ ...next, lastExam: { ...lastExam, ...privateFields, exams: lastExam.exams.map(row => ({ ...row, ...privateFields })),
+    retention: [{ ...retest, ...privateFields }], graduation: [{ ...final, ...privateFields }] } });
+  const { academy } = read();
+  assert.deepEqual(academy.lastExam, lastExam);
+  assert.deepEqual(academy.exams, []);
+  assert.deepEqual(academy.curriculum.retention, []);
+  assert.ok(!JSON.stringify(academy).includes("private"));
+  const mechanic = { ...mark, groups: { standard: [2, 2], varied: [2, 2], pressure: [1, 2] } };
+  for (const change of [{ phase: "exam" }, { exams: [mechanic] }, { phase: "paused", exams: [mechanic] }]) {
+    save({ ...next, lastExam, ...change });
+    assert.equal(read().academy.lastExam, undefined);
+    assert.deepEqual(read().academy.exams, change.exams ?? []);
+  }
+  const earlier = { ...lastExam, skill: report.suite.active, level: 1, exams: [mechanic],
+    retention: [], graduation: [], tail: 29.25, accuracy: 24, radius: 30 };
+  for (const level of [1, 2]) {
+    save({ ...next, curriculum: course(level), lastExam: earlier, phase: "paused" });
+    assert.deepEqual(read().academy.lastExam, earlier);
+  }
+});
+
+test("invalid historical exam metadata or scores never become current evidence", t => {
+  const { save, read, score } = setup(t);
+  const suite = roadmap(0);
+  const mark = { ...score, qualified: false };
+  const old = { skill: "driving", level: 2, generation: 3, overall: .95, direction: .9,
+    accuracy: 85, tail: 100, radius: 115, exams: [mark], retention: [], graduation: [] };
+  const row = { suite, curriculum: course(2), exams: [] };
+  save({ ...row, lastExam: old });
+  assert.deepEqual(read().academy.lastExam, old);
+  const invalid = { ...mark, total: 10 };
+  for (const change of [{ generation: 4 }, { generation: -1 }, { skill: "unknown" }, { skill: "ground" },
+    { level: 0 }, { level: 3 }, { overall: 1.1 }, { direction: 0 }, { radius: null }, { accuracy: 0 },
+    { tail: 115 }, { exams: [] }, { exams: Array(4).fill(mark) }, { exams: [invalid] }, { exams: [score] },
+    { retention: [{ ...mark, level: 2 }] }, { retention: [{ ...invalid, level: 1 }] },
+    { graduation: [null] }, { graduation: Array(4).fill(mark) }]) {
+    save({ ...row, lastExam: { ...old, ...change } });
+    const { academy } = read();
+    assert.equal(academy.lastExam, undefined, JSON.stringify(change));
+    assert.deepEqual(academy.exams, []);
+    assert.deepEqual(academy.current, score);
+  }
+});
+
+test("Academy keeps two bounded mechanics replays with their actual actor generations and tolerances", t => {
+  const { academy, save, read, trace } = setup(t);
+  const { report, pass, miss } = replayFixture(3, 136);
+  pass.frames[1][2][9] = 1;
+  pass.frames[2][2][1] = -4100; // Respawn.
+  save({ ...report, replays: [{ ...pass, seed: "private" }, { ...miss, path: "private" }] });
+  assert.ok(fs.statSync(path.join(academy, "status.json")).size < 2_000_000);
+  assert.deepEqual(read().academy.replays, [pass, miss]);
+  assert.equal(read().academy.trace, null);
+  const stopped = { ...miss, success: false, failed: ["completion"] };
+  save({ ...report, phase: "paused", replays: [stopped] });
+  assert.deepEqual(read().academy.replays, [stopped]);
+  save({ ...report, replays: [{ ...pass, generation: 3 }, pass] });
+  assert.deepEqual(read().academy.replays, [pass]);
+  save({ ...report, curriculum: undefined, replays: [pass] });
+  assert.equal(read().academy.replays, undefined);
+  save({ curriculum: report.curriculum, replays: [{ ...pass, skill: "driving" }] });
+  assert.equal(read().academy.replays, undefined);
+  assert.deepEqual(read().academy.trace, trace);
+});
+
+test("a stale or inconsistent practice replay cannot suppress its valid sibling", t => {
+  const { save, read } = setup(t);
+  const { report, pass, miss } = replayFixture(2);
+  for (const change of [{ level: 6 }, { skill: "speed" }, { generation: 12 }, { generation: 13 },
+    { generation: -1 }, { generation: .5 }, { group: "private" }, { size: 1 }, { size: 4 },
+    { success: false }, { success: 1 }, { passed: true }, { error: -1 }, { error: 2.8 }, { radius: 0 },
+    { failed: [] }, { failed: ["completion"] }, { failed: ["precision", "precision"] },
+    { failed: ["precision", "private"] }, { failed: "precision" }, { frames: null }]) {
+    save({ ...report, replays: [{ ...miss, ...change }, pass] });
+    assert.deepEqual(read().academy.replays, [pass], JSON.stringify(change));
+  }
+  const wasteful = { ...miss, group: "varied", error: 1, failed: ["speed", "efficiency", "stability"] };
+  save({ ...report, replays: [null, wasteful] });
+  assert.deepEqual(read().academy.replays, [wasteful]);
+});
+
+test("mechanics replays expose only finite poses, flags and controls in fixed-size rows", t => {
+  const { save, read } = setup(t);
+  const { report, pass, miss } = replayFixture();
+  const [frame] = pass.frames;
+  const [ball, car, other, inputs] = frame;
+  for (const bad of [null, frame.slice(1), [...frame, "private"], frame.with(0, [...ball, "private"]),
+    frame.with(0, ball.with(0, 9999)), frame.with(0, ball.with(1, null)), frame.with(0, ball.with(2, -900)),
+    frame.with(1, [...car, "private"]), frame.with(1, car.with(3, 45)), frame.with(1, car.with(6, -1)),
+    frame.with(2, other.with(7, 101)), frame.with(2, other.with(8, 2)), frame.with(2, other.with(9, true)),
+    frame.with(3, inputs.with(0, -2)), frame.with(3, inputs.with(5, .5)), frame.with(3, [...inputs, "private"])]) {
+    save({ ...report, replays: [miss, { ...pass, frames: [frame, bad] }] });
+    assert.deepEqual(read().academy.replays, [miss]);
+  }
+  for (const frames of [[], [frame], Array(137).fill(frame)]) {
+    save({ ...report, replays: [{ ...pass, frames }] });
+    assert.equal(read().academy.replays, undefined);
+  }
+});
+
 test("a redirected drive includes the original target and the exact frame where it moved", t => {
   const { save, read, trace } = setup(t);
   const moved = { ...trace, frames: [...trace.frames, ...trace.frames], initialTarget: [100, 200], retargetFrame: 1 };

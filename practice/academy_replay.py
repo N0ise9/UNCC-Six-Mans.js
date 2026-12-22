@@ -1,0 +1,56 @@
+"""Ephemeral dashboard clips, independent of the policy's observations and memory."""
+from math import hypot
+
+import numpy as np
+
+from academy_feedback import requirements
+
+
+class Recording:
+    """One existing 15 Hz simulation, up to nine seconds plus the initial pose."""
+
+    def __init__(self, size):
+        self.data = np.empty((136, 3 + 2*size*10 + 8), dtype=np.float32)
+        self.count = 0
+
+    def add(self, frames, command):
+        if self.count < len(self.data):
+            row = list(frames[0].ball)
+            for frame in frames:
+                car = frame.me
+                row.extend((*car.pos, car.yaw, car.pitch, car.roll, hypot(*car.vel), car.boost,
+                            frame.touched, car.demolished))
+            row.extend((command.throttle, command.steer, command.pitch, command.yaw, command.roll,
+                        command.jump, command.boost, command.handbrake))
+            self.data[self.count] = row
+        self.count += 1
+
+    def finished(self):
+        # Never show a partial clip as the outcome of a longer attempt.
+        if 2 <= self.count <= len(self.data):
+            rows = self.data[:self.count]
+            if np.isfinite(rows).all():
+                return rows
+        return None
+
+
+def failures(skill, stage, row):
+    if not row["success"]:
+        # The other requirements are only scored on completed maneuvers.
+        return ["completion"]
+    checks = requirements(skill, stage, row["error"], row["seconds"], row["efficiency"], row["stability"])
+    return [name for name, met in checks.items() if not met]
+
+
+def frames(data):
+    """Expand only the two selected recordings, rounding display coordinates only."""
+    result = []
+    for row in data.tolist():
+        frame = [[round(n, 1) for n in row[:3]]]
+        for i in range(3, len(row)-8, 10):
+            x, y, z, yaw, pitch, roll, speed, boost, touched, demolished = row[i:i+10]
+            frame.append([round(x, 1), round(y, 1), round(z, 1), round(yaw, 4), round(pitch, 4),
+                          round(roll, 4), round(speed, 1), round(boost, 1), int(touched), int(demolished)])
+        frame.append([*(round(n, 4) for n in row[-8:-3]), *(int(n) for n in row[-3:])])
+        result.append(frame)
+    return result

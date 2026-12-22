@@ -203,8 +203,51 @@ details[open] .topic:before{transform:rotate(90deg)}
 #academy{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:16px;overflow-wrap:anywhere}
 #academy section{display:flex;flex-direction:column;gap:14px}
 #academy section>p{margin:0}
-#academy.mechanic #driveQuality{grid-area:2/2}
-#academy.mechanic #graduation{grid-column:auto}
+#academy #mechanicReplay{gap:12px;min-width:0;background:linear-gradient(155deg,#142938,var(--panel) 58%)}
+#mechanicStage{display:grid;gap:12px;min-width:0}
+#mechanicStage>.row:first-child{min-height:34px}
+#mechanicReplay .choices{display:inline-flex;gap:4px;border:1px solid #334758;background:#0b1722;border-radius:9px;padding:3px}
+#mechanicReplay .choices button{font-size:13px;padding:3px 10px;min-height:30px;border-radius:6px;background:transparent;border-color:transparent}
+#mechanicReplay .choices button[aria-pressed=true]{background:#25445a;color:#b4e2ff}
+#mechanicReplay .choices button:enabled:hover{border-color:var(--blue)}
+#mechanicReplay #clipPass[aria-pressed=true]{background:#1c413b;color:var(--mint)}
+#mechanicReplay #clipMiss[aria-pressed=true]{background:#513522;color:#ffca90}
+#mechanicField{display:block;width:100%;background:#0b1620;border-radius:10px;border:1px solid #345264}
+#mechanicSource{color:#c1d4e4}
+#clipLegend{font-size:12px;display:flex;flex-wrap:wrap;gap:5px 12px}
+#clipLegend span{display:inline-flex;align-items:center;gap:5px}
+#clipLegend span:before{content:"";width:8px;height:8px;border-radius:2px;background:currentColor}
+#clipLegend .ball:before{border-radius:50%}
+#clipTimeline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#clipSeek{min-width:50px;flex:1;accent-color:var(--mint);cursor:pointer}
+#clipPlay,#clipSpeed,#clipLatest{min-height:34px;font-size:13px;padding:5px 9px}
+#clipPlay{min-width:70px}
+#clipClock{white-space:nowrap}
+#clipGrade{border-top:1px solid var(--line);padding-top:12px;display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+#clipGrade b{font-size:14px}
+#clipReadout{gap:8px}
+#clipReadout dd{font-size:16px}
+#clipActions{gap:6px}
+#clipActions span{font-size:12px;border:1px solid #344558;color:#a7b7c6;padding:3px 7px;border-radius:5px}
+#clipActions .held{color:var(--mint);border-color:#458e7c;background:#173d39}
+#clipActions .touch{color:var(--amber);border-color:#ad7541;background:#402e22}
+#clipActions .auto{margin-left:auto}
+#clipPace{border-top:1px solid var(--line);padding-top:10px}
+#clipPace .row{min-height:32px;gap:6px 12px}
+#clipPace small{font-size:12px}
+#clipContact{font-size:12px;min-height:30px;padding:4px 9px}
+#clipPlot{position:relative;height:82px;margin:9px 2px 3px 40px;background:#0b1926}
+#clipPlot small{position:absolute;right:calc(100% + 7px);white-space:nowrap;font-variant-numeric:tabular-nums}
+#clipPlot small:first-child{top:-6px}
+#clipPlot small:nth-child(2){bottom:-6px}
+#clipMotion{display:block;width:100%;height:100%}
+#clipCursor{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#eff9ff}
+#lastExamNote{color:var(--blue)}
+@media(max-width:580px){
+  #clipTimeline{gap:7px}
+  #clipClock{order:4;width:100%;text-align:center}
+  #clipActions .auto{margin-left:0}
+}
 #academy h2{font-size:19px}
 #academy .label{letter-spacing:.11em}
 #academy #academyLesson{grid-column:1/-1;gap:10px;background:linear-gradient(105deg,#142c41,var(--panel) 70%);border-color:#2c4b62}
@@ -269,7 +312,6 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveSpeed>p,#driveResources>p{margin-top:8px}
 @media(max-width:950px){
   #academy{grid-template-columns:minmax(0,1fr)}
-  #academy.mechanic #driveQuality{grid-area:3/1}
   #driveField{max-width:680px;align-self:center}
 }
 @media(max-width:580px){
@@ -828,8 +870,56 @@ footer{margin:20px 3px;max-width:1030px}
           <dl class="driveReadout" id="driveReadout"></dl>
         </div>
       </section>
+      <section id="mechanicReplay" hidden>
+        <div class="row">
+          <h2>Practice replay</h2>
+          <div class="choices" id="clipChoices" role="group" aria-label="Choose an attempt" hidden>
+            <button id="clipPass" aria-pressed="false">Pass</button>
+            <button id="clipMiss" aria-pressed="false">Miss</button>
+          </div>
+        </div>
+        <p id="mechanicEmpty">Waiting for Norm’s next recorded practice attempt.</p>
+        <div id="mechanicStage" hidden>
+          <div class="row"><small id="mechanicSource"></small><button id="clipLatest" hidden>Load latest</button></div>
+          <canvas id="mechanicField" width="1280" height="640" role="img" aria-label="Norm’s practice attempt in RocketSim"></canvas>
+          <div class="row">
+            <small id="clipLegend"><span class="mint">Norm</span><span class="ball">Ball</span><span class="blue" id="clipMate">Team</span><span class="amber">Opponent</span></small>
+            <div class="choices" role="group" aria-label="Camera view">
+              <button id="clipClose" aria-pressed="true">Close</button>
+              <button id="clipField" aria-pressed="false">Field</button>
+              <button id="clipSide" aria-pressed="false">Side</button>
+            </div>
+          </div>
+          <div id="clipTimeline">
+            <button id="clipPlay">Replay</button>
+            <input id="clipSeek" type="range" min="0" max="1" step="1" aria-label="Practice replay frame">
+            <small id="clipClock"></small>
+            <select id="clipSpeed" aria-label="Playback speed">
+              <option value=".25">0.25×</option><option value=".5" selected>0.5×</option><option value="1">1×</option>
+            </select>
+          </div>
+          <dl class="driveReadout" id="clipReadout"></dl>
+          <div class="inline" id="clipActions">
+            <span>Throttle</span><span>Brake</span><span>Boost</span><span>Jump</span><span>Slide</span><span>Touch</span>
+            <label class="auto"><input type="checkbox" id="clipLoop">Auto-play</label>
+          </div>
+          <div id="clipPace">
+            <div class="row">
+              <div class="inline"><small class="mint">Speed (uu/s)</small><small class="amber">Boost held</small></div>
+              <button id="clipContact" hidden></button>
+            </div>
+            <div id="clipPlot">
+              <small>2,300</small><small>0</small>
+              <canvas id="clipMotion" width="1160" height="164" aria-label="Norm’s speed over time with boost inputs shaded in orange"></canvas>
+              <span id="clipCursor"></span>
+            </div>
+          </div>
+          <div id="clipGrade"><b id="clipResult"></b><small id="clipMetric"></small></div>
+        </div>
+      </section>
       <section>
         <div class="row"><h2>Qualification exams</h2><b class="tag" id="driveMastery"></b></div>
+        <small id="lastExamNote" hidden></small>
         <p id="driveRates"></p>
         <p id="driveEntry"></p>
         <table id="driveExams" aria-label="Pass rate on each unseen exam">
@@ -2797,6 +2887,262 @@ footer{margin:20px 3px;max-width:1030px}
     return {load,pause};
   }
   const driveReplay=drivePlayer();
+  // The camera stays fixed for a whole attempt. Use +Y to the right, as in
+  // Driving, and keep the original simulator order for cars that cross paths.
+  function practiceCamera(run,view){
+    const canvas=$('mechanicField'),ctx=canvas.getContext('2d'),{frames}=run;
+    const side=view==='Side',wide=view==='Field';
+    const points=frames.flatMap(f=>[f[0],f[1]]);
+    const span=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
+    const axis=side&&span(0)>span(1)?0:1;
+    const hor=p=>p[axis],ver=side?p=>-p[2]:p=>p[0];
+    const xs=points.map(hor),ys=points.map(ver);
+    if(side)ys.push(0);
+    const mid=a=>(Math.max(...a)+Math.min(...a))/2;
+    const scale=wide?Math.min(596/11800,294/8192):
+      Math.min(578/(span(axis)+540),258/((side?Math.max(...ys)-Math.min(...ys):span(0))+480),.29);
+    const x=n=>320+(n-(wide?0:mid(xs)))*scale,y=n=>160+(n-(wide?0:mid(ys)))*scale;
+    const X=p=>x(hor(p)),Y=p=>y(ver(p));
+    const mint='#7be8c1',orange='#ffad62',blue='#79bdfc',white='#eef7ff';
+    const backdrop=document.createElement('canvas');
+    backdrop.width=canvas.width;backdrop.height=canvas.height;
+    const bg=backdrop.getContext('2d');
+    bg.scale(2,2);bg.fillStyle='#09131e';bg.fillRect(0,0,640,320);
+    const dot=(c,u,v,r,fill,stroke,width=1)=>{
+      c.beginPath();c.arc(u,v,r,0,Math.PI*2);
+      if(fill){c.fillStyle=fill;c.fill();}
+      if(stroke){c.lineWidth=width;c.strokeStyle=stroke;c.stroke();}
+    };
+    const line=(c,x1,y1,x2,y2,color,width=1)=>{
+      c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.stroke();
+    };
+    if(side){
+      const ceiling=y(-2044),floor=y(0),half=axis?5120:4096;
+      bg.fillStyle='#102536';bg.fillRect(x(-half),ceiling,half*2*scale,floor-ceiling);
+      for(let z=0;z<=2000;z+=500){
+        line(bg,0,y(-z),640,y(-z),z?'#284256':'#5b8193');
+        bg.fillStyle='#a6c4d5';bg.font='16px Segoe UI, sans-serif';bg.fillText(z+' uu',11,y(-z)-6);
+      }
+    }else{
+      for(const s of [-1,1]){
+        bg.fillStyle=s<0?'#183755':'#452f24';bg.strokeStyle=s<0?blue:orange;
+        bg.fillRect(x(s*4980),y(-893),s*990*scale,1786*scale);
+        bg.strokeRect(x(s*4980),y(-893),s*990*scale,1786*scale);
+      }
+      bg.save();
+      bg.beginPath();bg.roundRect(x(-5120),y(-4096),10240*scale,8192*scale,890*scale);
+      bg.fillStyle='#102635';bg.fill();bg.strokeStyle='#527487';bg.lineWidth=2;bg.stroke();bg.clip();
+      for(let n=-5120;n<=5120;n+=512){
+        line(bg,x(n),0,x(n),320,'#1b3646');
+        line(bg,0,y(n),640,y(n),'#1b3646');
+      }
+      line(bg,x(0),0,x(0),320,'#38586b',1.5);
+      dot(bg,x(0),y(0),900*scale,null,'#38586b',1.5);
+      dot(bg,x(0),y(0),4,'#38586b');
+      for(const s of [-1,1]){
+        dot(bg,x(s*5120),y(0),1880*scale,null,s<0?'#31597b':'#76533a',1.5);
+        line(bg,x(s*5120),y(-893),x(s*5120),y(893),s<0?blue:orange,4);
+      }
+      bg.restore();
+    }
+    // Show the entire recorded route faintly. Bright trails end at playback time.
+    function trail(c,slot,end,color,width){
+      c.beginPath();
+      for(let i=0;i<=end;i++){
+        const p=frames[i][slot];
+        if(i===0||p[9]||frames[i-1][slot][9])c.moveTo(X(p),Y(p));
+        else c.lineTo(X(p),Y(p));
+      }
+      c.strokeStyle=color;c.lineWidth=width;c.stroke();
+    }
+    bg.setLineDash([4,5]);trail(bg,1,frames.length-1,'#69d5b061',2);bg.setLineDash([]);
+    dot(bg,X(frames[0][1]),Y(frames[0][1]),4,'#0d202b',mint,1.5);
+    // Slot zero is the ball. Even vehicle slots in the simulator are Blue.
+    const color=k=>k===1?mint:k%2?blue:orange;
+    function car(p,k,control){
+      if(p[9])return;
+      const u=X(p),v=Y(p),tint=color(k),main=k===1;
+      if(u<0||u>640||v<0||v>320){
+        if(!side){
+          const q=Math.min(310/Math.abs(u-320),150/Math.abs(v-160));
+          ctx.save();ctx.translate(320+q*(u-320),160+q*(v-160));ctx.rotate(Math.atan2(v-160,u-320));
+          ctx.fillStyle=tint;ctx.beginPath();ctx.moveTo(5,0);ctx.lineTo(-4,-4);ctx.lineTo(-4,4);ctx.fill();ctx.restore();
+        }
+        return;
+      }
+      const factor=Math.max(wide?.49:.66,Math.min(1.4,scale*4.4))*(main?1.15:.94);
+      if(p[8])dot(ctx,u,v,22*factor,null,tint,2);
+      ctx.save();ctx.translate(u,v);ctx.scale(factor,factor);
+      const forward=axis?Math.sin(p[3]):Math.cos(p[3]);
+      ctx.rotate(side?Math.atan2(-Math.sin(p[4]),forward*Math.cos(p[4])):Math.PI/2-p[3]);
+      if(main&&control[6]){
+        ctx.fillStyle='#ffc569';ctx.beginPath();ctx.moveTo(-11,-5);ctx.lineTo(-35,0);ctx.lineTo(-11,5);ctx.fill();
+        line(ctx,-12,0,-24,0,'#fff9cd',3);
+      }
+      ctx.beginPath();ctx.roundRect(-14,-8,28,16,5);ctx.fillStyle=tint;ctx.fill();
+      ctx.strokeStyle='#06121c';ctx.lineWidth=2;ctx.stroke();
+      ctx.fillStyle='#133040';ctx.beginPath();ctx.roundRect(-7,-5,12,10,2);ctx.fill();
+      for(const wheel of [-1,1]){
+        if(side)dot(ctx,wheel*8,Math.cos(p[5])*7,3.5,'#06121c',tint);
+        else for(const edge of [-1,1])ctx.fillRect(wheel*8-3,edge*8-1.5,6,3);
+      }
+      line(ctx,10,-4,10,4,'#f4ffff',2);
+      if(main)line(ctx,16,0,25,0,tint,2);
+      ctx.restore();
+    }
+    return i=>{
+      const row=frames[i],ball=row[0],input=row.at(-1);
+      ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(backdrop,0,0);ctx.scale(2,2);
+      ctx.lineCap='round';ctx.lineJoin='round';
+      for(let k=2;k<row.length-1;k++)trail(ctx,k,i,color(k)+'66',1.6);
+      trail(ctx,1,i,mint,2.8);trail(ctx,0,i,'#c8e2f1aa',1.8);
+      for(let k=row.length-2;k>=1;k--)car(row[k],k,input);
+      const bx=X(ball),by=Y(ball),r=Math.max(6,Math.min(18,92*scale));
+      const shade=ctx.createRadialGradient(bx-r*.36,by-r*.36,0,bx,by,r);
+      shade.addColorStop(0,'#fff');shade.addColorStop(.67,'#c5dae7');shade.addColorStop(1,'#7596ae');
+      dot(ctx,bx,by,r+2,'#06121c');dot(ctx,bx,by,r,shade,white,1.1);
+      if(r>8)dot(ctx,bx+r*.18,by+r*.15,r*.35,'#65819a');
+    };
+  }
+  function practiceMotion(frames){
+    const canvas=$('clipMotion'),ctx=canvas.getContext('2d'),{width,height}=canvas;
+    const step=width/(frames.length-1);
+    ctx.clearRect(0,0,width,height);
+    ctx.fillStyle='#294252';
+    for(const y of [0,height/2,height-2])ctx.fillRect(0,y,width,2);
+    ctx.beginPath();
+    frames.forEach((row,i)=>{
+      // Commands apply to the interval ending at this frame.
+      if(i&&row.at(-1)[6]){
+        ctx.fillStyle='#ffad6238';ctx.fillRect((i-1)*step,0,step,height);
+        ctx.fillStyle='#ffad62';ctx.fillRect((i-1)*step,height-5,step,5);
+      }
+      const car=row[1],y=height*(1-Math.min(1,car[6]/2300));
+      if(!i||car[9]||frames[i-1][1][9])ctx.moveTo(i*step,y);
+      else ctx.lineTo(i*step,y);
+    });
+    ctx.strokeStyle='#7be8c1';ctx.lineWidth=4;ctx.lineJoin='round';ctx.stroke();
+  }
+  function practicePlayer(){
+    const play=$('clipPlay'),seek=$('clipSeek'),speed=$('clipSpeed'),loop=$('clipLoop'),latest=$('clipLatest');
+    const pass=$('clipPass'),miss=$('clipMiss'),contact=$('clipContact'),fps=15;
+    const actions=[...$('clipActions').querySelectorAll('span')];
+    const views=['Close','Field','Side'];
+    let run,clips=[],skill,unit,frame=0,firstTouch,paint,animation,view='Close',session;
+    loop.checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function pause(){
+      cancelAnimationFrame(animation);animation=null;
+      play.textContent=frame===Number(seek.max)?'Replay':'Play';
+    }
+    function camera(next){
+      view=next;
+      for(const name of views)$('clip'+name).setAttribute('aria-pressed',name===view);
+      paint=practiceCamera(run,view);
+      $('mechanicField').setAttribute('aria-label',view+' view of Norm practicing '+skill.name+' in '+format(run.size));
+      paint(frame);
+    }
+    function draw(i){
+      frame=i;seek.value=String(i);
+      $('clipCursor').style.left=100*i/Number(seek.max)+'%';
+      $('clipClock').textContent=(i/fps).toFixed(2)+' / '+(Number(seek.max)/fps).toFixed(2)+' s';
+      const row=run.frames[i],ball=row[0],car=row[1],buttons=row.at(-1);
+      const [x,y,z,,,,pace,fuel,touched,out]=car,[gas,wheel]=buttons;
+      const distance=Math.hypot(x-ball[0],y-ball[1],z-ball[2]);
+      const values=[num(pace,' uu/s'),num(fuel,'%'),Math.abs(wheel)<.005?'Straight':
+        pc(Math.abs(wheel),1)+(wheel>0?' R':' L'),num(distance,' uu')];
+      const display=$('clipReadout').querySelectorAll('dd');
+      values.forEach((value,j)=>display[j].textContent=out?'—':value);
+      [gas>0,gas<0,buttons[6],buttons[5],buttons[7],touched].forEach((down,j)=>{
+        const tag=actions[j];
+        tag.className=down?(j===5?'touch':'held'):'';
+        tag.setAttribute('aria-label',tag.textContent+(down?' active':' inactive'));
+      });
+      paint(i);
+    }
+    function start(){
+      pause();
+      if(frame===Number(seek.max))draw(0);
+      const initial=frame,at=performance.now(),rate=Number(speed.value)*fps/1000;
+      function tick(now){
+        const last=Number(seek.max),elapsed=now-at,i=Math.min(last,initial+Math.floor(Math.max(0,elapsed)*rate));
+        if(frame!==i)draw(i);
+        if(i===last){
+          if(!loop.checked)return pause();
+          if(elapsed>(last-initial)/rate+650){
+            if(!latest.hidden)return select(run.passed,true);
+            return start();
+          }
+        }
+        animation=requestAnimationFrame(tick);
+      }
+      play.textContent='Pause';animation=requestAnimationFrame(tick);
+    }
+    function select(passed,animate){
+      pause();
+      run=clips.find(r=>r.passed===passed)??clips[0];latest.hidden=true;
+      pass.setAttribute('aria-pressed',run.passed);miss.setAttribute('aria-pressed',!run.passed);
+      $('clipMate').hidden=run.size===1;
+      $('mechanicSource').textContent=[skill.name,'Level '+run.level,format(run.size),mechanicStarts[run.group],
+        'Gen '+fmt(run.generation)].join(' · ');
+      const result=$('clipResult');
+      result.textContent=run.passed?'Passed':run.success?'Missed · '+run.failed.join(', '):'Maneuver incomplete';
+      result.className=run.passed?'mint':'amber';
+      practiceMotion(run.frames);
+      firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
+      contact.hidden=firstTouch<0;
+      let summary='No ball contact recorded.';
+      if(firstTouch>=0){
+        const cars=run.frames[firstTouch].slice(1,-1);
+        const who=[...new Set(cars.flatMap((car,i)=>car[8]?[i===0?'Norm':i%2?'Opponent':'Teammate']:[]))];
+        summary=who.length===1?who[0]+' made first contact.':who.join(' + ')+' touched in the same frame.';
+        contact.textContent='First touch · '+(firstTouch/fps).toFixed(2)+' s';
+        contact.title=summary+' Jump to this frame.';
+      }
+      $('clipMetric').textContent=run.success?
+        skill.metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):summary;
+      const readout=list('clipReadout');
+      for(const title of ['Speed','Boost','Steer','To ball'])readout.append(desc(title,''));
+      seek.max=String(run.frames.length-1);
+      frame=animate?0:Number(seek.max);camera(view);draw(frame);
+      if(animate)start();else pause();
+    }
+    function load(a,lesson,shortUnit){
+      const panel=$('mechanicReplay'),empty=$('mechanicEmpty');
+      panel.hidden=!lesson;
+      const key=lesson&&[a.startedAt,lesson.id,a.curriculum?.level].join('/');
+      clips=lesson?(a.replays??[]).filter(r=>r.skill===lesson.id&&r.level===a.curriculum?.level&&
+        r.generation<a.generation&&r.frames?.length>1):[];
+      $('mechanicStage').hidden=$('clipChoices').hidden=!clips.length;
+      empty.hidden=!!clips.length;
+      if(!clips.length){
+        pause();run=paint=null;latest.hidden=true;
+        empty.textContent=a.active?'Waiting for Norm’s next recorded practice attempt.':
+          'A replay will appear after Norm practices this skill.';
+        return;
+      }
+      skill=lesson;unit=shortUnit;
+      pass.disabled=!clips.some(r=>r.passed);miss.disabled=!clips.some(r=>!r.passed);
+      const current=clips.find(r=>r.passed===run?.passed);
+      if(!run||session!==key||!current||run.generation>current.generation){
+        session=key;
+        const newest=clips.reduce((best,r)=>r.generation>best.generation? r:best);
+        return select(newest.passed,loop.checked&&!document.hidden);
+      }
+      // A status refresh cannot disturb a paused, scrubbed or playing clip.
+      latest.hidden=current.generation===run.generation;
+    }
+    for(const name of views)$('clip'+name).onclick=()=>camera(name);
+    pass.onclick=()=>select(true,true);miss.onclick=()=>select(false,true);
+    play.onclick=()=>animation?pause():start();
+    latest.onclick=()=>select(run.passed,true);
+    contact.onclick=()=>{draw(firstTouch);pause();};
+    loop.onchange=()=>{if(loop.checked&&!animation)start();};
+    speed.onchange=()=>{if(animation)start();};
+    seek.oninput=()=>{draw(Number(seek.value));pause();};
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
+    return {load,pause};
+  }
+  const mechanicReplay=practicePlayer();
   // Only a sweep can display 100%, even on very large test sets.
   function stopRate(done,total){
     if(!number(done)||!(total>0))return '—';
@@ -2960,6 +3306,9 @@ footer{margin:20px 3px;max-width:1030px}
     const passedRetest=r=>r.qualified&&(!finalLevel||r.passed/r.total>=overall&&
       (r.groups?Object.keys(starts).every(key=>r.groups[key]?.[0]/r.groups[key]?.[1]>=direction):passed));
     const retention=c?.retention??[],failed=retention.find(r=>!passedRetest(r));
+    const archived=a.lastExam?.skill===a.suite?.active&&a.lastExam?.level===level&&a.phase!=='exam'&&
+      !a.exams?.length&&a.lastExam?.retention?.length;
+    const shownRetests=archived?a.lastExam.retention:retention;
     $('lessonGate').textContent=finished?'Qualification and all three graduation tests passed. All skills are complete.':
       passed&&level===levels?'Skill passed. Continue training to load the next skill.':
       passed?'Continue training to begin level '+(level+1)+' with this saved model.':
@@ -2970,10 +3319,10 @@ footer{margin:20px 3px;max-width:1030px}
     $('lessonRecord').hidden=!cleared.length;
     $('lessonCleared').textContent='Levels passed · '+cleared.length+' of '+levels;
     const status=$('lessonRetention');
-    status.className=failed?'amber':retention.length?'mint':'sub';
-    status.textContent=level>1?' · Retests passed '+retention.filter(passedRetest).length+' of '+(level-1):'';
+    status.className=shownRetests.some(r=>!passedRetest(r))?'amber':shownRetests.length?'mint':'sub';
+    status.textContent=level>1?' · '+(archived?'Last exam · ':'')+'Retests passed '+shownRetests.filter(passedRetest).length+' of '+(level-1):'';
     for(const record of cleared){
-      const check=retention.find(r=>r.level===record.level),tr=el('tr');
+      const check=shownRetests.find(r=>r.level===record.level),tr=el('tr');
       const name=el('th',record.level+' · '+record.name),stops=el('td',fmt(record.passed)+' / '+fmt(record.total));
       if(number(record.radius))name.append(el('small',num(record.radius,unit,2)+(mechanic?' limit':' radius')));
       if(!mechanic&&number(record.maxSpeed))name.append(el('small',num(record.maxSpeed,' uu/s',2)+' hold'));
@@ -3092,9 +3441,23 @@ footer{margin:20px 3px;max-width:1030px}
     return passed;
   }
   function driveExams(a,limits){
+    // The frozen candidate and the current practice policy can be different
+    // generations, levels or even skills. Never substitute the scores in gates.
+    const previous=a.phase!=='exam'&&!a.exams?.length&&a.lastExam;
+    const note=$('lastExamNote');
+    note.hidden=!previous;
+    const live=a,liveLimits=limits;
+    if(previous){
+      const skill=a.suite.lessons.find(row=>row.id===previous.skill);
+      note.textContent='Last exam · '+skill.name+' · Level '+previous.level+' · Gen '+fmt(previous.generation);
+      a={...a,exams:previous.exams,suite:{...a.suite,active:previous.skill},current:previous.exams[0],
+        curriculum:{...previous,levels:a.curriculum.levels}};
+      limits=driveStandards(a);
+    }
     const {overall,direction,accuracy,tail,timeLimit,level,seconds,mechanic,unit}=limits;
     const passed=driveResults(a,limits);
-    $('graduationRule').textContent='After qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every '+
+    $('graduationRule').textContent=(previous&&limits.finalLevel?note.textContent+'. ':'')+
+      'After qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every '+
       (mechanic?'scenario group. The final accuracy and timing limits still apply.':'starting direction. The two-unit radius, hold, accuracy and timing limits still apply.');
     $('graduation').hidden=!limits.finalLevel&&!Array.isArray(a.curriculum?.graduation);
     $('graduationRows').closest('table').hidden=$('graduationStatus').hidden=!limits.finalLevel;
@@ -3126,7 +3489,7 @@ footer{margin:20px 3px;max-width:1030px}
     badge.textContent=mastered?(finishedLesson(a)?'Mastered':stagePassed?'Skill passed':'Level passed'):passed+' / 3 passed';
     badge.className='tag'+(mastered?' mint':'');
     const total=sum(a.exams??[],s=>s.total),stops=sum(a.exams??[],s=>s.passed);
-    $('driveNext').textContent=mastered?
+    $('driveNext').textContent=previous?driveRequirements(live,liveLimits):mastered?
       fmt(stops)+' of '+fmt(total)+(mechanic?' attempts passed.':' stops completed on time. ')+(total>stops&&!mechanic?
         fmt(total-stops)+' attempts missed the required hold or deadline.':''):
       a.phase==='exam'?'Testing generation '+fmt(a.generation)+' with learning switched off.':
@@ -3255,6 +3618,7 @@ footer{margin:20px 3px;max-width:1030px}
       '. The GPU rate covers the last update and excludes RocketSim physics on the CPU.'+
       (a.updatedAt?' Last report '+date(a.updatedAt)+'.':'');
     driveReplay.load(mechanic?null:a.trace,a.generation,a.curriculum);
+    mechanicReplay.load(a,mechanic,shortUnit);
   }
   const trainingLabels={
     starting:'Starting training…',running:'Rule-based trainer running',stopping:'Stopping at the next checkpoint…',
@@ -3971,7 +4335,7 @@ footer{margin:20px 3px;max-width:1030px}
     if(academy)$('notice').hidden=true;
     $('academyHeading').hidden=!(practice&&academy);
     $('studyHeading').hidden=$('enabled').hidden=practice&&academy;
-    if(!practice||!academy)driveReplay.pause();
+    if(!practice||!academy){driveReplay.pause();mechanicReplay.pause();}
     $('refreshLabel').textContent=practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
     showSavedTime();
     $('practice').hidden=!practice;

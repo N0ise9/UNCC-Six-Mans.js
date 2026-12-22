@@ -1,7 +1,7 @@
 """Sequential simulator lessons after Ground driving. No archived match weights."""
 from collections import deque
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 import os
 from random import Random
@@ -13,11 +13,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from academy_curriculum import completed, lesson, tighten
+from academy_curriculum import completed, lesson, remember_exam, tighten
 from academy_decisions import Decisions, perturb, predict
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures
 from academy_inference import Accelerator
+import academy_replay
 from academy_rewards import valid_focus
 from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
@@ -29,6 +30,7 @@ from policy import save_snapshot
 
 FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
+CASE_BITS = 12
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -147,6 +149,7 @@ class Instruction:
     candidates: int
     refine: bool = False
     focus: dict | None = None
+    capture: tuple[int, int] | None = None  # Fresh practice domain and rotating start index.
 
     def __post_init__(self):
         if self.candidates not in (1, 2, 3):
@@ -233,14 +236,50 @@ class Instruction:
         return demo
 
 
+def _clips(batch, trials, recordings, practice):
+    """Send at most one pass and one miss per worker. Never include a seed."""
+    seed, preferred = practice.capture
+    stage = dict(level=practice.level, practiceRadius=practice.radius)
+    skill = curriculum(batch[0][1][0])
+    selected = {}
+    for i, recording in recordings.items():
+        group, (key, size, case, _) = batch[i]
+        row = trials[i]
+        failed = academy_replay.failures(skill, stage, row)
+        passed = not failed
+        # Rotate the first choice among starts without drawing from training RNG.
+        rank = (case - (seed << CASE_BITS) - preferred) % PRACTICE
+        if passed in selected and rank >= selected[passed][0]:
+            continue
+        data = recording.finished()
+        if data is not None:
+            selected[passed] = rank, i, dict(skill=key, level=practice.level, group=skill.groups[group],
+                                            size=size, passed=passed, success=row["success"], error=row["error"],
+                                            radius=practice.radius, failed=failed, frames=data)
+    for rank, i, clip in selected.values():
+        trials[i]["_replay"] = rank, clip
+
+
 def _simulate(actor, batch, practice):
     """Workers only see frozen policies. Never export exam observations."""
     starts = [args for _, args in batch]
-    trials = episodes_batch(starts, Decisions(actor, starts))
+    capture = getattr(practice, "capture", None) if actor is not None else None
+    decisions = Decisions(actor, starts)
+    # Exclude even the retired random exam starts occasionally reused for practice.
+    if capture:
+        recordings = {i: academy_replay.Recording(size) for i, (_, size, case, _) in enumerate(starts)
+                      if case >> CASE_BITS == capture[0]}
+        trials = episodes_batch(starts, decisions, recordings=recordings)
+    else:
+        recordings = {}
+        trials = episodes_batch(starts, decisions)
     if practice:
         retries = episodes_batch(starts, Decisions(actor, starts, trials))
-        return [(first, second, practice.for_attempt(args, actor, first))
-                for first, second, args in zip(trials, retries, starts, strict=True)]
+        results = [(first, second, practice.for_attempt(args, actor, first))
+                   for first, second, args in zip(trials, retries, starts, strict=True)]
+        if recordings:
+            _clips(batch, trials, recordings, practice)
+        return results
     for row in trials:
         del row["states"], row["actions"]
     return trials
@@ -259,7 +298,7 @@ def cases(key, seed, count, level, variant):
         # Keep easier entries in rotation. Increase spread and pressure as
         # the objective tightens, including full-difficulty probes at level 7.
         difficulty = min(1., (level - 1 + group + rng.random()) / 8.8)
-        yield group, (key, size, (seed << 12) + i, difficulty)
+        yield group, (key, size, (seed << CASE_BITS) + i, difficulty)
 
 
 def practice_cases(key, seed, stage):
@@ -324,8 +363,9 @@ class Paused(Exception):
 
 
 class Mechanics:
-    def __init__(self, folder, run_id, driver, generation, *, workers=DEFAULT_WORKERS):
+    def __init__(self, folder, run_id, driver, generation, *, workers=DEFAULT_WORKERS, last_exam=None):
         self.folder, self.run_id = folder, run_id
+        self.report = {"lastExam": last_exam} if last_exam else {}
         self.model = Player(driver).to(next(driver.parameters()).device)
         self.generation = generation
         self.pool = SimulationPool(workers)
@@ -333,11 +373,16 @@ class Mechanics:
         # practice batches through the trainer costs as much as predicting locally.
         self.accelerator = Accelerator() if workers > 1 and next(self.model.parameters()).is_cuda else None
         self.times = deque(maxlen=30)
+        self.replays = {}
         self.last_report = time.monotonic()
 
     def publish(self, phase, **status):
         self.last_report = time.monotonic()
         self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
+        # Attach display-only data to the outgoing status, never the saved report.
+        status["replays"] = [clip for clip in self.replays.values()
+                             if clip["skill"] == self.key and clip["level"] == self.stage["level"]
+                             and clip["generation"] < self.generation]
         if self.accelerator is not None:
             status["assessmentInference"] = dict(cudaEnabled=self.accelerator.enabled,
                                                   cudaBatches=self.accelerator.calls,
@@ -383,6 +428,7 @@ class Mechanics:
                 | self.stage["level"] << 96 | generation << 8 | split)
 
     def checkpoint(self, path=None):
+        remember_exam(self.report, self.key)
         save(path or self.path, dict(format=FORMAT, run=self.run_id, key=self.key, report=self.report,
                                     model=self.model.state_dict(), optimizer=self.optimizer.state_dict()))
 
@@ -397,6 +443,9 @@ class Mechanics:
         self.report = entry["report"]
         self.report.pop("throughput", None)
         self.report.pop("guidance", None)
+        self.report.pop("replays", None)
+        if self.report["generation"] < self.generation:
+            self.replays.clear()
         self.memory = PracticeMemory()
         self.report["suite"] = roadmap(self.key)
         self.stage = self.report["curriculum"]
@@ -424,6 +473,7 @@ class Mechanics:
 
     def begin(self, key):
         self.times.clear()
+        self.replays.clear()
         self.memory = PracticeMemory()
         self.pool.practice = self.pool.evaluation = 0
         self.key, self.skill = key, curriculum(key)
@@ -432,6 +482,7 @@ class Mechanics:
         self.path.parent.mkdir(exist_ok=True, parents=True)
         self.optimizer = torch.optim.AdamW(self.model.net.parameters(), lr=LEARNING_RATE)
         self.stage = lesson(standards=self.skill.levels)
+        last_exam = self.report.get("lastExam")
         self.report = dict(version=1, skill=self.skill.name, suite=roadmap(key),
                            generation=self.generation, curriculum=self.stage, attempts=0, steps=0,
                            assessmentInterval=ASSESSMENT_INTERVAL,
@@ -443,6 +494,8 @@ class Mechanics:
         elif any(self.path.parent.glob("level-*.pt")):
             raise RuntimeError("Cannot replace an existing mechanics certificate")
         else:
+            if last_exam:
+                self.report["lastExam"] = last_exam
             self.checkpoint()
 
     def evaluate(self, actor, seed, count, *, level=None, variant=None):
@@ -487,11 +540,21 @@ class Mechanics:
         stage, r = self.stage, self.report
         actor = deepcopy(self.model).cpu().eval()
         trials, retries, demos = [], [], []
-        starts = practice_cases(self.key, self.seed(2, number), stage)
+        seed = self.seed(2, number)
+        starts = practice_cases(self.key, seed, stage)
         # Spend extra simulation time only on unsolved starts. Increase
         # the search when recent instructors or the learner are struggling.
         guide, stalled = Instruction.for_update(stage, number, r)
+        guide = replace(guide, capture=(seed, self.generation % PRACTICE))
+        clips = {}
         for first, second, demo in self.simulate(actor, starts, practice=guide):
+            # Detach display data before any examples enter the rehearsal queue.
+            sample = first.pop("_replay", None)
+            if sample is not None:
+                rank, clip = sample
+                passed = clip["passed"]
+                if passed not in clips or rank < clips[passed][0]:
+                    clips[passed] = sample
             trials.append(first)
             retries.append(second)
             demos.append(demo)
@@ -530,6 +593,8 @@ class Mechanics:
                     and r.get("examSetbacks", 0) < 2)):
             self.record()
         self.checkpoint()
+        for passed, (_, clip) in clips.items():
+            self.replays[passed] = dict(clip, generation=number-1, frames=academy_replay.frames(clip["frames"]))
         self.times.append((time.perf_counter() - started, elapsed, steps > 0))
         r["throughput"] = throughput(self.times, self.pool.workers, kind="mechanics")
         r["throughput"]["practicePerMinute"] = PRACTICE * r["throughput"]["generationsPerMinute"]
@@ -543,6 +608,8 @@ class Mechanics:
                 or not self.skill.passes(r["current"], DEVELOPMENT, self.skill.levels[level-1], self.skill.deadline)
                 or any(not s["qualified"] for s in r["exams"] + stage["retention"] + stage["graduation"])):
             return False
+        if not r["exams"] and r.pop("lastExam", None):
+            self.checkpoint()
         self.publish("exam")
         frozen = deepcopy(self.model).cpu().eval()
         for i in range(len(r["exams"]), len(self.skill.exams)):
@@ -600,6 +667,7 @@ class Mechanics:
             return True
         self.stage = lesson(level + 1, self.stage["cleared"], self.skill.levels)
         self.times.clear()
+        self.replays.clear()
         self.memory = PracticeMemory()
         for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration",
                      "throughput", "guidance", "examSetbacks"):

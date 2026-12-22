@@ -12,6 +12,15 @@ def _minimum(skill, state):
     return .25 + .25 * (state["level"] - 1) / (len(skill.levels) - 1)
 
 
+def requirements(skill, state, errors, times, efficiency, stability):
+    """Use identical thresholds for batch scoring and individual practice clips."""
+    # At the final level require 15 units of travel per boost point and
+    # limit reversals to half the measured rotation. Sustained spins qualify.
+    minimum = _minimum(skill, state)
+    return dict(precision=errors <= state["practiceRadius"], speed=times <= skill.deadline,
+                efficiency=efficiency >= minimum, stability=stability >= minimum)
+
+
 def _measure(skill, state, trials):
     errors = np.array([t["error"] for t in trials])
     times = np.array([t["seconds"] for t in trials])
@@ -21,12 +30,7 @@ def _measure(skill, state, trials):
     success = np.array([t["success"] for t in trials], dtype=bool)
     efficiency = np.array([t["efficiency"] for t in trials])
     stability = np.array([t["stability"] for t in trials])
-    # At the final level require 15 units of travel per boost point and
-    # limit reversals to half the measured rotation. Sustained spins qualify.
-    minimum = _minimum(skill, state)
-    passed, counts = proficiency(success, precision=errors <= state["practiceRadius"],
-                                 speed=times <= skill.deadline, efficiency=efficiency >= minimum,
-                                 stability=stability >= minimum)
+    passed, counts = proficiency(success, **requirements(skill, state, errors, times, efficiency, stability))
     # The event validator has already required the correct timing, including
     # any deliberate delay or follow-through. Reserve 3 of 15 points for pace.
     speed = .8 + .2 * np.maximum(0., 1 - times / skill.deadline)

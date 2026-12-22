@@ -224,12 +224,13 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
         choices = _choices(act(states), len(states), True if skill == "car_control" else None)
 
 
-def episodes_batch(args_list, act):
+def episodes_batch(args_list, act, *, recordings=None):
     """Advance independent arenas together, asking the policy once per decision.
 
     act(states, indices) gets the original indices of active attempts and their
     observations in that order. Joint passing contributes one row per teammate.
     Finished arenas leave the next call, while results retain their input order.
+    Optional pose recorders are keyed by original index, separate from policy data.
     """
     if not callable(act):
         raise ValueError("Batched Academy attempts require a policy")
@@ -237,7 +238,8 @@ def episodes_batch(args_list, act):
     analog = [args[0] == "car_control" for args in args_list]
     mixed = any(analog) and not all(analog)
     steering = True if all(analog) else None
-    runs = [_attempt(*args, scripted=False) for args in args_list]
+    runs = [_attempt(*args, scripted=False, recording=recordings.get(i) if recordings else None)
+            for i, args in enumerate(args_list)]
     results = [None] * len(runs)
     pending = [(i, next(run)) for i, run in enumerate(runs)]
     while pending:
@@ -263,7 +265,7 @@ def episodes_batch(args_list, act):
     return results
 
 
-def _attempt(skill, size, seed, difficulty, *, scripted, variant=0):
+def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=None):
     """Own the complete physics and grading state of one arena until it finishes."""
     sim, drill, passing = _start(skill, size, seed, difficulty)
     slots = tuple(range(0, 2*size, 2)) if passing else (0,)
@@ -286,6 +288,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0):
         return [sim.neural_frame(i, max(0, length-tick) / 15) for i in range(size*2)]
 
     start = before = frames(0)
+    if recording is not None:
+        recording.add(before, Controls())
     trial = CoreAttempt(skill, before[0]) if not drill and not passing else None
     precision = Precision(skill, before[0])
     proposal_seed = f"demo/{seed}/{variant}" if variant else f"demo/{seed}"
@@ -326,6 +330,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0):
             controls[slot] = commands(actions[tick, row])
         goal = sim.step_neural(*controls)
         after = frames(tick + 1)
+        if recording is not None:
+            recording.add(after, controls[0])
         done = goal or tick + 1 >= length
         precision.observe(before[0], after[0], controls[0])
         for m, slot in zip(motion, slots):

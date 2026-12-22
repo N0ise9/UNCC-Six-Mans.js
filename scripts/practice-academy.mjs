@@ -1,4 +1,4 @@
-// Publish lesson measurements and one simulation trace. PID, paths, arbitrary
+// Publish lesson measurements and bounded simulation traces. PID, paths, arbitrary
 // diagnostics and checkpoint data must stay out of the local page.
 import { watchSkills } from "./practice-skills.mjs";
 
@@ -94,11 +94,14 @@ function curriculum(course, driving) {
   return target;
 }
 
+const mechanicsGroups = ["standard", "varied", "pressure"];
+const requirements = ["completion", "precision", "speed", "efficiency", "stability"];
+
 function score(row, driving) {
   if (!row || !validCounts(row.passed, row.total)) return null;
   const groups = {};
   let successes = 0, attempts = 0;
-  for (const name of driving ? ["straight", "turn", "reverse"] : ["standard", "varied", "pressure"]) {
+  for (const name of driving ? ["straight", "turn", "reverse"] : mechanicsGroups) {
     const pair = row.groups?.[name];
     if (!Array.isArray(pair) || pair.length !== 2 || !validCounts(...pair)) return null;
     groups[name] = pair;
@@ -110,7 +113,7 @@ function score(row, driving) {
   const result = { passed: successes, total: attempts, groups, seconds: measured(row.seconds), miss: measured(row.miss) };
   if (row.proficiency !== undefined) {
     result.proficiency = {};
-    for (const key of ["completion", "precision", "speed", "efficiency", "stability"]) {
+    for (const key of requirements) {
       const n = row.proficiency?.[key];
       if (!count(n) || n < successes || n > attempts || n > row.proficiency.completion) return null;
       result.proficiency[key] = n;
@@ -127,6 +130,33 @@ function score(row, driving) {
   if (measurement(row.timeBudget)) result.timeBudget = row.timeBudget;
   if (typeof row.qualified === "boolean") result.qualified = row.qualified;
   return result;
+}
+
+// Retained scores describe the course at the time of the exam. A newly
+// unlocked mechanic may use different groups and units from its predecessor.
+function previousExam(row, suite, course, current) {
+  if (!row || !course || !suite) return null;
+  const { skill, level, generation, overall, direction, accuracy, tail, radius } = row;
+  if ((skill !== suite.active && !suite.completed.includes(skill)) ||
+      !count(generation) || generation > current || !count(level) || !level ||
+      level > (skill === suite.active ? course.level : course.levels) ||
+      ![overall, direction].every(n => measurement(n) && n > 0 && n <= 1) ||
+      ![accuracy, tail, radius].every(n => measurement(n) && n > 0) || accuracy > tail || tail >= radius ||
+      !Array.isArray(row.exams) || !row.exams.length || row.exams.length > 3 ||
+      !Array.isArray(row.retention) || row.retention.length >= level ||
+      !Array.isArray(row.graduation) || row.graduation.length > 3) return null;
+  const project = entry => score(entry, skill === "driving");
+  const exams = row.exams.map(project), graduation = row.graduation.map(project), retention = [];
+  if (![...exams, ...graduation].every(item => typeof item?.qualified === "boolean")) return null;
+  const seen = new Set();
+  for (const check of row.retention) {
+    const result = project(check);
+    if (typeof result?.qualified !== "boolean" || !count(check.level) || !check.level ||
+        check.level >= level || seen.has(check.level)) return null;
+    seen.add(check.level);
+    retention.push({ ...result, level: check.level, name: label(check.name, 64) || "Level " + check.level });
+  }
+  return { skill, level, generation, overall, direction, accuracy, tail, radius, exams, retention, graduation };
 }
 
 // Practice runs precede the weight update. Never carry their reward into a
@@ -226,6 +256,49 @@ function trace(row) {
   return result;
 }
 
+// Each 15 Hz sample has a ball, alternating blue/orange slots, then the
+// learner's controls. A demolished car can respawn far from its last pose.
+function replayFrame(frame, size) {
+  const bit = n => n === 0 || n === 1;
+  const position = row => bounded(row[0], 4500) && bounded(row[1], 6500) &&
+    bounded(row[2], 2400) && row[2] >= -100;
+  if (!Array.isArray(frame) || frame.length !== 2 * size + 2 ||
+      !Array.isArray(frame[0]) || frame[0].length !== 3 || !position(frame[0])) return false;
+  for (let i = 1; i <= 2 * size; i++) {
+    const car = frame[i];
+    if (!Array.isArray(car) || car.length !== 10 || !position(car) ||
+        !bounded(car[3], 3.2) || !bounded(car[4], 1.6) || !bounded(car[5], 3.2) ||
+        !measurement(car[6]) || car[6] > 2400 || !measurement(car[7]) || car[7] > 100 ||
+        !bit(car[8]) || !bit(car[9])) return false;
+  }
+  const controls = frame.at(-1);
+  return Array.isArray(controls) && controls.length === 8 &&
+    controls.every((value, i) => i < 5 ? bounded(value, 1) : bit(value));
+}
+
+function practiceReplays(rows, active, course, current) {
+  if (!course || !Array.isArray(rows)) return [];
+  const clips = new Map();
+  for (const row of rows.slice(0, 2)) {
+    if (row?.skill !== active || row.level !== course.level) continue;
+    const { skill, level, generation, group, size, passed, success, error, radius, failed, frames } = row;
+    // The actor predates the update. Keep the original tolerance of a
+    // retained attempt even after practice has tightened within this level.
+    if (!count(generation) || generation >= current || !mechanicsGroups.includes(group) ||
+        ![1, 2, 3].includes(size) || typeof passed !== "boolean" || typeof success !== "boolean" ||
+        !measurement(error) || !measurement(radius) || !radius || radius > 10000 ||
+        !Array.isArray(failed) || failed.length > requirements.length || failed.length !== new Set(failed).size ||
+        !failed.every(key => requirements.includes(key)) || passed !== (failed.length === 0) ||
+        success === failed.includes("completion") || (!success && failed.length !== 1) ||
+        (success && (error > radius) !== failed.includes("precision")) ||
+        !Array.isArray(frames) || frames.length < 2 || frames.length > 136 ||
+        !frames.every(frame => replayFrame(frame, size))) continue;
+    if (!clips.has(passed) || generation > clips.get(passed).generation)
+      clips.set(passed, { skill, level, generation, group, size, passed, success, error, radius, failed, frames });
+  }
+  return [...clips.values()];
+}
+
 export function academySnapshot(row) {
   const suite = roadmap(row.suite, row.skill);
   const driving = suite ? suite.active === "driving" : row.skill === "Ground driving";
@@ -251,6 +324,9 @@ export function academySnapshot(row) {
   const current = !scheduled || assessed ? project(row.current) : null;
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving);
+  const lastExam = row.phase !== "exam" && !exams.length &&
+    previousExam(row.lastExam, suite, course, counters.generation);
+  const replays = driving ? [] : practiceReplays(row.replays, suite.active, course, counters.generation);
   const reward = practiceReward(row.reward, course, counters.generation, driving);
   const guidance = !driving && row.phase === "learning" && practiceGuidance(row.guidance, course, counters.generation);
   const throughput = row.phase === "learning" && trainingSpeed(row.throughput, counters.generation, driving);
@@ -264,6 +340,8 @@ export function academySnapshot(row) {
       ...(scheduled && count(row.assessmentInterval) && row.assessmentInterval > 0 &&
         { assessmentInterval: row.assessmentInterval }),
       ...(course && { curriculum: course }),
+      ...(lastExam && { lastExam }),
+      ...(replays.length && { replays }),
       ...(reward && { reward }),
       ...(guidance && { guidance }),
       ...(throughput && { throughput }),

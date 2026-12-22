@@ -485,6 +485,9 @@ class DrivingTests(unittest.TestCase):
             self.assertNotEqual(seen[0][0], seen[1][0])
             self.assertTrue(seen[1][1]["fast"])
             self.assertFalse((root / "ground.pt").exists())
+            result = academy.load(trainer.path)["report"]["lastExam"]
+            self.assertEqual((result["skill"], result["level"], result["generation"]), ("driving", 1, 5))
+            self.assertEqual([r["passed"] for r in result["exams"]], [600, 579])
 
     @unittest.skipUnless(torch.cuda.is_available(), "requires the neural CUDA environment")
     def test_existing_final_level_is_regraded_without_changing_weights_or_cleared_levels(self):

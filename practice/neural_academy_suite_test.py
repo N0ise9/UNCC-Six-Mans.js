@@ -206,6 +206,12 @@ class SuiteTests(unittest.TestCase):
         trainer.begin(ORDER[2])
         self.assertEqual(trainer.stage["level"], 1)
         self.assertEqual(trainer.report["suite"]["completed"], list(ORDER[:2]))
+        previous = trainer.report["lastExam"]
+        self.assertEqual((previous["skill"], previous["level"]), (ORDER[1], 7))
+        self.assertEqual((len(previous["exams"]), len(previous["retention"]), len(previous["graduation"])), (3, 6, 3))
+        self.assertTrue(all("seed" not in score for score in previous["graduation"]))
+        self.assertFalse(trainer.report["exams"])
+        self.assertFalse(trainer.stage["graduation"])
 
     def test_one_failed_exam_ends_a_frozen_attempt(self):
         trainer = self.trainer
@@ -219,6 +225,36 @@ class SuiteTests(unittest.TestCase):
             self.assertFalse(trainer.qualify())
             evaluate.assert_called_once()
         self.assertFalse(trainer.advance())
+
+    def test_last_exam_survives_practice_and_restart_until_the_next_frozen_exam(self):
+        trainer = self.trainer
+        trainer.begin("car_control")
+        start = trainer.generation
+        budget = trainer.skill.deadline
+        full = mark(300, budget)
+        trainer.report.update(current=full, blind=dict(total=300, passed=0), developmentGeneration=start)
+        tighten(trainer.stage, trainer.stage["needed"], trainer.skill.levels)
+        failure = mark(600, budget, 75)
+        with patch.object(trainer, "evaluate", return_value=failure):
+            self.assertFalse(trainer.qualify())
+        demo = dict(error=.3, seconds=1., success=True, efficiency=.8, stability=.9, progress=1.,
+                    proposals=1, states=np.zeros((2, training.INPUTS)), actions=np.ones((2, 8)))
+        with patch.object(trainer, "simulate", return_value=[(demo, demo, demo)]*24), \
+                patch.object(trainer, "evaluate", return_value=full), patch.object(training, "learn", return_value=16):
+            trainer.update()
+        trainer.restore(trainer.path)
+        self.assertEqual(trainer.report["lastExam"]["generation"], start)
+        self.assertEqual(trainer.report["lastExam"]["exams"], [failure])
+        self.assertEqual(trainer.report["exams"], [])
+        self.assertFalse(trainer.advance())
+        def new_exam(*args, **kwargs):
+            self.assertNotIn("lastExam", trainer.report)
+            self.assertEqual(trainer.report["phase"], "exam")
+            return mark(600, budget, 24)
+        with patch.object(trainer, "evaluate", side_effect=new_exam):
+            self.assertFalse(trainer.qualify())
+        self.assertEqual(trainer.report["lastExam"]["generation"], start+1)
+        self.assertEqual(trainer.report["lastExam"]["exams"][0]["passed"], 576)
 
     def test_eight_sequential_updates_checkpoint_every_start_and_test_once(self):
         trainer = self.trainer

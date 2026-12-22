@@ -15,7 +15,7 @@ import time
 import numpy as np
 import torch
 
-from academy_curriculum import DRIVING, GROUND, completed, lesson, tighten
+from academy_curriculum import DRIVING, GROUND, completed, lesson, remember_exam, tighten
 from academy_drive import HOLD_TICKS, HZ, run_batch
 from academy_fields import DrivingFields
 from academy_model import NEUTRAL, TURN_CLEARANCE, Driver, controller, instructor, learn
@@ -296,6 +296,7 @@ class Academy:
         return ((self.level - 1) << 62) + (self.run_id << 24) + 16 * generation + split
 
     def checkpoint(self):
+        remember_exam(self.report, "driving")
         save(self.path, dict(format=FORMAT, run=self.run_id, report=self.report, retired=self.retired,
                              model=self.model.state_dict(), optimizer=self.optimizer.state_dict()))
 
@@ -574,6 +575,8 @@ class Academy:
         frozen.load_state_dict(load(self.path)["model"])
         drive = controller(frozen.eval())
         if len(r["exams"]) < ROUNDS:
+            if not r["exams"] and r.pop("lastExam", None):
+                self.checkpoint()
             self.publish("exam")
             for i in range(len(r["exams"]), ROUNDS):
                 if self.stopped():
@@ -681,7 +684,7 @@ def main():
             if mastered:
                 from academy_mechanics import Mechanics
                 Mechanics(folder, trainer.run_id, trainer.model, trainer.report["generation"],
-                          workers=args.workers).run(args.watch)
+                          workers=args.workers, last_exam=trainer.report.get("lastExam")).run(args.watch)
 
 
 if __name__ == "__main__":

@@ -218,6 +218,23 @@ def tighten(state, passes, standards=DRIVING):
         state["practiceAllowance"] = target.allowance + (start - target.allowance) * (1 - progress)
 
 
+def remember_exam(report, skill):
+    """Keep one display-only score sheet independent of the live qualification gates."""
+    stage = report["curriculum"]
+    if not report["exams"]:
+        return
+    if report.get("phase") != "exam" and "lastExam" in report:
+        return  # A rolled-back update can still carry the previous generation's scores.
+
+    def marks(rows):
+        return [{k: v for k, v in row.items() if k != "seed"} for row in rows]
+
+    report["lastExam"] = dict(skill=skill, generation=report["generation"],
+                              exams=marks(report["exams"]), retention=marks(stage["retention"]),
+                              graduation=marks(stage.get("graduation", [])),
+                              **{k: stage[k] for k in ("level", "overall", "direction", "accuracy", "tail", "radius")})
+
+
 def completed(state, generation, exams):
     return dict(level=state["level"], name=state["name"], generation=generation,
                 radius=state["radius"], maxSpeed=state["maxSpeed"],
