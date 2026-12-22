@@ -566,6 +566,18 @@ function retentionReport(data) {
     return { ...totals, skills };
 }
 
+function attackPlayReport(data) {
+  const totals = qualityTotals(data, ["verified", "used"]);
+  if (!totals) return;
+  // Events can overlap or occur independently. Only a goal requires a shot.
+  const events = ["controlled", "advanced", "received", "shots", "goals"];
+  const rows = qualityRows(data.rows, null, [null], ["plays", "replays", "generated", ...events],
+    r => r.replays + r.generated === r.plays && events.every(key => r[key] <= r.plays) &&
+      r.goals <= r.shots && (r.size > 1 || r.received === 0));
+  if (rows.length !== sizes.length || !valid(rows.reduce((n, row) => n + row.plays, 0))) return;
+  return { rows: rows.sort((a, b) => a.size - b.size), ...totals };
+}
+
 function positioningReport(data) {
   const p = qualityTotals(data, ["reads", "redirects", "conceded", "retried", "rescued", "early", "frames", "used"]);
   if (p && p.redirects <= p.reads && p.retried <= p.conceded && p.rescued <= p.retried &&
@@ -777,6 +789,7 @@ function neural(data) {
   const positioning = positioningReport(data.positioning);
   const focus = trainingFocus(data.focus);
   const retention = focus?.gameplay && retentionReport(data.retention);
+  const attackPlay = attackPlayReport(data.attackPlay);
   const network = networkSample(data.network, generation);
   const intent = movementForecast(data.intent);
   const quality = qualityReport(data.quality, generation);
@@ -804,6 +817,7 @@ function neural(data) {
     ...(network && { network }),
     ...(focus && { focus }),
     ...(retention && { retention }),
+    ...(attackPlay && { attackPlay }),
     ...(library && { library }),
     ...(intent && { intent }),
     ...(valid(data.teamSteps) && data.teamSteps <= data.steps && { teamSteps: data.teamSteps }),

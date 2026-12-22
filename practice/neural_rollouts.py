@@ -210,8 +210,10 @@ class Fields:
         self.arenas = [Arena(size, Random(), lane=lane) for size, lane in zip(sizes, lanes, strict=True)]
 
     def take_lessons(self):
-        paths, pursuits, cover = [], [], []
+        paths, pursuits, cover, finishes = [], [], [], []
         for arena in self.arenas:
+            finishes.extend(arena.finishes)
+            arena.finishes.clear()
             if arena.review:
                 paths.extend(arena.review.lessons)
                 arena.review.lessons.clear()
@@ -220,7 +222,7 @@ class Fields:
                 if arena.cover:
                     cover.extend(arena.cover.lessons)
                     arena.cover.lessons.clear()
-        return paths, pursuits, cover
+        return paths, pursuits, cover, finishes
 
     def run(self, actor, horizon, levels, context, scenes, check, noise=None):
         if context is not None:
@@ -305,6 +307,7 @@ class Rollouts:
         self.lessons = []
         self.pursuits = []
         self.cover = []
+        self.finishes = []
 
     def start(self, check, actor=None, horizon=128):
         self.policies = _Policies(self.process, actor if actor is not None else Agent())
@@ -358,17 +361,19 @@ class Rollouts:
         self.lessons = []
         self.pursuits = []
         self.cover = []
+        self.finishes = []
         self.finished_at = 0.
         if self.local is not None:
             batch, stats = self.local.run(actor, *options, check, noise[0])
-            self.lessons, self.pursuits, self.cover = self.local.take_lessons()
+            self.lessons, self.pursuits, self.cover, self.finishes = self.local.take_lessons()
             self.finished_at = perf_counter()
             batches.append(batch)
         for (child, channel), shard in zip(self.children, self.shards, strict=True):
-            extra, counts, finished, (lessons, pursuits, cover) = self.receive(child, channel, check)
+            extra, counts, finished, (lessons, pursuits, cover, finishes) = self.receive(child, channel, check)
             self.lessons.extend(lessons)
             self.pursuits.extend(pursuits)
             self.cover.extend(cover)
+            self.finishes.extend(finishes)
             self.finished_at = max(self.finished_at, finished)
             batches.append(shard.view(horizon) if extra is None else extra)
             stats.update(counts)

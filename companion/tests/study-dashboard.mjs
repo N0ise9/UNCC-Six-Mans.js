@@ -157,6 +157,14 @@ function fixture(before, after, fastRevision) {
               units: 128, varying: 126, changed: { trunk: true, context: false, actor: true, value: true, future: true } } }),
             ...(revision === 17 && { positioning: { reads: 130, redirects: 9, conceded: 21, retried: 12,
               rescued: 5, early: 3, frames: 69, used: 123 } }),
+            ...(revision === 17 && { attackPlay: { verified: 64, used: 297, rows: [
+              { size: 1, plays: 10, replays: 3, generated: 7, controlled: 1, advanced: 2, received: 0, shots: 4, goals: 1 },
+              { size: 2, plays: 20, replays: 4, generated: 16, controlled: 6, advanced: 7, received: 3, shots: 8, goals: 3 },
+              { size: 3, plays: 30, replays: 16, generated: 14, controlled: 11, advanced: 12, received: 7, shots: 6, goals: 2 },
+            ] } }),
+            ...(revision === 18 && { attackPlay: { verified: 0, used: 0, rows: [1, 2, 3].map(size => ({
+              size, plays: 0, replays: 0, generated: 0, controlled: 0, advanced: 0, received: 0, shots: 0, goals: 0,
+            })) } }),
             ...(revision === 15 && { pace: {
               pursuit: { cases: 0, attempts: 0, verified: 0, powered: 0, frames: 0, used: 0 },
               refuel: { attempts: 0, student: 0, verified: 0, big: 0, frames: 0, used: 0 } } }),
@@ -783,6 +791,7 @@ async function verify(firstVisit) {
       const qualityCard = title => [...quality.querySelectorAll("article")].find(box =>
         box.querySelector("h3").textContent === title)?.textContent ?? "";
       const attacks = () => qualityCard("Building an attack");
+      const focused = mode => qualityCard("Focused attacks · " + mode);
       const teamwork = () => qualityCard("Teamwork in attack");
       const transfer = mode => qualityCard("Using skills in open play · " + mode);
       const paired = mode => qualityCard("Same drills with and without cues · " + mode);
@@ -801,6 +810,10 @@ async function verify(firstVisit) {
         "Paired comparison uses the wrong mode, generation or denominator");
       check(attacks().includes("Drills2v2Difficulty45%Starts25Sustained carry15Completed pass8Advanced16") &&
         attacks().includes("Shot on target10Scored4Goals per start16%"), "Incorrect 2v2 attack counts or conversion rate");
+      check(focused("2v2").includes("Completed attacks20Replay / generated setups4 / 16") &&
+        focused("2v2").includes("Gained control6 / 2030%Advanced7 / 2035%Pass received3 / 2015%") &&
+        focused("2v2").includes("Created a shot on target8 / 2040%Created a goal3 / 2015%") &&
+        !updated.includes("examples of successful play"), "Focused attacks mixed modes, gameplay examples or isolated drills");
       check(teamwork().includes("Tracked starts18Gained control14Safe pass available11 / 14Created by teammate9 / 11") &&
         teamwork().includes("Tried a pass13Pass completed6 / 13") && !teamwork().includes("Third car") &&
         teamwork().includes("First completed pass2v2Short2Long1Back pass3Wall pass0"), "Team play included older attacks or mixed denominators");
@@ -819,7 +832,10 @@ async function verify(firstVisit) {
         "Another mode’s opponents or passing drills leaked into 1v1");
       check(!attacks().includes("Completed pass") && attacks().includes("Goals per start—") && !teamwork(),
         "Duel with no starts invented a pass or a conversion rate");
+      check(focused("1v1").includes("Created a goal1 / 1010%") && !focused("1v1").includes("Pass received"),
+        "Duel attacks included team passes or another mode's goals");
       change("aiQualityMode", "3");
+      check(focused("3v3").includes("Created a shot on target6 / 3020%"), "Lost the 3v3 shot rate");
       check(paired("3v3").includes("Total30 / 6036 / 6018 / 60"), "3v3 results retained another mode");
       check(teamwork().includes("Safe pass available—Created by teammate—Tried a pass4Pass completed2 / 4") &&
         teamwork().includes("Third car stayed goal-side5"), "One-timers or 3v3 cover lost without settled possession");
@@ -829,6 +845,12 @@ async function verify(firstVisit) {
       const positioning = qualityCard("Team positioning · All modes");
       const network = qualityCard("Network checks · Gen 16");
       const mechanics = () => qualityCard("Mechanics and retries · All modes");
+      const combined = focused("All modes");
+      check(combined.includes("since attack tracking began, through Gen 17. Approval tests are separate.") &&
+        combined.includes("Completed attacks60Replay / generated setups23 / 37") &&
+        combined.includes("Pass received (teams)10 / 5020%Created a shot on target18 / 6030%Created a goal6 / 6010%") &&
+        combined.includes("Across full matches and short situations, Norm accepted 64 examples of successful play") &&
+        combined.includes("297 decisions from them, including repeats"), "Wrong attack totals, pass denominator or training scope");
       check(mechanics().includes("Recovery757 / 1070%Aerial502 / 825%Wall25——") &&
         mechanics().includes("Retries without conceding3 / 5 · 60%") &&
         mechanics().includes("Correction checks12Verified corrections4Training decisions sampled95") &&
@@ -868,6 +890,8 @@ async function verify(firstVisit) {
       await until(() => byId("aiPracticeFocus").textContent.includes("Gameplay — · 0 decisions"), "Empty mix invented a share");
       check(visible("aiQuality") && mechanics().includes("Recovery0——") && mechanics().includes("Retries without conceding—"),
         "Empty schedule dropped training quality or invented a success rate");
+      check(focused("All modes").includes("Completed attacks0") && focused("All modes").includes("Created a goal——"),
+        "Empty gameplay reported an attack conversion rate");
       window.fastRevision = 19;
       await until(() => byId("aiPracticeFocus").textContent.includes("Gameplay 85%"), "Unused retries lost from gameplay");
       check(byId("aiPracticeFocus").textContent.includes("Loss retries 0% · 0 decisions · target 5%") &&
@@ -875,7 +899,7 @@ async function verify(firstVisit) {
       layout();
       window.fastRevision = 20;
       await until(() => !visible("aiPracticeFocus"), "Old report retained the last decision mix");
-      check(!mechanics(), "Old report retained mechanics results");
+      check(!mechanics() && !quality.textContent.includes("Focused attacks"), "Old report retained newer gameplay results");
       auto.click();
       document.querySelector('a[href="#overview"]').click();
       await until(() => visible("overview"), "No return to overview");

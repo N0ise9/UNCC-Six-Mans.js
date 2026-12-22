@@ -177,6 +177,86 @@ class RetentionTests(TestCase):
         self.assertEqual(self.counts["repair_student"], 24)
         self.assertFalse(self.counts["repair_verified"])
 
+    def test_recent_verified_losses_focus_checks_and_rows_then_fade(self):
+        for size in (2, 3):
+            self.r.register(size, 12, self.weights)
+        rng = Random(73)
+        skills = ("recovery", "aerial", "wall")
+        losing = {(2, "recovery"), (3, "recovery"), (3, "wall")}
+        starts = Counter()
+
+        def trial(size, seed, slot, skill, driver, *args, **kwargs):
+            key = size, skill
+            if driver.path is None:
+                starts[key] += 1
+                # Supply two routes everywhere, then keep losing in three cells.
+                return len(self.r.lessons[key]) >= 2 and key not in losing
+            x = np.zeros((24, INPUTS), np.float32)
+            x[:, :2] = size, skills.index(skill)
+            x[:, 2] = 24 * self.counts["repair_compared"] + np.arange(24)
+            driver.path.extend((row, [2, 1, 1, 1, 1, 0, 0, 0]) for row in x)
+            return True
+
+        def checks(n):
+            starts.clear()
+            before = self.counts["repair_compared"]
+            for _ in range(n):
+                self.r.compare(self.student, rng, self.counts, None)
+            self.assertEqual(self.counts["repair_compared"] - before, n)
+            self.assertEqual(sum(starts.values()), n)
+
+        def verify_rows(n):
+            x, y = self.r.sample(n, rng)
+            self.assertEqual(len(np.unique(x[:, 2])), n)
+            self.assertTrue((y[:, 0] == 2).all())
+            self.assertTrue((y[:, 1:] == -1).all())
+            for batch in np.split(x, n // 8):
+                self.assertEqual(Counter(batch[:, 1]), {0: 4, 1: 2, 2: 2})
+            self.assertEqual(Counter((size, skills[int(i)]) for size, i in x[:, :2]), starts)
+
+        with patch("neural_skill_repair.run_skill", trial), patch("neural_skill_repair._coasts", return_value=False):
+            checks(36)
+            checks(240)
+            self.assertEqual(starts, {
+                (1, "recovery"): 24, (2, "recovery"): 48, (3, "recovery"): 48,
+                (1, "aerial"): 20, (2, "aerial"): 20, (3, "aerial"): 20,
+                (1, "wall"): 15, (2, "wall"): 15, (3, "wall"): 30,
+            })
+            verify_rows(240)
+            losing.clear()
+            # Replacing only the 3s driver retires its bonus immediately.
+            self.r.register(2, 12, self.weights)
+            self.r.register(3, 13, self.weights)
+            checks(24)
+            self.assertEqual([starts[size, "wall"] for size in (1, 2, 3)], [2, 2, 2])
+            self.assertEqual([starts[size, "recovery"] for size in (1, 2, 3)], [3, 6, 3])
+            checks(144)
+            checks(72)
+            for size in (1, 2, 3):
+                self.assertEqual([starts[size, skill] for skill in skills], [12, 6, 6])
+            verify_rows(72)
+
+    def test_repeats_and_passive_wins_cannot_earn_extra_turns(self):
+        for size in (2, 3):
+            self.r.register(size, 12, self.weights)
+
+        def trial(size, seed, slot, skill, driver, *args, **kwargs):
+            if driver.path is None:
+                return size == 1
+            driver.path.extend([(np.zeros(INPUTS, np.float32), [2, 1, 1, 1, 1, 0, 0, 0])] * 2)
+            return True
+
+        with patch("neural_skill_repair.run_skill", trial), patch(
+                "neural_skill_repair._coasts", side_effect=lambda size, *args: size == 2):
+            for _ in range(96):
+                self.r.compare(self.student, Random(13), self.counts, None)
+        self.assertEqual(self.counts["repair_verified"], 3)
+        self.assertEqual(self.counts["repair_passive"], 32)
+        for size in (1, 2, 3):
+            self.assertEqual(self.counts[f"repair_{size}_recovery_compared"], 16)
+            self.assertEqual(self.counts[f"repair_{size}_aerial_compared"], 8)
+            self.assertEqual(self.counts[f"repair_{size}_wall_compared"], 8)
+
     def test_verified_uncued_controls_and_idle_counterexamples_in_rocketsim(self):
         for turn, skill, pilot in ((0, "recovery", lambda f: _recover(f.me)),
                                    (1, "aerial", aerial), (3, "wall", wall)):

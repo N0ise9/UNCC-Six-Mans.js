@@ -19,6 +19,7 @@ import neural_competition
 import neural_curriculum
 from neural_choices import Choices
 import neural_drills
+import neural_finishing
 import neural_joint
 import neural_league
 import neural_match_lessons
@@ -53,7 +54,7 @@ from neural_data import _scenes, _snapshot
 from neural_pro_replay import KINDS, SOURCES, extract, ready, remember
 
 
-TRAINING_REVISION = 26
+TRAINING_REVISION = 27
 MECHANICS_REVISION = 13
 # Existing drivers already completed the initial mechanics calibration.
 CALIBRATION_REVISION = 2
@@ -193,7 +194,7 @@ class Trainer:
                 raise ValueError("Invalid neural training checkpoint")
         self.playing = neural_stability.PlayingPolicy(self.agent, saved, self.root)
         self.repairs = Repairs(retention=self.retention)
-        self.lessons = neural_match_lessons.MatchLessons(gameplay=self.gameplay)
+        self.lessons = neural_match_lessons.MatchLessons(gameplay=self.gameplay, finishing=self.retention)
         self.set_rate()
         mechanics_revision(self.counts)
         if self.counts["revision"] != TRAINING_REVISION:
@@ -230,6 +231,7 @@ class Trainer:
                       pace=neural_match_lessons.pace_report(c),
                       focus=dict(self.layout, replayStarts=c["gameplay_replays"], fallbackStarts=c["gameplay_fallback"]),
                       retention=neural_retention.report(c) if self.retention else None,
+                      attackPlay=neural_finishing.report(c) if self.retention else None,
                       positioning={k: c["position_"+k] for k in
                                    ("reads", "redirects", "conceded", "retried", "rescued", "early", "frames", "used")},
                       stability=dict(learningRate=neural_stability.rate(c["generation"]),
@@ -478,6 +480,7 @@ class Trainer:
         levels["match_review"] = True
         levels["gameplay"] = self.gameplay
         levels["retention"] = self.retention
+        levels["finishing"] = self.retention
         levels["sparring"] = self.sparring
         levels["match_temperature"] = neural_stability.MATCH_TEMPERATURE
         self.actor.load_state_dict(self.agent.state_dict())
@@ -549,6 +552,9 @@ class Trainer:
         self.lessons.paths.extend(self.rollouts.lessons)
         self.lessons.pursuit.paths.extend(self.rollouts.pursuits)
         self.lessons.cover.paths.extend(self.rollouts.cover)
+        if self.retention:
+            self.lessons.finishing.extend(self.rollouts.finishes)
+            stats["attack_verified"] += len(self.rollouts.finishes)
         self.set_rate()
         sample = (neural_health.probe(self.agent, self.actor, rollout, self.device)
                   if self.network is None or (gen + 1) % 100 == 0 else None)

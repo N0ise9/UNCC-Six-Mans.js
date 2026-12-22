@@ -14,6 +14,7 @@ class Schedule:
     """
     def __init__(self):
         self.mechanics = self.retries = 0.
+        self.attack = 0.
         self.ticks = Counter()
 
     def choose(self, rng, take_retry):
@@ -29,13 +30,20 @@ class Schedule:
             return skill, None
         return None, None
 
-    def finish(self, ticks, skill, retry):
+    def focus_attack(self):
+        # About half a normal short episode of demand.
+        return self.attack >= 80
+
+    def finish(self, ticks, skill, retry, focused=False):
         self.mechanics += (.30 - bool(skill)) * ticks
         # Unavailable rematches become ordinary gameplay. Cap the debt so a
         # long dry spell cannot turn into a string of only defensive starts.
         self.retries = min(105., self.retries + (.10 - retry) * ticks)
         if skill:
             self.ticks[skill] += ticks
+        elif not retry:
+            # A third of ordinary short play, inside the gameplay share.
+            self.attack += (1 / 3 - focused) * ticks
 
 
 def report(counts):

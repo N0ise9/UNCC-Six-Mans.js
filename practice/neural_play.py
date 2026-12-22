@@ -7,11 +7,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import neural_attack_starts
 import neural_buildup
 import neural_competition
 import neural_contested
 import neural_curriculum
 import neural_drills
+import neural_finishing
 import neural_ground
 import neural_joint
 import neural_league
@@ -381,6 +383,9 @@ class Arena:
         self.budget = neural_retention.Schedule()
         self.retaining = False
         self.attempt = None
+        self.finishing = False
+        self.conversion = self.focus_attack = None
+        self.finishes = []
 
     def reset(self, weights, scenes, opponents, levels, *, pro_cases=(), pro_case=None):
         rng = self.rng
@@ -391,6 +396,8 @@ class Arena:
         self.skill = self.exercise = self.drill = None
         self.retaining = bool(levels.get("retention") and self.lane in ("matches", "situations")
                               and pro_case is None)
+        self.finishing = self.retaining and bool(levels.get("finishing"))
+        self.focus_attack = None
         self.attempt = None
         self.joint = None
         self.pro = None
@@ -445,6 +452,11 @@ class Arena:
             reset_skill(self.sim, self.size, self.team + 2 * self.focal, technique,
                         rng, rng.uniform(.1, 1.), approaches=True)
             self.length = 15 * 5
+        elif self.finishing and self.lane == "situations" and self.budget.focus_attack():
+            self.focus_attack = neural_attack_starts.start(self, scenes, pro_cases, levels)
+            self.buildup = True
+            self.stats["gameplay_replays"] += int(self.focus_attack == "replay")
+            self.length = 15 * rng.randint(9, 16)
         elif levels.get("gameplay") and self.lane == "situations" and pro_case is None:
             # Only take the opening geometry. Every car decides what happens
             # next, with the regular match rules, even on a professional play.
@@ -552,6 +564,7 @@ class Arena:
             if self.sparring.rival is not None or technique or retry:
                 # Exclude special starts and external fixtures from league scores.
                 self.opposition = None
+        self.finishing = self.finishing and not technique and not retry
         self.new_play(self.joint)
         if technique:
             self.attempt = CoreAttempt(technique, self.learners[self.focal].frame, strict=True)
@@ -573,6 +586,7 @@ class Arena:
         self.passing = neural_joint.Pass(joint) if joint else None
         self.attack = (neural_sequences.Attack(self.size)
                        if not joint and self.lane in ("matches", "situations") else None)
+        self.conversion = neural_finishing.Conversion(self.size) if self.finishing else None
         self.first = self.first_target = True
         ours = range(self.team, 2 * self.size, 2)
         self.rival_slots = range(1 - self.team, 2 * self.size, 2)
@@ -783,6 +797,8 @@ class Arena:
         before = [seat.frame for seat in self.learners]
         roles = [seat.role for seat in self.learners]
         teachers = self._targets(before, roles)
+        if self.conversion:
+            self.conversion.remember(self.learners, commands)
         if self.match:
             # Report sampled actions separately from simulated demonstrations.
             # These are decision frames, never extra rewards or drill wins.
@@ -928,6 +944,11 @@ class Arena:
             rewards.append(reward)
         if self.attack is not None:
             self.attack.step(self.ticks, before, after, commands, bool(rival_hits), goal_diff, rewards, threat)
+            if self.conversion:
+                self.conversion.step(self.ticks, before, after, bool(rival_hits), goal_diff,
+                                     self.attack, rewards, self.finishes)
+                if self.focus_attack and done:
+                    self.conversion.record(self.stats, self.focus_attack, self.attack)
             if self.moves:
                 self.moves.step(self.ticks, before, after, commands, roles, bool(rival_hits), goal_diff,
                                 rewards, self.stats, threat)
@@ -1041,4 +1062,4 @@ class Arena:
                 self.stats["retention_attempts"] += 1
                 self.stats["retention_held"] += int(not self.sim.frame(self.slot).scores[1-self.team])
         if done and not self.match:
-            self.budget.finish(self.ticks, trial.skill if trial else None, retry)
+            self.budget.finish(self.ticks, trial.skill if trial else None, retry, bool(self.focus_attack))

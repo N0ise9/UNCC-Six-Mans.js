@@ -1568,7 +1568,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function showQuality(n){
     const panel=$('aiQuality'),grid=list('aiQualityGrid'),summary=$('aiQualitySummary'),q=n?.quality??{};
-    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention;
+    panel.hidden=!n?.quality&&!n?.sparring&&!n?.pace&&!n?.positioning&&!n?.network&&!n?.retention&&!n?.attackPlay;
     summary.textContent='';
     if(panel.hidden)return;
     const size=Number($('aiQualityMode').value),scope=size?format(size):'All modes';
@@ -1580,6 +1580,22 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(box);
       return box;
     };
+    if(n.attackPlay){
+      const {rows,verified,used}=n.attackPlay,attacks=selected(rows),box=card('Focused attacks · '+scope);
+      const total=key=>sum(attacks,r=>r[key]),plays=total('plays');
+      const teamPlays=sum(attacks,r=>r.size>1?r.plays:0);
+      const outcome=(label,key,trials=plays)=>[label,trials?pair(total(key),trials):'—',drillRate(total(key),trials)];
+      box.append(el('small','Gameplay totals since attack tracking began, through Gen '+fmt(n.generation)+'. Approval tests are separate.'),
+        aiRow('Completed attacks',fmt(plays)),aiRow('Replay / generated setups',pair(total('replays'),total('generated'))));
+      aiTable(box,['Outcome','Plays','Rate'],[
+        outcome('Gained control','controlled'),outcome('Advanced','advanced'),
+        ...(size===1?[]:[outcome(size?'Pass received':'Pass received (teams)','received',teamPlays)]),
+        outcome('Created a shot on target','shots'),outcome('Created a goal','goals')
+      ]);
+      box.append(el('small','A play can count toward several outcomes, once each.'));
+      if(!size)box.append(el('small','Across full matches and short situations, Norm accepted '+
+        fmt(verified)+' examples of successful play and trained on '+fmt(used)+' decisions from them, including repeats.'));
+    }
     if(!size&&n.retention){
       const r=n.retention,box=card('Mechanics and retries · All modes');
       aiTable(box,['Skill','Decisions','Solved','Rate'],r.skills.map(s=>[skillNames[s.name],fmt(s.decisions),

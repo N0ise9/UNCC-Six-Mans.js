@@ -708,6 +708,32 @@ test("gameplay mix keeps team decisions separate from uncued attempts and approv
     assert.equal(sample({ ...stats, skills: [{ ...skills[0], ...bad }, ...skills.slice(1)] }), undefined);
 });
 
+test("focused attacks report completed plays separately from examples collected across gameplay", (t) => {
+  const { root, folder, write } = setup(t);
+  fs.mkdirSync(path.join(folder, "neural"));
+  function sample(attackPlay) {
+    write("neural/status.json", { version: 1, pid: 37, ...neuralReport, attackPlay });
+    const result = practiceReader(root, () => true)().neural;
+    assert.deepEqual(result.assessment, neuralReport.assessment);
+    return result.attackPlay;
+  }
+  const rows = [1, 2, 3].map(size => ({ size, plays: 10, replays: 6, generated: 4, controlled: 2,
+    advanced: 3, received: size === 1 ? 0 : 4, shots: 5, goals: 2 }));
+  const stats = { rows, verified: 41, used: 197 };
+  assert.deepEqual(sample({ ...stats, paths: ["private"], rows: rows.map(r => ({ ...r, seed: 1 })).reverse() }), stats);
+  const empty = { rows: rows.map(({ size }) => ({ size, plays: 0, replays: 0, generated: 0,
+    controlled: 0, advanced: 0, received: 0, shots: 0, goals: 0 })), verified: 1, used: 0 };
+  assert.deepEqual(sample(empty), empty);
+  for (const bad of [undefined, null, [stats]]) assert.equal(sample(bad), undefined);
+  for (const bad of [{ rows: null }, { rows: rows.slice(1) }, { rows: [...rows, rows[1]] },
+    { verified: -1 }, { used: 1.5 }, { used: undefined }]) assert.equal(sample({ ...stats, ...bad }), undefined);
+  for (const bad of [{ size: 4 }, { size: 2 }, { plays: -1 }, { replays: 5 }, { generated: 5 },
+    { received: 1 }, { controlled: 11 }, { advanced: 11 }, { advanced: "3" }, { shots: 11 }, { goals: 6 },
+    { plays: Number.MAX_SAFE_INTEGER, replays: Number.MAX_SAFE_INTEGER, generated: 0 }])
+    assert.equal(sample({ ...stats, rows: [{ ...rows[0], ...bad }, ...rows.slice(1)] }), undefined);
+  assert.equal(sample({ ...stats, rows: [rows[0], { ...rows[1], received: 11 }, rows[2]] }), undefined);
+});
+
 test("team positioning separates challenge guidance from verified defensive retries", (t) => {
   const { root, folder, write } = setup(t);
   fs.mkdirSync(path.join(folder, "neural"));

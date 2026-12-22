@@ -1,5 +1,5 @@
 """Rehearse specific lost skills using wins by the approved driver for this mode."""
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from itertools import islice, zip_longest
 from random import Random
 
@@ -16,6 +16,8 @@ from simulation import Simulation
 
 SKILLS = ("ground", "recovery", "wall")
 RETENTION = ("recovery", "aerial", "recovery", "wall")
+RECENT_CHECKS = 8
+FOCUS_MINIMUM = 3
 
 
 def _rounds(paths, rng):
@@ -29,16 +31,29 @@ def _rounds(paths, rng):
                 yield x[i], y[i]
 
 
-def _retained_rounds(lessons, rng):
+def _size_round(sizes, skill, recent):
+    """One turn per mode, plus at most one for repeated verified losses."""
+    return list(sizes) + [size for size in sizes if sum(recent[size, skill]) >= FOCUS_MINIMUM]
+
+
+def _turns(decks, order):
+    """Repeated turns share one iterator, never repeating a decision."""
+    for group in zip_longest(*(decks.get(key, ()) for key in order)):
+        yield from (row for row in group if row is not None)
+
+
+def _retained_rounds(lessons, recent, rng):
     """Reserve turns for scarce skills. Redistribute only exhausted turns."""
     groups = {}
-    for (_, skill), bank in lessons.items():
+    for (size, skill), bank in lessons.items():
         if bank:
-            groups.setdefault(skill, []).extend(bank.values())
-    decks = {skill: _rounds(paths, rng) for skill, paths in groups.items()}
-    # The two recovery turns advance the same iterator, never the same row.
-    for group in zip_longest(*(decks.get(skill, ()) for skill in RETENTION)):
-        yield from (row for row in group if row is not None)
+            groups.setdefault(skill, {})[size] = _rounds(list(bank.values()), rng)
+    decks = {}
+    for skill, modes in groups.items():
+        sizes = _size_round(modes, skill, recent)
+        rng.shuffle(sizes)
+        decks[skill] = _turns(modes, sizes)
+    return _turns(decks, RETENTION)
 
 
 def _target(frame, command, *, retention=None):
@@ -123,6 +138,8 @@ class Repairs:
         self.actor = None
         self.retention = retention
         self.turn = 0
+        self.recent = {}
+        self.rotations = {}
 
     def register(self, size, generation, weights):
         """Called with a validated per-mode state from approved_checkpoint."""
@@ -133,8 +150,11 @@ class Repairs:
         teacher = Agent().eval()
         teacher.load_state_dict(weights)
         self.teachers[size] = generation, teacher
+        self.rotations.clear()
         for skill in dict.fromkeys(RETENTION) if self.retention else SKILLS:
             self.lessons[size, skill] = OrderedDict()
+            if self.retention:
+                self.recent[size, skill] = deque(maxlen=RECENT_CHECKS)
 
     @torch.inference_mode()
     def compare(self, actor, rng, counts, check):
@@ -144,9 +164,11 @@ class Repairs:
         # This CPU copy is refreshed in place before each generation.
         self.actor = actor
         if self.retention:
-            cycle, index = divmod(self.turn, len(self.teachers))
-            size = tuple(self.teachers)[index]
+            cycle = self.turn // len(self.teachers)
             skill = RETENTION[cycle % len(RETENTION)]
+            if not self.rotations.get(skill):
+                self.rotations[skill] = deque(_size_round(self.teachers, skill, self.recent))
+            size = self.rotations[skill].popleft()
             self.turn += 1
         else:
             size = rng.choice(tuple(self.teachers))
@@ -161,26 +183,25 @@ class Repairs:
             return run_skill(size, seed, slot, skill, player, ScriptedTeam(style),
                              stop=check, difficulty=level, strict=True)
 
-        def count(kind):
-            counts["repair_" + kind] += 1
-            counts[f"repair_{size}_{skill}_{kind}"] += 1
+        def finish(result=None):
+            if self.retention:
+                self.recent[size, skill].append(result == "verified")
+            for kind in ("compared", result) if result else ("compared",):
+                counts["repair_" + kind] += 1
+                counts[f"repair_{size}_{skill}_{kind}"] += 1
 
         if attempt(_Driver(actor, slot)):
-            count("compared")
-            count("student")
-            return
+            return finish("student")
         driver = _Driver(self.teachers[size][1], slot, record=True,
                          retention=skill if self.retention else None)
         success = attempt(driver)
         # A single pulse followed by coasting cannot supply a lesson.
         passive = self.retention and success and (
             len(driver.path) < 2 or _coasts(size, seed, slot, skill, level, style, check))
-        count("compared")
         if passive:
-            count("passive")
-            return
+            return finish("passive")
         if not success or not driver.path:
-            return
+            return finish()
         # Don't reward passive repetitions of controls the learner already
         # chooses. Re-evaluate it on the teacher's trajectory, even if their
         # positions diverged after the first decision.
@@ -193,8 +214,9 @@ class Repairs:
             bank[seed] = x[changed], y[changed]
             if len(bank) > 32:
                 bank.popitem(last=False)
-            count("verified")
             counts["repair_frames"] += int(changed.sum())
+            return finish("verified")
+        finish()
 
     @torch.inference_mode()
     def sample(self, n, rng):
@@ -202,7 +224,7 @@ class Repairs:
         paths = [path for bank in self.lessons.values() for path in bank.values()]
         if n <= 0 or len(paths) < 8 or sum(len(x) for x, _ in paths) < 48:
             return None
-        rows = _retained_rounds(self.lessons, rng) if self.retention else _rounds(paths, rng)
+        rows = _retained_rounds(self.lessons, self.recent, rng) if self.retention else _rounds(paths, rng)
         x, y = map(np.stack, zip(*islice(rows, n)))
         # Stop imitating solved controls. Revisit them only if they regress.
         # Mask empty rows so CUDA can reuse the graph even as the bank grows.

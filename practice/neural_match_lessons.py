@@ -7,6 +7,7 @@ import torch
 from neural_air_execution import play
 from neural_air_lessons import AirLessons, HEIGHTS, encode_flight
 from neural_features import INPUTS
+from neural_finishing import Examples as FinishingExamples
 from neural_ground_lessons import GroundLessons
 from neural_high_air import HighAir
 from neural_model import NeuralTeam
@@ -16,8 +17,9 @@ from neural_save_lessons import SaveLessons
 
 
 class MatchLessons:
-    def __init__(self, *, gameplay=False):
+    def __init__(self, *, gameplay=False, finishing=False):
         self.gameplay = gameplay
+        self.finishing = FinishingExamples() if finishing else None
         self.air = AirLessons()
         self.loft = HighAir()
         self.retained = deque(maxlen=96)
@@ -92,9 +94,12 @@ class MatchLessons:
 
     def sample(self, batches, rng, actor):
         if self.gameplay:
-            return (("pursuit", 4, self.pursuit.sample(4 * batches, rng)),
-                    ("position", 6, self.cover.sample(6 * batches, rng)),
-                    ("branch", 4, self.branches(4 * batches, rng, actor)))
+            sources = (("pursuit", 4, self.pursuit.sample(4 * batches, rng)),
+                       ("position", 6, self.cover.sample(6 * batches, rng)),
+                       ("branch", 4, self.branches(4 * batches, rng, actor)))
+            if self.finishing is not None:
+                sources += (("attack", 6, self.finishing.sample(6 * batches, rng, actor)),)
+            return sources
         keep = self.rehearsal(4 * batches, rng)
         # A faster return is only useful if we still defend. Pair new
         # approach labels with the learner's successful low saves.
