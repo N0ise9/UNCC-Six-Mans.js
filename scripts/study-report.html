@@ -2784,8 +2784,10 @@ footer{margin:20px 3px;max-width:1030px}
       test.append(box);
     }
   }
+  // Blue attacks along +Y (screen right). RocketSim +X is Blue's left
+  // (screen up), so increasing yaw turns clockwise on the canvas.
+  const overheadHeading=yaw=>yaw-Math.PI/2;
   // A fixed camera for the entire run keeps the distance to the target visible.
-  // Use the recorded RocketSim coordinates, with +Y right and +X down.
   function driveCamera({frames,target,initialTarget,targets},radius){
     const canvas=$('driveField'),c=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
     const xs=[target[0],...frames.map(f=>f[0])],ys=[target[1],...frames.map(f=>f[1])];
@@ -2793,7 +2795,7 @@ footer{margin:20px 3px;max-width:1030px}
     for(const [,x,y] of targets??[]){xs.push(x);ys.push(y);}
     const left=Math.min(...ys),top=Math.min(...xs),width=Math.max(...ys)-left,height=Math.max(...xs)-top;
     const scale=Math.min(w/(width+800),h/(height+800),.37);
-    const x=y=>w/2+(y-left-width/2)*scale,y=x=>h/2+(x-top-height/2)*scale;
+    const x=y=>w/2+(y-left-width/2)*scale,y=x=>h/2+(top+height/2-x)*scale;
     const circle=(cx,cy,r,color,fill)=>{
       c.beginPath();c.arc(cx,cy,r,0,Math.PI*2);c.strokeStyle=color;c.lineWidth=4;c.stroke();
       if(fill){c.fillStyle=fill;c.fill();}
@@ -2801,7 +2803,7 @@ footer{margin:20px 3px;max-width:1030px}
     return (index,goal)=>{
       c.clearRect(0,0,w,h);
       c.save();
-      c.beginPath();c.roundRect(x(-5120),y(-4096),10240*scale,8192*scale,800*scale);
+      c.beginPath();c.roundRect(x(-5120),y(4096),10240*scale,8192*scale,800*scale);
       c.strokeStyle='#476270';c.lineWidth=4;c.stroke();c.clip();
       c.fillStyle='#112432';c.fillRect(0,0,w,h);
       c.beginPath();
@@ -2819,7 +2821,7 @@ footer{margin:20px 3px;max-width:1030px}
       c.strokeStyle=mint;c.lineWidth=6;c.stroke();
       circle(x(frames[0][1]),y(frames[0][0]),10,mint,'#0c1822');
       const [px,py,yaw]=frames[index];
-      c.save();c.translate(x(py),y(px));c.rotate(Math.PI/2-yaw);
+      c.save();c.translate(x(py),y(px));c.rotate(overheadHeading(yaw));
       const marker=Math.min(1,Math.max(.42,radius*scale/28));
       c.scale(marker,marker);
       c.beginPath();c.moveTo(29,0);c.lineTo(-22,18);c.lineTo(-15,0);c.lineTo(-22,-18);c.closePath();
@@ -2831,7 +2833,7 @@ footer{margin:20px 3px;max-width:1030px}
         const cx=tx<w/2?w-130:130,cy=ty<h/2?h-130:130;
         circle(cx,cy,116,'#476270','#091722');
         circle(cx,cy,73,amber,'#ffbb7615');circle(cx,cy,4,amber,amber);
-        circle(cx+(py-goal[1])*73/radius,cy+(px-goal[0])*73/radius,11,'#0c1822',mint);
+        circle(cx+(py-goal[1])*73/radius,cy+(goal[0]-px)*73/radius,11,'#0c1822',mint);
       }
     };
   }
@@ -2896,7 +2898,7 @@ footer{margin:20px 3px;max-width:1030px}
     const points=frames.flatMap(f=>[f[0],f[1]]);
     const span=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
     const axis=side&&span(0)>span(1)?0:1;
-    const hor=p=>p[axis],ver=side?p=>-p[2]:p=>p[0];
+    const hor=p=>p[axis],ver=side?p=>-p[2]:p=>-p[0];
     const xs=points.map(hor),ys=points.map(ver);
     if(side)ys.push(0);
     const mid=a=>(Math.max(...a)+Math.min(...a))/2;
@@ -2975,7 +2977,7 @@ footer{margin:20px 3px;max-width:1030px}
       if(p[8])dot(ctx,u,v,22*factor,null,tint,2);
       ctx.save();ctx.translate(u,v);ctx.scale(factor,factor);
       const forward=axis?Math.sin(p[3]):Math.cos(p[3]);
-      ctx.rotate(side?Math.atan2(-Math.sin(p[4]),forward*Math.cos(p[4])):Math.PI/2-p[3]);
+      ctx.rotate(side?Math.atan2(-Math.sin(p[4]),forward*Math.cos(p[4])):overheadHeading(p[3]));
       if(main&&control[6]){
         ctx.fillStyle='#ffc569';ctx.beginPath();ctx.moveTo(-11,-5);ctx.lineTo(-35,0);ctx.lineTo(-11,5);ctx.fill();
         line(ctx,-12,0,-24,0,'#fff9cd',3);
@@ -3901,7 +3903,7 @@ footer{margin:20px 3px;max-width:1030px}
   // attacks +Y, so the horizontal axis is shared by the field and height strip.
   function paintWatchField(frames,index){
     const canvas=$('watchField'),c=canvas.getContext('2d'),frame=frames[index];
-    const x=p=>600+p[1]/10,top=p=>430+p[0]/10,side=p=>1100-p[2]/10;
+    const x=p=>600+p[1]/10,top=p=>430-p[0]/10,side=p=>1100-p[2]/10;
     const blue='#83c8ff',orange='#ffbb76',mint='#7be8c1',ink='#0b151e',white='#fff';
     function circle(cx,cy,r,fill,line,width=4){
       c.beginPath();c.arc(cx,cy,r,0,Math.PI*2);
@@ -3943,7 +3945,7 @@ footer{margin:20px 3px;max-width:1030px}
         if(frames[i].cars[slot].touched){circle(cx,cy,46,null,white,6);break;}
       }
       c.save();
-      c.translate(cx,cy);c.rotate(Math.PI/2-car.r[1]);
+      c.translate(cx,cy);c.rotate(overheadHeading(car.r[1]));
       c.beginPath();c.moveTo(39,0);c.lineTo(-24,24);c.lineTo(-14,0);c.lineTo(-24,-24);c.closePath();
       c.fillStyle=color;c.fill();c.strokeStyle=ink;c.lineWidth=5;c.stroke();c.restore();
       circle(cx,side(car.p),slot===0?17:13,color,ink);

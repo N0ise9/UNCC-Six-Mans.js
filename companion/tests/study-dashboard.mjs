@@ -451,7 +451,7 @@ async function verify(firstVisit, skills) {
       history: [0, 25, 41, 59].map((passed, generation) => ({ generation, passed, total: 60 })),
       exams: [success, score(20,20,17)], // 95% overall, but facing away fell below 90%.
       trace: { passed: true, initialTarget: [0,750], retargetFrame: 1, target: [30,1800], frames: [
-        [0,0,1,1,.1,800],[20,900,1,0,0,650],...Array(16).fill([30,1770,1,0,0,0]),
+        [0,0,Math.PI/2,1,0,800],[20,900,Math.PI/2-.2,0,-.5,650],...Array(16).fill([30,1770,1,0,0,0]),
       ] },
     });
     window.fastRevision++;
@@ -470,13 +470,30 @@ async function verify(firstVisit, skills) {
       byId("driveResourceNote").textContent.includes("90 MiB") && byId("driveResourceNote").textContent.includes("Pool restarts 2"),
       "Exam lost worker participation or mixed up private memory");
     layout();
+    // Both overhead cameras draw Norm last. Sample the car's actual screen
+    // transform when scrubbing so a mirrored map can't pass on labels alone.
+    function overheadPose(canvas, slider, frame) {
+      const ctx = canvas.getContext("2d"), rotate = ctx.rotate;
+      let pose;
+      ctx.rotate = function(angle) {
+        rotate.call(this, angle);
+        pose = this.getTransform();
+      };
+      try {
+        slider.value = String(frame);
+        slider.dispatchEvent(new Event("input"));
+      } finally {
+        delete ctx.rotate;
+      }
+      return pose;
+    }
     const seek = byId("driveSeek"), field = byId("driveField").toDataURL();
-    seek.value = "0";
-    seek.dispatchEvent(new Event("input"));
+    const straight = overheadPose(byId("driveField"), seek, 0);
     check(field !== byId("driveField").toDataURL() && byId("driveReadout").textContent.includes("800 uu/s") &&
       byId("driveReadout").textContent.includes("750 uu"), "Seeking lost the initial target or car state");
-    seek.value = "1";
-    seek.dispatchEvent(new Event("input"));
+    const left = overheadPose(byId("driveField"), seek, 1);
+    check(left.e > straight.e && left.f < straight.f && left.b < 0 && byId("driveReadout").textContent.includes("50% L"),
+      "Driving left must bend up when facing screen right");
     check(byId("driveReadout").textContent.includes("900 uu"), "A changed target did not update the replay");
     seek.value = "0";
     seek.dispatchEvent(new Event("input"));
@@ -797,7 +814,7 @@ async function verify(firstVisit, skills) {
       failed: passed ? [] : ["precision"], radius: 2, error: passed ? .083 : 3.21,
       frames: [0,1,2,3].map(i => [
         [0, 200+i*40, 95+i*15],
-        [45, -750+i*300, 17, 1.5, 0, 0, 1200, 78-i, Number(i===3), 0],
+        [45-i*20, -750+i*300, 17, Math.PI/2+i*.1, 0, 0, 1200, 78-i, Number(i===3), 0],
         [200, 800-i*70, 17, -1.5, 0, 0, 800, 54, 0, 0],
         [850, -2000, 17, 1.25, 0, 0, 0, 22, 0, 0],
         [0, 2200, 17, -1.2, 0, 0, 0, 45, 0, 0],
@@ -837,13 +854,18 @@ async function verify(firstVisit, skills) {
     check(slider.value === slider.max && byId("clipActions").querySelector(".touch") &&
       byId("clipPlay").textContent === "Replay" && byId("clipCursor").style.left === "100%",
       "First contact did not pause at the corresponding speed and control sample");
-    slider.value = "1";
-    slider.dispatchEvent(new Event("input"));
+    function checkRightTurn() {
+      const start = overheadPose(canvas, slider, 0), right = overheadPose(canvas, slider, 1);
+      check(right.e > start.e && right.f > start.f && right.b > 0 && byId("clipReadout").textContent.includes("25% R"),
+        "Practice right turn must bend down when facing screen right");
+    }
+    checkRightTurn();
     check(byId("clipPlay").textContent === "Play" && byId("clipResult").textContent.includes("precision") &&
       byId("clipReadout").textContent.includes("25% R") && byId("clipActions").querySelectorAll(".held").length === 2 &&
       byId("mechanicSource").textContent.includes("Gen 18"), "Failed attempt, controls or timeline were lost");
     const close = canvas.toDataURL();
     byId("clipField").click();
+    checkRightTurn();
     const fieldView = canvas.toDataURL();
     byId("clipSide").click();
     check(fieldView !== close && canvas.toDataURL() !== fieldView && byId("clipSide").ariaPressed === "true",
