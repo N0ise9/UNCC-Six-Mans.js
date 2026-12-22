@@ -10,8 +10,11 @@ FLICKS = ("flick", "flick_45", "flick_90", "delayed_flick")
 SLIDE_HOLD = .12
 SLIDE_SPEED = 600.
 SLIDE_YAW = .6
-SLIDE_LATERAL = 100.
-SLIDE_ROTATION = .35
+SLIDE_LATERAL = 250.
+SLIDE_ANGLE = 15
+SLIDE_SINE = sin(SLIDE_ANGLE * pi / 180)
+SLIDE_WIDTH = 350.
+SLIDE_DEPTH = 600.
 SLIDE_GRIP = .05
 SKILLS = ("control", "ground_dribble", "pacing", "speed", "boost", "pathing",
           "direction", "placement", "save", "car_control", *FLICKS, "powerslide")
@@ -117,7 +120,7 @@ def reset(sim, size, slot, skill, rng, level):
         # Start on the other side of the shot line from the intercept.
         offset = (target - x) * .7 - side * u(490, 665 - 45 * level)
     elif skill in ("powerslide", "car_control"):
-        gap, speed = 1050 + 620 * level, 1200
+        gap, speed = 1050 + 620 * level, u(1100, 1300) if skill == "powerslide" else 1200
         angle = d * side * ((1.94 if skill == "powerslide" else .87) + .55 * level)
         vx = -side * u(0, 300) * level
 
@@ -157,7 +160,7 @@ def _track(frame, lead=.35):
     return int(error > .06) - int(error < -.06)
 
 
-def _controlled_turn(frame, variant=0):
+def _controlled_turn(frame, variant=0, *, slide=False):
     """Aim through a rolling ball and unwind the wheel before the first touch."""
     car = frame.me
     dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
@@ -167,8 +170,22 @@ def _controlled_turn(frame, variant=0):
     closing = max(650., min(2300., speed + 300.) - (vx*dx + vy*dy) / gap)
     # Aim for the last decision before contact. The car and ball centers
     # are still separated at impact, and a full steering pulse lasts 1/15 s.
-    offset, damping, dead, release = ((198., .056, .03, 245.), (175., .065, .02, 260.),
-                                      (220., .05, .04, 235.))[variant]
+    offset, damping, dead, release = (185., .032, .026, 240.) if slide else (
+        (198., .056, .03, 245.), (175., .065, .02, 260.), (220., .05, .04, 235.))[variant]
+    if slide and gap < 580. and speed > 1300.:
+        # At speed a single decision can span a car length. Project the
+        # last pre-contact frame, allowing for acceleration into the hit.
+        reach = 148. + (speed + 60. - (vx*dx + vy*dy)/gap) / 15
+        for steps, damp, band in ((1, .032, .023), (2, .065, .055)):
+            x = dx + steps*(vx - car.vel[0])/15
+            y = dy + steps*(vy - car.vel[1])/15
+            projected = hypot(x, y)
+            if steps == 1 and projected <= 144.:
+                return Controls(throttle=1.)
+            if 144. + (steps-1)*6 < projected < reach + (steps-1)*10:
+                error = atan2(y, x) - car.yaw
+                turn = atan2(sin(error), cos(error)) - damp * car.angular[2]
+                return Controls(throttle=1., steer=int(turn > band) - int(turn < -band))
     lead = max(0., gap - offset) / closing
     bearing = atan2(dy + vy*lead, dx + vx*lead) - car.yaw
     angle = atan2(sin(bearing), cos(bearing))
@@ -262,12 +279,15 @@ def demonstration(name, frame0, rng, *, variant=0):
                         and .07 < frame.time < .45 and car.boost > 25)
                 return Controls(throttle=1., steer=steer, boost=burn)
             if name == "powerslide":
-                # Initiate the slide, regain grip and steer through the exit
-                # toward the moving ball instead of coasting on a fixed arc.
-                if frame.time < .1:
-                    return Controls(throttle=-1., steer=1 if bearing > 0 else -1, handbrake=True)
-                return Controls(throttle=1., steer=_controlled_turn(frame).steer,
-                                boost=abs(bearing) < (1.15, .65, 1.4)[variant % 3])
+                # Scrub some speed before breaking rear traction. Release the
+                # handbrake as the nose swings ahead of the travel direction.
+                tick = round(frame.time * 15)
+                shorter = variant % 3 == 2
+                if tick < (4 if shorter else 5):
+                    return Controls(throttle=-1. if tick < 2 else 1., steer=1 if bearing > 0 else -1,
+                                    handbrake=tick >= 1)
+                return Controls(throttle=1., steer=_controlled_turn(frame, slide=True).steer,
+                                boost=tick >= (6, 8, 7)[variant % 3] and abs(bearing) < (1.4 if shorter else 1.85))
             # Short approaches can run out of space to reach supersonic.
             # Use a forward dodge while there is room for the second jump.
             if (lift is None and hypot(dx, dy) < (800 if variant == 1 else 900)
@@ -372,6 +392,8 @@ class _Ground:
         self.paid = self.used = self.path = self.held = self.slide = 0.
         self.pivot = None
         self.skid_time = 0.
+        self.compact = True
+        self.drifted = self.redirected = False
         self.slid = self.released_slide = False
         self.closed = self.contact = self.loaded = self.saving = False
         self.driving = 0.
@@ -622,9 +644,16 @@ class _Ground:
             self.released_slide = (not (command.handbrake or loaded) and car.grounded
                                    and (self.released_slide or not frame.touched))
             return
+        # Measure the whole approach in the original travel direction. A
+        # delayed handbrake cannot erase a wide arc already driven.
+        start = self.start.me
+        dx, dy = car.pos[0] - start.pos[0], car.pos[1] - start.pos[1]
+        c, s = cos(start.yaw), sin(start.yaw)
+        self.compact &= (abs(dx*c + dy*s) <= SLIDE_DEPTH and abs(dy*c - dx*s) <= SLIDE_WIDTH)
         # Neither the impact nor a jump can supply the required yaw or slip.
         if frame.touched or not (old.grounded and car.grounded) or not loaded:
             self.slide = self.skid_time = 0.
+            self.drifted = False
             self.pivot = None
             return
         dt = frame.time - before.time
@@ -636,6 +665,7 @@ class _Ground:
                 if _aligned(old, before.ball) >= .10:
                     return
                 self.pivot = old.yaw
+                self.entry_velocity = old.vel[:2]
                 self.slide_sign = 1 if dy*cos(old.yaw) - dx*sin(old.yaw) > 0 else -1
             if (not command.handbrake or command.steer*self.slide_sign <= 0
                     or hypot(*old.vel[:2]) <= SLIDE_SPEED or car.angular[2]*self.slide_sign <= SLIDE_YAW):
@@ -645,11 +675,24 @@ class _Ground:
             self.slide += dt
         # Grip returns gradually in RocketSim. A quick handbrake turn can
         # reach peak sideslip AFTER button release while the brake is loaded.
-        lateral = car.vel[0]*sin(car.yaw) - car.vel[1]*cos(car.yaw)
-        self.skid_time = self.skid_time + dt if lateral*self.slide_sign >= SLIDE_LATERAL else 0.
-        turn = car.yaw - self.pivot
-        self.slid = (self.slide >= SLIDE_HOLD and self.skid_time >= SLIDE_HOLD and
-                     self.slide_sign * atan2(sin(turn), cos(turn)) >= SLIDE_ROTATION)
+        vx, vy = car.vel[:2]
+        lateral = (vx*sin(car.yaw) - vy*cos(car.yaw)) * self.slide_sign
+        slipping = lateral >= max(SLIDE_LATERAL, hypot(vx, vy)*SLIDE_SINE)
+        self.skid_time = self.skid_time + dt if slipping else 0.
+        # The strongest skid precedes the direction change. Both must occur
+        # in one loss of grip, before the tires can drive a normal turn.
+        self.drifted |= self.slide >= SLIDE_HOLD and self.skid_time >= SLIDE_HOLD
+        if not self.drifted:
+            return
+        ex, ey = self.entry_velocity
+        # A nonpositive dot product means travel has turned at least 90°.
+        # Require substantial motion in the intended direction, not a stop,
+        # a reverse or a spin with the nose pointing at the ball.
+        self.redirected = (vx*c + vy*s <= 0 and vx*ex + vy*ey <= 0
+                           and (vy*c - vx*s)*self.slide_sign >= SLIDE_SPEED
+                           and (vy*ex - vx*ey)*self.slide_sign > 0
+                           and cos(car.yaw-self.pivot) <= 0)
+        self.slid = self.redirected and self.compact
 
     def _turn(self, before, frame, command, progress):
         car = frame.me

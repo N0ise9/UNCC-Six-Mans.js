@@ -472,12 +472,13 @@ async function verify(firstVisit, skills) {
     layout();
     // Both overhead cameras draw Norm last. Sample the car's actual screen
     // transform when scrubbing so a mirrored map can't pass on labels alone.
-    function overheadPose(canvas, slider, frame) {
+    function overheadPose(canvas, slider, frame, poses) {
       const ctx = canvas.getContext("2d"), rotate = ctx.rotate;
       let pose;
       ctx.rotate = function(angle) {
         rotate.call(this, angle);
         pose = this.getTransform();
+        poses?.push(pose);
       };
       try {
         slider.value = String(frame);
@@ -958,6 +959,38 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => !visible("lastExamNote"), "Prior mastery exam still visible in a new attempt");
     check(!byId("driveExamRows").innerText.includes("59 / 60"), "Prior exam counted for a new generation");
+    check(!visible("clipDirections") && !visible("clipHandbrake") && byId("clipActions").textContent.includes("Slide"),
+      "Powerslide indicators leaked into Car control");
+    // The car points down but moves right across the two surrounding samples.
+    // One-sided differences would incorrectly point diagonally.
+    const slide = replay(true,20);
+    slide.skill = suite.active = "powerslide";
+    const turn = [[0,0],[-60,60],[0,120],[0,200]];
+    slide.frames.forEach((row,i) => {
+      row[1].splice(0, 4, ...turn[i], 17, Math.PI);
+      row.at(-1)[7] = Number(i===1);
+    });
+    Object.assign(window.lesson, { skill: lessons.find(l => l.id === slide.skill).name, replays: [slide] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("clipHandbrake"), "Missing Powerslide input legend");
+    check(!visible("clipDirections"), "Side view showed a top-down angle");
+    byId("clipClose").click();
+    const poses = [];
+    overheadPose(canvas, slider, 1, poses);
+    check(visible("clipDirections") && byId("clipDirections").textContent.includes("estimated") &&
+      byId("clipSeparation").textContent === "90° apart" && poses.at(-2).a > 1 && poses.at(-1).b > 1 &&
+      byId("clipActions").querySelector('[aria-label="Handbrake active"]'),
+      "Powerslide mixed up the handbrake, facing and estimated direction of travel");
+    const motion = byId("clipMotion").getContext("2d");
+    check(motion.getImageData(1,1,1,1).data[2] === 255 && motion.getImageData(600,1,1,1).data[2] !== 255,
+      "Handbrake was not shown on the interval leading to its sample");
+    byId("clipField").click();
+    check(byId("clipSeparation").textContent === "90° apart", "Field camera lost the slip angle");
+    overheadPose(canvas, slider, 2);
+    check(byId("clipSeparation").textContent === "—" && byId("clipActions").querySelector('[aria-label="Handbrake inactive"]'),
+      "Powerslide estimated motion across an impact or retained a released input");
+    layout();
     // Regression for a perfect Speed development test followed by a failed
     // short sprint retest. The time budget and approach speed are independent.
     const speed = lessons.find(s => s.id === "speed");

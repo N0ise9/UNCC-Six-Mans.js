@@ -164,9 +164,15 @@ def _ground(check, skill, task, before, after, command, first, success):
             check(f"Hold handbrake and steer toward the ball for ≥ {neural_ground.SLIDE_HOLD} s "
                   f"above {neural_ground.SLIDE_SPEED:g} uu/s with yaw speed > {neural_ground.SLIDE_YAW} rad/s",
                   held, "No continuous handbrake turn at the required speed")
-            check(f"Slide sideways at ≥ {neural_ground.SLIDE_LATERAL:g} uu/s for ≥ {neural_ground.SLIDE_HOLD} s "
-                  f"and turn ≥ {neural_ground.SLIDE_ROTATION} rad while grip is reduced",
-                  task.slid if held else None, "Insufficient sustained sideways motion or rotation during the slide")
+            check(f"Slide sideways at ≥ {neural_ground.SLIDE_LATERAL:g} uu/s with ≥ {neural_ground.SLIDE_ANGLE}° "
+                  f"between facing and travel for ≥ {neural_ground.SLIDE_HOLD} s",
+                  task.drifted if held else None, "The tires barely slipped or the skid was too short")
+            check(f"Turn travel and facing ≥ 90° before grip returns, moving ≥ {neural_ground.SLIDE_SPEED:g} uu/s "
+                  "toward the turn",
+                  task.redirected if task.drifted else None, "The slide ended before the car changed direction")
+            check(f"Complete the pivot within {neural_ground.SLIDE_WIDTH:g} uu sideways and "
+                  f"{neural_ground.SLIDE_DEPTH:g} uu along the starting line",
+                  task.slid if task.redirected else None, "The car drove too wide an arc before turning")
             check("Release the handbrake and recover grip on the ground before contact",
                   task.released_slide if task.slid else None, "Grip did not return after the slide")
             check("Complete a turn over 84.26° from both spawn and slide entry by contact",

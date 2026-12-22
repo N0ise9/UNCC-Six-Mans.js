@@ -218,6 +218,11 @@ details[open] .topic:before{transform:rotate(90deg)}
 #clipLegend span{display:inline-flex;align-items:center;gap:5px}
 #clipLegend span:before{content:"";width:8px;height:8px;border-radius:2px;background:currentColor}
 #clipLegend .ball:before{border-radius:50%}
+#clipDirections span{display:inline-flex;align-items:center;gap:5px}
+#clipDirections span:before{content:"";width:22px;border-top:2px solid}
+#clipDirections .travel{color:var(--violet)}
+#clipDirections .travel:before{border-top-style:dashed}
+#clipSeparation{color:var(--text)}
 #clipTimeline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #clipSeek{min-width:50px;flex:1;accent-color:var(--mint);cursor:pointer}
 #clipPlay,#clipSpeed,#clipLatest{min-height:34px;font-size:13px;padding:5px 9px}
@@ -944,6 +949,9 @@ footer{margin:20px 3px;max-width:1030px}
         <div id="mechanicStage" hidden>
           <div class="row"><small id="mechanicSource"></small><button id="clipLatest" hidden>Load latest</button></div>
           <canvas id="mechanicField" width="1280" height="640" role="img" aria-label="Norm’s practice attempt in RocketSim"></canvas>
+          <small class="inline" id="clipDirections" hidden>
+            <span class="mint">Facing</span><span class="travel">Travel (estimated)</span><b id="clipSeparation"></b>
+          </small>
           <div class="row">
             <small id="clipLegend"><span class="mint">Norm</span><span class="ball">Ball</span><span class="blue" id="clipMate">Team</span><span class="amber">Opponent</span></small>
             <div class="choices" role="group" aria-label="Camera view">
@@ -967,7 +975,7 @@ footer{margin:20px 3px;max-width:1030px}
           </div>
           <div id="clipPace">
             <div class="row">
-              <div class="inline"><small class="mint">Speed (uu/s)</small><small class="amber">Boost held</small></div>
+              <div class="inline"><small class="mint">Speed (uu/s)</small><small class="amber">Boost held</small><small class="blue" id="clipHandbrake" hidden>Handbrake held</small></div>
               <button id="clipContact" hidden></button>
             </div>
             <div id="clipPlot">
@@ -2999,11 +3007,21 @@ footer{margin:20px 3px;max-width:1030px}
     return {load,pause};
   }
   const driveReplay=drivePlayer();
+  // The recording has speed but no velocity vector. Center the estimate on
+  // this pose and avoid spanning a collision, respawn or the end of a clip.
+  function slideTravel(frames,i){
+    const prev=frames[i-1]?.[1],car=frames[i][1],next=frames[i+1]?.[1];
+    if(!prev||!next||prev[9]||car[9]||next[9]||car[8]||next[8]||!car[6])return null;
+    const dx=next[0]-prev[0],dy=next[1]-prev[1];
+    return Math.hypot(dx,dy)<1?null:Math.atan2(dy,dx);
+  }
   // The camera stays fixed for a whole attempt. Use +Y to the right, as in
   // Driving, and keep the original simulator order for cars that cross paths.
   function practiceCamera(run,view){
     const canvas=$('mechanicField'),ctx=canvas.getContext('2d'),{frames}=run;
     const side=view==='Side',wide=view==='Field';
+    const slide=run.skill==='powerslide'&&!side;
+    $('clipDirections').hidden=!slide;
     const points=frames.flatMap(f=>[f[0],f[1]]);
     const span=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
     const axis=side&&span(0)>span(1)?0:1;
@@ -3071,6 +3089,15 @@ footer{margin:20px 3px;max-width:1030px}
     dot(bg,X(frames[0][1]),Y(frames[0][1]),4,'#0d202b',mint,1.5);
     // Slot zero is the ball. Even vehicle slots in the simulator are Blue.
     const color=k=>k===1?mint:k%2?blue:orange;
+    function arrow(p,yaw,length,tint,dashed){
+      ctx.save();ctx.translate(X(p),Y(p));ctx.rotate(overheadHeading(yaw));
+      if(dashed)ctx.setLineDash([5,5]);
+      line(ctx,16,0,length,0,tint,2.5);
+      ctx.setLineDash([]);
+      line(ctx,length-7,-4,length,0,tint,2.5);
+      line(ctx,length-7,4,length,0,tint,2.5);
+      ctx.restore();
+    }
     function car(p,k,control){
       if(p[9])return;
       const u=X(p),v=Y(p),tint=color(k),main=k===1;
@@ -3109,6 +3136,13 @@ footer{margin:20px 3px;max-width:1030px}
       for(let k=2;k<row.length-1;k++)trail(ctx,k,i,color(k)+'66',1.6);
       trail(ctx,1,i,mint,2.8);trail(ctx,0,i,'#c8e2f1aa',1.8);
       for(let k=row.length-2;k>=1;k--)car(row[k],k,input);
+      if(slide){
+        const p=row[1],travel=slideTravel(frames,i);
+        if(travel!==null)arrow(p,travel,65,'#c8b0ff',true);
+        if(!p[9])arrow(p,p[3],42,mint,false);
+        const delta=travel===null?null:Math.acos(Math.cos(travel-p[3]))*180/Math.PI;
+        $('clipSeparation').textContent=delta===null?'—':num(delta,'° apart',1);
+      }
       const bx=X(ball),by=Y(ball),r=Math.max(6,Math.min(18,92*scale));
       const shade=ctx.createRadialGradient(bx-r*.36,by-r*.36,0,bx,by,r);
       shade.addColorStop(0,'#fff');shade.addColorStop(.67,'#c5dae7');shade.addColorStop(1,'#7596ae');
@@ -3116,8 +3150,11 @@ footer{margin:20px 3px;max-width:1030px}
       if(r>8)dot(ctx,bx+r*.18,by+r*.15,r*.35,'#65819a');
     };
   }
-  function practiceMotion(frames){
+  function practiceMotion(frames,slide){
     const canvas=$('clipMotion'),ctx=canvas.getContext('2d'),{width,height}=canvas;
+    $('clipHandbrake').hidden=!slide;
+    canvas.setAttribute('aria-label','Norm’s speed over time with boost inputs shaded in orange'+
+      (slide?' and handbrake inputs marked in blue':''));
     const step=width/(frames.length-1);
     ctx.clearRect(0,0,width,height);
     ctx.fillStyle='#294252';
@@ -3128,6 +3165,10 @@ footer{margin:20px 3px;max-width:1030px}
       if(i&&row.at(-1)[6]){
         ctx.fillStyle='#ffad6238';ctx.fillRect((i-1)*step,0,step,height);
         ctx.fillStyle='#ffad62';ctx.fillRect((i-1)*step,height-5,step,5);
+      }
+      if(slide&&i&&row.at(-1)[7]){
+        ctx.fillStyle='#83c8ff38';ctx.fillRect((i-1)*step,0,step,height);
+        ctx.fillStyle='#83c8ff';ctx.fillRect((i-1)*step,0,step,5);
       }
       const car=row[1],y=height*(1-Math.min(1,car[6]/2300));
       if(!i||car[9]||frames[i-1][1][9])ctx.moveTo(i*step,y);
@@ -3199,7 +3240,9 @@ footer{margin:20px 3px;max-width:1030px}
       const result=$('clipResult');
       result.textContent=run.passed?'Passed':run.success?'Missed · '+run.failed.join(', '):'Maneuver incomplete';
       result.className=run.passed?'mint':'amber';
-      practiceMotion(run.frames);
+      const slide=run.skill==='powerslide';
+      actions[4].textContent=slide?'Handbrake':'Slide';
+      practiceMotion(run.frames,slide);
       firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
       contact.hidden=firstTouch<0;
       let summary='No ball contact recorded.';

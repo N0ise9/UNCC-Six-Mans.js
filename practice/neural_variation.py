@@ -121,17 +121,17 @@ def _pathing_race(sim, slot, frame, pads):
 
 
 def _powerslide_race(sim, slot, frame, pads):
-    """Allow for braking and turning away from the initial 1,200 uu/s velocity."""
+    """Allow for braking and redirecting momentum across the varied entry speeds."""
     state = sim._cars[slot].get_state()
     bx, by, _ = frame.ball
     vx, vy, _ = frame.velocity
     x, y = state.pos.x, state.pos.y
     # The initial velocity follows the varied heading, before any steering.
     turn = abs(remainder(atan2(by-y, bx-x) - atan2(state.vel.y, state.vel.x), tau))
-    # Unopposed RocketSim slides lose about 450 + 900 uu per radian of
-    # approach angle against a flying start at the speed cap. The slow ball
-    # rolls about 72.5% of its constant-velocity distance over these turns.
-    lost = 450. + 900.*turn
+    # Fit to unopposed compact RocketSim pivots at 1,100–1,300 uu/s.
+    # Higher entry momentum takes longer to redirect. The slow ball rolls
+    # about 72.5% of its constant-velocity distance over these turns.
+    lost = 1290. + 670.*turn + .45*(hypot(state.vel.x, state.vel.y) - 1200.)
     cap, reach = rs.RLConst.CAR_MAX_SPEED, 150.
     eta = (hypot(bx-x, by-y) + lost - reach) / cap
     for _ in range(3):

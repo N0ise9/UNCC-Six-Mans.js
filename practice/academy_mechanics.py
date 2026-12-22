@@ -35,7 +35,7 @@ PRACTICE = 24
 CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
-                    "powerslide": ("powerslideCourse", 2)}
+                    "powerslide": ("powerslideCourse", 3)}
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -178,8 +178,8 @@ class Instruction:
         best = None
         variants = list(range(self.candidates))
         if args[0] == "powerslide" and self.candidates > 1:
-            # When the usual release loses the race, try accelerating
-            # earlier out of the same slide before trying a later burn.
+            # Try a shorter skid on the same course before a later boost.
+            # Every variant must redirect momentum inside the same bounds.
             variants = [0, 2, 1][:self.candidates]
         if args[0] == "speed" and self.level == 7 and args[3] < .35 and len(variants) > 1:
             # On short run-ups, teach the two-jump acceleration sequence
