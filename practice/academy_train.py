@@ -21,6 +21,7 @@ from academy_fields import DrivingFields
 from academy_model import NEUTRAL, TURN_CLEARANCE, Driver, controller, instructor, learn
 from academy_rewards import driving_rewards, preferred_actions
 from academy_suite import roadmap
+from academy_workers import DEFAULT_WORKERS, MemoryPressure, require_capacity
 from policy import HOME, publish_checkpoint, save_snapshot
 from run import exclusive
 
@@ -38,6 +39,13 @@ PRECISION_LR = .00016
 
 def utc():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def throughput(times, workers, **extra):
+    seconds, update, kept = map(sum, zip(*times))
+    n = len(times)
+    return dict(window=n, generationsPerMinute=60*n/seconds, secondsPerGeneration=seconds/n,
+                updateSeconds=update/n, accepted=kept, workers=workers, **extra)
 
 
 def save(path, payload):
@@ -103,18 +111,26 @@ def rank(result, teacher, standard):
             -(result["seconds"] or math.inf), -(result["miss"] or 0))
 
 
-def blind_driver():
+class BlindDriver:
     """A timed straight drive, brake and coast that never sees the target."""
-    frame = 0
 
-    def drive(states):
-        nonlocal frame
+    model = None
+
+    def __init__(self):
+        self.frame = 0
+
+    def shard(self, start, end):
+        return BlindDriver()
+
+    def __call__(self, states):
         inputs = np.zeros((len(states), 2), np.float32)
-        inputs[:, 0] = 1 if frame < 25 else -1 if frame < 30 else 0
-        frame += 1
+        inputs[:, 0] = 1 if self.frame < 25 else -1 if self.frame < 30 else 0
+        self.frame += 1
         return inputs
 
-    return drive
+
+def blind_driver():
+    return BlindDriver()
 
 
 def course(seed, count, level, *, variant=0, practice=None, timing=None, standard=None, demos=None, fields=None):
@@ -132,6 +148,7 @@ def course(seed, count, level, *, variant=0, practice=None, timing=None, standar
     options = dict(fast=variant in (1, 3), redirects=changes, level=level, radius=radius, max_speed=speed)
     if fields is not None:
         options["fields"] = fields
+        options["practice"] = practice is not None
     demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2))
     collect = allowance is not None and practice is not None and demos is not None
     reference = run_batch(seed, count, demo, **options, deadlines=np.full(count, 12.), collect=collect)
@@ -255,10 +272,12 @@ class Academy:
     def standard(self):
         return DRIVING[self.level - 1]
 
-    def publish(self, phase):
+    def publish(self, phase, **status):
         self.report["suite"] = roadmap("driving")
         self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
-        save_snapshot(self.folder / "status.json", self.report)
+        if self.fields:
+            status["resources"] = self.fields.snapshot()
+        save_snapshot(self.folder / "status.json", dict(self.report, **status))
 
     def stopped(self):
         return (self.folder / "paused").exists() or not (self.folder / "enabled").is_file()
@@ -524,11 +543,7 @@ class Academy:
                                                  total=DEVELOPMENT)])[-100:]
         self.checkpoint()
         self.times.append((time.perf_counter() - started, elapsed, accepted))
-        seconds, update, kept = map(sum, zip(*self.times))
-        n = len(self.times)
-        r["throughput"] = dict(window=n, generationsPerMinute=60*n/seconds,
-                               secondsPerGeneration=seconds/n, updateSeconds=update/n,
-                               accepted=kept, workers=self.fields.workers if self.fields else 1)
+        r["throughput"] = throughput(self.times, self.fields.workers if self.fields else 1)
         self.publish("learning")
         print(f"Generation {generation} | loss {loss:.5f} | development {r['current']}", flush=True)
 
@@ -610,6 +625,7 @@ class Academy:
         self.prefetch = bool(watch and self.fields and self.fields.workers > 1)
         self.publish("starting")
         try:
+            require_capacity()
             self.initialize()
             self.publish("learning")
             if self.examine():
@@ -621,6 +637,14 @@ class Academy:
                 if not watch:
                     break
             self.publish("paused")
+        except (MemoryPressure, MemoryError) as error:
+            (self.folder / "paused").touch()
+            if self.fields:
+                self.fields.close()
+            print(f"Pausing Academy for memory safety: {error}", flush=True)
+            if self.path.exists():
+                self.report = load(self.path)["report"]
+            self.publish("paused", pauseReason="memory")
         except Exception:
             self.publish("error")
             raise
@@ -629,8 +653,7 @@ class Academy:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--watch", action="store_true", help="Practice until paused or qualified.")
-    parser.add_argument("--workers", type=int, choices=range(1, 17),
-                        default=min(8, max(1, (os.cpu_count() or 2) // 2)))
+    parser.add_argument("--workers", type=int, choices=range(1, 17), default=DEFAULT_WORKERS)
     args = parser.parse_args()
     folder = HOME / "academy"
     torch.set_num_threads(1)
@@ -644,7 +667,8 @@ def main():
                 trainer.fields.close()
             if mastered:
                 from academy_mechanics import Mechanics
-                Mechanics(folder, trainer.run_id, trainer.model, trainer.report["generation"]).run(args.watch)
+                Mechanics(folder, trainer.run_id, trainer.model, trainer.report["generation"],
+                          workers=args.workers).run(args.watch)
 
 
 if __name__ == "__main__":

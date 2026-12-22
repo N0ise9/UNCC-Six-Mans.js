@@ -253,7 +253,7 @@ def grade_drives(run, benchmark, headings, sample):
 def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray], *,
               collect=False, retarget=False, fast=False, level: int = 1, radius: float = RADIUS,
               redirects: int | None = None, deadlines: np.ndarray | None = None,
-              max_speed: float = MAX_SPEED, fields=None, benchmark=None) -> dict:
+              max_speed: float = MAX_SPEED, fields=None, benchmark=None, practice=False) -> dict:
     """Run a balanced seeded exam, or collect the learner's own practice states.
 
     The policy sees a fixed (count, 5) float32 array of body-frame target XY,
@@ -299,7 +299,7 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     for run, cutoff in zip(attempts, cutoffs):
         run.schedule(rng, level, redirects, cutoff)
     if fields is not None and hasattr(policy, "shard"):
-        result = fields.run(attempts, sample, policy, collect)
+        result = fields.run(attempts, sample, policy, collect, practice)
     else:
         result = simulate(attempts, sample, policy, collect)
     if benchmark is not None:

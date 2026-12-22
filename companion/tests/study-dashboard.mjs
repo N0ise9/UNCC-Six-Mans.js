@@ -419,7 +419,7 @@ async function verify(firstVisit, skills) {
     check(!visible("driveReward"), "A report without practice results invented a reward");
     check(!visible("driveHolds"), "A report without hold measurements invented late stops");
     check(!visible("driveSkills") && !visible("driveSkillRule"), "A report without measurements invented proficiency");
-    check(!visible("drivePace") && !visible("driveSpeed"), "An idle report invented throughput");
+    check(!visible("drivePace") && !visible("driveSpeed") && !visible("driveResources"), "An idle report invented workload");
     check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
       !visible("studyTabs") && !visible("studyNav") && !visible("studyFooter") &&
       ![...document.querySelectorAll(".tabs a")].some(link => link.getClientRects().length),
@@ -429,6 +429,15 @@ async function verify(firstVisit, skills) {
       "An old study bookmark opened a retired page");
     check(!byId("aiStart").disabled && byId("aiStop").disabled && visible("driveEmpty") &&
       byId("driveScore").textContent === "—" && !visible("driveHistory"), "Missing scores turned into results");
+    const resources = { workers: 8, practiceWorkers: 8, evaluationWorkers: 6,
+      workerMiB: 688, largestWorkerMiB: 90, trainerMiB: 1711, restarts: 2 };
+    Object.assign(window.lesson, { resources, pauseReason: "memory", updatedAt: new Date().toISOString() });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent.includes("protect memory"), "Missing memory pause reason");
+    check(!visible("driveResources") && byId("aiTrainingScope").textContent.includes("Free up") &&
+      !byId("aiStart").disabled, "Memory pause retained live measurements or blocked restart");
+    delete window.lesson.pauseReason;
     const proficiency = n => ({ completion: n, precision: n, speed: n, efficiency: n, stability: n });
     const score = (a, b, c) => ({
       passed: a+b+c, total: 60, groups: { straight: [a,20], turn: [b,20], reverse: [c,20] },
@@ -455,6 +464,11 @@ async function verify(firstVisit, skills) {
       byId("driveCounts").textContent.includes((81234).toLocaleString()), "Missing trend, quality or GPU readings");
     check(byId("driveMastery").textContent === "1 / 3 passed" && byId("driveExamRows").querySelector("td.amber") &&
       byId("aiTrainingState").textContent.includes("exam") && !byId("aiStop").disabled, "Missed an exam failure");
+    const workerStats = () => [...byId("driveResourceStats").querySelectorAll("dd")].map(node => node.textContent);
+    check(visible("driveResources") && !visible("driveSpeed") && workerStats().join("|") ===
+      "8 / 8|6 / 8|688 MiB|" + (1711).toLocaleString() + " MiB" &&
+      byId("driveResourceNote").textContent.includes("90 MiB") && byId("driveResourceNote").textContent.includes("Pool restarts 2"),
+      "Exam lost worker participation or mixed up private memory");
     layout();
     const seek = byId("driveSeek"), field = byId("driveField").toDataURL();
     seek.value = "0";
@@ -470,6 +484,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("driveLatest"), "New report interrupted an inspected run");
+    check(!visible("driveResources"), "Completed lesson kept showing live worker counts");
     check(seek.value === "0" && byId("driveSource").textContent.includes("Gen 3"), "New result replaced scrubbed frame");
     byId("driveLatest").click();
     check(byId("driveSource").textContent.includes("Gen 4") && !byId("aiStart").disabled && byId("aiStop").disabled &&
@@ -512,7 +527,7 @@ async function verify(firstVisit, skills) {
     Object.assign(window.lesson, {
       curriculum, active: true, phase: "learning", exams: [], history: [{ generation: 4, passed: 50, total: 60 }],
       updatedAt: new Date().toISOString(), throughput: { generationsPerMinute: 75, secondsPerGeneration: .8,
-        updateSeconds: .075, workers: 6, window: 4, accepted: 2 },
+        updateSeconds: .075, workers: 6, window: 4, accepted: 2 }, resources: { ...resources, workers: 6, practiceWorkers: 6 },
       reward: { level: 3, generation: 4, attempts: 40, passed: 35, comparisons: 32, improved: 11,
         mean: .69, completion: .35, precision: .14, speed: .08, efficiency: .08, stability: .04, slope: 1.3 },
       trace: { ...window.lesson.trace, targets: [[0,100,0],[1,20,1300],[2,30,1800]] },
@@ -592,7 +607,8 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => visible("driveTail"), "New error measurements are hidden");
     checkLessonPath(4, 5);
-    check(!visible("drivePace") && !visible("driveSpeed"), "A stale report showed live speed");
+    check(!visible("drivePace") && !visible("driveSpeed") && !visible("driveResources") &&
+      byId("aiTrainingState").textContent.includes("out of date"), "A stale report showed live workload");
     check(byId("driveRates").textContent.includes("98%") && byId("driveRates").textContent.includes("95%") &&
       byId("driveScore").classList.contains("amber") && byId("driveAngles").querySelector("dd.amber") &&
       byId("driveNext").textContent.includes("P95 error") && byId("driveComparison").querySelector("td:last-child.amber") &&
@@ -749,6 +765,7 @@ async function verify(firstVisit, skills) {
       retention: records.map(row => ({ ...row, ...mechanic })),
       practiceAllowance: null, practiceRadius: 2, maxSpeed: null, practiceSpeed: null });
     Object.assign(window.lesson, { phase: "exam", skill: lessons[index].name, current: mechanic, best: mechanic,
+      updatedAt: new Date().toISOString(), resources: { ...resources, practiceWorkers: 0, evaluationWorkers: 8 },
       teacher: null, blind: null, baseline: null, exams: [mechanic], generation: 21,
       reward: { level: 7, generation: 21, attempts: 40, passed: 35, comparisons: 32, improved: 11,
         mean: .69, completion: .35, precision: .14, speed: .08, efficiency: .08, stability: .04, slope: 2 } });
@@ -771,6 +788,15 @@ async function verify(firstVisit, skills) {
       byId("driveSkillRule").textContent.includes("drill clock") && byId("driveRewardPrecision").textContent.includes("12 of 15"),
       "Mechanical skill inherited driving-only measurements");
     checkLessonPath(6, 7);
+    check(visible("driveResources") && workerStats()[0] === "—" && workerStats()[1] === "8 / 8",
+      "Mechanics exam invented practice participation or lost evaluation counts");
+    Object.assign(window.lesson, { phase: "learning", resources,
+      throughput: { ...window.lesson.throughput, kind: "mechanics", workers: 8 } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("driveSpeed"), "Missing mechanics throughput");
+    check(workerStats()[0] === "8 / 8" && byId("driveSpeedNote").textContent.includes("8 simulation workers") &&
+      !byId("driveSpeedNote").textContent.includes("proposes"), "Mechanics borrowed driving update rules");
     layout();
     Object.assign(suite, { finished: true, active: lessons.at(-1).id, completed: lessons.map(row => row.id) });
     curriculum.graduation = [mechanic,mechanic,mechanic];

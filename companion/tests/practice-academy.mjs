@@ -214,6 +214,44 @@ test("end-to-end speed describes only recent live generations, including rejecte
   const suite = roadmap(1);
   save({ suite, skill: suite.lessons[1].name, throughput });
   assert.equal(read().academy.throughput, undefined);
+  const mechanics = { ...throughput, kind: "mechanics" };
+  save({ suite, skill: suite.lessons[1].name, throughput: { ...mechanics, pid: 51 } });
+  assert.deepEqual(read().academy.throughput, mechanics);
+  save({ throughput: mechanics });
+  assert.equal(read().academy.throughput, undefined);
+});
+
+test("live worker reports distinguish participation from pool size in practice and exams", t => {
+  const { academy, save, read, live } = setup(t);
+  const resources = { workers: 8, practiceWorkers: 8, evaluationWorkers: 6,
+    workerMiB: 688, largestWorkerMiB: 90, trainerMiB: 1711, restarts: 2 };
+  save({ resources: { ...resources, pids: [14, 23, 36] }, pauseReason: "memory" });
+  assert.deepEqual(read().academy.resources, resources);
+  assert.equal(read().academy.pauseReason, undefined);
+  const suite = roadmap(1);
+  save({ suite, skill: suite.lessons[1].name, phase: "exam", resources });
+  assert.deepEqual(read().academy.resources, resources);
+  live.clear();
+  assert.equal(read().academy.resources, undefined);
+  live.add(51);
+  const waiting = { ...resources, practiceWorkers: 0, evaluationWorkers: 0 };
+  save({ resources: waiting, phase: "starting" });
+  assert.deepEqual(read().academy.resources, waiting);
+  for (const change of [{ workers: 0 }, { workers: 17 }, { practiceWorkers: 9 }, { evaluationWorkers: 9 },
+    { workerMiB: -1 }, { largestWorkerMiB: 700 }, { trainerMiB: "private" }, { restarts: 1.25 }]) {
+    save({ resources: { ...resources, ...change } });
+    assert.equal(read().academy.resources, undefined);
+  }
+  save({ resources, updatedAt: new Date(Date.now() - 180000).toISOString() });
+  assert.equal(read().academy.resources, undefined);
+  save({ resources });
+  fs.writeFileSync(path.join(academy, "paused"), "");
+  assert.equal(read().academy.resources, undefined);
+  save({ resources, phase: "paused", pauseReason: "memory" });
+  assert.equal(read().academy.pauseReason, "memory");
+  assert.equal(read().academy.resources, undefined);
+  save({ phase: "paused", pauseReason: "private reason" });
+  assert.equal(read().academy.pauseReason, undefined);
 });
 
 test("the lesson projection drops private fields and inconsistent measurements", t => {

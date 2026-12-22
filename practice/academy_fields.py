@@ -1,16 +1,9 @@
 """Independent driving fields. Only the parent holds the GPU and optimizer."""
-from concurrent.futures import ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
-import multiprocessing
-
 import numpy as np
 import torch
 
 from academy_drive import BANDS, HZ, simulate
-
-
-def _init_worker():
-    torch.set_num_threads(1)
+from academy_workers import SimulationPool
 
 
 def _join(parts, sampled, collect):
@@ -46,17 +39,8 @@ def _join(parts, sampled, collect):
     return result
 
 
-class DrivingFields:
-    def __init__(self, workers):
-        self.workers = workers
-        self.pool = None
-
-    def close(self):
-        if self.pool:
-            self.pool.shutdown(cancel_futures=True)
-            self.pool = None
-
-    def run(self, attempts, sample, policy, collect):
+class DrivingFields(SimulationPool):
+    def run(self, attempts, sample, policy, collect, practice):
         count = len(attempts)
         # Odd-sized CPU linear layers can round differently from the even
         # full batch. In a long drive a tiny input change can alter a stop.
@@ -65,7 +49,9 @@ class DrivingFields:
         stride = 2 if learned else 1
         workers = min(self.workers, count // stride)
         if workers <= 1 or count % stride:
-            return simulate(attempts, sample, policy, collect)
+            result = self.wave(simulate, [(attempts, sample, policy, collect)])[0]
+            self.completed(practice, 1)
+            return result
         if learned:
             policy.model.share_memory()
         jobs = []
@@ -77,17 +63,6 @@ class DrivingFields:
                 sampled, local = i, sample - start
             jobs.append((attempts[start:end], local, policy.shard(start, end), collect))
             start = end
-        for retry in range(2):
-            if self.pool is None:
-                self.pool = ProcessPoolExecutor(self.workers, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=_init_worker)
-            try:
-                futures = [self.pool.submit(simulate, *job) for job in jobs]
-                return _join([f.result() for f in futures], sampled, collect)
-            except (BrokenProcessPool, IndexError):
-                # Discard every partial result. A fresh pool repeats this exact
-                # batch once, with identical frozen controls and spawn plans.
-                self.close()
-                if retry:
-                    raise
-                print("Restarting driving workers to repeat the interrupted batch.", flush=True)
+        result = _join(self.wave(simulate, jobs), sampled, collect)
+        self.completed(practice, workers)
+        return result

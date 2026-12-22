@@ -30,7 +30,7 @@ class SuiteTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         (self.folder / "enabled").touch()
-        self.trainer = training.Mechanics(self.folder, 1234, Driver(precision=True), 98)
+        self.trainer = training.Mechanics(self.folder, 1234, Driver(precision=True), 98, workers=1)
 
     def test_every_drill_has_a_metric_and_randomized_progression(self):
         self.assertEqual(set(ORDER[1:]), set(SKILLS))

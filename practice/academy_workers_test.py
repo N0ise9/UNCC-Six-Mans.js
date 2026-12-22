@@ -1,0 +1,140 @@
+"""Exercise Academy safeguards with simulated pressure, never by exhausting RAM."""
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+import academy_mechanics as mechanics
+import academy_train as driving
+import academy_workers as workers
+from academy_model import Driver
+from academy_workers import GIB, MemoryPressure, SimulationPool
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        (self.folder / "enabled").touch()
+
+    def trainer(self):
+        trainer = mechanics.Mechanics(self.folder, 123, Driver(precision=True), 83)
+        self.addCleanup(trainer.pool.close)
+        return trainer
+
+    def test_memory_headroom_limits_and_startup_reservation(self):
+        with patch.object(workers, "_private", return_value=2 * GIB) as private, \
+                patch.object(workers, "_available") as available:
+            for ram, commit in [(2, 40), (32, 7), (10, 40), (32, 23)]:
+                available.return_value = ram * GIB, commit * GIB
+                with self.assertRaises(MemoryPressure):
+                    workers.require_capacity(8)
+                if ram >= 3 and commit >= 8:
+                    workers.require_capacity()
+                else:
+                    with self.assertRaises(MemoryPressure):
+                        workers.require_capacity()
+            available.return_value = 32 * GIB, 40 * GIB
+            workers.require_capacity(8)
+            private.return_value = 8 * GIB
+            with self.assertRaises(MemoryPressure):
+                workers.require_capacity()
+
+    def test_recycle_joins_old_pool_and_stops_on_repeated_growth(self):
+        pool = SimulationPool(2)
+        self.addCleanup(pool.close)
+        lanes = [Mock() for _ in range(4)]
+        for i, lane in enumerate(lanes):
+            lane.submit.return_value.result.return_value = ((3 if i % 2 else 1) * GIB, i)
+        with patch.object(workers, "ProcessPoolExecutor", side_effect=lanes) as create, \
+                redirect_stdout(StringIO()):
+            jobs = [(0,), (1,)]
+            self.assertEqual(pool.wave(int, jobs), [0, 1])
+            self.assertEqual(create.call_count, 2)
+            self.assertEqual(pool.snapshot()["workerMiB"], 0)
+            for lane in lanes[:2]:
+                lane.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+            with self.assertRaises(MemoryPressure):
+                pool.wave(int, jobs)
+            self.assertEqual(create.call_count, 4)
+            self.assertEqual(pool.restarts, 1)
+            self.assertFalse(pool.lanes)
+
+    def test_recovery_discards_partial_results_and_preserves_order(self):
+        pool = SimulationPool(2)
+        self.addCleanup(pool.close)
+        lanes = [Mock() for _ in range(4)]
+        for i, lane in enumerate(lanes):
+            lane.submit.return_value.result.return_value = (GIB, i)
+        lanes[1].submit.return_value.result.side_effect = BrokenProcessPool()
+        with patch.object(workers, "ProcessPoolExecutor", side_effect=lanes), redirect_stdout(StringIO()):
+            self.assertEqual(pool.wave(int, [(0,), (1,)]), [2, 3])
+            self.assertEqual(pool.snapshot()["workerMiB"], 2048)
+            self.assertEqual(pool.snapshot()["largestWorkerMiB"], 1024)
+            self.assertEqual(pool.restarts, 1)
+
+    def test_low_memory_pauses_both_trainers_without_overwriting_progress(self):
+        trainer = self.trainer()
+        trainer.begin("car_control")
+        saved = trainer.path.read_bytes()
+        for engine in (driving.Academy(self.folder), trainer):
+            with patch.object(workers, "_available", return_value=(24 * GIB, GIB)), \
+                    patch.object(workers, "ProcessPoolExecutor") as create, redirect_stdout(StringIO()):
+                engine.run(watch=True)
+                create.assert_not_called()
+            flag = self.folder / "paused"
+            self.assertTrue(flag.is_file())
+            report = json.loads((self.folder / "status.json").read_bytes())
+            self.assertEqual((report["phase"], report["pauseReason"]), ("paused", "memory"))
+            self.assertEqual(trainer.path.read_bytes(), saved)
+            flag.unlink()
+            engine.publish("learning")
+            self.assertNotIn("pauseReason", json.loads((self.folder / "status.json").read_bytes()))
+
+    def test_mechanics_split_all_practice_and_test_cases_across_eight_in_order(self):
+        trainer = self.trainer()
+        def inspect(function, jobs):
+            self.assertEqual(len(jobs), 8)
+            sizes = [len(group) for _, group, _ in jobs]
+            self.assertLessEqual(max(sizes), 4)
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+            if jobs[0][2]:
+                self.assertEqual(sizes, [3] * 8)
+            return [group for _, group, _ in jobs]
+        with patch.object(trainer.pool, "wave", side_effect=inspect):
+            for count in (mechanics.PRACTICE, mechanics.DEVELOPMENT, mechanics.EXAM):
+                starts = list(mechanics.cases("car_control", 45, count, 7, None))
+                rows = trainer.simulate(None, starts, practice=count == mechanics.PRACTICE)
+                self.assertEqual(list(rows), starts)
+        self.assertEqual((trainer.pool.practice, trainer.pool.evaluation), (8, 8))
+
+    def test_single_generation_uses_eight_real_processes_and_matches_serial_results(self):
+        trainer = self.trainer()
+        pool = trainer.pool
+        ids = pool.wave(os.getpid, [()] * 8)
+        self.assertEqual(len(set(ids)), 8)
+        self.assertNotIn(os.getpid(), ids)
+        actor = trainer.model.cpu().eval()
+        cases = list(mechanics.cases("car_control", 68, 24, 1, None))
+        parallel = list(trainer.simulate(actor, cases, practice=True))
+        self.assertEqual(len(parallel), len(cases))
+        for actual, expected in zip(parallel, mechanics._simulate(actor, cases, True)):
+            for attempt, reference in zip(actual, expected):
+                for key in reference:
+                    np.testing.assert_array_equal(attempt[key], reference[key])
+        self.assertEqual(pool.wave(os.getpid, [()] * 8), ids)
+        with patch.object(mechanics, "DEVELOPMENT", 24):
+            trainer.run(watch=False)
+        self.assertFalse(pool.lanes)
+        report = json.loads((self.folder / "status.json").read_bytes())
+        self.assertEqual((report["phase"], report["generation"]), ("paused", 84))
+        self.assertEqual(report["resources"]["practiceWorkers"], 8)
+        self.assertEqual(report["resources"]["evaluationWorkers"], 8)

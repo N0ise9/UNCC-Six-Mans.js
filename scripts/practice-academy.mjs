@@ -159,13 +159,23 @@ function practiceReward(row, course, generation, driving) {
   return result;
 }
 
-function trainingSpeed(row, generation) {
-  if (!row) return null;
+function trainingSpeed(row, generation, driving) {
+  if (!row || row.kind !== (driving ? undefined : "mechanics")) return null;
   const { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted } = row;
-  if (!validCounts(accepted, window) || window > generation || !count(workers) || !workers ||
+  if (!validCounts(accepted, window) || window > generation || !count(workers) || !workers || workers > 16 ||
       ![generationsPerMinute, secondsPerGeneration, updateSeconds].every(n => Number.isFinite(n) && n > 0) ||
       updateSeconds > secondsPerGeneration) return null;
-  return { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted };
+  return { generationsPerMinute, secondsPerGeneration, window, workers, updateSeconds, accepted,
+    ...(!driving && { kind: "mechanics" }) };
+}
+
+function trainingResources(row) {
+  if (!row) return null;
+  const { workers, practiceWorkers, evaluationWorkers, workerMiB, largestWorkerMiB, trainerMiB, restarts } = row;
+  if (!validCounts(practiceWorkers, workers) || !validCounts(evaluationWorkers, workers) || workers > 16 ||
+      ![workerMiB, largestWorkerMiB, trainerMiB, restarts].every(count) || largestWorkerMiB > workerMiB)
+    return null;
+  return { workers, practiceWorkers, evaluationWorkers, workerMiB, largestWorkerMiB, trainerMiB, restarts };
 }
 
 function trace(row) {
@@ -218,7 +228,8 @@ export function academySnapshot(row) {
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving);
   const reward = practiceReward(row.reward, course, counters.generation, driving);
-  const throughput = driving && row.phase === "learning" && trainingSpeed(row.throughput, counters.generation);
+  const throughput = row.phase === "learning" && trainingSpeed(row.throughput, counters.generation, driving);
+  const resources = activePhases.includes(row.phase) && trainingResources(row.resources);
   return {
     pid: row.pid,
     metrics: {
@@ -227,6 +238,8 @@ export function academySnapshot(row) {
       ...(course && { curriculum: course }),
       ...(reward && { reward }),
       ...(throughput && { throughput }),
+      ...(resources && { resources }),
+      ...(row.phase === "paused" && row.pauseReason === "memory" && { pauseReason: "memory" }),
       updatedAt: date(row.updatedAt), startedAt: date(row.startedAt), ...counters,
       gpu: typeof row.gpu === "string" && /^[\w ().+-]{1,96}$/.test(row.gpu) ? row.gpu : "",
       examplesPerSecond: Number.isFinite(row.examplesPerSecond) && row.examplesPerSecond > 0
@@ -247,7 +260,10 @@ export function academyPractice(snapshot, paused, alive) {
   const age = Date.now() - Date.parse(lesson.updatedAt);
   const watching = activePhases.includes(lesson.phase) && age >= -1000 && age < 120_000 && alive(snapshot.pid);
   const academy = { ...lesson, active: watching };
-  if (!watching || paused) delete academy.throughput;
+  if (!watching || paused) {
+    delete academy.throughput;
+    delete academy.resources;
+  }
   return {
     academy,
     watching, continuous: watching, stopping: paused && watching, paused: paused || lesson.phase === "paused",

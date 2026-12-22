@@ -1,8 +1,7 @@
 """Sequential simulator lessons after Ground driving. No archived match weights."""
-from concurrent.futures import ProcessPoolExecutor
+from collections import deque
 from copy import deepcopy
 from itertools import islice
-import multiprocessing
 import os
 from random import Random
 import secrets
@@ -17,7 +16,8 @@ from academy_curriculum import completed, lesson, tighten
 from academy_episode import episode
 from academy_rewards import proficiency
 from academy_suite import ORDER, curriculum, roadmap
-from academy_train import DEVELOPMENT, EXAM, save, utc
+from academy_train import DEVELOPMENT, EXAM, save, throughput, utc
+from academy_workers import DEFAULT_WORKERS, MemoryPressure, SimulationPool
 from neural_features import INPUTS
 from policy import save_snapshot
 
@@ -26,7 +26,6 @@ FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
 MINIBATCH = 1024
 UPDATES = 16
-WORKERS = min(8, max(1, (os.cpu_count() or 2) // 2))
 
 
 class Player(nn.Module):
@@ -86,10 +85,6 @@ def _simulate(actor, batch, practice):
             del first["states"], first["actions"]
             results.append(first)
     return results
-
-
-def _init_worker():
-    torch.set_num_threads(1)
 
 
 def cases(key, seed, count, level, variant):
@@ -183,17 +178,18 @@ class Paused(Exception):
 
 
 class Mechanics:
-    def __init__(self, folder, run_id, driver, generation):
+    def __init__(self, folder, run_id, driver, generation, *, workers=DEFAULT_WORKERS):
         self.folder, self.run_id = folder, run_id
         self.model = Player(driver).to(next(driver.parameters()).device)
         self.generation = generation
-        self.pool = None
+        self.pool = SimulationPool(workers)
+        self.times = deque(maxlen=30)
         self.last_report = time.monotonic()
 
-    def publish(self, phase):
+    def publish(self, phase, **status):
         self.last_report = time.monotonic()
         self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
-        save_snapshot(self.folder / "status.json", self.report)
+        save_snapshot(self.folder / "status.json", dict(self.report, resources=self.pool.snapshot(), **status))
 
     def check(self):
         if (self.folder / "paused").exists() or not (self.folder / "enabled").is_file():
@@ -202,21 +198,24 @@ class Mechanics:
             self.publish(self.report.get("phase", "learning"))
 
     def simulate(self, actor, starts, *, practice=False):
-        if not self.pool:
-            for start in starts:
-                self.check()
-                yield from _simulate(actor, [start], practice)
-            return
-        if actor is not None:
+        workers = self.pool.workers
+        if actor is not None and workers > 1:
             actor.share_memory()
-        # Bound the queue so pausing leaves at most a few drives per worker.
-        while batch := list(islice(starts, WORKERS * 4)):
+        # Each lane gets a contiguous slice, including on short final waves.
+        # Keep a start, its retry and its demonstration on the same worker.
+        participants = 0
+        starts = iter(starts)
+        while batch := list(islice(starts, workers * 4)):
             self.check()
-            futures = [self.pool.submit(_simulate, actor, batch[i:i+4], practice)
-                       for i in range(0, len(batch), 4)]
-            for job in futures:
-                yield from job.result()
-                self.check()
+            size = len(batch)
+            n = min(workers, size)
+            jobs = [(actor, batch[i*size//n:(i+1)*size//n], practice) for i in range(n)]
+            parts = self.pool.wave(_simulate, jobs)
+            participants = max(participants, n)
+            self.check()
+            for part in parts:
+                yield from part
+        self.pool.completed(practice, participants)
 
     def seed(self, split, generation=0):
         # Disjoint domains for skill, level, generation and assessment kind.
@@ -236,6 +235,7 @@ class Mechanics:
         self.model.load_state_dict(entry["model"])
         self.optimizer.load_state_dict(entry["optimizer"])
         self.report = entry["report"]
+        self.report.pop("throughput", None)
         self.report["suite"] = roadmap(self.key)
         self.stage = self.report["curriculum"]
         self.generation = self.report["generation"]
@@ -252,6 +252,8 @@ class Mechanics:
                     self.report.pop(name, None)
 
     def begin(self, key):
+        self.times.clear()
+        self.pool.practice = self.pool.evaluation = 0
         self.key, self.skill = key, curriculum(key)
         self.entry_generation = self.generation
         self.path = self.folder / "mechanics" / key / "training.pt"
@@ -305,6 +307,7 @@ class Mechanics:
             self.checkpoint(self.path.with_name("best.pt"))
 
     def update(self):
+        started = time.perf_counter()
         number = self.generation + 1
         stage, r = self.stage, self.report
         actor = deepcopy(self.model).cpu().eval()
@@ -348,6 +351,8 @@ class Mechanics:
                              improved=int((delta > 0).sum())))
         self.record()
         self.checkpoint()
+        self.times.append((time.perf_counter() - started, elapsed, steps > 0))
+        r["throughput"] = throughput(self.times, self.pool.workers, kind="mechanics")
         self.publish("learning")
 
     def qualify(self):
@@ -411,7 +416,8 @@ class Mechanics:
         if level == len(self.skill.levels):
             return True
         self.stage = lesson(level + 1, self.stage["cleared"], self.skill.levels)
-        for name in ("best", "bestGeneration", "reward", "blind", "current"):
+        self.times.clear()
+        for name in ("best", "bestGeneration", "reward", "blind", "current", "throughput"):
             r.pop(name, None)
         r.update(curriculum=self.stage, exams=[], history=[])
         self.checkpoint()
@@ -419,9 +425,6 @@ class Mechanics:
 
     def run(self, watch):
         try:
-            if watch and WORKERS > 1:
-                self.pool = ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"),
-                                                initializer=_init_worker)
             for key in ORDER[1:]:
                 self.begin(key)
                 while not self.advance():
@@ -437,10 +440,15 @@ class Mechanics:
         except Paused:
             self.restore(self.path)
             self.publish("paused")
+        except (MemoryPressure, MemoryError) as error:
+            (self.folder / "paused").touch()
+            self.pool.close()
+            print(f"Pausing Academy for memory safety: {error}", flush=True)
+            if self.path.exists():
+                self.restore(self.path)
+            self.publish("paused", pauseReason="memory")
         except Exception:
             self.publish("error")
             raise
         finally:
-            if self.pool:
-                self.pool.shutdown(cancel_futures=True)
-                self.pool = None
+            self.pool.close()

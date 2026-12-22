@@ -31,7 +31,7 @@ class DrivingTests(unittest.TestCase):
         fields = academy.DrivingFields(3)
         self.addCleanup(fields.close)
         teacher = controller(partial(instructor, aim=.12, precision=True))
-        for count, policy in ((49, teacher), (106, controller(Driver(precision=True).eval())),
+        for count, policy in ((48, academy.blind_driver()), (49, teacher), (106, controller(Driver(precision=True).eval())),
                               (192, academy.explore(
                 controller(Driver(precision=True).eval()), 192, 445))):
             options = dict(level=7, redirects=2, fast=True, radius=2, max_speed=2,
@@ -48,20 +48,19 @@ class DrivingTests(unittest.TestCase):
     def test_interrupted_batch_is_retried_only_once(self):
         fields = academy.DrivingFields(2)
         self.addCleanup(fields.close)
-        with patch("academy_fields.ProcessPoolExecutor") as create:
-            first, second = Mock(), Mock()
-            create.side_effect = [first, second]
-            first.submit.return_value.result.side_effect = BrokenProcessPool()
-            second.submit.return_value.result.side_effect = IndexError()
+        with patch("academy_workers.ProcessPoolExecutor") as create:
+            lanes = [Mock() for _ in range(4)]
+            create.side_effect = lanes
+            lanes[1].submit.return_value.result.side_effect = BrokenProcessPool()
+            lanes[3].submit.return_value.result.side_effect = IndexError()
             with self.assertRaises(IndexError), contextlib.redirect_stdout(io.StringIO()):
                 academy.run_batch(9871, 6, controller(instructor), fields=fields)
-            self.assertEqual(create.call_count, 2)
-            self.assertEqual(first.submit.call_count, 2)
-            self.assertEqual(second.submit.call_count, 2)
-            for before, after in zip(first.submit.call_args_list, second.submit.call_args_list):
-                self.assertEqual(before.args, after.args)
-            first.shutdown.assert_called_once()
-            second.shutdown.assert_called_once()
+            self.assertEqual(create.call_count, 4)
+            for lane in lanes:
+                lane.submit.assert_called_once()
+                lane.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+            for before, after in zip(lanes[:2], lanes[2:]):
+                self.assertEqual(before.submit.call_args.args, after.submit.call_args.args)
 
     def test_exponential_rewards_are_shared_and_tighten_at_every_level(self):
         for skill in (GROUND, replace(GROUND, name="Placement", units="distance to aim point",
