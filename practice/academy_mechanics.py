@@ -2,6 +2,7 @@
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import islice
 import os
 from random import Random
@@ -33,6 +34,7 @@ FORMAT = "norm-academy-mechanics-1"
 PRACTICE = 24
 CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
+COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2)}
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -270,7 +272,7 @@ def _clips(batch, trials, recordings, practice):
         trials[i]["_replay"] = rank, clip
 
 
-def _simulate(actor, batch, practice):
+def _simulate(actor, batch, practice, *, diagnose=False):
     """Workers only see frozen policies. Never export exam observations."""
     starts = [args for _, args in batch]
     capture = getattr(practice, "capture", None) if actor is not None else None
@@ -282,7 +284,7 @@ def _simulate(actor, batch, practice):
         trials = episodes_batch(starts, decisions, recordings=recordings)
     else:
         recordings = {}
-        trials = episodes_batch(starts, decisions)
+        trials = episodes_batch(starts, decisions, diagnose=diagnose)
     if practice:
         retries = episodes_batch(starts, Decisions(actor, starts, trials))
         results = [(first, second, practice.for_attempt(args, actor, first))
@@ -432,13 +434,14 @@ class Mechanics:
         if time.monotonic() - self.last_report >= 15:
             self.publish(self.report.get("phase", "learning"))
 
-    def simulate(self, actor, starts, *, practice=False):
+    def simulate(self, actor, starts, *, practice=False, diagnose=False):
         workers = self.pool.workers
         if actor is not None and workers > 1:
             actor.share_memory()
         # Each lane gets a contiguous slice, including on short final waves.
         # Keep a start, its retry and its demonstration on the same worker.
         participants = 0
+        run = partial(_simulate, diagnose=True) if diagnose else _simulate
         starts = iter(starts)
         arenas = 4 if practice else EVALUATION_ARENAS
         while batch := list(islice(starts, workers * arenas)):
@@ -448,11 +451,11 @@ class Mechanics:
             jobs = [(actor, batch[i*size//n:(i+1)*size//n], practice) for i in range(n)]
             if (not practice and actor is not None and self.accelerator is not None
                     and self.accelerator.enabled and size >= 4 * workers):
-                parts = self.pool.wave(_simulate, jobs, inference=self.accelerator)
+                parts = self.pool.wave(run, jobs, inference=self.accelerator)
                 if not self.accelerator.enabled:
                     print(f"Continuing assessments on CPU: {self.accelerator.reason}", flush=True)
             else:
-                parts = self.pool.wave(_simulate, jobs)
+                parts = self.pool.wave(run, jobs)
             participants = max(participants, n)
             self.check()
             for part in parts:
@@ -490,7 +493,8 @@ class Mechanics:
         if len(self.stage["cleared"]) < self.stage["level"]:
             self.skill.refresh_requirements(self.stage)
             checks = self.report["exams"] + self.stage["retention"] + self.stage["graduation"]
-            changed = self.key == "speed" and self.report.get("speedCourse") != SPEED_COURSE
+            revision = COURSE_REVISIONS.get(self.key)
+            changed = revision and self.report.get(revision[0]) != revision[1]
             if changed or ("current" in self.report and any("proficiency" not in row
                                                            for row in [self.report["current"], *checks])):
                 # Keep the model and practice progress. Re-evaluate before
@@ -500,7 +504,8 @@ class Mechanics:
                 self.stage.pop("correction", None)
                 self.report["exams"] = []
                 if changed:
-                    self.report.update(speedCourse=SPEED_COURSE, history=[])
+                    self.report[revision[0]] = revision[1]
+                    self.report["history"] = []
                     self.report.pop("examSetbacks", None)
                 for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration"):
                     self.report.pop(name, None)
@@ -532,8 +537,9 @@ class Mechanics:
                            batchSize=MINIBATCH, examples=0, examplesPerSecond=0, startedAt=utc(),
                            gpu=torch.cuda.get_device_name() if next(self.model.parameters()).is_cuda else "CPU",
                            history=[], exams=[])
-        if key == "speed":
-            self.report["speedCourse"] = SPEED_COURSE
+        if key in COURSE_REVISIONS:
+            field, version = COURSE_REVISIONS[key]
+            self.report[field] = version
         if self.path.exists():
             self.restore(self.path)
         elif any(self.path.parent.glob("level-*.pt")):
@@ -548,9 +554,14 @@ class Mechanics:
         course = level or stage["level"]
         limit = stage["level"] if stage["level"] == len(self.skill.levels) else course
         spec = self.skill.levels[limit-1]
-        results = list(self.simulate(actor, cases(self.key, seed, count, course, variant)))
+        development = actor is not None and seed == self.seed(1)
+        results = list(self.simulate(actor, cases(self.key, seed, count, course, variant), diagnose=development))
         score, _ = measures(self.skill, dict(level=limit, practiceRadius=spec.radius), results)
         score["qualified"] = self.skill.passes(score, count, spec, self.skill.deadline)
+        if development and all("checks" in t for t in results):
+            from academy_execution import summarize
+            from academy_feedback import _minimum
+            score["execution"] = summarize(results, _minimum(self.skill, stage), spec.radius, self.skill.deadline)
         return score
 
     def prepare(self):

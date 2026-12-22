@@ -145,17 +145,23 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(verify.call_count, 2)
         self.assertIn("proficiency", trainer.report["current"])
 
-    def test_speed_refreshes_open_assessments_once_without_forgetting_prior_work(self):
+    def test_race_revisions_refresh_open_assessments_once_without_forgetting_prior_work(self):
+        for key, field in (("speed", "speedCourse"), ("pathing", "pathingCourse")):
+            with self.subTest(key=key):
+                self._check_race_revision(key, field)
+
+    def _check_race_revision(self, key, field):
         trainer = self.trainer
-        trainer.begin("speed")
+        trainer.begin(key)
         tighten(trainer.stage, 41, trainer.skill.levels)
         score = mark(300, trainer.skill.deadline)
-        trainer.report.pop("speedCourse")
+        trainer.report.pop(field)
         trainer.report.update(current=score, best=score, bestGeneration=98, developmentGeneration=98,
                               blind=dict(total=300, passed=0), exams=[score], history=[score], examSetbacks=2)
         trainer.stage.update(retention=[score], graduation=[score])
         trainer.checkpoint()
         trainer.restore(trainer.path)
+        self.assertEqual(trainer.report[field], training.COURSE_REVISIONS[key][1])
         self.assertEqual(trainer.stage["successes"], 41)
         for name in ("current", "best", "bestGeneration", "blind", "developmentGeneration", "examSetbacks"):
             self.assertNotIn(name, trainer.report)
@@ -256,14 +262,16 @@ class SuiteTests(unittest.TestCase):
         trial = dict(error=.5, seconds=1., success=True, efficiency=.8, stability=.9, progress=1.,
                      proposals=1, states=np.ones((2, training.INPUTS)), actions=np.ones((2, 8)))
         seen = []
-        def simulate(actor, starts, *, practice=False):
+        def simulate(actor, starts, *, practice=False, diagnose=False):
             rows = list(starts)
             seed = rows[0][1][2] >> training.CASE_BITS
             if practice:
                 self.assertEqual(practice.radius, 2)
                 return [(trial, trial, trial)]*len(rows)
             if seed == t.seed(1):
+                self.assertTrue(diagnose)
                 return [trial]*len(rows)
+            self.assertFalse(diagnose)
             self.assertNotIn(seed, seen)
             seen.append(seed)
             if seed == t.seed(31, t.generation):

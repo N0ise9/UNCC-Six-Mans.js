@@ -91,7 +91,37 @@ def _speed_race(sim, slot, frame, pads):
     d = me.direction
     cap, reach = rs.RLConst.CAR_MAX_SPEED, 150.
     eta = (hypot(bx - me.pos[0], by - me.pos[1]) - reach + 875) / (cap - d * vy)
-    target = by + vy * eta
+    _space_challengers(sim, slot, pads, d, bx, by + vy * eta, eta)
+
+
+def _pathing_race(sim, slot, frame, pads):
+    """Estimate a boosted intercept of the crossing ball, including the initial turn."""
+    bx, by, _ = frame.ball
+    vx, vy, _ = frame.velocity
+    speed = max(1., hypot(vx, vy))
+    # Use the actual varied heading. The saved frame predates the yaw change.
+    state = sim._cars[slot].get_state()
+    x, y = state.pos.x, state.pos.y
+    cap = rs.RLConst.CAR_MAX_SPEED
+    # A straight boosted launch from 960 uu/s loses about 755 uu accelerating
+    # to the cap in RocketSim. Allow 150 uu of reach at nose contact.
+    eta = (hypot(bx-x, by-y) + 755 - 150) / cap
+    for _ in range(5):
+        # During the first two seconds these starts lose about 250 uu/s
+        # per second to floor friction until rolling. Refine both axes as
+        # the projected crossing point moves farther across the car's path.
+        travel = eta * max(.7, 1 - 125 * eta / speed)
+        tx, ty = bx + vx * travel, by + vy * travel
+        gap = max(1., hypot(tx-x, ty-y))
+        closing = ((tx-x) * state.vel.x + (ty-y) * state.vel.y) / gap
+        # Approximate the first second's loss of forward motion to steering.
+        turn = max(0., 960 - closing)
+        eta = (gap + 755 + turn - 150) / cap
+    _space_challengers(sim, slot, pads, frame.me.direction, tx, ty, eta)
+
+
+def _space_challengers(sim, slot, pads, d, bx, target, eta):
+    cap, reach = rs.RLConst.CAR_MAX_SPEED, 150.
     for i in range(1 - slot % 2, len(sim._cars), 2):
         car = sim._cars[i]
         state = car.get_state()
@@ -110,10 +140,15 @@ def _speed_race(sim, slot, frame, pads):
         # Slide only the challenger's starting depth. Keep its lane, speed,
         # heading, boost and behavior. Don't place it on a free boost pad.
         depth = d * target + (minimum**2 - dx**2)**.5
+        limit = min(4650., 7350. - abs(x))
         for px, py in sorted(pads, key=lambda p: d*p[1]):
             if hypot(px-x, d*py-depth) < 230:
                 depth = d*py + (230**2 - (px-x)**2)**.5
-        state.pos = rs.Vec(x, d * min(depth, 4650., 7350. - abs(x)), state.pos.z)
+            # A crossing intercept can put the desired depth beyond the
+            # corner. A clamp onto the corner boost would change the race.
+            if depth > limit and hypot(px-x, d*py-limit) < 230:
+                limit = d*py - (230**2 - (px-x)**2)**.5
+        state.pos = rs.Vec(x, d * min(depth, limit), state.pos.z)
         car.set_state(state)
 
 
@@ -141,6 +176,8 @@ def vary(sim, slot, name, rng, drill=None):
         car.set_state(state)
     if name == "speed":
         _speed_race(sim, slot, frame, pads)
+    elif name == "pathing":
+        _pathing_race(sim, slot, frame, pads)
     sim._observe()
     if isinstance(getattr(task, "start", None), Frame):
         task.start = sim.frame(slot)

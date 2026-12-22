@@ -341,7 +341,34 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveComparison .ticks{margin-top:2px}
 #driveComparison td{width:18%}
 #driveComparison:has(.worst) td{width:15%}
+#executionEvidence{display:grid;gap:8px}
+#executionEvidence h3{font-size:14px;margin:4px 0 0}
+#executionEvidence small{display:block;font-size:12px;line-height:1.45}
+#executionSummary{background:#0c1823;border-radius:6px;padding:10px 12px}
+#executionSummary strong{font-size:15px}
+#executionSummary small{margin-top:4px}
+#executionEvidence ul{margin:0;padding:0;list-style:none}
+#executionEvidence li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 14px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.35}
+#executionEvidence li b{font-size:14px;display:block}
+#executionEvidence li div:last-child{text-align:right;font-variant-numeric:tabular-nums}
+#executionEvidence li small{margin-top:2px}
+#executionEvidence li span{font-weight:550}
+#executionEvidence li .ticks{width:74px;margin-top:4px}
+#executionEvidence .why{color:#ebbe87}
+#executionLimits{display:flex;flex-wrap:wrap;gap:4px 13px;font-size:12px}
+#executionLimits span{white-space:nowrap}
+#executionLimits span::before{content:'• ';color:currentColor}
+@media(max-width:580px){
+  #executionEvidence li{font-size:13px;column-gap:9px}
+  #executionEvidence li .ticks{width:65px}
+}
 #driveCompute{grid-column:1/-1}
+@media(min-width:951px){
+  #academy.mechanic #driveQuality{grid-column:2;grid-row:span 2}
+  #academy.mechanic #driveCompute{grid-column:1}
+  #academy.mechanic #driveCompute dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #academy.mechanic:not(.atFinal) #graduation{order:1}
+}
 #driveCompute dl>*{border-left:2px solid var(--line);padding-left:12px}
 #driveSpeed,#driveResources{padding-bottom:12px;border-bottom:1px solid var(--line)}
 #driveSpeed>p,#driveResources>p{margin-top:8px}
@@ -965,7 +992,23 @@ footer{margin:20px 3px;max-width:1030px}
         <p id="driveNext"></p>
       </section>
       <section id="driveQuality">
-        <h2 id="qualityTitle">Same starts, different drivers</h2>
+        <div class="row"><h2 id="qualityTitle">Execution quality</h2><small id="executionGen" class="blue"></small></div>
+        <div id="executionEvidence" hidden>
+          <div id="executionSummary"></div>
+          <div id="executionSteps">
+            <h3>Steps in the play</h3>
+            <small id="executionSetup"></small>
+            <ul id="executionMilestones" aria-label="Observed steps in development starts"></ul>
+          </div>
+          <div>
+            <h3>Finishing requirements</h3>
+            <small id="executionBasis"></small>
+            <ul id="executionRequirements" aria-label="Requirements on completed attempts"></ul>
+          </div>
+          <h3>Limits across the test</h3>
+          <div id="executionLimits"></div>
+        </div>
+        <h3 id="qualityComparison">Same starts, different drivers</h3>
         <p id="qualityMethod">The fixed driver follows a timed pedal sequence without steering. It shows how often a car could pass by accident.</p>
         <table aria-label="Development test results">
           <thead><tr><th id="qualitySource">Driver</th><th>Pass rate</th><th>Time</th><th>Median error</th><th id="driveTail">P95 error</th><th id="driveWorst" hidden>Worst error</th></tr></thead>
@@ -3729,6 +3772,94 @@ footer{margin:20px 3px;max-width:1030px}
       fmt(r.improved)+' of '+fmt(r.comparisons)+' alternate runs earned more points from the same starts.':
       'No alternate runs tested in this batch.';
   }
+  function showExecution(a,limits,unit){
+    const score=a.current,course=a.curriculum,parts=score?.proficiency,detail=score?.execution;
+    const {mechanic,overall,direction,accuracy,tail,timeLimit,seconds,starts}=limits;
+    const milestones=list('executionMilestones'),requirements=list('executionRequirements');
+    const summary=list('executionSummary'),bounds=list('executionLimits');
+    $('executionGen').textContent='';
+    $('executionEvidence').hidden=!parts||!course||!score?.total;
+    if($('executionEvidence').hidden)return;
+    const generation=mechanic?a.developmentGeneration:a.generation;
+    $('executionGen').textContent=a.skill+' · Level '+course.level+(number(generation)?' · Gen '+fmt(generation):'');
+    const total=score.total,needed=Math.ceil(overall*total),complete=parts.completion;
+    const missing=needed-score.passed;
+    summary.append(el('strong',fmt(score.passed)+' / '+fmt(total)+' development starts passed'+
+      (missing>0?' · '+fmt(missing)+' short': ''),missing>0?'amber':'mint'));
+    summary.append(el('small','Target '+pc(overall,1)+' overall ('+fmt(needed)+' / '+fmt(total)+') and '+
+      pc(direction,1)+' in each group. Misses can overlap.'));
+    for(const [key,name] of Object.entries(starts)){
+      const [done,n]=score.groups?.[key]??[];
+      const gap=Math.ceil(direction*n)-done;
+      if(gap>0)summary.append(el('small',name+' · '+fmt(done)+' / '+fmt(n)+' · '+fmt(gap)+' short of '+fmt(done+gap),'amber'));
+    }
+    function criterion(into,title,done,count,reason){
+      const item=el('li'),copy=el('div'),numbers=el('div');
+      const color=!count?'sub':done<count*overall?'amber':'mint';
+      copy.append(el('span',title));
+      if(reason)copy.append(el('small',reason,done<count?'why':'sub'));
+      numbers.append(el('b',count?stopRate(done,count):'—',color),el('small',fmt(done)+' / '+fmt(count)));
+      const bar=el('div',null,'ticks '+color),fill=el('i');
+      fill.style.width=(count?100*done/count:0)+'%';
+      bar.append(fill);numbers.append(bar);item.append(copy,numbers);into.append(item);
+    }
+    if(mechanic){
+      const varied=detail?.checks.some(row=>row.target.includes('difficulty'));
+      $('executionSetup').textContent=detail?
+        'Each step counts once per start. A step can succeed even when the full play fails.'+
+        (varied?' Difficulty varies by start from '+fmt(detail.difficulty[0],3)+' to '+fmt(detail.difficulty[1],3)+' on a 0–1 scale.':''):
+        'Individual steps were not recorded for this assessment. The next development test will measure them.';
+      for(const row of detail?.checks??[]){
+        const causes=row.misses.map(m=>fmt(m.count)+' × '+m.reason);
+        if(row.unreached)causes.push(fmt(row.unreached)+' never reached this step');
+        // Show the range along with the scorer's formula for moving thresholds.
+        const target=row.target.replace(/(\d[\d,]*\.?\d*)( s)? \+ (\d+\.?\d*)\2 × difficulty( uu(?:\/s)?)?$/,
+          (formula,base,time,scale,distance)=>formula+' ('+detail.difficulty.map(d=>fmt(Number(base.replaceAll(',',''))+d*scale,3)).join('–')+
+            (time||distance||'')+')');
+        criterion(milestones,target,row.passed,total,causes.join(' · '));
+      }
+    }
+    const completed=mechanic?'completed the maneuver':'completed the stop';
+    const incomplete=total-complete;
+    const late=!mechanic&&number(score.insideLate)?score.insideLate:0;
+    const failed=late?'missed the hold or deadline, including '+fmt(late)+' ending inside the target':'missed the required stop or hold';
+    $('executionBasis').textContent=fmt(complete)+' of '+fmt(total)+' '+completed+'. The four checks below use only those completions.';
+    if(mechanic){
+      criterion(milestones,'Complete the full maneuver in one play',complete,total);
+    }else{
+      $('executionSetup').textContent='Stay grounded below 50 uu and hold for 1 s before the deadline.';
+      criterion(milestones,'Hold within '+fmt(course.radius,4)+' uu at ≤ '+fmt(course.maxSpeed,4)+' uu/s',
+        complete,total,incomplete?fmt(incomplete)+' '+failed:'');
+    }
+    const minimum=detail?.minimum??(.25+.25*(course.level-1)/(course.levels-1));
+    const precision=mechanic?.id==='speed'?'Approach speed ≥ '+fmt(2300*(1-course.radius/100),3)+' uu/s before impact':
+      (mechanic?.metric||'Distance from stop to center')+' ≤ '+num(course.radius,unit,4);
+    const conditions=mechanic?[
+      ['precision',precision,'outside the error limit',unit],
+      ['speed','Finish within '+num(score.timeBudget,' s',3),'over the drill deadline',' s'],
+      ['efficiency','Boost efficiency ≥ '+fmt(100*minimum,4)+'% · travel ≥ '+fmt(15*minimum/(1-minimum),4)+' uu per boost point',
+        'spent too much boost for the distance covered','%'],
+      ['stability','Rotation stability ≥ '+fmt(100*minimum,4)+'% · reversal share ≤ '+fmt(100*(1-minimum),4)+'%',
+        'reversed rotation too sharply or too often','%']
+    ]:[
+      ['precision',precision,'outside the target radius'],
+      ['speed','Travel time ≤ instructor time + '+pc(timeLimit-1,1)+' rounded up to at least one control frame',
+        'over the approach time limit'],
+      ['efficiency','Route efficiency ≥ '+pc(1,timeLimit)+' of the instructor’s on the same start','took too much extra distance'],
+      ['stability','Average hold speed ≤ '+fmt(course.maxSpeed*(1-1/timeLimit),4)+' uu/s','kept moving too fast during the hold']
+    ];
+    for(const [key,title,why,suffix] of conditions){
+      const gap=complete-parts[key],mean=detail?.averages?.[key];
+      const example=number(mean)?' · Mean on misses '+(suffix==='%'&&key!=='precision'?pc(mean,1):num(mean,suffix,3)):'';
+      criterion(requirements,title,parts[key],complete,!complete?'No completed attempts':gap?fmt(gap)+' '+why+example:'');
+    }
+    for(const [name,value,maximum,suffix] of [['Median error',score.miss,accuracy,unit],['P95 error',score.p95,tail,unit],
+      ['Worst error',score.worst,limits.finalLevel?course.radius:null,unit],['Median time',score.seconds,seconds,' s']]){
+      if(!number(maximum))continue;
+      bounds.append(el('span',name+' '+num(value,suffix,4)+' / max '+num(maximum,suffix,4),
+        !number(value)?'sub':value>maximum?'amber':'mint'));
+    }
+  }
   function showAcademy(a){
     const score=a.current,limits=driveStandards(a),{mechanic,unit}=limits;
     $('academy').classList.toggle('mechanic',!!mechanic);
@@ -3782,7 +3913,8 @@ footer{margin:20px 3px;max-width:1030px}
     driveExams(a,limits);
     const comparison=list('driveComparison');
     const shortUnit=unit===' degrees'?'°':unit===' percent'?'%':unit===' game units'?' uu':unit;
-    $('qualityTitle').textContent=mechanic?'Execution quality':'Same starts, different drivers';
+    showExecution(a,limits,shortUnit);
+    $('qualityComparison').textContent=mechanic?'Model comparison':'Same starts, different drivers';
     $('qualitySource').textContent=mechanic?'Model':'Driver';
     $('qualityMethod').hidden=$('drivingMeasure').hidden=!!mechanic;
     $('mechanicMeasure').hidden=!mechanic;

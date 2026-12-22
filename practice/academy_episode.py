@@ -224,7 +224,7 @@ def episode(skill: str, size: int, seed: int, difficulty: float, act=None, *, va
         choices = _choices(act(states), len(states), True if skill == "car_control" else None)
 
 
-def episodes_batch(args_list, act, *, recordings=None):
+def episodes_batch(args_list, act, *, recordings=None, diagnose=False):
     """Advance independent arenas together, asking the policy once per decision.
 
     act(states, indices) gets the original indices of active attempts and their
@@ -238,7 +238,7 @@ def episodes_batch(args_list, act, *, recordings=None):
     analog = [args[0] == "car_control" for args in args_list]
     mixed = any(analog) and not all(analog)
     steering = True if all(analog) else None
-    runs = [_attempt(*args, scripted=False, recording=recordings.get(i) if recordings else None)
+    runs = [_attempt(*args, scripted=False, recording=recordings.get(i) if recordings else None, diagnose=diagnose)
             for i, args in enumerate(args_list)]
     results = [None] * len(runs)
     pending = [(i, next(run)) for i, run in enumerate(runs)]
@@ -265,9 +265,12 @@ def episodes_batch(args_list, act, *, recordings=None):
     return results
 
 
-def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=None):
+def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=None, diagnose=False):
     """Own the complete physics and grading state of one arena until it finishes."""
     sim, drill, passing = _start(skill, size, seed, difficulty)
+    if diagnose:
+        from academy_execution import Execution
+        evidence = Execution(skill)
     slots = tuple(range(0, 2*size, 2)) if passing else (0,)
     histories = [History(pass_role(passing.drill, i) if passing else skill) for i in slots]
     reset = [0] * len(slots)
@@ -355,6 +358,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             success = trial.observe(sim, 0, controls[0])
             progress = max(progress, _core_progress(trial, after[0]))
             done |= trial.closed
+        if diagnose:
+            evidence.observe(sim, drill, passing, trial, before, after, controls[0], success)
         if success or done:
             break
         before = after
@@ -365,6 +370,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"checks": evidence.rows, "difficulty": difficulty} if diagnose else {}),
                 efficiency=float(efficiency) if progress else 0., stability=float(stability) if progress else 0.,
                 states=states[:tick+1].reshape(-1, INPUTS).copy(),
                 actions=actions[:tick+1].reshape(-1, len(CHANNELS)).copy())

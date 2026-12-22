@@ -134,6 +134,51 @@ function score(row, driving) {
   return result;
 }
 
+// Allow comparison signs in drill descriptions only as numeric operators.
+// These labels never contain HTML, source paths or multiline diagnostics.
+function executionLabel(text, limit) {
+  return typeof text === "string" && text.length <= limit &&
+    /^[\p{L}\p{N}][\p{L}\p{N} .,'’()+%°×–—/≤≥·−|<>-]*$/u.test(text) && !/[<>](?! ?[−-]?\d)/u.test(text);
+}
+
+function executionQuality(data, current, course) {
+  if (!data || !current?.proficiency || !course || !(current.timeBudget > 0)) return null;
+  const { minimum, difficulty, checks, averages } = data;
+  if (!measurement(minimum) || minimum < .25 || minimum > .5 ||
+      !Array.isArray(difficulty) || difficulty.length !== 2 ||
+      !difficulty.every(measurement) || difficulty[0] > difficulty[1] || difficulty[1] > 1 ||
+      !Array.isArray(checks) || !checks.length || checks.length > 14 ||
+      !averages || typeof averages !== "object" || Array.isArray(averages)) return null;
+  const rows = [], means = {};
+  for (const row of checks) {
+    if (!executionLabel(row?.target, 160) || rows.some(item => item.target === row.target) ||
+        !validCounts(row.passed, current.total) || !count(row.unreached) ||
+        !Array.isArray(row.misses) || row.misses.length > 14) return null;
+    const { target, passed, unreached } = row, misses = [];
+    let remaining = current.total - passed - unreached;
+    for (const miss of row.misses) {
+      if (!executionLabel(miss?.reason, 180) || misses.some(item => item.reason === miss.reason) ||
+          !count(miss.count) || !miss.count || miss.count > remaining) return null;
+      remaining -= miss.count;
+      misses.push({ reason: miss.reason, count: miss.count });
+    }
+    if (remaining !== 0) return null;
+    rows.push({ target, passed, unreached, misses });
+  }
+  // Only completed attempts can register a measured miss on a quality gate.
+  for (const key of ["precision", "speed", "efficiency", "stability"]) {
+    const value = averages[key];
+    if (current.proficiency[key] === current.proficiency.completion) {
+      if (value !== undefined) return null;
+      continue;
+    }
+    if (!measurement(value) || (key === "precision" ? value < course.radius :
+      key === "speed" ? value < current.timeBudget : value > minimum)) return null;
+    means[key] = value;
+  }
+  return { minimum, difficulty, checks: rows, averages: means };
+}
+
 // A readiness check measures a practice policy. Never mix its scores into
 // the frozen candidate's qualification exams or earlier-level retests.
 function correctivePractice(row, course, driving, generation) {
@@ -361,6 +406,9 @@ export function academySnapshot(row) {
   const current = !scheduled || assessed ? project(row.current) : null;
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
   const course = curriculum(row.curriculum, driving, counters.generation);
+  // Never attribute the current development breakdown to a different model or exam.
+  const execution = assessed && executionQuality(row.current?.execution, current, course);
+  if (execution) current.execution = execution;
   const lastExam = row.phase !== "exam" && !exams.length &&
     previousExam(row.lastExam, suite, course, counters.generation);
   const replays = driving ? [] : practiceReplays(row.replays, suite.active, course, counters.generation);

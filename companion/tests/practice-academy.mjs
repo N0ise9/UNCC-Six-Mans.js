@@ -85,6 +85,66 @@ test("mechanic assessments stay on the measured generation while practice advanc
   assert.deepEqual(read().academy.current, score);
 });
 
+test("execution steps report independent misses only for the measured mechanic", t => {
+  const { save, read, score } = setup(t);
+  const suite = roadmap(1);
+  const execution = {
+    minimum: .5, difficulty: [.69, 1],
+    checks: [
+      { target: "Steer through at least 0.08 rad of ground turn by contact", passed: 300, unreached: 0, misses: [] },
+      { target: "Make contact by 2.12 s + 0.52 s × difficulty", passed: 297, unreached: 2,
+        misses: [{ reason: "Arrived after the intercept deadline", count: 1 }] },
+      { target: "Jump above 420 uu with opposing yaw and roll (product <−0.9) and |pitch input| <0.1",
+        passed: 296, unreached: 1, misses: [
+          { reason: "The squeeze missed the surface, contact offset (>34 uu) or exit limit (≤65 uu/s toward the surface)", count: 2 },
+          { reason: "Send the ball toward the open side at > 32% and < 100% of upfield speed", count: 1 },
+        ] },
+      { target: "Turn 45° · finish in 1.2–2 s at ≥ 350 uu/s", passed: 0, unreached: 300, misses: [] },
+    ],
+    averages: { precision: 2.3, speed: 6.2, efficiency: .44, stability: 0 },
+  };
+  const current = { passed: 290, total: 300, groups: { standard: [97, 100], varied: [96, 100], pressure: [97, 100] },
+    timeBudget: 6, seconds: 1.6, miss: .4, proficiency: {
+      completion: 296, precision: 291, speed: 295, efficiency: 295, stability: 295,
+    } };
+  const annotated = { ...current, execution: { ...execution, raw: "private",
+    averages: { ...execution.averages, unknown: "private" },
+    checks: execution.checks.map(c => ({ ...c, seed: "private",
+      misses: c.misses.map(m => ({ ...m, trajectory: "private" })) })) } };
+  const row = { suite, skill: suite.lessons[1].name, curriculum: { ...course(7), radius: 2 },
+    current: annotated, developmentGeneration: 2, exams: [annotated], best: annotated, blind: annotated };
+  save(row);
+  const { academy } = read();
+  assert.deepEqual(academy.current.execution, execution);
+  assert.equal(academy.developmentGeneration, 2);
+  assert.equal(academy.exams[0].execution, undefined);
+  assert.equal(academy.best.execution, undefined);
+  assert.equal(academy.blind.execution, undefined);
+  assert.ok(!JSON.stringify(academy).includes("private"));
+  save({ ...row, developmentGeneration: undefined });
+  assert.deepEqual(read().academy.current, current);
+  save({ current: { ...score, execution } });
+  assert.deepEqual(read().academy.current, score);
+
+  const step = execution.checks[1];
+  const invalid = [
+    { minimum: .51 }, { minimum: .249 }, { difficulty: [1, 0] }, { difficulty: [0, 1.1] }, { difficulty: [0] },
+    { checks: [] }, { checks: [step, step] }, { checks: Array.from({ length: 15 }, (_, i) => ({ ...step, target: "Step " + i })) },
+    { averages: null }, { averages: {} },
+    ...[{ speed: 1 }, { stability: -.1 }, { precision: 1.9 }, { efficiency: .52 }].map(changes =>
+      ({ averages: { ...execution.averages, ...changes } })),
+    ...[{ passed: 297.5 }, { passed: -1 }, { passed: 301 }, { unreached: -1 }, { unreached: 4 }, { misses: [] },
+      { target: "Step <script>1</script>" }, { target: "X".repeat(161) }, { misses: [null] },
+      { misses: [{ reason: "Wrong count", count: 2 }] }, { misses: [{ reason: "Too late", count: 0 }] },
+      { misses: [{ reason: "Inspect <img>", count: 1 }] }, { misses: [{ reason: "X".repeat(181), count: 1 }] },
+      { unreached: 1, misses: [...step.misses, ...step.misses] }].map(changes => ({ checks: [{ ...step, ...changes }] })),
+  ];
+  for (const changes of invalid) {
+    save({ ...row, current: { ...current, execution: { ...execution, ...changes } } });
+    assert.deepEqual(read().academy.current, current, JSON.stringify(changes));
+  }
+});
+
 test("mechanics guidance shows only valid current practice totals", t => {
   const { save, read } = setup(t);
   const suite = roadmap(1);

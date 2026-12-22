@@ -908,13 +908,39 @@ async function verify(firstVisit, skills) {
       byId("driveHistory").querySelectorAll("circle").length === 2 &&
       byId("driveHistory").getAttribute("aria-label").includes("generation 16"),
       "Between assessments, the latest generation inherited an older score or training speed went missing");
+    check(visible("executionEvidence") && byId("executionGen").textContent.includes("Gen 16") &&
+      byId("executionSetup").textContent.includes("not recorded"), "Older assessment invented step measurements");
+    window.lesson.current = { ...mechanic, passed: 53, qualified: false,
+      groups: { standard: [20,20], varied: [18,20], pressure: [15,20] },
+      proficiency: { ...proficiency(55), precision: 53 },
+      execution: { minimum: .5, difficulty: [.7, 1], averages: { precision: 3.24 }, checks: [
+        { target: "Reach the ball first", passed: 56, unreached: 0,
+          misses: [{ reason: "An opponent got there first", count: 4 }] },
+        { target: "Make contact by 2.12 s + 0.52 s × difficulty", passed: 55, unreached: 4,
+          misses: [{ reason: "Late hit", count: 1 }] }
+      ] } };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("executionMilestones").textContent.includes("Reach the ball first"),
+      "Missing mechanic step breakdown");
+    const steps = byId("executionMilestones").innerText, requirements = byId("executionRequirements").innerText;
+    check(steps.includes("56 / 60") && steps.includes("4 × An opponent got there first") &&
+      steps.includes("4 never reached") && steps.includes("1 × Late hit") &&
+      steps.includes((2.484).toLocaleString()+"–"+(2.64).toLocaleString()+" s") &&
+      byId("executionSummary").textContent.includes("6 short") && byId("executionSummary").textContent.includes("Pressure") &&
+      requirements.includes("53 / 55") && requirements.includes("2°") && requirements.includes("15 uu per boost point") &&
+      requirements.includes((3.24).toLocaleString()+"°") && requirements.includes("within 6 s") &&
+      byId("executionLimits").textContent.includes("P95 error"), "Execution criteria, denominators or reasons incorrect");
     layout();
+    window.lesson.current = mechanic;
     delete window.lesson.reward.focus;
     window.lesson.developmentGeneration = 21;
     window.lesson.history.push({ generation: 21, passed: 60, total: 60 });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("driveGeneration").textContent.includes("Gen 21"), "New full assessment missing");
+    check(!byId("executionMilestones").textContent.includes("Reach the ball first") &&
+      byId("executionGen").textContent.includes("Gen 21"), "Execution evidence carried over to another model");
     check(visible("clipLatest") && byId("mechanicSource").textContent.includes("Gen 18") &&
       slider.value === "1" && byId("clipSpeed").value === ".25" && byId("clipSide").ariaPressed === "true",
       "Refresh replaced the paused replay");

@@ -34,6 +34,14 @@ Every qualifying attempt must meet **completion, precision, speed, efficiency an
 
 The same emphasis applies to every alternative for that batch. A full pass always wins over a miss. Among passing plays, improving a weaker category counts more than the same incremental gain near its ceiling. Mechanics compare the full range of the three bonus speed points after the deadline check. Stronger verified repairs of Norm's own misses receive more sampling weight. These percentages describe the comparison. The number of examples and optimizer steps depends on the available evidence. The scorecard still reports actual points and the number of retries that earned more points.
 
+### Execution quality
+
+The card follows the most recent development assessment and identifies its generation. Its thresholds are the level's test limits. The practice replay can come from another generation and may use a wider tolerance while the level is still tightening.
+
+During development, the simulator observes the steps of each maneuver at 15 Hz. A step counts at most once per start. For example, Pathing checks first contact, ground steering, forward ball speed, route length and the intercept deadline. The card distinguishes an observed miss from a later step Norm never reached. A play can miss several steps, or achieve them at different times without completing the sequence. Only the native scorer decides completion.
+
+Precision, time, efficiency and stability rates in this card use **completed** attempts as the denominator. The development test table uses **all** starts. The joint grade requires every criterion on the same start, including the full maneuver, and still applies the group, median and tail limits. Averages on misses cover only the completed attempts that missed that particular requirement. Only aggregate counts, reasons and measurements leave the simulator for this view. These diagnostics do not train the policy or decide qualification.
+
 ### Workers and memory
 
 All 84 skills use eight dedicated CPU workers by default, including single-generation runs. The workers simulate complete attempts and one GPU learner updates the network. For a manual run in the trainer process, use `python academy_train.py --workers 1`.
@@ -117,6 +125,12 @@ During graduation for any Academy skill, two consecutive misses on the same earl
 For mechanics, each batch contains 12 fresh starts from the missed level, six from other earlier levels and six from the final level. All 24 use the final limits. For ground driving, one 192-start batch from the missed course alternates with a full batch from the final course. The **Graduation tests** panel shows both practice counts and the last exam separately.
 
 After at least 96 focused and 96 mixed starts for mechanics, or 192 of each for driving, a changed candidate must pass development before attempting a fresh 300-start readiness check. Learning stays off during this check. A pass requires 294/300 overall, 98/100 in each group and all final skill, error and timing limits. A miss starts another practice cycle. A pass sends the same frozen model through all three qualification exams, every earlier retest and the three random batches from the beginning. Readiness and retest starts never enter the training queue.
+
+### Pathing starts
+
+Pathing requires a clean first touch on a ball moving across the field. A simultaneous touch also fails. After varying the field, the setup estimates the intercept of a boosted car starting at 960 units per second, allowing for acceleration, the initial turn and the rolling ball slowing down. An approaching rival that can arrive before that estimate plus one decision frame may start farther back in its lane, subject to arena and boost pad clearance. The estimate is independent of the learner and does not guarantee first touch. A slow route can still lose the race.
+
+When the revised setup first loads on an unfinished Pathing level, Norm remeasures the idle baseline and current development set. The old score history, best score and pending exam grades for that level are no longer comparable. Weights, optimizer, practice credit, completed level certificates and the last displayed exam are retained.
 
 ### Speed training
 

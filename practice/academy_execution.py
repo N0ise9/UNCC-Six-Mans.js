@@ -1,0 +1,262 @@
+"""Read-only evidence for the latest Academy development test.
+
+An attempt can reach a milestone without completing the whole sequence. Keep
+that distinct from the official grade. Never use these observations as labels
+for learning, or combine steps from different starts to certify a maneuver.
+"""
+from collections import Counter
+from math import cos, dist, hypot, sin
+
+import academy_air_checks
+import academy_tactic_checks
+import academy_trick_checks
+import neural_ground
+import neural_trials
+
+
+class Execution:
+    """Record each requirement once per start, even if it spans many ticks."""
+
+    def __init__(self, skill):
+        self.skill = skill
+        self.rows = {}
+        self.touched = False
+
+    def check(self, label, condition, reason):
+        # None = the relevant event never happened. A failed measurement
+        # may improve later in this play, e.g. during a continuous hold.
+        state = 0 if condition is None else 2 if condition else 1
+        if label not in self.rows or state >= self.rows[label][0]:
+            self.rows[label] = (state, reason)
+
+    def observe(self, sim, drill, passing, trial, before, after, command, success):
+        check, skill = self.check, self.skill
+        old, frame = before[0], after[0]
+        if drill:
+            check(f"Actively control the car on at least {drill.required_inputs} decision"
+                  + ("s" if drill.required_inputs > 1 else ""),
+                  drill.inputs >= drill.required_inputs and not drill.passive_finish,
+                  "Too few effective inputs before the attempt ended")
+        task = drill.task if drill else passing
+        if skill in neural_ground.SKILLS or skill in neural_trials.SKILLS:
+            first = frame.touched and not self.touched
+            if skill != "recovery" and not self.touched:
+                other = any(car.touched for car in after[1:])
+                if skill == "kickoff":
+                    other = any(car.touched for car in after[2::2]) or (other and not first)
+                reason = ("Another car touched in the same frame" if first and other else
+                          "A teammate got there first" if any(f.touched for f in after[2::2]) else
+                          "An opponent got there first" if other else "No contact before the attempt ended")
+                check("Reach the ball first" + (" or tie the opponent" if skill == "kickoff" else ""),
+                      first and not other, reason)
+                if first or other:
+                    self.touched = True
+            if trial:
+                _core(check, skill, trial, old, frame, first, success)
+            else:
+                _ground(check, skill, task, old, frame, command, first, success)
+        elif skill in academy_air_checks.SKILLS:
+            academy_air_checks.observe(check, skill, task, old, frame, command, success)
+        elif skill in academy_trick_checks.SKILLS:
+            academy_trick_checks.observe(check, skill, task, old, frame, command, success, sim=sim)
+        else:
+            academy_tactic_checks.observe(check, skill, task, old, frame, command, success)
+
+
+def summarize(trials, minimum, radius, deadline):
+    """Send counts and measured shortfalls only. The optimizer never sees them."""
+    labels = dict.fromkeys(label for t in trials for label in t["checks"])
+    checks = []
+    for label in labels:
+        marks = [t["checks"].get(label, (0, "")) for t in trials]
+        failures = Counter(reason for status, reason in marks if status == 1)
+        checks.append(dict(target=label, passed=sum(status == 2 for status, _ in marks),
+                           unreached=sum(status == 0 for status, _ in marks),
+                           misses=[dict(reason=why, count=n) for why, n in failures.most_common()]))
+    difficulty = [t["difficulty"] for t in trials]
+    averages = {}
+    for key, field, limit, upper in (("precision", "error", radius, True), ("speed", "seconds", deadline, True),
+                                     ("efficiency", "efficiency", minimum, False),
+                                     ("stability", "stability", minimum, False)):
+        misses = [t[field] for t in trials if t["success"] and
+                  (t[field] > limit if upper else t[field] < limit)]
+        if misses:
+            averages[key] = float(sum(misses) / len(misses))
+    return dict(checks=checks, minimum=minimum, difficulty=[min(difficulty), max(difficulty)], averages=averages)
+
+
+def _core(check, skill, t, before, after, first, success):
+    car = after.me
+    forward = after.velocity[1] * car.direction
+    if skill == "recovery":
+        check("Right the car in the air by at least 0.5 on the upright scale", t.adjusted,
+              "Airborne pitch and roll corrections fell short")
+        check("Stabilize before landing with upright score > 0.92 and horizontal spin < 3 rad/s",
+              t.stable if t.landing is not None else None, "The car was still tilted, spinning or under poor control")
+        check("Land within 0.35 rad pitch and 0.4 rad roll",
+              abs(car.pitch) <= .35 and abs(car.roll) <= .4 if t.landing == after.time - t.start.time else None,
+              "The wheels did not land level enough")
+        check("Stay grounded for 0.13 s and exit within 3 s above 350 uu/s and 70% of flat speed",
+              success if t.landing is not None else None, "The landing broke or the exit was too slow, tilted or sideways")
+        return
+    if skill == "kickoff":
+        check("Spend boost and either steer into the play or jump", t.accelerated and (t.adjusted or t.launched),
+              "Missing effective boost or a steering or jump action")
+        check("By 2.8 s, end kickoff with > 300 uu/s upfield or the ball > 350 uu across midfield",
+              t.contact is not None if after.touched else None, "The start, timing or first deflection failed the kickoff check")
+        check("Keep the ball over midfield at 0.39 s after contact or score",
+              success if t.contact is not None else None, "The reply stopped the attack or another teammate took over")
+        return
+    check("Adjust the car with an effective steering or air input", t.adjusted,
+          "No qualifying turn or air adjustment")
+    check("Touch between 0.2 and 3.5 s", .2 <= after.time-t.start.time <= 3.5 if first else None,
+          "First touch outside the time window")
+    check("Change ball velocity by at least 250 uu/s", dist(before.velocity, after.velocity) >= 250 if first else None,
+          "The first touch changed ball velocity too little")
+    if skill == "aerial":
+        check("Use boost, launch if grounded and aim in the air or turn before contact",
+              t.accelerated and (not t.start.me.grounded or t.launched) and (t.aimed or t.peak_turn > .12),
+              "Missing acceleration, takeoff or an aimed approach")
+        check("Hit while airborne above 220 uu with the ball above 320 uu",
+              not car.grounded and car.pos[2] > 220 and after.ball[2] > 320 if first else None,
+              "The car was grounded or the aerial hit was too low")
+        check("Send the ball upfield above 300 uu/s", forward > 300 if first else None, "Too little upfield speed")
+    elif skill == "wall":
+        check("Approach above 210 uu and more than 3,650 uu sideways from center",
+              abs(before.me.pos[0]) > 3650 and before.me.pos[2] > 210 if first else None,
+              "The approach was too low or too far off the wall")
+        check("Hit above 240 uu on the wall with the ball above 230 uu",
+              abs(car.pos[0]) > 3700 and car.pos[2] > 240 and after.ball[2] > 230 if first else None,
+              "Contact missed the required wall position or height")
+        check("Send the ball upfield above 650 uu/s", forward > 650 if first else None, "Too little upfield speed")
+    elif skill == "defense":
+        check("Move sideways more than 130 uu and intercept a shot coming in above 600 uu/s",
+              abs(car.pos[0]-t.start.me.pos[0]) > 130 and before.velocity[1]*car.direction < -600 if first else None,
+              "Insufficient lateral movement or incoming speed")
+        check("Clear above 350 uu/s upfield or above 700 uu/s sideways beyond the 1,100 uu danger lane",
+              neural_trials.skill_success(skill, t.start, after, True) if first else None,
+              "The clearance stayed too slow or too central")
+    else:
+        check("Keep the car below 160 uu and the ball below 320 uu at contact",
+              car.pos[2] < 160 and after.ball[2] < 320 if first else None, "Hit too high for a ground shot")
+        check("Score or hit above 700 uu/s upfield with projected aim inside 850 uu of center",
+              neural_trials.skill_success(skill, t.start, after, True) if first else None,
+              "The ball was too slow or projected outside the goal lane")
+        check("Turn before contact and put the shot on target in simulated flight", success if first else None,
+              "The complete approach and goal-flight check failed")
+
+
+def _ground(check, skill, task, before, after, command, first, success):
+    car = after.me
+    fwd = car.direction * after.velocity[1]
+    if skill != "ground_dribble":
+        minimum = .06 if skill in neural_ground.FLICKS else .12
+        check(f"Drive on the ground for at least {minimum} s before the first hit",
+              task.driving >= minimum, "The car had too little active ground input")
+    if skill in ("control", "ground_dribble", "pacing", *neural_ground.FLICKS):
+        _possession(check, skill, task, before, after, first, success)
+        return
+    if skill in ("car_control", "powerslide"):
+        if skill == "powerslide":
+            check("Slide for ≥ 0.12 s, turn over 84.26° and release the handbrake",
+                  task.slide >= .12 and cos(car.yaw-task.start.me.yaw) < .10 and not command.handbrake if first else None,
+                  "The turn was too shallow, the slide too short or the handbrake still on")
+        moving = car.vel[0]*cos(car.yaw) + car.vel[1]*sin(car.yaw)
+        check("Face the ball with alignment > 0.90 and yaw speed < 2.6 rad/s",
+              neural_ground._aligned(car, after.ball) > .9 and abs(car.angular[2]) < 2.6 if first else None,
+              "The car faced off target or was still spinning")
+        check("Hit on the ground by 2.8 s with forward car speed > 740 uu/s",
+              car.grounded and after.time <= 2.8 and moving > 740 if first else None,
+              "The car was airborne, late or moving too slowly")
+        check("Send the ball upfield above 450 uu/s", fwd > 450 if first else None, "Too little upfield speed")
+        return
+    check("Steer through at least 0.08 rad of ground turn by contact",
+          task.turn >= .08, "Not enough steering-induced turn on the approach")
+    if skill in ("speed", "boost", "pathing"):
+        check("Send the ball upfield at least 600 uu/s on the first hit", fwd >= 600 if first else None,
+              "First hit sent the ball too slowly upfield or in the wrong direction")
+        if skill == "pathing":
+            check("Keep direct displacement ≥ 94% of distance driven",
+                  dist(task.start.me.pos, car.pos) >= .94 * task.path if first and task.contact else None,
+                  "The approach took too long a route to the intercept")
+            check("Make contact by 2.12 s + 0.52 s × difficulty", after.time <= 2.12+.52*task.level if first else None,
+                  "Arrived after the intercept deadline")
+        elif skill == "speed":
+            check("Approach at ≥ 1,850 + 300 × difficulty uu/s",
+                  hypot(*before.me.vel[:2]) >= 1850+300*task.level if first else None,
+                  "The car was too slow just before the hit")
+            check("Make contact by 1.58 s + 0.20 s × difficulty", after.time <= 1.58+.2*task.level if first else None,
+                  "Arrived after the sprint deadline")
+        else:
+            check("Release boost, spend ≤ 13 points and keep ≥ 18 at the hit",
+                  not command.boost and task.used <= 13 and car.boost >= 18 if first and task.contact else None,
+                  "Boost was still on, spending was too high or reserves were too low")
+            check("Make contact by 1.93 s + 0.45 s × difficulty",
+                  after.time-task.start.time <= 1.93+.45*task.level if first else None, "Arrived too late")
+    else:
+        if first:
+            old = before.me
+            rolling = old.vel[0]*cos(old.yaw)+old.vel[1]*sin(old.yaw)
+            aligned = abs(rolling) >= .7*hypot(*old.vel[:2]) and abs(neural_ground._aligned(old, before.ball)) >= .4
+        check("Line up at least 70% of speed with the car axis and ≥ 0.4 alignment with the ball",
+              aligned if first else None, "Approached the hit too far sideways")
+        if skill == "direction":
+            check("Hit above 750 uu/s upfield", fwd > 750 if first else None, "Too little upfield speed")
+            check("Send the ball toward the open side at > 32% and < 100% of upfield speed",
+                  .32*fwd < task.side*after.velocity[0] < fwd if first else None, "The touch missed the open lane")
+        elif skill == "placement":
+            check("Score with one touch at least 300 uu toward the open post",
+                  success if task.contact else None, "No qualifying one-touch goal on the open side")
+        else:
+            check("Deflect a threatening shot by more than 550 uu/s", task.saving if task.contact else None,
+                  "The first hit missed the threat or changed velocity too little")
+            check("Keep the ball safe for ≥ 0.38 s upfield or moving out past 1,100 uu to the side",
+                  success if task.saving else None, "The clearance did not stay safe long enough")
+
+
+def _possession(check, skill, task, before, after, first, success):
+    if skill in ("control", "pacing"):
+        limit = 450 if skill == "pacing" else 490
+        check("Turn to reduce sideways speed mismatch below 65% of the initial ball speed across the field",
+              task.tracking, "Too much lateral slip before the first touch")
+        check(f"Meet the ball with horizontal speed mismatch ≤ {limit} uu/s",
+              dist(before.me.vel[:2], before.velocity[:2]) <= limit if first else None, "First touch was too hard")
+    carry = skill not in ("pacing", "control")
+    check("Control the carry within 98 uu with the ball at 122 to under 215 uu high" if carry
+          else "Stay within 260 uu with the ball below 215 uu and relative speed under 450 uu/s",
+          task.hold_start is not None if task.contact else None, "No controlled run began close enough to a touch")
+    if skill in neural_ground.FLICKS:
+        check("Carry for ≥ 0.19 s and over 75 uu with drive input ≥ 0.06 s",
+              task.loaded if task.hold_start else None, "The carry broke before the flick was loaded")
+        check("Jump from the carry and dodge within 0.85 s", task.angle is not None if task.loaded else None,
+              "No valid airborne dodge after the jump")
+        if skill == "delayed_flick":
+            check("Wait ≥ 0.4 s before dodging", task.delay >= .4 if task.angle is not None else None,
+                  "Dodged too soon after takeoff")
+        elif skill in ("flick_45", "flick_90"):
+            diagonal = skill == "flick_45"
+            check("Turn 0.51 to under 1.05 rad before the dodge" if diagonal else "Turn 1.31 to 1.83 rad before the dodge",
+                  (.51 <= task.angle < 1.05 if diagonal else 1.31 <= task.angle <= 1.83) if task.angle is not None else None,
+                  "The car turned outside the required range")
+        check("Hit within 0.25 s of the dodge above 240 uu/s upward and 1,150 uu/s upfield",
+              success if task.angle is not None else None, "The full flick missed the timing, turn or launch conditions")
+        return
+    if skill == "pacing":
+        check("Hold ≥ 0.32 s and travel > 165 uu before 2.3 s with drive input ≥ 0.12 s",
+              success if task.hold_start else None, "Could not sustain control at the required pace")
+        return
+    check("Hold for ≥ 0.60 s + 0.80 s × difficulty" if carry else "Hold for ≥ 0.45 s + 0.55 s × difficulty",
+          task.held >= (.60+.80*task.level if carry else .45+.55*task.level) if task.hold_start else None,
+          "Lost control before the hold time was met")
+    travel = (after.ball[1]-task.hold_start[1])*after.me.direction if task.hold_start else None
+    check("Carry at least 320 + 400 × difficulty uu" if carry else "Advance at least 180 + 300 × difficulty uu",
+          travel >= (320+400*task.level if carry else 180+300*task.level) if travel is not None else None,
+          "Controlled travel fell short")
+    check("Keep driving for ≥ 0.18 s during control", task.following >= .18 if task.hold_start else None,
+          "Too little throttle or boost during continuous control")
+    if carry:
+        check("Touch the ball again at least 0.23 s into the carry", task.rebalanced if task.hold_start else None,
+              "No timely balancing touch")
+    else:
+        check("Finish the hold with a playable next touch within 260 uu after 0.35 s of projected travel",
+              success if task.hold_start else None, "The full hold broke or the ball was escaping at the end")

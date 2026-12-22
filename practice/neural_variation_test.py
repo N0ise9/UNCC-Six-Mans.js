@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from arena import Controls, Frame
+from controller import Controller
 from neural_drills import MODULES, start
 from neural_tactics import reset as tactical
 from neural_trials import CoreAttempt, SKILLS, reset_skill
@@ -21,20 +22,27 @@ def place(sim, name, slot, size, seed):
 
 class PracticeVariationTests(TestCase):
     def test_speed_spacing_changes_only_approaching_rivals_depth_on_both_teams(self):
+        self._check_spacing("speed")
+
+    def test_pathing_spacing_keeps_lanes_teams_and_pad_clearance_at_both_ends(self):
+        self._check_spacing("pathing")
+
+    def _check_spacing(self, name):
         sim = Simulation(89, 3)
         for team in (0, 1):
             slot = 4 + team
 
             def sample(seed):
-                drill = start("speed", {}, sim, 3, slot, Random(seed), difficulty=1.)
-                vary(sim, slot, "speed", Random(seed ^ 392081), drill)
+                drill = start(name, {}, sim, 3, slot, Random(seed), difficulty=1.)
+                vary(sim, slot, name, Random(seed ^ 392081), drill)
                 return [sim.frame(i).me for i in range(6)]
 
             changed = unchanged = 0
             for seed in range(12):
-                with patch("neural_variation._speed_race"):
+                with patch(f"neural_variation._{name}_race"):
                     original = sample(seed)
                 revised = sample(seed)
+                self.assertEqual(sample(seed), revised)
                 for i, (a, b) in enumerate(zip(original, revised, strict=True)):
                     if a == b:
                         unchanged += i % 2 != team
@@ -53,6 +61,35 @@ class PracticeVariationTests(TestCase):
                     for pad in sim._arena.get_boost_pads():
                         self.assertGreaterEqual(dist(pad.get_pos().as_tuple()[:2], b.pos[:2]), 229.99)
             self.assertTrue(changed and unchanged)
+
+    def test_pathing_race_is_winnable_but_still_punishes_a_slow_approach(self):
+        # A fast crossing ball reaches a challenging wing player well before
+        # the boosted learner can arrive in the original high-pressure setup.
+        def race(boost):
+            sim = Simulation(89, 2)
+            drill = start("pathing", {}, sim, 2, 0, Random(5), difficulty=1.)
+            vary(sim, 0, "pathing", Random(5 ^ 392081), drill)
+            before = sim.frame(0)
+            rivals = {i: Controller() for i in (1, 3)}
+            for drive in MODULES["pathing"].demonstration("pathing", before, Random(5)):
+                command = drive(before)
+                if not boost:
+                    command = Controls(throttle=1, steer=command.steer)
+                controls = [command, Controls(), Controls(), Controls()]
+                for i, driver in rivals.items():
+                    controls[i] = driver.drive(sim.frame(i), "challenge")
+                done = sim.step_neural(*controls)
+                after = sim.frame(0)
+                _, passed = drill.step(sim, before, after, command, done)
+                if done or drill.finished:
+                    return passed, any(sim.frame(i).touched for i in rivals)
+                before = after
+            self.fail("The race did not produce a first touch")
+
+        with patch("neural_variation._pathing_race"):
+            self.assertEqual(race(True), (False, True))
+        self.assertEqual(race(True), (True, False))
+        self.assertEqual(race(False), (False, True))
 
     def test_every_mode_and_exercise_keeps_its_initial_contact_and_task(self):
         for size in (1, 2, 3):
