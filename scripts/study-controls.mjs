@@ -19,7 +19,8 @@ function mark(file) {
 
 function completed(lesson) {
   const stage = lesson?.curriculum;
-  return lesson?.phase === "mastered" && stage?.levels >= drivingLevels && stage.level === stage.levels;
+  return lesson?.phase === "mastered" && lesson.suite?.finished === true &&
+    stage?.levels >= drivingLevels && stage.level === stage.levels;
 }
 
 export function trainingCommands(folder, status, launch = launchTraining) {

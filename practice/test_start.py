@@ -153,7 +153,8 @@ class PracticeStartTests(TestCase):
         status = academy / "status.json"
         self.popen.return_value = Mock(pid=80, poll=Mock(return_value=None))
         for course in ({}, {"curriculum": {"level": 2, "levels": 4}},
-                       {"curriculum": {"level": 4, "levels": 4}}):
+                       {"curriculum": {"level": 4, "levels": 4}},
+                       {"curriculum": {"level": 7, "levels": 7}}):
             previous = dict(version=1, skill="Ground driving", pid=20, phase="mastered", **course)
             status.write_text(json.dumps(previous))
             with self.subTest(course=course), patch("start.sleep") as delay:
@@ -161,7 +162,7 @@ class PracticeStartTests(TestCase):
                     dict(previous, pid=80, phase="starting")))
                 start.start(training_only=True)
                 delay.assert_called_once()
-        self.assertEqual(self.popen.call_count, 3)
+        self.assertEqual(self.popen.call_count, 4)
 
     def test_dashboard_and_launcher_agree_on_current_curriculum_length(self):
         reader = Path(__file__).resolve().parent.parent / "scripts/practice-academy.mjs"
@@ -169,10 +170,11 @@ class PracticeStartTests(TestCase):
         self.assertIsNotNone(levels)
         self.assertEqual(int(levels[1]), len(start.DRIVING))
 
-    def test_mastered_lesson_only_opens_dashboard(self):
+    def test_mastered_suite_only_opens_dashboard(self):
         academy = self.enable_academy()
         (academy / "status.json").write_text(json.dumps(
-            dict(version=1, skill="Ground driving", pid=20, phase="mastered",
+            dict(version=1, skill=start.title(start.ORDER[-1]), pid=20, phase="mastered",
+                 suite=dict(active=start.ORDER[-1], completed=list(start.ORDER), finished=True),
                  curriculum=dict(level=len(start.DRIVING), levels=len(start.DRIVING)))))
         start.STUDY_LOCK.write_text('{"pid":21}')
         self.publish()

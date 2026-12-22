@@ -1,0 +1,422 @@
+"""Sequential simulator lessons after Ground driving. No archived match weights."""
+from concurrent.futures import ProcessPoolExecutor
+from copy import deepcopy
+from itertools import islice
+import multiprocessing
+import os
+from random import Random
+import secrets
+import time
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from academy_curriculum import completed, lesson, tighten
+from academy_episode import episode
+from academy_suite import ORDER, curriculum, roadmap
+from academy_train import DEVELOPMENT, EXAM, save, utc
+from neural_features import INPUTS
+from policy import save_snapshot
+
+
+FORMAT = "norm-academy-mechanics-1"
+PRACTICE = 24
+MINIBATCH = 1024
+UPDATES = 16
+WORKERS = min(8, max(1, (os.cpu_count() or 2) // 2))
+
+
+class Player(nn.Module):
+    """Transfer ground control as advice. All eight actual controls remain learned."""
+
+    def __init__(self, driver):
+        super().__init__()
+        self.driver = deepcopy(driver).eval().requires_grad_(False)
+        self.net = nn.Sequential(nn.Linear(INPUTS + 2, 256), nn.LayerNorm(256), nn.SiLU(),
+                                 nn.Linear(256, 128), nn.SiLU(), nn.Linear(128, 24))
+        prior = torch.zeros(8, 3)
+        prior[:5, 1] = .25
+        prior[0, 2] = .5
+        prior[5:, 1] = -1.
+        prior[5:, 2] = -1e9
+        self.register_buffer("prior", prior)
+
+    def forward(self, x):
+        # Team-relative XY, velocities and forward vector from neural_features.
+        # The driving network expects car-relative coordinates in game units.
+        dx, dy = (x[:, 9:11] * 5200).unbind(-1)
+        vx, vy = (x[:, 22:24] * 2300).unbind(-1)
+        c, s = F.normalize(x[:, 25:27], dim=1).unbind(-1)
+        steering = self.driver(torch.stack((dx*c + dy*s, dy*c - dx*s, vx*c + vy*s,
+                                            vy*c - vx*s, x[:, 33]*6), dim=1))
+        return self.net(torch.cat((x, steering * x[:, 35:36]), dim=1)).view(-1, 8, 3) + self.prior
+
+
+def controls(model, rng=None):
+    """Frozen inference, with occasional alternate decisions only on practice retries."""
+    @torch.inference_mode()
+    def act(states):
+        logits = model(torch.from_numpy(states)).numpy()
+        choices = logits.argmax(axis=2)
+        if rng is not None and rng.random() < .18:
+            row, channel = rng.randrange(len(choices)), rng.randrange(8)
+            choices[row, channel] = (choices[row, channel] + rng.choice((1, 2) if channel < 5 else (1,))) % (
+                3 if channel < 5 else 2)
+        return choices
+    return act
+
+
+def _idle(states):
+    return np.tile([1, 1, 1, 1, 1, 0, 0, 0], (len(states), 1))
+
+
+def _simulate(actor, batch, practice):
+    """Workers only see a frozen CPU snapshot. Never export exam observations."""
+    act = controls(actor) if actor is not None else _idle
+    results = []
+    for _, args in batch:
+        first = episode(*args, act)
+        if practice:
+            alternate = controls(actor, Random(f"retry/{args[2]}"))
+            results.append((first, episode(*args, alternate), episode(*args, None)))
+        else:
+            del first["states"], first["actions"]
+            results.append(first)
+    return results
+
+
+def _init_worker():
+    torch.set_num_threads(1)
+
+
+def cases(key, seed, count, level, variant):
+    """Each group sees all legal modes in practice. Exams also separate field sizes."""
+    if count % 3 or variant not in (None, 0, 1, 2):
+        raise ValueError("Expected balanced mechanics groups and a known exam")
+    rng = Random(seed)
+    for i in range(count):
+        group = i % 3
+        size = 1 + ((i // 3) % 3 if variant is None else variant)
+        if key == "joint_pass":
+            size = max(2, size)
+        # Keep easier entries in rotation. Increase spread and pressure as
+        # the objective tightens, including full-difficulty probes at level 7.
+        difficulty = min(1., (level - 1 + group + rng.random()) / 8.8)
+        yield group, (key, size, (seed << 12) + i, difficulty)
+
+
+def practice_cases(key, seed, stage):
+    """Use six retired starts only after a failed, already scored random exam."""
+    count = PRACTICE
+    tests = stage["graduation"]
+    if tests and not tests[-1]["qualified"]:
+        # Sample balanced triples without retaining any serialized observations.
+        prior_seed = int(tests[-1]["seed"])
+        old = list(cases(key, prior_seed, EXAM, stage["level"], len(tests)-1))
+        for index in Random(seed).sample(range(0, EXAM, 3), 2):
+            yield from old[index:index+3]
+        count -= 6
+    yield from cases(key, seed, count, stage["level"], None)
+
+
+def measures(skill, state, trials):
+    errors = np.array([t["error"] for t in trials])
+    times = np.array([t["seconds"] for t in trials])
+    if (not np.isfinite(times).all() or np.any(times <= 0)
+            or not np.isfinite(errors).all() or np.any(errors < 0)):
+        raise ValueError("Invalid mechanics measurement")
+    success = np.array([t["success"] for t in trials], dtype=bool)
+    passed = success & (errors <= state["practiceRadius"]) & (times <= skill.deadline)
+    rewards = skill.rewards(
+        state, completed=passed, error=errors, speed=np.maximum(0, 1 - times/skill.deadline),
+        efficiency=[t["efficiency"] for t in trials], stability=[t["stability"] for t in trials])
+    # A helpful spawn alone does not earn even partial precision points.
+    inactive = ~success & np.array([row["progress"] <= 0 for row in trials])
+    for values in rewards.components.values():
+        values[inactive] = 0.
+    n = len(passed)
+    groups = {k: [int(passed[i::3].sum()), len(passed[i::3])] for i, k in enumerate(skill.groups)}
+    result = dict(passed=int(passed.sum()), total=n, groups=groups, timeBudget=skill.deadline,
+                  seconds=None, miss=None, p95=None, worst=None)
+    if passed.any():
+        result.update(seconds=float(np.median(times[passed])), miss=float(np.median(errors[passed])),
+                      p95=float(np.percentile(errors[passed], 95)), worst=float(errors[passed].max()))
+    return result, rewards
+
+
+def learn(model, optimizer, examples, seed):
+    """Use one weight per play, evenly divided across its decisions and roles."""
+    if not examples:
+        return 0
+    device = next(model.net.parameters()).device
+    x = torch.as_tensor(np.concatenate([row["states"] for row, _ in examples]), device=device)
+    y = torch.as_tensor(np.concatenate([row["actions"] for row, _ in examples]), device=device)
+    weight = np.concatenate([np.full(len(row["states"]), gain / len(row["states"]), np.float64)
+                             for row, gain in examples])
+    # Sample the exact normalized distribution without repeatedly copying
+    # observations or running a new categorical sampler on every GPU step.
+    rng = np.random.default_rng(seed)
+    sample = rng.choice(len(weight), (UPDATES, MINIBATCH), p=weight / weight.sum())
+    for ids in torch.as_tensor(sample, device=device):
+        loss = F.cross_entropy(model(x[ids]).flatten(0, 1), y[ids].flatten())
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.net.parameters(), 1., error_if_nonfinite=True)
+        optimizer.step()
+    return UPDATES
+
+
+class Paused(Exception):
+    """An incomplete simulator batch can be replayed from its last checkpoint."""
+
+
+class Mechanics:
+    def __init__(self, folder, run_id, driver, generation):
+        self.folder, self.run_id = folder, run_id
+        self.model = Player(driver).to(next(driver.parameters()).device)
+        self.generation = generation
+        self.pool = None
+        self.last_report = time.monotonic()
+
+    def publish(self, phase):
+        self.last_report = time.monotonic()
+        self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
+        save_snapshot(self.folder / "status.json", self.report)
+
+    def check(self):
+        if (self.folder / "paused").exists() or not (self.folder / "enabled").is_file():
+            raise Paused()
+        if time.monotonic() - self.last_report >= 15:
+            self.publish(self.report.get("phase", "learning"))
+
+    def simulate(self, actor, starts, *, practice=False):
+        if not self.pool:
+            for start in starts:
+                self.check()
+                yield from _simulate(actor, [start], practice)
+            return
+        if actor is not None:
+            actor.share_memory()
+        # Bound the queue so pausing leaves at most a few drives per worker.
+        while batch := list(islice(starts, WORKERS * 4)):
+            self.check()
+            futures = [self.pool.submit(_simulate, actor, batch[i:i+4], practice)
+                       for i in range(0, len(batch), 4)]
+            for job in futures:
+                yield from job.result()
+                self.check()
+
+    def seed(self, split, generation=0):
+        # Disjoint domains for skill, level, generation and assessment kind.
+        return ((1 << 183) | self.run_id << 112 | ORDER.index(self.key) << 104
+                | self.stage["level"] << 96 | generation << 8 | split)
+
+    def checkpoint(self, path=None):
+        save(path or self.path, dict(format=FORMAT, run=self.run_id, key=self.key, report=self.report,
+                                    model=self.model.state_dict(), optimizer=self.optimizer.state_dict()))
+
+    def restore(self, path):
+        entry = torch.load(path, map_location="cpu", weights_only=True)
+        if (entry["format"] != FORMAT or entry["run"] != self.run_id or entry["key"] != self.key
+                or entry["report"]["skill"] != self.skill.name
+                or entry["report"]["generation"] < self.entry_generation):
+            raise ValueError("Incompatible Academy skill checkpoint")
+        self.model.load_state_dict(entry["model"])
+        self.optimizer.load_state_dict(entry["optimizer"])
+        self.report = entry["report"]
+        self.report["suite"] = roadmap(self.key)
+        self.stage = self.report["curriculum"]
+        self.generation = self.report["generation"]
+
+    def begin(self, key):
+        self.key, self.skill = key, curriculum(key)
+        self.entry_generation = self.generation
+        self.path = self.folder / "mechanics" / key / "training.pt"
+        self.path.parent.mkdir(exist_ok=True, parents=True)
+        self.optimizer = torch.optim.AdamW(self.model.net.parameters(), lr=.00045)
+        self.stage = lesson(standards=self.skill.levels)
+        self.report = dict(version=1, skill=self.skill.name, suite=roadmap(key),
+                           generation=self.generation, curriculum=self.stage, attempts=0, steps=0,
+                           batchSize=MINIBATCH, examples=0, examplesPerSecond=0, startedAt=utc(),
+                           gpu=torch.cuda.get_device_name() if next(self.model.parameters()).is_cuda else "CPU",
+                           history=[], exams=[])
+        if self.path.exists():
+            self.restore(self.path)
+        elif any(self.path.parent.glob("level-*.pt")):
+            raise RuntimeError("Cannot replace an existing mechanics certificate")
+        else:
+            self.checkpoint()
+
+    def evaluate(self, actor, seed, count, *, level=None, variant=None):
+        stage = self.stage
+        course = level or stage["level"]
+        limit = stage["level"] if stage["level"] == len(self.skill.levels) else course
+        spec = self.skill.levels[limit-1]
+        results = list(self.simulate(actor, cases(self.key, seed, count, course, variant)))
+        score, _ = measures(self.skill, dict(level=limit, practiceRadius=spec.radius), results)
+        score["qualified"] = self.skill.passes(score, count, spec, self.skill.deadline)
+        return score
+
+    def prepare(self):
+        r = self.report
+        self.publish("learning")
+        if "blind" not in r:
+            r["blind"] = self.evaluate(None, self.seed(1), DEVELOPMENT)
+            if r["blind"]["passed"]:
+                raise RuntimeError("An unassisted spawn passed a mechanics course")
+            self.record()
+            self.checkpoint()
+            self.publish("learning")
+
+    def record(self):
+        r = self.report
+        result = self.evaluate(deepcopy(self.model).cpu().eval(), self.seed(1), DEVELOPMENT)
+        r["current"] = result
+        r["history"] = (r["history"] + [dict(generation=self.generation, passed=result["passed"],
+                                           total=DEVELOPMENT)])[-100:]
+        def rank(row):
+            return (row["qualified"], row["passed"], min(g[0] for g in row["groups"].values()),
+                    -(row["miss"] or 0), -(row["seconds"] or 0))
+        if "best" not in r or rank(result) > rank(r["best"]):
+            r.update(best=result, bestGeneration=self.generation)
+            self.checkpoint(self.path.with_name("best.pt"))
+
+    def update(self):
+        number = self.generation + 1
+        stage, r = self.stage, self.report
+        actor = deepcopy(self.model).cpu().eval()
+        trials, retries, examples = [], [], []
+        starts = practice_cases(self.key, self.seed(2, number), stage)
+        for first, second, demo in self.simulate(actor, starts, practice=True):
+            trials.append(first)
+            retries.append(second)
+            # A scripted proposal must demonstrate the actual maneuver.
+            # It is never added to the learner's results or practice count.
+            if demo["success"]:
+                _, quality = measures(self.skill, stage, [demo])
+                examples.append((demo, .1 + float(quality.total[0])))
+        result, original = measures(self.skill, stage, trials)
+        _, changed = measures(self.skill, stage, retries)
+        delta = changed.total - original.total
+        for first, second, gain in zip(trials, retries, delta):
+            winner = second if gain > 0 else first
+            if gain and winner["success"]:
+                examples.append((winner, float(abs(gain))))
+            elif not first["success"] and not second["success"]:
+                # Small, separately capped milestone guidance for cold starts.
+                # Never report a partial action as a completed skill.
+                better, worse = sorted((first, second), key=lambda t: -t["progress"])
+                progress = better["progress"] - worse["progress"]
+                if progress > 0:
+                    examples.append((better, .025 * progress))
+
+        start = time.perf_counter()
+        steps = learn(self.model, self.optimizer, examples, self.seed(4, number))
+        elapsed = time.perf_counter() - start
+        tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)
+        stage.update(retention=[], graduation=[])
+        self.generation = number
+        r.update(generation=number, attempts=r["attempts"]+PRACTICE, steps=r["steps"]+steps,
+                 exams=[], examples=r["examples"]+steps*MINIBATCH, examplesPerSecond=round(steps*MINIBATCH/elapsed),
+                 reward=dict(**original.summary(), level=stage["level"], generation=number,
+                             attempts=PRACTICE, passed=result["passed"], comparisons=PRACTICE,
+                             improved=int((delta > 0).sum())))
+        self.record()
+        self.checkpoint()
+        self.publish("learning")
+
+    def qualify(self):
+        stage, r = self.stage, self.report
+        level = stage["level"]
+        if (stage["successes"] < stage["needed"] or not r["current"]["qualified"]
+                or any(not s["qualified"] for s in r["exams"] + stage["retention"] + stage["graduation"])):
+            return False
+        self.publish("exam")
+        frozen = deepcopy(self.model).cpu().eval()
+        for i in range(len(r["exams"]), len(self.skill.exams)):
+            result = self.evaluate(frozen, self.seed(10+i, self.generation), EXAM, variant=i)
+            r["exams"].append(result)
+            self.checkpoint()
+            self.publish("exam")
+            if not result["qualified"]:
+                return False
+        for old in range(len(stage["retention"])+1, level):
+            result = self.evaluate(frozen, self.seed(20+old, self.generation), DEVELOPMENT, level=old)
+            stage["retention"].append(dict(**result, level=old, name=self.skill.levels[old-1].name))
+            self.checkpoint()
+            self.publish("exam")
+            if not result["qualified"]:
+                return False
+        if level == len(self.skill.levels):
+            for i in range(len(stage["graduation"]), len(self.skill.exams)):
+                seed = (1 << 192) | secrets.randbits(192)
+                result = self.evaluate(frozen, seed, EXAM, variant=i)
+                result.update(seed=str(seed), qualified=self.skill.graduation_passes(result, EXAM))
+                stage["graduation"].append(result)
+                self.checkpoint()
+                self.publish("exam")
+                if not result["qualified"]:
+                    return False
+        if not self.skill.can_advance(stage, r["current"], None, r["blind"], r["exams"], DEVELOPMENT, EXAM):
+            raise ValueError("Insufficient evidence for a mechanic certificate")
+        stage["cleared"].append(completed(stage, self.generation, r["exams"]))
+        self.checkpoint()
+        return True
+
+    def advance(self):
+        level = self.stage["level"]
+        if len(self.stage["cleared"]) != level:
+            return False
+        r = self.report
+        if not self.skill.can_advance(self.stage, r["current"], None, r["blind"], r["exams"], DEVELOPMENT, EXAM):
+            raise ValueError("Cannot advance an uncertified mechanic")
+        path = self.path.with_name(f"level-{level}.pt")
+        if not path.exists():
+            self.checkpoint(path)
+        certified = torch.load(path, map_location="cpu", weights_only=True)
+        weights = self.model.state_dict()
+        if (certified["format"] != FORMAT or certified["run"] != self.run_id
+                or certified["key"] != self.key or certified["report"]["generation"] != self.generation
+                or certified["report"]["exams"] != r["exams"]
+                or certified["report"]["curriculum"] != self.stage
+                or weights.keys() != certified["model"].keys()
+                or any(not torch.equal(v.cpu(), certified["model"][k]) for k, v in weights.items())):
+            raise ValueError("The stored mechanic does not match its qualification")
+        if level == len(self.skill.levels):
+            return True
+        self.stage = lesson(level + 1, self.stage["cleared"], self.skill.levels)
+        for name in ("best", "bestGeneration", "reward", "blind", "current"):
+            r.pop(name, None)
+        r.update(curriculum=self.stage, exams=[], history=[])
+        self.checkpoint()
+        return False
+
+    def run(self, watch):
+        try:
+            if watch and WORKERS > 1:
+                self.pool = ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"),
+                                                initializer=_init_worker)
+            for key in ORDER[1:]:
+                self.begin(key)
+                while not self.advance():
+                    self.prepare()
+                    if self.qualify():
+                        continue
+                    self.check()
+                    self.update()
+                    if not watch:
+                        raise Paused()
+            self.report["suite"] = roadmap(self.key, finished=True)
+            self.publish("mastered")
+        except Paused:
+            self.restore(self.path)
+            self.publish("paused")
+        except Exception:
+            self.publish("error")
+            raise
+        finally:
+            if self.pool:
+                self.pool.shutdown(cancel_futures=True)
+                self.pool = None

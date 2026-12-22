@@ -9,6 +9,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { modelReport } from "../../scripts/study-watch.mjs";
+import { watchSkills } from "../../scripts/practice-skills.mjs";
 
 const browser = [
   process.env.CHROME_BIN,
@@ -381,7 +382,7 @@ function fixture(before, after, fastRevision) {
 
 // Executed by Chrome next to the real dashboard script. A virtual clock
 // exercises the real timer interval without a wall-clock wait in CI.
-async function verify(firstVisit) {
+async function verify(firstVisit, skills) {
   const byId = (id) => document.getElementById(id);
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   function check(ok, reason) {
@@ -415,6 +416,7 @@ async function verify(firstVisit) {
     byId("refresh").click();
     await until(() => visible("academy"), "No academy view");
     check(!visible("lessonPath"), "A report without a curriculum invented training levels");
+    check(!visible("driveReward"), "A report without practice results invented a reward");
     check(visible("academyHeading") && !visible("aiNeural") && !visible("aiVersions") &&
       !visible("studyTabs") && !visible("studyNav") && !visible("studyFooter") &&
       ![...document.querySelectorAll(".tabs a")].some(link => link.getClientRects().length),
@@ -502,12 +504,24 @@ async function verify(firstVisit) {
     }
     Object.assign(window.lesson, {
       curriculum, active: true, phase: "learning", exams: [], history: [{ generation: 4, passed: 50, total: 60 }],
+      reward: { level: 3, generation: 4, attempts: 40, passed: 35, comparisons: 32, improved: 11,
+        mean: .69, completion: .35, precision: .14, speed: .08, efficiency: .08, stability: .04, slope: 1.3 },
       trace: { ...window.lesson.trace, targets: [[0,100,0],[1,20,1300],[2,30,1800]] },
     });
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("lessonProgress"), "No progress on the harder level");
     checkLessonPath(2, 3);
+    check(visible("driveReward") && byId("driveRewardMean").textContent === "69 / 100" &&
+      !byId("driveReward").open, "Missing compact practice reward");
+    byId("driveReward").open = true;
+    check(byId("driveRewardParts").querySelectorAll("dd").length === 5 &&
+      byId("driveRewardParts").textContent.includes("14 / 30") &&
+      byId("driveRewardRuns").textContent.includes("35 of 40 random practice stops") &&
+      byId("driveRewardTrials").textContent.includes("11 of 32") &&
+      byId("driveRewardPrecision").textContent.includes((15.7).toLocaleString()),
+      "Reward breakdown mixed up practice, alternatives or development tests");
+    layout();
     check(byId("lessonProgress").position === .5 &&
       byId("lessonLimits").textContent.includes((96.5).toLocaleString()) &&
       byId("driveExamRule").textContent.includes("twice") && byId("driveStopRule").textContent.includes("78") &&
@@ -529,6 +543,7 @@ async function verify(firstVisit) {
     byId("refresh").click();
     await until(() => byId("lessonGate").textContent.includes("fell short"), "A failed retention check was hidden");
     checkLessonPath(2, 3);
+    check(byId("driveReward").open, "Refresh closed the inspected reward");
     check(byId("lessonProgress").position === 1 && byId("lessonRecord").open &&
       byId("lessonRows").querySelector("td.amber") && byId("lessonRows").children.length === 2 &&
       !byId("aiStop").disabled, "Failed retention reported as final mastery");
@@ -543,6 +558,7 @@ async function verify(firstVisit) {
     byId("refresh").click();
     await until(() => byId("lessonLevel").textContent.includes("4 of 6"), "New levels did not appear");
     checkLessonPath(4);
+    check(!visible("driveReward"), "An earlier practice batch carried over to a newer level");
     check(!byId("aiStart").disabled && byId("lessonGate").textContent.includes("level 5"),
       "An old final certificate blocked narrower levels");
     Object.assign(records[3], { radius: 48, maxSpeed: 20, miss: 26, p95: 39 });
@@ -587,10 +603,10 @@ async function verify(firstVisit) {
     });
     window.fastRevision++;
     byId("refresh").click();
-    await until(() => byId("driveMastery").textContent === "Mastered", "Final level did not finish the skill");
+    await until(() => byId("driveMastery").textContent === "Skill passed", "Final level did not finish the skill");
     checkLessonPath(6);
     check(byId("driveStopRule").textContent.includes("at 2 units per second") &&
-      byId("lessonRetention").textContent.includes("5 of 5") && byId("aiStart").disabled &&
+      byId("lessonRetention").textContent.includes("5 of 5") && !byId("aiStart").disabled &&
       byId("aiStop").disabled && byId("driveNext").textContent.includes("177 of 180"), "Final certificate incomplete");
     layout();
     // A new level can supersede a previous final certificate. One miss must
@@ -648,8 +664,67 @@ async function verify(firstVisit) {
     byId("refresh").click();
     await until(() => byId("graduationTally").textContent === "3 / 3 passed", "Final graduation result missing");
     checkLessonPath(7);
+    check(!byId("aiStart").disabled && byId("aiStop").disabled && byId("driveMastery").textContent === "Skill passed" &&
+      byId("lessonGate").textContent.includes("next skill"), "Old driving certificate blocked the new suite");
+    layout();
+    const lessons = ["driving", ...skills].map((id, i) => ({
+      id, name: i ? id.replaceAll("_", " ") : "Ground driving", category: "Driving and recovery",
+      metric: "Heading error to ball before impact", units: "degrees",
+    }));
+    const suite = { active: "driving", lessons, finished: false, completed: [] };
+    Object.assign(window.lesson, { phase: "learning", active: true, suite });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("roadmap"), "Training roadmap missing");
+    check(!byId("roadmap").open && visible("driveStage") && !visible("studyTabs") &&
+      byId("roadmapProgress").textContent.includes("0 of 84"), "Roadmap disrupted the level view");
+    byId("roadmap").open = true;
+    const list = byId("roadmapList"), search = byId("roadmapSearch");
+    check(list.children.length === 84 && list.firstChild.ariaCurrent === "step" &&
+      list.lastChild.textContent.includes("Locked"), "Missing gated curriculum");
+    search.value = "WAVE dash";
+    search.dispatchEvent(new Event("input"));
+    check(list.querySelectorAll("li:not([hidden])").length === 1 &&
+      list.querySelector("li:not([hidden])").textContent.includes("wave dash"), "Roadmap search did not filter by skill");
+    layout();
+    const index = lessons.findIndex(row => row.id === "car_control");
+    suite.active = lessons[index].id;
+    suite.completed = lessons.slice(0,index).map(row => row.id);
+    const mechanic = { ...sweep, groups: { standard: [20,20], varied: [20,20], pressure: [20,20] }, timeBudget: 6, qualified: true };
+    Object.assign(curriculum, { description: lessons[index].metric, graduation: [mechanic], allowance: null,
+      practiceAllowance: null, practiceRadius: 2, maxSpeed: null, practiceSpeed: null });
+    Object.assign(window.lesson, { phase: "exam", skill: lessons[index].name, current: mechanic, best: mechanic,
+      teacher: null, blind: null, baseline: null, exams: [mechanic], generation: 21,
+      reward: { level: 7, generation: 21, attempts: 40, passed: 35, comparisons: 32, improved: 11,
+        mean: .69, completion: .35, precision: .14, speed: .08, efficiency: .08, stability: .04, slope: 2 } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("academySkill").textContent === lessons[index].name, "Lesson change did not update the title");
+    check(byId("roadmap").open && search.value === "WAVE dash" && list.querySelectorAll("li:not([hidden])").length === 1,
+      "Roadmap lost search on refresh");
+    byId("roadmapCurrent").click();
+    check(!search.value && list.children[index].ariaCurrent === "step" &&
+      list.firstChild.textContent.includes("Passed") && list.children[index+1].textContent.includes("Locked") &&
+      byId("roadmapNext").textContent.includes(lessons[index+1].name), "Missed skill advancement");
+    check(!visible("driveReplay") && !visible("driveStage") && !visible("drivingMeasure") && !visible("studyTabs") &&
+      byId("lessonLimits").textContent.includes("degrees") && byId("lessonLimits").textContent.includes("6 s") &&
+      byId("lessonDescription").textContent.includes("Heading error") && byId("driveAngles").textContent.includes("Pressure") &&
+      byId("driveComparison").textContent.includes("°") && byId("driveExamRows").textContent.includes("Competitive") &&
+      byId("driveExams").textContent.includes("Varied") && byId("graduationTally").textContent === "1 / 3 passed" &&
+      byId("driveRewardRuns").textContent.includes("practice attempts") && !byId("academy").innerText.includes("instructor"),
+      "Mechanical skill inherited driving-only measurements");
+    checkLessonPath(6, 7);
+    layout();
+    Object.assign(suite, { finished: true, active: lessons.at(-1).id, completed: lessons.map(row => row.id) });
+    curriculum.graduation = [mechanic,mechanic,mechanic];
+    Object.assign(window.lesson, { skill: lessons.at(-1).name, phase: "mastered", active: false,
+      exams: [mechanic,mechanic,mechanic] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent === "All skills mastered", "Missing final suite result");
     check(byId("aiStart").disabled && byId("aiStop").disabled && byId("driveMastery").textContent === "Mastered" &&
-      byId("lessonGate").textContent.includes("graduation tests passed"), "Final graduation status missing");
+      byId("roadmapProgress").textContent.includes("84 of 84") && !list.querySelector("[aria-current]") &&
+      byId("lessonGate").textContent.includes("graduation tests passed"), "Finished suite retained pending skills");
     layout();
   }
   async function trainingControls() {
@@ -1471,7 +1546,7 @@ test(
     for (const [width, hash, firstVisit] of [[1200, "#practice", true], [1160, "#practice", false], [1440, ""], [360, ""]]) {
       await writeFile(
         page,
-        source.replace("</body>", () => "<script>(" + verify + ")(" + firstVisit + ")</script></body>")
+        source.replace("</body>", () => "<script>(" + verify + ")(" + firstVisit + "," + JSON.stringify(watchSkills) + ")</script></body>")
       );
       const { stdout } = await promisify(execFile)(
         browser,

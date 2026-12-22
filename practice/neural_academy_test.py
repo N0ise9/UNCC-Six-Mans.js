@@ -1,4 +1,5 @@
 import contextlib
+from copy import deepcopy
 from dataclasses import replace
 import io
 import json
@@ -13,6 +14,7 @@ import torch
 import academy_train as academy
 from academy_curriculum import DRIVING, GROUND, lesson, tighten
 from academy_model import Driver, controller, instructor, learn
+from academy_rewards import driving_rewards, preferred_actions
 
 
 def mark(a=100, b=100, c=100, *, seconds=4., miss=80.):
@@ -21,6 +23,82 @@ def mark(a=100, b=100, c=100, *, seconds=4., miss=80.):
 
 
 class DrivingTests(unittest.TestCase):
+    def test_exponential_rewards_are_shared_and_tighten_at_every_level(self):
+        for skill in (GROUND, replace(GROUND, name="Placement", units="distance to aim point",
+                                      levels=(DRIVING[0], DRIVING[4], DRIVING[-1]))):
+            last_slope = 0
+            for level in range(1, len(skill.levels)+1):
+                state = lesson(level, standards=skill.levels)
+                errors = np.linspace(0, state["practiceRadius"], 5)
+                measured = dict(completed=[True] * 5, error=errors,
+                                speed=[1.] * 5, efficiency=[1.] * 5, stability=[1.] * 5)
+                result = skill.rewards(state, **measured)
+                self.assertGreater(result.slope, last_slope)
+                last_slope = result.slope
+                self.assertAlmostEqual(result.total[0], 1.)
+                self.assertTrue((np.diff(result.total) < 0).all())
+                self.assertTrue((np.diff(result.total, n=2) > 0).all())
+                tighten(state, state["needed"], skill.levels)
+                measured.update(error=errors[:2], completed=[True]*2,
+                                speed=[1.]*2, efficiency=[1.]*2, stability=[1.]*2)
+                if errors[1] <= state["practiceRadius"]:
+                    self.assertLess(skill.rewards(state, **measured).total[1], result.total[1])
+                else:
+                    with self.assertRaises(ValueError):
+                        skill.rewards(state, **measured)
+            self.assertEqual(last_slope, 2.)
+            np.testing.assert_allclose(result.components["precision"], .3 * np.exp(-np.arange(5) / 2))
+
+    def test_no_failed_stop_can_beat_a_valid_stop_or_collect_speed_or_hold_points(self):
+        state = lesson(7)
+        tighten(state, state["needed"])
+        metrics = dict(completed=[False, True], error=[0., 2.], speed=[1., 0.],
+                       efficiency=[1., 0.], stability=[1., 0.])
+        result = GROUND.rewards(state, **metrics)
+        self.assertAlmostEqual(result.total[0], .1)
+        self.assertGreaterEqual(result.total[1], .4)
+        for component in ("completion", "speed", "stability"):
+            self.assertEqual(result.components[component][0], 0.)
+        self.assertAlmostEqual(result.summary()["mean"], result.total.mean())
+        for invalid in (dict(completed=[1, 0]), dict(error=[1., -1]), dict(speed=[np.nan, 1.]),
+                        dict(stability=[1.]), dict(efficiency=[.2, 1.1])):
+            with self.assertRaises(ValueError):
+                GROUND.rewards(state, **{**metrics, **invalid})
+        with self.assertRaises(ValueError):
+            driving_rewards(GROUND, state, dict(radius=3))
+
+    def test_matched_practice_credits_the_actual_winning_inputs_once_per_attempt(self):
+        run = dict(total=4, states=np.zeros((6, 5)), owners=np.array([0, 1, 2, 3, 0, 0]),
+                   durations=np.array([1., 2., 2., np.inf]), actions=np.ones((6, 2)),
+                   holding=np.array([False]*5 + [True]), deadlines=np.full(4, 2.))
+        alternative = dict(run, actions=-run["actions"])
+        advantage = np.array([-.4, .2, 0., .01])
+        winners = preferred_actions(run, alternative, advantage)
+        # First attempt won in two active steps. The second won in one.
+        # Ties, failed pairs and padding the hold with more steps have no vote.
+        np.testing.assert_array_equal(winners[:, 5:7], [[1, 1], [1, 1], [-1, -1]])
+        np.testing.assert_allclose(winners[:, 7], [.15, .15, .15])
+        self.assertIsNone(preferred_actions(run, run, np.zeros(4)))
+        for change in (dict(states=run["states"]+1), dict(deadlines=run["deadlines"]+.1)):
+            with self.assertRaises(ValueError):
+                preferred_actions(run, dict(alternative, **change), advantage)
+
+    def test_reward_advantage_changes_learned_controls_with_identical_teacher(self):
+        original = Driver()
+        for parameter in original.parameters():
+            torch.nn.init.zeros_(parameter)
+        states = np.zeros((8, 5), dtype=np.float32)
+        def update(weight):
+            driver = deepcopy(original)
+            examples = np.column_stack((states, np.ones((8, 2)), np.full(8, weight)))
+            optimizer = torch.optim.SGD(driver.parameters(), lr=.1)
+            torch.manual_seed(10)
+            learn(driver, optimizer, states, steps=1, batch_size=128, preferred=examples)
+            return driver(torch.zeros(1, 5)).detach().numpy()
+        base, slight, strong = (update(w) for w in (0., .1, .6))
+        self.assertTrue((base < slight).all())
+        self.assertTrue((slight < strong).all())
+
     def test_every_skill_needs_independent_cases_and_shrinking_tolerances(self):
         with self.assertRaises(ValueError):
             replace(GROUND, exams=("easy",) * 3)
@@ -206,8 +284,12 @@ class DrivingTests(unittest.TestCase):
                     patch.object(academy, "ready", return_value=False):
                 trainer.run(False)
             collected = [call.args[0] for call in batches.call_args_list if call.kwargs.get("collect")]
-            self.assertEqual(collected, [trainer.seed(2, 1)])
+            self.assertEqual(collected, [trainer.seed(2, 1)] * 2)
             self.assertNotIn(trainer.seed(1), collected)
+            reward = trainer.report["reward"]
+            self.assertEqual((reward["level"], reward["generation"]), (1, 1))
+            self.assertEqual(reward["comparisons"], academy.ROLLOUT)
+            self.assertTrue(0 <= reward["mean"] <= 1.)
             self.assertEqual(trainer.report["attempts"], academy.ROLLOUT)
             self.assertEqual(trainer.report["examples"], academy.UPDATES * academy.BATCH)
             self.assertEqual(trainer.report["generation"], 1)
@@ -216,6 +298,7 @@ class DrivingTests(unittest.TestCase):
             resumed.run(True)
             self.assertEqual(resumed.run_id, trainer.run_id)
             self.assertEqual(resumed.report["history"], trainer.report["history"])
+            self.assertEqual(resumed.report["reward"], reward)
             self.assertEqual(json.loads((folder / "status.json").read_bytes())["phase"], "paused")
             for a, b in zip(trainer.model.parameters(), resumed.model.parameters()):
                 self.assertTrue(torch.equal(a, b))

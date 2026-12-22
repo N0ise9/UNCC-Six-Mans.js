@@ -167,6 +167,18 @@ details[open] .topic:before{transform:rotate(90deg)}
 #aiStop:enabled{background:#322a26;border-color:#75553b;color:var(--amber)}
 #aiTrainingButtons button:enabled:hover{border-color:currentColor}
 #academyHeading .inline{gap:4px 14px}
+#roadmap{margin:16px 0;padding:10px 14px;border:1px solid var(--line);border-radius:11px;background:#101d29}
+#roadmap summary span{display:inline-block;margin-left:10px}
+#roadmap .inline{margin:12px 0}
+#roadmapSearch{flex:1 1 190px;min-width:0;background:var(--base);border:1px solid #354b61;color:var(--text);font:inherit;padding:7px 11px;border-radius:8px}
+#roadmapSearch:focus-visible{outline:2px solid var(--mint)}
+#roadmapList{padding:2px;margin:0;max-height:min(420px,55vh);overflow:auto;display:grid;gap:7px;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));list-style:none;scroll-padding:10px}
+#roadmapList li{background:#0c1620;border:1px solid var(--line);border-radius:8px;padding:9px 12px;display:grid;gap:3px;align-content:start;overflow-wrap:anywhere}
+#roadmapList [aria-current]{background:#132d43;border-color:var(--blue)}
+#roadmapList .row{font-size:12px;gap:2px 10px}
+#roadmapList small{font-size:12px}
+#roadmapList b{font-size:14px}
+#roadmapList strong{letter-spacing:.015em}
 #lessonLevel{display:inline-block;border:1px solid #4b81a8;background:#173550;color:#c8e7ff;border-radius:8px;padding:5px 11px;font-size:16px;font-weight:700;white-space:nowrap}
 #lessonSummary{display:flex;gap:3px 12px;align-items:baseline;flex-wrap:wrap;margin-top:4px}
 #lessonName{font-weight:650;color:var(--blue);font-size:18px;letter-spacing:-.015em}
@@ -191,6 +203,8 @@ details[open] .topic:before{transform:rotate(90deg)}
 #academy{display:grid;grid-template-columns:minmax(0,1.06fr) minmax(0,1fr);gap:16px;overflow-wrap:anywhere}
 #academy section{display:flex;flex-direction:column;gap:14px}
 #academy section>p{margin:0}
+#academy.mechanic #driveQuality{grid-area:2/2}
+#academy.mechanic #graduation{grid-column:auto}
 #academy h2{font-size:19px}
 #academy .label{letter-spacing:.11em}
 #academy #academyLesson{grid-column:1/-1;gap:10px;background:linear-gradient(105deg,#142c41,var(--panel) 70%);border-color:#2c4b62}
@@ -219,6 +233,13 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveAngles{margin-top:auto;border-top:1px solid var(--line);padding-top:12px}
 #driveAngles dd,#driveCounts dd{font-size:20px;font-weight:650;letter-spacing:-.025em}
 #driveAngles small{display:block}
+#driveReward{margin:0}
+#driveRewardMean{display:inline-block;margin-left:6px}
+#driveRewardParts{display:grid;gap:5px;font-size:13px}
+#driveRewardParts>div{display:grid;grid-template-columns:8em 1fr;align-items:center}
+#driveRewardParts dt{letter-spacing:.05em}
+#driveRewardParts dd{display:grid;grid-template-columns:1fr 6em;align-items:center;text-align:right}
+#driveRewardParts .ticks{margin-top:0}
 #driveStage{display:flex;flex-direction:column;gap:12px}
 #driveField{width:100%;display:block;border:1px solid #2d4a57;background:#0c1822;border-radius:10px}
 #driveTimeline{flex-wrap:nowrap;gap:10px}
@@ -242,6 +263,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #driveCounts>*{border-left:2px solid var(--line);padding-left:12px}
 @media(max-width:950px){
   #academy{grid-template-columns:minmax(0,1fr)}
+  #academy.mechanic #driveQuality{grid-area:3/1}
   #driveField{max-width:680px;align-self:center}
 }
 @media(max-width:580px){
@@ -564,7 +586,7 @@ footer{margin:20px 3px;max-width:1030px}
       <p class="intro">Compare the car’s decisions with what followed and see which patterns held up in other matches.</p>
     </div>
     <div id="academyHeading" hidden>
-      <div class="inline"><h1>Ground driving</h1><span id="lessonLevel"></span></div>
+      <div class="inline"><h1 id="academySkill">Ground driving</h1><span id="lessonLevel"></span></div>
       <p id="lessonSummary"><span id="lessonName"></span><span id="lessonNow"></span></p>
     </div>
   </div>
@@ -697,6 +719,16 @@ footer{margin:20px 3px;max-width:1030px}
     </div>
   </div>
   <div id="practice" hidden>
+    <details id="roadmap" hidden>
+      <summary>Training roadmap <span id="roadmapProgress" class="mint"></span><span class="sub" id="roadmapNext"></span></summary>
+      <p>Each skill unlocks after Norm passes every level, retest and graduation batch of the previous skill.</p>
+      <div class="inline">
+        <input id="roadmapSearch" type="search" placeholder="Find a skill or category" aria-label="Find a skill or category">
+        <button type="button" id="roadmapCurrent">Show current skill</button>
+        <small id="roadmapCount" role="status"></small>
+      </div>
+      <ol id="roadmapList" aria-label="Skills in training order"></ol>
+    </details>
     <ol id="lessonPath" aria-label="Ground driving levels" hidden></ol>
     <section id="aiControls" class="block row" aria-label="Local training">
       <div>
@@ -724,7 +756,7 @@ footer{margin:20px 3px;max-width:1030px}
         <details id="lessonRecord" hidden>
           <summary><span id="lessonCleared"></span> <span id="lessonRetention"></span></summary>
           <table aria-label="Passed levels and retention checks">
-            <thead><tr><th>Level</th><th>Generation</th><th>Exam stops</th><th>Retest</th></tr></thead>
+            <thead><tr><th>Level</th><th>Generation</th><th>Exam passes</th><th>Retest</th></tr></thead>
             <tbody id="lessonRows"></tbody>
           </table>
         </details>
@@ -748,8 +780,15 @@ footer{margin:20px 3px;max-width:1030px}
         <p id="driveMisses" hidden></p>
         <p id="driveStopRule"></p>
         <dl id="driveAngles"></dl>
+        <details id="driveReward" hidden>
+          <summary>Average practice reward <span id="driveRewardMean" class="blue"></span></summary>
+          <p id="driveRewardRuns"></p>
+          <dl id="driveRewardParts" aria-label="Average points earned out of each maximum"></dl>
+          <p id="driveRewardPrecision"></p>
+          <small id="driveRewardTrials"></small>
+        </details>
       </section>
-      <section>
+      <section id="driveReplay">
         <div class="row">
           <h2>Driving replay</h2>
           <span class="tag" id="driveOutcome" hidden></span>
@@ -774,25 +813,26 @@ footer{margin:20px 3px;max-width:1030px}
         <div class="row"><h2>Qualification exams</h2><b class="tag" id="driveMastery"></b></div>
         <p id="driveRates"></p>
         <p id="driveEntry"></p>
-        <table id="driveExams" aria-label="Stop rate on each unseen exam">
+        <table id="driveExams" aria-label="Pass rate on each unseen exam">
           <thead><tr><th>Exam</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
           <tbody id="driveExamRows"></tbody>
         </table>
         <p id="driveExamRule"></p>
         <p id="driveNext"></p>
       </section>
-      <section>
-        <h2>Same starts, different drivers</h2>
-        <p>The fixed driver follows a timed pedal sequence without steering. It shows how often a car could pass by accident.</p>
-        <table aria-label="Development tests by driver">
-          <thead><tr><th>Driver</th><th>Stop rate</th><th>Time</th><th>Median error</th><th id="driveTail">P95 error</th><th id="driveWorst" hidden>Worst error</th></tr></thead>
+      <section id="driveQuality">
+        <h2 id="qualityTitle">Same starts, different drivers</h2>
+        <p id="qualityMethod">The fixed driver follows a timed pedal sequence without steering. It shows how often a car could pass by accident.</p>
+        <table aria-label="Development test results">
+          <thead><tr><th id="qualitySource">Driver</th><th>Pass rate</th><th>Time</th><th>Median error</th><th id="driveTail">P95 error</th><th id="driveWorst" hidden>Worst error</th></tr></thead>
           <tbody id="driveComparison"></tbody>
         </table>
-        <p>Time is the median including the hold. Error measures distance from center. <span id="driveTailNote">P95 shows how close 95% of successful stops were. </span>Only successful stops count toward time and error. Norm drives the tests alone.</p>
+        <p id="drivingMeasure">Time is the median including the hold. Error measures distance from center. <span id="driveTailNote">P95 shows how close 95% of successful stops were. </span>Only successful stops count toward time and error. Norm drives the tests alone.</p>
+        <p id="mechanicMeasure" hidden>Time and error cover successful attempts. P95 is the error that 95% of those attempts stayed at or below.</p>
       </section>
       <section id="graduation" hidden>
         <div class="row"><h2>Graduation tests</h2><b class="tag" id="graduationTally"></b></div>
-        <p>After 100% qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every starting direction. The two-unit radius, hold, accuracy and timing limits still apply.</p>
+        <p id="graduationRule"></p>
         <table aria-label="Results on unseen graduation batches">
           <thead><tr><th>Batch</th><th>Overall</th><th>Straight</th><th>Turning</th><th>Facing away</th></tr></thead>
           <tbody id="graduationRows"></tbody>
@@ -2745,7 +2785,7 @@ footer{margin:20px 3px;max-width:1030px}
     const chart=svg('svg',{},plot);
     const x=r=>100*(r.generation-first.generation)/Math.max(1,last.generation-first.generation);
     const y=r=>100-100*r.passed/r.total;
-    plot.setAttribute('aria-label','Development stop rates from generation '+fmt(first.generation)+' at '+
+    plot.setAttribute('aria-label','Development pass rates from generation '+fmt(first.generation)+' at '+
       stopRate(first.passed,first.total)+' to generation '+fmt(last.generation)+' at '+stopRate(last.passed,last.total));
     for(const value of [100,50,0]){
       const top=(100-value)+'%',label=el('span',value+'%','y');
@@ -2768,31 +2808,74 @@ footer{margin:20px 3px;max-width:1030px}
       label.style[row===first?'left':'right']='0';plot.append(label);
     }
   }
-  // A saved certificate from before progressive levels counts as level one.
-  const finishedLesson=a=>a?.phase==='mastered'&&!!a.curriculum&&a.curriculum.level===a.curriculum.levels&&
-    (a.curriculum.overall!==1||(a.curriculum.graduation?.length===3&&a.curriculum.graduation.every(r=>r.qualified)));
-  function showLevelPath(a,finished){
+  function filterRoadmap(){
+    const query=$('roadmapSearch').value.trim().toLowerCase(),items=$('roadmapList').children;
+    let shown=0;
+    for(const item of items){
+      item.hidden=!item.textContent.toLowerCase().includes(query);
+      if(!item.hidden)shown++;
+    }
+    $('roadmapCount').textContent=fmt(shown)+' of '+fmt(items.length)+' skills';
+  }
+  $('roadmapSearch').oninput=filterRoadmap;
+  $('roadmapCurrent').onclick=()=>{
+    $('roadmapSearch').value='';
+    filterRoadmap();
+    const current=$('roadmapList').querySelector('[aria-current]');
+    current?.focus({preventScroll:true});
+    current?.scrollIntoView({block:'nearest'});
+  };
+  function showRoadmap(suite){
+    const roadmap=$('roadmap');
+    roadmap.hidden=!suite;
+    if(!suite)return;
+    const {active,lessons,completed,finished}=suite;
+    const plan=$('roadmapList'),revision=JSON.stringify(suite);
+    if(plan.dataset.revision===revision)return;
+    plan.dataset.revision=revision;
+    const next=lessons[completed.length+1];
+    $('roadmapProgress').textContent=fmt(completed.length)+' of '+fmt(lessons.length)+' skills passed';
+    $('roadmapNext').textContent=finished?'All skills complete':next?'Next · '+next.name:'Final skill';
+    $('roadmapCurrent').hidden=finished;
+    plan.replaceChildren(...lessons.map(({id,name,category,metric,units},i)=>{
+      const done=completed.includes(id),current=!done&&id===active;
+      const item=el('li'),header=el('div',null,'row');
+      if(current){
+        item.setAttribute('aria-current','step');
+        item.tabIndex=-1;
+      }
+      header.append(el('span',fmt(i+1)+' · '+category,'sub'),
+        el('strong',done?'Passed':current?'Current':'Locked',done?'mint':current?'blue':'sub'));
+      item.append(header,el('b',name),el('small',metric+' · '+units));
+      return item;
+    }));
+    filterRoadmap();
+  }
+  const finishedLesson=a=>a?.phase==='mastered'&&a.suite?.finished===true&&
+    a.curriculum?.levels>=7&&a.curriculum.level===a.curriculum.levels;
+  function showLevelPath(a,passed,mechanic){
     const c=a.curriculum,path=$('lessonPath');
+    $('academySkill').textContent=a.skill;
+    path.setAttribute('aria-label',a.skill+' levels');
     path.hidden=!c;
     if(!c){
       $('lessonNow').textContent='';
       return;
     }
     const names=new Map((c.cleared??[]).map(row=>[row.level,row.name]));
-    const passed=finished||(a.phase==='mastered'&&c.level<c.levels);
     const steps=Array.from({length:c.levels},(_,index)=>{
       const n=index+1;
-      const done=finished||names.has(n)||(n===c.level&&passed);
+      const done=names.has(n)||(n<=c.level&&passed);
       const state=n===c.level&&!passed?'current':done?'cleared':'upcoming';
       return {n,state,name:n===c.level?c.name:names.get(n)||'Level '+n};
     });
     const completed=steps.filter(step=>step.state==='cleared').length;
-    const phase=finished?'Complete':passed?'Level passed':a.phase==='error'?'Interrupted':
+    const phase=finishedLesson(a)?'Complete':passed?'Level passed':a.phase==='error'?'Interrupted':
       a.phase==='paused'?'Paused':!a.active?'Idle':a.phase==='exam'?'Testing':a.phase==='starting'?'Starting':'Training';
     const score=a.current;
-    $('lessonNow').textContent=phase+' · '+completed+' of '+c.levels+' passed'+
-      (!passed&&score?.total?' · '+fmt(score.passed)+'/'+fmt(score.total)+' stops':'');
-    document.title=$('lessonLevel').textContent+' · '+c.name+' · Norm';
+    $('lessonNow').textContent=phase+' · '+completed+' of '+c.levels+' levels passed'+
+      (!passed&&score?.total?' · '+fmt(score.passed)+'/'+fmt(score.total)+(mechanic?' attempts':' stops'):'');
+    document.title=a.skill+' · '+$('lessonLevel').textContent+' · '+c.name+' · Norm';
     // Keep the same list in the accessibility tree while the score updates.
     const revision=JSON.stringify(steps);
     if(path.dataset.revision===revision)return;
@@ -2810,43 +2893,45 @@ footer{margin:20px 3px;max-width:1030px}
       return item;
     }));
   }
-  function showLesson(a,strict){
+  function showLesson(a,{strict,mechanic,unit,seconds}){
     const c=a.curriculum,level=c?.level??1,levels=c?.levels;
     const successes=c?.successes??0,needed=c?.needed??0,remaining=Math.max(0,needed-successes);
     const passed=a.phase==='mastered',finished=finishedLesson(a);
     const waiting=!c&&!a.current&&!passed;
     $('lessonLevel').hidden=waiting;
     $('lessonLevel').textContent=waiting?'':'Level '+level+(levels?' of '+levels:'');
-    $('lessonName').textContent=c?.name||(waiting?'Waiting for the first level report':'Controlled stops');
-    showLevelPath(a,finished);
-    $('lessonDescription').textContent=c?.description||'Approach a target from three starting directions.';
+    $('lessonName').textContent=c?.name||(waiting||mechanic?'Waiting for the first level report':'Controlled stops');
+    showLevelPath(a,passed,mechanic);
+    $('lessonDescription').textContent=c?.description||mechanic?.metric||'Approach a target from three starting directions.';
     $('lessonStrict').hidden=!strict;
     $('lessonStrict').textContent=strict?'Final standard · 100% within '+fmt(c.radius,2)+
-      ' units on this level. A single miss in development, any qualification exam or any earlier-level retest blocks graduation testing. Results cover only the tested starts.':'';
+      (mechanic?unit:' units')+' on this level. A single miss in development, any qualification exam or any earlier-level retest blocks graduation testing. Results cover only the tested starts.':'';
     const progress=$('lessonProgress');
     progress.hidden=!remaining||passed;
     progress.max=needed||1;
     progress.value=Math.min(successes,needed);
     $('lessonTally').textContent=passed?(finished?'All levels passed':'Level passed'):
-      needed?(remaining?fmt(successes)+' / '+fmt(needed)+' practice stops':'Practicing at exam difficulty'):'';
+      needed?(remaining?fmt(successes)+' / '+fmt(needed)+(mechanic?' practice successes':' practice stops'):'Practicing at exam difficulty'):'';
     const limits=list('lessonLimits');
     limits.hidden=!c;
     if(c){
-      for(const [label,current,limit,unit] of [
-        ['Stop radius',c.practiceRadius,c.radius,' uu'],['Hold speed',c.practiceSpeed,c.maxSpeed,' uu/s'],
-        ['Median error',c.practiceAccuracy,c.accuracy,' uu'],['P95 error',c.practiceTail,c.tail,' uu'],
-        ['Extra time',c.practiceAllowance,c.allowance,' s'],
+      for(const [label,current,limit,suffix] of [
+        [mechanic?'Max error':'Stop radius',c.practiceRadius,c.radius,unit],
+        ['Hold speed',c.practiceSpeed,mechanic?null:c.maxSpeed,' uu/s'],
+        ['Median error',c.practiceAccuracy,c.accuracy,unit],['P95 error',c.practiceTail,c.tail,unit],
+        mechanic?['Deadline',null,seconds,' s']:['Extra time',c.practiceAllowance,c.allowance,' s'],
       ]){
         if(!number(limit))continue;
-        const active=remaining&&number(current),places=unit===' s'?3:2;
-        limits.append(desc(label+(active?' · now → exam':' · exam'),
-          (active?fmt(current,places)+' → ':'')+num(limit,unit,places)));
+        const active=remaining&&number(current),places=suffix===' s'?3:2;
+        limits.append(desc(label+(active?' · now → exam':mechanic&&suffix===' s'?' · per attempt':' · exam'),
+          (active?fmt(current,places)+' → ':'')+num(limit,suffix,places)));
       }
     }
-    const gate=remaining?fmt(remaining)+' more qualifying '+(remaining===1?'stop':'stops')+' to reach exam limits. ':'';
+    const gate=remaining?fmt(remaining)+' more qualifying '+(mechanic?'attempt':'stop')+(remaining===1?'':'s')+' to reach exam limits. ':'';
     const passedRetest=r=>r.qualified&&(!strict||r.passed===r.total);
     const retention=c?.retention??[],failed=retention.find(r=>!passedRetest(r));
-    $('lessonGate').textContent=finished?(strict?'Qualification and all three graduation tests passed.':'All exams and earlier skill checks passed.')+' Training is complete for this skill.':
+    $('lessonGate').textContent=finished?'Qualification and all three graduation tests passed. All skills are complete.':
+      passed&&level===levels?'Skill passed. Continue training to load the next skill.':
       passed&&strict?'Continue training to complete the graduation tests.':
       passed?'Continue training to begin level '+(level+1)+' with this saved model.':
       c?.graduation?.length?'The 100% qualification checks passed. All three graduation batches must pass separately.':
@@ -2861,35 +2946,39 @@ footer{margin:20px 3px;max-width:1030px}
     for(const record of cleared){
       const check=retention.find(r=>r.level===record.level),tr=el('tr');
       const name=el('th',record.level+' · '+record.name),stops=el('td',fmt(record.passed)+' / '+fmt(record.total));
-      if(number(record.radius))name.append(el('small',num(record.radius,' uu',2)+' radius'));
-      if(number(record.maxSpeed))name.append(el('small',num(record.maxSpeed,' uu/s',2)+' hold'));
-      if(number(record.miss))stops.append(el('small','Highest median '+num(record.miss,' uu',2)));
-      if(number(record.p95))stops.append(el('small','Highest P95 '+num(record.p95,' uu',2)));
-      if(number(record.worst))stops.append(el('small','Worst '+num(record.worst,' uu',3)));
+      if(number(record.radius))name.append(el('small',num(record.radius,unit,2)+(mechanic?' limit':' radius')));
+      if(!mechanic&&number(record.maxSpeed))name.append(el('small',num(record.maxSpeed,' uu/s',2)+' hold'));
+      if(number(record.miss))stops.append(el('small','Highest median '+num(record.miss,unit,2)));
+      if(number(record.p95))stops.append(el('small','Highest P95 '+num(record.p95,unit,2)));
+      if(number(record.worst))stops.append(el('small','Worst '+num(record.worst,unit,3)));
       const retest=el('td',check?(passedRetest(check)?'Passed':'Missed')+' · '+fmt(check.passed)+' / '+fmt(check.total):
         record.level===level?'—':'Pending',check?passedRetest(check)?'mint':'amber':'sub');
-      if(number(check?.worst))retest.append(el('small','Worst '+num(check.worst,' uu',3)));
+      if(number(check?.worst))retest.append(el('small','Worst '+num(check.worst,unit,3)));
       tr.append(name,el('td',fmt(record.generation)),stops,retest);
       rows.append(tr);
     }
   }
   const driveStarts={straight:'Straight',turn:'Turning',reverse:'Facing away'};
+  const mechanicStarts={standard:'Standard',varied:'Varied',pressure:'Pressure'};
   function driveStandards(a){
+    const mechanic=a.suite&&a.suite.active!=='driving'?a.suite.lessons.find(row=>row.id===a.suite.active):null;
     const {overall=.95,direction=.90,accuracy=100,tail=null,timeLimit=1.1,level=1}=a.curriculum??{};
-    return {overall,direction,accuracy,tail,timeLimit,level,seconds:a.teacher?.seconds*timeLimit,strict:overall===1&&direction===1};
+    return {mechanic,starts:mechanic?mechanicStarts:driveStarts,unit:mechanic?' '+mechanic.units:' uu',
+      overall,direction,accuracy,tail,timeLimit,level,seconds:mechanic?a.current?.timeBudget:a.teacher?.seconds*timeLimit,
+      strict:overall===1&&direction===1};
   }
   function driveRequirements(a,limits){
     const score=a.current,c=a.curriculum,checks=[];
     if(!score?.total)return 'Waiting for development results.';
-    if(c?.needed>c?.successes)checks.push(fmt(c.needed-c.successes)+' practice stops');
+    if(c?.needed>c?.successes)checks.push(fmt(c.needed-c.successes)+(limits.mechanic?' practice successes':' practice stops'));
     if(score.passed/score.total<limits.overall)checks.push(pc(limits.overall,1)+' overall');
-    for(const [key,label] of Object.entries(driveStarts)){
+    for(const [key,label] of Object.entries(limits.starts)){
       const [done,total]=score.groups?.[key]??[];
       if(done/total<limits.direction)checks.push(pc(limits.direction,1)+' '+label.toLowerCase());
     }
-    if(score.miss>limits.accuracy)checks.push('median error ≤ '+num(limits.accuracy,' uu',2));
-    if(number(limits.tail)&&(!number(score.p95)||score.p95>limits.tail))checks.push('P95 error ≤ '+num(limits.tail,' uu',2));
-    if(limits.strict&&(!number(score.worst)||score.worst>c.radius))checks.push('worst error ≤ '+num(c.radius,' uu',2));
+    if(score.miss>limits.accuracy)checks.push('median error ≤ '+num(limits.accuracy,limits.unit,2));
+    if(number(limits.tail)&&(!number(score.p95)||score.p95>limits.tail))checks.push('P95 error ≤ '+num(limits.tail,limits.unit,2));
+    if(limits.strict&&(!number(score.worst)||score.worst>c.radius))checks.push('worst error ≤ '+num(c.radius,limits.unit,2));
     if(limits.seconds>0&&score.seconds>limits.seconds)checks.push('median time ≤ '+num(limits.seconds,' s',3));
     return checks.length?'Still needed · '+checks.join(' · '):'Development targets met. Ready for new exams.';
   }
@@ -2898,13 +2987,17 @@ footer{margin:20px 3px;max-width:1030px}
     const tests=graduation?a.curriculum.graduation:a.exams;
     const {accuracy,tail}=limits,overall=graduation ? .98 : limits.overall,direction=graduation ? .98 : limits.direction;
     let passed=0;
-    for(const [i,kind] of ['Standard','High speed',graduation?'High speed with two redirects':'New target'].entries()){
+    const headings=rows.closest('table').tHead.rows[0].cells;
+    Object.values(limits.starts).forEach((name,i)=>{headings[i+2].textContent=name;});
+    const kinds=limits.mechanic?['Open','Competitive','Full field']:
+      ['Standard','High speed',graduation?'High speed with two redirects':'New target'];
+    for(const [i,kind] of kinds.entries()){
       const score=tests?.[i],tr=el('tr');
       const name=el('th',kind);
       if(score?.total)name.append(el('small',fmt(score.passed)+' / '+fmt(score.total)));
       tr.append(name);
       let meets=true;
-      for(const key of ['overall',...Object.keys(driveStarts)]){
+      for(const key of ['overall',...Object.keys(limits.starts)]){
         const all=key==='overall';
         const [done,total]=(all?[score?.passed,score?.total]:score?.groups?.[key])??[];
         const ok=total>0&&done/total>=(all?overall:direction);
@@ -2916,8 +3009,8 @@ footer{margin:20px 3px;max-width:1030px}
       rows.append(tr);
       if(number(tail)&&score?.total){
         const detail=el('tr',null,'accuracyRow'),cell=el('td'),checks=el('div');
-        const criteria=[['Median',score.miss,accuracy,' uu'],['P95',score.p95,tail,' uu']];
-        if(limits.strict)criteria.push(['Worst',score.worst,a.curriculum.radius,' uu']);
+        const criteria=[['Median',score.miss,accuracy,limits.unit],['P95',score.p95,tail,limits.unit]];
+        if(limits.strict)criteria.push(['Worst',score.worst,a.curriculum.radius,limits.unit]);
         criteria.push(['Time',score.seconds,score.timeBudget,' s']);
         for(const [label,value,limit,unit] of criteria){
           const ok=number(value)&&number(limit)&&value<=limit;
@@ -2934,8 +3027,10 @@ footer{margin:20px 3px;max-width:1030px}
     return passed;
   }
   function driveExams(a,limits){
-    const {overall,direction,accuracy,tail,timeLimit,level,seconds}=limits;
+    const {overall,direction,accuracy,tail,timeLimit,level,seconds,mechanic,unit}=limits;
     const passed=driveResults(a,limits);
+    $('graduationRule').textContent='After 100% qualification and all retests, Norm faces three unseen random batches. Each requires at least 98% overall and 98% in every '+
+      (mechanic?'scenario group. The final accuracy and timing limits still apply.':'starting direction. The two-unit radius, hold, accuracy and timing limits still apply.');
     $('graduation').hidden=!limits.strict&&!Array.isArray(a.curriculum?.graduation);
     $('graduationRows').closest('table').hidden=$('graduationStatus').hidden=!limits.strict;
     const result=$('graduationTally');
@@ -2952,51 +3047,90 @@ footer{margin:20px 3px;max-width:1030px}
     }
     const badge=$('driveMastery'),mastered=a.phase==='mastered';
     $('driveRates').textContent='Norm needs '+pc(overall,1)+' overall and '+pc(direction,1)+
-      ' for each starting direction. One frozen model must repeat that on three new exams.';
+      ' for each '+(mechanic?'scenario group':'starting direction')+'. One frozen model must repeat that on three new exams.';
     const limit=number(seconds)?' (development limit '+num(seconds,' s',3)+')':'';
     $('driveEntry').textContent=(number(tail)?'Development tests and each exam':'Development tests')+
-      ' require median error ≤ '+num(accuracy,' uu',2)+(number(tail)?', P95 error ≤ '+num(tail,' uu',2):'')+
-      ' and a median time '+(timeLimit>1?'no more than '+pc(timeLimit-1,1)+' slower than ':
-        timeLimit===1?'no slower than ':'at least '+pc(1-timeLimit,1)+' faster than ')+'the instructor'+limit+'.';
+      ' require median error ≤ '+num(accuracy,unit,2)+(number(tail)?', P95 error ≤ '+num(tail,unit,2):'')+
+      (mechanic?' and each pass within the time budget'+(seconds>0?' of '+num(seconds,' s',3):'')+'.':
+        ' and a median time '+(timeLimit>1?'no more than '+pc(timeLimit-1,1)+' slower than ':
+          timeLimit===1?'no slower than ':'at least '+pc(1-timeLimit,1)+' faster than ')+'the instructor'+limit+'.');
+    $('driveExamRule').hidden=!!mechanic;
     $('driveExamRule').textContent='High-speed starts begin at 1,200–2,300 units per second. The final exam moves the target '+
       (level===1?'after 0.8 seconds':level===2?'once at a varying time':'twice at varying times')+'.';
-    badge.textContent=mastered?(finishedLesson(a)?'Mastered':'Level passed'):passed+' / 3 passed';
+    const stagePassed=a.curriculum&&level===a.curriculum.levels;
+    badge.textContent=mastered?(finishedLesson(a)?'Mastered':stagePassed?'Skill passed':'Level passed'):passed+' / 3 passed';
     badge.className='tag'+(mastered?' mint':'');
     const total=sum(a.exams??[],s=>s.total),stops=sum(a.exams??[],s=>s.passed);
     $('driveNext').textContent=mastered?
-      fmt(stops)+' of '+fmt(total)+' stops completed on time. '+(total>stops?
+      fmt(stops)+' of '+fmt(total)+(mechanic?' attempts passed.':' stops completed on time. ')+(total>stops&&!mechanic?
         fmt(total-stops)+' attempts missed the required hold or deadline.':''):
       a.phase==='exam'?'Testing generation '+fmt(a.generation)+' with learning switched off.':
       a.exams?.length?'These are the latest exam results. A new attempt starts with three fresh exams.':
       driveRequirements(a,limits);
   }
+  function showPracticeReward(a,mechanic){
+    const r=a.reward,panel=$('driveReward');
+    panel.hidden=!r||r.generation!==a.generation||r.level!==a.curriculum?.level;
+    if(panel.hidden)return;
+    $('driveRewardMean').textContent=fmt(r.mean*100,1)+' / 100';
+    $('driveRewardRuns').textContent='Before the update to generation '+fmt(r.generation)+', Norm completed '+
+      fmt(r.passed)+' of '+fmt(r.attempts)+' random practice '+(mechanic?'attempts':'stops')+'. Exams are scored separately.';
+    const parts=list('driveRewardParts');
+    for(const [key,label,max] of [['completion','Completion',40],['precision','Precision',30],
+      ['speed','Speed',15],['efficiency','Efficiency',10],['stability','Stability',5]]){
+      const points=r[key]*100,part=desc(label,fmt(points,1)+' / '+max);
+      const track=el('span',null,'ticks blue'),bar=el('i');
+      bar.style.width=Math.min(100,100*points/max)+'%';
+      track.append(bar);part.querySelector('dd').prepend(track);parts.append(part);
+    }
+    $('driveRewardPrecision').textContent='Precision points rise exponentially as error falls. A pass at half the allowed error earns '+
+      fmt(30*Math.exp(-r.slope/2),1)+' of 30 precision points. Zero error earns all 30. Speed measures the share of time left before the deadline.'+
+      ' A miss earns only a quarter of its precision and efficiency points, up to 10 points in total.';
+    $('driveRewardTrials').textContent=r.comparisons?
+      fmt(r.improved)+' of '+fmt(r.comparisons)+' alternate runs earned more points from the same starts.':
+      'No alternate runs tested in this batch.';
+  }
   function showAcademy(a){
-    const score=a.current,limits=driveStandards(a);
-    showLesson(a,limits.strict);
-    $('driveStopRule').textContent='Stay within '+fmt(a.curriculum?.radius??170,2)+
+    const score=a.current,limits=driveStandards(a),{mechanic,unit}=limits;
+    $('academy').classList.toggle('mechanic',!!mechanic);
+    $('driveReplay').hidden=!!mechanic;
+    showRoadmap(a.suite);
+    showLesson(a,limits);
+    showPracticeReward(a,mechanic);
+    $('driveStopRule').textContent=mechanic?'Every pass requires both the complete mechanic and the level’s precision target.':
+      'Stay within '+fmt(a.curriculum?.radius??170,2)+
       ' game units of the target at '+fmt(a.curriculum?.maxSpeed??20,2)+' units per second or less for one full second.'+
       (number(a.curriculum?.allowance)?' Each deadline adds '+num(a.curriculum.allowance,' s',3)+
         ' to the instructor’s time, rounded up to a control frame. If the instructor misses, the deadline is 12 seconds.':
-        ' Driving through the circle earns no credit.');
+        ' Driving through the circle does not count as a stop.');
     $('driveGeneration').textContent=number(a.generation)?'Generation '+fmt(a.generation):'Awaiting first report';
     $('driveScore').textContent=stopRate(score?.passed,score?.total);
     $('driveScore').className=score?.total&&score.passed/score.total<limits.overall?'amber':'mint';
-    $('driveTotal').textContent=score?.total?fmt(score.passed)+' of '+fmt(score.total)+' development starts':'Waiting for the first driving test';
+    $('driveTotal').textContent=score?.total?fmt(score.passed)+' of '+fmt(score.total)+' development starts':'Waiting for the first development test';
     $('driveBest').textContent=a.best?.total?stopRate(a.best.passed,a.best.total)+' · Gen '+fmt(a.bestGeneration):'—';
     driveHistory(a.history,limits.overall);
     const misses=$('driveMisses');
-    misses.hidden=!number(score?.insideLate)||score.passed===score.total;
+    misses.hidden=!!mechanic||!number(score?.insideLate)||score.passed===score.total;
     if(!misses.hidden)misses.textContent=fmt(score.insideLate)+' ended inside the target without completing the hold in time. '+
       fmt(score.total-score.passed-score.insideLate)+' ended outside the target.';
     const angles=list('driveAngles');
-    for(const [key,title] of Object.entries(driveStarts)){
+    for(const [key,title] of Object.entries(limits.starts)){
       const [done,total]=score?.groups?.[key]??[];
       angles.append(desc(title,stopRate(done,total),total?fmt(done)+' of '+fmt(total):'',total?done/total>=limits.direction?'mint':'amber':''));
     }
     driveExams(a,limits);
     const comparison=list('driveComparison');
-    const drivers=[['Norm now',score,'mint'],['Untrained Norm',a.baseline,''],
-      ['Fixed pedals',a.blind,'amber'],['Instructor',a.teacher,'blue']];
+    const shortUnit=unit===' degrees'?'°':unit===' percent'?'%':unit===' game units'?' uu':unit;
+    $('qualityTitle').textContent=mechanic?'Execution quality':'Same starts, different drivers';
+    $('qualitySource').textContent=mechanic?'Model':'Driver';
+    $('qualityMethod').hidden=$('drivingMeasure').hidden=!!mechanic;
+    $('mechanicMeasure').hidden=!mechanic;
+    const drivers=[['Norm now',score,'mint']];
+    if(mechanic){
+      drivers.push(['Best',a.best,'blue']);
+      if(a.baseline)drivers.push(['At entry',a.baseline,'']);
+      if(a.blind)drivers.push(['No input',a.blind,'amber']);
+    }else drivers.push(['Untrained Norm',a.baseline,''],['Fixed pedals',a.blind,'amber'],['Instructor',a.teacher,'blue']);
     const showTail=number(limits.tail)||drivers.some(([,r])=>number(r?.p95));
     $('driveTail').hidden=$('driveTailNote').hidden=!showTail;
     $('driveWorst').hidden=!limits.strict;
@@ -3004,8 +3138,8 @@ footer{margin:20px 3px;max-width:1030px}
       const entry=el('tr',null,color),rate=el('td',stopRate(result?.passed,result?.total)),track=el('div',null,'ticks'),bar=el('i');
       bar.style.width=result?.total?100*result.passed/result.total+'%':'0';
       track.append(bar);rate.append(track);
-      const time=el('td',num(result?.seconds,' s',3)),error=el('td',num(result?.miss,' uu',2));
-      const p95=el('td',num(result?.p95,' uu',2));
+      const time=el('td',num(result?.seconds,' s',3)),error=el('td',num(result?.miss,shortUnit,2));
+      const p95=el('td',num(result?.p95,shortUnit,2));
       if(result&&result===score){
         if(result.seconds>limits.seconds)time.className='amber';
         if(result.miss>limits.accuracy)error.className='amber';
@@ -3014,7 +3148,7 @@ footer{margin:20px 3px;max-width:1030px}
       }
       entry.append(el('th',name),rate,time,error);
       if(showTail)entry.append(p95);
-      if(limits.strict)entry.append(el('td',num(result?.worst,' uu',3),
+      if(limits.strict)entry.append(el('td',num(result?.worst,shortUnit,3),
         result===score&&result?.worst>a.curriculum.radius?'worst amber':'worst'));
       comparison.append(entry);
     }
@@ -3024,7 +3158,7 @@ footer{margin:20px 3px;max-width:1030px}
     $('driveWork').textContent='The GPU trains the network'+(a.batchSize?' in batches of '+fmt(a.batchSize):'')+
       '. Speed covers the last generation’s training time and excludes RocketSim physics on the CPU.'+
       (a.updatedAt?' Last report '+date(a.updatedAt)+'.':'');
-    driveReplay.load(a.trace,a.generation,a.curriculum);
+    driveReplay.load(mechanic?null:a.trace,a.generation,a.curriculum);
   }
   const trainingLabels={
     starting:'Starting training…',running:'Rule-based trainer running',stopping:'Stopping at the next checkpoint…',
@@ -3044,14 +3178,15 @@ footer{margin:20px 3px;max-width:1030px}
       (neuralRunning(ai.neural)?'Neural trainer running':state==='idle'?'Training idle':'Waiting for neural trainer'):
       state==='running'&&reported==='running'&&neuralRunning(ai?.neural)?'Both trainers running':trainingLabels[state];
     if(a){
-      if(mastered)label='Ground driving mastered';
+      if(mastered)label='All skills mastered';
       else if(passed&&!trainingRequest)label='Level '+(a.curriculum?.level??1)+' passed';
       else if(state==='running')label=a.phase==='exam'?(a.curriculum?.graduation?.length?'Taking graduation tests':'Taking a mastery exam'):
-        a.phase==='starting'?'Starting ground driving…':'Training ground driving';
+        a.phase==='starting'?'Starting '+a.skill+'…':'Training · '+a.skill;
       else if(!trainingRequest&&a.phase==='error')label='Training interrupted';
     }
     $('aiTrainingScope').textContent=!a?'Start or pause practice, replay learning and local study together.':
       passed?'The saved model keeps its progress. The previous Norm and replay learning remain paused.':
+      a.suite&&a.suite.active!=='driving'?'Norm practices one skill at a time. New scenarios test the same mechanic under different conditions.':
       number(a.curriculum?.tail)?'Every batch has fresh starts. Successful stops tighten the next batch’s limits only when the batch meets both error targets.':
       a.curriculum?.needed?'Every batch has fresh starts. Each successful stop tightens the next batch’s limits until they match the exam.':
       'This network starts from scratch. The previous Norm and replay learning remain paused.';
@@ -3132,7 +3267,7 @@ footer{margin:20px 3px;max-width:1030px}
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(previous&&!!ai?.academy!==!!previous.academy)switchView(ai);
     $('academy').hidden=!ai?.academy;
-    if(!ai?.academy)$('lessonPath').hidden=true;
+    if(!ai?.academy)$('lessonPath').hidden=$('roadmap').hidden=true;
     $('aiArchive').hidden=!!ai?.academy;
     showTrainingControls(ai);
     if(ai?.academy){
@@ -3674,7 +3809,7 @@ footer{margin:20px 3px;max-width:1030px}
       watch=!academy&&location.hash==='#watch',lan=!academy&&location.hash==='#lan';
     $('studyTabs').hidden=$('studyFooter').hidden=academy;
     $('brand').textContent=academy?'Norm  /  Training':'Norm  /  Match lab';
-    document.title=academy?'Ground driving · Norm':'Gameplay study · Norm';
+    document.title=academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
     if(academy)$('notice').hidden=true;
     $('academyHeading').hidden=!(practice&&academy);
     $('studyHeading').hidden=$('enabled').hidden=practice&&academy;

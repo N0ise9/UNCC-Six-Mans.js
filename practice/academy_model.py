@@ -98,23 +98,40 @@ def controller(model):
     return act
 
 
-def learn(model, optimizer, visits, *, steps, batch_size, aim=65.):
-    """Relabel states reached by the learner, mixing them with independent starts."""
+def learn(model, optimizer, visits, *, steps, batch_size, aim=65., preferred=None):
+    """Combine instructor labels with the actual inputs of higher-reward drives."""
     device = next(model.parameters()).device
     pool = torch.as_tensor(visits, device=device, dtype=torch.float32)
     if pool.ndim != 2 or pool.shape[1] != 5 or not len(pool):
         raise ValueError("Driving practice needs a nonempty rollout")
-    real = batch_size // 2
+    paired = 0
+    if preferred is not None:
+        examples = torch.as_tensor(preferred, device=device, dtype=torch.float32)
+        if examples.ndim != 2 or examples.shape[1] != 8 or not len(examples):
+            raise ValueError("Expected state, action and reward advantage")
+        paired = batch_size // 8
+    real = batch_size // 2 - paired
     loss_total = torch.zeros((), device=device)
     for _ in range(steps):
         indices = torch.randint(len(pool), (real,), device=device)
-        states = torch.cat((pool[indices], scenarios(batch_size - real, device)))
+        states = torch.cat((pool[indices], scenarios(batch_size - real - paired, device)))
+        target = instructor(states, aim, precision=model.pedals is not None)
+        if paired:
+            winners = examples[torch.randint(len(examples), (paired,), device=device)]
+            states = torch.cat((states, winners[:, :5]))
+            target = torch.cat((target, winners[:, 5:7]))
         predictions, coast = model(states, labels=True)
-        target = instructor(states, aim, precision=coast is not None)
-        loss = (predictions - target).square().mean()
+        errors = (predictions - target).square().mean(dim=1)
         if coast is not None:
             release = (target[:, 0] == 0).float()
-            loss += .02 * nn.functional.binary_cross_entropy_with_logits(coast, release)
+            errors = errors + .02 * nn.functional.binary_cross_entropy_with_logits(
+                coast, release, reduction="none")
+        if paired:
+            # Bound the influence of a rare, very short rescue.
+            weights = winners[:, 7].clamp(max=1.)
+            loss = errors[:-paired].mean() + .25 * (weights * errors[-paired:]).mean()
+        else:
+            loss = errors.mean()
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         optimizer.step()

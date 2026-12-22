@@ -14,7 +14,7 @@ class Standard:
     aim: float
     needed: int
     tail: float
-    max_speed: float = 20.
+    max_speed: float | None = 20.
     overall: float = .95
     direction: float = .90
 
@@ -31,15 +31,24 @@ class Skill:
     groups: tuple[str, ...]
     exams: tuple[str, ...]
     levels: tuple[Standard, ...]
+    # Mechanics have a physical exercise clock. Driving instead uses a
+    # reference time for each spawn and a residual speed limit at the stop.
+    deadline: float | None = None
 
     def __post_init__(self):
         if (not self.name or not self.units or len(self.levels) < 2 or len(set(self.groups)) < 3
                 or len(set(self.exams)) < 3 or len(set(self.groups)) != len(self.groups)
                 or len(set(self.exams)) != len(self.exams)):
             raise ValueError("Specify measurable errors, varied starts and independent exams")
+        timed = self.deadline is not None
+        if timed and not 0 < self.deadline < float("inf"):
+            raise ValueError("Invalid mechanic clock")
         for index, item in enumerate(self.levels):
+            if timed and (item.allowance is not None or item.max_speed is not None):
+                raise ValueError("Use the exercise clock for timed mechanics")
             if not (0 < item.accuracy <= item.tail < item.radius < float("inf")
-                    and 0 < item.max_speed < float("inf") and item.needed > 0
+                    and (timed or item.max_speed is not None and 0 < item.max_speed < float("inf"))
+                    and item.needed > 0
                     and 1 <= item.time_limit <= 1.1
                     and .95 <= item.overall <= 1 and .90 <= item.direction <= 1
                     and (item.allowance is None or 0 <= item.allowance < float("inf"))):
@@ -47,13 +56,13 @@ class Skill:
             if index:
                 prior = self.levels[index-1]
                 if (item.radius >= prior.radius or item.accuracy >= prior.accuracy
-                        or item.tail >= prior.tail or item.max_speed > prior.max_speed
+                        or item.tail >= prior.tail or (not timed and item.max_speed > prior.max_speed)
                         or item.time_limit > prior.time_limit or item.overall < prior.overall
-                        or item.direction < prior.direction or item.allowance is None
+                        or item.direction < prior.direction or (not timed and item.allowance is None)
                         or (prior.allowance is not None and item.allowance >= prior.allowance)):
                     raise ValueError("Later levels must tighten precision and preserve pass rates")
         last = self.levels[-1]
-        if last.overall != 1 or last.direction != 1 or last.radius > 2 or last.max_speed > 2:
+        if last.overall != 1 or last.direction != 1 or last.radius > 2 or (not timed and last.max_speed > 2):
             raise ValueError("Every final attempt must succeed within two units")
 
     def rates_pass(self, result, count, spec):
@@ -63,6 +72,16 @@ class Skill:
         return (set(groups) == set(self.groups) and sum(g[0] for g in groups.values()) == result["passed"]
                 and all(n * len(self.groups) == count and spec.direction * n <= p <= n
                         for p, n in groups.values()))
+
+    def rewards(self, state, *, completed, error, speed, efficiency, stability):
+        """Every Academy skill uses its current practice tolerance and the same payoff."""
+        from academy_rewards import rewards
+        level = state["level"]
+        if type(level) is not int or not 1 <= level <= len(self.levels):
+            raise ValueError("Invalid reward level")
+        slope = 1 + (level - 1) / (len(self.levels) - 1)
+        return rewards(completed, error, speed, efficiency, stability,
+                       radius=state["practiceRadius"], slope=slope)
 
     def passes(self, result, count, spec, time_budget):
         """The same bar applies to development, examinations and retention."""
@@ -101,11 +120,22 @@ class Skill:
                     or len({row.get("seed") for row in random_tests if row.get("seed")}) != len(self.exams)
                     or not all(self.graduation_passes(row, exam_count) for row in random_tests)):
                 return False
+        if self.deadline is None:
+            if not self.rates_pass(reference, dev_count, self.levels[0]):
+                return False
+            budget = reference["seconds"] * spec.time_limit
+        else:
+            budget = self.deadline
+            if any(row.get("timeBudget") != budget for row in
+                   [development, *exams, *checks, *state["graduation"]]):
+                return False
+            if any(not self.passes(row, dev_count, spec if spec.overall == 1 else self.levels[i], budget)
+                   for i, row in enumerate(checks) if i < len(self.levels)):
+                return False
         if (state["successes"] < spec.needed or len(exams) != len(self.exams)
                 or dev_count < 300 or exam_count < 600
                 or blind["total"] != dev_count or blind["passed"] >= dev_count / 10
-                or not self.rates_pass(reference, dev_count, self.levels[0])
-                or not self.passes(development, dev_count, spec, reference["seconds"] * spec.time_limit)
+                or not self.passes(development, dev_count, spec, budget)
                 or [row["level"] for row in checks] != list(range(1, level))
                 or [row["level"] for row in state["cleared"] if row["level"] < level] != list(range(1, level))):
             return False
@@ -165,7 +195,7 @@ def tighten(state, passes, standards=DRIVING):
     for name, attr in (("practiceSpeed", "max_speed"), ("practiceTail", "tail"),
                        ("practiceAccuracy", "accuracy")):
         final = getattr(target, attr)
-        state[name] = final + (getattr(before, attr) - final) * (1 - progress)
+        state[name] = None if final is None else final + (getattr(before, attr) - final) * (1 - progress)
     state["practiceAllowance"] = None
     if target.allowance is not None:
         start = before.allowance if before.allowance is not None else 1.6

@@ -1,5 +1,7 @@
 // Publish lesson measurements and one simulation trace. PID, paths, arbitrary
 // diagnostics and checkpoint data must stay out of the local page.
+import { watchSkills } from "./practice-skills.mjs";
+
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const bounded = (n, limit) => Number.isFinite(n) && Math.abs(n) <= limit;
 const validCounts = (passed, total) => count(passed) && count(total) && total > 0 && passed <= total;
@@ -10,16 +12,37 @@ const activePhases = ["starting", "learning", "exam"];
 // Kept in sync with practice/academy_curriculum.py by the launcher tests.
 export const drivingLevels = 7;
 
-function curriculum(course) {
+const label = (s, limit) => typeof s === "string" && s.length <= limit &&
+  /^[\p{L}\p{N}][\p{L}\p{N} .,'’()+%°×–—/&≤≥:-]*$/u.test(s) ? s : "";
+
+function roadmap(plan, skill) {
+  if (!Array.isArray(plan?.lessons) || plan.lessons.length !== watchSkills.length + 1 ||
+      plan.lessons[0]?.id !== "driving" || !Array.isArray(plan.completed) ||
+      plan.completed.length > plan.lessons.length ||
+      plan.finished !== (plan.completed.length === plan.lessons.length)) return null;
+  const { active, finished, completed } = plan;
+  const available = new Set(["driving", ...watchSkills]);
+  const lessons = [];
+  for (const item of plan.lessons) {
+    if (!available.delete(item?.id) || !label(item.name, 64) || !label(item.category, 64) ||
+        !label(item.metric, 256) || !label(item.units, 32)) return null;
+    const { id, name, category, metric, units } = item;
+    lessons.push({ id, name, category, metric, units });
+  }
+  const current = lessons[finished ? lessons.length - 1 : completed.length];
+  if (current.id !== active || current.name !== skill ||
+      completed.some((id, index) => id !== lessons[index].id)) return null;
+  return { active, finished, completed, lessons };
+}
+
+function curriculum(course, driving) {
   if (!course || !count(course.levels) || course.levels > 12 ||
       !count(course.level) || !course.level || course.level > course.levels)
     return null;
-  const label = (s, limit) => typeof s === "string" && s.length <= limit &&
-    /^[\p{L}\p{N}][\p{L}\p{N} .,'’()+%°×–—/-]*$/u.test(s) ? s : "";
   const name = row => label(row.name, 64) || "Level " + row.level;
   const { level, radius, accuracy, timeLimit, allowance, successes, needed,
     practiceRadius, practiceAllowance } = course;
-  const slack = n => (level === 1 && n === null) || (Number.isFinite(n) && n >= 0);
+  const slack = n => ((!driving || level === 1) && n === null) || measurement(n);
   if (![radius, accuracy, timeLimit, practiceRadius].every(n => Number.isFinite(n) && n > 0) ||
       !slack(allowance) || !slack(practiceAllowance) || !count(successes) || !count(needed) ||
       (!needed && level !== 1))
@@ -60,17 +83,17 @@ function curriculum(course) {
   for (const key of ["overall", "direction"])
     if (measurement(course[key]) && course[key] > 0 && course[key] <= 1) target[key] = course[key];
   if (Array.isArray(course.graduation) && course.graduation.length <= 3) {
-    const rows = course.graduation.map(score);
+    const rows = course.graduation.map(row => score(row, driving));
     target.graduation = rows.every(row => typeof row?.qualified === "boolean") ? rows : [];
   }
   return target;
 }
 
-function score(row) {
+function score(row, driving) {
   if (!row || !validCounts(row.passed, row.total)) return null;
   const groups = {};
   let successes = 0, attempts = 0;
-  for (const name of ["straight", "turn", "reverse"]) {
+  for (const name of driving ? ["straight", "turn", "reverse"] : ["standard", "varied", "pressure"]) {
     const pair = row.groups?.[name];
     if (!Array.isArray(pair) || pair.length !== 2 || !validCounts(...pair)) return null;
     groups[name] = pair;
@@ -85,6 +108,31 @@ function score(row) {
   if (count(row.insideLate) && row.insideLate <= attempts - successes) result.insideLate = row.insideLate;
   if (measurement(row.timeBudget)) result.timeBudget = row.timeBudget;
   if (typeof row.qualified === "boolean") result.qualified = row.qualified;
+  return result;
+}
+
+// Practice runs precede the weight update. Never carry their reward into a
+// different generation or a newly unlocked level with the same generation ID.
+function practiceReward(row, course, generation) {
+  if (!course || !generation || row?.level !== course.level || row.generation !== generation ||
+      !validCounts(row.passed, row.attempts) || !count(row.comparisons) || row.comparisons > row.attempts ||
+      !count(row.improved) || row.improved > row.comparisons ||
+      !Number.isFinite(row.slope) || row.slope < 1 || row.slope > 2 ||
+      !measurement(row.mean) || row.mean > 1) return null;
+  const { level, attempts, passed, comparisons, improved, mean, slope } = row;
+  const result = { level, generation, attempts, passed, comparisons, improved, mean, slope };
+  // Failed runs only retain a quarter of their precision and efficiency points.
+  const rate = passed / attempts, quality = rate + (1 - rate) / 4;
+  const caps = { completion: .4 * rate, precision: .3 * quality, speed: .15 * rate,
+    efficiency: .1 * quality, stability: .05 * rate };
+  let sum = 0;
+  for (const [key, cap] of Object.entries(caps)) {
+    if (!measurement(row[key]) || row[key] > cap + 1e-9) return null;
+    result[key] = row[key];
+    sum += row[key];
+  }
+  if (Math.abs(sum - mean) > 1e-9 || Math.abs(result.completion - caps.completion) > 1e-9)
+    return null;
   return result;
 }
 
@@ -119,7 +167,9 @@ function trace(row) {
 }
 
 export function academySnapshot(row) {
-  if (row.skill !== "Ground driving" || !count(row.pid) || !row.pid || !date(row.updatedAt) ||
+  const suite = roadmap(row.suite, row.skill);
+  const driving = suite ? suite.active === "driving" : row.skill === "Ground driving";
+  if ((!suite && !driving) || !count(row.pid) || !row.pid || !date(row.updatedAt) ||
       ![...activePhases, "paused", "mastered", "error"].includes(row.phase)) return null;
   const counters = {};
   for (const key of ["generation", "steps", "examples", "attempts", "batchSize", "bestGeneration"])
@@ -132,20 +182,25 @@ export function academySnapshot(row) {
         history.push({ generation: item.generation, passed: item.passed, total: item.total });
     }
   }
-  const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(score) : [];
-  const course = curriculum(row.curriculum);
+  const project = entry => score(entry, driving);
+  const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
+  const course = curriculum(row.curriculum, driving);
+  const reward = practiceReward(row.reward, course, counters.generation);
   return {
     pid: row.pid,
     metrics: {
       version: 1, skill: row.skill, phase: row.phase,
+      ...(suite && { suite }),
       ...(course && { curriculum: course }),
+      ...(reward && { reward }),
       updatedAt: date(row.updatedAt), startedAt: date(row.startedAt), ...counters,
       gpu: typeof row.gpu === "string" && /^[\w ().+-]{1,96}$/.test(row.gpu) ? row.gpu : "",
       examplesPerSecond: Number.isFinite(row.examplesPerSecond) && row.examplesPerSecond > 0
         ? row.examplesPerSecond : 0,
-      baseline: score(row.baseline), blind: score(row.blind), teacher: score(row.teacher),
-      current: score(row.current), best: score(row.best),
-      history, exams: exams.every(Boolean) ? exams : [], trace: trace(row.trace),
+      baseline: project(row.baseline), blind: project(row.blind),
+      teacher: driving ? project(row.teacher) : null,
+      current: project(row.current), best: project(row.best),
+      history, exams: exams.every(Boolean) ? exams : [], trace: driving ? trace(row.trace) : null,
       ...(row.phase === "error" && { error: "Trainer interrupted. Check academy.log." }),
     },
   };

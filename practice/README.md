@@ -10,13 +10,27 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 
 ## Norm Academy
 
-Academy mode starts with a randomly initialized driving network and uses its own `academy` folder inside the practice data directory. It never imports the match policy or replay library. The saved driving policy is for offline practice only. It cannot play a match or pick a tactical destination.
+Academy mode starts with a randomly initialized driving network and uses its own `academy` folder inside the practice data directory. It never imports weights from the old match policy or replay library. The dashboard's **Training roadmap** lists all 84 skills, their measurements and the current position in the sequence. Ground driving comes first. The other 83 exercises unlock one at a time. These policies are for offline practice. Completing isolated exercises does not establish match performance.
 
-When `academy/enabled` exists, **Start Norm Practice** opens the single-skill dashboard and resumes an unfinished lesson. It leaves replay processing, the old trainer, match evaluation and automatic LAN joins paused. **Stop training** saves at the next generation or exam boundary. **Start training** resumes the same run. After all levels pass, the launcher opens the dashboard and leaves the trainer idle. Earlier player reports, replays and model files stay on disk.
+When `academy/enabled` exists, **Start Norm Practice** opens the dashboard and resumes an unfinished lesson. It leaves replay processing, the old trainer, match evaluation and automatic LAN joins paused. **Stop training** lets the current driving generation finish. During later skills it can discard a partial batch and resume the last complete checkpoint. **Start training** resumes the same run. After all skills pass, the launcher opens the dashboard and leaves the trainer idle. Earlier player reports, replays and model files stay on disk.
+
+### Practice rewards
+
+**Average practice reward** describes the unmodified policy on the latest practice starts before the weight update. The same starts are repeated with alternative decisions. Only the first run can advance practice difficulty. Neither run counts as an exam.
+
+| Component | Maximum points | Measurement |
+| --- | ---: | --- |
+| Completion | 40 | Full maneuver inside the current limits |
+| Precision | 30 | `30 × exp(−slope × error / current tolerance)` |
+| Speed | 15 | Fraction of the allotted time left |
+| Efficiency | 10 | Progress along the driving route or distance relative to boost spent |
+| Stability | 5 | Speed margin across the hold or smoothness of rotation |
+
+Slope rises from 1 to 2 across seven levels. A failure can receive only a quarter of the precision and efficiency points, at most 10 points. Mechanic attempts without active progress receive zero. A valid execution always scores higher than a failure. Reward guides updates while independent physical tests control advancement.
 
 ### Ground driving
 
-The car steers, accelerates and brakes to stop at a specified point. The policy only sees the target and velocity relative to the car plus yaw rate. A geometric instructor labels practice states. Half of each batch comes from the network's own RocketSim drives, and the rest covers random approaches, close braking and turns. PyTorch uses CUDA for generating these examples, labeling the training batch, computing gradients and updating the weights in full precision. RocketSim and the small batches of driving inputs run on the CPU. Throughput on the dashboard counts training examples, which can reuse observations, and excludes simulation time.
+The car steers, accelerates and brakes to stop at a specified point. The policy only sees the target and velocity relative to the car plus yaw rate. A geometric instructor labels practice states. Half of each batch comes from simulation and half covers random approaches, close braking and turns. When the two attempts differ in reward, up to one eighth of the batch trains on successful winners' actual controls, weighted by the reward advantage. Repeated stationary frames carry no extra weight. The final network tests finer pedal control against its saved setting. At high completion rates it repeats the practice starts after an update and restores both the previous weights and optimizer if fewer stops succeed, or if the same number succeed for lower average reward. PyTorch uses CUDA for example generation, labeling and weight updates. The dashboard counts sampled training examples, which can reuse observations, and excludes simulation time from throughput.
 
 The car must stay inside the required radius and below the speed limit for 120 consecutive physics ticks, one full second, before the deadline. The dashboard shows a recorded drive at 15 decisions per second. The speed limit applies throughout the hold. Median and 95th percentile (P95) measure the final distance to center across successful stops. Each failed stop counts against the overall and per-direction rates.
 
@@ -36,13 +50,21 @@ Practice varies speed, distance, heading, slip, spin and late changes of destina
 
 After a perfect qualification, graduation draws three more independent sets of 600 with new random seeds. They include high-speed starts combined with two changes of target. Each set and each direction must reach 98%, with the same physical, error and timing limits. A failure blocks the next skill. Normal randomized practice continues after a perfect development score. A failed graduation attempt also sends the scored sets' retired observations into the next training update and prioritizes the failed family on fresh starts. No weight changes occur during grading. Successful graduation preserves the exact model that passed. No finite exam guarantees success on every possible future start.
 
+### Mechanics and team play
+
+The Academy uses the existing RocketSim exercises for driving and recovery, possession and boost, shooting, defense, pressure, passing, aerials, walls, flicks, resets, pinches and freestyle. `academy_suite.py` defines the sequence. Every exercise needs its original event sequence and a separate physical precision measurement in `academy_metrics.py`. The last level limits error to two of the displayed units. For example, shooting can use angular error, carrying uses sideways drift, and reaction training measures decisions of delay. The exercise clock is five seconds for core drills, six for specialists and up to eight for coordinated passes. New starts vary conditions, team size and opponents. Coordinated passing requires a teammate, so it uses doubles and triples.
+
+The eight-control network receives two observations and the certified driving network's steering and throttle suggestions on the ground. It chooses all inputs itself, including the receiver's decisions in coordinated passing. Each new skill inherits the previous network, with a fresh optimizer and separate checkpoints. Skills are preserved as individually certified policies. The latest policy is only certified for the exercises it actually passed.
+
+Each update compares 24 matched pairs and tries separately scored instructor demonstrations. Only demonstrations that perform the native mechanic can supply examples. Both successful controls and small increments of verified physical progress can guide learning. Up to eight CPU workers run independent fields. CUDA trains on the resulting controls. The fixed development set and every exam run without demonstrations, exploration or updates. The three exams cover open, competitive and full-field play, each split into standard, varied and pressure starts. The same count, precision, retention and graduation requirements apply as in driving. Six starts from a failed random graduation set can return for practice once that test is retired. No exam is certified through a practice score.
+
 ### Adding a skill
 
 Define a `Skill` in `academy_curriculum.py` with meaningful error units, at least three distinct scenario groups, three separate exams and progressively tighter `Standard` entries. Use task-specific measures, such as miss distance at goal crossing for shooting. Make success depend on an action the car caused. Test the scorer with idle, fixed and replayed inputs. Randomize the setup and hold back changes that demand a different response. Avoid using the instructor to drive the learner during evaluation.
 
-Use `practice_credit`, `tighten`, `passes`, `graduation_passes` and `can_advance` for the lesson. Separate training, development, exam, retention and random graduation seeds. Keep development, exam and retention states out of updates. A missing precision measurement, a poor starting group, an easy blind baseline or a failed retention check must block certification. Require 100% at the two-unit standard before drawing the 98% graduation sets. Store skill-specific evidence and weights separately. Add a regression test for accidental credit and report both successes and misses on the dashboard. Only ground driving is implemented so far.
+Use `Skill.rewards`, `practice_credit`, `tighten`, `passes`, `graduation_passes` and `can_advance` for the lesson. Register its course, physical metric, simulator and dashboard ID. Separate training, development, exam, retention and random graduation seeds. Keep development, exam and retention states out of updates. A missing precision measurement, a poor starting group, an easy blind baseline or a failed retention check must block certification. Require 100% at the two-unit standard before drawing the 98% graduation sets. Store skill-specific evidence and weights separately. Add a regression test for accidental credit and report both successes and misses on the dashboard.
 
-Use `npm run practice -- status` to inspect progress. Files in `academy` include the resumable weights and optimizer in `training.pt`, the strongest development candidate in `best.pt`, and dashboard measurements in `status.json`. A generation is 192 new simulated drives and 32 CUDA updates of 16,384 examples each. Use the neural environment to run `python -m unittest academy_drive_test neural_academy_test` from this directory.
+Use `npm run practice -- status` to inspect progress. Files in `academy` include the resumable weights and optimizer in `training.pt`, the strongest development candidate in `best.pt`, and dashboard measurements in `status.json`. A driving generation is 192 paired starts and 32 CUDA updates of 16,384 examples each. Later skills store their checkpoints under `mechanics/<skill>/`, including the certified `level-<number>.pt` files. Use the neural environment to run `python -m unittest academy_drive_test neural_academy_test neural_academy_suite_test neural_academy_episode_test neural_academy_metrics_test` from this directory.
 
 ### Switching modes
 

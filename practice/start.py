@@ -10,6 +10,7 @@ from time import monotonic, sleep
 import psutil
 
 from academy_curriculum import DRIVING
+from academy_suite import ORDER, title
 from local_server import ensure_local_server
 from policy import LOCAL
 from run import HOME, exclusive
@@ -123,7 +124,8 @@ def academy_report():
         data = json.loads((HOME / "academy/status.json").read_bytes())
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
-    if isinstance(data, dict) and data.get("version") == 1 and data.get("skill") == "Ground driving":
+    if (isinstance(data, dict) and data.get("version") == 1
+            and data.get("skill") in {title(key) for key in ORDER}):
         return data
     return {}
 
@@ -132,7 +134,11 @@ def academy_complete(report):
     # The original lesson and shorter curricula may have ended at an
     # earlier checkpoint. Let the trainer carry them forward.
     course = report.get("curriculum")
-    return (report.get("phase") == "mastered" and isinstance(course, dict)
+    suite = report.get("suite")
+    return (report.get("phase") == "mastered" and isinstance(suite, dict)
+            and suite.get("finished") is True and suite.get("completed") == list(ORDER)
+            and suite.get("active") == ORDER[-1] and report.get("skill") == title(ORDER[-1])
+            and isinstance(course, dict)
             and type(course.get("level")) is int
             and len(DRIVING) <= course["level"] == course.get("levels"))
 
@@ -147,10 +153,10 @@ def start_academy():
     if running("academy"):
         if pause.exists():
             raise RuntimeError("Norm is finishing a checkpoint. Wait for it to stop before resuming.")
-        print("Ground driving already running.")
+        print("Academy already running.")
         return None
     if academy_complete(academy_report()):
-        print("Ground driving complete. The checkpoint is ready.")
+        print("All Academy lessons complete. The checkpoints are ready.")
         return None
     if running("neural") or watcher(REPLAY_LOCK, "practice-replays.mjs"):
         raise RuntimeError("The previous trainer is still stopping. Try again after it saves.")

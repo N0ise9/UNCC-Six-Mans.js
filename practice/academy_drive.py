@@ -112,6 +112,8 @@ class _Attempt:
         self.deadline = _deadline(length, offset)
         self.hold = None
         self.passed = False
+        self.previous = None
+        self.path = 0.
 
         self.arena = rs.Arena(rs.GameMode.SOCCAR, config=config)
         self.arena.set_car_ball_collision(False)
@@ -139,31 +141,46 @@ class _Attempt:
             origin = next_point
 
     def redirect(self, step):
+        state = self.car.get_state()
+        x, y, _ = state.pos.as_tuple()
+        # Close this leg and start the next at the same physical position.
+        # The jump between targets must never count as progress by the car.
+        self.distance_budget -= hypot(self.target[0] - x, self.target[1] - y)
         self.target = self.targets[self.next_target][1:]
+        dx, dy = self.target[0] - x, self.target[1] - y
+        self.distance_budget += hypot(dx, dy)
         self.next_target += 1
         self.hold = None
         if self.timed:
             return
-        state = self.car.get_state()
-        dx, dy = self.target[0] - state.pos.x, self.target[1] - state.pos.y
         offset = atan2(dy, dx) - state.rot_mat.as_angle().yaw
         self.deadline = step + _deadline(hypot(dx, dy), atan2(sin(offset), cos(offset)))
 
-    def qualifies(self, state):
+    def efficiency(self):
+        if not self.path:
+            return 0.
+        x, y = self.previous
+        remaining = hypot(self.target[0] - x, self.target[1] - y)
+        return min(1., max(0., (self.distance_budget - remaining) / self.path))
+
+    def qualifies(self, state, speed=None):
         x, y, z = state.pos.as_tuple()
         return (state.is_on_ground and z < 50
                 and hypot(self.target[0] - x, self.target[1] - y) <= self.radius
-                and hypot(*state.vel.as_tuple()) <= self.max_speed)
+                and (hypot(*state.vel.as_tuple()) if speed is None else speed) <= self.max_speed)
 
     def verify_hold(self):
         # Between decisions even one invalid tick breaks the continuous hold.
         for tick in range(TICKS):
             self.arena.step(1)
-            if not self.qualifies(self.car.get_state()):
+            state = self.car.get_state()
+            speed = hypot(*state.vel.as_tuple())
+            if not self.qualifies(state, speed):
                 self.hold = None
                 if tick + 1 < TICKS:
                     self.arena.step(TICKS - tick - 1)
                 return
+            self.hold_speed += speed
         self.hold += TICKS
         self.passed = self.hold >= HOLD_TICKS
 
@@ -174,9 +191,15 @@ class _Attempt:
         yaw = state.rot_mat.as_angle().yaw
         c, s = cos(yaw), sin(yaw)
         dx, dy = self.target[0] - x, self.target[1] - y
+        if self.previous is None:
+            self.distance_budget = hypot(dx, dy)
+        else:
+            self.path += hypot(x - self.previous[0], y - self.previous[1])
+        self.previous = x, y
         row[:] = (dx*c + dy*s, dy*c - dx*s, vx*c + vy*s, vy*c - vx*s, state.ang_vel.z)
         if self.next_target == len(self.targets) and self.hold is None and self.qualifies(state):
             self.hold = 0
+            self.hold_speed = 0.
         if frames is not None:
             frames.append([x, y, yaw, self.controls.throttle, self.controls.steer, hypot(vx, vy, vz)])
 
@@ -196,6 +219,12 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     Absolute deadlines in seconds from spawn override all default deadlines.
     Durations include the hold in seconds (infinity on failure). Errors are
     the final ground distances from the target, including misses.
+
+    Elapsed and deadlines are finite seconds on the controller clock. Efficiency
+    is net progress toward the active target over the sampled ground path.
+    Stability measures unused speed margin during the final uninterrupted
+    hold, or zero for a failure. Collected actions and pre-action holding flags
+    are aligned with the states and owners, without padding finished attempts.
     """
     if type(count) is not int or count < 1:
         raise ValueError("Driving requires at least one attempt")
@@ -228,7 +257,7 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
     observation = np.empty((count, 5), dtype=np.float32)
     durations = np.full(count, np.inf)
     errors = np.empty(count)
-    states, owners, frames = [], [], []
+    states, owners, frames, applied, holding = [], [], [], [], []
     active = list(range(count))
     for i, run in enumerate(attempts):
         run.observe(observation[i], frames if i == sample else None)
@@ -241,7 +270,11 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
         actions = np.asarray(policy(observation), dtype=np.float32)
         if actions.shape != (count, 2) or not np.isfinite(actions).all():
             raise ValueError("Expected one finite throttle and steer pair per driving attempt")
-        actions = np.clip(actions, -1, 1).tolist()
+        actions = np.clip(actions, -1, 1)
+        if collect:
+            applied.append(actions[owners[-1]])
+            holding.append([attempts[i].hold is not None for i in active])
+        actions = actions.tolist()
         advancing = []
         for i in active:
             run = attempts[i]
@@ -279,9 +312,16 @@ def run_batch(seed: int, count: int, policy: Callable[[np.ndarray], np.ndarray],
              "frames": frames, "passed": example.passed}
     if redirects:
         trace.update(initialTarget=example.targets[0][1:], retargetFrame=example.targets[1][0])
+    limits = np.array([run.deadline / HZ for run in attempts])
     return {
         "passed": sum(run.passed for run in attempts), "total": count, "groups": groups,
         "trace": trace, "durations": durations, "errors": errors,
+        "deadlines": limits, "elapsed": np.minimum(durations, limits),
+        "efficiency": np.array([run.efficiency() for run in attempts]),
+        "stability": np.array([max(0., 1 - run.hold_speed / HOLD_TICKS / max_speed)
+                               if run.passed else 0. for run in attempts]),
         "radius": radius, "owners": np.concatenate(owners) if collect else None,
         "states": np.concatenate(states) if collect else None,
+        "actions": np.concatenate(applied) if collect else None,
+        "holding": np.concatenate(holding) if collect else None,
     }

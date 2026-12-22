@@ -1,8 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from academy_drive import CHANGE_FRAME, HOLD_TICKS, HZ, MAX_SPEED, RADIUS, TICKS, run_batch
+from academy_drive import CHANGE_FRAME, HOLD_TICKS, HZ, MAX_SPEED, RADIUS, TICKS, _Attempt, run_batch
 
 
 def driver(states):
@@ -33,6 +34,15 @@ class AcademyDriveTests(unittest.TestCase):
         np.testing.assert_array_equal(np.histogram(heading, [0, 25, 105, 180])[0], [6, 6, 6])
         self.assertEqual(len(result["states"]), round(sum(result["durations"]) * HZ))
         self.assertTrue(np.all(result["errors"] <= RADIUS))
+        np.testing.assert_array_equal(result["elapsed"], result["durations"])
+        self.assertTrue(np.all(result["deadlines"] >= result["elapsed"]))
+        np.testing.assert_array_equal(result["actions"], np.clip(driver(result["states"]), -1, 1))
+        self.assertEqual(result["holding"].dtype, np.bool_)
+        for i in range(18):
+            held = result["holding"][result["owners"] == i]
+            self.assertEqual(len(held), round(result["durations"][i] * HZ))
+            self.assertEqual(held.sum(), HOLD_TICKS // TICKS)
+            self.assertTrue(held[-HOLD_TICKS // TICKS:].all())
 
     def test_passing_through_center_fails_without_braking(self):
         def rush(obs):
@@ -48,6 +58,10 @@ class AcademyDriveTests(unittest.TestCase):
         self.assertTrue(np.isinf(result["durations"][0]))
         self.assertAlmostEqual(result["errors"][0], gaps[-1], places=3)
         self.assertIsNone(result["states"])
+        self.assertIsNone(result["actions"])
+        self.assertIsNone(result["holding"])
+        self.assertEqual(result["elapsed"][0], (len(trace["frames"]) - 1) / HZ)
+        self.assertEqual(result["stability"][0], 0.)
 
     def test_fast_exam_changes_speed_without_teleporting_the_car(self):
         ordinary = run_batch(987, 15, driver, collect=True)["states"][:15]
@@ -65,6 +79,8 @@ class AcademyDriveTests(unittest.TestCase):
         strict = run_batch(102, 6, creep, max_speed=2, **options)
         self.assertEqual(loose["passed"], 6)
         self.assertEqual(strict["passed"], 0)
+        self.assertTrue(np.all((loose["stability"] > 0) & (loose["stability"] < 1)))
+        np.testing.assert_array_equal(strict["stability"], np.zeros(6))
 
     def test_progressive_starts_gain_signed_momentum_but_obey_speed_limit(self):
         n = 192
@@ -97,6 +113,22 @@ class AcademyDriveTests(unittest.TestCase):
         early = run_batch(**kwargs, deadlines=np.nextafter(times, 0), collect=True)
         self.assertEqual(early["passed"], 0)
         self.assertEqual(len(early["states"]), round(sum(times) * HZ) - 9)
+        np.testing.assert_allclose(early["deadlines"], times - 1 / HZ)
+        np.testing.assert_array_equal(early["elapsed"], early["deadlines"])
+        np.testing.assert_array_equal(early["stability"], np.zeros(9))
+
+    def test_path_efficiency_only_rewards_car_motion_toward_each_active_target(self):
+        result = run_batch(55, 1, driver, level=4, redirects=2, deadlines=[15], collect=True)
+        points = np.array(result["trace"]["frames"])[:, :2]
+        distance = np.linalg.norm(np.diff(points, axis=0), axis=1).sum()
+        progress = 0.
+        targets = result["trace"]["targets"]
+        for i, (start, x, y) in enumerate(targets):
+            end = targets[i+1][0] if i+1 < len(targets) else -1
+            progress += np.linalg.norm(points[start] - [x, y]) - np.linalg.norm(points[end] - [x, y])
+        self.assertTrue(0 < progress < distance)
+        self.assertAlmostEqual(result["efficiency"][0], progress / distance)
+        np.testing.assert_array_equal(result["actions"], np.array(result["trace"]["frames"])[1:, 3:5])
 
     def test_two_changes_are_planned_at_spawn_and_only_final_stop_counts(self):
         trace = run_batch(55, 1, driver, level=4, redirects=2, deadlines=[15])["trace"]
@@ -145,7 +177,18 @@ class AcademyDriveTests(unittest.TestCase):
                 return [[1, 0]]
             return driver(obs)
 
-        result = run_batch(2, 1, interrupt)
+        speeds = []
+        qualifies = _Attempt.qualifies
+        def observe_speed(run, state, speed=None):
+            if speed is not None:
+                speeds.append(speed)
+            return qualifies(run, state, speed)
+        with patch.object(_Attempt, "qualifies", observe_speed):
+            result = run_batch(2, 1, interrupt, collect=True)
+        self.assertGreater(len(speeds), HOLD_TICKS)
+        self.assertAlmostEqual(result["stability"][0], 1 - np.mean(speeds[-HOLD_TICKS:]) / MAX_SPEED)
+        self.assertTrue(result["holding"][round(duration * HZ) - HOLD_TICKS // TICKS + 1])
+        self.assertFalse(result["holding"][round(duration * HZ) - HOLD_TICKS // TICKS + 2])
         self.assertEqual(result["passed"], 1)
         self.assertGreater(result["durations"][0], duration)
         frames = np.asarray(result["trace"]["frames"])

@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { drivingLevels } from "../../scripts/practice-academy.mjs";
-import { practiceReader } from "../../scripts/practice-summary.mjs";
+import { practiceReader, watchSkills } from "../../scripts/practice-summary.mjs";
 import { trainingCommands } from "../../scripts/study-controls.mjs";
 
 function course(level) {
@@ -19,6 +19,15 @@ function course(level) {
   };
 }
 
+function roadmap(index, finished = false) {
+  const lessons = ["driving", ...watchSkills].map((id, i) => ({
+    id, name: i ? id.replaceAll("_", " ") : "Ground driving", category: "Driving and recovery",
+    metric: "Heading error to ball before impact", units: "degrees",
+  }));
+  return { active: lessons[index].id, lessons, finished,
+    completed: lessons.slice(0, index + Number(finished)).map(row => row.id) };
+}
+
 function setup(t) {
   const local = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "norm-academy-"));
   t.after(() => local.remove());
@@ -29,12 +38,18 @@ function setup(t) {
   const score = { passed: 5, total: 6, groups: { straight: [2, 2], turn: [2, 2], reverse: [1, 2] },
     seconds: 2.81, miss: 73.25 };
   const trace = { target: [600, -2100], frames: [[1, -2, 0.1, 1, -0.5, 1340]], passed: true };
-  const save = (changes = {}) => fs.writeFileSync(path.join(academy, "status.json"), JSON.stringify({
-    version: 1, pid: 51, phase: "learning", updatedAt: new Date().toISOString(), skill: "Ground driving",
-    generation: 3, attempts: 90, steps: 54, examples: 80200, gpu: "NVIDIA GeForce RTX 5070 Ti",
-    bestGeneration: 2, batchSize: 8192, examplesPerSecond: 45006, current: score, exams: [score],
-    trace, history: [{ generation: 1, passed: 1, total: 6 }], ...changes,
-  }));
+  const save = (changes = {}) => {
+    // Like the trainer, replace the snapshot atomically. Equal-size writes
+    // within one clock tick otherwise reuse the reader's cached file stamp.
+    const next = path.join(academy, "next.json");
+    fs.writeFileSync(next, JSON.stringify({
+      version: 1, pid: 51, phase: "learning", updatedAt: new Date().toISOString(), skill: "Ground driving",
+      generation: 3, attempts: 90, steps: 54, examples: 80200, gpu: "NVIDIA GeForce RTX 5070 Ti",
+      bestGeneration: 2, batchSize: 8192, examplesPerSecond: 45006, current: score, exams: [score],
+      trace, history: [{ generation: 1, passed: 1, total: 6 }], ...changes,
+    }));
+    fs.renameSync(next, path.join(academy, "status.json"));
+  };
   const live = new Set([51]);
   const read = practiceReader(path.join(local.path, "study"), pid => live.has(pid));
   return { local, folder, academy, score, trace, save, live, read };
@@ -49,6 +64,33 @@ test("perfect qualification and random graduation are separate, without exposing
   assert.equal(academy.current.worst, 2);
   assert.equal(academy.curriculum.direction, 1);
   assert.deepEqual(academy.curriculum.graduation, [row]);
+});
+
+test("only consistent practice reward measurements for this level and update reach the dashboard", t => {
+  const { save, read, score } = setup(t);
+  const reward = { generation: 3, level: 2, passed: 9, attempts: 10, mean: .65, slope: 1.2,
+    completion: .36, precision: .08, speed: .1, efficiency: .08, stability: .03, comparisons: 8, improved: 3 };
+  const curriculum = course(2);
+  save({ curriculum, reward: { ...reward, states: "private", seed: 7001 } });
+  assert.deepEqual(read().academy.reward, reward);
+  for (const change of [{ generation: 2 }, { level: 1 }, { attempts: 0 }, { passed: 8 }, { mean: .91 },
+    { slope: .99 }, { slope: 3 }, { precision: null }, { speed: -.05 }, { efficiency: "private" },
+    { stability: .05, mean: .67 }, { comparisons: 11 }, { improved: 9 }, { improved: .5 }]) {
+    save({ curriculum, reward: { ...reward, ...change } });
+    const { academy } = read();
+    assert.equal(academy.reward, undefined);
+    assert.deepEqual(academy.current, score);
+  }
+  save({ reward });
+  assert.equal(read().academy.reward, undefined);
+  save({ curriculum, reward: { ...reward, improved: 0, comparisons: 0 } });
+  assert.equal(read().academy.reward.comparisons, 0);
+  const misses = { ...reward, passed: 0, completion: 0, precision: .075, efficiency: .025,
+    speed: 0, stability: 0, mean: .1 };
+  save({ curriculum, reward: misses });
+  assert.deepEqual(read().academy.reward, misses);
+  save({ curriculum, reward: { ...misses, precision: .1, mean: .125 } });
+  assert.equal(read().academy.reward, undefined);
 });
 
 test("the academy dashboard follows only a current trainer, independent of legacy status and PIDs", t => {
@@ -167,22 +209,52 @@ test("precision levels expose speed, percentile, accuracy and exam time limits",
   assert.equal(read().academy.curriculum.level, 12);
 });
 
-test("a legacy pass or an intermediate pass can continue to the next level", async t => {
+test("the dashboard projects the full skill queue and switches to the current mechanic's measurements", t => {
+  const { save, read, score, trace } = setup(t);
+  const suite = roadmap(2), skill = suite.lessons[2].name;
+  const result = { ...score, groups: { standard: [2,2], varied: [2,2], pressure: [1,2] }, qualified: false,
+    timeBudget: 5, worst: 1.8, miss: 1, p95: 1.6 };
+  const curriculum = { ...course(3), allowance: null, practiceAllowance: null, graduation: [result] };
+  save({ suite: { ...suite, seed: "private", lessons: suite.lessons.map(item => ({ ...item, weights: "secret" })) },
+    skill, curriculum, current: result, baseline: result, best: result, exams: [result], teacher: result, trace });
+  const { academy } = read();
+  assert.deepEqual(academy.suite, suite);
+  assert.equal(academy.suite.lessons.length, 84);
+  assert.equal(academy.skill, skill);
+  assert.deepEqual(academy.curriculum, curriculum);
+  assert.deepEqual(academy.exams, [result]);
+  assert.deepEqual(academy.current, result);
+  assert.equal(academy.teacher, null);
+  assert.equal(academy.trace, null);
+  for (const change of [{ finished: true }, { completed: ["driving"] }, { completed: suite.completed.toReversed() },
+    { lessons: suite.lessons.slice(1) }, { lessons: suite.lessons.with(5, suite.lessons[1]) },
+    { lessons: suite.lessons.with(5, { ...suite.lessons[5], metric: "C:\\private" }) }]) {
+    save({ suite: { ...suite, ...change }, skill, curriculum });
+    assert.equal(read().academy.suite, undefined);
+  }
+  save({ suite: roadmap(0), curriculum: course(1) });
+  assert.deepEqual(read().academy.suite, roadmap(0));
+  assert.deepEqual(read().academy.trace, trace);
+});
+
+test("a legacy pass or an intermediate pass can continue to the next level or skill", async t => {
   const { folder, read, save } = setup(t);
   let launches = 0;
   const command = trainingCommands(folder, read, () => {
     launches++;
     save({ phase: "starting" });
   });
-  for (const curriculum of [undefined, course(1), course(3), { ...course(4), levels: 4 }]) {
+  for (const curriculum of [undefined, course(1), course(3), { ...course(4), levels: 4 }, course(drivingLevels)]) {
     save({ phase: "mastered", curriculum });
     if (curriculum) assert.equal(read().academy.curriculum.levels, drivingLevels);
     assert.equal(await command("start"), "running");
   }
-  assert.equal(launches, 4);
+  save({ phase: "mastered", curriculum: course(drivingLevels), suite: roadmap(0) });
+  assert.equal(await command("start"), "running");
+  assert.equal(launches, 6);
 });
 
-test("resume waits for a safe stop, keeps old workers paused and never restarts a mastered lesson", async t => {
+test("resume waits for a safe stop, keeps old workers paused and never restarts a finished suite", async t => {
   const { folder, academy, read, save } = setup(t);
   const marker = path.join(academy, "paused");
   let launches = 0;
@@ -201,7 +273,9 @@ test("resume waits for a safe stop, keeps old workers paused and never restarts 
   assert.ok(!fs.existsSync(marker));
   for (const file of ["training.paused", "replays.stop"])
     assert.ok(fs.existsSync(path.join(folder, file)));
-  save({ phase: "mastered", curriculum: course(drivingLevels) });
+  const suite = roadmap(watchSkills.length, true);
+  save({ phase: "mastered", curriculum: course(drivingLevels), suite, skill: suite.lessons.at(-1).name });
+  assert.deepEqual(read().academy.suite, suite);
   assert.equal(await command("start"), "stopped");
   assert.equal(launches, 1);
 });

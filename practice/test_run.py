@@ -62,3 +62,10 @@ class PracticeCommands(TestCase):
             run.status()
         for text in ("Ground driving", "generation 2", "550 optimizer updates", "Current 17/20", "Exam 1 46/50"):
             self.assertIn(text, out.getvalue())
+        (folder / "status.json").write_text(json.dumps(dict(
+            skill="Car control", curriculum=dict(level=2, levels=7, name="Variation"),
+            suite=dict(completed=["driving"], lessons=[{}, {}]), reward=dict(mean=.628))))
+        with redirect_stdout(StringIO()) as out:
+            run.status()
+        for text in ("Car control", "Level 2 of 7", "Skills completed 1/2", "62.80/100"):
+            self.assertIn(text, out.getvalue())

@@ -16,6 +16,8 @@ import torch
 from academy_curriculum import DRIVING, GROUND, completed, lesson, tighten
 from academy_drive import HZ, run_batch
 from academy_model import NEUTRAL, Driver, controller, instructor, learn
+from academy_rewards import driving_rewards, preferred_actions
+from academy_suite import roadmap
 from policy import HOME, publish_checkpoint, save_snapshot
 from run import exclusive
 
@@ -148,6 +150,18 @@ def braking_states(batch, reference):
     return np.concatenate((approaching(batch), approaching(reference)))
 
 
+def explore(policy, count, seed):
+    """Try a small sustained change to one control per start, never in exams."""
+    rng = np.random.default_rng(seed)
+    scale = np.ones((count, 2), np.float32)
+    delta = rng.uniform(.025, .10, count) * rng.choice([-1, 1], count)
+    scale[np.arange(count), rng.integers(2, size=count)] += delta
+
+    def drive(states):
+        return policy(states) * scale
+    return drive
+
+
 def examine_course(seed, count, level, variant, drive, standard=None, *, retired=None):
     timing = {}
     spec = standard or DRIVING[level - 1]
@@ -183,6 +197,7 @@ class Academy:
         return DRIVING[self.level - 1]
 
     def publish(self, phase):
+        self.report["suite"] = roadmap("driving")
         self.report.update(phase=phase, pid=os.getpid(), updatedAt=utc())
         save_snapshot(self.folder / "status.json", self.report)
 
@@ -275,6 +290,7 @@ class Academy:
     def begin_level(self):
         self.development = None
         r = self.report
+        r.pop("reward", None)
         if self.standard.radius <= 2 and self.model.pedals is None:
             self.precision_model()
         r.update(exams=[], history=[], best=None)
@@ -295,13 +311,38 @@ class Academy:
         # entire optimizer, scenario generator and label calculation run on CUDA.
         return controller(deepcopy(self.model).cpu().eval())
 
+    def compare(self, seed, generation, options, batch):
+        """Use the same frozen network, starts, target changes and deadlines twice."""
+        stage = self.report["curriculum"]
+        normal = driving_rewards(GROUND, stage, batch)
+        challenger = deepcopy(self.model).cpu().eval()
+        # The precision network can learn discrete pedal release. Test whether
+        # the old fixed dead zone is suppressing useful small corrections.
+        calibrate = (challenger.pedals is not None and challenger.neutral.item() > 0
+                     and ("reward" not in self.report or generation % 4 == 0))
+        if calibrate:
+            challenger.neutral.zero_()
+            drive = controller(challenger)
+        else:
+            drive = explore(controller(challenger), batch["total"], self.seed(15, generation))
+        trial = run_batch(seed, batch["total"], drive, collect=True, **options)
+        alternate = driving_rewards(GROUND, stage, trial)
+        gain = alternate.total - normal.total
+        samples = preferred_actions(batch, trial, gain)
+        self.report["reward"] = dict(**normal.summary(), level=self.level, generation=generation,
+                                     attempts=batch["total"], passed=batch["passed"],
+                                     comparisons=trial["total"], improved=int((gain > 0).sum()))
+        if (calibrate and trial["passed"] >= max(batch["passed"], .85 * batch["total"])
+                and gain.mean() > .01):
+            self.model.neutral.zero_()
+            return samples, trial
+        return samples, batch
+
     def generation(self):
         r = self.report
         generation = r["generation"] + 1
-        # Finer stops need a wider neutral region to avoid oscillating
-        # between forward and reverse. The same setting is used in exams.
-        self.model.neutral.fill_(.14 if self.model.pedals is not None else
-                                 .20 if self.standard.max_speed < 20 else NEUTRAL)
+        if self.model.pedals is None:
+            self.model.neutral.fill_(.20 if self.standard.max_speed < 20 else NEUTRAL)
         stage = r["curriculum"]
         seed = self.seed(2, generation)
         # Vary both the start and type of approach. Earlier situations stay
@@ -316,7 +357,10 @@ class Academy:
         demos = []
         options = course(seed, ROLLOUT, self.level, variant=variant, practice=stage, demos=demos)
         batch = run_batch(seed, ROLLOUT, self.policy(), collect=True, **options)
-        tighten(stage, GROUND.practice_credit(stage, score(batch)))
+        preferred, incumbent = self.compare(seed, generation, options, batch)
+        protect = self.model.pedals is not None and incumbent["passed"] >= .85 * ROLLOUT
+        if protect:
+            saved = deepcopy((self.model.state_dict(), self.optimizer.state_dict()))
         stage["retention"] = []
         stage["graduation"] = []
         visits = batch["states"]
@@ -333,8 +377,20 @@ class Academy:
         torch.manual_seed((self.seed(3, generation) ^ (self.level << 48)) % (1 << 64))
         start = time.perf_counter()
         loss = learn(self.model, self.optimizer, visits, steps=UPDATES,
-                     batch_size=BATCH, aim=self.standard.aim)
+                     batch_size=BATCH, aim=self.standard.aim, preferred=preferred)
         elapsed = time.perf_counter() - start
+        if protect:
+            # Re-drive the same practice starts. A sharper median cannot buy
+            # a lower completion count. Exams and development stay untouched.
+            updated = run_batch(seed, ROLLOUT, self.policy(), **options)
+            if (updated["passed"] < incumbent["passed"] or
+                    (updated["passed"] == incumbent["passed"] and
+                     driving_rewards(GROUND, stage, updated).total.mean() <
+                     driving_rewards(GROUND, stage, incumbent).total.mean())):
+                self.model.load_state_dict(saved[0])
+                self.optimizer.load_state_dict(saved[1])
+        # Only the unmodified policy counts toward the next difficulty.
+        tighten(stage, GROUND.practice_credit(stage, score(batch)))
         r.update(generation=generation, attempts=r["attempts"] + ROLLOUT, steps=r["steps"] + UPDATES,
                  examples=r["examples"] + BATCH * UPDATES, exams=[],
                  examplesPerSecond=round(BATCH * UPDATES / elapsed))
@@ -414,7 +470,6 @@ class Academy:
             r["curriculum"] = lesson(self.level + 1, stage["cleared"])
             self.begin_level()
             return False
-        self.publish("mastered")
         return True
 
     def run(self, watch):
@@ -423,11 +478,11 @@ class Academy:
             self.initialize()
             self.publish("learning")
             if self.examine():
-                return
+                return True
             while not self.stopped():
                 self.generation()
                 if self.examine():
-                    return
+                    return True
                 if not watch:
                     break
             self.publish("paused")
@@ -445,7 +500,9 @@ def main():
     with exclusive("academy"), exclusive("neural"):
         trainer = Academy(folder)
         if not trainer.stopped():
-            trainer.run(args.watch)
+            if trainer.run(args.watch):
+                from academy_mechanics import Mechanics
+                Mechanics(folder, trainer.run_id, trainer.model, trainer.report["generation"]).run(args.watch)
 
 
 if __name__ == "__main__":

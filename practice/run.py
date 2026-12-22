@@ -26,12 +26,18 @@ def exclusive(task):
 def status():
     if (HOME / "academy/enabled").is_file():
         folder = HOME / "academy"
-        print(f"Norm Academy | Ground driving | {folder}")
         try:
             report = json.loads((folder / "status.json").read_bytes())
         except FileNotFoundError:
             print("No training report yet.")
             return
+        print(f"Norm Academy | {report.get('skill', 'Ground driving')} | {folder}")
+        if course := report.get("curriculum"):
+            print(f"Level {course['level']} of {course['levels']} | {course['name']}")
+        if suite := report.get("suite"):
+            print(f"Skills completed {len(suite['completed'])}/{len(suite['lessons'])}")
+        if reward := report.get("reward"):
+            print(f"Average practice reward {100*reward['mean']:.2f}/100")
         print(f"Last report {report.get('updatedAt', 'unknown')} | {report.get('phase', 'unknown')} | "
               f"{report.get('gpu', 'unknown')} | generation {report.get('generation', 0):,} | "
               f"{report.get('steps', 0):,} optimizer updates")
