@@ -44,6 +44,14 @@ def _measure(skill, state, trials):
     groups = {k: [int(passed[i::3].sum()), len(passed[i::3])] for i, k in enumerate(skill.groups)}
     result = dict(passed=int(passed.sum()), total=n, groups=groups, proficiency=counts, timeBudget=skill.deadline,
                   seconds=None, miss=None, p95=None, worst=None)
+    # Partial practice records still have measurable rewards. Never infer a
+    # start from the row number. Qualification requires complete evidence.
+    if skill.starts and all(t.get("start") in skill.starts for t in trials):
+        result["starts"] = {key: [0, 0] for key in skill.starts}
+        for trial, ok in zip(trials, passed):
+            row = result["starts"][trial["start"]]
+            row[0] += int(ok)
+            row[1] += 1
     if passed.any():
         result.update(seconds=float(np.median(times[passed])), miss=float(np.median(errors[passed])),
                       p95=float(np.percentile(errors[passed], 95)), worst=float(errors[passed].max()))

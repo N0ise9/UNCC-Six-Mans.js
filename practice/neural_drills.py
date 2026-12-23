@@ -168,11 +168,12 @@ def draw_level(name, levels, size, rng):
     return difficulty
 
 
-def start(name, levels, sim, size, slot, rng, *, difficulty=None):
+def start(name, levels, sim, size, slot, rng, *, difficulty=None, wave_ground=None):
     if difficulty is None:
         difficulty = draw_level(name, levels, size, rng)
     target = levels.get(f"stage_{name}_{size}", 3)
-    return Attempt(MODULES[name].reset(sim, size, slot, name, rng, difficulty), name, target)
+    options = {"wave_ground": wave_ground} if name == "wave_dash" else {}
+    return Attempt(MODULES[name].reset(sim, size, slot, name, rng, difficulty, **options), name, target)
 
 
 def record(stats, name, size, success, drill=None):

@@ -39,7 +39,7 @@ CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
                     "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3),
-                    "half_flip": ("halfFlipCourse", 2)}
+                    "half_flip": ("halfFlipCourse", 2), "wave_dash": ("waveDashCourse", 2)}
 STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
@@ -498,7 +498,11 @@ def practice_cases(key, seed, stage):
         # Sample balanced triples without retaining any serialized observations.
         prior_seed = int(tests[-1]["seed"])
         old = list(cases(key, prior_seed, EXAM, stage["level"], len(tests)-1))
-        for index in Random(seed).sample(range(0, EXAM, 3), 2):
+        rng = Random(seed)
+        # Each triple alternates the majority start. Rehearse one of each.
+        indices = ([rng.randrange(offset, EXAM, 6) for offset in (0, 3)] if key == "wave_dash"
+                   else rng.sample(range(0, EXAM, 3), 2))
+        for index in indices:
             yield from old[index:index+3]
         count -= 6
     rehearsal = {}

@@ -3556,11 +3556,21 @@ footer{margin:20px 3px;max-width:1030px}
       overall,direction,accuracy,tail,timeLimit,level,seconds:mechanic?a.current?.timeBudget:a.teacher?.seconds*timeLimit,
       finalLevel:level===a.curriculum?.levels};
   }
+  function dashStarts(score,overall){
+    if(!score?.starts)return [];
+    return [['ground','Ground starts'],['airborne','Airborne starts']].map(([key,label])=>{
+      const [done,total]=score.starts[key],gap=Math.ceil(total*overall)-done;
+      return {label,gap,text:label+' · '+fmt(done)+' / '+fmt(total)+' ('+stopRate(done,total)+')'+
+        (gap>0?' · '+fmt(gap)+' short':'')};
+    });
+  }
   function driveRequirements(a,limits){
     const score=a.current,c=a.curriculum,checks=[];
     if(!score?.total)return 'Waiting for development results.';
     if(c?.needed>c?.successes)checks.push(fmt(c.needed-c.successes)+(limits.mechanic?' practice successes':' practice stops'));
     if(score.passed/score.total<limits.overall)checks.push(pc(limits.overall,1)+' overall');
+    for(const {label,gap} of dashStarts(score,limits.overall))
+      if(gap>0)checks.push(pc(limits.overall,1)+' on '+label.toLowerCase());
     if(!score.proficiency)checks.push('individual skill results');
     else for(const [key,label] of drivePoints){
       if(score.proficiency[key]/score.total<limits.overall)checks.push(pc(limits.overall,1)+' '+label.toLowerCase());
@@ -3614,6 +3624,10 @@ footer{margin:20px 3px;max-width:1030px}
       if(number(tail)&&score?.total){
         const detail=el('tr',null,'accuracyRow'),cell=el('td'),checks=el('div');
         if(gaps.length)checks.append(el('strong',gaps.join('  /  '),'examGap amber'));
+        for(const {text,gap} of dashStarts(score,overall)){
+          checks.append(el('span',text,gap>0?'amber':'mint'));
+          if(gap>0)meets=false;
+        }
         if(limits.mechanic&&score.proficiency&&score.passed<score.total){
           const incomplete=score.total-score.proficiency.completion;
           const missed=score.proficiency.completion-score.passed;
@@ -3644,6 +3658,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function graduationReason(score,limits,radius){
     const p=score.proficiency,notes=[];
+    for(const {text,gap} of dashStarts(score,limits.overall))if(gap>0)notes.push(text);
     if(p){
       const incomplete=score.total-p.completion;
       if(incomplete)notes.push(fmt(incomplete)+' incomplete');
@@ -3791,7 +3806,9 @@ footer{margin:20px 3px;max-width:1030px}
     showCorrection(live,liveLimits);
     const badge=$('driveMastery'),mastered=a.phase==='mastered';
     $('driveRates').textContent='Norm needs '+pc(overall,1)+' overall and '+pc(direction,1)+
-      ' for each '+(mechanic?'scenario group':'starting direction')+'. One frozen model must repeat that on three new exams.';
+      ' for each '+(mechanic?'scenario group':'starting direction')+'. '+
+      (a.current?.starts?'Ground and airborne starts must each reach '+pc(overall,1)+'. ':'')+
+      'One frozen model must repeat that on three new exams.';
     const limit=number(seconds)?' (development limit '+num(seconds,' s',3)+')':'';
     $('driveEntry').textContent=(number(tail)?'Development tests and each exam':'Development tests')+
       ' require median error ≤ '+num(accuracy,unit,2)+(number(tail)?', P95 error ≤ '+num(tail,unit,2):'')+
@@ -3856,10 +3873,13 @@ footer{margin:20px 3px;max-width:1030px}
     $('executionGen').textContent=a.skill+' · Level '+course.level+(number(generation)?' · Gen '+fmt(generation):'');
     const total=score.total,needed=Math.ceil(overall*total),complete=parts.completion;
     const missing=needed-score.passed;
+    const entries=dashStarts(score,overall);
     summary.append(el('strong',fmt(score.passed)+' / '+fmt(total)+' development starts passed'+
-      (missing>0?' · '+fmt(missing)+' short': ''),missing>0?'amber':'mint'));
+      (missing>0?' · '+fmt(missing)+' short': ''),missing>0||entries.some(e=>e.gap>0)?'amber':'mint'));
     summary.append(el('small','Target '+pc(overall,1)+' overall ('+fmt(needed)+' / '+fmt(total)+') and '+
-      pc(direction,1)+' in each group. Misses can overlap.'));
+      pc(direction,1)+' in each group. '+(entries.length?'Each start type must reach '+pc(overall,1)+'. ':'')+
+      'Misses can overlap.'));
+    for(const {text,gap} of entries)summary.append(el('small',text,gap>0?'amber':'mint'));
     for(const [key,name] of Object.entries(starts)){
       const [done,n]=score.groups?.[key]??[];
       const gap=Math.ceil(direction*n)-done;

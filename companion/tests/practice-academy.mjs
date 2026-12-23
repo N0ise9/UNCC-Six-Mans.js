@@ -85,6 +85,28 @@ test("mechanic assessments stay on the measured generation while practice advanc
   assert.deepEqual(read().academy.current, score);
 });
 
+test("wave dash reports separate, balanced ground and airborne pass counts for the same starts", t => {
+  const { save, read, score } = setup(t);
+  const suite = roadmap(1 + watchSkills.indexOf("wave_dash"));
+  const skill = suite.lessons[suite.completed.length].name;
+  const entry = { ...score, groups: { standard: [2, 2], varied: [2, 2], pressure: [1, 2] }, qualified: false };
+  const starts = { ground: [2, 3], airborne: [3, 3] };
+  const mark = { ...entry, starts: { ...starts, seed: "private" } };
+  save({ suite, skill, current: mark, exams: [mark], curriculum: { ...course(7),
+    graduation: [mark], retention: [{ ...mark, level: 2, name: "Variation" }] } });
+  const { academy } = read();
+  for (const item of [academy.current, academy.exams[0], academy.curriculum.graduation[0], academy.curriculum.retention[0]])
+    assert.deepEqual(item.starts, starts);
+  for (const invalid of [undefined, null, {}, { ...starts, ground: [3, 3] }, { ...starts, ground: [2, 4] },
+    { ground: [1, 2], airborne: [4, 4] }, { ...starts, airborne: [3, 3, "private"] }]) {
+    save({ suite, skill, current: { ...entry, starts: invalid } });
+    assert.deepEqual(read().academy.current, entry);
+  }
+  const other = roadmap(1 + watchSkills.indexOf("speed_flip"));
+  save({ suite: other, skill: other.lessons[other.completed.length].name, current: mark });
+  assert.deepEqual(read().academy.current, entry);
+});
+
 test("execution steps report independent misses only for the measured mechanic", t => {
   const { save, read, score } = setup(t);
   const suite = roadmap(1);

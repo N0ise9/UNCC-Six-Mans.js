@@ -35,7 +35,7 @@ function roadmap(plan, skill) {
   return { active, finished, completed, lessons };
 }
 
-function curriculum(course, driving, generation) {
+function curriculum(course, driving, generation, project) {
   if (!course || !count(course.levels) || course.levels > 12 ||
       !count(course.level) || !course.level || course.level > course.levels)
     return null;
@@ -58,7 +58,7 @@ function curriculum(course, driving, generation) {
       if (retention) {
         if (row.level === level || typeof row.qualified !== "boolean") return [];
         if (row.groups !== undefined) {
-          const measured = score(row, driving);
+          const measured = project(row);
           if (!measured) return [];
           Object.assign(item, measured);
         }
@@ -88,10 +88,10 @@ function curriculum(course, driving, generation) {
   for (const key of ["overall", "direction"])
     if (measurement(course[key]) && course[key] > 0 && course[key] <= 1) target[key] = course[key];
   if (Array.isArray(course.graduation) && course.graduation.length <= 3) {
-    const rows = course.graduation.map(row => score(row, driving));
+    const rows = course.graduation.map(project);
     target.graduation = rows.every(row => typeof row?.qualified === "boolean") ? rows : [];
   }
-  const correction = correctivePractice(course.correction, target, driving, generation);
+  const correction = correctivePractice(course.correction, target, project, generation);
   if (correction) target.correction = correction;
   return target;
 }
@@ -99,8 +99,9 @@ function curriculum(course, driving, generation) {
 const mechanicsGroups = ["standard", "varied", "pressure"];
 const requirements = ["completion", "precision", "speed", "efficiency", "stability"];
 
-function score(row, driving) {
+function score(row, skill) {
   if (!row || !validCounts(row.passed, row.total)) return null;
+  const driving = skill === "driving";
   const groups = {};
   let successes = 0, attempts = 0;
   for (const name of driving ? ["straight", "turn", "reverse"] : mechanicsGroups) {
@@ -113,6 +114,14 @@ function score(row, driving) {
   if (successes !== row.passed || attempts !== row.total) return null;
   const measured = n => successes && measurement(n) ? n : null;
   const result = { passed: successes, total: attempts, groups, seconds: measured(row.seconds), miss: measured(row.miss) };
+  if (skill === "wave_dash" && row.starts) {
+    // A second breakdown of the same starts, independent of scenario difficulty.
+    const { ground, airborne } = row.starts;
+    if ([ground, airborne].every(pair => Array.isArray(pair) && pair.length === 2 && validCounts(...pair)) &&
+        Math.abs(ground[1] - airborne[1]) <= 1 &&
+        ground[0] + airborne[0] === successes && ground[1] + airborne[1] === attempts)
+      result.starts = { ground, airborne };
+  }
   if (row.proficiency !== undefined) {
     result.proficiency = {};
     for (const key of requirements) {
@@ -181,7 +190,7 @@ function executionQuality(data, current, course) {
 
 // A readiness check measures a practice policy. Never mix its scores into
 // the frozen candidate's qualification exams or earlier-level retests.
-function correctivePractice(row, course, driving, generation) {
+function correctivePractice(row, course, project, generation) {
   if (!row || course.level !== course.levels) return null;
   const { active, level, misses, startedGeneration, practice, focused, target, checks, checking } = row;
   if (typeof active !== "boolean" || typeof checking !== "boolean" || (!active && checking) ||
@@ -192,7 +201,7 @@ function correctivePractice(row, course, driving, generation) {
   // Driving alternates whole batches. Both halves must finish before testing.
   if ((checking || !active) && (focused < target || practice - focused < target)) return null;
   const mark = entry => {
-    const result = score(entry, driving);
+    const result = project(entry);
     if (!result?.proficiency || result.total !== 300 || !(result.timeBudget > 0) ||
         Object.values(result.groups).some(([, n]) => n !== 100)) return null;
     return result;
@@ -227,7 +236,7 @@ function previousExam(row, suite, course, current) {
       !Array.isArray(row.exams) || !row.exams.length || row.exams.length > 3 ||
       !Array.isArray(row.retention) || row.retention.length >= level ||
       !Array.isArray(row.graduation) || row.graduation.length > 3) return null;
-  const project = entry => score(entry, skill === "driving");
+  const project = entry => score(entry, skill);
   const exams = row.exams.map(project), graduation = row.graduation.map(project), retention = [];
   if (![...exams, ...graduation].every(item => typeof item?.qualified === "boolean")) return null;
   const seen = new Set();
@@ -402,10 +411,10 @@ export function academySnapshot(row) {
         history.push({ generation: item.generation, passed: item.passed, total: item.total });
     }
   }
-  const project = entry => score(entry, driving);
+  const project = entry => score(entry, suite?.active ?? "driving");
   const current = !scheduled || assessed ? project(row.current) : null;
   const exams = Array.isArray(row.exams) ? row.exams.slice(0, 3).map(project) : [];
-  const course = curriculum(row.curriculum, driving, counters.generation);
+  const course = curriculum(row.curriculum, driving, counters.generation, project);
   // Never attribute the current development breakdown to a different model or exam.
   const execution = assessed && executionQuality(row.current?.execution, current, course);
   if (execution) current.execution = execution;

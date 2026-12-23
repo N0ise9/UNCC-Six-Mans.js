@@ -16,6 +16,12 @@ Generation 34,050 cleared Level 7 with 6,038 successful practice starts. The sav
 
 The three randomized exams passed individually with 600, 597 and 593 successful starts out of 600. Failures count against the success rate. The angle column describes accepted attempts only.
 
+## Wave Dash follow-up
+
+The original table below measured airborne starts only for Wave Dash. After adding rolling ground starts, the instructor passed 378 of 378 independent simulations across seven levels. Each level used 27 ground starts and 27 descents with one proposal per start (`academy_audit.probe` with seed 68031 and count 54). A separate Level 7 instructor check passed 300 of 300 for each start type.
+
+On a separate Level 4 sample, Norm's frozen generation 56,701 passed 33 of 36 ground starts and 31 of 36 descents. Each successful ground start showed a jump press, release and second press on descent. This sample used `academy_audit.starts` with seed 2267209 and count 72. It carries no exam credit.
+
 ## Where guidance is weakest
 
 Each lesson below received nine Level 7 starts with the extra correction attempts enabled, followed by another 18 fresh starts with those attempts enabled. All 23 supplied at least one partial comparison between inputs. A partial comparison can teach an individual control and earns no pass credit.

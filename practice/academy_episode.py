@@ -394,6 +394,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"start": "ground" if start[0].me.grounded else "airborne"} if skill == "wave_dash" else {}),
                 **({"checks": evidence.rows, "difficulty": difficulty} if diagnose else {}),
                 efficiency=float(efficiency) if progress else 0., stability=float(stability) if progress else 0.,
                 states=states[:tick+1].reshape(-1, INPUTS).copy(),

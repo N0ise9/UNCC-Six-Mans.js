@@ -366,7 +366,8 @@ class Precision:
                     self.value = None
                 elif old.direction * sin(old.yaw) > .87:
                     self.value = max(self.value or 0., angle)
-            else:
+            elif skill != "wave_dash" or not old.grounded or self.value is not None:
+                # A ground run-up has no landing angle until airborne wheels return.
                 self.value = angle
         elif skill == "dodge" and me.grounded:
             self.value = _angle((cos(me.yaw), sin(me.yaw)), (0, d))

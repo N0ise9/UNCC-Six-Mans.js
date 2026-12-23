@@ -38,6 +38,8 @@ class Skill:
     # Mechanics have a physical exercise clock. Driving instead uses a
     # reference time for each spawn and a residual speed limit at the stop.
     deadline: float | None = None
+    # Optional independent requirements across physical starting conditions.
+    starts: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (not self.name or not self.units or len(self.levels) < 2 or len(set(self.groups)) < 3
@@ -83,6 +85,22 @@ class Skill:
     def rates_pass(self, result, count, spec):
         if not result or result["total"] != count or result["passed"] < spec.overall * count:
             return False
+        if self.starts:
+            starts = result.get("starts")
+            if not isinstance(starts, dict) or set(starts) != set(self.starts):
+                return False
+            per_start, remainder = divmod(count, len(self.starts))
+            for row in starts.values():
+                if not isinstance(row, (tuple, list)) or len(row) != 2:
+                    return False
+                p, n = row
+                if (type(p) is not int or type(n) is not int or n <= 0
+                        or not per_start <= n <= per_start + bool(remainder)
+                        or not spec.overall * n <= p <= n):
+                    return False
+            if (sum(n for _, n in starts.values()) != count
+                    or sum(p for p, _ in starts.values()) != result["passed"]):
+                return False
         groups = result["groups"]
         return (set(groups) == set(self.groups) and sum(g[0] for g in groups.values()) == result["passed"]
                 and all(n * len(self.groups) == count and spec.direction * n <= p <= n

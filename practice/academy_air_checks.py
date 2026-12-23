@@ -91,6 +91,9 @@ def _movement(check, skill, task, after):
         return
     flipped = task.flip is not None
     if skill == "wave_dash":
+        check("Start in flight or jump from the ground by 0.55 s and release jump in the air",
+              not task.ground_wave or task.released,
+              "No ground takeoff by 0.55 s." if task.jump is None else "Jump stayed held after takeoff.")
         check("Raise the nose by more than 0.02 rad in one airborne step",
               task.pitched_up, "The car never pitched up enough before the dodge.")
         check("Dodge forward below 57 uu while falling faster than 40 uu/s · pitch above 0.08 rad, gain over 290 uu/s",

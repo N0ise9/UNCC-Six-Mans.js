@@ -1010,6 +1010,23 @@ async function verify(firstVisit, skills) {
     check(byId("clipActions").querySelector('[aria-label="Reverse active"]') &&
       !byId("clipReadout").querySelector("[data-braking]"), "Backing up was labeled as braking");
     layout();
+    // Every difficulty reaches 98%, but the ground launch still misses the independent target.
+    const wave = lessons.find(s => s.id === "wave_dash");
+    suite.active = wave.id;
+    const dash = { ...mechanic, total: 300, passed: 294, proficiency: proficiency(294), qualified: false,
+      groups: { standard: [98,100], varied: [98,100], pressure: [98,100] },
+      starts: { ground: [144,150], airborne: [150,150] } };
+    Object.assign(window.lesson, { skill: wave.name, current: dash, exams: [dash], replays: [] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("executionSummary").textContent.includes("Ground starts"), "Missing wave dash starts");
+    for (const id of ["executionSummary", "driveExamRows"]) {
+      const text = byId(id).textContent;
+      check(text.includes("Ground starts · 144 / 150 (96%) · 3 short") &&
+        text.includes("Airborne starts · 150 / 150 (100%)"), "Mixed up wave dash starts in " + id);
+    }
+    layout();
+    window.lesson.current = mechanic;
     // Regression for a perfect Speed development test followed by a failed
     // short sprint retest. The time budget and approach speed are independent.
     const speed = lessons.find(s => s.id === "speed");

@@ -163,7 +163,11 @@ def _prepare(skill, size, seed, level, levels, sim):
     if skill == "joint_pass":
         passing = neural_joint.Pass(neural_tactics.reset(sim, size, 0, "pass_play", rng, level, joint=True))
     elif skill in neural_drills.MODULES:
-        drill = neural_drills.start(skill, levels, sim, size, 0, rng, difficulty=level)
+        # Academy assigns consecutive seeds across triples of difficulty
+        # groups. Alternating entries balances each group and keeps playback
+        # identical to the original start without exposing a cue to the model.
+        drill = neural_drills.start(skill, levels, sim, size, 0, rng, difficulty=level,
+                                    wave_ground=bool(seed & 1))
     else:
         neural_trials.reset_skill(sim, size, 0, skill, rng, level, approaches=True)
     return sim, drill, passing, seed, level, rng

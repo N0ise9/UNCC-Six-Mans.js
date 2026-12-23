@@ -76,4 +76,5 @@ def curriculum(key):
     deadline = 5. if key in ("ground", "aerial", "wall", "recovery", "defense", "kickoff") else (
         8. if key == "joint_pass" else 6.)
     return Skill(title(key), units, ("standard", "varied", "pressure"),
-                 ("open", "competitive", "full field"), tuple(levels), deadline)
+                 ("open", "competitive", "full field"), tuple(levels), deadline,
+                 starts=("ground", "airborne") if key == "wave_dash" else ())

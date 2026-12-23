@@ -10,7 +10,7 @@ SKILLS = ("air_control", "wave_dash", "speed_flip", "half_flip")
 DEMOS = SKILLS
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, wave_ground=None):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
             or skill not in SKILLS or not 0 <= level <= 1):
@@ -32,10 +32,13 @@ def reset(sim, size, slot, skill, rng, level):
                                       y + d * (u(690, 760) + 270 * level), z + 140 + 185 * level),
                             vel=rs.Vec(vx + level * u(-260, 260), d * u(270, 335), vz - 72))
     elif skill == "wave_dash":
-        # Recover from a nose-down descent. A correctly timed dodge alone
-        # cannot substitute for bringing the rear wheels down first.
-        z, vz = u(122, 150) + 165 * level, u(-246, -234) + 140 * level
-        pitch, roll = u(-.12, -.04) + u(-.4, .06) * level, u(-.65, .65) * level
+        if wave_ground is None:
+            wave_ground = rng.random() < .5
+        if not wave_ground:
+            # Recover from a nose-down descent. A correctly timed dodge alone
+            # cannot substitute for bringing the rear wheels down first.
+            z, vz = u(122, 150) + 165 * level, u(-246, -234) + 140 * level
+            pitch, roll = u(-.12, -.04) + u(-.4, .06) * level, u(-.65, .65) * level
         boost = 0.
     elif skill == "half_flip":
         yaw -= d * pi
@@ -59,7 +62,7 @@ def reset(sim, size, slot, skill, rng, level):
             car.set_state(rs.CarState(pos=rs.Vec(cx, cy, 17), rot_mat=rs.Angle(yaw=heading).as_rot_mat(),
                                       boost=u(25, 85)))
     sim._observe()
-    return _Move(skill, slot, speed)
+    return _Move(skill, slot, speed, ground_wave=skill == "wave_dash" and not airborne)
 
 
 def _axis(error, tolerance):
@@ -92,6 +95,31 @@ def _air_control(frame, delay):
                     yaw=_axis(a*yaw - b*pitch, .025), roll=_axis(roll, .04))
 
 
+def _wave_dash(frame, height):
+    """Keep the rear wheels low, then drive through the landing."""
+    m = frame.me
+    if m.grounded or not frame.flip_available:
+        return Controls(throttle=1.)
+    if m.pos[2] < height and m.vel[2] < -40:
+        return Controls(throttle=1., jump=True, pitch=-1.)
+
+    # A tilted takeoff can introduce lateral momentum. Aim slightly into
+    # that drift while leveling the roll and holding a nose-up attitude.
+    d = m.direction
+    drift = atan2(-d*m.vel[0], d*m.vel[1])
+    yaw = remainder(d*pi/2 - m.yaw, tau) - .3*drift
+    c, s = cos(m.yaw), sin(m.yaw)
+    wx, wy, wz = m.angular
+    pitch_rate = wx*s - wy*c
+    roll_rate = -(wx*c + wy*s)*cos(m.pitch) - wz*sin(m.pitch)
+
+    def clip(value):
+        return max(-1., min(1., value))
+
+    return Controls(throttle=1., pitch=clip(4*(.34 - m.pitch) - .75*pitch_rate),
+                    yaw=clip(3.5*yaw - wz), roll=clip(-3.5*(m.roll + .15*roll_rate)))
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Proposals for the simulator. Retain only verified sequences."""
     car = frame0.me
@@ -99,19 +127,11 @@ def demonstration(name, frame0, rng, *, variant=0):
         delay = (.33, .2, .47)[variant % 3]
         return [lambda frame: _air_control(frame, delay)] * 25
     if name == "wave_dash":
-        lift = 3 if car.pitch < -.2 else 2
-
-        def descend(frame):
-            m = frame.me
-            # Wait for the actual low descent. A one-tick timing error can
-            # spend the dodge too high or let all four wheels touch first.
-            height = (57, 47, 51)[variant % 3]
-            dodge = m.pos[2] < height and not m.grounded and m.vel[2] < -40 and frame.flip_available
-            angle = remainder(m.direction*pi/2 - m.yaw, tau) - .12*m.angular[2]
-            return Controls(throttle=1, jump=bool(dodge), pitch=-1 if dodge else int(frame.time < lift/15 - 1e-5),
-                            yaw=_axis(angle, .03) if m.pos[2] >= 57 else 0)
-
-        return [descend] * 16
+        # Tap jump for one control tick. From there use the same observed
+        # descent as airborne entries, not a timer for the second press.
+        launch = [Controls(throttle=1., jump=True, pitch=1.)] if car.grounded else []
+        height = (57, 54, 51)[variant % 3]
+        return launch + [lambda frame: _wave_dash(frame, height)] * 20
     if name not in ("half_flip", "speed_flip"):
         raise ValueError("Unknown movement demonstration")
     reverse = name == "half_flip"
@@ -152,9 +172,11 @@ def demonstration(name, frame0, rng, *, variant=0):
 
 
 class _Move:
-    def __init__(self, skill, slot, speed):
+    def __init__(self, skill, slot, speed, *, ground_wave=False):
         self.skill, self.slot, self.speed = skill, slot, speed
         self.jump = self.flip = None
+        self.ground_wave = ground_wave
+        self.released = False
         self.closed = self.cancel = self.fast = False
         self.pitched_up = self.corrected_roll = False
         self.boosted = self.stable = 0
@@ -193,9 +215,19 @@ class _Move:
         if self.skill == "wave_dash":
             if self.flip is None:
                 old = before.me
+                if self.ground_wave and self.jump is None:
+                    if after.time > .55 or not old.grounded:
+                        return self._miss()
+                    if command.jump and state.has_jumped and not m.grounded and m.vel[2] > 0:
+                        self.jump = after.time
+                        return self._credit(.04)
+                    return (0., False) if m.grounded else self._miss()
+                if self.ground_wave and not command.jump and not old.grounded and not m.grounded:
+                    self.released = True
                 if command.pitch > .5 and m.pitch > old.pitch + .02 and not m.grounded:
                     self.pitched_up = True
-                if (self.pitched_up and command.jump and before.flip_available and not old.grounded
+                if (self.pitched_up and (not self.ground_wave or self.released)
+                        and command.jump and before.flip_available and not old.grounded
                         and old.pos[2] < 57 and old.vel[2] < -40 and old.pitch > .08
                         and command.pitch < -.5 and torque.y > .7
                         and speed > old.direction * old.vel[1] + 290):
@@ -204,7 +236,7 @@ class _Move:
                     return self._miss()
                 else:
                     ready = self.pitched_up and .08 < m.pitch < .52 and abs(m.roll) < .35
-                    return self._credit(.12 if ready else 0.)
+                    return self._credit(.12 if ready else .08 if self.released else 0.)
             if after.time - self.flip > .2 or speed < self.speed + 235:
                 return self._miss()
             return self._land(m, speed, .35)
