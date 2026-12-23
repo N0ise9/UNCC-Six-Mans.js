@@ -33,17 +33,17 @@ class WorkerTests(unittest.TestCase):
     def test_memory_headroom_limits_and_startup_reservation(self):
         with patch.object(workers, "_private", return_value=2 * GIB) as private, \
                 patch.object(workers, "_available") as available:
-            for ram, commit in [(2, 40), (32, 7), (10, 40), (32, 23)]:
+            for ram, commit in [(2, 40), (32, 7), (14, 40), (32, 31)]:
                 available.return_value = ram * GIB, commit * GIB
                 with self.assertRaises(MemoryPressure):
-                    workers.require_capacity(8)
+                    workers.require_capacity(workers.DEFAULT_WORKERS)
                 if ram >= 3 and commit >= 8:
                     workers.require_capacity()
                 else:
                     with self.assertRaises(MemoryPressure):
                         workers.require_capacity()
-            available.return_value = 32 * GIB, 40 * GIB
-            workers.require_capacity(8)
+            available.return_value = 15 * GIB, 32 * GIB
+            workers.require_capacity(workers.DEFAULT_WORKERS)
             private.return_value = 8 * GIB
             with self.assertRaises(MemoryPressure):
                 workers.require_capacity()
@@ -99,28 +99,29 @@ class WorkerTests(unittest.TestCase):
             engine.publish("learning")
             self.assertNotIn("pauseReason", json.loads((self.folder / "status.json").read_bytes()))
 
-    def test_mechanics_split_all_practice_and_test_cases_across_eight_in_order(self):
+    def test_mechanics_split_all_practice_and_test_cases_across_twelve_in_order(self):
         trainer = self.trainer()
+        self.assertEqual(trainer.pool.workers, 12)
         def inspect(function, jobs):
-            self.assertEqual(len(jobs), 8)
+            self.assertEqual(len(jobs), 12)
             sizes = [len(group) for _, group, _ in jobs]
             self.assertLessEqual(max(sizes), 4 if jobs[0][2] else mechanics.EVALUATION_ARENAS)
             self.assertLessEqual(max(sizes) - min(sizes), 1)
             if jobs[0][2]:
-                self.assertEqual(sizes, [3] * 8)
+                self.assertEqual(sizes, [2] * 12)
             return [group for _, group, _ in jobs]
         with patch.object(trainer.pool, "wave", side_effect=inspect):
             for count in (mechanics.PRACTICE, mechanics.DEVELOPMENT, mechanics.EXAM):
                 starts = list(mechanics.cases("car_control", 45, count, 7, None))
                 rows = trainer.simulate(None, starts, practice=count == mechanics.PRACTICE)
                 self.assertEqual(list(rows), starts)
-        self.assertEqual((trainer.pool.practice, trainer.pool.evaluation), (8, 8))
+        self.assertEqual((trainer.pool.practice, trainer.pool.evaluation), (12, 12))
 
-    def test_single_generation_uses_eight_real_processes_and_matches_serial_results(self):
+    def test_single_generation_uses_twelve_real_processes_and_matches_serial_results(self):
         trainer = self.trainer()
         pool = trainer.pool
-        ids = pool.wave(os.getpid, [()] * 8)
-        self.assertEqual(len(set(ids)), 8)
+        ids = pool.wave(os.getpid, [()] * 12)
+        self.assertEqual(len(set(ids)), 12)
         self.assertNotIn(os.getpid(), ids)
         actor = trainer.model.cpu().eval()
         cases = list(mechanics.cases("car_control", 68, 24, 1, None))
@@ -131,11 +132,11 @@ class WorkerTests(unittest.TestCase):
             for attempt, reference in zip(actual, expected):
                 for key in reference:
                     np.testing.assert_array_equal(attempt[key], reference[key])
-        self.assertEqual(pool.wave(os.getpid, [()] * 8), ids)
+        self.assertEqual(pool.wave(os.getpid, [()] * 12), ids)
         with patch.object(mechanics, "DEVELOPMENT", 24):
             trainer.run(watch=False)
         self.assertFalse(pool.lanes)
         report = json.loads((self.folder / "status.json").read_bytes())
         self.assertEqual((report["phase"], report["generation"]), ("paused", 84))
-        self.assertEqual(report["resources"]["practiceWorkers"], 8)
-        self.assertEqual(report["resources"]["evaluationWorkers"], 8)
+        self.assertEqual(report["resources"]["practiceWorkers"], 12)
+        self.assertEqual(report["resources"]["evaluationWorkers"], 12)

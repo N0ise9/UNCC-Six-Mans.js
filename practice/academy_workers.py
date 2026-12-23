@@ -9,7 +9,7 @@ import psutil
 import torch
 
 
-DEFAULT_WORKERS = 8
+DEFAULT_WORKERS = 12
 MIB = 1 << 20
 GIB = 1 << 30
 WORKER_LIMIT = 3 * GIB

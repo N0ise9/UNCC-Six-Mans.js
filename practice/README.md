@@ -44,7 +44,7 @@ Precision, time, efficiency and stability rates in this card use **completed** a
 
 ### Workers and memory
 
-All 84 skills use eight dedicated CPU workers by default, including single-generation runs. The workers simulate complete attempts and one GPU learner updates the network. For a manual run in the trainer process, use `python academy_train.py --workers 1`.
+All 84 skills use 12 dedicated CPU workers by default, including single-generation runs. The workers simulate complete attempts and one GPU learner updates the network. For a manual run in the trainer process, use `python academy_train.py --workers 1`.
 
 **Training workload** shows how many workers participated and their private memory use. For driving and mechanics, it reports generation time, generations per minute, learning time and updates kept over up to 30 recent generations. Generation time includes simulation, verification, development checks and checkpoint writing. The first window includes worker startup. The GPU examples rate measures training batches only.
 
@@ -96,7 +96,7 @@ The signed pedal controls forward and reverse. When a grounded car is moving aga
 
 Standalone playback of a frozen version 1 Driving certificate preserves the original brake response for both the driver and the timed reference. New or resumed Driving practice uses fractional braking without a pedal dead zone. Mechanics always use the new controls, even when the driving advice comes from an older certificate.
 
-Each mechanics update splits 24 practice starts evenly across the eight workers, three per worker. Norm repeats each play with a single input changed at one decision. The instructor tries up to two approaches to the same start. If fewer than half of recent starts have passing demonstrations, or development stalls for 30 generations below qualification, it can try a third. The field, other players' strategies and time limits stay the same. Opponents can respond to the different play.
+Each mechanics update splits 24 practice starts evenly across the 12 default workers, two per worker. Norm repeats each play with a single input changed at one decision. The instructor tries up to two approaches to the same start. If fewer than half of recent starts have passing demonstrations, or development stalls for 30 generations below qualification, it can try a third. The field, other players' strategies and time limits stay the same. Opponents can respond to the different play.
 
 One practice cycle normally covers 192 starts. The trainer updates the policy, tightens requirements and saves progress after each group of 24. It checks all 300 development starts on entry and at most eight updates apart. Reaching the practice minimum and the first update after a failed exam trigger an earlier assessment. After two failed exam attempts at the same level, the trainer returns to full practice cycles between assessments. All exams and certificate checks still require an assessment of the exact current generation. A peak between assessments may go unrecorded.
 
