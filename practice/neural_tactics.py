@@ -51,8 +51,9 @@ def joint_controls(passing, slot, tick, frame, variant=0):
             return Controls(-1. if speed > 300 else 0.)
         # Aim through the projected contact into the outlet's lane. The
         # receiver can face either direction and may still be rolling.
-        outlet = min((c for c in frame.others if c.team == me.team),
-                     key=lambda c: dist(c.pos, frame.ball))
+        outlet = next((c for c in frame.others if c.id == passing.drill.receiver_id and not c.demolished), None)
+        if outlet is None:
+            return Controls()
         gap = max(0., hypot(x - me.pos[0], y - me.pos[1]) - 140.)
         eta = gap / max(400., speed - hypot(vx, vy))
         px, py = x + vx * eta, y + vy * eta
@@ -148,6 +149,11 @@ def demonstration(name, frame0, rng, *, variant=0):
 def _pass_demonstration(initial, option):
     """Lead a moving partner, or read the rebound from a solo wall pass."""
     bank = len(initial.others) == 1
+    if not bank:
+        # The outlet starts near the ball. A covering teammate can move
+        # closer later and must not replace the intended receiver mid-run.
+        receiver_id = min((c for c in initial.others if c.team == initial.me.team),
+                          key=lambda c: dist(c.pos, initial.ball)).id
     release = None
     def drive(frame):
         nonlocal release
@@ -158,8 +164,9 @@ def _pass_demonstration(initial, option):
         if not bank:
             if release is not None:
                 return Controls()
-            mate = min((c for c in frame.others if c.team == me.team),
-                       key=lambda c: dist(c.pos, frame.ball))
+            mate = next((c for c in frame.others if c.id == receiver_id and not c.demolished), None)
+            if mate is None:
+                return Controls()
             lateral = mate.pos[0] + .85 * mate.vel[0] - x
             cut = max(-1., min(1., lateral / 175)) * (120, 105, 130)[option]
             return Controls(1., _steer(me, x - cut, y + 30 * me.direction))
@@ -200,6 +207,7 @@ class Drill:
         self.pickups, self.bumps = set(), set()
         self.success = self.failed = False
         self.progress = 0.
+        self.receiver_id = None
         self.first = self.other = self.cue = None
         self.rebound = self.retreated = self.launched = False
         self.braked = self.turned = False
@@ -272,7 +280,7 @@ class Drill:
                 vx, vy = after.velocity[:2]
                 self.receivers = set()
                 for car in after.others:
-                    if car.team != me.team or car.demolished:
+                    if car.id != self.receiver_id or car.team != me.team or car.demolished:
                         continue
                     dx, dy = car.pos[0] - after.ball[0], car.pos[1] - after.ball[1]
                     if dx * vx + dy * vy > .70 * hypot(dx, dy) * hypot(vx, vy):
@@ -355,7 +363,10 @@ class Drill:
         if self.skill == "challenge":
             if after.touched:
                 self.first = after.time
-            if self.first and self.other and abs(self.first - self.other) <= .20:
+            # Judge the deflection on the contested touch. A later rebound
+            # or a turn after losing the contest cannot turn it into a win.
+            if ((after.touched or rival.id in hits) and self.first and self.other
+                    and abs(self.first - self.other) <= .20):
                 if (self.turned and dist(me.pos, rival.pos) < 480 and forward > 300
                         and dist(me.pos, after.ball) < 390):
                     return 1.
@@ -550,6 +561,7 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
     drill = Drill(slot, skill, level, size)
     if joint:
         _team_start(sim, drill, rng)
+        drill.receiver_id = sim.frame(drill.outlet).me.id
         return drill
     d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
     yaw, shift = d * pi / 2, side * rng.uniform(120, 420) * level
@@ -628,4 +640,6 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
         cy = d * (-1 if ally else 1) * rng.uniform(2990, 3400)
         car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 380 + 360 * level, 55))
     sim._observe()
+    if receiver is not None:
+        drill.receiver_id = sim.frame(receiver).me.id
     return drill

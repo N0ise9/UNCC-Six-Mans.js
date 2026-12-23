@@ -21,6 +21,7 @@ from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
 from academy_inference import Accelerator
 import academy_replay
+from academy_half_flip import HalfFlip, plan_flip
 from academy_landing import Landing, plan_routes
 from academy_rewards import valid_focus
 from academy_steering import Steering
@@ -36,7 +37,8 @@ PRACTICE = 24
 CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
-                    "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3)}
+                    "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3),
+                    "half_flip": ("halfFlipCourse", 2)}
 STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
@@ -73,6 +75,7 @@ class Player(nn.Module):
         self.register_buffer("prior", prior)
         self.steering = Steering()
         self.landing = Landing()
+        self.half_flip = HalfFlip()
 
     def forward(self, x):
         # Team-relative XY, velocities and forward vector from neural_features.
@@ -93,6 +96,8 @@ def _upgrade(weights):
         weights.update(Landing().state_dict(prefix="landing."))
     elif "landing.route_wins" not in weights:
         weights["landing.route_wins"] = torch.zeros(15, 2, dtype=torch.long)
+    if not any(key.startswith("half_flip.") for key in weights):
+        weights.update(HalfFlip().state_dict(prefix="half_flip."))
     return weights
 
 
@@ -101,14 +106,18 @@ def controls(model, rng=None, decisions=1):
     change = rng.randrange(decisions) if rng is not None else -1
     tick = 0
     routes = None
+    flips = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes
+        nonlocal tick, routes, flips
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
+            flips = plan_flip(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
+        if flips is not None:
+            flips.apply(states, choices, list(range(len(states))))
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -149,11 +158,61 @@ def _edit(row, rng, roles, attempt):
     else:
         actions[index, axis] = (actions[index, axis] + (1 if attempt < 2 or axis >= 5 else 2)) % (
             3 if axis < 5 else 2)
-    commands = iter(actions.reshape(ticks, roles, -1))
+    return _replay(actions, roles)
+
+
+def _replay(actions, roles):
+    commands = iter(actions.reshape(-1, roles, actions.shape[1]))
     def replay(observations):
         item = next(commands, None)
         return item if item is not None else _idle(observations)
     return replay
+
+
+def _aim_edits(row, roles):
+    """Spend up to four existing retries on one pre-contact steering decision.
+
+    Use observed misses on this field to estimate the local minimum of
+    squared error. The estimate only proposes an input. RocketSim and the
+    full grader decide if it helped, even for a two-unit miss.
+    """
+    states = row["states"][::roles]
+    # A terminal hit never appears as a touch flag in the next observation.
+    # Otherwise use the last touch, before any resulting flight or goal.
+    hits = np.flatnonzero(states[:, 8])
+    end = len(states)
+    if len(hits) and np.linalg.norm(states[-1, 9:12]) * 5200 > 310:
+        end = int(hits[-1])
+    tick = max(0, end - 6)
+    axis = 1 if states[tick, 35] else 3
+    index = tick * roles
+    initial = float(row["actions"][index, axis])
+    samples = {initial: row["error"]**2}
+    step = .08 if axis == 1 else .20
+    centre = min(2.-step, max(step, initial))
+    probes = [v for v in (centre-step, centre+step, centre) if abs(v-initial) > 1.e-5]
+    tried = [initial]
+    for _ in range(4):
+        if probes:
+            value = probes.pop(0)
+        elif len(samples) >= 3:
+            a, b, c = sorted(sorted(samples, key=samples.get)[:3])
+            left = (samples[b]-samples[a])/(b-a)
+            right = (samples[c]-samples[b])/(c-b)
+            if right <= left + 1.e-8:
+                return
+            value = (a+b - left*(c-a)/(right-left)) / 2
+        else:
+            return
+        value = max(0., min(2., value))
+        if any(abs(value-v) < 1.e-5 for v in tried):
+            return
+        tried.append(value)
+        actions = row["actions"].astype(np.float32, copy=True)
+        actions[index, axis] = value
+        result = yield _replay(actions, roles)
+        if result["success"]:
+            samples[value] = result["error"]**2
 
 
 def _saved_focus(report, level, generation):
@@ -185,7 +244,8 @@ class Instruction:
                         report["exams"] + stage["retention"] + stage["graduation"])))
         sparse = previous and previous["passed"] * 2 < previous["starts"]
         scarce = bool(previous and previous.get("verified", previous["passed"]) * 6 < previous["starts"])
-        return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, scarce,
+        refine = scarce or bool(stalled and sparse)
+        return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, refine,
                    _saved_focus(report, stage["level"], generation - 1)), stalled
 
     def demonstrate(self, args):
@@ -219,8 +279,11 @@ class Instruction:
             roles = args[1] if args[0] == "joint_pass" else 1
             rng = Random(f"refine/{args[2]}")
             keep = None
+            aim = (_aim_edits(best, roles) if best["success"] and best["error"] > self.radius
+                   else None)
+            edit = next(aim, None) if aim else None
             for i in range(4):
-                candidate = episode(*args, _edit(best, rng, roles, i))
+                candidate = episode(*args, edit or _edit(best, rng, roles, i))
                 attempts += 1
                 score, _ = measures(skill, state, [candidate])
                 if score["passed"]:
@@ -238,6 +301,11 @@ class Instruction:
                     hint = _correction(best, candidate, gain)
                     if hint and (keep is None or hint[1] > keep[1]):
                         keep = hint
+                if edit is not None:
+                    try:
+                        edit = aim.send(candidate)
+                    except StopIteration:
+                        edit = None
             if keep and not score["passed"] and "hint" not in best:
                 best.update(hint=keep, preserved=True)
         best["proposals"] = attempts
@@ -719,6 +787,8 @@ class Mechanics:
             self.model.steering.fit(trials + retries)
         if self.landing_optimizer is not None and steps:
             self.model.landing.fit(demos, self.skill, stage, self.landing_optimizer)
+        if self.key == "half_flip" and steps:
+            self.model.half_flip.fit(demos, self.skill, stage)
         elapsed = time.perf_counter() - start
         needed = stage["successes"] < stage["needed"]
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)

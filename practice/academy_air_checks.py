@@ -58,8 +58,10 @@ def _flight(check, skill, task, after, success):
     setup = neural_air._TOUCHES.get(skill, 1) - 1
     if setup:
         touches = "touch" if setup == 1 else "touches"
-        check(f"Make {setup} separate setup {touches} · each sends the ball upfield at ≥ 350 uu/s",
-              _when(task.approach.aligned or after.touched, task.count >= setup),
+        check(f"Make exactly {setup} separate setup {touches} before the rebound · each at ≥ 350 uu/s upfield",
+              _when(task.approach.aligned or after.touched, task.count == setup and task.rebound),
+              "An extra setup touch occurred before the rebound." if task.extra_setup else
+              "The required setup touches were not followed by a clean rebound." if task.count == setup else
               "Too few setup touches met the separation, flight and forward-speed rules.")
     check("Read a clean backboard reversal · 740–1,760 uu high, within 2,850 uu of center",
           _when(task.count >= setup, task.rebound),
@@ -110,8 +112,8 @@ def _movement(check, skill, task, after):
             check("Boost for 3 airborne steps and reach supersonic at over 2,050 uu/s upfield before 0.75 s after the flip",
                   _when(flipped, task.fast), "The boost count or supersonic speed target was missed.")
     pace = {"half_flip": "gain ≥ 90 uu/s", "speed_flip": "maintain ≥ 1,800 uu/s", "wave_dash": "gain ≥ 235 uu/s"}
-    check("Land for 2 steps facing upfield · pitch ≤ 0.22 rad, roll ≤ 0.25 rad, " + pace[skill],
-          _when(flipped, task.stable >= 2),
+    check(f"Land for {task.landing_steps} steps facing upfield · pitch ≤ 0.22 rad, roll ≤ 0.25 rad, " + pace[skill],
+          _when(flipped, task.stable >= task.landing_steps),
           "The car did not hold a level, forward landing at the required speed.")
 
 

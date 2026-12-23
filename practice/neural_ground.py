@@ -160,6 +160,33 @@ def _track(frame, lead=.35):
     return int(error > .06) - int(error < -.06)
 
 
+def ground_shot(frame, variant):
+    """Lead a rolling ball, then cut across its path to shoot toward goal."""
+    car = frame.me
+    x, y = car.pos[:2]
+    bx, by = frame.ball[:2]
+    vx, vy = frame.velocity[:2]
+    dx, dy = bx - x, by - y
+    gap = max(1., hypot(dx, dy))
+    speed = max(1., hypot(*car.vel[:2]))
+    closing = max(300., speed - (dx*vx + dy*vy) / gap)
+    # First contact comes about 141 units before the car center reaches
+    # the ball. Include acceleration during the run-up in the time estimate.
+    run = max(0., gap - 141.)
+    eta = 2*run / (closing + (closing*closing + 2100*run)**.5)
+    px, py = bx + eta*vx, by + eta*vy
+    bearing = atan2(py - y, px - x)
+    target = atan2(5120*car.direction - py, -px)
+    # Approach on the side opposite the desired deflection. Moving balls
+    # carry some of their sideways speed through the impact.
+    width, drift = ((290., .35), (235., .20))[(variant - 1) % 2]
+    shift = width * (sin(bearing - target) - drift*car.direction*vx/speed)
+    angle = bearing + atan2(shift, max(130., hypot(px - x, py - y))) - car.yaw
+    angle = atan2(sin(angle), cos(angle))
+    turn = 9. * (angle - .05*car.angular[2])
+    return Controls(1., steer=max(-1., min(1., turn)), boost=abs(angle) < .35)
+
+
 def _controlled_turn(frame, variant=0, *, slide=False):
     """Aim through a rolling ball and unwind the wheel before the first touch."""
     car = frame.me
@@ -375,6 +402,12 @@ def _aligned(car, target):
     return (cos(car.yaw) * dx + sin(car.yaw) * dy) / max(1, hypot(dx, dy))
 
 
+def _driving(before, command):
+    # Match the active-axis deadband used by the drill wrapper. A tiny
+    # analog residual or holding boost on an empty tank cannot drive a carry.
+    return abs(command.throttle) > .1 or (command.boost and before.me.boost > 0)
+
+
 def _threat(frame):
     x, y, z = frame.ball
     vx, vy, vz = frame.velocity
@@ -401,6 +434,7 @@ class _Ground:
         self.rebalanced = self.tracking = False
         self.boosting, self.burn_until = False, start.time
         self.released = self.angle = None
+        self.goal_line_x = None
         self.hold_start = self.safe_since = self.last_touch = self.strike_at = None
         self.initial = max(1., dist(start.me.pos, start.ball))
 
@@ -424,7 +458,10 @@ class _Ground:
             self.closed = True
             return 0., False
         self.closed = done
-        if before.me.grounded and (command.throttle or command.steer or command.boost):
+        possession = skill in ("control", "ground_dribble", "pacing", *FLICKS)
+        driving = (_driving(before, command) or abs(command.steer) > .1 if possession
+                   else command.throttle or command.steer or command.boost)
+        if before.me.grounded and driving:
             self.driving += dt
         if before.me.grounded and command.steer:
             self.turn += dt * abs(car.angular[2])
@@ -477,7 +514,7 @@ class _Ground:
                     self.closed = True
                     return 0., False
         forward = car.direction * after.velocity[1]
-        if skill in ("control", "ground_dribble", "pacing", *FLICKS):
+        if possession:
             return self._possession(sim, before, after, command, progress)
         if skill in ("car_control", "powerslide"):
             if skill == "powerslide":
@@ -500,8 +537,15 @@ class _Ground:
             if after.touched and not first:
                 self.closed = True
                 return 0., False
+            # The goal registers after the ball has crossed the line. A
+            # diagonal shot can move to the requested side inside the net.
+            y0, y1 = car.direction * before.ball[1], car.direction * after.ball[1]
+            if self.contact and y0 < 5120 <= y1:
+                self.goal_line_x = before.ball[0] + (after.ball[0] - before.ball[0]) * (5120 - y0) / (y1 - y0)
             if self.contact and after.scores[car.team]:
-                return self._credit(.38, self.side * after.ball[0] >= 300)
+                placed = (self.goal_line_x is not None and self.side * self.goal_line_x >= 300
+                          and self.side * after.ball[0] >= 300)
+                return self._credit(.38, placed)
             if after.touched and forward > 750:
                 aim = after.ball[0] + after.velocity[0] * (5120 - car.direction * after.ball[1]) / forward
                 return self._credit(.45 if 300 <= self.side * aim < 810 else .18)
@@ -579,7 +623,7 @@ class _Ground:
                         readiness = min(1., (frame.time - self.released) / .4)
                     elif skill in ("flick_45", "flick_90"):
                         target = pi / 4 if skill == "flick_45" else pi / 2
-                        turn = car.yaw - self.start.me.yaw
+                        turn = car.yaw - self.release_heading
                         angle = abs(atan2(sin(turn), cos(turn)))
                         readiness = max(0., 1. - abs(angle - target) / target)
                     else:
@@ -603,7 +647,7 @@ class _Ground:
             self.hold_start = frame.time, frame.ball[1]
         self.held = frame.time - self.hold_start[0]
         travel = (frame.ball[1] - self.hold_start[1]) * car.direction
-        if self.held > 0 and (command.throttle or command.boost):
+        if self.held > 0 and _driving(before, command):
             self.following += frame.time - before.time
         if self.held >= .23 and frame.touched:
             self.rebalanced = True

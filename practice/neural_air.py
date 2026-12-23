@@ -49,13 +49,53 @@ def off_axis(rotation, angle):
                      rs.Vec(*(b*c - a*s for a, b in axes)), rotation.up)
 
 
+def _roll_rate(car):
+    wx, wy, wz = car.angular
+    return (wx * cos(car.yaw) + wy * sin(car.yaw)) * cos(car.pitch) + wz * sin(car.pitch)
+
+
 def controlled_exit(car, command):
     """Recover the dodge without spinning out through wheel separation."""
-    wx, wy, wz = car.angular
-    spin = (wx * cos(car.yaw) + wy * sin(car.yaw)) * cos(car.pitch) + wz * sin(car.pitch)
     # Positive local roll input accelerates negative angular velocity.
     # Let the car coast or use counter-roll to check the rotation.
-    return hypot(wx, wy, wz) < 3.6 and command.roll * spin >= 0.
+    return hypot(*car.angular) < 3.6 and command.roll * _roll_rate(car) >= 0.
+
+
+def _clip(axis):
+    return max(-1., min(1., axis))
+
+
+def wheel_aim(frame, *, wall=False, trim=0.):
+    """Meet the ball with the axle midpoint and brake the roll before contact."""
+    m = frame.me
+    spin = _roll_rate(m)
+    if frame.flip_available or m.grounded:
+        return Controls(roll=_clip(.25 * spin))
+    x, y, z = (b - a for a, b in zip(m.pos, frame.ball))
+    c, s = cos(m.yaw), sin(m.yaw)
+    wx, wy, wz = m.angular
+    if wall:
+        # A pancake puts the wheels against the side of the ball. Aim
+        # along the wall while correcting the height difference with roll.
+        side = 1 if m.pos[0] > 0 else -1
+        roll = side * m.direction * (pi/2 + atan2(z, 110.) + trim)
+        yaw = m.direction * pi/2 + side * atan2(y - m.direction * 8.75, 110.)
+        turn = _clip(4 * (remainder(yaw - m.yaw, tau) - .16 * wz))
+        tilt = 0.
+    else:
+        # During free flight both bodies fall together. Project lateral
+        # drift to wheel height before banking under the ball.
+        vx, vy, vz = (b - a for a, b in zip(m.vel, frame.velocity))
+        eta = max(0., (z - 112.) / max(1., -vz))
+        x, y = x + vx*eta, y + vy*eta
+        roll = pi + atan2(c*y - s*x, 110.)
+        pitch = trim - atan2(c*x + s*y - 8.75, 110.)
+        tilt = _clip(4 * (pitch - m.pitch - .16 * (wx*s - wy*c)))
+        turn = 0.
+    bank = _clip(5 * (remainder(roll - m.roll, tau) + .09 * spin))
+    a, b = cos(m.roll), sin(m.roll)
+    return Controls(roll=bank if abs(bank) >= .08 else 0.,
+                    pitch=a*tilt + b*turn, yaw=a*turn - b*tilt)
 
 
 def line_up(frame, heading, controls):
@@ -213,26 +253,62 @@ def _read_board(frame, variant):
     return [pursue] * 26
 
 
+def _chain_approach(name, frame, variant):
+    """Turn toward the projected ball lane, check spin and time the pursuit."""
+    me = frame.me
+    # Project lateral separation six decisions ahead. Aim to close the
+    # remaining offset over the next second, turning about the car's up axis.
+    drift = frame.ball[0] - me.pos[0] + (frame.velocity[0] - me.vel[0]) * .4
+    heading = atan2(me.vel[1], me.vel[0] + drift)
+    rot = rs.Angle(yaw=me.yaw, pitch=me.pitch, roll=me.roll).as_rot_mat()
+
+    def lateral(axis):
+        return axis.y * cos(heading) - axis.x * sin(heading)
+
+    error = atan2(-lateral(rot.forward), lateral(rot.right))
+    # At 15 Hz, two full yaw inputs and two opposite inputs give about
+    # .162 rad, three each give .365. Scale the outer pulses between
+    # them and compensate for damping at partial stick deflection.
+    amount = min(1., max(0., (abs(error) - .162) / .203))
+    trim = amount * (1. - amount)
+    yaw = (amount + .064*trim, 1., 1., -1., -1., -amount + .059*trim)
+    sign = 1 if error > 0 else -1
+    # Coasting just before the wall keeps the car behind the rebound.
+    # Alternatives adjust the first launch or the last chase, depending
+    # on how many separated contacts must precede the wall.
+    start, stop, trim_at, tilt = {
+        "double_touch": ((4, 20, 0, 0.), (6, 14, 7, .33), (5, 17, 11, -1.)),
+        "triple_touch": ((8, 25, 0, 0.), (8, 24, 18, -.2), (8, 23, 18, -.2)),
+        "quad_touch": ((8, 24, 0, 0.), (8, 24, 23, .08), (8, 25, 23, -.12)),
+    }[name][variant % 3]
+    plan = [Controls(yaw=sign*yaw[i] if i < len(yaw) else 0., boost=start <= i < stop)
+            for i in range(42)]
+    if tilt:
+        def adjust(now):
+            # Tilt only during the powered chase. Don't turn away from
+            # the approach if a longer setup hasn't reached the ball yet.
+            chasing = now.me.direction * now.velocity[1] > 800
+            return Controls(pitch=tilt if chasing else 0., boost=start <= trim_at < stop)
+        plan[trim_at] = adjust
+    return plan
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Propose control inputs only. A simulated success is still required."""
     if name == "flip_reset":
-        direction = 1 if frame0.me.roll > 0 else -1
-        steps = rng.choice((2, 3, 3, 4))
-        brake = 1 if steps >= 3 else 0
-        return [Controls(roll=direction if i < steps else -direction if i < steps + brake else 0)
-                for i in range(17)]
+        # Try a slight nose-down lead against the wheel impact impulse.
+        trim = (-.06, 0., -.12)[variant % 3]
+        return [lambda frame: wheel_aim(frame, trim=trim)] * 22
     if name == "backboard":
         if variant:
             return _read_board(frame0, variant)
         delay = rng.randrange(7)
         return line_up(frame0, frame0.me.direction * pi / 2, [Controls(boost=i >= delay) for i in range(26)])
-    if name in _TOUCHES or name == "air_dribble":
-        # Let the initial contact separate, then close again. On the
-        # longer chains, release boost before meeting the rebound.
-        delay = 0 if name == "double_touch" else 4
-        burn = 20 if name in ("double_touch", "quad_touch") else 21
+    if name in _TOUCHES:
+        return _chain_approach(name, frame0, variant)
+    if name == "air_dribble":
         return line_up(frame0, frame0.me.direction * pi / 2,
-                       [Controls()] * 4 + [Controls(boost=delay <= i < burn) for i in range(38)])
+                       [Controls(boost=8 <= i < 25) for i in range(42)])
     raise ValueError("No scripted proposal for this aerial drill")
 
 
@@ -266,7 +342,7 @@ def _on_target(frame):
 class _Flight:
     def __init__(self, slot, skill):
         self.slot, self.skill = slot, skill
-        self.closed = self.separated = self.rebound = False
+        self.closed = self.separated = self.rebound = self.extra_setup = False
         self.count = 0
         self.paid = 0.
         self.acquired = self.contact = self.dodge = -10.
@@ -327,14 +403,20 @@ class _Flight:
             return self._carry(after, gap, fresh)
         required = _TOUCHES.get(self.skill, 1)
         if not after.touched and _rebounded(before, after):
-            self.rebound = self.count >= required - 1
+            self.rebound = self.count == required - 1
+            if not self.rebound:
+                self.closed = True
+                return 0., False
         if fresh:
             if self.rebound:
                 if _on_target(after) or after.scores[car.team] > before.scores[car.team]:
                     return self._credit(1.2, True)
                 self.closed = True
                 return self._credit(.76 if after.velocity[1] * car.direction > 300 else .58)
-            if required == 1 or after.velocity[1] * car.direction < 350:
+            # An extra independent hit before the wall belongs to a longer
+            # chain. Consecutive physics samples of one collision remain one.
+            self.extra_setup = self.count >= required - 1
+            if self.extra_setup or after.velocity[1] * car.direction < 350:
                 self.closed = True
                 return 0., False
             self.count += 1

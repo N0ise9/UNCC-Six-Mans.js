@@ -1,4 +1,5 @@
 """RocketSim jump control, catches and finishes from the floor, walls and ceiling."""
+from functools import lru_cache
 from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
@@ -117,22 +118,134 @@ def reset(sim, size, slot, skill, rng, level):
     return _Attack(slot, skill, sim.frame(slot), side, level)
 
 
+def _power_shot(frame, variant):
+    """Lead the rising pass and strike through it toward the goal center."""
+    car = frame.me
+    x, y, _ = frame.ball
+    vx, vy = frame.velocity[:2]
+    side = 1 if car.pos[0] > x else -1
+    d = car.direction
+    # The ball crosses the approach in roughly half a second. Offset
+    # the car by the shot angle as well as the incoming lateral motion.
+    slope = side * (x + .52*vx) / max(1., 5120 - d*(y + .52*vy))
+    offset = (side*(car.pos[0] - x - .555*vx) - 112.5*slope - 200.) / 100.
+    run = (d*(y - car.pos[1]) - 1200.) / 200.
+    # Fit the wheel angle to independent RocketSim practice strikes.
+    # A wider cut needs more time on the wheels. The two longer holds
+    # raise the nose before a forward dodge to drive a faster shot.
+    option = variant % 3
+    takeoff, hold, turn, base, reach, curve, gain, taper = (
+        (3, 2, 3, .927, .127, .016, .418, .032),
+        (3, 3, 4, .815, .150, .041, .369, .064),
+        (4, 3, 5, .702, .116, .008, .328, .062),
+    )[option]
+    wheel = base - reach*run + curve*run*run + (gain - taper*run)*offset
+    steer = side*d*max(0., min(1., wheel))
+    dodge = takeoff + 4 if option else -1
+    return [Controls(1., steer=steer if i < turn else 0., boost=i < 10,
+                     jump=takeoff <= i < takeoff + hold or i == dodge,
+                     pitch=-1. if i == dodge else .5 if takeoff <= i < dodge else 0.)
+            for i in range(36)]
+
+
+@lru_cache(maxsize=1)
+def _jump_arena():
+    """Private instructor forecast. Never advance the arena being graded."""
+    from simulation import _init_field
+    _init_field()
+    return rs.Arena(rs.GameMode.SOCCAR)
+
+
+def _double_jump(frame, variant):
+    """Aim the run-up to direct a moving ball toward goal without using boost."""
+    m, d = frame.me, frame.me.direction
+    dx, dy = frame.ball[0] - m.pos[0], d * (frame.ball[1] - m.pos[1])
+    eta = max(0., dy - 150.) / max(1., d * m.vel[1] + 40.)
+    drift = frame.velocity[0] * eta
+    # Give the longer approaches an extra steering decision. Release jump
+    # for one decision and stay neutral through the second press.
+    run = (4 if dy > 820 else 3) + (0, 1, -1)[variant % 3]
+    arena = _jump_arena()
+
+    def forecast(steer):
+        path = [Controls(throttle=float(i >= 2), steer=steer if i < run else 0.,
+                         jump=run <= i < run + 3 or i == run + 4) for i in range(17)]
+        # Fresh wheels prevent a prior forecast's suspension impulses from
+        # influencing this one. The real attempt still has every other car.
+        car = arena.add_car(m.team)
+        try:
+            car.set_state(rs.CarState(pos=rs.Vec(*m.pos), vel=rs.Vec(*m.vel),
+                                      rot_mat=rs.Angle(yaw=m.yaw).as_rot_mat(), boost=m.boost,
+                                      is_on_ground=True, wheels_with_contact=(True,) * 4))
+            arena.ball.set_state(rs.BallState(pos=rs.Vec(*frame.ball), vel=rs.Vec(*frame.velocity)))
+            for cmd in path:
+                car.set_controls(rs.CarControls(throttle=cmd.throttle, steer=cmd.steer, jump=cmd.jump))
+                arena.step(8)
+                ball, pos = arena.ball.get_state(), car.get_state().pos
+                if abs(ball.vel.y) > 1:  # This drill's incoming ball travels across the field.
+                    goal = atan2(5120*d - ball.pos.y, -ball.pos.x)
+                    error = remainder(atan2(ball.vel.y, ball.vel.x) - goal, tau)
+                    return error, pos.z > 225 and d * ball.vel.y > 450, path
+                if d * (ball.pos.y - pos.y) < 0:
+                    break
+            return (1.5 if d * (pos.x - ball.pos.x) > 0 else -1.5), False, path
+        finally:
+            arena.remove_car(car)
+
+    # A center-line hit can still miss the goal. Refine the strike side
+    # from the predicted deflection and bracket the steering corrections.
+    aim = dx + drift + .05 * (frame.ball[0] + drift)
+    steer = max(-1., min(1., -d * aim / max(1., dy * .14 * run)))
+    lo, hi, best = -1., 1., float("inf")
+    for _ in range(8):
+        error, hit, path = forecast(steer)
+        loss = abs(error) + (0. if hit else 5.)
+        if loss < best:
+            best, result = loss, path
+        if loss < .015:
+            break
+        if error < 0:
+            hi = steer
+        else:
+            lo = steer
+        target = steer + .4 * max(-1., min(1., error))
+        if not lo < target < hi:
+            target = (lo + hi) / 2
+        if abs(target - steer) < 1e-5:
+            break
+        steer = target
+    return result
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Try discrete timing variations. Only the simulated sequence can earn credit."""
     if name not in SKILLS:
         raise ValueError("Unknown attack demonstration")
+    if name == "double_jump":
+        return _double_jump(frame0, variant)
     m = frame0.me
     direction = m.direction * (1 if frame0.ball[0] > m.pos[0] else -1)
     drift = rng.choice((0, 0, 0, -1, 1))
     if name in ("diagonal_flip", "dodge"):
         flip = 2 + max(0, drift)
-        return [Controls(1., jump=i in (0, flip), yaw=-direction if i == flip else 0,
+        path = [Controls(1., jump=i in (0, flip), yaw=-direction if i == flip else 0,
                          pitch=-1 if name == "diagonal_flip" and i == flip else 0) for i in range(29)]
-    if name in ("double_jump", "fast_aerial"):
-        fast = name == "fast_aerial"
+        if name == "diagonal_flip":
+            return path
+        # Counter the small yaw imparted by sideways wheel contact on
+        # landing. Settle the steering before leaving the ground.
+        heading = m.direction*pi/2 - direction * .043
+
+        def square_up(frame):
+            car = frame.me
+            angle = remainder(heading - car.yaw, tau) - .055 * car.angular[2]
+            return Controls(throttle=1., steer=max(-1., min(1., angle / .17)))
+
+        return [square_up] * 3 + [Controls(1.)] + path
+    if name == "fast_aerial":
         second = 4 + max(0, drift)
-        return [Controls(1., boost=fast, jump=i < 3 or i == second,
-                         pitch=1 if fast and i < second else 0) for i in range(23)]
+        return [Controls(1., boost=True, jump=i < 3 or i == second,
+                         pitch=int(i < second)) for i in range(23)]
     if name == "catch":
         # Approach the projected drop, then match the ball's speed as
         # it settles. Read the first contact instead of assuming its tick.
@@ -167,8 +280,7 @@ def demonstration(name, frame0, rng, *, variant=0):
         roll = 1 if m.roll > 0 else -1
         return [Controls(roll=roll if i < 6 + drift else 0, boost=True) for i in range(41)]
     if name == "power_shot":
-        return [Controls(1., steer=-direction if i < 2 else 0, boost=True, jump=i == 2)
-                for i in range(36)]
+        return _power_shot(frame0, variant)
     if name == "wall_shot":
         # The local roof faces infield on either wall. Pitch off the wall
         # toward goal as the car launches, then hold the new heading.

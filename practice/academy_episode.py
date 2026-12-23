@@ -11,6 +11,7 @@ from controller import Controller, _recover as precise_recover
 import neural_air
 import neural_drills
 import neural_entries
+import neural_ground
 import neural_tactics
 from neural_examples import PROPOSALS
 from neural_features import CHANNELS, INPUTS, WIDTH, History, commands, pass_role
@@ -35,8 +36,8 @@ def _start(skill, size, seed, difficulty):
     return sim, drill, passing
 
 
-def _intercept(frame, defense, variant):
-    """Approach behind a moving shot or cut across the incoming shot line."""
+def _intercept(frame, variant):
+    """Cut across an incoming shot and aim for the near-side outlet."""
     me = frame.me
     dx, dy = frame.ball[0] - me.pos[0], frame.ball[1] - me.pos[1]
     vx, vy = frame.velocity[:2]
@@ -44,18 +45,12 @@ def _intercept(frame, defense, variant):
     pace = min(2300., hypot(*me.vel[:2]) + 750.)
     eta = max(0., gap - 145.) / max(650., pace - (vx*dx + vy*dy) / gap)
     x, y = frame.ball[0] + vx*eta, frame.ball[1] + vy*eta
-    if defense:
-        # Vary the cut into the near-side outlet. The scorer observes the
-        # actual post-impact velocity, never this proposed aim.
-        wing = 1 if x > 0 else -1
-        offset = wing * (55., 95., 25.)[(variant-1) % 3]
-    else:
-        # Drive through the center of the goal from either side.
-        offset = -x * min(.6, (120. + 60.*variant) / max(300., 5120. - me.direction*y))
+    wing = 1 if x > 0 else -1
+    offset = wing * (55., 95., 25.)[(variant-1) % 3]
     angle = remainder(atan2(y - me.pos[1], x - me.pos[0] - offset) - me.yaw, tau)
     turn = angle - .07 * me.angular[2]
     return Controls(throttle=1., steer=int(turn > .035) - int(turn < -.035),
-                    boost=abs(angle) < (.45 if defense else .28))
+                    boost=abs(angle) < .45)
 
 
 def _recover(frame, variant):
@@ -150,8 +145,10 @@ class _Proposal:
         if self.skill == "kickoff":
             shift = (0, -1, 1, -2)[self.variant % 4] if tick >= 6 else 0
             return kickoff_target(frame, self.initial, frame.time + shift/15) or Controls()
-        if self.variant and self.skill in ("ground", "defense"):
-            return _intercept(frame, self.skill == "defense", self.variant)
+        if self.variant and self.skill == "ground":
+            return neural_ground.ground_shot(frame, self.variant)
+        if self.variant and self.skill == "defense":
+            return _intercept(frame, self.variant)
         if self.skill == "recovery":
             return _recover(frame, self.variant)
         return self.driver.drive(frame, "strike" if self.skill == "ground" else "challenge")
@@ -310,7 +307,9 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     if recording is not None:
         recording.add(before, Controls())
     trial = CoreAttempt(skill, before[0]) if not drill and not passing else None
-    precision = Precision(skill, before[0])
+    receiver_id = (passing.drill.receiver_id if passing else
+                   drill.task.receiver_id if skill == "pass_play" else None)
+    precision = Precision(skill, before[0], receiver_id=receiver_id)
     proposal_seed = f"demo/{seed}/{variant}" if variant else f"demo/{seed}"
     teacher = _Proposal(skill, before[0], passing, Random(proposal_seed), variant) if scripted else None
     controls = [None] * (2*size)
@@ -349,13 +348,17 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             controls[slot] = commands(actions[tick, row])
         if skill == "recovery":
             goal = sim.step_neural(*controls, recovery=trial)
+        elif (skill in ("flip_reset", "chain_reset", "pancake") and not before[0].flip_available
+              and dist(before[0].me.pos, before[0].ball) < 800):
+            goal = sim.step_neural(*controls, reset_contact=precision.reset_contact)
         else:
             goal = sim.step_neural(*controls)
         after = frames(tick + 1)
         if recording is not None:
             recording.add(after, controls[0])
         done = goal or tick + 1 >= length
-        precision.observe(before[0], after[0], controls[0])
+        precision.observe(before[0], after[0], controls[0],
+                          rival_touched=skill == "challenge" and after[drill.task.rival].touched)
         for m, slot in zip(motion, slots):
             m.observe(before[slot], after[slot], controls[slot])
         if drill:

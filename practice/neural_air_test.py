@@ -53,11 +53,12 @@ class AirTests(unittest.TestCase):
     def test_board_requires_a_clean_reversal_then_a_shot(self):
         for skill, required in zip(("backboard", "double_touch", "triple_touch", "quad_touch"),
                                    range(4)):
-            for case in ("good", "no_wall", "contested", "short", "high"):
+            for case in ("good", "no_wall", "contested", "short", "extra", "high"):
                 self.start(skill)
-                for i in range(required - int(case == "short")):
+                for i in range(required - int(case == "short") + int(case == "extra")):
                     self.assertFalse(self.tick(True, y=2600 + 600*i))
                     self.tick()
+                self.assertEqual(self.drill.extra_setup, case == "extra")
                 self.tick(y=4990, speed=1500)
                 self.other.touched = case == "contested"
                 self.tick(y=5000 if case != "no_wall" else 4700, speed=-850)
@@ -66,6 +67,37 @@ class AirTests(unittest.TestCase):
                 ok = self.tick(True, y=4800, speed=1100, vz=500 if case == "high" else -950)
                 self.assertEqual(ok, case == "good" or (case == "short" and required == 0))
                 self.assertFalse(self.tick(True))
+
+    def test_timed_turn_and_chase_finish_varied_chains_on_both_teams(self):
+        sim = Simulation(42)
+        for skill, setups in (("double_touch", 1), ("triple_touch", 2), ("quad_touch", 3)):
+            finished = set()
+            for seed in range(12):
+                for slot in (0, 1):
+                    for variant in range(3):
+                        sim.fresh_cars()
+                        rng = Random(seed)
+                        drill = reset(sim, 1, slot, skill, rng, .35)
+                        before = sim.neural_frame(slot)
+                        for proposal in demonstration(skill, before, rng, variant=variant):
+                            command = proposal(before) if callable(proposal) else proposal
+                            controls = [Controls(), Controls()]
+                            controls[slot] = command
+                            done = sim.step_neural(*controls)
+                            after = sim.neural_frame(slot)
+                            _, success = drill.step(sim, before, after, command, done)
+                            if success:
+                                self.assertEqual(drill.count, setups)
+                                self.assertTrue(drill.rebound and after.touched and drill.approach.aligned)
+                                finished.add(slot)
+                            if done or drill.closed:
+                                break
+                            before = after
+                        if success:
+                            break
+                if len(finished) == 2:
+                    break
+            self.assertEqual(finished, {0, 1}, skill)
 
     def test_reset_requires_native_confirmation_and_new_flip(self):
         for case in ("native", "missing", "already", "no_contact", "no_turn"):

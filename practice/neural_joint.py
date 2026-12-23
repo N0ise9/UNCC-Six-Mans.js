@@ -74,8 +74,14 @@ def _shooting(frame):
     return 0 <= t <= 2.3 and abs(x + vx * t) < 780 and z + t * (vz - 325 * t) < 540
 
 
-def _active(command):
-    return abs(command.throttle) > .2 or abs(command.steer) > .2 or command.jump or command.boost
+def _active(command, before):
+    # Grade usable commands. Empty boost and a held jump with no dodge
+    # left cannot make a coasting receiver's run an active one.
+    car = before.me
+    return not car.demolished and (abs(command.throttle) > .2
+                                   or (car.grounded and abs(command.steer) > .2)
+                                   or (command.jump and (car.grounded or bool(before.flip_available)))
+                                   or (command.boost and car.boost > 0))
 
 
 class Pass:
@@ -197,7 +203,7 @@ class Pass:
             return True
         if not self.broken and owns_ball(frame):
             self.control += 1
-            self.active_control += int(_active(commands[i]))
+            self.active_control += int(_active(commands[i], before[i]))
         else:
             self.control = self.active_control = 0
         if self.ticks == 12:
@@ -226,7 +232,7 @@ class Pass:
         blocked = any(sim.frame(i).touched for i in range(1 - drill.slot % 2, 2 * drill.size, 2))
         if self.released:
             for i, command in enumerate(commands):
-                if _active(command):
+                if _active(command, before[i]):
                     self.actions[i] += 1
                     self.inactive[i] = 0
                 else:

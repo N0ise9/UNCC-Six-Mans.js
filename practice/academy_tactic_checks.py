@@ -89,9 +89,9 @@ def _pass(check, task, after, joint):
     check("Turn and change the ball’s velocity by at least 520 uu/s on the first touch", release,
           "No qualifying first touch after turning. A glancing contact can miss the velocity threshold.")
     if joint:
-        check("Release at 760 uu/s or faster toward a teammate in the passing lane",
+        check("Release at 760 uu/s or faster toward the intended receiver",
               task.released if release else None,
-              "The release needed a clean touch and a receiver within about 45.6° of the ball’s travel.")
+              "The release needed a clean touch within about 45.6° of the intended receiver.")
         received = drill.success and task.receiver == drill.outlet // 2
         check("Have the intended receiver react and take the next touch after over 600 units and 0.2–3 s",
               received if task.released else None,
@@ -108,9 +108,9 @@ def _pass(check, task, after, joint):
           "The ball was too slow immediately after release.")
     # The lane and bank observations are initialized on a valid release.
     setup = release and (drill.rebound and drill.read_bank if drill.size == 1 else bool(drill.receivers))
-    check("Aim at a teammate within about 45.6° or adjust for a side-wall bank in 1v1",
-          setup if release else None, "No teammate was in the release lane or the solo rebound lacked a driving adjustment.")
-    check("Connect within 3 s after over 600 units to a teammate or retouch the solo bank above 400 uu/s upfield",
+    check("Aim within about 45.6° of the intended teammate or adjust for a side-wall bank in 1v1",
+          setup if release else None, "The intended teammate was outside the lane or the solo bank lacked a driving adjustment.")
+    check("Find the intended teammate within 3 s after over 600 units or retouch the solo bank above 400 uu/s upfield",
           drill.success if setup else None,
           "The next clean touch must come after 0.2 s for a teammate or after 0.3 s for a solo bank.")
 
@@ -161,7 +161,8 @@ def observe(check, skill, task, before, after, command, success):
     if skill == "challenge":
         _turn(check, task)
         check("Touch the ball in the challenge", task.first is not None, "Norm did not reach the ball.")
-        together = task.first is not None and task.other is not None and abs(task.first - task.other) <= .20
+        together = (task.first is not None and task.other is not None
+                    and abs(task.first - task.other) <= .20 and after.time in (task.first, task.other))
         check("Contest the ball within 0.20 s of the opponent’s touch",
               together if task.first is not None else None, "The opponent never touched within 0.20 s of Norm.")
         check("Contest within 480 units of the opponent and 390 of the ball",

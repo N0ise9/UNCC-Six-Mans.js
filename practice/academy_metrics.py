@@ -53,6 +53,7 @@ METRICS = {
     **{k: ("Clearance angle from the near 45° outlet", "degrees", 100) for k in _CLEAR},
     **{k: ("Ball angle from straight upfield at contact", "degrees", 65) for k in _UPFIELD},
     **{k: ("Travel angle from upfield after landing", "degrees", 35) for k in _LAND},
+    "half_flip": ("Worst travel angle from upfield during the ⅓ s drive out", "degrees", 35),
     **{k: ("Sideways ball drift from the car centerline", "game units", 105) for k in _CARRIES},
     "recovery": ("Heading error against landing momentum", "degrees", 50),
     "control": ("Ball and car travel angle after control", "degrees", 45),
@@ -118,9 +119,8 @@ def _goal(frame, before, *, rebound=False):
     return _angle(frame.velocity[:2], (target - x, 5120 * frame.me.direction - y))
 
 
-def _wheel_angle(frame):
+def _wheel_angle(me, ball):
     """Compare the wheel-facing axis to the ball in world coordinates."""
-    me = frame.me
     cp, sp = cos(me.pitch), sin(me.pitch)
     cy, sy = cos(me.yaw), sin(me.yaw)
     cr, sr = cos(me.roll), sin(me.roll)
@@ -129,7 +129,19 @@ def _wheel_angle(frame):
     # (RocketSim front and rear wheel anchors at +51.25 and -33.75).
     forward = (cp * cy, cp * sy, sp)
     center = tuple(x + 8.75 * v for x, v in zip(me.pos, forward))
-    return _angle(down, _offset(frame.ball, center))
+    return _angle(down, _offset(ball, center))
+
+
+def _lateral_offset(frame):
+    """Ball displacement along the car's right axis, including bank in flight."""
+    me = frame.me
+    dx, dy, dz = _offset(frame.ball, me.pos)
+    cy, sy = cos(me.yaw), sin(me.yaw)
+    flat_right = dy * cy - dx * sy
+    # RocketSim rotates about the forward axis for roll. Projecting only
+    # onto the horizontal plane would hide vertical misses on a banked car.
+    up = dz * cos(me.pitch) - (dx * cy + dy * sy) * sin(me.pitch)
+    return flat_right * cos(me.roll) - up * sin(me.roll)
 
 
 def _pass_angle(frame, receiver):
@@ -143,12 +155,15 @@ def _pass_angle(frame, receiver):
 class Precision:
     """Capture technique at its physical event, independent of success labels."""
 
-    def __init__(self, skill: str, initial: Frame):
+    def __init__(self, skill: str, initial: Frame, *, receiver_id=None):
         if skill not in METRICS:
             raise ValueError("Unknown Academy skill")
         self.skill, self.start = skill, initial
         self.value = self.cue = self.takeoff = None
         self.contacts = 0
+        self.own_hit = self.rival_hit = None
+        self.reset_angle = None
+        self.rebounded = self.separated = False
         self.travel = self.spent = self.burn_until = 0.
         self.boosting = False
         self.window = deque(maxlen=6)
@@ -156,11 +171,16 @@ class Precision:
         self.rival = keeper.id if keeper else None
         self.open_side = -1 if keeper and keeper.pos[0] > 0 else 1
         if skill in ("pass_play", "joint_pass"):
-            # The outlet starts near the ball. In 3v3 the other teammate
-            # covers deep. Never switch targets after seeing the release.
-            outlet = min((c for c in initial.others if c.team == initial.me.team),
-                         key=lambda c: dist(c.pos, initial.ball), default=None)
-            self.receiver = outlet.id if outlet else None
+            # Keep the assigned outlet even when another car starts closer.
+            # A solo bank pass has no teammate to aim toward.
+            allies = [c for c in initial.others if c.team == initial.me.team]
+            if receiver_id is not None:
+                if not any(c.id == receiver_id for c in allies):
+                    raise ValueError("Expected a teammate as the pass receiver")
+                self.receiver = receiver_id
+            else:
+                outlet = min(allies, key=lambda c: dist(c.pos, initial.ball), default=None)
+                self.receiver = outlet.id if outlet else None
 
     def error(self) -> float:
         # No event is never a perfect result, even with a perfectly aimed spawn.
@@ -168,9 +188,34 @@ class Precision:
             return 2. * METRICS[self.skill][2]
         return abs(float(self.value))
 
+    def reset_contact(self, car, ball):
+        """Stage the last free-flight pose until the reset is confirmed."""
+        self.reset_angle = _wheel_angle(car, ball)
+
     def _window(self, value):
         self.window.append(value)
         self.value = hypot(*self.window) / len(self.window)**.5
+
+    def _finish(self, before, after):
+        """Score only a separated finishing touch, never the setup shot."""
+        from neural_air import _TOUCHES, _rebounded
+        chip = self.skill == "chip_shoot"
+        musty = self.skill == "ceiling_musty_double"
+        needed = 2 if chip or musty else _TOUCHES.get(self.skill, 1)
+        gap = dist(after.ball, after.me.pos)
+        if not after.touched:
+            self.separated |= gap > 185
+            if not chip and _rebounded(before, after):
+                self.rebounded = self.contacts >= needed - 1
+            return
+        # Mirror the drill's separation rule for multi-tick collisions.
+        # Ceiling Musty instead verifies its flip and a clean wall bounce.
+        fresh = musty or self.separated and gap < (540 if chip else 520)
+        self.separated = False
+        if fresh:
+            self.contacts += 1
+            if self.contacts >= needed and (chip or self.rebounded):
+                self.value = _goal(after, before, rebound=not chip)
 
     def _pad(self, before, after):
         # A pickup fires inside a radius, usually *before* crossing the
@@ -209,28 +254,38 @@ class Precision:
             if command.steer * turn > .25 and (command.steer - steer) * turn > .25:
                 self.value = max(0., (before.time - time) * 15)
 
-    def observe(self, before: Frame, after: Frame, command: Controls):
+    def observe(self, before: Frame, after: Frame, command: Controls, *, rival_touched=False):
         skill, old, me = self.skill, before.me, after.me
         d = me.direction
         if me.demolished:
             return
+        if skill in _REBOUNDS or skill == "chip_shoot":
+            self._finish(before, after)
+            return
         if after.touched:
             self.contacts += 1
-        if skill in _SHOTS or skill in _REBOUNDS:
+        if skill in _SHOTS:
             if after.touched:
-                self.value = _goal(after, before, rebound=skill in _REBOUNDS)
+                self.value = _goal(after, before)
         elif skill in _CLEAR and after.touched:
             side = 1 if before.ball[0] > 0 else -1
             self.value = _angle(after.velocity[:2], (side, d))
         elif skill in _UPFIELD and after.touched:
             self.value = _angle(after.velocity[:2], (0, d))
-        elif skill == "challenge" and after.touched:
-            self.value = _angle((abs(after.velocity[0]), after.velocity[1]), (sin(pi / 3), d * .5))
+        elif skill == "challenge" and (after.touched or rival_touched):
+            # The opponent may be the second car to make contact. Measure
+            # the resulting exit and never the uncontested setup touch.
+            if after.touched:
+                self.own_hit = after.time
+            if rival_touched:
+                self.rival_hit = after.time
+            if (self.own_hit is not None and self.rival_hit is not None
+                    and abs(self.own_hit-self.rival_hit) <= .20):
+                self.value = _angle((abs(after.velocity[0]), after.velocity[1]), (sin(pi / 3), d * .5))
         elif skill in _CARRIES and self.contacts:
             if skill in ("ground_dribble", "catch") or (
                     after.touched and (skill != "ground_air" or not me.grounded)):
-                dx, dy = _offset(after.ball[:2], me.pos[:2])
-                self._window(dx * sin(me.yaw) - dy * cos(me.yaw))
+                self._window(_lateral_offset(after))
         elif skill in ("control", "pacing") and self.contacts:
             self.value = (_angle(me.vel[:2], after.velocity[:2]) if skill == "control" else
                           100 * dist(me.vel[:2], after.velocity[:2]) / max(1., hypot(*me.vel[:2])))
@@ -289,7 +344,9 @@ class Precision:
                 self._window(_angle(_offset(after.ball[:2], goal), _offset(me.pos[:2], goal)))
         elif skill in ("flip_reset", "chain_reset", "pancake"):
             if not before.flip_available and after.flip_available and dist(me.pos, after.ball) < 205:
-                self.value = max(self.value or 0., _wheel_angle(after))
+                angle = self.reset_angle if self.reset_angle is not None else _wheel_angle(me, after.ball)
+                self.value = max(self.value or 0., angle)
+            self.reset_angle = None
         elif skill == "air_control" and after.touched:
             nose = (cos(old.yaw) * cos(old.pitch), sin(old.yaw) * cos(old.pitch), sin(old.pitch))
             self.value = _angle(nose, _offset(before.ball, old.pos))
@@ -301,7 +358,16 @@ class Precision:
             elif skill == "pass_play" and self.receiver is None:
                 self.value = _goal(after, before)
         elif skill in _LAND and me.grounded and after.time > self.start.time:
-            self.value = _angle(me.vel[:2], (0, d))
+            angle = _angle(me.vel[:2], (0, d))
+            if skill == "half_flip":
+                # Exclude reverse approach and initial tire contact. Measure
+                # every interval from the second grounded sample to the last.
+                if not old.grounded:
+                    self.value = None
+                elif old.direction * sin(old.yaw) > .87:
+                    self.value = max(self.value or 0., angle)
+            else:
+                self.value = angle
         elif skill == "dodge" and me.grounded:
             self.value = _angle((cos(me.yaw), sin(me.yaw)), (0, d))
         elif skill in ("recovery", "two_wheel_drift", "diagonal_flip") and me.grounded:

@@ -11,7 +11,7 @@ import torch
 from academy_audit import probe, starts
 from academy_episode import episode
 from academy_feedback import PracticeMemory, improvement, measures, speed_dodges
-from academy_mechanics import LEARNING_RATE, Instruction, Mechanics, _edit, controls, learn, practice_rate
+from academy_mechanics import LEARNING_RATE, Instruction, Mechanics, _aim_edits, _edit, controls, learn, practice_rate
 from academy_model import Driver
 from academy_rewards import CAPS, STOP_CAPS, Rewards, learning_values, training_focus
 from academy_suite import ORDER, curriculum
@@ -32,7 +32,7 @@ class FeedbackTests(unittest.TestCase):
         self.miss = trial(success=False, progress=.25)
 
     def test_each_instructor_is_checked_against_the_current_joint_standard(self):
-        for key in ORDER[2:]:
+        for key in ORDER[1:]:
             with self.subTest(key=key):
                 skill = curriculum(key)
                 for bad in (self.miss, trial(error=2.01), trial(seconds=skill.deadline+.01),
@@ -125,6 +125,25 @@ class FeedbackTests(unittest.TestCase):
                 demo["actions"][1, 1] = 2
             memory.examples(skill, self.stage, [first], [first], [demo])
             self.assertFalse(memory.races, case)
+
+    def test_aim_search_uses_measured_misses_and_only_changes_one_sender_input(self):
+        # A simulated optimum between discrete actions, with two other
+        # players whose controls must stay fixed across the comparison.
+        row = trial(states=np.zeros((36, INPUTS), np.float32), actions=np.ones((36, 8), np.float32),
+                    error=12.)
+        row["states"][:, 35] = 1.
+        row["states"][27, 8] = 1.
+        row["states"][-3, 10] = .3
+        edits = _aim_edits(row, 3)
+        act = next(edits)
+        for attempt in range(3):
+            inputs = np.concatenate([act(None) for _ in range(12)])
+            np.testing.assert_array_equal(np.argwhere(inputs != row["actions"]), [[9, 1]])
+            error = 100.*abs(inputs[9, 1]-1.12)
+            if attempt < 2:
+                act = edits.send(dict(success=True, error=error))
+            else:
+                self.assertLess(error, .001)
 
     def test_sparse_refinement_teaches_only_a_proven_change_and_never_grants_credit(self):
         better = trial(success=False, progress=.5)
@@ -338,6 +357,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertTrue(Instruction.for_update(self.stage, 3, report)[0].refine)
         report["guidance"]["verified"] = 4
         self.assertFalse(Instruction.for_update(self.stage, 3, report)[0].refine)
+        self.assertTrue(Instruction.for_update(self.stage, 32, report)[0].refine)
 
     def test_no_update_preserves_a_failed_exam_and_clears_no_level(self):
         with TemporaryDirectory() as folder:

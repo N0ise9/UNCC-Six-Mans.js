@@ -1,10 +1,10 @@
 """Optional trick practice. Partial movements pay once and never count as completions."""
-from math import atan2, cos, dist, hypot, pi, sin
+from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
 from arena import Controls
-from neural_air import _on_target, _rebounded, controlled_exit
+from neural_air import _on_target, _rebounded, controlled_exit, wheel_aim
 from neural_trials import _car
 
 
@@ -128,10 +128,29 @@ def demonstration(name, frame0, rng, *, variant=0):
                     for lean in (wall, -wall) * 10]
         # Bank before the sideways dodge, then turn infield and boost
         # off the wall without spending the recovered flip.
-        return [Controls(throttle=1, jump=i == 0, pitch=1, roll=wall, yaw=wall) for i in range(2)] + [
+        launch = [Controls(throttle=1, jump=i == 0, pitch=1, roll=wall, yaw=wall) for i in range(2)] + [
             Controls(jump=True, pitch=1, yaw=-wall),
             Controls(pitch=-1, steer=wall),
-        ] + [Controls(pitch=-1, steer=wall, roll=-wall, yaw=wall, boost=True)] * 22
+        ]
+        if frame0.me.pos[2] > 100:
+            return launch + [Controls(pitch=-1, steer=wall, roll=-wall, yaw=wall, boost=True)] * 22
+
+        # Advanced starts are on the floor. Keep the jump until the car
+        # has rounded the ramp and is climbing on the wall. The retries
+        # turn into the wall sooner to reduce drift along it on the exit.
+        height, turn = ((210, 0.), (310, .09), (310, .13))[variant]
+        sequence = iter(launch + [Controls(roll=wall, boost=True)] * 28)
+        launched = False
+
+        def climb(frame):
+            nonlocal launched
+            m = frame.me
+            launched |= m.grounded and abs(m.pos[0]) > 4060 and m.pos[2] > height and m.vel[2] > 180
+            if launched:
+                return next(sequence, Controls())
+            return Controls(throttle=1, steer=-turn * wall, boost=variant == 1)
+
+        return [climb] * 45
     if name == "horse_dash":
         # Land on the rear wheels, drive the nose down and use each
         # partial wheel lift after a reset to reverse the next dodge.
@@ -146,8 +165,19 @@ def demonstration(name, frame0, rng, *, variant=0):
     if name == "sonic_flip":
         # Release jump before each dodge. Pitch up after the second
         # takeoff so the rear wheels reach the ground ahead of the nose.
-        return [Controls(throttle=1, jump=i in (7, 9, 26, 39),
+        path = [Controls(throttle=1, jump=i in (7, 9, 26, 39),
                          pitch=-1 if i in (9, 39) else int(26 <= i <= 30)) for i in range(42)]
+        heading = frame0.me.direction * pi / 2
+        if abs(remainder(heading - frame0.me.yaw, tau)) > .001:
+            # Preserve the straight dodge. Correct yaw during the run-up
+            # and leave two decisions for the wheels to settle before lift.
+            def align(frame):
+                m = frame.me
+                error = remainder(heading - m.yaw, tau) - .055 * m.angular[2]
+                return Controls(throttle=1, steer=max(-1., min(1., error / .17)))
+
+            path[:5] = [align] * 5
+        return path
     if name == "two_wheel_drift":
         lean = 1 if frame0.me.roll > 0 else -1
         return ([Controls(throttle=1, roll=lean, steer=-lean, yaw=-lean)] * (6+shift)
@@ -160,9 +190,8 @@ def demonstration(name, frame0, rng, *, variant=0):
         # Rotate the nose into the impact, check the spin and fly out.
         return [Controls(pitch=-1 if i < 2 or i >= 5 else int(i < 4), boost=i > 6+shift) for i in range(20)]
     if name == "pancake":
-        roll = 1 if frame0.me.pos[0] * frame0.me.direction < 0 else -1
-        duration = rng.choice((3, 3, 4))
-        return [Controls(roll=roll if i < duration else -roll if i == duration else 0) for i in range(12)]
+        trim = (.10, 0., -.10)[variant]
+        return [lambda frame: wheel_aim(frame, wall=True, trim=trim)] * 18
     if name == "stall":
         side = rng.choice((-1, 1))
         return [Controls(jump=True, roll=side, yaw=-side)] + [Controls()] * 5
@@ -348,7 +377,8 @@ class _Trick:
                              else .06 if self.departed and old.pitch < -.7 else 0.,
                              self.burn > 3 and self.bounced and after.touched and _on_target(after))
         if name == "lix_jump":
-            if pressed and abs(x) > 3780 and 65 < z < 560 and old.grounded:
+            if (pressed and abs(x) > 3780 and 65 < z < 560 and old.grounded
+                    and not me.grounded and native.has_jumped):
                 self.departed = True
             if self.departed and flip and abs(x) > 3860 and abs(command.yaw) > .5:
                 self.rolled = True

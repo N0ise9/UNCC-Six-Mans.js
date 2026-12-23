@@ -191,6 +191,18 @@ class JointPassTests(TestCase):
         self.assertTrue(practice.followed)
         self.assertFalse(practice.retained)
 
+    def test_empty_boost_cannot_turn_a_coast_into_active_possession(self):
+        practice, sim, _, frames = self.play(mode="capture")
+        frames = [replace(f, touched=False) for f in frames]
+        frames[1] = replace(frames[1], me=replace(frames[1].me, pos=(100, 300, 17), vel=(220, 0, 0), boost=0))
+        with patch.object(joint, "owns_ball", return_value=True):
+            for _ in range(12):
+                rewards, _ = practice.step(sim, frames, frames, [Controls(), Controls(boost=True)], False)
+                self.assertEqual(rewards, [0., 0.])
+        self.assertTrue(practice.followed)
+        self.assertFalse(practice.retained)
+        self.assertEqual((practice.actions[1], practice.active_control), (0, 0))
+
     def test_reception_on_arena_deadline_still_gets_three_seconds(self):
         arena = Arena(2, Random(137), "situations")
         with patch.object(arena.rng, "random", return_value=.75):

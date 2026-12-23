@@ -110,6 +110,63 @@ def _chip_proposal(frame0, variant):
     return [follow] * 48
 
 
+def _cross_proposal(frame, heading, variant):
+    """Use the spare jump for lift on a high pass, preserving yaw for the redirect."""
+    m = frame.me
+    gap = max(0., m.direction * (frame.ball[1] - m.pos[1]) - 135.)
+    closing = m.direction * (m.vel[1] - frame.velocity[1])
+    eta = max(.3, ((closing**2 + 2000 * gap)**.5 - closing) / 1000)
+    delay = (0, 3, 2)[variant % 3]
+    # Both bodies fall. Only the second jump and boost close this height gap.
+    rise = frame.ball[2] - m.pos[2] - 292 * (eta - delay / 15)
+    pitch = max(-.25, min(.42, rise / (500 * eta**2)))
+
+    def intercept(now):
+        if round(15 * (now.time - frame.time)) == delay:
+            # Neutral rotation keeps the second jump from becoming a dodge.
+            return Controls(throttle=1, boost=True, jump=True)
+        car = now.me
+        wx, wy, wz = car.angular
+        rate = wx*sin(car.yaw) - wy*cos(car.yaw)
+        yaw = remainder(heading - car.yaw, tau) - .11*wz
+        tilt = pitch - car.pitch - .11*rate
+        return Controls(throttle=1, boost=True, yaw=max(-1., min(1., 6*yaw)),
+                        pitch=max(-1., min(1., 6*tilt)))
+
+    return [intercept] * 22
+
+
+def _rolling_lift(variant):
+    """Close on a rolling ball before committing to the airborne follow-up."""
+    launch = None
+    target, lead = ((900., 155.), (1150., 140.), (850., 150.))[variant % 3]
+
+    def approach(frame):
+        nonlocal launch
+        m = frame.me
+        x, y = frame.ball[0] - m.pos[0], frame.ball[1] - m.pos[1]
+        vx, vy = frame.velocity[:2]
+        gap = hypot(x, y)
+        speed = m.direction * (m.vel[1] - vy)
+        if launch is None and (frame.touched or gap < lead + speed / 15):
+            launch = frame.time
+        if launch is not None:
+            # A low contact needs a shorter jump than a rising setup.
+            # Accelerate through it before raising the nose.
+            step = round(15 * (frame.time - launch))
+            pitch = (0., -.75, -.5)[variant % 3] if step < 2 else int(step == 2)
+            if variant != 1 and step == 3:
+                pitch = -1
+            return Controls(throttle=1, jump=step == 0, boost=True, pitch=pitch)
+        eta = max(0., gap - 140) / max(200., speed)
+        heading = atan2(y + vy*eta, x + vx*eta)
+        angle = remainder(heading - m.yaw, tau) - .055*m.angular[2]
+        return Controls(throttle=max(-1., min(1., (target - speed) / 180)),
+                        steer=max(-1., min(1., angle / .18)) if gap > 215 else 0.)
+
+    return [approach] * 60
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Propose timings for simulated verification. No outcome is assumed."""
     if name == "bounce_dribble":
@@ -117,14 +174,18 @@ def demonstration(name, frame0, rng, *, variant=0):
     if name == "chip_shoot":
         return _chip_proposal(frame0, variant)
     if name == "ground_air":
+        if frame0.ball[2] < 110:
+            return _rolling_lift(variant)
         # Pop on takeoff, pitch up under the ball and arrest the rotation
         # before chasing. Both subsequent touches must be earned in flight.
         return [Controls(throttle=1, jump=2 <= i < 4, boost=i >= 3,
                          pitch=1 if 2 <= i < 7 else -1 if i == 7 else 0) for i in range(40)]
     if name == "redirect":
+        heading = frame0.me.direction * (pi / 2 + (.43 if frame0.ball[0] > 0 else -.43))
+        if frame0.flip_available and (variant or frame0.ball[2] - frame0.me.pos[2] > 130):
+            return _cross_proposal(frame0, heading, variant)
         crossing = abs(frame0.ball[0] / frame0.velocity[0])
         delay = max(0, round(15 * crossing) - rng.randrange(4, 9))
-        heading = frame0.me.direction * (pi / 2 + (.43 if frame0.ball[0] > 0 else -.43))
         return neural_air.line_up(frame0, heading, [Controls(boost=i >= delay) for i in range(19)])
     if name == "chain_reset":
         return _chain_proposal(frame0, rng)

@@ -408,10 +408,10 @@ class Simulation:
         self._observe()
         return any(self._frames[0].scores)
 
-    def step_neural(self, *controls: Controls, recovery=None) -> bool:
+    def step_neural(self, *controls: Controls, recovery=None, reset_contact=None) -> bool:
         """Hold one decision for four 60 Hz steps, or through the first goal.
 
-        Academy Recovery can inspect slot zero's landing at the native 120 Hz
+        Academy can inspect slot zero's landing or wheel contact at 120 Hz
         without changing when controls, ball contacts or observations update.
         """
         self._apply(controls)
@@ -429,8 +429,11 @@ class Simulation:
             self._brake_remainder[slot] = carry
             if ticks < 8:
                 releases.setdefault(ticks, []).append(slot)
+        if reset_contact is not None:
+            prior = self._cars[0].get_state()
+            ball_pos = arena.ball.get_state().pos.as_tuple()
         for step in range(4):
-            if recovery is None and not releases:
+            if recovery is None and reset_contact is None and not releases:
                 arena.step(2)
             else:
                 for tick in (step*2, step*2 + 1):
@@ -439,6 +442,15 @@ class Simulation:
                         # proportional reverse or forward acceleration.
                         release_brake(self._cars[slot], self._inputs[slot])
                     arena.step(1)
+                    if reset_contact is not None:
+                        learner = self._cars[0]
+                        state = learner.get_state()
+                        if not prior.has_flip_or_jump() and state.has_flip_or_jump():
+                            # The contact impulse can rotate the car several
+                            # degrees before the next controller observation.
+                            reset_contact(_observe(learner, prior), ball_pos)
+                        prior = state
+                        ball_pos = arena.ball.get_state().pos.as_tuple()
                     if recovery is not None:
                         learner = self._cars[0]
                         state = learner.get_state()

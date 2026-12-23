@@ -1,4 +1,5 @@
 """Reproducible starts and action sequences for the tactical drills."""
+from dataclasses import replace
 from random import Random
 import unittest
 
@@ -6,7 +7,8 @@ from RocketSim import Vec
 
 from arena import Controls
 from drill_audit import EXTENDED, probe
-from neural_tactics import SKILLS, _steer, demonstration, reset
+from neural_joint import Pass
+from neural_tactics import SKILLS, _steer, demonstration, joint_controls, reset
 from simulation import Simulation
 
 
@@ -83,6 +85,48 @@ class TacticalTests(unittest.TestCase):
                     result = self.play(sim, "pass_play", slot)
                     self.assertTrue(result.success)
                     self.assertTrue(sim.frame((slot + 2) % (2 * size)).touched)
+
+    def test_pass_stays_with_the_outlet_when_cover_moves_closer(self):
+        sim = Simulation(17, 3)
+        for joint in (False, True):
+            for slot in (0, 1):
+                drill = reset(sim, 3, slot, "pass_play", Random(5), .5, joint=joint)
+                start = sim.frame(slot)
+                d = start.me.direction
+                # Both teammates enter the passing lane. Only the
+                # designated receiver can complete the exercise.
+                others = tuple(replace(c, pos=(0, (1250 if c.id == drill.receiver_id else 700)*d, 17))
+                               if c.team == start.me.team else c for c in start.others)
+                cover = next(c for c in others if c.team == start.me.team and c.id != drill.receiver_id)
+                hit = replace(start, others=others, time=.5, ball=(0, 0, 93), velocity=(0, d*1400, 0), touched=True)
+                drill.turned = True
+                drill._pass(start, hit, set(), Controls(1.))
+                self.assertEqual(drill.receivers, {drill.receiver_id})
+                drill.responded.add(cover.id)
+                wrong = replace(hit, time=1., ball=(0, d*700, 93), touched=False)
+                self.assertLess(drill._pass(hit, wrong, {cover.id}, Controls()), 1.)
+                self.assertTrue(drill.failed)
+                # Guidance must not silently change the assignment either.
+                blocked = replace(start, others=tuple(replace(c, demolished=c.id == drill.receiver_id)
+                                                       for c in others))
+                if joint:
+                    command = joint_controls(Pass(drill), slot, 0, blocked)
+                else:
+                    command = demonstration("pass_play", start, Random(0))[0](blocked)
+                self.assertEqual(command, Controls())
+
+    def test_lost_challenge_cannot_win_from_a_later_rebound(self):
+        sim = Simulation(17)
+        task = reset(sim, 1, 0, "challenge", Random(5), 0.)
+        start = sim.frame(0)
+        car = replace(start.me, pos=(0, -140, 17))
+        rival = replace(start.others[0], pos=(0, 140, 17))
+        contest = replace(start, time=.8, touched=True, me=car, ball=(0, 0, 93), velocity=(0, -450, 0))
+        task.turned = True
+        self.assertLess(task._defend(start, contest, rival, {rival.id}, Controls()), 1.)
+        bounce = replace(contest, time=.8+1/15, touched=False, velocity=(0, 450, 0))
+        self.assertLess(task._defend(contest, bounce, rival, set(), Controls()), 1.)
+        self.assertEqual(task._defend(contest, replace(bounce, touched=True), rival, set(), Controls()), 1.)
 
     def test_academy_proposals_survive_live_partners_and_quantized_controls(self):
         from academy_episode import episode

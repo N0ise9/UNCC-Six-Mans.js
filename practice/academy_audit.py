@@ -48,7 +48,7 @@ def audit(keys, levels, seed, count, candidates, refine=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--skills", nargs="+", choices=ORDER[1:], default=ORDER[2:])
+    parser.add_argument("--skills", nargs="+", choices=ORDER[1:], default=ORDER[1:])
     parser.add_argument("--levels", nargs="+", type=int, choices=range(1, 8), default=range(1, 8))
     parser.add_argument("--seed", type=int, default=20261222)
     parser.add_argument("--count", type=int, default=9)

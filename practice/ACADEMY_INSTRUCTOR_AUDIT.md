@@ -1,5 +1,7 @@
 # Academy instructor audit
 
+See the [latest training checks](ACADEMY_TRAINING_CHECKS.md) for all 84 lessons, the revised graders and follow-up tests on the weakest Level 7 instructors. This earlier audit covers the 82 mechanics after Car control.
+
 December 22, 2026
 
 The audit tested all 82 mechanics after Car control on the same 5,166 starts before and after the changes. Instructors supplied passing examples on **2,638 starts**, up from **1,600**. The count improved for 66 lessons and stayed the same for 16. A second run on 1,476 fresh Level 1 starts produced 1,177 passes, with at least one pass in every lesson.
@@ -207,7 +209,7 @@ On 480 additional starts, changing one control improved maneuver progress, or im
 
 ## Repeat the checks
 
-Run these commands from the practice directory in the neural environment. Use new output filenames. The audit uses a separate seed range and writes only measurements. It does not consume or modify training checkpoints. The earlier totals come from the previous instructor code. Using one candidate on today's code isolates the new primary instructor. The final two commands cover all lessons. Compare only the 39 listed in the follow-up, or restrict the run with `--skills` followed by the relevant skill IDs.
+Run these commands from the practice directory in the neural environment. Use new output filenames. The audit uses a separate seed range and writes only measurements. It does not consume or modify training checkpoints. The earlier totals come from the previous instructor code. The current default includes Car control, so exclude its row when comparing to this historical sample. Compare only the 39 listed in the follow-up, or restrict the run with `--skills` followed by the relevant skill IDs.
 
 ```shell
 python academy_audit.py --seed 20261222 --count 9 --candidates 3 --output instructor-check.jsonl

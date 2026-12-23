@@ -245,8 +245,8 @@ def _ground(check, skill, task, before, after, command, first, success):
             check("Send the ball toward the open side at > 32% and < 100% of upfield speed",
                   .32*fwd < task.side*after.velocity[0] < fwd if first else None, "The touch missed the open lane")
         elif skill == "placement":
-            check("Score with one touch at least 300 uu toward the open post",
-                  success if task.contact else None, "No qualifying one-touch goal on the open side")
+            check("Score in one touch at least 300 uu toward the open post at the line and at scoring",
+                  success if task.contact else None, "The shot missed or only reached the open side inside the net")
         else:
             check("Deflect a threatening shot by more than 550 uu/s", task.saving if task.contact else None,
                   "The first hit missed the threat or changed velocity too little")

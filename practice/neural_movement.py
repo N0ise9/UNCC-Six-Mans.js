@@ -93,7 +93,7 @@ def _air_control(frame, delay):
 
 
 def demonstration(name, frame0, rng, *, variant=0):
-    """Discrete proposals for the simulator. Retain only verified sequences."""
+    """Proposals for the simulator. Retain only verified sequences."""
     car = frame0.me
     if name == "air_control":
         delay = (.33, .2, .47)[variant % 3]
@@ -123,7 +123,16 @@ def demonstration(name, frame0, rng, *, variant=0):
     if variant % 3 == 1 and abs(error) < .10:
         side = -side
     if reverse:
-        run = [Controls(-1., steer=side), Controls(-1.)] if abs(error) > .10 else []
+        # Reverse under feedback before jumping. Turning at full lock for a
+        # fixed tick misses the takeoff line on both shallow and steep starts.
+        # Compensate for the roll's tire impulse at this entry speed.
+        lead = (.000115*(car.direction*car.vel[1] - 500) - .043)*side
+        def align(frame):
+            me = frame.me
+            angle = remainder(me.yaw - heading, tau)
+            steer = (angle + .055*me.angular[2] + lead)/.136
+            return Controls(-1., steer=max(-1., min(1., steer)))
+        run = [align]*3 + [Controls(-1.)]
     else:
         pace = (1330, 1450, 1220)[variant % 3]
         ticks = min(7, max(0, round((pace - abs(car.vel[1])) / 85)))
@@ -134,10 +143,12 @@ def demonstration(name, frame0, rng, *, variant=0):
     # Releasing the cancel at tick 10 leaves both flips rolling on landing.
     return run + [Controls(throttle=-1 if reverse and i < 6 else 1,
                      jump=i in (0, 2), boost=not reverse,
+                     # Unwind the landing turn so the car stays on line after release.
+                     steer=-side*(1. if i == 18 else .65) if reverse and i in (18, 19) else 0.,
                      pitch=(-1 if reverse else 1) * (-1 if i == 2 else int(start <= i <= 11)),
                      roll=side if reverse and 6 <= i <= 16 else 0,
                      yaw=side if ((reverse and 9 <= i < 16) or (not reverse and i == 2)) else 0)
-            for i in range(24)]
+            for i in range(25 if reverse else 24)]
 
 
 class _Move:
@@ -147,6 +158,9 @@ class _Move:
         self.closed = self.cancel = self.fast = False
         self.pitched_up = self.corrected_roll = False
         self.boosted = self.stable = 0
+        # Watch the drive out for another third of a second. A car can
+        # cross the right heading for one instant while still spinning.
+        self.landing_steps = 7 if skill == "half_flip" else 2
         self.paid = 0.
 
     def _credit(self, target, success=False):
@@ -219,7 +233,7 @@ class _Move:
             self.flip = after.time
             return self._credit(.24)
         elapsed = after.time - self.flip
-        if elapsed > 1.45:
+        if elapsed > 1.45 and not self.stable:
             return self._miss()
         if not self.cancel:
             if elapsed > (.41 if reverse else .14):
@@ -249,7 +263,7 @@ class _Move:
                 or car.direction * sin(car.yaw) < .87 or abs(car.vel[0]) > speed * .55):
             return self._miss()
         self.stable += 1
-        return self._credit(1.2, True) if self.stable == 2 else self._credit(partial + .18)
+        return self._credit(1.2, True) if self.stable == self.landing_steps else self._credit(partial + .18)
 
     def _air(self, sim, state, frame, command):
         m = frame.me

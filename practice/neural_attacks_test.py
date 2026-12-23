@@ -83,6 +83,21 @@ class AttackTests(unittest.TestCase):
         # A short throttle pulse used to settle even a completely unattended rebound.
         self.assertFalse(self.run_play(sim, 0, "catch", lambda i, _: Controls(throttle=int(i < 2)))[0])
 
+    def test_power_shot_leads_rising_passes_and_offers_distinct_launches(self):
+        from academy_episode import episode
+        sim = Simulation(101)
+        for slot in (0, 1):
+            with self.subTest(slot=slot):
+                # Full-speed crosses on both sides, using the native goal
+                # validator with its full-difficulty 2,580 uu/s minimum.
+                wins = [self.run_play(sim, slot, "power_shot", seed=i, level=1.)[0] for i in range(6)]
+                self.assertGreaterEqual(sum(wins), 4)
+        for seed, variant in ((0, 0), (3, 1), (0, 2)):
+            row = episode("power_shot", 1, seed, 1., variant=variant)
+            self.assertTrue(row["success"])
+            self.assertLess(row["error"], 2.)
+            self.assertEqual(int(row["actions"][:, 5].sum()), 4 if variant else 2)
+
     def test_shots_need_active_aim_before_contact_on_both_sides(self):
         sim = Simulation(101)
         for seed in (0, 1, 3, 5):

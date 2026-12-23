@@ -345,6 +345,46 @@ class GroundTests(TestCase):
         self.assertFalse(lost)
         self.assertGreater(conserving, spending)
 
+    def test_placement_cannot_drift_to_the_open_post_inside_the_net(self):
+        for slot in (0, 1):
+            for start_x, expected in ((250, False), (300, True)):
+                drill = ground.reset(self.sim, 1, slot, "placement", Random(9), 0.)
+                d, side = drill.start.me.direction, drill.side
+                drill.contact, drill.driving = True, .2  # Earlier legal strike.
+                before = replace(drill.start, ball=(side * start_x, d * 5080, 93))
+                crossed = replace(before, time=1/15, ball=(side * 330, d * 5180, 93))
+                self.assertFalse(drill.step(self.sim, before, crossed, Controls(), False)[1])
+                self.assertAlmostEqual(drill.goal_line_x, side * (start_x + .4 * (330 - start_x)))
+                scored = replace(crossed, time=2/15, ball=(side * 378, d * 5240, 93),
+                                 scores=(1 - slot, slot))
+                self.assertEqual(drill.step(self.sim, crossed, scored, Controls(), True)[1], expected)
+
+    def test_carry_requires_real_drive_inputs_after_contact(self):
+        for action, expected in ((Controls(throttle=.001), False), (Controls(boost=True), False),
+                                 (Controls(throttle=.5), True)):
+            task = ground.reset(self.sim, 1, 0, "ground_dribble", Random(3), 0.)
+            before = task.start
+            for i in range(12):
+                car = replace(before.me, pos=(0, i*50, 17), vel=(0, 750, 0), boost=0.)
+                after = replace(before, me=car, time=(i+1)/15, touched=i in (0, 6),
+                                ball=(0, i*50+30, 150), velocity=car.vel)
+                _, won = task.step(self.sim, before, after, action if i else Controls(throttle=1.), False)
+                if won:
+                    break
+                before = after
+            self.assertTrue(task.rebalanced)
+            self.assertEqual(won, expected)
+            if not expected:
+                self.assertEqual(task.following, 0.)
+
+    def test_ground_shot_uses_analog_corrections_on_a_crossing_ball(self):
+        for seed, size in ((0, 1), (1, 2)):
+            row = episode("ground", size, seed, 1., variant=1)
+            self.assertTrue(row["success"])
+            self.assertLess(row["error"], 2.)
+            self.assertGreaterEqual(row["stability"], .5)
+            self.assertTrue(any(0 < abs(x - 1.) < 1 for x in row["actions"][:, 1]))
+
     def test_dropped_ball_breaks_a_difficult_carry_and_recovery_needs_a_new_touch(self):
         task = ground.reset(self.sim, 1, 0, "ground_dribble", Random(3), 1.)
         before = task.start
