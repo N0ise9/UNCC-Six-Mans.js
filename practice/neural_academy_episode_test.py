@@ -54,8 +54,8 @@ class EpisodeTests(unittest.TestCase):
                     np.testing.assert_array_equal(states[0, :WIDTH], states[0, WIDTH:])
                     self.assertTrue(np.all(states[0, list(OBJECTIVES[skill])] == 1.))
 
-    def test_quantized_controls_replay_without_a_teacher(self):
-        for skill, size, seed in (("ground", 1, 10), ("recovery", 1, 1), ("kickoff", 3, 0),
+    def test_instructor_controls_replay_without_a_teacher(self):
+        for skill, size, seed in (("ground", 1, 13), ("recovery", 1, 1), ("kickoff", 3, 0),
                                   ("car_control", 2, 42), ("speed_flip", 3, 0), ("air_dribble", 2, 0)):
             with self.subTest(skill=skill):
                 demo = lessons.demonstration(skill, size, seed, 0.)
@@ -66,11 +66,24 @@ class EpisodeTests(unittest.TestCase):
                 with patch.object(lessons, "_Proposal", side_effect=AssertionError("Instructor interference")):
                     reproduced = lessons.episode(skill, size, seed, 0., lambda x: [next(commands)])
                 self.assertTrue(reproduced["success"])
+                np.testing.assert_array_equal(reproduced["actions"], demo["actions"])
                 self.assertEqual(reproduced["seconds"], demo["seconds"])
                 self.assertEqual(reproduced["error"], demo["error"])
                 self.assertEqual(reproduced["progress"], 1.)
                 self.assertTrue(0 < reproduced["efficiency"] <= 1)
                 self.assertTrue(0 < reproduced["stability"] <= 1)
+
+    def test_fractional_ground_miss_does_not_gain_credit_from_rounding(self):
+        # Rounding these inputs used to steer the instructor onto a successful line.
+        args = ("ground", 1, 10, 0.)
+        attempt = lessons.episode(*args)
+        self.assertFalse(attempt["success"])
+        self.assertTrue((attempt["actions"][:, :5] % 1 != 0).any())
+        self.assertIsNone(lessons.demonstration(*args))
+        rows = iter(attempt["actions"])
+        replay = lessons.episode(*args, lambda _: [next(rows)])
+        self.assertFalse(replay["success"])
+        np.testing.assert_array_equal(replay["states"], attempt["states"])
 
     def test_joint_pass_requires_both_controllers_and_follow_through(self):
         for size in (2, 3):

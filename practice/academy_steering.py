@@ -1,4 +1,4 @@
-"""Learn the steering needed for a requested change of heading near a rolling ball."""
+"""Decode analog controls and learn steering from ground intercepts."""
 import numpy as np
 import torch
 from torch import nn
@@ -11,6 +11,29 @@ FEATURES = 9
 FAMILY, TASK = OBJECTIVES["car_control"]
 SLIDE_FAMILY, SLIDE_TASK = OBJECTIVES["powerslide"]
 OBJECTIVE_KEYS = tuple(OBJECTIVES.values())
+
+
+def analog_axes(choices, logits):
+    """Decode adjacent soft labels for all five axes, even on the first play."""
+    values = logits[:, :5]
+    prob = np.exp(values - values.max(axis=2, keepdims=True))
+    prob /= prob.sum(axis=2, keepdims=True)
+    negative, neutral, positive = np.moveaxis(prob, 2, 0)
+    side = np.maximum(negative, positive)
+    opposite = np.minimum(negative, positive)
+    # A fractional label combines neutral and exactly one direction.
+    # Keep decisive endpoints exact, and don't average opposite inputs
+    # into a spurious small turn or apply roll noise on a level landing.
+    # Near an endpoint require particularly clear direction, so e.g. a
+    # deliberate 2.5% brake survives but a faint two-sided wobble does not.
+    weaker = np.minimum(neutral, side)
+    blend = (weaker > .08) & (opposite < .08) & (opposite < .5*side)
+    blend |= (weaker > .01) & (opposite < .15*weaker)
+    decoded = choices.astype(np.float32)
+    if blend.any():
+        signed = np.where(negative > positive, -side, side) / (neutral + side)
+        decoded[:, :5][blend] = 1. + signed[blend]
+    return decoded
 
 
 def _relative(x):
@@ -66,11 +89,9 @@ class Steering(nn.Module):
         super().__init__()
         self.register_buffer("weights", torch.zeros(FEATURES, dtype=torch.float64))
         self.register_buffer("moments", torch.zeros(FEATURES + 1, FEATURES + 1, dtype=torch.float64))
-        # Each objective learns its own use of the fractional wheel. Old
-        # certificates retain their exact policy until verified evidence exists.
+        # Historical counters remain part of certified checkpoint state.
+        # They never gate a prediction or require new practice examples.
         self.register_buffer("analog_examples", torch.zeros(len(OBJECTIVE_KEYS), dtype=torch.int64))
-        # Backward compatible steering evidence plus independent evidence for
-        # all other analog axes, so a new lesson never erases prior mastery.
         self.register_buffer("axis_examples", torch.zeros(len(OBJECTIVE_KEYS), 5, dtype=torch.int64))
 
     def fit(self, trials):
@@ -95,63 +116,9 @@ class Steering(nn.Module):
                 raise ValueError("Non-finite Car control steering calibration")
             self.weights.copy_(torch.from_numpy(fit))
 
-    def observe_examples(self, examples):
-        """Enable interpolation only from verified fractional trajectories."""
-        indices = np.array(OBJECTIVE_KEYS)
-        counts = np.zeros((len(OBJECTIVE_KEYS), 5), np.int64)
-        for row, _ in examples:
-            if not row.get("success"):
-                continue
-            actions = row["actions"]
-            analog = actions[:, :5]
-            fractional = (analog >= 0) & (analog <= 2) & (analog != np.floor(analog))
-            if not fractional.any():
-                continue
-            observations = row["states"]
-            # The inverse controller already supplies fine steering on a
-            # straight intercept. Don't let those labels enable a generic
-            # blend on unverified turns elsewhere.
-            if fractional[:, 1].any():
-                ids = np.flatnonzero(fractional[:, 1])
-                selected = observations[ids]
-                _, usable = _features(selected)
-                straight = (((selected[:, FAMILY] > 0) & (selected[:, TASK] > 0)) |
-                            ((selected[:, SLIDE_FAMILY] > 0) & (selected[:, SLIDE_TASK] > 0)))
-                calibration = straight & usable & (actions[ids, 5] == 0) & (actions[ids, 7] == 0)
-                fractional[ids[calibration], 1] = False
-            mask = fractional.any(axis=1)
-            observations = observations[mask]
-            if len(observations):
-                objective = ((observations[:, indices[:, 0]] > 0) &
-                             (observations[:, indices[:, 1]] > 0))
-                counts += objective.astype(np.int64).T @ fractional[mask].astype(np.int64)
-        self.analog_examples.add_(torch.as_tensor(counts[:, 1], device=self.analog_examples.device))
-        counts[:, 1] = 0
-        self.axis_examples.add_(torch.as_tensor(counts, device=self.axis_examples.device))
-
     def apply_to(self, states, choices, logits=None):
-        # Soft labels are mixtures of adjacent inputs, not uncertainty
-        # between opposite directions. Keep decisive full input available.
         if logits is not None:
-            evidence = self.axis_examples.cpu().numpy().copy()
-            evidence[:, 1] = self.analog_examples.cpu().numpy()
-            if (evidence >= 8).any():
-                indices = np.array(OBJECTIVE_KEYS)
-                objective = ((states[:, indices[:, 0]] > 0) &
-                             (states[:, indices[:, 1]] > 0))
-                active = (objective.astype(np.int64) @ (evidence >= 8).astype(np.int64)) > 0
-                if active.any():
-                    values = logits[:, :5] - logits[:, :5].max(axis=2, keepdims=True)
-                    prob = np.exp(values)
-                    prob /= prob.sum(axis=2, keepdims=True)
-                    left = prob[:, :, 0] >= prob[:, :, 2]
-                    side = np.where(left, prob[:, :, 0], prob[:, :, 2])
-                    opposite = np.where(left, prob[:, :, 2], prob[:, :, 0])
-                    total = side + prob[:, :, 1]
-                    mask = active & (opposite < .08) & (side > .08) & (prob[:, :, 1] > .08)
-                    if mask.any():
-                        choices = choices.astype(np.float32)
-                        choices[:, :5][mask] = 1 + np.where(left, -side/total, side/total)[mask]
+            choices = analog_axes(choices, logits)
         # Apply learned straight-line intercept calibration only to appropriate
         # tasks after grip returns, not to arbitrary aim/air/rotation objectives.
         selected = (((states[:, FAMILY] > 0) & (states[:, TASK] > 0)) |

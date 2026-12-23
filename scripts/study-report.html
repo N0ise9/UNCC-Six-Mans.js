@@ -232,8 +232,12 @@ details[open] .topic:before{transform:rotate(90deg)}
 #clipGrade b{font-size:14px}
 #clipReadout{gap:8px}
 #clipReadout dd{font-size:16px}
+#clipReadout .axis dd{font-size:14px;line-height:24px}
+#clipReadout .axis[data-active] dd{color:var(--mint)}
+#clipReadout .axis[data-braking] dd{color:var(--amber)}
 #clipActions{gap:6px}
 #clipActions span{font-size:12px;border:1px solid #344558;color:#a7b7c6;padding:3px 7px;border-radius:5px}
+#clipActions span:first-child{min-width:69px;text-align:center}
 #clipActions .held{color:var(--mint);border-color:#458e7c;background:#173d39}
 #clipActions .touch{color:var(--amber);border-color:#ad7541;background:#402e22}
 #clipActions .auto{margin-left:auto}
@@ -970,7 +974,7 @@ footer{margin:20px 3px;max-width:1030px}
           </div>
           <dl class="driveReadout" id="clipReadout"></dl>
           <div class="inline" id="clipActions">
-            <span>Throttle</span><span>Brake</span><span>Boost</span><span>Jump</span><span>Slide</span><span>Touch</span>
+            <span>Neutral</span><span>Boost</span><span>Jump</span><span>Slide</span><span>Touch</span>
             <label class="auto"><input type="checkbox" id="clipLoop">Auto-play</label>
           </div>
           <div id="clipPace">
@@ -3176,10 +3180,28 @@ footer{margin:20px 3px;max-width:1030px}
     });
     ctx.strokeStyle='#7be8c1';ctx.lineWidth=4;ctx.lineJoin='round';ctx.stroke();
   }
+  // The clip stores throttle input, not a brake flag. Infer braking only
+  // from travel opposing the pedal during a level, unboosted ground step.
+  function brakingInput(previous,car,gas,boost){
+    if(!gas||boost||!previous||car[8]||[previous,car].some(p=>
+      p[9]||p[2]>45||Math.abs(p[4])>.2||Math.abs(p[5])>.2))return false;
+    const dx=car[0]-previous[0],dy=car[1]-previous[1];
+    const along=dx*(Math.cos(car[3])+Math.cos(previous[3]))/2+
+      dy*(Math.sin(car[3])+Math.sin(previous[3]))/2;
+    return along*Math.sign(gas)<-2;
+  }
   function practicePlayer(){
     const play=$('clipPlay'),seek=$('clipSeek'),speed=$('clipSpeed'),loop=$('clipLoop'),latest=$('clipLatest');
     const pass=$('clipPass'),miss=$('clipMiss'),contact=$('clipContact'),fps=15;
     const actions=[...$('clipActions').querySelectorAll('span')];
+    const readout=list('clipReadout');
+    for(const title of ['Speed','Boost','To ball'])readout.append(desc(title,''));
+    const axes=[['Throttle','Rev','Fwd'],['Steer','L','R'],['Pitch','Down','Up'],
+      ['Yaw','L','R'],['Roll','L','R']];
+    for(const [name] of axes){
+      const block=desc(name,'');block.className='axis';readout.append(block);
+    }
+    const display=readout.querySelectorAll('dd');
     const views=['Close','Field','Side'];
     let run,clips=[],skill,unit,frame=0,firstTouch,paint,animation,view='Close',session;
     loop.checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -3199,15 +3221,24 @@ footer{margin:20px 3px;max-width:1030px}
       $('clipCursor').style.left=100*i/Number(seek.max)+'%';
       $('clipClock').textContent=(i/fps).toFixed(2)+' / '+(Number(seek.max)/fps).toFixed(2)+' s';
       const row=run.frames[i],ball=row[0],car=row[1],buttons=row.at(-1);
-      const [x,y,z,,,,pace,fuel,touched,out]=car,[gas,wheel]=buttons;
+      const [x,y,z,,,,pace,fuel,touched,out]=car,[gas]=buttons;
       const distance=Math.hypot(x-ball[0],y-ball[1],z-ball[2]);
-      const values=[num(pace,' uu/s'),num(fuel,'%'),Math.abs(wheel)<.005?'Straight':
-        pc(Math.abs(wheel),1)+(wheel>0?' R':' L'),num(distance,' uu')];
-      const display=$('clipReadout').querySelectorAll('dd');
+      const values=[num(pace,' uu/s'),num(fuel,'%'),num(distance,' uu')];
       values.forEach((value,j)=>display[j].textContent=out?'—':value);
-      [gas>0,gas<0,buttons[6],buttons[5],buttons[7],touched].forEach((down,j)=>{
+      const braking=brakingInput(run.frames[i-1]?.[1],car,gas,buttons[6]);
+      axes.forEach(([,negative,positive],j)=>{
+        const input=buttons[j],dd=display[j+values.length];
+        const direction=input<0?negative:positive;
+        dd.textContent=out?'—':input?fmt(Math.abs(input)*100,2)+'% '+direction:'0%';
+        dd.parentNode.toggleAttribute('data-active',!out&&!!input);
+        dd.parentNode.toggleAttribute('data-braking',!j&&braking);
+      });
+      actions[0].textContent=out||!gas?'Neutral':braking?'Braking':gas>0?'Forward':'Reverse';
+      actions[0].title=braking?'Estimated from throttle opposing ground travel':'Throttle input';
+      [gas,buttons[6],buttons[5],buttons[7],touched].forEach((held,j)=>{
+        const down=!out&&held;
         const tag=actions[j];
-        tag.className=down?(j===5?'touch':'held'):'';
+        tag.className=down?(j===4?'touch':'held'):'';
         tag.setAttribute('aria-label',tag.textContent+(down?' active':' inactive'));
       });
       paint(i);
@@ -3241,7 +3272,7 @@ footer{margin:20px 3px;max-width:1030px}
       result.textContent=run.passed?'Passed':run.success?'Missed · '+run.failed.join(', '):'Maneuver incomplete';
       result.className=run.passed?'mint':'amber';
       const slide=run.skill==='powerslide';
-      actions[4].textContent=slide?'Handbrake':'Slide';
+      actions[3].textContent=slide?'Handbrake':'Slide';
       practiceMotion(run.frames,slide);
       firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
       contact.hidden=firstTouch<0;
@@ -3255,8 +3286,6 @@ footer{margin:20px 3px;max-width:1030px}
       }
       $('clipMetric').textContent=run.success?
         skill.metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):summary;
-      const readout=list('clipReadout');
-      for(const title of ['Speed','Boost','Steer','To ball'])readout.append(desc(title,''));
       seek.max=String(run.frames.length-1);
       frame=animate?0:Number(seek.max);camera(view);draw(frame);
       if(animate)start();else pause();

@@ -833,7 +833,8 @@ async function verify(firstVisit, skills) {
         [200, 800-i*70, 17, -1.5, 0, 0, 800, 54, 0, 0],
         [850, -2000, 17, 1.25, 0, 0, 0, 22, 0, 0],
         [0, 2200, 17, -1.2, 0, 0, 0, 45, 0, 0],
-        [1, .25, 0, 0, 0, 0, Number(i===1), 0],
+        i === 1 ? [.725, .25, .375, -.125, .625, 0, 1, 0] :
+          i === 2 ? [-.5, -.35, -.9999, .25, -.025, 0, 0, 0] : [0, 0, 0, 0, 0, 0, 0, 0],
       ]),
     });
     window.lesson.replays = [replay(true,19),replay(false,18)];
@@ -869,12 +870,28 @@ async function verify(firstVisit, skills) {
     check(slider.value === slider.max && byId("clipActions").querySelector(".touch") &&
       byId("clipPlay").textContent === "Replay" && byId("clipCursor").style.left === "100%",
       "First contact did not pause at the corresponding speed and control sample");
+    const axes = () => [...byId("clipReadout").querySelectorAll(".axis dd")].map(dd=>dd.textContent);
+    const axis = (n,dir) => n.toLocaleString()+"% "+dir;
+    check(axes().join("|")==="0%|0%|0%|0%|0%" &&
+      !byId("clipReadout").querySelector("[data-active]"), "Neutral frame retained previous inputs");
+    overheadPose(canvas, slider, 2);
+    check(axes().join("|") === [axis(50,"Rev"),axis(35,"L"),axis(99.99,"Down"),axis(25,"R"),axis(2.5,"L")].join("|") &&
+      byId("clipActions").querySelector('[aria-label="Braking active"]') &&
+      byId("clipReadout").querySelector("[data-braking]"), "Forward travel with reverse input lost braking or signed axes");
+    check([...byId("clipReadout").querySelectorAll("dd")].every(dd => dd.scrollWidth <= dd.clientWidth + 1 &&
+      dd.offsetHeight <= 25), "Axis readout wrapped or overflowed at " + innerWidth);
+    layout();
     function checkRightTurn() {
       const start = overheadPose(canvas, slider, 0), right = overheadPose(canvas, slider, 1);
       check(right.e > start.e && right.f > start.f && right.b > 0 && byId("clipReadout").textContent.includes("25% R"),
         "Practice right turn must bend down when facing screen right");
     }
     checkRightTurn();
+    check([...byId("clipReadout").querySelectorAll(".axis dt")].map(dt=>dt.textContent).join("|") ===
+      "Throttle|Steer|Pitch|Yaw|Roll" &&
+      axes().join("|") === [axis(72.5,"Fwd"),axis(25,"R"),axis(37.5,"Up"),axis(12.5,"L"),axis(62.5,"R")].join("|") &&
+      byId("clipActions").querySelector('[aria-label="Forward active"]') &&
+      !byId("clipReadout").querySelector("[data-braking]"), "Analog driving or aerial inputs were rounded or mirrored");
     check(byId("clipPlay").textContent === "Play" && byId("clipResult").textContent.includes("precision") &&
       byId("clipReadout").textContent.includes("25% R") && byId("clipActions").querySelectorAll(".held").length === 2 &&
       byId("mechanicSource").textContent.includes("Gen 18"), "Failed attempt, controls or timeline were lost");
@@ -990,6 +1007,8 @@ async function verify(firstVisit, skills) {
     overheadPose(canvas, slider, 2);
     check(byId("clipSeparation").textContent === "—" && byId("clipActions").querySelector('[aria-label="Handbrake inactive"]'),
       "Powerslide estimated motion across an impact or retained a released input");
+    check(byId("clipActions").querySelector('[aria-label="Reverse active"]') &&
+      !byId("clipReadout").querySelector("[data-braking]"), "Backing up was labeled as braking");
     layout();
     // Regression for a perfect Speed development test followed by a failed
     // short sprint retest. The time budget and approach speed are independent.

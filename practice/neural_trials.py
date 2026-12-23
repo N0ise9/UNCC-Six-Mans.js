@@ -196,6 +196,9 @@ class CoreAttempt:
         self.righted = 0.
         self.strict = strict
         self.stable = self.aimed = False
+        self._wheel_contact = self._ground_contact = False
+        self.recovery_failure = None
+        self.contacted_ball = False
         self.peak_turn = self.peak_pitch = 0.
         self.closed = self.success = False
 
@@ -203,7 +206,42 @@ class CoreAttempt:
         others = [i for i, f in enumerate(sim._frames) if i != slot and f.touched]
         return self.step(sim.neural_frame(slot), command, bool(others), any(i % 2 == slot % 2 for i in others))
 
+    @staticmethod
+    def _stable_flight(car, command):
+        return (cos(car.pitch) * cos(car.roll) > .92 and
+                hypot(*car.angular[:2]) < 3. and controlled_exit(car, command))
+
+    def _check_landing(self, car):
+        # Catch a bounce or roof strike even between policy decisions.
+        if car.grounded:
+            self._ground_contact = True
+        elif self._ground_contact:
+            self.recovery_failure = "bounce"
+            self.closed = True
+        elif self.strict and car.pos[2] < 95 and cos(car.pitch) * cos(car.roll) < .65:
+            # A roof impact can arrest an uncontrolled spin before wheels touch.
+            self.recovery_failure = "roof"
+            self.closed = True
+
+    def recovery_tick(self, car, command, wheel_contact):
+        """Observe the landing without giving the policy extra decisions."""
+        if self.closed:
+            return
+        # RocketSim's grounded flag can still be false when one or two
+        # wheels have already hit. Suspension impulses at that point cannot
+        # establish or invalidate control of the preceding free flight.
+        # RocketSim also reports individual wheels brushing the ball or
+        # another car above the floor. Keep measuring the flight then.
+        self._wheel_contact |= car.grounded or (wheel_contact and car.pos[2] < 95)
+        if not self._wheel_contact:
+            self.stable = self._stable_flight(car, command)
+        self._check_landing(car)
+
     def step(self, frame, command, other_touch=False, teammate_touch=False):
+        # A native tick can end the attempt before this decision's ball
+        # contacts arrive. Keep that last interval visible in diagnostics.
+        if self.skill == "recovery" and frame.touched:
+            self.contacted_ball = True
         if self.closed:
             return self.success
         prior, self.before = self.before, frame
@@ -218,16 +256,12 @@ class CoreAttempt:
         pitch = abs(car.pitch - old.pitch)
         roll = abs(sin(car.roll - old.roll))
         if skill == "recovery":
-            if (self.strict and not car.grounded and car.pos[2] < 95
-                    and cos(car.pitch) * cos(car.roll) < .65):
-                # An upside-down roof impact can precede the first reported
-                # wheel contact by many ticks and arrest an uncontrolled spin.
-                self.closed = True
+            self._check_landing(car)
+            if self.closed:
                 return False
-            if not car.grounded:
-                self.stable = (cos(car.pitch) * cos(car.roll) > .92 and
-                               hypot(*car.angular[:2]) < 3. and controlled_exit(car, command))
-            if (not old.grounded and not car.grounded and
+            if not car.grounded and not self._wheel_contact:
+                self.stable = self._stable_flight(car, command)
+            if (not old.grounded and not car.grounded and not self._wheel_contact and
                     ((abs(command.roll) > .25 and roll > .02) or
                      (abs(command.pitch) > .25 and pitch > .02))):
                 self.righted += max(0., cos(car.pitch) * cos(car.roll) - cos(old.pitch) * cos(old.roll))
@@ -238,12 +272,9 @@ class CoreAttempt:
                         or (self.strict and not self.stable)):
                     self.closed = True
                     return False
-            if self.landing is not None:
-                if not car.grounded:
-                    self.closed = True
-                elif t - self.landing >= .13:
-                    self.closed = True
-                    self.success = skill_success(skill, self.start, frame, False)
+            if self.landing is not None and t - self.landing >= .13:
+                self.closed = True
+                self.success = skill_success(skill, self.start, frame, False)
             return self.success
 
         if skill == "kickoff" and self.strict and teammate_touch:

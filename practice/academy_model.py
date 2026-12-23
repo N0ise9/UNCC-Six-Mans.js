@@ -6,7 +6,6 @@ import torch
 from torch import nn
 
 
-NEUTRAL = .09
 TURN_CLEARANCE = 410.
 
 
@@ -52,10 +51,23 @@ def instructor(states, aim=65., *, precision=False):
 class Driver(nn.Module):
     """Steering is symmetric when an entire approach is reflected left/right."""
 
+    # Version one learned the simulator's original opposing-pedal brake.
+    # Preserve that meaning when replaying a frozen driving certificate.
+    _version = 2
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args, **kwargs):
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args, **kwargs)
+        self._version = local_metadata.get("version", type(self)._version)
+
+    def resume_practice(self):
+        self._version = type(self)._version
+        self.neutral.zero_()
+
     def __init__(self, precision=False):
         super().__init__()
-        # Persist the pedal dead zone alongside the network for exact playback.
-        self.register_buffer("neutral", torch.tensor(NEUTRAL))
+        # Keep the buffer for replaying older checkpoints. Fresh drivers
+        # can request even very small forward and reverse inputs immediately.
+        self.register_buffer("neutral", torch.tensor(0.))
         self.net = nn.Sequential(nn.Linear(8, 128), nn.SiLU(),
                                  nn.Linear(128, 128), nn.SiLU(),
                                  nn.Linear(128, 64), nn.SiLU(), nn.Linear(64, 2))
@@ -115,12 +127,13 @@ def scenarios(size, device):
 class Controller:
     """A frozen, row-independent controller. Retry scales follow the original car IDs."""
 
-    def __init__(self, model, scale=None):
+    def __init__(self, model, scale=None, *, native_brake=False):
         self.model, self.scale = model, scale
+        self.native_brake = native_brake or (isinstance(model, Driver) and model._version == 1)
 
     def shard(self, start, end):
         scale = self.scale[start:end] if self.scale is not None else None
-        return Controller(self.model, scale)
+        return Controller(self.model, scale, native_brake=self.native_brake)
 
     @torch.inference_mode()
     def __call__(self, batch: np.ndarray):
@@ -128,8 +141,8 @@ class Controller:
         return actions if self.scale is None else actions * self.scale
 
 
-def controller(model):
-    return Controller(model)
+def controller(model, *, native_brake=False):
+    return Controller(model, native_brake=native_brake)
 
 
 def learn(model, optimizer, visits, *, steps, batch_size, aim=65., preferred=None):

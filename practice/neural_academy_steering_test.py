@@ -5,12 +5,12 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
-from academy_decisions import Decisions
+from academy_decisions import Decisions, predict
 from academy_episode import episode, episodes_batch
 from academy_mechanics import Instruction, Player, _upgrade, cases, controls, learn
 from academy_model import Driver
 from academy_steering import Steering, _features
-from neural_features import INPUTS, LEGACY_WIDTH, OBJECTIVES, V2_WIDTH
+from neural_features import INPUTS, LEGACY_WIDTH, OBJECTIVES, V2_WIDTH, commands
 
 
 class SteeringTests(unittest.TestCase):
@@ -76,23 +76,25 @@ class SteeringTests(unittest.TestCase):
         self.assertTrue(1 < actual[0, 1] < 2)
         np.testing.assert_array_equal(actual[1:], choices[1:])
 
-    def test_verified_analog_labels_enable_all_task_specific_wheel_choices(self):
-        player = Player(Driver(precision=True))
-        x = np.zeros((8, INPUTS), np.float32)
-        x[:, OBJECTIVES["air_dribble"]] = 1
-        actions = np.tile([2., 1.25, 1, 1, 1, 0, 0, 0], (8, 1)).astype(np.float32)
-        logits = np.tile([[[0., 3., 1.9]]*8], (8, 1, 1)).astype(np.float32)
+    def test_all_axes_are_fractional_on_first_decision_for_every_skill_and_open_play(self):
+        x = np.zeros((len(OBJECTIVES)+1, INPUTS), np.float32)
+        for i, objective in enumerate(OBJECTIVES.values()):
+            x[i, objective] = 1
+        # Negative throttle applies a gentle brake, pitch and roll stay distinct.
+        expected = np.array([-.025, .375, -.75, .025, .975], np.float32)
+        probabilities = np.stack((np.maximum(-expected, 0), 1-np.abs(expected), np.maximum(expected, 0)), axis=1)
+        logits = np.zeros((len(x), 8, 3), np.float32)
+        logits[:, :5] = np.log(np.maximum(probabilities, 1e-9))
+        logits[:, 5:] = [[0., -1., -1e9], [-2., 0., -1e9], [0., -3., -1e9]]
         choices = logits.argmax(axis=2)
-        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
-        player.steering.observe_examples([(dict(states=x, actions=actions, success=False), 1.)])
-        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
-        player.steering.observe_examples([(dict(states=x, actions=actions, success=True), 1.)])
-        output = player.steering.apply_to(x, choices, logits)
-        self.assertTrue(np.all((output[:, 1] > 1) & (output[:, 1] < 2)))
-        np.testing.assert_array_equal(output[:, 2:], choices[:, 2:])
-        x[:, OBJECTIVES["air_dribble"]] = 0
-        x[:, OBJECTIVES["speed"]] = 1
-        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
+        model = Steering()
+        for historical_count in (0, 100):
+            model.analog_examples.fill_(historical_count)
+            model.axis_examples.fill_(historical_count)
+            output = model.apply_to(x, choices, logits)
+            np.testing.assert_allclose(output[:, :5]-1, np.tile(expected, (len(x), 1)), atol=1e-6)
+            np.testing.assert_array_equal(output[:, 5:], choices[:, 5:])
+            self.assertAlmostEqual(commands(output[0]).throttle, -.025, places=6)
 
     def test_serial_batch_and_retry_run_the_same_frozen_steering(self):
         class Approach:
@@ -206,20 +208,50 @@ class SteeringTests(unittest.TestCase):
             with patch.object(Instruction, "_retry_slide", side_effect=AssertionError("Unexpected retry")):
                 guide.for_attempt(args, clean["actions"], clean)
 
-    def test_verified_air_axis_inputs_can_be_selected_independently(self):
-        player = Player(Driver(precision=True))
-        x = np.zeros((8, INPUTS), np.float32)
+    def test_noisy_endpoints_and_opposite_directions_remain_discrete(self):
+        x = np.zeros((1, INPUTS), np.float32)
         x[:, OBJECTIVES["recovery"]] = 1
-        actions = np.tile([1.25, 1., .75, 1.5, 1.25, 0, 0, 0], (8, 1)).astype(np.float32)
-        logits = np.tile([[[0., 3., 1.9]]*8], (8, 1, 1)).astype(np.float32)
-        choices = logits.argmax(axis=2)
-        player.steering.observe_examples([(dict(states=x, actions=actions, success=True), 1.)])
-        out = player.steering.apply_to(x, choices, logits)
-        self.assertTrue(np.all((out[:, [0, 2, 3, 4]] > 1) & (out[:, [0, 2, 3, 4]] < 2)))
-        np.testing.assert_array_equal(out[:, [1, 5, 6, 7]], choices[:, [1, 5, 6, 7]])
-        x[:, OBJECTIVES["recovery"]] = 0
-        x[:, OBJECTIVES["speed"]] = 1
-        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
+        logits = np.log(np.array([[
+            [.999, .0009, .0001], [.0001, .0009, .999], [.46, .1, .44],
+            [.077, .84, .083], [.025, .955, .02], [.4, .6, .001],
+            [.6, .4, .001], [.7, .3, .001]]], np.float32))
+        actions = predict(lambda _: torch.from_numpy(logits), x, [1])
+        np.testing.assert_array_equal(actions, [[0, 2, 0, 1, 1, 1, 0, 0]])
+        self.assertEqual(commands(actions[0]).roll, 0.)
+
+    def test_serial_and_batched_landing_calibration_follow_analog_decoding(self):
+        class Landing:
+            def apply_to(self, states, choices):
+                choices[:, 2] = choices[:, 1]
+                return choices
+
+        class Pilot:
+            landing = Landing()
+            steering = Steering()
+
+            def __call__(self, x):
+                logits = torch.tensor([[[-20., np.log(3.), 0.]]*5 + [[0., 1., -1e9]]*3],
+                                      dtype=torch.float32).repeat(len(x), 1, 1)
+                logits[:, 2] = torch.tensor([-20., 0., -20.])
+                return logits
+
+        class Remote:
+            actor = Pilot()
+
+            def logits(self, states):
+                return self.actor(states).numpy()
+
+        x = np.zeros((2, INPUTS), np.float32)
+        for actor, sizes in ((Pilot(), [2]), (Remote(), [1, 1])):
+            actual = predict(actor, x, sizes)
+            np.testing.assert_allclose(actual, np.tile([1.25]*5 + [1, 1, 1], (2, 1)))
+
+        # Legacy actions can be integers. The divergent suffix must retain
+        # the new policy's fractional decisions after replaying that prefix.
+        old = dict(states=x[:1], actions=np.ones((1, 8), dtype=np.int64))
+        retry = Decisions(Pilot(), [("recovery", 1, 24, .4)], [old])
+        retry(x[:1], [0])
+        np.testing.assert_allclose(retry(x[1:], [0]), [[1.25]*5 + [1, 1, 1]])
 
     def test_recovery_instructor_preserves_real_fractional_air_commands(self):
         from academy_episode import _Proposal
@@ -242,7 +274,7 @@ class SteeringTests(unittest.TestCase):
         instructor = Instruction(1, 50., 3)
         repaired = instructor.demonstrate(args)
         self.assertTrue(repaired["success"])
-        self.assertEqual(repaired["proposals"], 4)
+        self.assertEqual(repaired["proposals"], 1)
         self.assertTrue(repaired["actions"][:, 6].any())
         actions = iter(repaired["actions"])
         repeated = episode(*args, lambda _: [next(actions)])

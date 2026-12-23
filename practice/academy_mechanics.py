@@ -21,6 +21,7 @@ from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
 from academy_inference import Accelerator
 import academy_replay
+from academy_landing import Landing
 from academy_rewards import valid_focus
 from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
@@ -35,8 +36,8 @@ PRACTICE = 24
 CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
-                    "powerslide": ("powerslideCourse", 3)}
-STEERING_REVISION = 2
+                    "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 2)}
+STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -71,6 +72,7 @@ class Player(nn.Module):
         prior[5:, 2] = -1e9
         self.register_buffer("prior", prior)
         self.steering = Steering()
+        self.landing = Landing()
 
     def forward(self, x):
         # Team-relative XY, velocities and forward vector from neural_features.
@@ -84,9 +86,11 @@ class Player(nn.Module):
 
 
 def _upgrade(weights):
-    """Old policies keep their exact three-way steering until they learn a response."""
+    """Supply missing calibration state without replacing learned weights."""
     for key, value in Steering().state_dict(prefix="steering.").items():
         weights.setdefault(key, value)
+    if not any(key.startswith("landing.") for key in weights):
+        weights.update(Landing().state_dict(prefix="landing."))
     return weights
 
 
@@ -192,9 +196,9 @@ class Instruction:
             # consistently, including starts where a ground rush barely passes.
             variants[0], variants[1] = variants[1], variants[0]
         if args[0] == "recovery":
-            # Keep every normal recovery proposal. If they all fail, test a
-            # landing-corridor-aware alternative against the same strict gates.
-            variants.append(3)
+            # Show a safe descent first so the learner sees both burns and
+            # coasts. Test other approaches only if a proposal fails.
+            variants = [3, *variants, 4]
         for attempts, variant in enumerate(variants, 1):
             demo = episode(*args, variant=variant)
             result, _ = measures(skill, state, [demo])
@@ -414,8 +418,6 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
     """Use one weight per play, evenly divided across its decisions and roles."""
     if not examples:
         return 0
-    if hasattr(model, "steering"):
-        model.steering.observe_examples(examples)
     device = next(model.net.parameters()).device
     x = torch.as_tensor(np.concatenate([row["states"] for row, _ in examples]), device=device)
     y = torch.as_tensor(np.concatenate([row["actions"] for row, _ in examples]), device=device)
@@ -527,8 +529,11 @@ class Mechanics:
 
     def checkpoint(self, path=None):
         remember_exam(self.report, self.key)
-        save(path or self.path, dict(format=FORMAT, run=self.run_id, key=self.key, report=self.report,
-                                    model=self.model.state_dict(), optimizer=self.optimizer.state_dict()))
+        data = dict(format=FORMAT, run=self.run_id, key=self.key, report=self.report,
+                    model=self.model.state_dict(), optimizer=self.optimizer.state_dict())
+        if self.landing_optimizer is not None:
+            data["landingOptimizer"] = self.landing_optimizer.state_dict()
+        save(path or self.path, data)
 
     def restore(self, path):
         entry = torch.load(path, map_location="cpu", weights_only=True)
@@ -538,6 +543,8 @@ class Mechanics:
             raise ValueError("Incompatible Academy skill checkpoint")
         self.model.load_state_dict(_upgrade(entry["model"]))
         self.optimizer.load_state_dict(entry["optimizer"])
+        if self.landing_optimizer is not None and "landingOptimizer" in entry:
+            self.landing_optimizer.load_state_dict(entry["landingOptimizer"])
         self.report = entry["report"]
         self.report.pop("throughput", None)
         self.report.pop("guidance", None)
@@ -589,6 +596,8 @@ class Mechanics:
         self.path = self.folder / "mechanics" / key / "training.pt"
         self.path.parent.mkdir(exist_ok=True, parents=True)
         self.optimizer = torch.optim.AdamW(self.model.net.parameters(), lr=LEARNING_RATE)
+        self.landing_optimizer = (torch.optim.AdamW(self.model.landing.boost.parameters(), lr=.006)
+                                  if key == "recovery" else None)
         self.stage = lesson(standards=self.skill.levels)
         last_exam = self.report.get("lastExam")
         self.report = dict(version=1, skill=self.skill.name, suite=roadmap(key),
@@ -685,6 +694,8 @@ class Mechanics:
         steps = learn(self.model, self.optimizer, examples, self.seed(4, number), steps=budget)
         if self.key == "car_control" and steps:
             self.model.steering.fit(trials + retries)
+        if self.landing_optimizer is not None and steps:
+            self.model.landing.fit(demos, self.skill, stage, self.landing_optimizer)
         elapsed = time.perf_counter() - start
         needed = stage["successes"] < stage["needed"]
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)

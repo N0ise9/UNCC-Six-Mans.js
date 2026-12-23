@@ -38,7 +38,7 @@ The same emphasis applies to every alternative for that batch. A full pass alway
 
 The card follows the most recent development assessment and identifies its generation. Its thresholds are the level's test limits. The practice replay can come from another generation and may use a wider tolerance while the level is still tightening.
 
-During development, the simulator observes the steps of each maneuver at 15 Hz. A step counts at most once per start. For example, Pathing checks first contact, ground steering, forward ball speed, route length and the intercept deadline. The card distinguishes an observed miss from a later step Norm never reached. A play can miss several steps, or achieve them at different times without completing the sequence. Only the native scorer decides completion.
+During development, the simulator observes the steps of each maneuver at 15 Hz. Recovery also checks the landing between decisions at 120 Hz. A step counts at most once per start. For example, Pathing checks first contact, ground steering, forward ball speed, route length and the intercept deadline. The card distinguishes an observed miss from a later step Norm never reached. A play can miss several steps, or achieve them at different times without completing the sequence. Only the native scorer decides completion.
 
 Precision, time, efficiency and stability rates in this card use **completed** attempts as the denominator. The development test table uses **all** starts. The joint grade requires every criterion on the same start, including the full maneuver, and still applies the group, median and tail limits. Averages on misses cover only the completed attempts that missed that particular requirement. Only aggregate counts, reasons and measurements leave the simulator for this view. These diagnostics do not train the policy or decide qualification.
 
@@ -90,6 +90,12 @@ The required event timing and follow-through still apply. Finishing early earns 
 
 The eight-control network receives two observations and the certified driving network's steering and throttle suggestions on the ground. It chooses all inputs itself, including the receiver's decisions in coordinated passing. Each new skill inherits the previous network, with a fresh optimizer and separate checkpoints. Skills are preserved as individually certified policies. The latest policy is only certified for the exercises it actually passed.
 
+Throttle, steering, pitch, yaw and roll accept fractional inputs from the first decision in every mechanics lesson. The policy can blend neutral with one direction on each axis. It preserves decisive full inputs and rejects ambiguous mixtures of opposite directions. Instructors, retries and assessments use the same range. Jump, boost and handbrake are buttons.
+
+The signed pedal controls forward and reverse. When a grounded car is moving against the requested direction, RocketSim can apply full braking even for light input. Academy pulses the brake over the eight physics ticks per decision and carries fractional ticks into the next braking decision. At 25 units per second or slower the simulator already responds proportionally. Jump, boost and handbrake retain their native interactions with the pedal. Practice replay shows the requested inputs and estimates braking or reverse from the car's heading and movement.
+
+Standalone playback of a frozen version 1 Driving certificate preserves the original brake response for both the driver and the timed reference. New or resumed Driving practice uses fractional braking without a pedal dead zone. Mechanics always use the new controls, even when the driving advice comes from an older certificate.
+
 Each mechanics update splits 24 practice starts evenly across the eight workers, three per worker. Norm repeats each play with a single input changed at one decision. The instructor tries up to two approaches to the same start. If fewer than half of recent starts have passing demonstrations, or development stalls for 30 generations below qualification, it can try a third. The field, other players' strategies and time limits stay the same. Opponents can respond to the different play.
 
 One practice cycle normally covers 192 starts. The trainer updates the policy, tightens requirements and saves progress after each group of 24. It checks all 300 development starts on entry and at most eight updates apart. Reaching the practice minimum and the first update after a failed exam trigger an earlier assessment. After two failed exam attempts at the same level, the trainer returns to full practice cycles between assessments. All exams and certificate checks still require an assessment of the exact current generation. A peak between assessments may go unrecorded.
@@ -112,7 +118,7 @@ The fixed development set and every exam run without demonstrations, exploration
 
 For Car control, Norm learns how much to steer from pairs of consecutive observations during practice. The model fits the steering input that produced the observed sideways displacement, accounting for speed, lateral slip, yaw and distance. It stores nine coefficients and a small matrix of running statistics with the policy. A missed play can teach how the wheels responded without earning a pass. An older checkpoint keeps its original steering until practice provides enough turning evidence.
 
-On a fast, grounded approach within 650 units of a rolling ball, the calibrated policy estimates the time remaining and requests a heading that leads the ball up to the last decision before contact. It can apply a fraction of a full turn. The simulator, state history and retry use the actual input. The network also learns from the fractional steering of verified examples. Other skills retain their original action choices.
+On a fast, grounded approach within 650 units of a rolling ball, the calibrated policy estimates the time remaining and requests a heading that leads the ball up to the last decision before contact. It can apply a fraction of a full turn. The simulator, state history and retry use the actual input. The network also learns from the fractional steering of verified examples.
 
 The practice instructor projects the rolling ball's position, accounts for the car's current turn rate and releases the steering before impact. If the learner misses a maneuver and its initial prediction favored the opponent by at least 0.16 seconds, the instructor tests earlier boost on the learner's own line. If that fails, it tests a tighter turn before boosting. Only a verified pass may supply that example. The learner takes every assessment without instructor input or calibration updates. Heading is still measured before contact, and a touch fails if the car is still turning at 2.6 radians per second or faster.
 
@@ -153,6 +159,14 @@ Speed grades the approach immediately before the first impact. Norm must turn, a
 The final level checks shorter approaches at the same 2% speed tolerance as long runs. Outside corrective training, six of 24 practice starts revisit earlier sprints with fresh seeds and the current precision limits. The instructor tries a forward dodge first on short sprints. A verified sequence gives its jump and pitch inputs extra training weight around takeoff, release and recovery. These samples earn no additional credit. Exams always run the frozen learner independently.
 
 When an unfinished Speed checkpoint first loads with the revised race setup, the trainer rechecks the idle baseline and development set. The current level's old assessment history and pending qualification scores are cleared. Learned weights, optimizer, practice progress, completed certificates and the previous exam display are preserved.
+
+### Recovery
+
+Norm estimates whether the ball will cross his landing path from its current motion and the time remaining until the car descends to ball height. Successful practice demonstrations that meet every current requirement teach a small network when to use boost. They also calibrate pitch, yaw and roll against orientation and spin. Until the boost network has seen 240 qualifying flights and at least 32 examples each of boosting and coasting, the main policy chooses boost. Exams use the frozen policy and the current observations.
+
+The scorer measures airborne stability on the final free-flight tick before the first wheel reaches the floor. This separates airborne spin from the impulse as the suspension compresses. A roof strike or bounce between decisions still fails. Norm must actively right the car, land within the tilt limits, stay grounded for 0.13 seconds and drive out under control. The dashboard flags ball contact on a failed landing without assuming that contact caused the miss.
+
+Loading an unfinished Recovery checkpoint rechecks the current level under the revised scorer. The trainer retains the model, practice credit and completed certificates.
 
 ### Checking instructors
 

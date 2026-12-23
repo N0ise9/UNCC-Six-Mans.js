@@ -13,7 +13,7 @@ import neural_drills
 import neural_entries
 import neural_tactics
 from neural_examples import PROPOSALS
-from neural_features import CHANNELS, INPUTS, WIDTH, History, commands, labels, pass_role
+from neural_features import CHANNELS, INPUTS, WIDTH, History, commands, pass_role
 from neural_joint import FOLLOW_TICKS
 from neural_kickoff import kickoff_target
 from neural_play import ScriptedTeam
@@ -63,7 +63,7 @@ def _recover(frame, variant):
     car = frame.me
     if car.grounded:
         return Controls(throttle=1.)
-    if variant == 3:
+    if variant in (3, 4):
         # Avoid descending onto the ball. Predict the contact-height crossing
         # from currently observed motion; only accelerate after leveling out.
         # This is an instructor candidate, not an action override for Norm.
@@ -75,9 +75,11 @@ def _recover(frame, variant):
         gap = hypot(bx + vx*t - car.pos[0] - car.vel[0]*t,
                     by + vy*t - car.pos[1] - car.vel[1]*t)
         forward = (bx-car.pos[0])*cos(car.yaw) + (by-car.pos[1])*sin(car.yaw)
-        ready = abs(car.roll) < .35 and abs(car.pitch) < .30 and hypot(*car.angular[:2]) < 2.5
-        if ready and z > 200 and .16 < t < 1.6 and gap < 300 and forward > 0:
-            return replace(base, boost=True, pitch=max(base.pitch, 0.))
+        roll, pitch, spin, clearance, lift = ((.35, .30, 2.5, 300, 0.) if variant == 3
+                                               else (.7, .4, 4.5, 400, .25))
+        ready = abs(car.roll) < roll and abs(car.pitch) < pitch and hypot(*car.angular[:2]) < spin
+        if ready and z > 200 and .16 < t < 1.6 and gap < clearance and forward > 0:
+            return replace(base, boost=True, pitch=max(base.pitch, lift))
         return base
     if not variant:
         return precise_recover(car)
@@ -155,11 +157,10 @@ class _Proposal:
         return self.driver.drive(frame, "strike" if self.skill == "ground" else "challenge")
 
 
-def _proposal_labels(command, analog=()):
-    row = labels({key: getattr(command, key) for key in CHANNELS})
-    for axis in analog:
-        row[axis] = 1. + getattr(command, CHANNELS[axis])
-    return row
+def _proposal_labels(command):
+    """Encode exactly the controls the instructor proposed on every maneuver."""
+    return [*(1. + getattr(command, axis) for axis in CHANNELS[:5]),
+            command.jump, command.boost, command.handbrake]
 
 
 def _choices(values, count):
@@ -285,6 +286,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         from academy_execution import Execution
         evidence = Execution(skill)
     slots = tuple(range(0, 2*size, 2)) if passing else (0,)
+    sim.brake_slots = slots
     histories = [History(pass_role(passing.drill, i) if passing else skill) for i in slots]
     reset = [0] * len(slots)
     motion = [_Motion() for _ in slots]
@@ -324,10 +326,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             proposals = (teacher.command(tick, i, before[i]) for i in slots)
             if skill == "air_dribble" and variant % 2 and drill.task.count:
                 proposals = [neural_air.carry_follow(before[0])]
-            # Preserve established instructor trajectories. Fractional
-            # learner retries and verified examples are available on any skill.
-            axes = range(5) if skill == "recovery" else (1,) if skill == "car_control" else ()
-            choice = [_proposal_labels(c, axes) for c in proposals]
+            choice = [_proposal_labels(c) for c in proposals]
             actions[tick] = _choices(choice, len(slots))
         else:
             actions[tick] = yield states[tick]
@@ -346,7 +345,10 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         # Write learners last. Environmental scripts can never steer them.
         for row, slot in enumerate(slots):
             controls[slot] = commands(actions[tick, row])
-        goal = sim.step_neural(*controls)
+        if skill == "recovery":
+            goal = sim.step_neural(*controls, recovery=trial)
+        else:
+            goal = sim.step_neural(*controls)
         after = frames(tick + 1)
         if recording is not None:
             recording.add(after, controls[0])

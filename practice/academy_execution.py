@@ -93,13 +93,22 @@ def _core(check, skill, t, before, after, first, success):
     if skill == "recovery":
         check("Right the car in the air by at least 0.5 on the upright scale", t.adjusted,
               "Airborne pitch and roll corrections fell short")
-        check("Stabilize before landing with upright score > 0.92 and horizontal spin < 3 rad/s",
-              t.stable if t.landing is not None else None, "The car was still tilted, spinning or under poor control")
+        impact = " after ball contact" if t.contacted_ball else ""
+        roof = t.recovery_failure == "roof"
+        bounce = t.recovery_failure == "bounce"
+        check("Before the first wheel lands, be upright > 0.92 with horizontal spin < 3 rad/s "
+              "and total spin < 3.6 rad/s while coasting or countering roll",
+              False if roof else t.stable if t.landing is not None or bounce else None,
+              ("The car came down roof first" if roof else "Unstable tilt or spin before wheel contact") + impact)
         check("Land within 0.35 rad pitch and 0.4 rad roll",
               abs(car.pitch) <= .35 and abs(car.roll) <= .4 if t.landing == after.time - t.start.time else None,
-              "The wheels did not land level enough")
-        check("Stay grounded for 0.13 s and exit within 3 s above 350 uu/s and 70% of flat speed",
-              success if t.landing is not None else None, "The landing broke or the exit was too slow, tilted or sideways")
+              "The wheels did not land level enough" + impact)
+        settled = t.landing is not None and after.time - t.start.time - t.landing >= .13
+        check("Stay grounded continuously for 0.13 s",
+              False if bounce else True if settled else None, "The car bounced off the ground" + impact)
+        check("Exit within 3 s below 45 uu, pitch and roll under 0.2 rad and forward speed "
+              "above 350 uu/s and 70% of flat speed",
+              success if settled and not bounce else None, "The exit was late, slow, tilted or sideways" + impact)
         return
     if skill == "kickoff":
         check("Spend boost and either steer into the play or jump", t.accelerated and (t.adjusted or t.launched),

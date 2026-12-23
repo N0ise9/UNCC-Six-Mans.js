@@ -19,7 +19,7 @@ from academy_curriculum import (DRIVING, GROUND, completed, correcting, lesson, 
                                 practice_progress, readiness_due, record_readiness, remember_exam, tighten)
 from academy_drive import HOLD_TICKS, HZ, run_batch
 from academy_fields import DrivingFields
-from academy_model import NEUTRAL, TURN_CLEARANCE, Driver, controller, instructor, learn
+from academy_model import TURN_CLEARANCE, Driver, controller, instructor, learn
 from academy_rewards import driving_rewards, learning_values, preferred_actions, training_focus
 from academy_suite import roadmap
 from academy_workers import DEFAULT_WORKERS, MemoryPressure, require_capacity
@@ -144,7 +144,8 @@ def blind_driver():
     return BlindDriver()
 
 
-def course(seed, count, level, *, variant=0, practice=None, timing=None, standard=None, demos=None, fields=None):
+def course(seed, count, level, *, variant=0, practice=None, timing=None, standard=None, demos=None,
+           fields=None, native_brake=False):
     """Time the reference on these exact spawns before the learner drives.
 
     A reference miss never discards the scenario or earns a free pass. Keep
@@ -160,7 +161,7 @@ def course(seed, count, level, *, variant=0, practice=None, timing=None, standar
     if fields is not None:
         options["fields"] = fields
         options["practice"] = practice is not None
-    demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2))
+    demo = controller(partial(instructor, aim=spec.aim, precision=spec.radius <= 2), native_brake=native_brake)
     collect = allowance is not None and practice is not None and demos is not None
     reference = run_batch(seed, count, demo, **options, deadlines=np.full(count, 12.), collect=collect)
     if collect:
@@ -254,7 +255,8 @@ def explore(policy, count, seed):
 def examine_course(seed, count, level, variant, drive, standard=None, *, retired=None, fields=None):
     timing = {}
     spec = standard or DRIVING[level - 1]
-    options = course(seed, count, level, variant=variant, timing=timing, standard=spec, fields=fields)
+    options = course(seed, count, level, variant=variant, timing=timing, standard=spec, fields=fields,
+                     native_brake=getattr(drive, "native_brake", False))
     run = run_batch(seed, count, drive, collect=retired is not None, **options)
     result = score(run)
     result.update(timing)
@@ -316,7 +318,6 @@ class Academy:
         # a smaller step size with a fresh optimizer for the expanded model.
         expanded = Driver(precision=True).cuda()
         expanded.net.load_state_dict(self.model.net.state_dict())
-        expanded.neutral.fill_(.08)
         self.model = expanded
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=PRECISION_LR, fused=True)
 
@@ -374,8 +375,9 @@ class Academy:
                         row.update(radius=old.radius, maxSpeed=old.max_speed)
                     self.report["curriculum"] = lesson(self.level + 1, stage["cleared"])
                     self.begin_level()
-            elif ("proficiency" not in self.report.get("current", {}) or
+            elif (self.model._version == 1 or "proficiency" not in self.report.get("current", {}) or
                   self.level == len(DRIVING) and "holdRestarts" not in self.report["current"]):
+                self.model.resume_practice()
                 self.regrade()
         self.report["gpu"] = torch.cuda.get_device_name()
         self.report.pop("throughput", None)
@@ -399,6 +401,7 @@ class Academy:
                 raise RuntimeError("The saved best driver does not match this training run")
             model = Driver(precision=self.model.pedals is not None)
             model.load_state_dict(saved["model"])
+            model.resume_practice()
             r["best"] = score(self.develop(controller(model.eval())))
         else:
             r["best"] = None
@@ -416,6 +419,7 @@ class Academy:
         return self.development(policy)
 
     def begin_level(self):
+        self.model.resume_practice()
         self.development = None
         self.next_course = None
         r = self.report
@@ -508,8 +512,6 @@ class Academy:
         started = time.perf_counter()
         r = self.report
         generation = r["generation"] + 1
-        if self.model.pedals is None:
-            self.model.neutral.fill_(.20 if self.standard.max_speed < 20 else NEUTRAL)
         stage = r["curriculum"]
         planned, self.next_course = self.next_course, None
         # An exam between planning and use can start or finish correction.

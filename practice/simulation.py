@@ -13,6 +13,29 @@ from arena import Car, Controls, Frame
 from scenes import valid_scene
 
 
+def brake_ticks(pedal, forward, remainder=0.):
+    """Opposing throttle is a full brake in RocketSim. Pulse it at 120 Hz.
+
+    Carry sub-tick requests across consecutive braking decisions. At or
+    below 25 uu/s RocketSim already applies proportional thrust, even if
+    the pedal still opposes the last little bit of forward motion.
+    """
+    if abs(forward) <= 25 or pedal*forward >= 0 or abs(pedal) >= 1:
+        return 8, 0.
+    requested = 8*abs(pedal) + remainder
+    ticks = min(8, max(0, int(requested + .5)))
+    return ticks, requested-ticks
+
+
+def release_brake(car, inputs):
+    state = car.get_state()
+    nose, velocity = state.rot_mat.forward, state.vel
+    forward = velocity.x*nose.x + velocity.y*nose.y + velocity.z*nose.z
+    if state.is_on_ground and forward * inputs.throttle < 0:
+        inputs.throttle = 0.
+        car.set_controls(inputs)
+
+
 @cache
 def _init_field():
     """RocketSim supplies the floor, side planes and ceiling.
@@ -231,6 +254,8 @@ class Simulation:
         self._cars = [self._arena.add_car(team) for team in teams]
 
     def _begin(self, kickoff):
+        self.brake_slots = ()
+        self._brake_remainder = {}
         self._pad_tick = None
         self._pad_layout = None
         self._arena.reset_kickoff(self._random.randrange(2**31))
@@ -383,13 +408,41 @@ class Simulation:
         self._observe()
         return any(self._frames[0].scores)
 
-    def step_neural(self, *controls: Controls) -> bool:
-        """Hold one decision for four 60 Hz steps, or through the first goal."""
+    def step_neural(self, *controls: Controls, recovery=None) -> bool:
+        """Hold one decision for four 60 Hz steps, or through the first goal.
+
+        Academy Recovery can inspect slot zero's landing at the native 120 Hz
+        without changing when controls, ball contacts or observations update.
+        """
         self._apply(controls)
         arena = self._arena
         touches = [False] * len(self._cars)
+        releases = {}
+        for slot in self.brake_slots:
+            car, action = self.frame(slot).me, controls[slot]
+            if not car.grounded or action.boost or action.jump or action.handbrake:
+                self._brake_remainder.pop(slot, None)
+                continue
+            forward = ((car.vel[0]*cos(car.yaw) + car.vel[1]*sin(car.yaw))*cos(car.pitch)
+                       + car.vel[2]*sin(car.pitch))
+            ticks, carry = brake_ticks(action.throttle, forward, self._brake_remainder.get(slot, 0.))
+            self._brake_remainder[slot] = carry
+            if ticks < 8:
+                releases.setdefault(ticks, []).append(slot)
         for step in range(4):
-            arena.step(2)
+            if recovery is None and not releases:
+                arena.step(2)
+            else:
+                for tick in (step*2, step*2 + 1):
+                    for slot in releases.get(tick, ()):
+                        # If we already stopped, the pedal now requests
+                        # proportional reverse or forward acceleration.
+                        release_brake(self._cars[slot], self._inputs[slot])
+                    arena.step(1)
+                    if recovery is not None:
+                        learner = self._cars[0]
+                        state = learner.get_state()
+                        recovery.recovery_tick(_observe(learner, state), controls[0], any(state.wheels_with_contact))
             if step == 3 or arena.blue_score != self._scores[0] or arena.orange_score != self._scores[1]:
                 break
             # Keep the same contact boundaries as step(). An early hit can

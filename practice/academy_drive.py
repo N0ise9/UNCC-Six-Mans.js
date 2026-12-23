@@ -7,7 +7,7 @@ from typing import Callable
 import numpy as np
 
 from academy_rewards import proficiency
-from simulation import _init_field, rs
+from simulation import _init_field, brake_ticks, release_brake, rs
 
 
 HZ = 15
@@ -127,6 +127,7 @@ class _Attempt:
     def open(self, config):
         x, y, yaw, forward, lateral, spin = self.spawn
         self.hold_breaks = 0
+        self.brake_remainder = 0.
         self.arena = rs.Arena(rs.GameMode.SOCCAR, config=config)
         self.arena.set_car_ball_collision(False)
         self.arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 4700, rs.RLConst.BALL_REST_Z)))
@@ -181,16 +182,23 @@ class _Attempt:
                 and hypot(self.target[0] - x, self.target[1] - y) <= self.radius
                 and (hypot(*state.vel.as_tuple()) if speed is None else speed) <= self.max_speed)
 
-    def verify_hold(self):
+    def verify_hold(self, release=TICKS):
         # Between decisions even one invalid tick breaks the continuous hold.
         for tick in range(TICKS):
+            if tick == release:
+                release_brake(self.car, self.controls)
             self.arena.step(1)
             state = self.car.get_state()
             speed = hypot(*state.vel.as_tuple())
             if not self.qualifies(state, speed):
                 self.hold_breaks += 1
                 self.hold = None
-                if tick + 1 < TICKS:
+                if tick < release < TICKS:
+                    if release > tick + 1:
+                        self.arena.step(release - tick - 1)
+                    release_brake(self.car, self.controls)
+                    self.arena.step(TICKS - release)
+                elif tick + 1 < TICKS:
                     self.arena.step(TICKS - tick - 1)
                 return
             self.hold_speed += speed
@@ -312,6 +320,9 @@ def simulate(attempts, sample, policy, collect):
     _init_field()
     groups = {name: [0, 0] for name in BANDS}
     count = len(attempts)
+    # Only direct playback of pre-pulse Driving uses the original actuator.
+    # Mechanics have their own policy and always accept fractional braking.
+    native_brake = getattr(policy, "native_brake", False)
     radius, max_speed = attempts[0].radius, attempts[0].max_speed
     config = rs.ArenaConfig(use_custom_broadphase=False)
     for run in attempts:
@@ -344,12 +355,21 @@ def simulate(attempts, sample, policy, collect):
             run = attempts[i]
             run.controls.throttle, run.controls.steer = actions[i]
             run.car.set_controls(run.controls)
+            ticks = TICKS
+            if not native_brake:
+                ticks, run.brake_remainder = brake_ticks(actions[i][0], observation[i, 2], run.brake_remainder)
             if run.hold is None:
                 # RocketSim 2.2.1 multi_step retains a reference to every
                 # arena on every call. The fields already run in parallel.
-                run.arena.step(TICKS)
+                if ticks:
+                    run.arena.step(ticks)
+                if ticks < TICKS:
+                    release_brake(run.car, run.controls)
+                    run.arena.step(TICKS - ticks)
             else:
-                run.verify_hold()
+                run.verify_hold(ticks)
+            # The trace shows the requested pedal, including fractional brakes.
+            run.controls.throttle = actions[i][0]
         continuing = []
         for i in active:
             run = attempts[i]

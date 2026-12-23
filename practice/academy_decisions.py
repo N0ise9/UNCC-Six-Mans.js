@@ -4,6 +4,8 @@ from random import Random
 import numpy as np
 import torch
 
+from academy_steering import analog_axes
+
 
 def perturb(choices, states, rng):
     row = rng.randrange(len(choices))
@@ -35,21 +37,25 @@ def predict(actor, states, sizes):
         cpu = actor
     if not np.isfinite(logits).all():
         raise ValueError("Non-finite mechanics policy prediction")
+    if len(sizes) != 1 or cpu is not actor:
+        top = np.sort(logits, axis=2)
+        near = (top[:, :, 2] - top[:, :, 1] <= .002).any(axis=1)
+        if near.any():
+            offset = 0
+            for size in sizes:
+                end = offset + size
+                if near[offset:end].any():
+                    logits[offset:end] = cpu(torch.from_numpy(states[offset:end])).numpy()
+                offset = end
     choices = logits.argmax(axis=2)
-    if len(sizes) == 1 and cpu is actor:
-        return cpu.steering.apply_to(states, choices, logits) if hasattr(cpu, "steering") else choices
-    top = np.sort(logits, axis=2)
-    near = (top[:, :, 2] - top[:, :, 1] <= .002).any(axis=1)
-    if near.any():
-        offset = 0
-        for size in sizes:
-            end = offset + size
-            if near[offset:end].any():
-                checked = cpu(torch.from_numpy(states[offset:end])).numpy()
-                logits[offset:end] = checked
-                choices[offset:end] = checked.argmax(-1)
-            offset = end
-    return cpu.steering.apply_to(states, choices, logits) if hasattr(cpu, "steering") else choices
+    choices[:, 5:] = logits[:, 5:, :2].argmax(axis=2)
+    if hasattr(cpu, "steering"):
+        choices = cpu.steering.apply_to(states, choices, logits)
+    else:
+        choices = analog_axes(choices, logits)
+    if hasattr(cpu, "landing"):
+        choices = cpu.landing.apply_to(states, choices)
+    return choices
 
 
 class Decisions:
@@ -61,7 +67,6 @@ class Decisions:
         self.originals = originals
         self.tick = 0
         if originals is not None:
-            self.dtype = np.float32 if any(r["actions"].dtype.kind == "f" for r in originals) else np.int64
             self.rng = [Random(f"retry/{case[2]}") for case in args]
             self.change = [rng.randrange(len(row["actions"]) // size)
                            for rng, row, size in zip(self.rng, originals, self.roles, strict=True)]
@@ -70,7 +75,8 @@ class Decisions:
         sizes = [self.roles[i] for i in indices]
         if self.originals is None:
             return predict(self.actor, states, sizes)
-        choices = np.empty((len(states), 8), dtype=self.dtype)
+        # A new prediction can be fractional even after a discrete prefix.
+        choices = np.empty((len(states), 8), dtype=np.float32)
         pending, spans = [], []
         offset = 0
         for i, size in zip(indices, sizes):

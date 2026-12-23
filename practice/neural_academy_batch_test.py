@@ -10,6 +10,7 @@ from academy_decisions import Decisions, predict
 from academy_episode import episode, episodes_batch
 from academy_feedback import measures
 from academy_mechanics import controls
+from academy_replay import Recording, frames
 from academy_suite import curriculum
 from arena import Controls
 from neural_features import INPUTS, V3_WIDTH
@@ -25,23 +26,35 @@ class BatchTests(TestCase):
             else:
                 self.assertEqual(actual[key], expected[key], key)
 
-    def test_analog_steering_reaches_simulation_history_and_demonstration_replay(self):
-        args = ("car_control", 1, 42, .3)
-        applied = []
+    def test_every_instructor_axis_reaches_simulation_history_and_replay(self):
+        command = Controls(throttle=.75, steer=-.375, pitch=.125, yaw=.5, roll=-.625, boost=True)
+        axes = np.array([.75, -.375, .125, .5, -.625], dtype=np.float32)
         step = Simulation.step_neural
-        def capture(sim, *commands):
-            applied.append(commands[0].steer)
-            return step(sim, *commands)
-        with patch.object(Simulation, "step_neural", capture), patch(
-                "academy_episode._Proposal.command", return_value=Controls(throttle=1., steer=.25)):
-            demo = episode(*args)
-        self.assertGreater(len(applied), 2)
-        self.assertEqual(demo["actions"].dtype, np.float32)
-        np.testing.assert_array_equal(applied, [.25]*len(applied))
-        np.testing.assert_array_equal(demo["actions"][:, 1], [1.25]*len(applied))
-        np.testing.assert_array_equal(demo["states"][1:, V3_WIDTH+1], applied[:-1])
-        replay = iter(demo["actions"])
-        self.assert_same(episode(*args, lambda _: [next(replay)]), demo)
+        for skill in ("car_control", "speed", "aerial", "recovery", "joint_pass"):
+            with self.subTest(skill=skill):
+                roles = 2 if skill == "joint_pass" else 1
+                args = (skill, roles, 42, .3)
+                applied = []
+                def capture(sim, *commands, **options):
+                    applied.extend(commands[::2])
+                    return step(sim, *commands, **options)
+                with patch.object(Simulation, "step_neural", capture), patch(
+                        "academy_episode._Proposal.command", return_value=command):
+                    demo = episode(*args)
+                self.assertGreater(len(applied), 2*roles)
+                self.assertEqual(applied, [command]*len(applied))
+                self.assertEqual(demo["actions"].dtype, np.float32)
+                np.testing.assert_array_equal(demo["actions"][:, :5], np.tile(axes+1, (len(applied), 1)))
+                np.testing.assert_array_equal(demo["states"][roles:, V3_WIDTH:V3_WIDTH+5],
+                                              np.tile(axes, (len(applied)-roles, 1)))
+                replay = iter(demo["actions"].reshape(-1, roles, 8))
+                recording = Recording(roles)
+                with patch("academy_episode._Proposal", side_effect=AssertionError("Instructor interference")):
+                    repeated, = episodes_batch([args], lambda *_: next(replay), recordings={0: recording})
+                self.assert_same(repeated, demo)
+                expected = [*axes, 0, 1, 0]
+                self.assertEqual([frame[-1] for frame in frames(recording.finished())[1:]],
+                                 [expected]*(len(applied)//roles))
 
     def test_mixed_batch_preserves_all_five_axes_for_every_learning_car(self):
         args = [("joint_pass", 2, 9, .2), ("car_control", 1, 7, .1), ("speed", 1, 6, .4)]

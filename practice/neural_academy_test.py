@@ -347,6 +347,7 @@ class DrivingTests(unittest.TestCase):
     def test_final_calibration_cannot_trade_passes_or_clean_holds_for_higher_value(self):
         trainer = academy.Academy(Path("."))
         trainer.model = Driver(precision=True)
+        trainer.model.neutral.fill_(.08)  # legacy calibration
         stage = trainer.report["curriculum"] = lesson(len(DRIVING))
         tighten(stage, stage["needed"])
         n = 12
@@ -406,6 +407,7 @@ class DrivingTests(unittest.TestCase):
 
     def test_neutral_pedal_calibration_is_reproduced_on_reload(self):
         policy = Driver()
+        policy.neutral.fill_(.09)  # legacy calibration
         with torch.no_grad():
             policy.net[-1].weight.zero_()
             policy.net[-1].bias.copy_(torch.tensor([.04, .45]))
@@ -414,6 +416,15 @@ class DrivingTests(unittest.TestCase):
         states = torch.ones(1, 5)
         self.assertTrue(torch.allclose(policy(states), torch.tensor([[.04, .45]])))
         self.assertTrue(torch.allclose(saved(states), torch.tensor([[0., .45]])))
+
+    def test_new_drivers_keep_small_forward_and_reverse_inputs(self):
+        for precision in (True, False):
+            policy = Driver(precision=precision).eval()
+            with torch.no_grad():
+                policy.net[-1].weight.zero_()
+                for pedal in (-.025, .025):
+                    policy.net[-1].bias.copy_(torch.tensor([pedal, -.025]))
+                    torch.testing.assert_close(policy(torch.ones(1, 5)), torch.tensor([[pedal, -.025]]))
 
     def test_entry_requires_accuracy_speed_and_every_heading(self):
         self.assertTrue(academy.ready(mark(90, 95, 100, seconds=4.4, miss=100), mark()))
