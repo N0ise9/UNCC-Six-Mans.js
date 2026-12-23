@@ -13,7 +13,7 @@ def perturb(choices, states, rng):
     if states[row, 34] > 0:
         axes.append(6)
     channel = rng.choice(axes)
-    if channel == 1 and choices.dtype.kind == "f" and rng.random() < .5:
+    if channel < 5 and choices.dtype.kind == "f" and rng.random() < .5:
         value = choices[row, channel]
         options = [value + delta for delta in (-.5, -.25, .25, .5) if 0. <= value + delta <= 2.]
         choices[row, channel] = rng.choice(options)

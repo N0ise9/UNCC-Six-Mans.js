@@ -206,7 +206,35 @@ class SteeringTests(unittest.TestCase):
             with patch.object(Instruction, "_retry_slide", side_effect=AssertionError("Unexpected retry")):
                 guide.for_attempt(args, clean["actions"], clean)
 
-    def test_fractional_steering_target_and_mask_are_preserved_in_loss(self):
+    def test_verified_air_axis_inputs_can_be_selected_independently(self):
+        player = Player(Driver(precision=True))
+        x = np.zeros((8, INPUTS), np.float32)
+        x[:, OBJECTIVES["recovery"]] = 1
+        actions = np.tile([1.25, 1., .75, 1.5, 1.25, 0, 0, 0], (8, 1)).astype(np.float32)
+        logits = np.tile([[[0., 3., 1.9]]*8], (8, 1, 1)).astype(np.float32)
+        choices = logits.argmax(axis=2)
+        player.steering.observe_examples([(dict(states=x, actions=actions, success=True), 1.)])
+        out = player.steering.apply_to(x, choices, logits)
+        self.assertTrue(np.all((out[:, [0, 2, 3, 4]] > 1) & (out[:, [0, 2, 3, 4]] < 2)))
+        np.testing.assert_array_equal(out[:, [1, 5, 6, 7]], choices[:, [1, 5, 6, 7]])
+        x[:, OBJECTIVES["recovery"]] = 0
+        x[:, OBJECTIVES["speed"]] = 1
+        np.testing.assert_array_equal(player.steering.apply_to(x, choices, logits), choices)
+
+    def test_recovery_instructor_preserves_real_fractional_air_commands(self):
+        from academy_episode import _Proposal
+        from arena import Controls
+        with patch.object(_Proposal, "command", return_value=Controls(throttle=.75, pitch=.25, yaw=-.5, roll=.625)):
+            row = episode("recovery", 1, 9, .15)
+        np.testing.assert_array_equal(row["actions"][:, [0, 2, 3, 4]],
+            np.tile([1.75, 1.25, .5, 1.625], (len(row["actions"]), 1)))
+        replay = iter(row["actions"])
+        repeat = episode("recovery", 1, 9, .15, lambda _: [next(replay)])
+        np.testing.assert_array_equal(row["actions"], repeat["actions"])
+        self.assertEqual(row["success"], repeat["success"])
+        self.assertEqual(row["error"], repeat["error"])
+
+    def test_fractional_target_and_mask_are_preserved_for_all_axes(self):
         class Policy(torch.nn.Module):
             def __init__(self):
                 super().__init__()
@@ -216,10 +244,11 @@ class SteeringTests(unittest.TestCase):
             def forward(self, states):
                 return self.net(states).view(-1, 8, 3)
 
-        model = Policy()
-        hint = dict(states=np.ones((1, 1), np.float32), actions=np.full((1, 8), -100, np.float32))
-        hint["actions"][0, 1] = 1.25
-        learn(model, torch.optim.SGD(model.parameters(), lr=.1), [(hint, 1.)], 9, 1)
-        weights = model.net.weight.detach().view(8, 3)
-        self.assertEqual(torch.where(weights.any(1))[0].tolist(), [1])
-        torch.testing.assert_close(weights[1], .1*(torch.tensor([0., .75, .25])-1/3))
+        for axis in range(5):
+            model = Policy()
+            hint = dict(states=np.ones((1, 1), np.float32), actions=np.full((1, 8), -100, np.float32))
+            hint["actions"][0, axis] = 1.25
+            learn(model, torch.optim.SGD(model.parameters(), lr=.1), [(hint, 1.)], 9, 1)
+            weights = model.net.weight.detach().view(8, 3)
+            self.assertEqual(torch.where(weights.any(1))[0].tolist(), [axis])
+            torch.testing.assert_close(weights[axis], .1*(torch.tensor([0., .75, .25])-1/3))

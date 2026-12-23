@@ -69,6 +69,9 @@ class Steering(nn.Module):
         # Each objective learns its own use of the fractional wheel. Old
         # certificates retain their exact policy until verified evidence exists.
         self.register_buffer("analog_examples", torch.zeros(len(OBJECTIVE_KEYS), dtype=torch.int64))
+        # Backward compatible steering evidence plus independent evidence for
+        # all other analog axes, so a new lesson never erases prior mastery.
+        self.register_buffer("axis_examples", torch.zeros(len(OBJECTIVE_KEYS), 5, dtype=torch.int64))
 
     def fit(self, trials):
         pairs = [r for r in trials if len(r["states"]) >= 2]
@@ -93,52 +96,62 @@ class Steering(nn.Module):
             self.weights.copy_(torch.from_numpy(fit))
 
     def observe_examples(self, examples):
-        """Enable learned interpolation only from verified fractional trajectories."""
+        """Enable interpolation only from verified fractional trajectories."""
+        indices = np.array(OBJECTIVE_KEYS)
+        counts = np.zeros((len(OBJECTIVE_KEYS), 5), np.int64)
         for row, _ in examples:
             if not row.get("success"):
                 continue
-            wheel = row["actions"][:, 1]
-            mask = (wheel >= 0) & (wheel <= 2) & (wheel != np.floor(wheel))
-            if not mask.any():
+            actions = row["actions"]
+            analog = actions[:, :5]
+            fractional = (analog >= 0) & (analog <= 2) & (analog != np.floor(analog))
+            if not fractional.any():
                 continue
-            observations = row["states"][mask]
-            # The existing inverse controller already produces fractional
-            # labels on its straight intercept. Do not let those labels enable
-            # the separate generic blend on unverified turns elsewhere.
-            _, usable = _features(observations)
-            straight = (((observations[:, FAMILY] > 0) & (observations[:, TASK] > 0)) |
-                        ((observations[:, SLIDE_FAMILY] > 0) & (observations[:, SLIDE_TASK] > 0)))
-            calibration = straight & usable & (row["actions"][mask, 5] == 0) & (row["actions"][mask, 7] == 0)
-            observations = observations[~calibration]
+            observations = row["states"]
+            # The inverse controller already supplies fine steering on a
+            # straight intercept. Don't let those labels enable a generic
+            # blend on unverified turns elsewhere.
+            if fractional[:, 1].any():
+                ids = np.flatnonzero(fractional[:, 1])
+                selected = observations[ids]
+                _, usable = _features(selected)
+                straight = (((selected[:, FAMILY] > 0) & (selected[:, TASK] > 0)) |
+                            ((selected[:, SLIDE_FAMILY] > 0) & (selected[:, SLIDE_TASK] > 0)))
+                calibration = straight & usable & (actions[ids, 5] == 0) & (actions[ids, 7] == 0)
+                fractional[ids[calibration], 1] = False
+            mask = fractional.any(axis=1)
+            observations = observations[mask]
             if len(observations):
-                indices = np.array(OBJECTIVE_KEYS)
-                counts = ((observations[:, indices[:, 0]] > 0) &
-                          (observations[:, indices[:, 1]] > 0)).sum(axis=0)
-                self.analog_examples.add_(torch.as_tensor(counts, device=self.analog_examples.device))
+                objective = ((observations[:, indices[:, 0]] > 0) &
+                             (observations[:, indices[:, 1]] > 0))
+                counts += objective.astype(np.int64).T @ fractional[mask].astype(np.int64)
+        self.analog_examples.add_(torch.as_tensor(counts[:, 1], device=self.analog_examples.device))
+        counts[:, 1] = 0
+        self.axis_examples.add_(torch.as_tensor(counts, device=self.axis_examples.device))
 
     def apply_to(self, states, choices, logits=None):
-        # A learned soft label is a weighted mixture of adjacent controls, not
-        # uncertainty between opposite turns. Preserve decisive full steering.
+        # Soft labels are mixtures of adjacent inputs, not uncertainty
+        # between opposite directions. Keep decisive full input available.
         if logits is not None:
-            evidence = self.analog_examples.cpu().numpy()
-            active = np.zeros(len(states), bool)
-            for i, (family, task) in enumerate(OBJECTIVE_KEYS):
-                if evidence[i] >= 8:
-                    active |= (states[:, family] > 0) & (states[:, task] > 0)
-            if active.any():
-                wheel = logits[:, 1] - logits[:, 1].max(axis=1, keepdims=True)
-                prob = np.exp(wheel)
-                prob /= prob.sum(axis=1, keepdims=True)
-                # Only blend adjacent wheel and neutral instructions. Never
-                # average conflicting full turns or dilute a decisive command.
-                left = prob[:, 0] >= prob[:, 2]
-                side = np.where(left, prob[:, 0], prob[:, 2])
-                opposite = np.where(left, prob[:, 2], prob[:, 0])
-                total = side + prob[:, 1]
-                mask = active & (opposite < .08) & (side > .08) & (prob[:, 1] > .08)
-                if mask.any():
-                    choices = choices.astype(np.float32)
-                    choices[mask, 1] = 1 + np.where(left, -side/total, side/total)[mask]
+            evidence = self.axis_examples.cpu().numpy().copy()
+            evidence[:, 1] = self.analog_examples.cpu().numpy()
+            if (evidence >= 8).any():
+                indices = np.array(OBJECTIVE_KEYS)
+                objective = ((states[:, indices[:, 0]] > 0) &
+                             (states[:, indices[:, 1]] > 0))
+                active = (objective.astype(np.int64) @ (evidence >= 8).astype(np.int64)) > 0
+                if active.any():
+                    values = logits[:, :5] - logits[:, :5].max(axis=2, keepdims=True)
+                    prob = np.exp(values)
+                    prob /= prob.sum(axis=2, keepdims=True)
+                    left = prob[:, :, 0] >= prob[:, :, 2]
+                    side = np.where(left, prob[:, :, 0], prob[:, :, 2])
+                    opposite = np.where(left, prob[:, :, 2], prob[:, :, 0])
+                    total = side + prob[:, :, 1]
+                    mask = active & (opposite < .08) & (side > .08) & (prob[:, :, 1] > .08)
+                    if mask.any():
+                        choices = choices.astype(np.float32)
+                        choices[:, :5][mask] = 1 + np.where(left, -side/total, side/total)[mask]
         # Apply learned straight-line intercept calibration only to appropriate
         # tasks after grip returns, not to arbitrary aim/air/rotation objectives.
         selected = (((states[:, FAMILY] > 0) & (states[:, TASK] > 0)) |

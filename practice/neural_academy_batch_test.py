@@ -43,24 +43,24 @@ class BatchTests(TestCase):
         replay = iter(demo["actions"])
         self.assert_same(episode(*args, lambda _: [next(replay)]), demo)
 
-    def test_mixed_batch_preserves_fractional_wheel_for_every_learning_car(self):
+    def test_mixed_batch_preserves_all_five_axes_for_every_learning_car(self):
         args = [("joint_pass", 2, 9, .2), ("car_control", 1, 7, .1), ("speed", 1, 6, .4)]
         def actions(states, indices):
-            return np.tile(np.array([2, .625, 1, 1, 1, 0, 0, 0], np.float32), (len(states), 1))
+            return np.tile(np.array([1.75, .625, .25, 1.5, 1.125, 0, 0, 0], np.float32), (len(states), 1))
         rows = episodes_batch(args, actions)
         for i, row in enumerate(rows):
             self.assertEqual(row["actions"].dtype, np.float32)
-            self.assertTrue((row["actions"][:, 1] == .625).all())
+            np.testing.assert_array_equal(row["actions"][:, :5], np.tile([1.75, .625, .25, 1.5, 1.125], (len(row["actions"]), 1)))
             self.assert_same(row, episode(*args[i], lambda x: actions(x, [i])))
         for slot in (0, 1, 3):
             invalid = np.ones((4, 8), np.float32)
-            invalid[slot, 0] = .5
+            invalid[slot, 5] = .5
             with self.subTest(slot=slot), self.assertRaises(ValueError):
                 episodes_batch(args, lambda *_: invalid)
 
-    def test_reject_fractional_other_controls_and_invalid_steering(self):
-        bad = [(i, .25) for i in range(8) if i != 1]
-        bad.extend((1, value) for value in (-.001, 2.001, np.nan, np.inf, -np.inf))
+    def test_reject_fractional_buttons_and_invalid_analog_controls(self):
+        bad = [(i, .25) for i in range(5, 8)]
+        bad.extend((i, value) for i in range(5) for value in (-.001, 2.001, np.nan, np.inf, -np.inf))
         for channel, value in bad:
             invalid = np.ones((1, 8), np.float32)
             invalid[0, channel] = value

@@ -36,7 +36,7 @@ CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
                     "powerslide": ("powerslideCourse", 3)}
-STEERING_REVISION = 1
+STEERING_REVISION = 2
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
 MINIBATCH = 1024
@@ -131,7 +131,7 @@ def _edit(row, rng, roles, attempt):
         if x[34] > 0:
             axes.append(6)
         axis = rng.choice(axes)
-    if axis == 1 and actions.dtype.kind == "f":
+    if axis < 5 and actions.dtype.kind == "f":
         value = actions[index, axis]
         options = [v for v in (0., .25, .5, .75, 1., 1.25, 1.5, 1.75, 2.) if v != value]
         actions[index, axis] = rng.choice(options)
@@ -415,15 +415,15 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
     device = next(model.net.parameters()).device
     x = torch.as_tensor(np.concatenate([row["states"] for row, _ in examples]), device=device)
     y = torch.as_tensor(np.concatenate([row["actions"] for row, _ in examples]), device=device)
-    steering = None
+    analog = None
     if y.is_floating_point():
-        # Preserve fractional steering during imitation. A quarter turn is
-        # 75% straight and 25% wheel, with the same mean as the input used.
-        wheel = (y[:, 1] - 1).clamp(-1, 1)
-        steering = torch.stack(((-wheel).relu(), 1 - wheel.abs(), wheel.relu()), dim=1)
-        steering = steering * (y[:, 1:2] != -100)
+        # Adjacent soft labels preserve every analog axis' actual magnitude.
+        # Keep untested controls masked out of single-decision corrections.
+        axes = (y[:, :5] - 1).clamp(-1, 1)
+        analog = torch.stack(((-axes).relu(), 1 - axes.abs(), axes.relu()), dim=-1)
+        analog = analog * (y[:, :5, None] != -100)
         y = y.round().long()
-        y[:, 1] = -100
+        y[:, :5] = -100
     weight = np.concatenate([np.full(len(row["states"]), gain / len(row["states"]), np.float64)
                              for row, gain in examples])
     # Sample the exact normalized distribution without repeatedly copying
@@ -439,10 +439,10 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
         losses = F.cross_entropy(logits.flatten(0, 1), targets.flatten(), reduction="none")
         total = losses.view_as(targets).sum(1)
         count = (targets != -100).sum(1)
-        if steering is not None:
-            labels = steering[ids]
-            total = total + F.cross_entropy(logits[:, 1], labels, reduction="none")
-            count = count + labels.sum(1)
+        if analog is not None:
+            targets_analog = analog[ids]
+            total = total - (targets_analog * F.log_softmax(logits[:, :5], dim=-1)).sum((1, 2))
+            count = count + targets_analog.sum((1, 2))
         loss = (total / count.clamp_min(1)).mean()
         optimizer.zero_grad(set_to_none=True)
         loss.backward()

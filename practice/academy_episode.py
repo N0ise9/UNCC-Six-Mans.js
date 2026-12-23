@@ -7,7 +7,7 @@ import numpy as np
 
 from academy_metrics import Precision
 from arena import Controls
-from controller import Controller
+from controller import Controller, _recover as precise_recover
 import neural_air
 import neural_drills
 import neural_entries
@@ -59,21 +59,27 @@ def _intercept(frame, defense, variant):
 
 
 def _recover(frame, variant):
-    """Level the wheels, then settle the yaw along the landing momentum."""
+    """Maintain actual analog damping; settle the car along landing momentum."""
     car = frame.me
     if car.grounded:
         return Controls(throttle=1.)
+    if not variant:
+        return precise_recover(car)
     c, s = cos(car.yaw), sin(car.yaw)
     wx, wy, wz = car.angular
-    slip = remainder(atan2(car.vel[1], car.vel[0]) - car.yaw, tau)
+    slip = remainder(atan2(car.vel[1], car.vel[0]) - car.yaw, tau) if hypot(*car.vel[:2]) > 250 else 0.
     pitch_rate = wx*s - wy*c
     roll_rate = -(wx*c + wy*s) * cos(car.pitch) - wz*sin(car.pitch)
-    horizon = (.15, .2, .11)[(variant-1) % 3]
-    def axis(error):
-        return int(error > .08) - int(error < -.08)
-    return Controls(throttle=1., pitch=axis(-car.pitch - horizon*pitch_rate),
-                    roll=axis(-car.roll - horizon*roll_rate),
-                    yaw=axis(slip - .2*wz) if abs(car.roll) < 1. else 0)
+    pk, pd, rk, rd, yk, yd = ((3.4, .8, 3., .55, 2.3, .7),
+                              (4., .85, 3.6, .60, 2.8, .85))[(variant-1) % 2]
+    def clip(value):
+        return max(-1., min(1., value))
+    roll = clip(-rk*car.roll - rd*roll_rate)
+    # Avoid driving away from level after the actual angular velocity settled.
+    if abs(car.roll) < .08 and abs(roll_rate) < .8:
+        roll = 0.
+    return Controls(throttle=1., pitch=clip(-pk*car.pitch-pd*pitch_rate),
+                    roll=roll, yaw=clip(yk*slip-yd*wz))
 
 
 class _Proposal:
@@ -128,29 +134,27 @@ class _Proposal:
             return kickoff_target(frame, self.initial, frame.time + shift/15) or Controls()
         if self.variant and self.skill in ("ground", "defense"):
             return _intercept(frame, self.skill == "defense", self.variant)
-        if self.variant and self.skill == "recovery":
+        if self.skill == "recovery":
             return _recover(frame, self.variant)
         return self.driver.drive(frame, "strike" if self.skill == "ground" else "challenge")
 
 
-def _proposal_labels(command, analog):
+def _proposal_labels(command, analog=()):
     row = labels({key: getattr(command, key) for key in CHANNELS})
-    if analog:
-        row[1] = 1. + command.steer
+    for axis in analog:
+        row[axis] = 1. + getattr(command, CHANNELS[axis])
     return row
 
 
 def _choices(values, count):
-    """Every mechanic may choose fractional steering; other controls stay discrete."""
+    """All five controller axes support fractions; jump, boost and handbrake are buttons."""
     a = np.asarray(values)
     if (a.shape != (count, len(CHANNELS)) or a.dtype.kind not in "iuf"
             or not np.isfinite(a).all() or (a < 0).any()
             or (a[:, :5] > 2).any() or (a[:, 5:] > 1).any()):
         raise ValueError("Expected eight valid action indices per learning car")
-    fractional = a != np.floor(a)
-    fractional[:, 1] = False
-    if fractional.any():
-        raise ValueError("Only steering permits finite fractional actions")
+    if (a[:, 5:] != np.floor(a[:, 5:])).any():
+        raise ValueError("Jump, boost and handbrake must remain discrete buttons")
     return a.astype(np.float32, copy=False)
 
 
@@ -306,7 +310,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
                 proposals = [neural_air.carry_follow(before[0])]
             # Preserve established instructor trajectories. Fractional
             # learner retries and verified examples are available on any skill.
-            choice = [_proposal_labels(c, skill == "car_control") for c in proposals]
+            axes = range(5) if skill == "recovery" else (1,) if skill == "car_control" else ()
+            choice = [_proposal_labels(c, axes) for c in proposals]
             actions[tick] = _choices(choice, len(slots))
         else:
             actions[tick] = yield states[tick]
