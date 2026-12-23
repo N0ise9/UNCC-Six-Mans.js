@@ -285,6 +285,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     if diagnose:
         from academy_execution import Execution
         evidence = Execution(skill)
+        if skill == "recovery":
+            sim._arena.set_car_bump_callback(evidence.bump, sim._cars[0].id)
     slots = tuple(range(0, 2*size, 2)) if passing else (0,)
     sim.brake_slots = slots
     histories = [History(pass_role(passing.drill, i) if passing else skill) for i in slots]
@@ -380,6 +382,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         if success or done:
             break
         before = after
+    if diagnose and skill == "recovery":
+        sim._arena.set_car_bump_callback(None)
     error = float(precision.error())
     if not isfinite(error) or error < 0 or not isfinite(progress):
         raise ValueError("Invalid simulated mechanics outcome")

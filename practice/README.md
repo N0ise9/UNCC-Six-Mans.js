@@ -162,11 +162,15 @@ When an unfinished Speed checkpoint first loads with the revised race setup, the
 
 ### Recovery
 
-Norm estimates whether the ball will cross his landing path from its current motion and the time remaining until the car descends to ball height. Successful practice demonstrations that meet every current requirement teach a small network when to use boost. They also calibrate pitch, yaw and roll against orientation and spin. Until the boost network has seen 240 qualifying flights and at least 32 examples each of boosting and coasting, the main policy chooses boost. Exams use the frozen policy and the current observations.
+Norm projects his touchdown point, the moving ball and possible challenges by nearby teammates and opponents. When a collision looks likely, he can turn sideways in the air, briefly boost into open space and realign with his new momentum. He converts the desired turn into pitch and yaw as the car rolls. The maneuver ends early enough to settle the car before landing. Short descents, flights with no boost and very long descents keep the direct recovery.
 
-The scorer measures airborne stability on the final free-flight tick before the first wheel reaches the floor. This separates airborne spin from the impulse as the suspension compresses. A roof strike or bounce between decisions still fails. Norm must actively right the car, land within the tilt limits, stay grounded for 0.13 seconds and drive out under control. The dashboard flags ball contact on a failed landing without assuming that contact caused the miss.
+Verified demonstrations calibrate pitch, yaw and roll against orientation and spin. On a direct recovery a small network learns when to boost across the ball's path. Until that network has seen 240 qualifying flights and at least 32 examples each of boosting and coasting, the main policy chooses boost on that route.
 
-Loading an unfinished Recovery checkpoint rechecks the current level under the revised scorer. The trainer retains the model, practice credit and completed certificates.
+Every fourth practice update compares both routes on eligible fresh starts. Norm repeats the same initial conditions with the same players. Only the first flight earns practice credit. A route earns a win only when it passes every requirement and the other route fails. Norm saves these counts by estimated flight duration and collision risk. A lead of at least four wins overrides the initial geometric preference. Development and exams run the frozen policy once per start without updating these counts.
+
+The scorer measures airborne stability on the final free-flight tick before the first wheel reaches the floor. This separates airborne spin from the impulse as the suspension compresses. A roof strike or bounce between decisions still fails. Norm must actively right the car, land within the tilt limits, stay grounded for 0.13 seconds and drive out under control. The dashboard flags ball contact, car collisions and demolitions on failed landings. Contact by itself does not change the grade.
+
+Loading an unfinished Recovery checkpoint from before the route change rechecks the current level. The trainer retains the model, practice credit and completed certificates.
 
 ### Checking instructors
 

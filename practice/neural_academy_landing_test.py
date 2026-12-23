@@ -1,16 +1,20 @@
 """Physics and checkpoint tests for Recovery and the signed throttle axis."""
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 import numpy as np
 import torch
 
-from academy_episode import episode
-from academy_mechanics import Mechanics, _upgrade
+from academy_decisions import Decisions
+from academy_episode import episode, episodes_batch
+from academy_landing import plan_routes
+from academy_mechanics import (Instruction, Mechanics, Player, _simulate, _upgrade,
+                               cases, controls, curriculum)
 from academy_model import Driver, controller
 from arena import Controls
-from neural_features import OBJECTIVES
+from neural_features import INPUTS, OBJECTIVES
 from neural_trials import _car
 from simulation import Simulation, brake_ticks
 
@@ -65,6 +69,129 @@ class LandingTests(TestCase):
         np.testing.assert_array_equal(result[1:], actions[1:])
         np.testing.assert_array_equal(result[:, [0, 1, 5, 7]], actions[:, [0, 1, 5, 7]])
         self.assertIn(result[0, 6], (0., 1.))
+
+
+class RouteTests(TestCase):
+    def setUp(self):
+        self.model = Player(Driver(precision=True)).eval()
+        # Known damping, neutral buttons and forward pedal. No live checkpoint.
+        with torch.no_grad():
+            for parameter in self.model.net.parameters():
+                parameter.zero_()
+            self.model.landing.gains.copy_(torch.tensor([[-3.3, -.77], [2.3, -.7], [-3., -.55]]))
+
+    def starts(self, count):
+        x = np.zeros((count, INPUTS), np.float32)
+        x[:, OBJECTIVES["recovery"]] = 1
+        x[:, 21] = 900/5200
+        x[:, 22] = 900/2300
+        x[:, 25] = 1.
+        x[:, 34] = .75
+        x[:, 9] = 1480/5200
+        return x
+
+    def test_plans_respect_moving_traffic_and_missing_or_demolished_cars(self):
+        x = self.starts(7)
+        x[:, 9] = 400/5200  # ball itself is clear of touchdown
+        for row, column in ((1, 38), (2, 76), (3, 38), (4, 76), (5, 38), (6, 76)):
+            x[row, column] = 4710/5200
+            x[row, column+3] = -1000/2300
+            x[row, column+18] = 1.
+        x[3, 38+17] = 1.  # demolished
+        x[4, 76+18] = 0.  # missing
+        x[5, 35] = 1.  # already grounded
+        x[6, 34] = 0.  # out of boost
+        plan = plan_routes(self.model, x)
+        np.testing.assert_array_equal(plan.turns != 0, [False, True, True, False, False, False, False])
+
+    def test_opposite_sides_and_short_or_long_flights(self):
+        x = self.starts(4)
+        x[:2, 10] = np.array([140, -140])/5200
+        x[2:, 21] = np.array([300, 1950])/5200
+        plan = plan_routes(self.model, x)
+        np.testing.assert_array_equal(plan.turns, [-1, 1, 0, 0])
+        actions = np.zeros((2, 8), np.float32)
+        plan.steer(x[[1, 0]], actions, [1, 0], 3)
+        np.testing.assert_array_equal(actions[:, 3], [2., 0.])
+        np.testing.assert_array_equal(actions[:, 6], [1., 1.])
+        plan.steer(x[[1, 0]], actions, [1, 0], 11)
+        np.testing.assert_array_equal(actions[:, 6], [0., 0.])
+
+    def test_only_decisive_verified_pairs_change_an_archived_preference(self):
+        landing = self.model.landing
+        x = self.starts(1)
+        plan = plan_routes(self.model, x)
+        self.assertNotEqual(plan.turns[0], 0.)
+        group = plan.groups[0]
+        win = dict(success=True, error=.1, seconds=2., efficiency=.9, stability=.9)
+        miss = dict(win, efficiency=.1)
+        def compare(first, second):
+            trial = dict(first, route_test=(group, True, second))
+            landing.compare([trial], curriculum("recovery"), dict(level=7, practiceRadius=2.))
+            self.assertEqual(trial, first)
+        compare(win, win)
+        compare(miss, miss)
+        self.assertEqual(landing.route_wins.sum(), 0)
+        for _ in range(3):
+            compare(miss, win)
+        self.assertNotEqual(plan_routes(self.model, x).turns[0], 0.)
+        compare(miss, win)
+        self.assertEqual(plan_routes(self.model, x).turns[0], 0.)
+        self.assertNotEqual(plan_routes(self.model, x, alternate=True).turns[0], 0.)
+        state = self.model.state_dict()
+        state.pop("landing.route_wins")
+        restored = Player(Driver(precision=True))
+        restored.load_state_dict(_upgrade(state))
+        torch.testing.assert_close(restored.landing.gains, landing.gains)
+        self.assertEqual(restored.landing.route_wins.sum(), 0)
+
+    def test_serial_batch_retry_and_reordering_match_with_live_physics(self):
+        args = [a for _, a in cases("recovery", 1026, 6, 5, None)]
+        original = Decisions(self.model, args)
+        rows = episodes_batch(args, original)
+        self.assertTrue(original.routes.turns.any())
+        self.assertGreater(len({len(r["actions"]) for r in rows}), 1)
+        retry = episodes_batch(args, Decisions(self.model, args, rows))
+        for index in (0, 1, 4):
+            case, row = args[index], rows[index]
+            rng = Random(f"retry/{case[2]}")
+            for result, actual in ((row, controls(self.model)),
+                                   (retry[index], controls(self.model, rng, len(row["actions"])))):
+                replay = episode(*case, actual)
+                np.testing.assert_allclose(result["actions"], replay["actions"], atol=1e-6)
+                self.assertEqual(result["success"], replay["success"])
+
+    def test_route_trials_stay_out_of_grades_and_retired_starts(self):
+        batch = list(cases("recovery", 1026, 3, 5, None))
+        batch.append(next(cases("recovery", 1027, 3, 5, None)))
+        guide = Instruction(5, 5., 2, capture=(1026, 0))
+        observed = _simulate(self.model, batch, False, diagnose=True)
+        practice = _simulate(self.model, batch, guide)
+        self.assertTrue(any("route_test" in first for first, _, _ in practice))
+        self.assertNotIn("route_test", practice[-1][0])
+        for grade, (first, _, _) in zip(observed, practice, strict=True):
+            self.assertNotIn("route_test", grade)
+            for key in ("success", "error", "seconds", "efficiency", "stability"):
+                self.assertEqual(grade[key], first[key])
+
+    def test_lateral_recovery_avoids_a_real_challenge_on_the_same_start(self):
+        # Independent three-car team start. Keep the opponent and ball live.
+        args = [list(cases("recovery", 29831, 90, 7, 2))[28][1]]
+        straight = Decisions(self.model, args, alternate=True)
+        miss = episodes_batch(args, straight, diagnose=True)[0]
+        self.assertEqual(straight.routes.turns[0], 0.)
+        self.assertFalse(miss["success"])
+        self.assertTrue(any(status == 1 and "car collision" in reason
+                            for status, reason in miss["checks"].values()))
+        evasive = Decisions(self.model, args)
+        landing = episodes_batch(args, evasive, diagnose=True)[0]
+        self.assertNotEqual(evasive.routes.turns[0], 0.)
+        np.testing.assert_array_equal(miss["states"][0], landing["states"][0])
+        self.assertTrue(landing["success"])
+        self.assertLessEqual(landing["error"], 2.)
+        self.assertGreaterEqual(min(landing["efficiency"], landing["stability"]), .5)
+        self.assertTrue(landing["actions"][:, 6].any())
+        self.assertTrue(all(status == 2 for status, _ in landing["checks"].values()))
 
 
 class BrakeTests(TestCase):

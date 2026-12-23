@@ -21,7 +21,7 @@ from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
 from academy_inference import Accelerator
 import academy_replay
-from academy_landing import Landing
+from academy_landing import Landing, plan_routes
 from academy_rewards import valid_focus
 from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
@@ -36,7 +36,7 @@ PRACTICE = 24
 CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
-                    "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 2)}
+                    "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3)}
 STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
@@ -91,6 +91,8 @@ def _upgrade(weights):
         weights.setdefault(key, value)
     if not any(key.startswith("landing.") for key in weights):
         weights.update(Landing().state_dict(prefix="landing."))
+    elif "landing.route_wins" not in weights:
+        weights["landing.route_wins"] = torch.zeros(15, 2, dtype=torch.long)
     return weights
 
 
@@ -98,10 +100,15 @@ def controls(model, rng=None, decisions=1):
     """Change one usable input at one decision on a practice retry only."""
     change = rng.randrange(decisions) if rng is not None else -1
     tick = 0
+    routes = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick
+        nonlocal tick, routes
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
+        if tick == 0:
+            routes = plan_routes(model, states)
+        if routes is not None:
+            routes.steer(states, choices, list(range(len(states))), tick)
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -347,6 +354,20 @@ def _simulate(actor, batch, practice, *, diagnose=False):
         trials = episodes_batch(starts, decisions, diagnose=diagnose)
     if practice:
         retries = episodes_batch(starts, Decisions(actor, starts, trials))
+        # Compare both flight paths on a regular sample of fresh starts.
+        # Never choose the sample by success, or let a better second flight
+        # replace the first attempt in the score, replay or training credit.
+        routes = decisions.routes
+        if capture and routes is not None and (capture[0] >> 8) % 4 == 0:
+            selected = [i for i, case in enumerate(starts)
+                        if case[0] == "recovery" and case[2] >> CASE_BITS == capture[0]
+                        and routes.groups[i] >= 0]
+            if selected:
+                paired = [starts[i] for i in selected]
+                other = episodes_batch(paired, Decisions(actor, paired, alternate=True))
+                for i, row in zip(selected, other, strict=True):
+                    grade = {k: row[k] for k in ("success", "error", "seconds", "efficiency", "stability")}
+                    trials[i]["route_test"] = int(routes.groups[i]), bool(routes.turns[i]), grade
         results = [(first, second, practice.for_attempt(args, actor, first))
                    for first, second, args in zip(trials, retries, starts, strict=True)]
         if recordings:
@@ -683,6 +704,8 @@ class Mechanics:
             trials.append(first)
             retries.append(second)
             demos.append(demo)
+        if self.landing_optimizer is not None:
+            self.model.landing.compare(trials, self.skill, stage)
         result, original, improved, examples, budget, guidance = self.memory.examples(
             self.skill, stage, trials, retries, demos)
 

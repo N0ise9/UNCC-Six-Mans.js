@@ -4,6 +4,7 @@ from random import Random
 import numpy as np
 import torch
 
+from academy_landing import plan_routes
 from academy_steering import analog_axes
 
 
@@ -61,9 +62,12 @@ def predict(actor, states, sizes):
 class Decisions:
     """One policy snapshot for a wave. A retry changes one input at its seeded tick."""
 
-    def __init__(self, actor, args, originals=None):
+    def __init__(self, actor, args, originals=None, *, alternate=False):
         self.actor = actor
         self.roles = [size if key == "joint_pass" else 1 for key, size, *_ in args]
+        self.recovery = any(case[0] == "recovery" for case in args)
+        self.routes = None
+        self.alternate = alternate
         self.originals = originals
         self.tick = 0
         if originals is not None:
@@ -73,8 +77,15 @@ class Decisions:
 
     def __call__(self, states, indices):
         sizes = [self.roles[i] for i in indices]
+        if self.recovery and self.tick == 0:
+            self.routes = plan_routes(self.actor, states, alternate=self.alternate)
+            if self.routes is not None:
+                self.offsets = np.cumsum([0, *self.roles])
         if self.originals is None:
-            return predict(self.actor, states, sizes)
+            choices = predict(self.actor, states, sizes)
+            self.steer(states, choices, indices)
+            self.tick += 1
+            return choices
         # A new prediction can be fractional even after a discrete prefix.
         choices = np.empty((len(states), 8), dtype=np.float32)
         pending, spans = [], []
@@ -97,6 +108,7 @@ class Decisions:
             for span, rows in zip(spans, pending):
                 choices[span] = forecasts[start:start+len(rows)]
                 start += len(rows)
+        self.steer(states, choices, indices)
         offset = 0
         for i, size in zip(indices, sizes):
             if self.tick == self.change[i]:
@@ -105,3 +117,8 @@ class Decisions:
             offset += size
         self.tick += 1
         return choices
+
+    def steer(self, states, choices, indices):
+        if self.routes is not None:
+            rows = [j for i in indices for j in range(self.offsets[i], self.offsets[i+1])]
+            self.routes.steer(states, choices, rows, self.tick)

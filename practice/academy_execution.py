@@ -21,6 +21,16 @@ class Execution:
         self.skill = skill
         self.rows = {}
         self.touched = False
+        self.collision = None
+
+    def bump(self, arena, bumper, victim, is_demo, data):
+        # RocketSim can report the same contact from both directions.
+        # Report context, never award or deduct points for an impact.
+        if data in (bumper.id, victim.id):
+            if is_demo and data == victim.id:
+                self.collision = "a demolition"
+            elif self.collision is None:
+                self.collision = "a car collision"
 
     def check(self, label, condition, reason):
         # None = the relevant event never happened. A failed measurement
@@ -52,7 +62,7 @@ class Execution:
                 if first or other:
                     self.touched = True
             if trial:
-                _core(check, skill, trial, old, frame, first, success)
+                _core(check, skill, trial, old, frame, first, success, self.collision)
             else:
                 # A second impact in the same interval changes the outgoing
                 # ball. Do not diagnose the resulting shot as the learner's.
@@ -87,25 +97,29 @@ def summarize(trials, minimum, radius, deadline):
     return dict(checks=checks, minimum=minimum, difficulty=[min(difficulty), max(difficulty)], averages=averages)
 
 
-def _core(check, skill, t, before, after, first, success):
+def _core(check, skill, t, before, after, first, success, collision=None):
     car = after.me
     forward = after.velocity[1] * car.direction
     if skill == "recovery":
         check("Right the car in the air by at least 0.5 on the upright scale", t.adjusted,
               "Airborne pitch and roll corrections fell short")
-        impact = " after ball contact" if t.contacted_ball else ""
+        contacts = [s for s in (collision, "ball contact" if t.contacted_ball else None) if s]
+        impact = " after " + " and ".join(contacts) if contacts else ""
         roof = t.recovery_failure == "roof"
         bounce = t.recovery_failure == "bounce"
+        interrupted = car.demolished and t.landing is None
         check("Before the first wheel lands, be upright > 0.92 with horizontal spin < 3 rad/s "
               "and total spin < 3.6 rad/s while coasting or countering roll",
-              False if roof else t.stable if t.landing is not None or bounce else None,
+              False if roof or interrupted else t.stable if t.landing is not None or bounce else None,
+              "Demolished before landing" if interrupted else
               ("The car came down roof first" if roof else "Unstable tilt or spin before wheel contact") + impact)
         check("Land within 0.35 rad pitch and 0.4 rad roll",
               abs(car.pitch) <= .35 and abs(car.roll) <= .4 if t.landing == after.time - t.start.time else None,
               "The wheels did not land level enough" + impact)
         settled = t.landing is not None and after.time - t.start.time - t.landing >= .13
         check("Stay grounded continuously for 0.13 s",
-              False if bounce else True if settled else None, "The car bounced off the ground" + impact)
+              False if bounce or (car.demolished and t.landing is not None) else True if settled else None,
+              "Demolished during the exit" if car.demolished else "The car bounced off the ground" + impact)
         check("Exit within 3 s below 45 uu, pitch and roll under 0.2 rad and forward speed "
               "above 350 uu/s and 70% of flat speed",
               success if settled and not bounce else None, "The exit was late, slow, tilted or sideways" + impact)
