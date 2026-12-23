@@ -293,6 +293,53 @@ def _chain_approach(name, frame, variant):
     return plan
 
 
+def _carry_approach(frame):
+    """Align to the drifting intercept line, then check the spin before contact."""
+    me = frame.me
+    cross = frame.ball[0] - me.pos[0] + .26 * (frame.velocity[0] - me.vel[0])
+    heading = atan2(me.vel[1], me.vel[0] + cross)
+    rotation = rs.Angle(yaw=me.yaw, pitch=me.pitch, roll=me.roll).as_rot_mat()
+
+    def lateral(axis):
+        return axis.y * cos(heading) - axis.x * sin(heading)
+
+    turn = atan2(-lateral(rotation.forward), lateral(rotation.right))
+    # Each full 15 Hz yaw pulse adds about .04055 rad to the travel of
+    # each following tick. A symmetric n-pulse turn and brake covers n² steps.
+    # Blend the two outer pulses including damping at partial deflection.
+    n = min(3, int((abs(turn)/.04055)**.5))
+    amount = min(1., max(0., (abs(turn)/.04055 - n*n) / (2*n+1)))
+    trim = amount * (1. - amount)
+    yaw = [amount + .064*trim] + [1.]*n + [-1.]*n + [-amount + .059*trim]
+    sign = 1 if turn > 0 else -1
+    return [Controls(yaw=sign*yaw[i] if i < len(yaw) else 0., boost=8 <= i < 25) for i in range(42)]
+
+
+def _carry_pursuit(frame, *, approaching):
+    """Aim below the incoming ball in the banked car's own flight plane."""
+    me = frame.me
+    offset = tuple(b - c for b, c in zip(frame.ball, me.pos))
+    velocity = tuple(c - b for b, c in zip(frame.velocity, me.vel))
+    closing = sum(p*v for p, v in zip(offset, velocity)) / max(1., hypot(*offset))
+    x, y, z = (p - .20*v for p, v in zip(offset, velocity))
+    rotation = rs.Angle(yaw=me.yaw, pitch=me.pitch, roll=me.roll).as_rot_mat()
+
+    def project(axis):
+        return x*axis.x + y*axis.y + z*axis.z
+
+    def rate(axis):
+        return sum(w*a for w, a in zip(me.angular, axis.as_tuple()))
+
+    # Keep the ball on the top of the nose. After contact the collision
+    # pitches the car up. Lower the aim to avoid rising past the next hit.
+    ahead = max(120., project(rotation.forward))
+    yaw = atan2(project(rotation.right), ahead)
+    pitch = atan2(project(rotation.up), ahead) - (.18 if approaching else .46)
+    return Controls(yaw=_clip(5*yaw - .9*rate(rotation.up)),
+                    pitch=_clip(5*pitch + .9*rate(rotation.right)),
+                    boost=closing < (445 if approaching else 290))
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Propose control inputs only. A simulated success is still required."""
     if name == "flip_reset":
@@ -307,16 +354,24 @@ def demonstration(name, frame0, rng, *, variant=0):
     if name in _TOUCHES:
         return _chain_approach(name, frame0, variant)
     if name == "air_dribble":
-        return line_up(frame0, frame0.me.direction * pi / 2,
-                       [Controls(boost=8 <= i < 25) for i in range(42)])
+        approach = _carry_approach(frame0)
+        if variant == 2:
+            # Adjust on the way in as well as between separated contacts.
+            contacted = False
+
+            def pursue(frame):
+                nonlocal contacted
+                contacted |= frame.touched
+                return _carry_pursuit(frame, approaching=not contacted)
+
+            return approach[:6] + [pursue] * 39
+        return approach
     raise ValueError("No scripted proposal for this aerial drill")
 
 
 def carry_follow(frame):
     """Match the ball after a verified first touch, rather than holding boost."""
-    gap = dist(frame.me.pos, frame.ball)
-    closing = (frame.me.vel[1] - frame.velocity[1]) * frame.me.direction
-    return Controls(boost=gap > 175 and closing < 220)
+    return _carry_pursuit(frame, approaching=False)
 
 
 def _rebounded(before, after):

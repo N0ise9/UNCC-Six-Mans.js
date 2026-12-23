@@ -16,6 +16,8 @@ SLIDE_SINE = sin(SLIDE_ANGLE * pi / 180)
 SLIDE_WIDTH = 350.
 SLIDE_DEPTH = 600.
 SLIDE_GRIP = .05
+PACE_HOLD = .45
+PACE_SLIP = 40.
 SKILLS = ("control", "ground_dribble", "pacing", "speed", "boost", "pathing",
           "direction", "placement", "save", "car_control", *FLICKS, "powerslide")
 DEMOS = SKILLS
@@ -127,10 +129,12 @@ def reset(sim, size, slot, skill, rng, level):
         angle = d * side * ((1.94 if skill == "powerslide" else .87) + .55 * level)
         vx = -side * u(0, 300) * level
 
-    # As the required carry grows, leave room for a player to complete it
-    # before the first challenger arrives. Keep a minority of contested starts.
-    if skill in ("ground_dribble", "control") and rng.random() < .8:
-        y -= d * (600 + 1500 * level)
+    # The first drop, follow-up contact and full carry can take two seconds.
+    # At longer distances start farther from the approaching defenders.
+    if skill == "ground_dribble":
+        y -= d * (550 + 2440 * level)
+    if skill in ("control", "pacing"):
+        y -= d * (2200 if skill == "control" else 1200) * level
     # A small initial offset should not point the car sideways under a carry.
     yaw = (d * pi / 2 if skill in ("ground_dribble", "control", "pacing", *FLICKS)
            else atan2(d * gap, -offset)) + angle
@@ -311,6 +315,42 @@ def _boost_approach(frame0, variant):
     return [drive] * 42
 
 
+def _settle(name, variant):
+    """Lead the drifting ball, ease into contact, then follow its new velocity."""
+    pace = name == "pacing"
+    closing = ((242., 220., 260.) if pace else (260., 232., 288.))[variant % 3]
+    touched, driving = False, 0
+
+    def drive(frame):
+        nonlocal touched, driving
+        touched |= frame.touched
+        car = frame.me
+        d = car.direction
+        x, y = (d*(b-a) for a, b in zip(car.pos[:2], frame.ball))
+        u, v = (d*s for s in car.vel[:2])
+        vx, vy = (d*s for s in frame.velocity[:2])
+        if not touched:
+            # Allow a longer run-up to build speed, then meter the brake.
+            steer = -4.5*(x/.31 + vx-u)/max(480., v) - .36*car.angular[2]
+            excess = v - vy - min(680., closing + 1.65*(y-165.))
+            pedal = (15.-excess)/160. if excess > 15. else float(excess <= -37.)
+        else:
+            steer = -4.3*(atan2(vx, vy)-atan2(u, v)) - .34*car.angular[2]
+            speed = hypot(u, v)
+            rel = speed - hypot(vx, vy)
+            gain = max(8., (1600.-1.03*speed)/15.)
+            if pace:
+                # Leave room for rolling friction. Once established, feather
+                # the throttle or coast instead of repeatedly tapping brake.
+                pedal = max(.105 if driving < 2 else .016, (-rel-15.)/gain) if rel < 1. else 0.
+            else:
+                pedal = max(.115, (24.-rel)/gain)
+            driving += pedal > .1
+        return Controls(throttle=max(-1., min(1., pedal)), steer=max(-1., min(1., steer)))
+
+    return [drive] * 60
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Propose fixed actions or feedback controls. A separate simulation verifies them."""
     if name == "car_control":
@@ -390,31 +430,17 @@ def demonstration(name, frame0, rng, *, variant=0):
 
         return [approach] * (60 if name == "placement" else 42)
     if name in ("control", "pacing"):
-        # Slow down when closing too fast, then follow the resulting touch.
-        closing = rng.uniform(320, 405)
-        touched = False
-
-        def settle(frame):
-            nonlocal touched
-            touched |= frame.touched
-            relative = (frame.me.vel[1] - frame.velocity[1]) * frame.me.direction
-            # After catching up, try matching speed rather than continuing
-            # to accelerate into the ball on a second approach.
-            target = 0. if touched and variant else closing
-            return Controls(throttle=-1 if relative > closing + 120 else int(relative < target),
-                            steer=_track(frame, .25 if variant == 2 else .35))
-
-        return [settle] * 40
+        return _settle(name, variant)
     if name == "ground_dribble":
-        target = rng.uniform(15, 36)
+        from neural_dribble import signals
+        lead = (.11, .13, .10)[variant % 3]
 
         def balance(frame):
-            # Predict the next quarter second of hood drift and alternate
-            # acceleration with coasting to keep the ball near the center.
-            gap = frame.ball[1] - frame.me.pos[1]
-            drift = frame.velocity[1] - frame.me.vel[1]
-            return Controls(throttle=int(frame.me.direction * (gap + .25 * drift) > target),
-                            steer=_track(frame, (.35, .20, .14)[variant % 3]))
+            # Center the moving ball on the car's hood as it turns. A
+            # field-axis correction leaves it off center on a diagonal.
+            (gap, drift, *_), (offset, slip, turn), _ = signals(frame, False)
+            return Controls(throttle=max(-1., min(1., 2.*gap + .92*drift - .50)),
+                            steer=max(-1., min(1., 4.*(offset/lead + slip - .08*turn))))
 
         return [balance] * 36
     if name in FLICKS:
@@ -457,6 +483,9 @@ class _Ground:
         self.driving = 0.
         self.following = self.turn = 0.
         self.rebalanced = self.tracking = False
+        self.pace_pedal = None
+        self.pace_adjusted = False
+        self.matched = 0
         self.boosting, self.burn_until = False, start.time
         self.burning = self.accelerated = False
         self.released = self.angle = None
@@ -670,6 +699,9 @@ class _Ground:
         if not controlled:
             self.held = 0.
             self.hold_start = None
+            self.pace_pedal = None
+            self.pace_adjusted = False
+            self.matched = 0
             self.loaded = False
             self.following = 0.
             self.rebalanced = False
@@ -694,7 +726,18 @@ class _Ground:
             if frame.touched and dist(before.me.vel[:2], before.velocity[:2]) > 450:
                 self.closed = True
                 return self._credit(.12)
-            held = self.held >= .32 and travel > 165 and frame.time < 2.3 and self.following >= .12
+            # Require an actual pedal adjustment after a hard catch. A
+            # perfectly matched touch needn't manufacture a speed error.
+            slip = dist(car.vel[:2], frame.velocity[:2])
+            self.matched = self.matched + 1 if slip <= PACE_SLIP else 0
+            if self.held > 0:
+                pedal = 1. if command.boost and before.me.boost > 0 else command.throttle
+                if self.pace_pedal is None:
+                    self.pace_pedal = pedal
+                self.pace_adjusted |= abs(pedal-self.pace_pedal) > .1
+            held = (self.held >= PACE_HOLD and travel > 165 and frame.time < 2.3
+                    and self.following >= .12 and self.matched >= 2
+                    and (self.pace_adjusted or self.matched > round(self.held*15)))
             return self._credit(.2 + .36 * min(1., self.held / .6), held)
         # Both distance and time must accrue in one unbroken controlled run.
         # Raise the target as the learner progresses, without changing the

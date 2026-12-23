@@ -67,7 +67,11 @@ class Execution:
             else:
                 # A second impact in the same interval changes the outgoing
                 # ball. Do not diagnose the resulting shot as the learner's.
-                _ground(check, skill, task, old, frame, command, first and task.contact, success)
+                # Pacing and control reject a hard initial hit *before* marking
+                # contact. Show its measured failure instead of "unreached".
+                measured = first and (task.contact or (skill in ("pacing", "control")
+                                                       and not any(f.touched for f in after[1:])))
+                _ground(check, skill, task, old, frame, command, measured, success)
         elif skill in academy_air_checks.SKILLS:
             academy_air_checks.observe(check, skill, task, old, frame, command, success)
         elif skill in academy_trick_checks.SKILLS:
@@ -286,7 +290,12 @@ def _possession(check, skill, task, before, after, first, success):
               success if task.angle is not None else None, "The full flick missed the timing, turn or launch conditions")
         return
     if skill == "pacing":
-        check("Hold ≥ 0.32 s and travel > 165 uu before 2.3 s with drive input ≥ 0.12 s",
+        check(f"Match horizontal velocity within {neural_ground.PACE_SLIP:g} uu/s for 2 consecutive decisions",
+              task.matched >= 2 if task.hold_start else None, "Speed did not settle over consecutive decisions")
+        check("Adjust the pedal by > 0.1 after contact or stay speed-matched throughout the hold",
+              (task.pace_adjusted or (task.held >= neural_ground.PACE_HOLD and task.matched > round(task.held*15)))
+              if task.hold_start else None, "No pedal adjustment after a speed mismatch")
+        check(f"Hold ≥ {neural_ground.PACE_HOLD} s and travel > 165 uu before 2.3 s with drive input ≥ 0.12 s",
               success if task.hold_start else None, "Could not sustain control at the required pace")
         return
     check("Hold for ≥ 0.60 s + 0.80 s × difficulty" if carry else "Hold for ≥ 0.45 s + 0.55 s × difficulty",

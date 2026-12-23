@@ -16,7 +16,9 @@ from torch.nn import functional as F
 
 from academy_curriculum import (completed, correcting, lesson, note_retest, practice_progress,
                                 readiness_due, record_readiness, remember_exam, tighten)
+from academy_catch import Catch
 from academy_decisions import Decisions, perturb, predict
+from academy_dribble import DRIBBLES, Dribble
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
 from academy_inference import Accelerator
@@ -25,6 +27,7 @@ from academy_half_flip import HalfFlip, plan_flip
 from academy_jump import JumpAim, plan_jump
 from academy_landing import Landing, plan_routes
 from academy_opening import Opening
+from academy_possession import POSSESSION, Possession, plan_possession
 from academy_rewards import valid_focus
 from academy_routes import ROUTES, Routes, plan_burst
 from academy_speed_flip import SpeedFlip, plan_sprint
@@ -44,7 +47,10 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3),
                     "half_flip": ("halfFlipCourse", 2), "wave_dash": ("waveDashCourse", 2),
                     "speed_flip": ("speedFlipCourse", 2), "kickoff": ("kickoffCourse", 2),
-                    "boost": ("boostCourse", 2), "small_pads": ("smallPadsCourse", 2)}
+                    "boost": ("boostCourse", 2), "small_pads": ("smallPadsCourse", 2),
+                    "pacing": ("pacingCourse", 2), "control": ("controlCourse", 2),
+                    "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
+                    "bounce_dribble": ("bounceDribbleCourse", 2)}
 STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
@@ -86,6 +92,9 @@ class Player(nn.Module):
         self.jump_aim = JumpAim()
         self.routes = Routes()
         self.opening = Opening()
+        self.possession = Possession()
+        self.catch = Catch()
+        self.dribble = Dribble()
 
     def forward(self, x):
         # Team-relative XY, velocities and forward vector from neural_features.
@@ -116,6 +125,9 @@ def _upgrade(weights):
         weights.update(Routes().state_dict(prefix="routes."))
     if not any(key.startswith("opening.") for key in weights):
         weights.update(Opening().state_dict(prefix="opening."))
+    for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble)):
+        if not any(key.startswith(name) for key in weights):
+            weights.update(module().state_dict(prefix=name))
     return weights
 
 
@@ -128,9 +140,10 @@ def controls(model, rng=None, decisions=1):
     jump = None
     sprint = None
     burst = None
+    follow = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump, sprint, burst
+        nonlocal tick, routes, flips, jump, sprint, burst, follow
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
@@ -138,6 +151,7 @@ def controls(model, rng=None, decisions=1):
             jump = plan_jump(model, states)
             sprint = plan_sprint(model, states)
             burst = plan_burst(model, states)
+            follow = plan_possession(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
@@ -148,6 +162,8 @@ def controls(model, rng=None, decisions=1):
             sprint.apply(states, choices, list(range(len(states))), tick)
         if burst is not None:
             burst(states, choices, list(range(len(states))))
+        if follow is not None:
+            follow(states, choices, list(range(len(states))))
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -542,6 +558,23 @@ def practice_cases(key, seed, stage):
     yield from cases(key, seed, count, stage["level"], None, rehearsal=rehearsal)
 
 
+def _review_starts(key, seed, level):
+    """Fresh practice only. Rotate team sizes over foundation through last level."""
+    courses = [1, (level+1)//2, level-1]
+    Random(seed).shuffle(courses)
+    return cases(key, seed, 9, level, None, rehearsal=dict(enumerate(courses)))
+
+
+def _review_demo(guide, args):
+    # Never export a failed review or any partial correction as an example.
+    row = guide.demonstrate(args)
+    if row["success"]:
+        state = dict(level=guide.level, practiceRadius=guide.radius)
+        if measures(curriculum(args[0]), state, [row])[0]["passed"]:
+            return row
+    return None
+
+
 def learn(model, optimizer, examples, seed, steps=UPDATES):
     """Use one weight per play, evenly divided across its decisions and roles."""
     if not examples:
@@ -701,6 +734,13 @@ class Mechanics:
                     self.report[revision[0]] = revision[1]
                     self.report["history"] = []
                     self.report.pop("examSetbacks", None)
+                    if self.key == "pacing":
+                        # The old 0.32 s holds cannot count toward the new
+                        # follow-through. Preserve the model, total attempts
+                        # and all certificates, and re-earn this level only.
+                        self.report["priorHoldSuccesses"] = self.stage["successes"]
+                        self.stage.update(successes=0)
+                        tighten(self.stage, 0, self.skill.levels)
                 for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration"):
                     self.report.pop(name, None)
         if "current" in self.report and "developmentGeneration" not in self.report:
@@ -787,6 +827,23 @@ class Mechanics:
             r.update(best=result, bestGeneration=self.generation)
             self.checkpoint(self.path.with_name("best.pt"))
 
+    def review(self, guide, number, guidance, budget):
+        """Supplement sparse practice without replacing or scoring a single start."""
+        if (guide.level < 2 or budget > 2 or guidance["verified"]*6 >= guidance["starts"]
+                or correcting(self.stage) or number % 3):
+            return []
+        # Cap added work at nine starts every third update, no edits or
+        # replay capture. Even simpler starts must clear today's full gates.
+        review = replace(guide, candidates=2, refine=False, capture=None)
+        jobs = [(review, args) for _, args in _review_starts(self.key, self.seed(5, number), guide.level)]
+        accepted = []
+        for i in range(0, len(jobs), self.pool.workers):
+            self.check()
+            rows = self.pool.wave(_review_demo, jobs[i:i+self.pool.workers])
+            accepted.extend(row for row in rows if row is not None)
+        guidance.update(reviewStarts=len(jobs), reviewPassed=len(accepted))
+        return accepted
+
     def update(self):
         started = time.perf_counter()
         number = self.generation + 1
@@ -815,6 +872,14 @@ class Mechanics:
             self.model.landing.compare(trials, self.skill, stage)
         result, original, improved, examples, budget, guidance = self.memory.examples(
             self.skill, stage, trials, retries, demos)
+        review = self.review(guide, number, guidance, budget)
+        if review:
+            # A single light rehearsal step at most. Preserve the weight
+            # of current-level passes and keep review out of the queue,
+            # grading, specialist calibration and practice credit.
+            mass = min(.1, .20 * sum(w for _, w in examples)) if budget == 2 else .05
+            examples.extend((row, mass / len(review)) for row in review)
+            budget += 1
 
         start = time.perf_counter()
         for group in self.optimizer.param_groups:
@@ -834,6 +899,12 @@ class Mechanics:
             self.model.routes.fit(self.key, demos, self.skill, stage)
         if self.key == "kickoff" and steps:
             self.model.opening.fit(demos, self.skill, stage)
+        if self.key in POSSESSION and steps:
+            self.model.possession.fit(self.key, demos, self.skill, stage)
+        if self.key == "catch" and steps:
+            self.model.catch.fit(demos, self.skill, stage)
+        if self.key in DRIBBLES and steps:
+            self.model.dribble.fit(self.key, demos, self.skill, stage)
         if self.key == "double_jump" and steps:
             self.model.jump_aim.fit(demos, self.skill, stage)
         elapsed = time.perf_counter() - start

@@ -141,14 +141,14 @@ def _catch(check, task, after):
     check("Catch the ball falling at ≥ 220 uu/s · horizontal velocity gap ≤ 450 uu/s",
           _when(task.approaching or after.touched, caught),
           "No first contact matched the required drop speed and approach.")
-    check("Make 2 adjustments between contacts · each reduces horizontal slip by over 10 uu/s",
+    check("Make 2 active corrections · required slip reduction is 25% of the gap, limited to 1–10 uu/s",
           _when(caught, task.corrections >= 2),
           "Fewer than two active corrections reduced slip by the required amount.")
     check("Stay within 40 uu horizontally with slip under 65 uu/s for 6 consecutive steps",
           _when(caught, task.matched >= 6),
           "Ball position or speed did not stay matched for six steps.")
-    check("Hold for ≥ 0.72 s and touch again · car over 260 uu/s upfield, ball vertical speed under 115 uu/s",
-          _when(caught, caught and after.time - task.caught_at >= .72 and after.touched
+    check("Hold for ≥ 0.72 s with renewed contact · car over 260 uu/s upfield, ball vertical speed under 115 uu/s",
+          _when(caught, caught and after.time - task.caught_at >= .72 and task.supported
                 and after.me.direction * after.me.vel[1] > 260 and abs(after.velocity[2]) < 115),
           "No follow-up contact met the hold duration and car and ball speed targets.")
 

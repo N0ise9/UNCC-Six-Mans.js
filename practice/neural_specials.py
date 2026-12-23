@@ -45,36 +45,17 @@ def _chain_proposal(frame0, rng):
 
 def _bounce_proposal(variant):
     """Pace both ground contacts against the actual bounce trajectory."""
-    popped = False
+    from neural_dribble import signals
+    pace = (.610, .575, .635)[variant % 3]
 
     def chase(frame):
-        nonlocal popped
-        popped |= frame.touched
-        car = frame.me
-        d = car.direction
-        x, y, z = frame.ball
-        vx, vy, vz = frame.velocity
-        gap = d * (y - car.pos[1])
-        pace, drift = d * car.vel[1], d * vy
-        impact = (vz*vz + 1300 * max(0., z - 93)) ** .5
-        eta = (vz + impact) / 650
-        # Line up just outside the hitbox as the ball meets the floor.
-        # If it will clearly bounce before we arrive, plan around the
-        # next drop instead of accelerating underneath a rising ball.
-        clearance = (215 if popped else 210) + (0, 10, -10)[variant % 3]
-        if not popped and vz < 0 and z > 175 and gap - eta * (pace - drift) > clearance + 700*eta**2 + 10:
-            eta += 1.2 * impact / 650
-        if z < 148 and vz > 0 and gap < 240:
-            eta = 0
-        target = drift + (gap - clearance) / max(.12, eta)
-        if not eta or z < 145 and abs(vz) < 80:
-            target = drift + 520
-        delta = target - pace
-        lateral = vx + (x - car.pos[0]) / max(.24, eta)
-        angle = remainder(atan2(d * max(300., pace), lateral) - car.yaw, tau) - .06 * car.angular[2]
-        steer = int(angle > .04) - int(angle < -.04) if gap >= 205 else 0
-        return Controls(throttle=int(delta > 10) - int(delta < -180), steer=steer,
-                        boost=delta > 130 and (not popped or pace < 1470))
+        (demand, drift, falling, rising), (offset, slip, turn), close = signals(frame, True)
+        # Enter at a speed that still permits acceleration through the pop.
+        # Correct the nose through contact, including a lateral rebound.
+        throttle = 8*(demand + drift + pace*(rising-falling))
+        steer = 4*(offset + .185*slip - .065*turn)
+        return Controls(throttle=max(-1., min(1., throttle)), steer=max(-1., min(1., steer)),
+                        boost=close and throttle > .92)
 
     return [chase] * 70
 
@@ -277,6 +258,11 @@ def reset(sim, size, slot, skill, rng, level):
     if skill in _GROUND:
         if skill == "bounce_dribble":
             z, vz = u(225, 310), u(-365, -280)
+            # Allow the opening bounce, pop, second drop and follow-up
+            # before a challenger can reach the ball. Longer arcs need
+            # a deeper start. Preserve the varied gap to the learner.
+            start = .4*y - 3000 - 4*(z-260)
+            y, cy = start, cy + start - y
         elif skill == "chip_shoot":
             y, cy = y + 1980, cy + 1980
         elif rng.random() < .6 * (1 - level):
@@ -361,6 +347,11 @@ def reset(sim, size, slot, skill, rng, level):
         enemy = (slot - i) % 2
         px = next(lanes[enemy]) * 2250 + u(-180, 180)
         py = d * (u(3890, 4540) if enemy else u(-4100, -3600))
+        if skill == "bounce_dribble":
+            if enemy:
+                py = d * min(4550, d*py + 280)
+            else:
+                px += 850 if px > 0 else -850
         facing = atan2(d * y - py, x - px)
         car.set_state(rs.CarState(pos=rs.Vec(px, py, 17), boost=u(25, 80),
                                   rot_mat=rs.Angle(yaw=facing).as_rot_mat()))
@@ -448,7 +439,13 @@ class _Special:
             if command.jump and before.me.grounded and not after.me.grounded:
                 self.jumped = True
             if self.first and not after.touched:
-                self.follow |= command.throttle > 0 or command.boost and before.me.boost > 0
+                powered = command.boost and before.me.boost > 0
+                if self.skill == "bounce_dribble":
+                    # A residual analog input or airborne throttle cannot
+                    # demonstrate that the driver paced the return bounce.
+                    self.follow |= before.me.grounded and (command.throttle > .1 or powered)
+                else:
+                    self.follow |= command.throttle > 0 or powered
                 if self.skill == "ground_air":
                     self.lifted |= (self.jumped and not after.me.grounded and after.me.pitch > .25
                                     and command.boost and after.me.boost < before.me.boost)

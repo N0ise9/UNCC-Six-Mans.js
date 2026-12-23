@@ -75,14 +75,18 @@ def reset(sim, size, slot, skill, rng, level):
         x, y, z = side * (3890 - 85 * level), u(480, 560), cz + 15
         cy, dy, vy, vz = y - 740 - 370 * level, 1600, 130, 75
     elif skill == "catch":
-        # Vary incoming speed and drop timing even at the first stage.
-        # Keep the hood within reach of the projected landing point.
+        # Leave room to finish the carry before the goal line. Even an
+        # introductory drop crosses the car's path and requires steering.
+        y -= 2600
+        vx = (32 + .85 * abs(vx)) * (1 if vx > 0 else -1 if vx < 0 else side)
         vy = u(430, 740)
         closing = u(140, 280)
         dy = vy + closing
         z, vz = u(285, 325) + 100 * level, u(-190, -130) - 25 * level
         fall = (vz + (vz * vz + 1300 * (z - 150)) ** .5) / 650
-        cy = y - closing * fall - u(55, 85) - 45 * level
+        # Fast approaches have less acceleration in reserve. Keep the
+        # landing point reachable inside the 450 uu/s arrival limit.
+        cy = y - closing * fall - u(55, 85) - 37 * level
         cx = x + u(-80, 80) * level
     elif skill == "doomsee":
         # Drive across the opponent's back wall toward the near post.
@@ -113,6 +117,10 @@ def reset(sim, size, slot, skill, rng, level):
         ally = i % 2 == slot % 2
         lane = next(allies if ally else rivals)
         px, py = lane * 2660 + u(-140, 140), d * (-3910 if ally else 2010 + 980 * level)
+        if skill == "catch":
+            # Chasing from separate lanes leaves time to collect a tall
+            # rebound before another car can disrupt a correct catch.
+            px, py = (lane*3150, -d*3000) if ally else (lane*2350, d*(-4050 + 225*level))
         car.set_state(_car(px, py, 17, atan2(d * y - py, x - px), 330, u(30, 80)))
     sim._observe()
     return _Attack(slot, skill, sim.frame(slot), side, level)
@@ -247,26 +255,28 @@ def demonstration(name, frame0, rng, *, variant=0):
         return [Controls(1., boost=True, jump=i < 3 or i == second,
                          pitch=int(i < second)) for i in range(23)]
     if name == "catch":
-        # Approach the projected drop, then match the ball's speed as
-        # it settles. Read the first contact instead of assuming its tick.
-        touched = False
+        # Use the car's axes throughout the crossing, including the
+        # rebound. World-Y speed alone misses a diagonal approach.
+        aim, gain = ((20., 320.), (17., 300.), (23., 340.))[variant % 3]
+
         def settle(frame):
-            nonlocal touched
-            touched |= frame.touched
-            gap = frame.ball[1] - frame.me.pos[1]
-            slip = frame.velocity[1] - frame.me.vel[1]
-            vz = frame.velocity[2]
-            eta = .25 if touched else (vz + (vz*vz + 1300*max(0., frame.ball[2] - 150)) ** .5) / 650
-            # A crossing ball also needs a lateral speed match. A throttle
-            # correction alone can leave the ball rolling off the hood.
             car = frame.me
-            lateral = frame.velocity[0] + (frame.ball[0] - car.pos[0]) / max(.2, eta)
-            target = atan2(car.vel[1], lateral)
-            damping = (.045, .07, .035)[variant % 3]
-            error = remainder(target - car.yaw, tau) - damping * car.angular[2]
-            return Controls(throttle=int(car.direction * (gap + eta * slip) > 25),
-                            steer=int(error > .04) - int(error < -.04))
-        return [settle] * 42
+            x, y, z = frame.ball
+            vx, vy, vz = frame.velocity
+            dx, dy = x - car.pos[0], y - car.pos[1]
+            fx, fy = cos(car.yaw), sin(car.yaw)
+            eta = max(.168, (vz + (vz*vz + 1300*max(0., z - 147))**.5) / 650)
+            speed = car.vel[0]*fx + car.vel[1]*fy
+            slip = vx*fx + vy*fy - speed
+            ahead = dx*fx + dy*fy + eta*slip
+            throttle = (ahead - aim) / (gain * max(.049, eta*eta))
+            # Ease off before the next decision could exceed the arrival limit.
+            throttle = min(throttle, (427. + slip)*.016)
+            crossing = vx*fy - vy*fx + (dx*fy - dy*fx)/eta
+            steer = (-atan2(crossing, speed) - .045*car.angular[2]) / .16
+            return Controls(throttle=max(0., min(1., throttle)), steer=max(-1., min(1., steer)))
+
+        return [settle] * 90
     if name == "hook_shot":
         return [Controls(1., steer=direction if i < 7 + drift else 0, boost=True) for i in range(41)]
     if name == "air_roll_shot":
@@ -309,6 +319,7 @@ class _Attack:
             self.approach = Approach(_shot_heading(*start.ball[:2], *start.velocity[:2], *start.me.pos[:2]))
         self.approaching = False
         self.matched = self.corrections = 0
+        self.returned = self.supported = self.driving = False
         self.jump = self.double = self.flip = self.strike_at = self.caught_at = None
         self.diagonal = self.lateral = self.forward = False
         self.landed = 0
@@ -363,7 +374,9 @@ class _Attack:
         if skill in ("diagonal_flip", "dodge"):
             return self._landing(after)
         if skill == "catch":
-            return self._catch(before, after, command)
+            hit = state.ball_hit_info
+            contact = hit.is_valid and hit.tick_count_when_hit >= sim._arena.tick_count - 2
+            return self._catch(before, after, command, contact)
         if command.boost and old.boost > m.boost:
             self.boosted += dt
             if not m.grounded and state.rot_mat.up.z < -.65:
@@ -416,11 +429,11 @@ class _Attack:
         self.landed += 1
         return self._credit(.73, self.landed >= 2)
 
-    def _catch(self, before, frame, command):
+    def _catch(self, before, frame, command, contact):
         m = frame.me
         if self.caught_at is None:
             if not frame.touched:
-                self.approaching |= bool(command.throttle or command.steer or command.boost)
+                self.approaching |= abs(command.throttle) > .03 or abs(command.steer) > .03 or command.boost
                 return self._miss() if frame.ball[2] < 125 else (0., False)
             if not self.approaching or before.velocity[2] > -220 or dist(before.me.vel[:2], before.velocity[:2]) > 450:
                 return self._miss()
@@ -431,14 +444,24 @@ class _Attack:
         held = frame.time - self.caught_at
         slip = dist(m.vel[:2], frame.velocity[:2])
         if held > 0:
-            if (not frame.touched and (command.throttle or command.steer or command.boost)
-                    and slip < dist(before.me.vel[:2], before.velocity[:2]) - 10):
+            # Native touches are de-duplicated. Require a separate return,
+            # then recognize continued actual contact on the roof as well.
+            self.returned |= frame.touched
+            self.supported = self.returned and (frame.touched or contact)
+            previous = dist(before.me.vel[:2], before.velocity[:2])
+            drive = abs(command.throttle) > .03 or command.boost
+            # At small mismatches a fixed 10 uu/s reduction would require
+            # first losing control. Count real adjustments, including lifting
+            # off the throttle, never steering noise or unattended coasting.
+            if (not frame.touched and (drive or self.driving or abs(command.steer) > .03)
+                    and slip < previous - max(1., min(10., .25*previous))):
                 self.corrections += 1
+            self.driving = abs(command.throttle) > .001 or command.boost
             steady = slip < 65 and dist(m.pos[:2], frame.ball[:2]) < 40
             self.matched = self.matched + 1 if steady else 0
         # A passing rebound can briefly line up with the hood. Require
         # sustained speed matching and actual corrections between touches.
-        settled = (self.corrections >= 2 and self.matched >= 6 and held >= .72 and frame.touched
+        settled = (self.corrections >= 2 and self.matched >= 6 and held >= .72 and self.supported
                    and m.direction * m.vel[1] > 260 and abs(frame.velocity[2]) < 115)
         return self._credit(.25 + (min(.33, .06 * self.matched) if self.corrections else 0.), settled)
 

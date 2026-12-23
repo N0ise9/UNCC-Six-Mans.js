@@ -1,5 +1,52 @@
 # Academy training checks
 
+## Pacing and upcoming lessons, December 23
+
+The earlier Pacing controller hit the ball too hard and oscillated during the follow-through. In one live check all 300 starts had first contact, but only 135 cleared the impact-speed test and 116 passed overall. The old first instructor proposal passed only 2 of 27 Level 7 starts (seed 80081).
+
+The new grader requires a longer hold, a sustained velocity match and evidence of adjusting the pedal when needed. The updated instructor passed 54/54 Level 7 starts on that seed. A separate controlled test on 400 starts across both teams preserved the instructor's initial approach and replaced every action after contact. Constant throttle at 0, 0.105 and 1 scored zero full completions across all 1,200 attempts. The instructor completed 399 of those 400 starts with its own follow-through.
+
+### Independent learner checks
+
+These simulator checks use separate copies, fresh starts from Levels 1, 4 and 7 and the final quality limits. The checks have no training or exam credit. The controls are specific to each Academy task. Choosing a mechanic during a match requires separate evaluation.
+
+| Lesson | Learner passes | Test seed |
+|---|---:|---:|
+| Pacing | 162/162 | 51374 |
+| Ball control | 108/108 | 51374 |
+| Catching | 162/162 | 701413 |
+| Ground dribble | 81/81 | 86633 |
+| Bounce dribble | 81/81 | 86633 |
+
+Pacing and Ball control used 45 Level 1 practice starts each (727119) with a copied Pacing policy. Catching used 54 Level 1 demonstrations and ten batches of 16 optimization steps from the Small Boost Pads certificate. Each dribble used 27 Level 1 demonstrations (8833) and a neutral network to isolate the fitted controls.
+
+The live trainer resumed generation 69,482 with its prior weights and certificates. It recorded the count of 14,715 earlier practice successes separately and required fresh practice credit for the unfinished level. On the new Pacing check it improved from 43/300 at resume to 300/300 at generation 69,490. The three Level 1 exams passed 600/600 each at generation 69,508. Level 2 repeated those results at generation 69,558.
+
+### Screening the remaining 68 instructors
+
+The baseline used nine independent starts per lesson and level with up to three candidates and refinement (seed 122323793). This is a screening sample. Zero passes can signal difficult geometry, a weak instructor or an incompatible scoring condition. It does not establish impossibility.
+
+| Level | Passing starts | Lessons with a pass |
+|---|---:|---:|
+| 1 | 493/612 | 68/68 |
+| 4 | 316/612 | 57/68 |
+| 7 | 180/612 | 36/68 |
+
+Air Dribble previously used a fixed yaw pulse even as the required turn grew. The revised instructor uses the observed bank and lateral drift to line up and pursue the ball between touches. On the same nine starts per level it improved from 3 to 7, 1 to 5 and 0 to 1. On 54 fresh Level 7 starts with three attempts and no refinement it passed 5. Wide approaches still need work.
+
+### Where extra practice helps
+
+Of the 32 instructors with no Level 7 success in the baseline, 19 completed the maneuver at least once but missed a quality requirement. The other 13 failed to complete the maneuver. The updated review sampled nine fresh starts per lesson from Levels 1, 4 and 6 with the Level 7 limits. It found qualifying examples for 12 lessons. A second sample of nine per remaining lesson found three more. These are examples for practice only. Full Level 7 performance still needs independent testing.
+
+| Evidence from the two review samples | Lessons |
+|---|---|
+| At least one example met all final limits | Ground to air, Air dribble, Quadruple touches, Hel jump, Ceiling Musty doubles, Bounce dribble, Fast aerial, Reverse aerial, Air dribble bumps, Ceiling shot, Flip reset, Pogo, Kuxir pinches, Corner clear, Triple touches |
+| No qualifying example yet in these samples | Chain reset, Ceiling Mustys, Wall pinch, Ceiling pinch, Ground pinch, Doomsee dishes, Turtle dribbles, Defense, Passing, Redirect, Air roll shot, Backboard reads, Backboard clear, Squishy save, Wall Mustys, Two wheel drift, Lix jump |
+
+For the baseline use `academy_audit.py` at revision `c462ab9` with `--levels 1 7 4 --count 9 --seed 122323793 --candidates 3 --refine` on the skills following Pacing. The two extra checks used `_review_starts` and `_review_demo`, two proposals per start and no precision edits, with independent seed domains 122323979 and 122323981. No review changes the recorded practice score.
+
+## Previous checks
+
 December 22, 2026
 
 The instructor showed at least one fully qualifying Level 1 example in every mechanic. At Level 7, **60 of 83 instructors** produced at least one full pass across the initial sample and follow-ups. **23 still need work.** A single successful demonstration establishes that the instructor can show the technique under those conditions. Norm must still pass independent exams and retention checks without the instructor.

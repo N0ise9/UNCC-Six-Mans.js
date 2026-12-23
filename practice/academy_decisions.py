@@ -7,6 +7,7 @@ import torch
 from academy_half_flip import plan_flip
 from academy_jump import plan_jump
 from academy_landing import plan_routes
+from academy_possession import POSSESSION, plan_possession
 from academy_routes import plan_burst
 from academy_speed_flip import plan_sprint
 from academy_steering import analog_axes
@@ -64,6 +65,10 @@ def predict(actor, states, sizes):
         cpu.routes.steer(states, choices)
     if hasattr(cpu, "opening"):
         cpu.opening.apply(states, choices)
+    if hasattr(cpu, "catch"):
+        cpu.catch.apply(states, choices)
+    if hasattr(cpu, "dribble"):
+        cpu.dribble.apply(states, choices)
     return choices
 
 
@@ -78,6 +83,8 @@ class Decisions:
         self.speed_flip = any(case[0] == "speed_flip" for case in args)
         self.boost = any(case[0] == "boost" for case in args)
         self.burst = None
+        self.possession = any(case[0] in POSSESSION for case in args)
+        self.follow = None
         self.double_jump = any(case[0] == "double_jump" for case in args)
         self.jump = None
         self.flips = None
@@ -104,7 +111,9 @@ class Decisions:
                 self.sprint = plan_sprint(self.actor, states)
             if self.boost:
                 self.burst = plan_burst(self.actor, states)
-            if any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst)):
+            if self.possession:
+                self.follow = plan_possession(self.actor, states)
+            if any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst, self.follow)):
                 self.offsets = np.cumsum([0, *self.roles])
         if self.originals is None:
             choices = predict(self.actor, states, sizes)
@@ -144,7 +153,7 @@ class Decisions:
         return choices
 
     def steer(self, states, choices, indices):
-        if all(p is None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst)):
+        if all(p is None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst, self.follow)):
             return
         rows = [j for i in indices for j in range(self.offsets[i], self.offsets[i+1])]
         if self.routes is not None:
@@ -157,3 +166,5 @@ class Decisions:
             self.sprint.apply(states, choices, rows, self.tick)
         if self.burst is not None:
             self.burst(states, choices, rows)
+        if self.follow is not None:
+            self.follow(states, choices, rows)

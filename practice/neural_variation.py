@@ -213,6 +213,15 @@ def vary(sim, slot, name, rng, drill=None):
         _pathing_race(sim, slot, frame, pads)
     elif name == "powerslide":
         _powerslide_race(sim, slot, frame, pads)
+    elif name in ("pacing", "control"):
+        # The native drill ends on a rival touch, including during the
+        # mandatory follow-through. Leave room for a clean, timely hold.
+        d = frame.me.direction
+        bx, by, _ = frame.ball
+        gap = d*(by-frame.me.pos[1])
+        eta = 1.12 + (gap-360.)/610. if name == "pacing" else 1.42 + (gap-360.)/295.
+        _space_challengers(sim, slot, pads, d, bx + .75*eta*frame.velocity[0],
+                           by + d*eta*(910 if name == "pacing" else 745), eta)
     sim._observe()
     if isinstance(getattr(task, "start", None), Frame):
         task.start = sim.frame(slot)

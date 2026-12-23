@@ -33,8 +33,9 @@ def _setup(check, skill, task, after, success):
         check("On touch two or later, get the ball above 350 uu and >340 uu upfield from the pop",
               _when(task.count >= 2, success), "The carry fell short of the height or distance target")
         return
-    check("Use forward throttle or powered boost between touches", _when(pop, task.follow),
-          "No active follow-up after the pop")
+    follow = ("Use grounded throttle >0.1 or powered ground boost between touches"
+              if skill == "bounce_dribble" else "Use forward throttle or powered boost between touches")
+    check(follow, _when(pop, task.follow), "No active follow-up after the pop")
     if skill == "bounce_dribble":
         check("Let the ball bounce again after the pop", _when(pop, task.bounced),
               "No second floor bounce before the next touch or timeout")

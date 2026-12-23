@@ -11,7 +11,8 @@ import torch
 from academy_audit import probe, starts
 from academy_episode import episode
 from academy_feedback import PracticeMemory, improvement, measures, speed_dodges
-from academy_mechanics import LEARNING_RATE, Instruction, Mechanics, _aim_edits, _edit, controls, learn, practice_rate
+from academy_mechanics import (LEARNING_RATE, Instruction, Mechanics, _aim_edits, _edit, _review_demo,
+                               _review_starts, controls, learn, practice_rate)
 from academy_model import Driver
 from academy_rewards import CAPS, STOP_CAPS, Rewards, learning_values, training_focus
 from academy_suite import ORDER, curriculum
@@ -370,6 +371,39 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual(trainer.report["steps"], 0)
             self.assertEqual(trainer.report["exams"], [dict(qualified=False)])
             self.assertEqual(trainer.stage["successes"], 0)
+
+    def test_review_only_uses_fresh_starts_and_the_current_gate(self):
+        guide = Instruction(7, 2., 2)
+        for key in ORDER[1:]:
+            jobs = list(_review_starts(key, 999, 7))
+            self.assertEqual([g for g, _ in jobs], [0, 1, 2]*3)
+            self.assertEqual({a[1] for _, a in jobs}, {2, 3} if key == "joint_pass" else {1, 2, 3})
+            self.assertEqual({int(a[3]*8.8) for _, a in jobs[::3]}, {0, 3, 5})
+            self.assertFalse({a[2] for _, a in jobs} & {a[2] for _, a in _review_starts(key, 998, 7)})
+        args = ("speed", 1, 32, .04)
+        for bad in (self.miss, trial(error=2.01), trial(stability=.49), trial(efficiency=.49),
+                    trial(seconds=6.01)):
+            with patch.object(Instruction, "demonstrate", return_value=bad):
+                self.assertIsNone(_review_demo(guide, args))
+
+    def test_sparse_review_can_teach_but_never_add_credit_or_replace_regular_starts(self):
+        with TemporaryDirectory() as folder:
+            trainer = Mechanics(Path(folder), 79, Driver(precision=True), 215, workers=1)
+            trainer.begin("speed")
+            trainer.stage.update(level=7, practiceRadius=2.)
+            trainer.report.update(current=dict(qualified=False), developmentGeneration=215)
+            with patch.object(trainer, "simulate", return_value=[(self.miss,)*3]*24), \
+                    patch.object(trainer, "check"), patch.object(trainer, "record"), \
+                    patch.object(trainer.pool, "wave", return_value=[trial()]) as review:
+                trainer.update()
+                self.assertEqual(review.call_count, 9)
+            self.assertEqual(trainer.stage["successes"], 0)
+            self.assertEqual(trainer.report["attempts"], 24)
+            self.assertEqual(trainer.report["steps"], 1)
+            self.assertEqual(trainer.report["reward"]["passed"], 0)
+            self.assertEqual(trainer.report["guidance"]["reviewPassed"], 9)
+            self.assertEqual(trainer.report["guidance"]["verified"], 0)
+            self.assertFalse(trainer.memory.recent)
 
     def test_independent_audit_covers_legal_sizes_and_groups(self):
         ids = set()
