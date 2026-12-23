@@ -9,7 +9,14 @@ import academy_strike
 from academy_feedback import requirements
 from neural_features import OBJECTIVES
 
-FAMILY, TASK = OBJECTIVES["ground"]
+SHOTS = ("ground", "direction", "placement")
+
+
+def _open_side(row):
+    # Rival positions in the observation are relative to the learner and
+    # sorted by distance. The central defender marks the closed lane.
+    rivals = [row[19]+row[i] for i in range(76, 133, 19) if row[i+18]]
+    return (-1 if min(rivals, key=abs) > 0 else 1) if rivals else 0
 
 
 def _observe(row):
@@ -32,8 +39,10 @@ def _alignment(data):
 class Shooting(nn.Module):
     """Persist small normal equations for steering response and preferred cut."""
 
-    def __init__(self):
+    def __init__(self, name="ground"):
         super().__init__()
+        self.name = name
+        self.family, self.task = OBJECTIVES[name]
         self.register_buffer("examples", torch.tensor(0))
         self.register_buffer("steering", torch.zeros(3, 3, dtype=torch.float64))
         self.register_buffer("cuts", torch.zeros(5, 5, dtype=torch.float64))
@@ -47,11 +56,11 @@ class Shooting(nn.Module):
                                             row["efficiency"], row["stability"]).values())):
                 continue
             first = row["states"][0]
-            if not (first[FAMILY] and first[TASK]):
+            if not (first[self.family] and first[self.task]):
                 continue
             cut, arc = row["approach"]
             for x, a in zip(row["states"], row["actions"], strict=True):
-                if x[35] and abs(a[1]-1.) < .9999:
+                if x[35] and not x[8] and x[13]*6000 < 600 and abs(a[1]-1.) < .9999:
                     angle, rate, _ = academy_strike.bearing(_observe(x), cut, arc)
                     turns.append((angle, rate, a[1]-1.))
             offsets.append((*_alignment(_observe(first)), cut*(1.+arc)/2.15))
@@ -72,25 +81,36 @@ class Shooting(nn.Module):
 
 def plan_shots(actor, states):
     """Each fresh approach has its own forecast. Controls still react to observed drift."""
-    shooting = getattr(getattr(actor, "actor", actor), "shooting", None)
-    if not isinstance(shooting, Shooting) or int(shooting.examples) < 24:
-        return None
-    gain, damping, *offsets = shooting.weights.tolist()
-    if not (0. < gain <= 25. and -5. <= damping < 0.):
-        return None
+    model = getattr(actor, "actor", actor)
     lines = {}
-    for i, row in enumerate(states):
-        if row[FAMILY] and row[TASK] and row[35] and not row[8]:
-            data = _observe(row)
-            cut = float(_alignment(data) @ offsets)
-            lines[i] = academy_strike.plan(data, (gain, damping), max(-150., min(150., cut)))
+    for name in SHOTS:
+        shooting = getattr(model, "shooting" if name == "ground" else name+"_aim", None)
+        if not isinstance(shooting, Shooting) or int(shooting.examples) < 24:
+            continue
+        gain, damping, *offsets = shooting.weights.tolist()
+        if not (0. < gain <= 25. and -5. <= damping < 0.):
+            continue
+        family, task = OBJECTIVES[name]
+        for i, row in enumerate(states):
+            if row[family] and row[task] and row[35] and not row[8]:
+                data = _observe(row)
+                side = 0 if name == "ground" else _open_side(row)
+                if name != "ground" and not side:
+                    continue
+                cut = float(_alignment(data) @ offsets)
+                line = academy_strike.plan(data, (gain, damping), max(-150., min(150., cut)),
+                                           skill=name, side=side)
+                lines[i] = line, family, task
     if not lines:
         return None
 
     def drive(x, actions, indices):
         for state, action, i in zip(x, actions, indices, strict=True):
-            if i in lines and state[FAMILY] and state[TASK] and state[35] and not state[8]:
+            if i not in lines:
+                continue
+            line, family, task = lines[i]
+            if state[family] and state[task] and state[35] and not state[8] and state[13]*6000 < 600:
                 # The policy retains the pedal, jump, handbrake and air axes.
-                steer, boost = lines[i].drive(_observe(state))
+                steer, boost = line.drive(_observe(state))
                 action[1], action[6] = 1.+steer, boost
     return drive

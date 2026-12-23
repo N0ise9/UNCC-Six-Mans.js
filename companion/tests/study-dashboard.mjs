@@ -1051,6 +1051,69 @@ async function verify(firstVisit, skills) {
       byId("clipMetric").textContent === offTarget.shot.reason &&
       byId("clipFlight").textContent.includes("Dashed"), "Ground shot missed flight or mixed up outcomes");
     layout();
+    for (const [id, kind, label, outcome] of [
+      ["direction", "lane", "Open lane · 30°", "Reached lane"],
+      ["aerial", "lane", "Upfield →", "Reached target"],
+      ["low_boost_save", "clear", "Defend blue goal", "Cleared"],
+      ["flip_reset", "lane", "Keep ball in reach", "In reach"],
+      ["double_touch", "goal", "Orange goal", "Would score"],
+      ["placement", null, "550 uu", "Passed"],
+    ]) {
+      const clip = { ...replay(true, 20), skill: id };
+      if (kind) {
+        clip.shot = { kind, met: true, scored: kind === "goal",
+          points: [[-100, 800, 400], kind === "goal" ? [0, 5230, 94] : [-693, 1520, 94]], seconds: 2/15 };
+        if (id === "double_touch") clip.frames[1][1][8] = 1;
+      }
+      else {
+        // A placement can finish on the recorded field, with active cars.
+        const end = structuredClone(clip.frames.at(-1));
+        end[0] = [-550, 5230, 98];
+        end[1][8] = 0;
+        clip.frames.push(end);
+      }
+      suite.active = id;
+      Object.assign(window.lesson, { skill: lessons.find(l => l.id === id).name, replays: [clip] });
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(() => byId("clipTarget").textContent.includes(label), "Missing target for " + id);
+      check(byId("clipResult").textContent.includes(outcome) &&
+        byId("clipResult").textContent.includes("Would score") === (kind === "goal") &&
+        slider.max === (kind ? "5" : "4"), "Misleading ball outcome for " + id);
+      for (const view of ["Close", "Side", "Field"]) {
+        byId("clip" + view).click();
+        slider.value = slider.max;
+        slider.dispatchEvent(new Event("input"));
+        check(byId("clipFlight").textContent.includes("Unopposed") === !!kind &&
+          axes().every(value => value === "—") === !!kind, "Mixed ball-only flight with real cars for " + id);
+      }
+      if (id === "low_boost_save") check(canvas.ariaLabel.includes("blue goal on the left"), "Save showed wrong goal");
+      if (id === "aerial") check(!canvas.ariaLabel.includes("30 degrees"), "Aerial borrowed the direction target");
+      if (id === "placement") check(byId("clipFlight").textContent.includes("0.07 s after first touch"),
+        "Live placement lost the duration after contact");
+      // The fixture's keeper starts at positive X, leaving negative X open.
+      // Inspect the target ring in the fixed-scale, top-down field view.
+      if (id === "direction" || id === "placement") {
+        const proto = CanvasRenderingContext2D.prototype, arc = proto.arc, rings = [];
+        proto.arc = function(x,y,r,...args) {
+          if (r === 9) rings.push([x,y]);
+          return arc.call(this,x,y,r,...args);
+        };
+        try { byId("clipField").click(); } finally { proto.arc = arc; }
+        const scale = 294/8192;
+        const [side, depth] = id === "direction" ? [-1200/Math.sqrt(3), 320+1200] : [-550, 5120];
+        check(rings.some(([x,y]) => Math.abs(x-(320+depth*scale)) < .01 && Math.abs(y-(160-side*scale)) < .01),
+          "Marker on wrong side of the open target for " + id);
+      }
+      check(visible("clipRelease") === (id === "double_touch"), "Last hit shortcut on incorrect attempt");
+      if (id === "double_touch") {
+        byId("clipContact").click();
+        check(slider.value === "1", "First touch lost the setup");
+        byId("clipRelease").click();
+        check(slider.value === "3" && byId("clipActions").querySelector(".touch"), "Last hit skipped the finish");
+      }
+      layout();
+    }
     // Every difficulty reaches 98%, but the ground launch still misses the independent target.
     const wave = lessons.find(s => s.id === "wave_dash");
     suite.active = wave.id;

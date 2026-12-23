@@ -14,12 +14,14 @@ class Recording:
         self.count = 0
         self.shot = None
 
-    def finish_shot(self, flight, reason):
+    def finish_shot(self, flight, reason, kind=None):
         # The isolated physics check continues past the last decision.
         # Keep its samples apart from the observed car poses and controls.
         if flight.path:
             self.shot = dict(scored=flight.scored, reason=reason, seconds=flight.seconds,
                              points=[[round(v, 1) for v in p] for p in flight.path])
+            if kind:
+                self.shot.update(kind=kind, met=flight.direct)
 
     def add(self, frames, command):
         if self.count < len(self.data):

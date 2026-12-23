@@ -14,7 +14,7 @@ def _when(reached, condition):
     return bool(condition) if reached else None
 
 
-def _setup(check, skill, task, after, success):
+def _setup(check, skill, task, before, after, success):
     pop = task.first is not None
     if skill == "bounce_dribble":
         # The scorer clears bounced on the pop to look for a second bounce.
@@ -43,13 +43,18 @@ def _setup(check, skill, task, after, success):
               _when(pop and task.bounced and task.follow, success),
               "No qualifying second pop at >185 uu/s up and strictly between 230 and 1,800 uu/s forward")
     else:
-        second = pop and task.follow and after.touched and after.time - task.first.time <= 3
+        flight = task.finish_flight
+        second = flight is not None
         check("Hit again within 3 s after moving the ball >165 uu upfield",
               _when(task.follow, second and (after.ball[1] - task.first.ball[1]) * after.me.direction > 165),
               "The second touch was late, too close to the pop or missing")
-        check("Shoot on target at >1,150 uu/s forward",
-              _when(second, after.velocity[1] * after.me.direction > 1150 and _on_target(after)),
-              "The follow-up did not produce a fast shot projected inside the goal")
+        check("Change ball velocity by ≥250 uu/s on the second touch",
+              _when(second, dist(before.velocity, after.velocity) >= 250),
+              "The second hit barely changed the chip")
+        check("Shoot at >1,150 uu/s forward", _when(second, after.velocity[1] * after.me.direction > 1150),
+              "The second touch lacked upfield speed")
+        check("Score directly within 6 s of the second touch in unopposed flight",
+              flight.direct if second else None, flight.reason if second else "")
 
 
 def _pinch(check, skill, task, before, after, success, sim):
@@ -100,7 +105,7 @@ def _special(check, skill, task, before, after, success, sim):
         check("Before contact, correct heading by ≥0.065 rad and finish <0.16 rad off line",
               task.approach.aligned, "Aim remained off line or no active turn exceeded 0.04 rad in one step")
     if skill in neural_specials._GROUND:
-        _setup(check, skill, task, after, success)
+        _setup(check, skill, task, before, after, success)
     elif skill in neural_specials._MUSTY:
         source = "wall within 56 uu of its face" if skill == "musty_wall" else "ceiling above 2,000 uu"
         check(f"Leave the {source} before touching the ball", task.left_surface,

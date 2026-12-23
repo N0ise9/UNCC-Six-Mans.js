@@ -63,7 +63,7 @@ METRICS = {
     "speed": ("Approach speed below the 2300 limit", "percent", 22),
     "boost": ("Boost spent off the approach line", "boost points", 14),
     "pathing": ("Extra distance over a direct intercept", "percent", 10),
-    "direction": ("Deviation from the open 30° lane", "degrees", 20),
+    "direction": ("Deviation from the open 30° lane after 1,200 uu", "degrees", 20),
     "placement": ("Distance from the open 550-unit mark at goal", "game units", 300),
     "car_control": ("Heading error to ball before impact", "degrees", 30),
     "flick_45": ("Turn error at the 45° dodge", "degrees", 18),

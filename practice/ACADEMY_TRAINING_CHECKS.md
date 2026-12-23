@@ -1,5 +1,24 @@
 # Academy training checks
 
+## Ball outcomes and upcoming shooting lessons, December 23
+
+Hit Direction used the velocity at contact. It now tracks the ball for 1,200 uu of upfield travel and measures the open-lane angle there. The old Shot Placement instructor reached the final two-unit target just once over 135 starts, even though many of the shots scored. The revised instructor previews the rolling ball and tests different lines and boost release speeds. Both lessons fit separate steering and approach coefficients from qualifying demonstrations. The learner uses its own observations and coefficients during exams.
+
+| Check | Result |
+|---|---|
+| Placement instructor, 45 starts each at difficulty 0, 0.5 and 1, seeds 700–744 | 135/135 at final quality |
+| Power, flip, hook and chip instructors, 24 starts each at difficulty 1, seeds 462003–462026 | 22, 24, 22 and 24 passed at final quality |
+| Separate learner starting from generation 77,281, 48 demonstrations and 18 practice updates per lesson, then 24 fresh Level 1 starts per lesson | Placement 24, power 23, flip 23, hook 24, chip 24 |
+| Live Hit Direction Level 6 at generation 77,122 | 1,800/1,800 in three exams, 95th percentile error 0.31° |
+| Live Hit Direction Level 7 at generation 77,372 | 1,800/1,800 exams, 1,800/1,800 earlier-level retests and 1,800/1,800 graduation checks |
+| Backboard instructor, 24 starts each at difficulty 0, 0.5 and 1, seeds 64111–64134 | 70/72 at final quality |
+
+The learner probe used practice seed 1787281 and a separate evaluation seed 728912. Only the live exams earned credit. Introductory scores do not establish final proficiency. In a separate short transfer probe, practicing on maximum-difficulty starts alone transferred poorly to easier power and flip shots. Practice continues to use the progressive curriculum.
+
+The rebound audit reproduced a double touch that was aimed to within 0.36° horizontally, yet struck the crossbar. The old straight-line projection accepted it. Rebound drills now follow the finish in RocketSim. The double, triple and quadruple examples have room to chase the ball after a real board reversal. Both teams have verified lower-level finishes. Fully randomized triple and quadruple touch demonstrations still need work. Neither instructor completed a maximum-difficulty attempt in a small 18-start sample per lesson. Those misses remain ineligible for credit.
+
+Run `python -m unittest neural_academy_ball_test neural_academy_deflections_test neural_academy_finishing_test neural_academy_board_test neural_air_long_chain_test neural_academy_execution_test` to check coverage, adversarial ball trajectories, instructor and learner transfer, blind controls and agreement between grades and Execution Quality.
+
 ## Ground shooting, December 23
 
 The old Level 1 trainer was still scoring 235/300 after 34,689 practice successes at generation 75,615. A generic approach, low jumping contacts and a short flight estimate made those successes unreliable. The displayed replay cut off at the touch. The revised lesson preserves the checkpoint and completed certificates, records that old practice count separately and requires fresh evidence for the unfinished level.

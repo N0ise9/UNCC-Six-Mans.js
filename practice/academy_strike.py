@@ -100,7 +100,30 @@ def _reaches_net(ball):
     return False
 
 
-def _center(initial, cut, arc, speed, gains):
+def _target_error(ball, skill, side):
+    """Resolve the lateral error at the intended plane, including spin and bounces."""
+    _, arena = _fields()
+    arena.reset_kickoff(0)
+    arena.ball.set_state(ball)
+    bx, by = ball.pos.x, ball.pos.y
+    lane = skill == "direction"
+    target = by + 1200. if lane else 5120.
+    offset = side*1200. / 3**.5 if lane else side*550. - bx
+    aim = atan2(target - by, offset)
+    prev = ball
+    for _ in range(70):
+        arena.step(8)
+        b = arena.ball.get_state()
+        if b.pos.y >= target:
+            dx = prev.pos.x-bx + (b.pos.x-prev.pos.x)*(target-prev.pos.y)/(b.pos.y-prev.pos.y)
+            return atan2(target-by, dx)-aim, lane or b.pos.z < 525.
+        if b.vel.y < 100 or abs(b.pos.x) > 3900:
+            break
+        prev = b
+    return remainder(atan2(ball.vel.y, ball.vel.x)-aim, tau), False
+
+
+def _center(initial, cut, arc, speed, gains, skill, side):
     # Use the signed outgoing direction to correct the next contact point.
     # Keep a bracket because a corner hit can change the response sharply.
     low, high = -222., 222.
@@ -116,9 +139,13 @@ def _center(initial, cut, arc, speed, gains):
             cut = .5*(cut + (best[1].cut if best else 0.))
             continue
         error, ball = hit
-        if best is None or abs(error) < best[0]:
-            best = abs(error), line, ball
-        if abs(error) < .0055:
+        valid = True
+        if side:
+            error, valid = _target_error(ball, skill, side)
+        cost = abs(error) + (0. if valid else .4)
+        if best is None or cost < best[0]:
+            best = cost, line, ball
+        if valid and abs(error) < (.00008 if skill == "placement" else .0055):
             break
         if error > 0:
             high = cut
@@ -135,17 +162,21 @@ def _center(initial, cut, arc, speed, gains):
     return best
 
 
-def plan(initial, gains, estimate, *, variant=0):
+def plan(initial, gains, estimate, *, variant=0, skill="ground", side=0):
     """Choose a line once. Steering then follows the observed ball every decision."""
     options = ((1.15, 1760.), (5.8, 1750.), (.22, 1850.), (2.7, 1520.))
+    if skill == "placement":
+        # A boosted collision can jump across the narrow placement mark
+        # between physics ticks. Try releasing boost earlier on that line.
+        options += ((1.15, 1200.), (.45, 1350.))
     best = None
     for arc, speed in options[variant:] + options[:variant]:
-        result = _center(initial, estimate if arc < 2. else .3*estimate, arc, speed, gains)
+        result = _center(initial, estimate if arc < 2. else .3*estimate, arc, speed, gains, skill, side)
         if result is None:
             continue
         error, line, ball = result
-        reaches = error < .16 and _reaches_net(ball)
-        if reaches and error < .021:
+        reaches = error < .16 and (bool(side) or _reaches_net(ball))
+        if reaches and error < (.00025 if skill == "placement" else .021):
             return line
         cost = error + (0. if reaches else .35)
         if best is None or cost < best[0]:

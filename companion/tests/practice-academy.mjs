@@ -634,6 +634,51 @@ test("only an uncontested ground shot carries a bounded ball-only flight after t
   assert.deepEqual(read().academy.replays, [pass]);
 });
 
+test("a replay can verify lane travel and clearances without inventing a goal", t => {
+  const { save, read } = setup(t);
+  const { report, pass } = replayFixture();
+  for (const [skill, kind] of [["direction", "lane"], ["aerial", "lane"], ["defense", "clear"],
+    ["trajectory", "clear"], ["redirect", "goal"], ["double_touch", "goal"], ["chain_reset", "lane"],
+    ["flick_45", "lane"], ["musty_ceiling", "lane"], ["ground_pinch", "lane"], ["air_dribble", "lane"]]) {
+    const suite = roadmap(1 + watchSkills.indexOf(skill));
+    const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+    const run = { ...pass, skill };
+    const shot = { points: [[500, 850, 94]], kind, met: true, scored: kind === "goal", seconds: 1/15 };
+    save({ ...base, replays: [{ ...run, shot: { ...shot, reason: "private", seed: "private" } }] });
+    assert.deepEqual(read().academy.replays, [{ ...run, shot }]);
+    const wrongKind = kind === "lane" ? "clear" : "lane";
+    for (const bad of [{ kind: wrongKind }, { kind: null }, { met: false }, { met: "yes" },
+      { scored: null }, { points: [[NaN, 0, 0]] }, ...(kind === "goal" ? [{ scored: false }] : [{ met: undefined }])]) {
+      save({ ...base, replays: [{ ...run, shot: { ...shot, ...bad } }] });
+      assert.deepEqual(read().academy.replays, [run]);
+    }
+    if (kind !== "goal") {
+      const reason = kind === "clear" ? "The ball came back toward the defense" : "The ball left the open lane";
+      const miss = { ...run, success: false, passed: false, failed: ["completion"],
+        shot: { ...shot, met: false, reason } };
+      save({ ...base, replays: [miss] });
+      assert.deepEqual(read().academy.replays, [miss]);
+    }
+  }
+});
+
+test("a 50/50 requires both contesting cars in the final 0.2 seconds", t => {
+  const { save, read } = setup(t);
+  const { report, pass } = replayFixture(2, 6);
+  const suite = roadmap(1 + watchSkills.indexOf("challenge"));
+  const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+  const shot = { kind: "clear", points: [[0, 100, 94]], met: true, scored: false };
+  for (const [norm, rival, third, valid] of [[5,5,null,true], [2,5,null,true], [5,2,null,true],
+    [5,1,null,false], [5,5,4,false], [4,4,null,false]]) {
+    const run = { ...structuredClone(pass), skill: suite.active };
+    run.frames.at(-1)[1][8] = 0;
+    run.frames[norm][1][8] = run.frames[rival][2][8] = 1;
+    if (third !== null) run.frames[third][3][8] = 1;
+    save({ ...base, replays: [{ ...run, shot }] });
+    assert.deepEqual(read().academy.replays, [valid ? { ...run, shot } : run]);
+  }
+});
+
 test("mechanics replays expose only finite poses, flags and controls in fixed-size rows", t => {
   const { save, read } = setup(t);
   const { report, pass, miss } = replayFixture();

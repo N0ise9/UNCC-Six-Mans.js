@@ -4,6 +4,8 @@ from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 import RocketSim as rs
 
 import neural_air
+import academy_finishing
+from neural_trials import ground_flight
 from arena import Controls
 
 
@@ -62,33 +64,17 @@ def _bounce_proposal(variant):
 
 def _chip_proposal(frame0, variant):
     """Shape the first touch, then accelerate toward the actual drop."""
-    delay = max(3, round((dist(frame0.ball, frame0.me.pos) - 170) / 100)) + (0, -2, 2)[variant % 3]
+    power, cut = academy_finishing.chip_line(frame0, variant)
     chipped = False
 
     def follow(frame):
         nonlocal chipped
         chipped |= frame.touched
         car = frame.me
-        x, y = frame.ball[:2]
-        dx, dy = x - car.pos[0], y - car.pos[1]
-        vx, vy = frame.velocity[:2]
-        gap = hypot(dx, dy)
-        closing = hypot(*car.vel[:2]) + 200 - car.direction * vy
-        eta = max(0., gap - 170) / max(400., closing)
-        # Approach from the outside so the second hit can turn toward net.
-        offset = 144 * x / (5120 - car.direction * y) if car.direction * y < 4700 else 0.
-        if chipped:
-            target = atan2(car.vel[1], vx + (dx + offset) / max(.23, eta))
-        elif gap < 260:
-            target = car.direction * pi / 2
-        else:
-            target = atan2(dy + vy*eta, dx + vx*eta + offset)
-        error = remainder(target - car.yaw, tau) - .05 * car.angular[2]
-        tolerance = .095 if not chipped and gap < 260 else .045
-        steer = int(error > tolerance) - int(error < -tolerance)
-        return Controls(throttle=1, steer=steer, boost=chipped or frame.time >= delay/15 - 1e-5)
+        pose = *car.pos[:2], car.vel[1], car.yaw, car.angular[2]
+        return academy_finishing.chip_control(car.direction, pose, frame.ball, frame.velocity, power, cut, chipped)
 
-    return [follow] * 48
+    return [follow] * 53
 
 
 def _cross_proposal(frame, heading, variant):
@@ -264,7 +250,8 @@ def reset(sim, size, slot, skill, rng, level):
             start = .4*y - 3000 - 4*(z-260)
             y, cy = start, cy + start - y
         elif skill == "chip_shoot":
-            y, cy = y + 1980, cy + 1980
+            # Leave room for a distinct second hit before crossing the line.
+            y, cy = y + 400, cy + 400
         elif rng.random() < .6 * (1 - level):
             # A slow, rising ball can be lifted on the first jump. An
             # approach at full pace tends to knock a rolling ball away.
@@ -273,6 +260,8 @@ def reset(sim, size, slot, skill, rng, level):
         else:
             cvy += 360
         vx = level * u(-240, 240)
+        if skill == "chip_shoot":
+            cx = x + vx*(y-cy)/1100. + shift*.26
     elif skill == "redirect":
         # A cross-field pass. A straight hit along its old heading cannot
         # reach the target, even in a duel with no passing partner.
@@ -347,6 +336,11 @@ def reset(sim, size, slot, skill, rng, level):
         enemy = (slot - i) % 2
         px = next(lanes[enemy]) * 2250 + u(-180, 180)
         py = d * (u(3890, 4540) if enemy else u(-4100, -3600))
+        if skill == "chip_shoot" and enemy:
+            # Chasing from behind avoids a head-on interception on the
+            # first bounce before the learner can hit a controlled chip.
+            py = -d*u(3650, 4400)
+            px += 950 if px >= 0 else -950
         if skill == "bounce_dribble":
             if enemy:
                 py = d * min(4550, d*py + 280)
@@ -389,6 +383,7 @@ class _Special:
         self.left_surface = False
         self.active = False
         self.first = self.dodge = None
+        self.finish_flight = None
         self.approach = None
         self.jumped = self.follow = self.lifted = False
         self.paid = 0.
@@ -530,7 +525,9 @@ class _Special:
             return 0., False
         progress = car.direction * (after.ball[1] - self.first.ball[1])
         if self.skill == "chip_shoot":
-            return self._end(self.follow and progress > 165 and forward > 1150 and neural_air._on_target(after))
+            self.finish_flight = ground_flight(after, scored=after.scores[car.team] > before.scores[car.team])
+            return self._end(self.follow and progress > 165 and forward > 1150
+                             and dist(before.velocity, after.velocity) >= 250 and self.finish_flight.direct)
         if self.skill == "bounce_dribble":
             return self._end(self.bounced and self.follow and progress > 180 and z < 230 and car.grounded
                              and after.velocity[2] > 185 and 230 < forward < 1800)

@@ -4,6 +4,7 @@ from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
+import academy_finishing
 from arena import Controls
 from neural_air import Approach
 from neural_trials import _car
@@ -61,7 +62,11 @@ def reset(sim, size, slot, skill, rng, level):
         y += 650
         # Approach across a rising pass. Launching straight up the pitch
         # cannot turn initial speed into a shot without lining up first.
-        cx = x + side * (u(145, 172) + 70 * level)
+        # Center the approach spread on the incoming pass at the expected
+        # time of impact. With an independent offset, a wide crossing ball
+        # could require a lateral sprint and a power strike at once.
+        crossing = x + .50*vx
+        cx = crossing + .14*level*crossing + side * (u(145, 172) + 35 * level)
         dy, cy = 1270, y - 985 - 455 * level
         z, vz = 160, u(180, 195) + 65 * level
         vy = -280 - 390 * level
@@ -131,7 +136,7 @@ def _power_shot(frame, variant):
     car = frame.me
     x, y, _ = frame.ball
     vx, vy = frame.velocity[:2]
-    side = 1 if car.pos[0] > x else -1
+    side = 1 if car.pos[0] > x + .50*vx else -1
     d = car.direction
     # The ball crosses the approach in roughly half a second. Offset
     # the car by the shot angle as well as the incoming lateral motion.
@@ -148,7 +153,7 @@ def _power_shot(frame, variant):
         (4, 3, 5, .702, .116, .008, .328, .062),
     )[option]
     wheel = base - reach*run + curve*run*run + (gain - taper*run)*offset
-    steer = side*d*max(0., min(1., wheel))
+    steer = side*d*max(.01, min(1., wheel))
     dodge = takeoff + 4 if option else -1
     return [Controls(1., steer=steer if i < turn else 0., boost=i < 10,
                      jump=takeoff <= i < takeoff + hold or i == dodge,
@@ -277,8 +282,8 @@ def demonstration(name, frame0, rng, *, variant=0):
             return Controls(throttle=max(0., min(1., throttle)), steer=max(-1., min(1., steer)))
 
         return [settle] * 90
-    if name == "hook_shot":
-        return [Controls(1., steer=direction if i < 7 + drift else 0, boost=True) for i in range(41)]
+    if name in ("power_shot", "hook_shot", "flip_shot"):
+        return academy_finishing.aim(frame0, name, variant, _power_shot)
     if name == "air_roll_shot":
         # Bank the striking corner toward the ball, then brake the spin.
         hold = 3 + int(drift > 0)
@@ -289,19 +294,12 @@ def demonstration(name, frame0, rng, *, variant=0):
     if name == "reverse_aerial":
         roll = 1 if m.roll > 0 else -1
         return [Controls(roll=roll if i < 6 + drift else 0, boost=True) for i in range(41)]
-    if name == "power_shot":
-        return _power_shot(frame0, variant)
     if name == "wall_shot":
         # The local roof faces infield on either wall. Pitch off the wall
         # toward goal as the car launches, then hold the new heading.
         jump = 2 + drift
         return [Controls(1., boost=True, jump=i == jump, pitch=int(jump <= i <= jump + 1))
                 for i in range(65)]
-    if name == "flip_shot":
-        heading = _shot_heading(*frame0.ball[:2], *frame0.velocity[:2], *m.pos[:2])
-        turn = Approach(heading).turn(m)
-        return [Controls(1., steer=turn if i < 2 else 0, boost=True, jump=i in (3 + drift, 5 + drift),
-                         pitch=-1 if i == 5 + drift else 0) for i in range(41)]
     if name == "doomsee":
         return [Controls(1., jump=i in (1, 8 + drift), pitch=-1 if i == 8 + drift else 0)
                 for i in range(24)]

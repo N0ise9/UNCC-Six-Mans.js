@@ -51,6 +51,7 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "boost": ("boostCourse", 2), "small_pads": ("smallPadsCourse", 2),
                     "pacing": ("pacingCourse", 2), "control": ("controlCourse", 2),
                     "ground": ("groundShootingCourse", 2),
+                    "direction": ("hitDirectionCourse", 2), "placement": ("placementCourse", 2),
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
 STEERING_REVISION = 3
@@ -96,6 +97,8 @@ class Player(nn.Module):
         self.opening = Opening()
         self.possession = Possession()
         self.shooting = Shooting()
+        self.direction_aim = Shooting("direction")
+        self.placement_aim = Shooting("placement")
         self.catch = Catch()
         self.dribble = Dribble()
 
@@ -129,7 +132,7 @@ def _upgrade(weights):
     if not any(key.startswith("opening.") for key in weights):
         weights.update(Opening().state_dict(prefix="opening."))
     for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble),
-                         ("shooting.", Shooting)):
+                         ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
     return weights
@@ -744,11 +747,12 @@ class Mechanics:
                     self.report[revision[0]] = revision[1]
                     self.report["history"] = []
                     self.report.pop("examSetbacks", None)
-                    if self.key in ("pacing", "ground"):
+                    if self.key in ("pacing", "ground", "direction", "placement"):
                         # Short holds and jumping shots cannot count under
                         # the stricter rules. Preserve the model, total attempts
                         # and completed certificates. Re-earn this level only.
-                        field = "priorHoldSuccesses" if self.key == "pacing" else "priorShotSuccesses"
+                        field = {"pacing": "priorHoldSuccesses", "direction": "priorDirectionSuccesses",
+                                 "placement": "priorPlacementSuccesses"}.get(self.key, "priorShotSuccesses")
                         self.report[field] = self.stage["successes"]
                         self.stage.update(successes=0)
                         tighten(self.stage, 0, self.skill.levels)
@@ -914,6 +918,8 @@ class Mechanics:
             self.model.possession.fit(self.key, demos, self.skill, stage)
         if self.key == "ground" and steps:
             self.model.shooting.fit(demos, self.skill, stage)
+        if self.key in ("direction", "placement") and steps:
+            getattr(self.model, self.key+"_aim").fit(demos, self.skill, stage)
         if self.key == "catch" and steps:
             self.model.catch.fit(demos, self.skill, stage)
         if self.key in DRIBBLES and steps:

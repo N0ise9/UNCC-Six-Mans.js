@@ -355,6 +355,23 @@ function replayBall(row) {
   return Array.isArray(row) && row.length === 3 && replayPosition(row);
 }
 
+// Outcomes describe different objectives. An upfield hit or a clearance
+// can be successful without ever entering the opposing goal.
+const goals = new Set([
+  "ground", "chip_shoot", "redirect", "backboard", "double_touch", "triple_touch", "quad_touch",
+  "ceiling_musty_double",
+]);
+const lanes = new Set([
+  "direction", "aerial", "wall", "double_jump", "fast_aerial", "speed", "pathing", "boost",
+  "car_control", "powerslide", "air_control", "air_dribble", "ground_air", "bounce_dribble",
+  "flick", "flick_45", "flick_90", "delayed_flick", "musty_wall", "musty_ceiling",
+  "wall_pinch", "ground_pinch", "ceiling_pinch", "flip_reset", "chain_reset",
+]);
+const clears = new Set([
+  "defense", "low_boost_save", "squishy_save", "backboard_clear", "challenge", "fake_challenge",
+  "reaction", "trajectory", "positioning", "pass_play",
+]);
+
 // Only known shot and approach outcomes can appear in a replay.
 const shotReasons = new Set([
   "The ball went away from the attacking goal", "The ball went into the side wall or ceiling",
@@ -370,7 +387,40 @@ const shotReasons = new Set([
   "Contact fell outside the 0.2 to 3.5 second window",
   "Contact changed ball velocity by less than 250 uu/s",
   "The shot needed more than 700 uu/s toward goal",
+  "The ball did not travel far enough upfield", "The ball left the open lane",
+  "The ball hit a wall or ceiling before reaching the target",
+  "The original shot would miss the goal", "The ball still went into the own goal",
+  "The ball returned across the goal mouth", "The ball did not escape the goal mouth",
+  "The ball came back toward the defense",
+  "The ball escaped beyond reach after the touch",
 ]);
+
+function replayFlight(skill, shot, success, frames) {
+  if (!shot) return;
+  const end = frames.at(-1);
+  if (skill === "challenge") {
+    // The 50/50 drill requires Norm and the assigned rival to touch within
+    // 0.20 s. Either may have the last hit, or both in the same decision.
+    const window = frames.slice(-4);
+    if (!(end[1][8] || end[2][8]) || !window.some(f => f[1][8]) || !window.some(f => f[2][8]) ||
+        window.some(f => f.slice(3, -1).some(car => car[8]))) return;
+  } else if (!end[1][8] || end.slice(2, -1).some(car => car[8])) return;
+  if (skill === "pass_play" && end.length !== 4) return;
+  const expected = goals.has(skill) ? "goal" : lanes.has(skill) ? "lane" : clears.has(skill) ? "clear" : null;
+  const { kind = "goal", scored, met, points, seconds, reason } = shot;
+  if (!expected || kind !== expected || typeof scored !== "boolean" ||
+      ((kind !== "goal" || met !== undefined) && typeof met !== "boolean") ||
+      (success && (met === false || (kind === "goal" && !scored))) ||
+      !Array.isArray(points) || !points.length || points.length > 90 || !points.every(replayBall)) return;
+  const result = { points, scored };
+  if (shot.kind !== undefined) result.kind = kind;
+  if (met !== undefined) result.met = met;
+  if (!success && shotReasons.has(reason)) result.reason = reason;
+  // The terminal sample can land between 15 Hz steps.
+  if (Number.isFinite(seconds) && seconds > (points.length - 1) / 15 &&
+      seconds <= points.length / 15) result.seconds = seconds;
+  return result;
+}
 
 // Each 15 Hz sample has a ball, alternating blue/orange slots, then the
 // learner's controls. A demolished car can respawn far from its last pose.
@@ -411,17 +461,8 @@ function practiceReplays(rows, active, course, current) {
     const clip = { skill, level, generation, group, size, passed, success, error, radius, failed, frames };
     // Only the ball is simulated after the shot. A malformed projection
     // must never invalidate the actual approach or add fabricated car data.
-    const end = frames.at(-1), shot = row.shot;
-    if (skill === "ground" && end[1][8] && !end.slice(2, -1).some(car => car[8]) &&
-        typeof shot?.scored === "boolean" && (!success || shot.scored) &&
-        Array.isArray(shot.points) && shot.points.length && shot.points.length <= 90 &&
-        shot.points.every(replayBall)) {
-      clip.shot = { points: shot.points, scored: shot.scored };
-      if (!success && shotReasons.has(shot.reason)) clip.shot.reason = shot.reason;
-      // The terminal sample can land between 15 Hz steps at the goal.
-      if (Number.isFinite(shot.seconds) && shot.seconds > (shot.points.length - 1) / 15 &&
-          shot.seconds <= shot.points.length / 15) clip.shot.seconds = shot.seconds;
-    }
+    const shot = replayFlight(skill, row.shot, success, frames);
+    if (shot) clip.shot = shot;
     clips.set(passed, clip);
   }
   return [...clips.values()];

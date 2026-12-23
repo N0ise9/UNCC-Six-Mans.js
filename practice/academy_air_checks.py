@@ -69,9 +69,9 @@ def _flight(check, skill, task, after, success):
     check("Spend at least 3 boost pursuing the finish between contacts",
           _when(task.count >= setup, task.follow >= 3),
           "Powered pursuit fell short of 3 boost before the finishing touch.")
-    check("Finish the rebound on goal · score or project inside the target in under 2 s at ≥ 500 uu/s upfield",
+    check("Finish the rebound on goal · score or reach the net in under 2 s at ≥ 500 uu/s upfield",
           _when(task.rebound, success),
-          "No valid finish scored or projected within 800 uu of center at a height of 90–550 uu.")
+          "The shot failed to clear the goal opening in time.")
 
 
 def _movement(check, skill, task, after):

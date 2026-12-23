@@ -244,7 +244,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #clipPace{border-top:1px solid var(--line);padding-top:10px}
 #clipPace .row{min-height:32px;gap:6px 12px}
 #clipPace small{font-size:12px}
-#clipContact{font-size:12px;min-height:30px;padding:4px 9px}
+#clipContact,#clipRelease{font-size:12px;min-height:30px;padding:4px 9px}
 #clipPlot{position:relative;height:82px;margin:9px 2px 3px 40px;background:#0b1926}
 #clipPlot small{position:absolute;right:calc(100% + 7px);white-space:nowrap;font-variant-numeric:tabular-nums}
 #clipPlot small:first-child{top:-6px}
@@ -954,7 +954,7 @@ footer{margin:20px 3px;max-width:1030px}
           <div class="row"><small id="mechanicSource"></small><button id="clipLatest" hidden>Load latest</button></div>
           <canvas id="mechanicField" width="1280" height="640" role="img" aria-label="Norm’s practice attempt in RocketSim"></canvas>
           <small class="inline" id="clipShot" hidden>
-            <b class="amber">Orange goal →</b><span id="clipFlight"></span>
+            <b id="clipTarget" class="amber"></b><span id="clipFlight"></span>
           </small>
           <small class="inline" id="clipDirections" hidden>
             <span class="mint">Facing</span><span class="travel">Travel (estimated)</span><b id="clipSeparation"></b>
@@ -983,7 +983,10 @@ footer{margin:20px 3px;max-width:1030px}
           <div id="clipPace">
             <div class="row">
               <div class="inline"><small class="mint">Speed (uu/s)</small><small class="amber">Boost held</small><small class="blue" id="clipHandbrake" hidden>Handbrake held</small></div>
-              <button id="clipContact" hidden></button>
+              <div class="inline">
+                <button id="clipContact" hidden></button>
+                <button id="clipRelease" hidden></button>
+              </div>
             </div>
             <div id="clipPlot">
               <small>2,300</small><small>0</small>
@@ -3022,20 +3025,39 @@ footer{margin:20px 3px;max-width:1030px}
     const dx=next[0]-prev[0],dy=next[1]-prev[1];
     return Math.hypot(dx,dy)<1?null:Math.atan2(dy,dx);
   }
+  // Goal-line shots and saves can play out entirely in the recorded frames.
+  // Other lessons verify distance upfield without requiring a goal.
+  function replayTarget(run){
+    if(run.skill==='direction')return 'direction';
+    if(['flip_reset','chain_reset'].includes(run.skill))return 'reset';
+    if(['save','defense','low_boost_save','squishy_save','backboard_clear','corner_clear'].includes(run.skill))return 'clear';
+    if(run.shot)return !run.shot.kind||run.shot.kind==='goal'?'goal':'upfield';
+    if(['ground','placement','power_shot','flip_shot','hook_shot','chip_shoot','redirect',
+      'wall_shot','air_roll_shot','ceiling_shot','reverse_aerial','backboard','double_touch',
+      'triple_touch','quad_touch','ceiling_musty_double','doomsee','air_bump','kuxir'].includes(run.skill))return 'goal';
+    return null;
+  }
   // The camera stays fixed for a whole attempt. Use +Y to the right, as in
   // Driving, and keep the original simulator order for cars that cross paths.
   function practiceCamera(run,view){
     const canvas=$('mechanicField'),ctx=canvas.getContext('2d'),{frames}=run;
     const side=view==='Side',wide=view==='Field';
-    const shooting=run.skill==='ground',flight=run.shot?.points??[];
+    const target=replayTarget(run),flight=run.shot?.points??[];
+    const goal=target==='clear'?-1:target==='goal'?1:0;
+    // Match the open side from the first opponent's starting X.
+    const openSide=frames[0][2][0]>0?-1:1;
     const slide=run.skill==='powerslide'&&!side;
     $('clipDirections').hidden=!slide;
     const points=frames.flatMap(f=>[f[0],f[1]]);
-    // Keep the entire orange goal in view, even on a miss. Side view
-    // looks along the same attacking direction so the crossbar is visible.
-    if(shooting)points.push([-893,5120,0],[893,5620,643],...flight);
+    // Include the defended or attacking goal and all ball samples, even on
+    // a miss. Keep the ball-only continuation separate from car controls.
+    points.push(...flight);
+    if(goal)points.push([-893,goal*5120,0],[893,goal*5620,643]);
+    const release=target==='direction'?frames.find(f=>f[1][8])?.[0]:null;
+    const lane=release&&[release[0]+openSide*1200/Math.sqrt(3),release[1]+1200,0];
+    if(lane&&!side)points.push(lane);
     const span=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
-    const axis=side&&!shooting&&span(0)>span(1)?0:1;
+    const axis=side&&!target&&span(0)>span(1)?0:1;
     const hor=p=>p[axis],ver=side?p=>-p[2]:p=>-p[0];
     const xs=points.map(hor),ys=points.map(ver);
     if(side)ys.push(0);
@@ -3064,10 +3086,11 @@ footer{margin:20px 3px;max-width:1030px}
         line(bg,0,y(-z),640,y(-z),z?'#284256':'#5b8193');
         bg.fillStyle='#a6c4d5';bg.font='16px Segoe UI, sans-serif';bg.fillText(z+' uu',11,y(-z)-6);
       }
-      if(shooting){
-        bg.fillStyle='#452f24';bg.fillRect(x(5120),y(-643),850*scale,643*scale);
-        line(bg,x(5120),y(-643),x(5970),y(-643),orange,3);
-        line(bg,x(5120),y(-643),x(5120),floor,orange,2);
+      if(goal){
+        const tint=goal>0?orange:blue,front=x(goal*5120);
+        bg.fillStyle=goal>0?'#452f24':'#183755';bg.fillRect(front,y(-643),goal*850*scale,643*scale);
+        line(bg,front,y(-643),x(goal*5970),y(-643),tint,3);
+        line(bg,front,y(-643),front,floor,tint,2);
       }
     }else{
       for(const s of [-1,1]){
@@ -3090,6 +3113,13 @@ footer{margin:20px 3px;max-width:1030px}
         line(bg,x(s*5120),y(-893),x(s*5120),y(893),s<0?blue:orange,4);
       }
       bg.restore();
+      if(run.skill==='placement'){
+        dot(bg,x(5120),y(-550*openSide),9,null,orange,2);
+        dot(bg,x(5120),y(-550*openSide),3,orange);
+      }else if(lane){
+        line(bg,X(release),Y(release),X(lane),Y(lane),orange,2);
+        dot(bg,X(lane),Y(lane),9,null,orange,2);
+      }
     }
     // Show the entire recorded route faintly. Bright trails end at playback time.
     function trail(c,slot,end,color,width){
@@ -3217,7 +3247,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function practicePlayer(){
     const play=$('clipPlay'),seek=$('clipSeek'),speed=$('clipSpeed'),loop=$('clipLoop'),latest=$('clipLatest');
-    const pass=$('clipPass'),miss=$('clipMiss'),contact=$('clipContact'),fps=15;
+    const pass=$('clipPass'),miss=$('clipMiss'),contact=$('clipContact'),release=$('clipRelease'),fps=15;
     const actions=[...$('clipActions').querySelectorAll('span')];
     const readout=list('clipReadout');
     for(const title of ['Speed','Boost','To ball'])readout.append(desc(title,''));
@@ -3238,8 +3268,13 @@ footer{margin:20px 3px;max-width:1030px}
       view=next;
       for(const name of views)$('clip'+name).setAttribute('aria-pressed',name===view);
       paint=practiceCamera(run,view);
+      const target=replayTarget(run);
       $('mechanicField').setAttribute('aria-label',view+' view of Norm practicing '+skill.name+' in '+format(run.size)+
-        (run.skill==='ground'?'. Norm attacks the orange goal on the right.':''));
+        (target==='clear'?'. Norm protects the blue goal on the left.':
+        target==='direction'?'. Aim 30 degrees into the open lane.':
+        target==='reset'?'. Keep the ball in reach for the next touch.':
+        target==='upfield'?'. Upfield is to the right.':
+        target==='goal'?'. Norm attacks the orange goal on the right.':''));
       paint(frame);
     }
     function draw(i){
@@ -3247,9 +3282,11 @@ footer{margin:20px 3px;max-width:1030px}
       const last=run.frames.length-1,flight=i>last;
       $('clipCursor').style.left=100*Math.min(i,last)/last+'%';
       $('clipClock').textContent=Math.min(duration,i/fps).toFixed(2)+' / '+duration.toFixed(2)+' s';
-      if(run.skill==='ground'){
+      if(replayTarget(run)){
         $('clipFlight').textContent=flight?'Unopposed ball flight · cars and controls end at contact':
-          run.shot?'Dashed line shows the shot without another touch.':'Recording ends with the attempt.';
+          run.shot?'Dashed line shows the ball path without another touch.':
+          firstTouch>=0&&i>firstTouch?'Recorded play · '+((i-firstTouch)/fps).toFixed(2)+' s after first touch':
+          'Recorded play with all cars on the field.';
       }
       if(flight){
         for(const dd of display){
@@ -3307,18 +3344,39 @@ footer{margin:20px 3px;max-width:1030px}
       run=clips.find(r=>r.passed===passed)??clips[0];latest.hidden=true;
       pass.setAttribute('aria-pressed',run.passed);miss.setAttribute('aria-pressed',!run.passed);
       $('clipMate').hidden=run.size===1;
-      $('clipShot').hidden=run.skill!=='ground';
+      const target=replayTarget(run);
+      $('clipShot').hidden=!target;
+      $('clipTarget').textContent=target==='clear'?'← Defend blue goal':target==='direction'?'Open lane · 30°':
+        target==='reset'?'Keep ball in reach':
+        target==='upfield'?'Upfield →':
+        run.skill==='placement'?'Orange goal · 550 uu off center →':'Orange goal →';
+      $('clipTarget').className=target==='clear'?'blue':'amber';
       $('mechanicSource').textContent=[skill.name,'Level '+run.level,format(run.size),mechanicStarts[run.group],
         'Gen '+fmt(run.generation)].join(' · ');
       const result=$('clipResult');
       result.textContent=run.passed?'Passed':run.success?'Missed · '+run.failed.join(', '):'Maneuver incomplete';
-      if(run.shot)result.textContent=(run.shot.scored?'Would score':'No goal')+' · '+result.textContent;
+      if(run.shot){
+        const outcome=target==='clear'?(run.shot.met?'Cleared':'Unsafe clearance'):
+          target==='direction'?(run.shot.met?'Reached lane':'Missed lane'):
+          target==='reset'?(run.shot.met?'In reach':'Out of reach'):
+          target==='upfield'?(run.shot.met?'Reached target':'Missed target'):
+          run.shot.scored?'Would score':'No goal';
+        result.textContent=outcome+' · '+result.textContent;
+      }
       result.className=run.passed?'mint':'amber';
       const slide=run.skill==='powerslide';
       actions[3].textContent=slide?'Handbrake':'Slide';
       practiceMotion(run.frames,slide);
       firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
       contact.hidden=firstTouch<0;
+      // A double touch, chip finish or reset can have several contacts.
+      // Jump directly to Norm's last hit to inspect the resulting path.
+      const lastHit=target?run.frames.findLastIndex(row=>row[1][8]):-1;
+      release.hidden=lastHit<=firstTouch;
+      if(!release.hidden){
+        release.textContent='Last hit · '+(lastHit/fps).toFixed(2)+' s';
+        release.onclick=()=>{draw(lastHit);pause();};
+      }
       let summary='No ball contact recorded.';
       if(firstTouch>=0){
         const cars=run.frames[firstTouch].slice(1,-1);

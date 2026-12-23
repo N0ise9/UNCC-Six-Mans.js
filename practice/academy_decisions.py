@@ -9,7 +9,7 @@ from academy_jump import plan_jump
 from academy_landing import plan_routes
 from academy_possession import POSSESSION, plan_possession
 from academy_routes import plan_burst
-from academy_shooting import plan_shots
+from academy_shooting import SHOTS, plan_shots
 from academy_speed_flip import plan_sprint
 from academy_steering import analog_axes
 
@@ -86,7 +86,7 @@ class Decisions:
         self.burst = None
         self.possession = any(case[0] in POSSESSION for case in args)
         self.follow = None
-        self.ground = any(case[0] == "ground" for case in args)
+        self.ground = any(case[0] in SHOTS for case in args)
         self.shots = None
         self.double_jump = any(case[0] == "double_jump" for case in args)
         self.jump = None

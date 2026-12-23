@@ -6,6 +6,7 @@ from random import Random
 import numpy as np
 
 from academy_metrics import Precision
+from academy_ball import Outcome
 from academy_kickoff import kickoff_action
 import academy_strike
 from arena import Controls
@@ -103,10 +104,14 @@ class _Proposal:
         self.skill, self.initial, self.passing = skill, initial, passing
         self.variant = variant
         self.driver = Controller()
-        if skill == "ground":
+        if skill in ("ground", "direction", "placement"):
+            side = 0
+            if skill != "ground":
+                keeper = min((c for c in initial.others if c.team != initial.me.team), key=lambda c: abs(c.pos[0]))
+                side = -initial.me.direction if keeper.pos[0] > 0 else initial.me.direction
             self.line = academy_strike.plan(academy_strike.approach(initial), (8., -.456), 0.,
-                                           variant=variant % 3)
-        if skill in neural_drills.MODULES:
+                                           variant=variant % 3, skill=skill, side=side)
+        elif skill in neural_drills.MODULES:
             module = neural_drills.MODULES[skill]
             self.plan = module.demonstration(skill, initial, rng, variant=variant)
             # Probe an earlier/later transition on fixed sequences. Feedback
@@ -127,6 +132,11 @@ class _Proposal:
             if slot not in (0, self.passing.drill.outlet):
                 return self.driver.drive(frame, "cover")
             return neural_tactics.joint_controls(self.passing, slot, tick, frame, self.variant)
+        if self.skill in ("ground", "direction", "placement"):
+            if frame.velocity[1]*frame.me.direction > 600:
+                return Controls()
+            steer, boost = self.line.drive(academy_strike.approach(frame))
+            return Controls(throttle=1., steer=steer, boost=boost)
         if self.skill in neural_drills.MODULES:
             if tick >= len(self.plan):
                 return Controls()
@@ -148,9 +158,6 @@ class _Proposal:
             return PROPOSALS[self.skill](frame)
         if self.skill == "kickoff":
             return kickoff_action(frame, self.initial, tick, self.variant)
-        if self.skill == "ground":
-            steer, boost = self.line.drive(academy_strike.approach(frame))
-            return Controls(throttle=1., steer=steer, boost=boost)
         if self.variant and self.skill == "defense":
             return _intercept(frame, self.variant)
         if self.skill == "recovery":
@@ -319,6 +326,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
                    drill.task.receiver_id if skill == "pass_play" else None)
     final_pad_y = before[0].me.direction * drill.task.route[-1] if skill == "small_pads" else None
     precision = Precision(skill, before[0], receiver_id=receiver_id, final_pad_y=final_pad_y)
+    outcome = Outcome(skill, record=recording is not None)
     proposal_seed = f"demo/{seed}/{variant}" if variant else f"demo/{seed}"
     teacher = _Proposal(skill, before[0], passing, Random(proposal_seed), variant) if scripted else None
     controls = [None] * (2*size)
@@ -389,6 +397,18 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             success = trial.observe(sim, 0, controls[0])
             progress = max(progress, _core_progress(trial, after[0]))
             done |= trial.closed
+        # Show the physical outcome even if the approach failed a separate
+        # requirement. Never treat a setup touch as the intended finish.
+        hit = (done and after[0].touched and not any(f.touched for f in after[1:])
+               and (skill in ("direction", "redirect", "aerial", "wall", "double_jump", "fast_aerial",
+                              "car_control", "powerslide", "speed", "pathing", "boost", "air_control")
+                    or (skill == "chip_shoot" and drill.task.finish_flight is not None)
+                    or (skill in ("double_touch", "triple_touch", "quad_touch", "backboard")
+                        and drill.task.rebound)))
+        if outcome.observe(before[0], after[0], size, success, passing, precision, terminal_hit=hit):
+            # A completed motion with a failed ball outcome cannot earn a
+            # success or become a positive retry or instructor example.
+            success, done, progress = False, True, 0.
         if diagnose:
             evidence.observe(sim, drill, passing, trial, before, after, controls[0], success)
         if success or done:
@@ -396,8 +416,12 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         before = after
     if diagnose and skill == "recovery":
         sim._arena.set_car_bump_callback(None)
+    if diagnose:
+        outcome.explain(evidence, success)
     if recording is not None and skill == "ground" and trial.flight is not None:
         recording.finish_shot(trial.flight, trial.shot_failure)
+    elif recording is not None and outcome.flight is not None:
+        recording.finish_shot(outcome.flight, outcome.failure, outcome.kind)
     error = float(precision.error())
     if not isfinite(error) or error < 0 or not isfinite(progress):
         raise ValueError("Invalid simulated mechanics outcome")
@@ -405,7 +429,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
-                **({"approach": (teacher.line.cut, teacher.line.arc)} if teacher and skill == "ground" else {}),
+                **({"approach": (teacher.line.cut, teacher.line.arc)} if teacher and hasattr(teacher, "line") else {}),
                 **({"start": "ground" if start[0].me.grounded else "airborne"} if skill == "wave_dash" else {}),
                 **({"checks": evidence.rows, "difficulty": difficulty} if diagnose else {}),
                 efficiency=float(efficiency) if progress else 0., stability=float(stability) if progress else 0.,

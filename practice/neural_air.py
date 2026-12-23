@@ -1,5 +1,5 @@
 """Aerial chains. Score only events observed during one uninterrupted flight."""
-from math import asin, atan2, cos, dist, hypot, pi, remainder, sin, tau
+from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -143,12 +143,17 @@ def reset(sim, size, slot, skill, rng, level):
     side = 1 if yaw > d * pi / 2 else -1
     roll = u(-.45, .45) * level
     if skill == "backboard":
-        # Pass above the crossbar. Approach from underneath or alongside
-        # the return path. The learner must wait for a real wall bounce.
-        y, z = u(3850, 4150), u(925, 1210)
-        vy, vz = u(1720, 2100) + 350 * level, u(90, 230)
-        gap, rise = u(580, 780) + 380 * level, u(-90, 50) + 280 * level
-        speed, climb, pitch = u(1000, 1290), u(140, 300), u(-.3, .1)
+        # Leave enough run-up for an actual read, flight above the return
+        # and a downward strike that clears the bar as a whole ball.
+        x *= .75 - .36*level
+        vx *= .50
+        shift *= .50
+        y, z = u(2920, 3300), u(1020, 1240)
+        vy, vz = u(1850, 2110) + 260 * level, u(170, 240)
+        speed, climb, pitch = u(1000, 1290), u(330, 440), u(-.12, .24)
+        wall = (5025-y)/vy
+        gap = speed*(wall+.55) + 780 - (4300-y) + u(-85, 85)
+        rise = u(-40, 100) + 115 * level
     elif skill == "flip_reset":
         y, z = u(50, 1500), u(770, 1100)
         vy, vz = u(500, 810), u(150, 390)
@@ -165,16 +170,20 @@ def reset(sim, size, slot, skill, rng, level):
         vx = shift = roll = 0.
         yaw = d * pi / 2
         if skill == "double_touch":
-            y, z = u(3558, 3570), u(725, 785)
-            gap, rise, pitch = 257, 88, .083
-            vy, vz, speed, climb = 576, 257, 1088, 446
+            # Leave enough separation for the ball to come off the board.
+            # Meeting it right at the wall drove the finish into the bar.
+            y, z = u(3200, 3225), u(795, 845)
+            gap, rise, pitch = 365, 105, .02
+            vy, vz, speed, climb = 640, 350, 1160, 590
         else:
             gap, rise = 246, 93
             vy, vz, speed, climb = 815, 230, 1236, 261
             if skill == "triple_touch":
-                y, z, pitch = u(2864, 2876), u(880, 930), .31
+                y, z, pitch = u(2794, 2806), u(900, 950), .31
             elif skill == "quad_touch":
-                y, z, pitch = u(2220, 2320), u(1030, 1130), .273
+                # Leave room to meet the fourth hit below the crossbar
+                # after a clean rebound. Continue to vary launch height.
+                y, z, pitch = u(1980, 2080), u(1050, 1150), .273
             else:
                 y, z, pitch = u(-800, 550), u(620, 1100), .265
     else:
@@ -197,7 +206,10 @@ def reset(sim, size, slot, skill, rng, level):
         if skill != "backboard":
             _run_up(car)
             _run_up(ball, ball=True)
-        heading = atan2(d * speed, vx * (1 - level) - shift)
+        # Board reads align to the pass in motion, even at full difficulty
+        # when the airborne car starts with no sideways velocity.
+        lateral = vx if skill == "backboard" else vx * (1 - level)
+        heading = atan2(d * speed, lateral - shift)
         drill.approach = Approach(heading)
         facing = rs.Angle(yaw=heading, pitch=pitch, roll=roll).as_rot_mat()
         car.rot_mat = off_axis(facing, side * (.162 + .26 * level))
@@ -215,42 +227,6 @@ def reset(sim, size, slot, skill, rng, level):
                                   rot_mat=rs.Angle(yaw=facing).as_rot_mat()))
     sim._observe()
     return drill
-
-
-def _read_board(frame, variant):
-    """Estimate the rebound meeting point, climb above it, then pitch down."""
-    car = frame.me
-    dx, dy, dz = (b - p for b, p in zip(frame.ball, car.pos))
-    vx, vy, vz = frame.velocity
-    ax, ay, az = car.vel
-    d = car.direction
-    # The incoming ball returns at roughly 60% of its original normal
-    # speed. Solve for time to close under boost, allowing for the hitbox.
-    wall = (5025 - d * frame.ball[1]) / max(1., abs(vy))
-    distance = max(1., abs(dy) + 1.6 * wall * abs(vy) - 125)
-    closing = abs(ay) + .6 * abs(vy)
-    eta = ((closing**2 + 2000 * distance)**.5 - closing) / 1000
-    reach = max(1., 500 * eta**2)
-    height, turn = ((100., .4), (80., .33))[variant % 2]
-    rise = dz + (vz - az)*eta + height + .3*(650*wall - vz)*(eta - wall)
-    pitch = 1.45 * asin(min(.95, max(-.4, rise / reach))) - .45*car.pitch
-    cross = dx + (vx - ax)*eta + frame.ball[0]*.04
-    intercept = d*pi/2 - asin(max(-.8, min(.8, d * cross / reach)))
-    heading = atan2(ay, ax + dx)
-
-    def pursue(now):
-        me = now.me
-        wx, wy, wz = me.angular
-        rate = wx*sin(me.yaw) - wy*cos(me.yaw)
-        target = intercept if now.time < wall - .25 else heading
-        error = remainder(target - me.yaw, tau) - .12*wz
-        tilt = (pitch if now.time < eta - turn else -.12) - me.pitch - .12*rate
-        a, b = cos(me.roll), sin(me.roll)
-        def axis(value):
-            return int(value > .035) - int(value < -.035)
-        return Controls(boost=True, pitch=axis(a*tilt + b*error), yaw=axis(a*error - b*tilt))
-
-    return [pursue] * 26
 
 
 def _chain_approach(name, frame, variant):
@@ -277,12 +253,17 @@ def _chain_approach(name, frame, variant):
     # Alternatives adjust the first launch or the last chase, depending
     # on how many separated contacts must precede the wall.
     start, stop, trim_at, tilt = {
-        "double_touch": ((4, 20, 0, 0.), (6, 14, 7, .33), (5, 17, 11, -1.)),
-        "triple_touch": ((8, 25, 0, 0.), (8, 24, 18, -.2), (8, 23, 18, -.2)),
-        "quad_touch": ((8, 24, 0, 0.), (8, 24, 23, .08), (8, 25, 23, -.12)),
+        "double_touch": ((5, 13, 0, 0.), (6, 14, 7, .33), (5, 17, 11, -1.)),
+        "triple_touch": ((8, 18, 8, .83), (8, 18, 8, .78), (8, 18, 8, .89)),
+        "quad_touch": ((8, 23, 0, 0.), (8, 23, 23, .08), (8, 24, 23, -.12)),
     }[name][variant % 3]
     plan = [Controls(yaw=sign*yaw[i] if i < len(yaw) else 0., boost=start <= i < stop)
             for i in range(42)]
+    if name == "triple_touch":
+        # Lift the nose after touch one. A shorter powered chase permits
+        # the rebound to come off the wall before driving it down into goal.
+        plan[trim_at] = Controls(pitch=tilt, boost=True)
+        return plan
     if tilt:
         def adjust(now):
             # Tilt only during the powered chase. Don't turn away from
@@ -347,10 +328,8 @@ def demonstration(name, frame0, rng, *, variant=0):
         trim = (-.06, 0., -.12)[variant % 3]
         return [lambda frame: wheel_aim(frame, trim=trim)] * 22
     if name == "backboard":
-        if variant:
-            return _read_board(frame0, variant)
-        delay = rng.randrange(7)
-        return line_up(frame0, frame0.me.direction * pi / 2, [Controls(boost=i >= delay) for i in range(26)])
+        from academy_board import read
+        return read(frame0, variant)
     if name in _TOUCHES:
         return _chain_approach(name, frame0, variant)
     if name == "air_dribble":
@@ -385,13 +364,14 @@ def _rebounded(before, after):
 
 
 def _on_target(frame):
-    x, y, z = frame.ball
-    vx, vy, vz = frame.velocity
-    d = frame.me.direction
-    if d * vy < 500:
+    # Keep the required strike speed. The flight, including spin and floor
+    # bounces, decides if a rebound or redirect actually reaches the net.
+    from neural_trials import ground_flight
+    if frame.me.direction * frame.velocity[1] < 500:
         return False
-    t = (5120 - d * y) / (d * vy)
-    return 0 < t < 2 and abs(x + t * vx) < 800 and 90 < z + t * (vz - 325 * t) < 550
+    crossed = frame.ball[1] * frame.me.direction >= 5120 and bool(frame.scores[frame.me.team])
+    flight = ground_flight(frame, scored=crossed)
+    return flight.direct and flight.seconds < 2
 
 
 class _Flight:
