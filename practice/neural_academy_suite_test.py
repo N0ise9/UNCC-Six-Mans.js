@@ -148,7 +148,8 @@ class SuiteTests(unittest.TestCase):
     def test_race_revisions_refresh_open_assessments_once_without_forgetting_prior_work(self):
         for key, field in (("speed", "speedCourse"), ("pathing", "pathingCourse"),
                            ("powerslide", "powerslideCourse"), ("wave_dash", "waveDashCourse"),
-                           ("speed_flip", "speedFlipCourse")):
+                           ("speed_flip", "speedFlipCourse"), ("kickoff", "kickoffCourse"),
+                           ("boost", "boostCourse"), ("small_pads", "smallPadsCourse")):
             with self.subTest(key=key):
                 self._check_race_revision(key, field)
 

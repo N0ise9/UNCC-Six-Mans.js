@@ -37,6 +37,7 @@ def fork(source, scratch=None):
     sim._cars = [sim._arena.get_car_from_id(c.id) for c in source._cars]
     sim._inputs = [rs.CarControls() for c in sim._cars]
     sim._last_contact = source._last_contact.copy()
+    sim.opening_hits = copy(source.opening_hits)
     sim._pad_tick = sim._pad_layout = None
     return sim
 

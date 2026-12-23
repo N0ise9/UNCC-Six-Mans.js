@@ -159,6 +159,56 @@ class TacticalTests(unittest.TestCase):
                 self.assertTrue(drill.success)
                 self.assertEqual(drill.route, [-2816, -1024, 1024][:required])
 
+    def test_small_pad_route_is_precise_on_varied_entries_and_both_teams(self):
+        from academy_metrics import Precision
+        from neural_variation import vary
+        sim = Simulation(10, 3)
+        for slot in (4, 5):
+            starts = set()
+            for seed in range(6):
+                sim.fresh_cars()
+                level = seed / 5
+                drill = reset(sim, 3, slot, "small_pads", Random(seed), level)
+                vary(sim, slot, "small_pads", Random(seed + 127), drill)
+                before = sim.neural_frame(slot)
+                starts.add(drill.route[0])
+                self.assertLess(before.me.boost, 8)
+                self.assertGreater(abs(before.me.pos[0]), 230)
+                metric = Precision("small_pads", before)
+                for action in demonstration("small_pads", before, Random(seed)):
+                    commands = [Controls()] * 6
+                    commands[slot] = action(before)
+                    done = sim.step_neural(*commands)
+                    after = sim.neural_frame(slot)
+                    metric.observe(before, after, commands[slot])
+                    _, success = drill.step(sim, before, after, commands[slot], done)
+                    if success or drill.failed:
+                        break
+                    before = after
+                self.assertTrue(success)
+                self.assertEqual(drill.collected, 3 if level > .5 else 2)
+                self.assertLessEqual(metric.error(), 2.)
+                self.assertGreaterEqual(after.me.boost, 6 + 12 * len(drill.route) - .01)
+            self.assertEqual(starts, {-2816, -1024})
+
+    def test_small_pad_rejects_unearned_pickups(self):
+        sim = Simulation(50)
+        for fault in ("no turn", "airborne", "backwards", "shove", "large", "skipped"):
+            with self.subTest(fault=fault):
+                drill = reset(sim, 1, 0, "small_pads", Random(5), .75)
+                frame, rival = sim.frame(0), sim.frame(1).me
+                me = frame.me
+                drill.turned = fault != "no turn"
+                if fault == "airborne":
+                    me = replace(me, grounded=False)
+                if fault == "backwards":
+                    me = replace(me, vel=(0, -700, 0))
+                if fault == "shove":
+                    drill.bumps.add((rival.id, me.id))
+                drill.pickups.add((me.id, fault == "large", 0., drill.route[int(fault == "skipped")]))
+                self.assertEqual(drill._pads(me, rival, frame), 0.)
+                self.assertTrue(drill.failed)
+
     def test_unresponsive_and_uncontested_starts_do_not_count(self):
         sim = Simulation(7)
         for skill in SKILLS:

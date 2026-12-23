@@ -94,6 +94,17 @@ def _speed_race(sim, slot, frame, pads):
     _space_challengers(sim, slot, pads, d, bx, by + vy * eta, eta)
 
 
+def _boost_race(sim, slot, frame, pads):
+    """Keep a one-decision first-touch margin for a budgeted ground run."""
+    me, (bx, by, _), (_, vy, _) = frame.me, frame.ball, frame.velocity
+    d = me.direction
+    # The limited burst reaches about 1420 uu/s after steering. Budget
+    # 130 uu to accelerate and 150 uu of nose reach. Friction reduces the
+    # ball's mean speed to about 72% during this rolling approach.
+    eta = (hypot(bx-me.pos[0], by-me.pos[1]) + 130 - 150) / (1420 - .72*d*vy)
+    _space_challengers(sim, slot, pads, d, bx, by + .72*vy*eta, eta)
+
+
 def _pathing_race(sim, slot, frame, pads):
     """Estimate a boosted intercept of the crossing ball, including the initial turn."""
     bx, by, _ = frame.ball
@@ -196,6 +207,8 @@ def vary(sim, slot, name, rng, drill=None):
         car.set_state(state)
     if name == "speed":
         _speed_race(sim, slot, frame, pads)
+    elif name == "boost":
+        _boost_race(sim, slot, frame, pads)
     elif name == "pathing":
         _pathing_race(sim, slot, frame, pads)
     elif name == "powerslide":

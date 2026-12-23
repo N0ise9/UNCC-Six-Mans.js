@@ -193,6 +193,7 @@ class CoreAttempt:
         self.start = self.before = start
         self.adjusted = self.launched = self.accelerated = False
         self.landing = self.contact = None
+        self.beaten = False
         self.righted = 0.
         self.strict = strict
         self.stable = self.aimed = False
@@ -204,6 +205,11 @@ class CoreAttempt:
 
     def observe(self, sim, slot, command):
         others = [i for i, f in enumerate(sim._frames) if i != slot and f.touched]
+        if (self.strict and self.skill == "kickoff" and self.contact is None
+                and others and sim.frame(slot).touched):
+            # A genuine tied impact is legal. A later hit in the same
+            # 15 Hz decision is a response to the rival's kickoff.
+            self.beaten = any(sim.opening_hits[i] < sim.opening_hits[slot] for i in others)
         return self.step(sim.neural_frame(slot), command, bool(others), any(i % 2 == slot % 2 for i in others))
 
     @staticmethod
@@ -277,7 +283,7 @@ class CoreAttempt:
                 self.success = skill_success(skill, self.start, frame, False)
             return self.success
 
-        if skill == "kickoff" and self.strict and teammate_touch:
+        if skill == "kickoff" and self.strict and (teammate_touch or self.beaten):
             # An opponent's immediate reply tests the kickoff. A teammate
             # taking over the ball cannot complete the taker's exercise.
             self.closed = True

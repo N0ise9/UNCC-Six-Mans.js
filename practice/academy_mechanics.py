@@ -24,7 +24,9 @@ import academy_replay
 from academy_half_flip import HalfFlip, plan_flip
 from academy_jump import JumpAim, plan_jump
 from academy_landing import Landing, plan_routes
+from academy_opening import Opening
 from academy_rewards import valid_focus
+from academy_routes import ROUTES, Routes, plan_burst
 from academy_speed_flip import SpeedFlip, plan_sprint
 from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
@@ -41,7 +43,8 @@ SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
                     "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3),
                     "half_flip": ("halfFlipCourse", 2), "wave_dash": ("waveDashCourse", 2),
-                    "speed_flip": ("speedFlipCourse", 2)}
+                    "speed_flip": ("speedFlipCourse", 2), "kickoff": ("kickoffCourse", 2),
+                    "boost": ("boostCourse", 2), "small_pads": ("smallPadsCourse", 2)}
 STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
@@ -81,6 +84,8 @@ class Player(nn.Module):
         self.half_flip = HalfFlip()
         self.speed_flip = SpeedFlip()
         self.jump_aim = JumpAim()
+        self.routes = Routes()
+        self.opening = Opening()
 
     def forward(self, x):
         # Team-relative XY, velocities and forward vector from neural_features.
@@ -107,6 +112,10 @@ def _upgrade(weights):
         weights.update(JumpAim().state_dict(prefix="jump_aim."))
     if not any(key.startswith("speed_flip.") for key in weights):
         weights.update(SpeedFlip().state_dict(prefix="speed_flip."))
+    if not any(key.startswith("routes.") for key in weights):
+        weights.update(Routes().state_dict(prefix="routes."))
+    if not any(key.startswith("opening.") for key in weights):
+        weights.update(Opening().state_dict(prefix="opening."))
     return weights
 
 
@@ -118,15 +127,17 @@ def controls(model, rng=None, decisions=1):
     flips = None
     jump = None
     sprint = None
+    burst = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump, sprint
+        nonlocal tick, routes, flips, jump, sprint, burst
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
             flips = plan_flip(model, states)
             jump = plan_jump(model, states)
             sprint = plan_sprint(model, states)
+            burst = plan_burst(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
@@ -135,6 +146,8 @@ def controls(model, rng=None, decisions=1):
             jump.apply(states, choices, list(range(len(states))), tick)
         if sprint is not None:
             sprint.apply(states, choices, list(range(len(states))), tick)
+        if burst is not None:
+            burst(states, choices, list(range(len(states))))
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -817,6 +830,10 @@ class Mechanics:
             self.model.half_flip.fit(demos, self.skill, stage)
         if self.key == "speed_flip" and steps:
             self.model.speed_flip.fit(demos, self.skill, stage)
+        if self.key in ROUTES and steps:
+            self.model.routes.fit(self.key, demos, self.skill, stage)
+        if self.key == "kickoff" and steps:
+            self.model.opening.fit(demos, self.skill, stage)
         if self.key == "double_jump" and steps:
             self.model.jump_aim.fit(demos, self.skill, stage)
         elapsed = time.perf_counter() - start

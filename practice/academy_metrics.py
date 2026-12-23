@@ -52,6 +52,7 @@ METRICS = {
     **{k: ("Rebound finish angle to the open goal lane", "degrees", 55) for k in _REBOUNDS},
     **{k: ("Clearance angle from the near 45° outlet", "degrees", 100) for k in _CLEAR},
     **{k: ("Ball angle from straight upfield at contact", "degrees", 65) for k in _UPFIELD},
+    "kickoff": ("Ball angle from straight upfield on the opening touch", "degrees", 65),
     **{k: ("Travel angle from upfield after landing", "degrees", 35) for k in _LAND},
     **{k: ("Worst travel angle from upfield during the ⅓ s drive out", "degrees", 35)
        for k in ("half_flip", "speed_flip")},
@@ -156,10 +157,11 @@ def _pass_angle(frame, receiver):
 class Precision:
     """Capture technique at its physical event, independent of success labels."""
 
-    def __init__(self, skill: str, initial: Frame, *, receiver_id=None):
+    def __init__(self, skill: str, initial: Frame, *, receiver_id=None, final_pad_y=None):
         if skill not in METRICS:
             raise ValueError("Unknown Academy skill")
         self.skill, self.start = skill, initial
+        self.final_pad_y = final_pad_y
         self.value = self.cue = self.takeoff = None
         self.contacts = 0
         self.own_hit = self.rival_hit = None
@@ -230,6 +232,7 @@ class Precision:
         for pad, current in zip(before.pads, after.pads):
             px, py, big, timer = pad
             if (timer > 0 or current[3] <= 0 or big != (self.skill == "boost_steal")
+                    or (self.final_pad_y is not None and py != self.final_pad_y)
                     or (not big and px != 0) or dist(current[:2], after.me.pos[:2]) > 350):
                 continue
             miss = abs((px - x) * dy - (py - y) * dx) / length
@@ -272,7 +275,9 @@ class Precision:
         elif skill in _CLEAR and after.touched:
             side = 1 if before.ball[0] > 0 else -1
             self.value = _angle(after.velocity[:2], (side, d))
-        elif skill in _UPFIELD and after.touched:
+        elif skill in _UPFIELD and after.touched and (skill != "kickoff" or self.contacts == 1):
+            # Judge the opening strike. A follow-up can change possession,
+            # but cannot replace the original angle during the reply window.
             self.value = _angle(after.velocity[:2], (0, d))
         elif skill == "challenge" and (after.touched or rival_touched):
             # The opponent may be the second car to make contact. Measure

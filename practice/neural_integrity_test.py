@@ -88,6 +88,21 @@ class IntegrityTests(TestCase):
                 shot = replace(approach, touched=True, time=.45, velocity=(0, 1800*d, vz))
                 self.assertEqual(trial.step(shot, Controls(1)), expected)
 
+    def test_late_kickoff_reply_is_not_a_tie_in_the_same_decision(self):
+        sim = Simulation(12)
+        sim.reset("kickoff")
+        start = sim.frame(0)
+        before = sim._frames
+        for rival_tick in (237, 238, 239):
+            trial = CoreAttempt("kickoff", start)
+            hit = replace(start, time=2., kickoff=False, touched=True, velocity=(0, 1100, 0),
+                          me=replace(start.me, yaw=start.me.yaw+.1, boost=5))
+            sim._frames = (hit, replace(before[1], touched=True))
+            sim.opening_hits = {0: 238, 1: rival_tick}
+            trial.observe(sim, 0, Controls(1., steer=1., boost=True))
+            self.assertEqual(trial.beaten, rival_tick < 238)
+            self.assertEqual(trial.contact is not None, rival_tick >= 238)
+
     def test_teammate_cannot_rescue_a_kickoff_but_rival_reply_is_part_of_test(self):
         start = Frame(0, Car(0, 0, (0, -3000, 17), (0, 0, 0), 1.5, 33), (),
                       (0, 0, 93), (0, 0, 0), kickoff=True)

@@ -36,6 +36,20 @@ Generation 65,096 learned a continuous turn and mirrored flight and landing cont
 
 The three randomized exams passed individually with 597, 596 and 597 successes out of 600. This measures execution from rolling starts in the Speed Flip lesson. Choosing when to use the move in a match requires separate testing.
 
+## Kickoff and boost checks, December 23
+
+The instructor and learner were evaluated separately. The independent instructor samples covered all seven levels. The learner probes used separate simulator starts and frozen copies of Norm under the final two-unit limit. They have no exam credit.
+
+| Lesson | Instructor passes | Learner probe passes |
+|---|---:|---:|
+| Kickoff | 234 / 234 | 81 / 81 |
+| Boost management | 558 / 558 | 81 / 81 |
+| Small boost pads | 378 / 378 | 81 / 81 |
+
+The kickoff probe used 144 independent practice demonstrations and a frozen policy from generation 65,473. The two resource probes each used 54 practice demonstrations, the Speed Flip certificate as a starting point and 26 batches of 16 updates. On the same 81 fresh starts, the boost learner initially passed 76. The five misses exceeded the fuel budget or left too little in reserve. Learning a burst limit from effective practice runs resolved those misses.
+
+The live Kickoff policy at generation 65,580 passed all 300 development starts and all 1,800 Level 1 exam starts. These checks cover the simulator's legal spawn layouts and scripted opponents. They do not establish performance against unfamiliar players.
+
 ## Where guidance is weakest
 
 Each lesson below received nine Level 7 starts with the extra correction attempts enabled, followed by another 18 fresh starts with those attempts enabled. All 23 supplied at least one partial comparison between inputs. A partial comparison can teach an individual control and earns no pass credit.

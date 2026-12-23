@@ -6,6 +6,7 @@ from random import Random
 import numpy as np
 
 from academy_metrics import Precision
+from academy_kickoff import kickoff_action
 from arena import Controls
 from controller import Controller, _recover as precise_recover
 import neural_air
@@ -143,8 +144,7 @@ class _Proposal:
                 return neural_entries.pilot(self.skill, frame, tick)
             return PROPOSALS[self.skill](frame)
         if self.skill == "kickoff":
-            shift = (0, -1, 1, -2)[self.variant % 4] if tick >= 6 else 0
-            return kickoff_target(frame, self.initial, frame.time + shift/15) or Controls()
+            return kickoff_action(frame, self.initial, tick, self.variant)
         if self.variant and self.skill == "ground":
             return neural_ground.ground_shot(frame, self.variant)
         if self.variant and self.skill == "defense":
@@ -295,6 +295,10 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     # Keep all legal kickoff spawns intact. Vary how the other team attacks
     # the ball, including a quick flip and a delayed challenge.
     kickoff_delay = rng.choice((None, 0, 0, 1, 2))
+    # Increase the frequency of immediate challenges as difficulty rises.
+    # Keep delayed and independently driven opponents in the rotation.
+    if skill == "kickoff" and kickoff_delay and rng.random() < .75*difficulty:
+        kickoff_delay = 0
     length = 90 if drill else 75
     limit = length + (FOLLOW_TICKS if passing else 0)
     states = np.empty((limit, len(slots), INPUTS), np.float32)
@@ -309,7 +313,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     trial = CoreAttempt(skill, before[0]) if not drill and not passing else None
     receiver_id = (passing.drill.receiver_id if passing else
                    drill.task.receiver_id if skill == "pass_play" else None)
-    precision = Precision(skill, before[0], receiver_id=receiver_id)
+    final_pad_y = before[0].me.direction * drill.task.route[-1] if skill == "small_pads" else None
+    precision = Precision(skill, before[0], receiver_id=receiver_id, final_pad_y=final_pad_y)
     proposal_seed = f"demo/{seed}/{variant}" if variant else f"demo/{seed}"
     teacher = _Proposal(skill, before[0], passing, Random(proposal_seed), variant) if scripted else None
     controls = [None] * (2*size)

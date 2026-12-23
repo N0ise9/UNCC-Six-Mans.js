@@ -76,6 +76,31 @@ class AcademyMetricTests(unittest.TestCase):
         turned = replace(before, me=replace(before.me, yaw=0))
         self.assertGreater(measure("boost", turned, after, Controls(boost=True)), 2.)
 
+    def test_prior_pad_cannot_supply_the_final_line_measurement(self):
+        for team in (0, 1):
+            d = start(team).me.direction
+            before = replace(start(team), pads=((0, 0, False, 0), (0, 1024*d, False, 0)))
+            first = replace(before, time=1/15, pads=((0, 0, False, 4.), (0, 1024*d, False, 0)),
+                            me=replace(before.me, pos=(0, -100*d, 17), boost=72))
+            metric = Precision("small_pads", before, final_pad_y=1024*d)
+            metric.observe(before, first, Controls(1.))
+            self.assertGreater(metric.error(), 160.)
+            approach = replace(first, time=1., me=replace(first.me, pos=(4, 824*d, 17)))
+            finish = replace(approach, time=1+1/15, pads=((0, 0, False, 3.), (0, 1024*d, False, 4.)),
+                             me=replace(first.me, pos=(4, 924*d, 17), boost=84))
+            metric.observe(approach, finish, Controls(1.))
+            self.assertEqual(metric.error(), 4.)
+
+    def test_kickoff_measures_the_opening_hit_even_if_there_is_a_second_touch(self):
+        for team in (0, 1):
+            entry = replace(start(team), kickoff=True)
+            hit = replace(entry, time=2., kickoff=False, touched=True, velocity=(900, 0, 0))
+            reply = replace(hit, time=2.2, velocity=(0, 900*entry.me.direction, 0))
+            metric = Precision("kickoff", entry)
+            metric.observe(entry, hit, Controls(1.))
+            metric.observe(hit, reply, Controls(1.))
+            self.assertAlmostEqual(metric.error(), 90.)
+
     def test_receiver_lead_does_not_switch_to_covering_teammate(self):
         frame = start()
         partner = replace(frame.me, id=3, pos=(0, 1200, 17), vel=(200, 0, 0))

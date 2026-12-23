@@ -116,9 +116,9 @@ def _pass(check, task, after, joint):
 
 
 def _pads(check, skill, task, after):
-    _turn(check, task)
     me = after.me
     if skill == "boost_steal":
+        _turn(check, task)
         picked = (me.id, True, *task.pad) in task.pickups
         check("Take the designated large boost pad ahead of the opponent",
               picked, "Norm did not collect the target pad before the race ended.")
@@ -130,10 +130,16 @@ def _pads(check, skill, task, after):
               if picked else None,
               "Norm was bumped or the opponent was demolished, too far away or no longer approaching.")
     else:
+        check("Turn inward before pickup with steering > 0.2 and yaw speed > 0.2 rad/s", task.turned,
+              "The car never made an active inward turn on the ground.")
         pads = {y * me.direction for who, big, x, y in task.pickups if who == me.id and not big and x == 0.}
         check("Collect the first central small pad", task.route[0] in pads,
               "The opening pad was missed. Passing a required pad by over 180 units ends the run.")
         all_pads = all(y in pads for y in task.route)
+        clean = task.clean_route and not any(victim == me.id for _, victim in task.bumps)
+        check("Drive upfield on the wheels through each pad without being bumped",
+              clean if all_pads or not clean else None,
+              "The car was pushed, airborne or moving the wrong way at pickup.")
         check("Collect all 2 or 3 assigned central pads without taking a large one",
               all_pads and not any(big and who == me.id for who, big, _, _ in task.pickups)
               if task.route[0] in pads else None, "At least one required pickup was missing or a large pad was taken.")

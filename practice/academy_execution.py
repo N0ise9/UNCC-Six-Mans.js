@@ -53,8 +53,9 @@ class Execution:
             if skill != "recovery" and not self.touched:
                 other = any(car.touched for car in after[1:])
                 if skill == "kickoff":
-                    other = any(car.touched for car in after[2::2]) or (other and not first)
-                reason = ("Another car also touched within the same 1/15 s decision" if first and other else
+                    other = trial.beaten or any(car.touched for car in after[2::2]) or (other and not first)
+                reason = ("Another car reached the ball earlier in this decision" if skill == "kickoff" and trial.beaten else
+                          "Another car also touched within the same 1/15 s decision" if first and other else
                           "A teammate got there first" if any(f.touched for f in after[2::2]) else
                           "An opponent got there first" if other else "No contact before the attempt ended")
                 check("Reach the ball first or tie the opponent" if skill == "kickoff" else "Make the first uncontested touch",
@@ -228,9 +229,12 @@ def _ground(check, skill, task, before, after, command, first, success):
             check("Make contact by 1.58 s + 0.20 s × difficulty", after.time <= 1.58+.2*task.level if first else None,
                   "Arrived after the sprint deadline")
         else:
-            check("Release boost, spend ≤ 13 points and keep ≥ 18 at the hit",
-                  not command.boost and task.used <= 13 and car.boost >= 18 if first and task.contact else None,
-                  "Boost was still on, spending was too high or reserves were too low")
+            check("Boost on the ground over 300 units out, with ≥ 0.95 alignment and a speed gain over 20 uu/s",
+                  task.accelerated, "There was no effective boost acceleration toward the ball before contact")
+            check("Finish the boost burn before contact, spend ≤ 13 points and keep ≥ 18",
+                  not command.boost and not task.burning and task.used <= 13 and car.boost >= 18
+                  if first and task.contact else None,
+                  "Boost was still burning, spending was too high or reserves were too low")
             check("Make contact by 1.93 s + 0.45 s × difficulty",
                   after.time-task.start.time <= 1.93+.45*task.level if first else None, "Arrived too late")
     else:

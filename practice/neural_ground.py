@@ -91,7 +91,10 @@ def reset(sim, size, slot, skill, rng, level):
             angle = d * side * u(.38, .48 + .12 * level)
         if skill == "boost":
             angle = d * side * u(.14, .21 + .2 * level)
-            boost = 32
+            # Vary the usable budget independently of speed. A five-tick
+            # burn can fit at one start but dip into reserves at another.
+            boost = u(32 - 7 * level, 32 + 4 * level)
+            speed = u(960 - 50 * level, 960 + 80 * level)
             # Longer routes need more open space. Don't teach a driver to
             # save fuel when doing so guarantees losing the race.
             y -= d * 1400 * level
@@ -280,13 +283,42 @@ def _cut_offset(name, frame):
     return side * offset
 
 
+def _boost_approach(frame0, variant):
+    """Straighten under feedback, accelerate once, then finish on throttle."""
+    # A pickup on the run cannot extend the original spending allowance.
+    budget = min(13., frame0.me.boost - 18.)
+    ticks = int(budget * 15 / rs.RLConst.BOOST_USED_PER_SECOND)
+    bearing_limit, cruise = ((.10, 1430.), (.14, 1480.), (.07, 1340.))[variant % 3]
+    started = False
+
+    def drive(frame):
+        nonlocal started, ticks
+        car = frame.me
+        dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
+        angle = atan2(dy, dx) - car.yaw
+        bearing = atan2(sin(angle), cos(angle))
+        steer = max(-1., min(1., 5 * (bearing - .07 * car.angular[2])))
+        gap = hypot(dx, dy)
+        burn = (ticks > 0 and abs(bearing) < bearing_limit and gap > 900
+                and hypot(*car.vel[:2]) < cruise + .08 * (gap - 2040))
+        if burn:
+            started = True
+            ticks -= 1
+        elif started:
+            ticks = 0
+        return Controls(throttle=1., steer=steer, boost=burn)
+
+    return [drive] * 42
+
+
 def demonstration(name, frame0, rng, *, variant=0):
     """Propose fixed actions or feedback controls. A separate simulation verifies them."""
     if name == "car_control":
         return [lambda frame: _controlled_turn(frame, variant)] * 42
-    if name in ("boost", "speed", "powerslide"):
+    if name == "boost":
+        return _boost_approach(frame0, variant)
+    if name in ("speed", "powerslide"):
         lift = None
-        cruise = rng.choice((1270, 1370, 1450))
 
         def accelerate(frame):
             nonlocal lift
@@ -297,14 +329,7 @@ def demonstration(name, frame0, rng, *, variant=0):
             turn = bearing - .09 * car.angular[2]
             steer = int(turn > .075) - int(turn < -.075)
             if not variant and name != "powerslide":
-                burn = car.boost >= 21 and hypot(*car.vel[:2]) < cruise if name == "boost" else abs(turn) < .36
-                return Controls(throttle=1., steer=steer, boost=burn)
-            if name == "boost":
-                # Wait for alignment, then spend one short burst. A pickup
-                # must not restart the burst near the point of contact.
-                burn = (abs(bearing) < (.14 if variant == 1 else .20)
-                        and .07 < frame.time < .45 and car.boost > 25)
-                return Controls(throttle=1., steer=steer, boost=burn)
+                return Controls(throttle=1., steer=steer, boost=abs(turn) < .36)
             if name == "powerslide":
                 # Scrub some speed before breaking rear traction. Release the
                 # handbrake as the nose swings ahead of the travel direction.
@@ -433,6 +458,7 @@ class _Ground:
         self.following = self.turn = 0.
         self.rebalanced = self.tracking = False
         self.boosting, self.burn_until = False, start.time
+        self.burning = self.accelerated = False
         self.released = self.angle = None
         self.goal_line_x = None
         self.hold_start = self.safe_since = self.last_touch = self.strike_at = None
@@ -495,6 +521,14 @@ class _Ground:
             burn = dt if command.boost else min(dt, max(0., self.burn_until - before.time))
             spent = min(before.me.boost, burn * rs.RLConst.BOOST_USED_PER_SECOND)
             self.used += max(before.me.boost - car.boost, spent)
+            # A late tap, a pickup or drifting forward with no burn cannot
+            # demonstrate the skill. Require acceleration toward the ball.
+            self.burning = spent > 1.e-5
+            if (self.burning and command.boost and before.me.grounded and car.grounded
+                    and not after.touched and dist(before.me.pos, before.ball) > 300
+                    and _aligned(before.me, before.ball) >= .95
+                    and hypot(*car.vel[:2]) > hypot(*before.me.vel[:2]) + 20):
+                self.accelerated = True
         self.contact |= after.touched
         gap = dist(car.pos, after.ball)
         progress = min(1., self.path / self.initial, max(0., 1. - (gap - 150) / self.initial))
@@ -559,7 +593,8 @@ class _Ground:
             hit = after.touched and forward >= 600
             self.closed |= after.touched or not timely
             quality = (.08 + .27 * economy) * progress + (.17 * economy if hit else 0.)
-            return self._credit(quality, hit and timely and not command.boost and self.used <= 13 and car.boost >= 18)
+            managed = self.accelerated and not self.burning and not command.boost
+            return self._credit(quality, hit and timely and managed and self.used <= 13 and car.boost >= 18)
         if not after.touched:
             return self._credit(.12 * progress)
         # Judge the first intercept. Circling for another attempt can't undo a poor route.

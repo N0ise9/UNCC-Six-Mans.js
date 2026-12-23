@@ -25,6 +25,9 @@ class PracticeVariationTests(TestCase):
     def test_speed_spacing_changes_only_approaching_rivals_depth_on_both_teams(self):
         self._check_spacing("speed")
 
+    def test_boost_spacing_preserves_lanes_fuel_and_pad_clearance(self):
+        self._check_spacing("boost")
+
     def test_pathing_spacing_keeps_lanes_teams_and_pad_clearance_at_both_ends(self):
         self._check_spacing("pathing")
 

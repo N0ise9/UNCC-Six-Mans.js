@@ -262,6 +262,7 @@ class Simulation:
         self._start = self._arena.tick_count
         self._scores = self._arena.blue_score, self._arena.orange_score
         self._last_contact = [-3] * len(self._cars)
+        self.opening_hits = {} if kickoff else None
         self._kickoff = kickoff
 
     def reset_scene(self, frame):
@@ -354,6 +355,10 @@ class Simulation:
                 contact = hit.tick_count_when_hit
                 if contact >= tick - 2 and contact > self._last_contact[i] + 2:
                     touches[i] = True
+                    # Multiple physics ticks share a control decision. Retain
+                    # first contact order even when a car touches again.
+                    if self.opening_hits is not None:
+                        self.opening_hits.setdefault(i, contact)
                     self._kickoff = False
                 self._last_contact[i] = contact
         if contacts_only:

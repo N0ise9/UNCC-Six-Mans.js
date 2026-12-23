@@ -319,17 +319,56 @@ class GroundTests(TestCase):
                     self.assertTrue(trial.finished)
                     self.assertTrue(task.contact)
 
+    def test_boost_approach_varies_burst_and_requires_a_real_release(self):
+        durations = set()
+        for seed in range(16):
+            for slot in (0, 1):
+                self.sim.fresh_cars()
+                rng = Random(seed)
+                drill = ground.reset(self.sim, 1, slot, "boost", rng, 1.)
+                before = self.sim.neural_frame(slot)
+                burst = []
+                for tick, drive in enumerate(ground.demonstration("boost", before, rng)):
+                    actions = [Controls(), Controls()]
+                    actions[slot] = drive(before)
+                    if actions[slot].boost:
+                        self.assertGreater(ground._aligned(before.me, before.ball), .99)
+                        burst.append(tick)
+                    done = self.sim.step_neural(*actions)
+                    after = self.sim.neural_frame(slot)
+                    _, won = drill.step(self.sim, before, after, actions[slot], done)
+                    if drill.closed:
+                        break
+                    before = after
+                self.assertTrue(won and drill.accelerated and not drill.burning)
+                self.assertGreater(burst[0], 0)
+                self.assertEqual(burst, list(range(burst[0], burst[-1]+1)))
+                self.assertLess(burst[-1], tick-1)
+                self.assertLessEqual(drill.used, 13.)
+                self.assertGreaterEqual(after.me.boost, 18.)
+                durations.add(len(burst))
+        self.assertGreater(len(durations), 1)
+
+    def test_boost_timed_intercept_survives_challenger_variation(self):
+        # A budgeted approach used to tie with an incoming 3v3 challenger,
+        # even with every demonstrated burst timing.
+        row = episode("boost", 3, 1395, .35)
+        self.assertTrue(row["success"])
+        self.assertLessEqual(row["error"], 2.)
+
     def test_boost_pickup_cannot_hide_six_ticks_of_spending(self):
         # Six boost decisions cost 13.33, even with a small pad on that route.
         # Both cars reach the same intercept with a gauge above 18.
-        def approach(burst):
+        def approach(burst, gain=40):
             drill = ground.reset(self.sim, 1, 0, "boost", Random(0), 0.)
             before = drill.start
             for i in range(24):
                 command = Controls(throttle=1, boost=i < burst, steer=-int(i < 2))
                 fuel = before.me.boost - (20 / 9 if command.boost else 0) + (12 if i == 2 else 0)
                 x, y, z = before.me.pos
-                car = replace(before.me, pos=(x, y + 78, z), boost=fuel, angular=(0, 0, -int(i < 2)))
+                vx, vy, vz = before.me.vel
+                car = replace(before.me, pos=(x, y + 78, z), boost=fuel, angular=(0, 0, -int(i < 2)),
+                              vel=(vx, vy + gain * int(command.boost), vz))
                 after = replace(before, time=(i + 1) / 15, me=car, touched=i == 23, velocity=(0, 900, 0))
                 _, won = drill.step(self.sim, before, after, command, False)
                 self.assertGreater(car.boost, 18)
@@ -344,6 +383,8 @@ class GroundTests(TestCase):
         self.assertTrue(won)
         self.assertFalse(lost)
         self.assertGreater(conserving, spending)
+        self.assertFalse(approach(5, gain=0)[1])
+        self.assertFalse(approach(0)[1])
 
     def test_placement_cannot_drift_to_the_open_post_inside_the_net(self):
         for slot in (0, 1):
