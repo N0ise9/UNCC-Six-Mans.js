@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 from academy_half_flip import plan_flip
+from academy_jump import plan_jump
 from academy_landing import plan_routes
 from academy_steering import analog_axes
 
@@ -68,6 +69,8 @@ class Decisions:
         self.roles = [size if key == "joint_pass" else 1 for key, size, *_ in args]
         self.recovery = any(case[0] == "recovery" for case in args)
         self.half_flip = any(case[0] == "half_flip" for case in args)
+        self.double_jump = any(case[0] == "double_jump" for case in args)
+        self.jump = None
         self.flips = None
         self.routes = None
         self.alternate = alternate
@@ -85,7 +88,9 @@ class Decisions:
                 self.routes = plan_routes(self.actor, states, alternate=self.alternate)
             if self.half_flip:
                 self.flips = plan_flip(self.actor, states)
-            if self.routes is not None or self.flips is not None:
+            if self.double_jump:
+                self.jump = plan_jump(self.actor, states)
+            if self.routes is not None or self.flips is not None or self.jump is not None:
                 self.offsets = np.cumsum([0, *self.roles])
         if self.originals is None:
             choices = predict(self.actor, states, sizes)
@@ -125,10 +130,12 @@ class Decisions:
         return choices
 
     def steer(self, states, choices, indices):
-        if self.routes is None and self.flips is None:
+        if self.routes is None and self.flips is None and self.jump is None:
             return
         rows = [j for i in indices for j in range(self.offsets[i], self.offsets[i+1])]
         if self.routes is not None:
             self.routes.steer(states, choices, rows, self.tick)
         if self.flips is not None:
             self.flips.apply(states, choices, rows)
+        if self.jump is not None:
+            self.jump.apply(states, choices, rows, self.tick)

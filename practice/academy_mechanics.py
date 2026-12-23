@@ -22,6 +22,7 @@ from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, 
 from academy_inference import Accelerator
 import academy_replay
 from academy_half_flip import HalfFlip, plan_flip
+from academy_jump import JumpAim, plan_jump
 from academy_landing import Landing, plan_routes
 from academy_rewards import valid_focus
 from academy_steering import Steering
@@ -76,6 +77,7 @@ class Player(nn.Module):
         self.steering = Steering()
         self.landing = Landing()
         self.half_flip = HalfFlip()
+        self.jump_aim = JumpAim()
 
     def forward(self, x):
         # Team-relative XY, velocities and forward vector from neural_features.
@@ -98,6 +100,8 @@ def _upgrade(weights):
         weights["landing.route_wins"] = torch.zeros(15, 2, dtype=torch.long)
     if not any(key.startswith("half_flip.") for key in weights):
         weights.update(HalfFlip().state_dict(prefix="half_flip."))
+    if not any(key.startswith("jump_aim.") for key in weights):
+        weights.update(JumpAim().state_dict(prefix="jump_aim."))
     return weights
 
 
@@ -107,17 +111,21 @@ def controls(model, rng=None, decisions=1):
     tick = 0
     routes = None
     flips = None
+    jump = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips
+        nonlocal tick, routes, flips, jump
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
             flips = plan_flip(model, states)
+            jump = plan_jump(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
             flips.apply(states, choices, list(range(len(states))))
+        if jump is not None:
+            jump.apply(states, choices, list(range(len(states))), tick)
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -494,6 +502,11 @@ def practice_cases(key, seed, stage):
             yield from old[index:index+3]
         count -= 6
     rehearsal = {}
+    if key == "double_jump" and stage["level"] >= 5:
+        # Longer approaches need a different takeoff. Retain the short
+        # approach with a fresh balanced triple at the current precision.
+        rng = Random(f"jump-rehearsal/{seed}")
+        rehearsal[rng.randrange(count // 3)] = rng.randint(1, 4)
     if key == "speed" and stage["level"] == 7 and count >= 9:
         # Graduation rechecks short sprints at the final speed tolerance.
         # Rotate two complete triples among the fresh practice starts only.
@@ -789,6 +802,8 @@ class Mechanics:
             self.model.landing.fit(demos, self.skill, stage, self.landing_optimizer)
         if self.key == "half_flip" and steps:
             self.model.half_flip.fit(demos, self.skill, stage)
+        if self.key == "double_jump" and steps:
+            self.model.jump_aim.fit(demos, self.skill, stage)
         elapsed = time.perf_counter() - start
         needed = stage["successes"] < stage["needed"]
         tighten(stage, self.skill.practice_credit(stage, result), self.skill.levels)
