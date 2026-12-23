@@ -234,6 +234,23 @@ class SteeringTests(unittest.TestCase):
         self.assertEqual(row["success"], repeat["success"])
         self.assertEqual(row["error"], repeat["error"])
 
+    def test_recovery_landing_corridor_alternative_replays_real_inputs(self):
+        # The original teacher levels out, then descends onto the ball.
+        _, args = list(cases("recovery", 932675079631122, 90, 1, None))[16]
+        for variant in range(3):
+            self.assertFalse(episode(*args, variant=variant)["success"])
+        instructor = Instruction(1, 50., 3)
+        repaired = instructor.demonstrate(args)
+        self.assertTrue(repaired["success"])
+        self.assertEqual(repaired["proposals"], 4)
+        self.assertTrue(repaired["actions"][:, 6].any())
+        actions = iter(repaired["actions"])
+        repeated = episode(*args, lambda _: [next(actions)])
+        self.assertTrue(repeated["success"])
+        self.assertEqual(repaired["error"], repeated["error"])
+        idle = episode(*args, lambda x: np.tile([1,1,1,1,1,0,0,0], (len(x),1)))
+        self.assertFalse(idle["success"])
+
     def test_fractional_target_and_mask_are_preserved_for_all_axes(self):
         class Policy(torch.nn.Module):
             def __init__(self):

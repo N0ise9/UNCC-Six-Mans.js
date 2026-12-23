@@ -191,6 +191,10 @@ class Instruction:
             # On short run-ups, teach the two-jump acceleration sequence
             # consistently, including starts where a ground rush barely passes.
             variants[0], variants[1] = variants[1], variants[0]
+        if args[0] == "recovery":
+            # Keep every normal recovery proposal. If they all fail, test a
+            # landing-corridor-aware alternative against the same strict gates.
+            variants.append(3)
         for attempts, variant in enumerate(variants, 1):
             demo = episode(*args, variant=variant)
             result, _ = measures(skill, state, [demo])

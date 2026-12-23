@@ -1,6 +1,6 @@
 """One fresh 15 Hz Academy mechanics attempt, without any legacy policies."""
 from dataclasses import replace
-from math import atan2, cos, dist, hypot, isfinite, remainder, sin, tau
+from math import atan2, cos, dist, hypot, isfinite, remainder, sin, sqrt, tau
 from random import Random
 
 import numpy as np
@@ -63,6 +63,22 @@ def _recover(frame, variant):
     car = frame.me
     if car.grounded:
         return Controls(throttle=1.)
+    if variant == 3:
+        # Avoid descending onto the ball. Predict the contact-height crossing
+        # from currently observed motion; only accelerate after leveling out.
+        # This is an instructor candidate, not an action override for Norm.
+        base = _recover(frame, 1)
+        z, vz = car.pos[2], car.vel[2]
+        t = (vz + sqrt(max(0., vz*vz + 1300*max(0., z-160)))) / 650
+        bx, by, _ = frame.ball
+        vx, vy, _ = frame.velocity
+        gap = hypot(bx + vx*t - car.pos[0] - car.vel[0]*t,
+                    by + vy*t - car.pos[1] - car.vel[1]*t)
+        forward = (bx-car.pos[0])*cos(car.yaw) + (by-car.pos[1])*sin(car.yaw)
+        ready = abs(car.roll) < .35 and abs(car.pitch) < .30 and hypot(*car.angular[:2]) < 2.5
+        if ready and z > 200 and .16 < t < 1.6 and gap < 300 and forward > 0:
+            return replace(base, boost=True, pitch=max(base.pitch, 0.))
+        return base
     if not variant:
         return precise_recover(car)
     c, s = cos(car.yaw), sin(car.yaw)
