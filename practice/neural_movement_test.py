@@ -1,5 +1,5 @@
 from dataclasses import replace
-from math import dist
+from math import atan2, degrees, dist
 from random import Random
 import unittest
 
@@ -59,6 +59,35 @@ class MovementTests(unittest.TestCase):
                 for level in (0., 1.):
                     self.assertFalse(self.run_drive(sim, name, slot, slot, level,
                                                      lambda i, c: Controls(boost=bool(slot % 2))))
+
+    def test_speed_flip_holds_the_exit_on_both_diagonals_and_teams(self):
+        sim = Simulation(1)
+        for slot in (0, 1):
+            for level in (0., .4, .7, 1.):
+                directions = set()
+                for seed in (1, 2, 6, 71):
+                    sim.fresh_cars()
+                    drill = reset(sim, 1, slot, "speed_flip", Random(seed), level)
+                    before = sim.neural_frame(slot)
+                    plan = demonstration("speed_flip", before, Random(seed))
+                    controls = [Controls(), Controls()]
+                    for step in plan:
+                        cmd = step(before) if callable(step) else step
+                        if cmd.jump and cmd.yaw:
+                            directions.add(1 if cmd.yaw > 0 else -1)
+                        controls[slot] = cmd
+                        done = sim.step_neural(*controls)
+                        after = sim.neural_frame(slot)
+                        _, ok = drill.step(sim, before, after, cmd, done)
+                        if drill.stable >= 2:
+                            vx, vy, _ = after.me.vel
+                            self.assertLessEqual(abs(degrees(atan2(vx, after.me.direction*vy))), 2.)
+                        before = after
+                        if drill.closed:
+                            break
+                    self.assertTrue(ok)
+                    self.assertEqual(drill.stable, 7)
+                self.assertEqual(directions, {-1, 1})
 
     def test_instructor_handles_varied_entries_without_lucky_timing(self):
         sim = Simulation(21)

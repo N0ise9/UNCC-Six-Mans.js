@@ -140,35 +140,48 @@ def demonstration(name, frame0, rng, *, variant=0):
     heading = car.direction * (-pi/2 if reverse else pi/2)
     error = remainder(car.yaw - heading, tau)
     side = 1 if error > 0 else -1
-    if variant % 3 == 1 and abs(error) < .10:
+    # The other diagonal can clear a deflection across the landing lane.
+    if variant % 3 == 1 and (not reverse or abs(error) < .10):
         side = -side
-    if reverse:
-        # Reverse under feedback before jumping. Turning at full lock for a
-        # fixed tick misses the takeoff line on both shallow and steep starts.
-        # Compensate for the roll's tire impulse at this entry speed.
-        lead = (.000115*(car.direction*car.vel[1] - 500) - .043)*side
-        def align(frame):
+    if not reverse:
+        # Settle the turn before jumping. Reserve enough of even the lowest
+        # boost supply for the diagonal dodge and the entire pitch cancel.
+        pace = (1570, 1530, 1610)[variant % 3]
+        ticks = min(6, max(4, round((pace - abs(car.vel[1])) / 100)))
+
+        def straighten(frame):
             me = frame.me
-            angle = remainder(me.yaw - heading, tau)
-            steer = (angle + .055*me.angular[2] + lead)/.136
-            return Controls(-1., steer=max(-1., min(1., steer)))
-        run = [align]*3 + [Controls(-1.)]
-    else:
-        pace = (1330, 1450, 1220)[variant % 3]
-        ticks = min(7, max(0, round((pace - abs(car.vel[1])) / 85)))
-        turn = abs(error) > .16
-        run = [Controls(1., boost=True, steer=-side if turn and i == 0 else 0)
-               for i in range(max(ticks, 3 if turn else 0))]
-    start = 7 if reverse else 3
-    # Releasing the cancel at tick 10 leaves both flips rolling on landing.
-    return run + [Controls(throttle=-1 if reverse and i < 6 else 1,
-                     jump=i in (0, 2), boost=not reverse,
-                     # Unwind the landing turn so the car stays on line after release.
-                     steer=-side*(1. if i == 18 else .65) if reverse and i in (18, 19) else 0.,
-                     pitch=(-1 if reverse else 1) * (-1 if i == 2 else int(start <= i <= 11)),
-                     roll=side if reverse and 6 <= i <= 16 else 0,
-                     yaw=side if ((reverse and 9 <= i < 16) or (not reverse and i == 2)) else 0)
-            for i in range(25 if reverse else 24)]
+            steer = (remainder(heading - me.yaw, tau) - .052*me.angular[2]) / .176
+            return Controls(throttle=1., boost=True, steer=max(-1., min(1., steer)))
+
+        run = [straighten]*(ticks - 1) + [Controls(throttle=1., boost=True)]
+        # Cut boost after canceling. Steer into the first tire contact,
+        # then unwind the turn so momentum stays upfield through the exit.
+        landing = {18: .75*side, 19: side, 20: -.29*side}
+        return run + [Controls(throttle=1., jump=i in (0, 2), boost=i <= 12,
+                               steer=landing.get(i, 0.), yaw=side if i == 2 else 0.,
+                               pitch=-1. if i == 2 else int(3 <= i <= 11))
+                      for i in range(26)]
+    # Reverse under feedback before jumping. Turning at full lock for a
+    # fixed tick misses the takeoff line on both shallow and steep starts.
+    # Compensate for the roll's tire impulse at this entry speed.
+    lead = (.000115*(car.direction*car.vel[1] - 500) - .043)*side
+
+    def align(frame):
+        me = frame.me
+        angle = remainder(me.yaw - heading, tau)
+        steer = (angle + .055*me.angular[2] + lead)/.136
+        return Controls(-1., steer=max(-1., min(1., steer)))
+
+    # Releasing the cancel at tick 10 leaves the car rolling on landing.
+    run = [align]*3 + [Controls(-1.)]
+    return run + [Controls(throttle=-1 if i < 6 else 1, jump=i in (0, 2),
+                           # Unwind the landing turn so the car stays on line after release.
+                           steer=-side*(1. if i == 18 else .65) if i in (18, 19) else 0.,
+                           pitch=1 if i == 2 else -int(7 <= i <= 11),
+                           roll=side if 6 <= i <= 16 else 0,
+                           yaw=side if 9 <= i < 16 else 0)
+                  for i in range(25)]
 
 
 class _Move:
@@ -182,7 +195,7 @@ class _Move:
         self.boosted = self.stable = 0
         # Watch the drive out for another third of a second. A car can
         # cross the right heading for one instant while still spinning.
-        self.landing_steps = 7 if skill == "half_flip" else 2
+        self.landing_steps = 7 if skill in ("half_flip", "speed_flip") else 2
         self.paid = 0.
 
     def _credit(self, target, success=False):

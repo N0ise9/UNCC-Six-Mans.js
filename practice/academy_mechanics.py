@@ -25,6 +25,7 @@ from academy_half_flip import HalfFlip, plan_flip
 from academy_jump import JumpAim, plan_jump
 from academy_landing import Landing, plan_routes
 from academy_rewards import valid_focus
+from academy_speed_flip import SpeedFlip, plan_sprint
 from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
 from academy_train import DEVELOPMENT, EXAM, save, throughput, utc
@@ -39,7 +40,8 @@ CASE_BITS = 12
 SPEED_COURSE = 2  # Clearance for a clean first touch after opponent variation.
 COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathingCourse", 2),
                     "powerslide": ("powerslideCourse", 3), "recovery": ("recoveryCourse", 3),
-                    "half_flip": ("halfFlipCourse", 2), "wave_dash": ("waveDashCourse", 2)}
+                    "half_flip": ("halfFlipCourse", 2), "wave_dash": ("waveDashCourse", 2),
+                    "speed_flip": ("speedFlipCourse", 2)}
 STEERING_REVISION = 3
 ASSESSMENT_INTERVAL = 8  # 192 practice starts, eight sequential updates and resumable checkpoints.
 EVALUATION_ARENAS = 16
@@ -77,6 +79,7 @@ class Player(nn.Module):
         self.steering = Steering()
         self.landing = Landing()
         self.half_flip = HalfFlip()
+        self.speed_flip = SpeedFlip()
         self.jump_aim = JumpAim()
 
     def forward(self, x):
@@ -102,6 +105,8 @@ def _upgrade(weights):
         weights.update(HalfFlip().state_dict(prefix="half_flip."))
     if not any(key.startswith("jump_aim.") for key in weights):
         weights.update(JumpAim().state_dict(prefix="jump_aim."))
+    if not any(key.startswith("speed_flip.") for key in weights):
+        weights.update(SpeedFlip().state_dict(prefix="speed_flip."))
     return weights
 
 
@@ -112,20 +117,24 @@ def controls(model, rng=None, decisions=1):
     routes = None
     flips = None
     jump = None
+    sprint = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump
+        nonlocal tick, routes, flips, jump, sprint
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
             flips = plan_flip(model, states)
             jump = plan_jump(model, states)
+            sprint = plan_sprint(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
             flips.apply(states, choices, list(range(len(states))))
         if jump is not None:
             jump.apply(states, choices, list(range(len(states))), tick)
+        if sprint is not None:
+            sprint.apply(states, choices, list(range(len(states))), tick)
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -511,8 +520,8 @@ def practice_cases(key, seed, stage):
         # approach with a fresh balanced triple at the current precision.
         rng = Random(f"jump-rehearsal/{seed}")
         rehearsal[rng.randrange(count // 3)] = rng.randint(1, 4)
-    if key == "speed" and stage["level"] == 7 and count >= 9:
-        # Graduation rechecks short sprints at the final speed tolerance.
+    if key in ("speed", "speed_flip") and stage["level"] == 7 and count >= 9:
+        # Recheck short sprints and faster rolling entries at final tolerance.
         # Rotate two complete triples among the fresh practice starts only.
         rng = Random(f"speed-rehearsal/{seed}")
         short, other = rng.sample(range(count // 3), 2)
@@ -806,6 +815,8 @@ class Mechanics:
             self.model.landing.fit(demos, self.skill, stage, self.landing_optimizer)
         if self.key == "half_flip" and steps:
             self.model.half_flip.fit(demos, self.skill, stage)
+        if self.key == "speed_flip" and steps:
+            self.model.speed_flip.fit(demos, self.skill, stage)
         if self.key == "double_jump" and steps:
             self.model.jump_aim.fit(demos, self.skill, stage)
         elapsed = time.perf_counter() - start

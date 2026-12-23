@@ -22,6 +22,20 @@ The original table below measured airborne starts only for Wave Dash. After addi
 
 On a separate Level 4 sample, Norm's frozen generation 56,701 passed 33 of 36 ground starts and 31 of 36 descents. Each successful ground start showed a jump press, release and second press on descent. This sample used `academy_audit.starts` with seed 2267209 and count 72. It carries no exam credit.
 
+## Speed Flip certificate
+
+On December 23, the Speed Flip test began measuring the worst travel angle over the drive out after tire contact. Generation 65,087 completed 297 of 300 development maneuvers but held the two-degree limit on only 23. The instructor had used a full steering tap for large starting errors and left smaller errors uncorrected.
+
+Generation 65,096 learned a continuous turn and mirrored flight and landing controls from 215 verified primary practice demonstrations. It passed 299 of the same 300 development starts. The saved Level 7 certificate records the following independent assessments.
+
+| Assessment | Passed | Worst accepted drift |
+|---|---:|---:|
+| Level 7 exams | 1,788 / 1,800 | 1.95° |
+| Six earlier levels at the final precision standard | 1,799 / 1,800 | 0.52° |
+| Fresh randomized graduation | 1,790 / 1,800 | 1.82° |
+
+The three randomized exams passed individually with 597, 596 and 597 successes out of 600. This measures execution from rolling starts in the Speed Flip lesson. Choosing when to use the move in a match requires separate testing.
+
 ## Where guidance is weakest
 
 Each lesson below received nine Level 7 starts with the extra correction attempts enabled, followed by another 18 fresh starts with those attempts enabled. All 23 supplied at least one partial comparison between inputs. A partial comparison can teach an individual control and earns no pass credit.

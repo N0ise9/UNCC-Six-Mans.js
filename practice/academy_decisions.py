@@ -7,6 +7,7 @@ import torch
 from academy_half_flip import plan_flip
 from academy_jump import plan_jump
 from academy_landing import plan_routes
+from academy_speed_flip import plan_sprint
 from academy_steering import analog_axes
 
 
@@ -69,9 +70,11 @@ class Decisions:
         self.roles = [size if key == "joint_pass" else 1 for key, size, *_ in args]
         self.recovery = any(case[0] == "recovery" for case in args)
         self.half_flip = any(case[0] == "half_flip" for case in args)
+        self.speed_flip = any(case[0] == "speed_flip" for case in args)
         self.double_jump = any(case[0] == "double_jump" for case in args)
         self.jump = None
         self.flips = None
+        self.sprint = None
         self.routes = None
         self.alternate = alternate
         self.originals = originals
@@ -90,7 +93,9 @@ class Decisions:
                 self.flips = plan_flip(self.actor, states)
             if self.double_jump:
                 self.jump = plan_jump(self.actor, states)
-            if self.routes is not None or self.flips is not None or self.jump is not None:
+            if self.speed_flip:
+                self.sprint = plan_sprint(self.actor, states)
+            if any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint)):
                 self.offsets = np.cumsum([0, *self.roles])
         if self.originals is None:
             choices = predict(self.actor, states, sizes)
@@ -130,7 +135,7 @@ class Decisions:
         return choices
 
     def steer(self, states, choices, indices):
-        if self.routes is None and self.flips is None and self.jump is None:
+        if self.routes is None and self.flips is None and self.jump is None and self.sprint is None:
             return
         rows = [j for i in indices for j in range(self.offsets[i], self.offsets[i+1])]
         if self.routes is not None:
@@ -139,3 +144,5 @@ class Decisions:
             self.flips.apply(states, choices, rows)
         if self.jump is not None:
             self.jump.apply(states, choices, rows, self.tick)
+        if self.sprint is not None:
+            self.sprint.apply(states, choices, rows, self.tick)

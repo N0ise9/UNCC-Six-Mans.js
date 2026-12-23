@@ -53,7 +53,8 @@ METRICS = {
     **{k: ("Clearance angle from the near 45° outlet", "degrees", 100) for k in _CLEAR},
     **{k: ("Ball angle from straight upfield at contact", "degrees", 65) for k in _UPFIELD},
     **{k: ("Travel angle from upfield after landing", "degrees", 35) for k in _LAND},
-    "half_flip": ("Worst travel angle from upfield during the ⅓ s drive out", "degrees", 35),
+    **{k: ("Worst travel angle from upfield during the ⅓ s drive out", "degrees", 35)
+       for k in ("half_flip", "speed_flip")},
     **{k: ("Sideways ball drift from the car centerline", "game units", 105) for k in _CARRIES},
     "recovery": ("Heading error against landing momentum", "degrees", 50),
     "control": ("Ball and car travel angle after control", "degrees", 45),
@@ -164,6 +165,7 @@ class Precision:
         self.own_hit = self.rival_hit = None
         self.reset_angle = None
         self.rebounded = self.separated = False
+        self.landed = False
         self.travel = self.spent = self.burn_until = 0.
         self.boosting = False
         self.window = deque(maxlen=6)
@@ -359,12 +361,13 @@ class Precision:
                 self.value = _goal(after, before)
         elif skill in _LAND and me.grounded and after.time > self.start.time:
             angle = _angle(me.vel[:2], (0, d))
-            if skill == "half_flip":
-                # Exclude reverse approach and initial tire contact. Measure
+            if skill in ("half_flip", "speed_flip"):
+                # Exclude the approach and initial tire contact. Measure
                 # every interval from the second grounded sample to the last.
                 if not old.grounded:
+                    self.landed = True
                     self.value = None
-                elif old.direction * sin(old.yaw) > .87:
+                elif self.landed:
                     self.value = max(self.value or 0., angle)
             elif skill != "wave_dash" or not old.grounded or self.value is not None:
                 # A ground run-up has no landing angle until airborne wheels return.
