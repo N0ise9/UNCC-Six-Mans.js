@@ -1,5 +1,20 @@
 # Academy training checks
 
+## Ground shooting, December 23
+
+The old Level 1 trainer was still scoring 235/300 after 34,689 practice successes at generation 75,615. A generic approach, low jumping contacts and a short flight estimate made those successes unreliable. The displayed replay cut off at the touch. The revised lesson preserves the checkpoint and completed certificates, records that old practice count separately and requires fresh evidence for the unfinished level.
+
+The instructor and learner share a physics planner. The learner fits its steering response and initial approach from qualifying demonstrations. It gets no instructor, scenario seed or live simulator handle at assessment. The planner previews the approach using the observed car and ball. The grader uses the actual contact against the full field, then simulates the resulting ball alone to test the finish.
+
+| Check | Result |
+|---|---|
+| Instructor, 72 starts each at Levels 1, 4 and 7, seed 53195 | 216/216 |
+| Separate learner from generation 75,508 after practice at those levels, 90 fresh starts per level, seed 764817 and final quality limits | 270/270 |
+| Running trainer, Level 1 exams at generation 75,641 | 1,800/1,800 |
+| Running trainer, Level 2 exams at generation 75,691 | 1,800/1,800 |
+
+The first two checks earned no live training credit. Tests cover spin, floor bounces, both ends of the field, posts and crossbars, blind steering, jumping, checkpoint upgrades and separate approach and flight recordings. These results measure the ground-shot exercise. A defender can still save the ball in open play.
+
 ## Pacing and upcoming lessons, December 23
 
 The earlier Pacing controller hit the ball too hard and oscillated during the follow-through. In one live check all 300 starts had first contact, but only 135 cleared the impact-speed test and 116 passed overall. The old first instructor proposal passed only 2 of 27 Level 7 starts (seed 80081).

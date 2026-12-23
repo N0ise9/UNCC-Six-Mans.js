@@ -105,6 +105,25 @@ def _boost_race(sim, slot, frame, pads):
     _space_challengers(sim, slot, pads, d, bx, by + .72*vy*eta, eta)
 
 
+def _ground_race(sim, slot, frame, pads):
+    """Leave time to line up a rolling shot before the closest challenge."""
+    bx, by, _ = frame.ball
+    vx, vy, _ = frame.velocity
+    state = sim._cars[slot].get_state()
+    x, y = state.pos.x, state.pos.y
+    heading = atan2(state.vel.y, state.vel.x)
+    speed = hypot(state.vel.x, state.vel.y)
+    # RocketSim runs entering at 450-850 uu/s and driving to ~1650 need
+    # extra acceleration time and about 0.2 s per radian of initial turn.
+    # Include 0.05 s for the final cut and project through rolling friction.
+    eta = hypot(bx-x, by-y) / 1650.
+    for _ in range(4):
+        tx, ty = bx + .76*vx*eta, by + .76*vy*eta
+        turn = abs(remainder(atan2(ty-y, tx-x) - heading, tau))
+        eta = (hypot(tx-x, ty-y) - 150.) / 1650. + .47 - speed/3000. + .2*turn
+    _space_challengers(sim, slot, pads, frame.me.direction, tx, ty, eta)
+
+
 def _pathing_race(sim, slot, frame, pads):
     """Estimate a boosted intercept of the crossing ball, including the initial turn."""
     bx, by, _ = frame.ball
@@ -162,8 +181,8 @@ def _space_challengers(sim, slot, pads, d, bx, target, eta):
         closing = (dx * state.vel.x + dy * state.vel.y) / max(1., gap)
         if closing <= 0:
             continue
-        # The varied rivals launch at 165–660 uu/s. Their acceleration
-        # costs ~1,475–1,010 uu. Same-frame hits fail, so allow one tick.
+        # Estimate how much ground the rival loses during acceleration.
+        # Same-frame hits fail, so allow one decision to win the race.
         cost = 1630 - .94 * closing
         minimum = cap * (eta + 1/15) - cost + reach
         if gap >= minimum:
@@ -209,6 +228,8 @@ def vary(sim, slot, name, rng, drill=None):
         _speed_race(sim, slot, frame, pads)
     elif name == "boost":
         _boost_race(sim, slot, frame, pads)
+    elif name == "ground":
+        _ground_race(sim, slot, frame, pads)
     elif name == "pathing":
         _pathing_race(sim, slot, frame, pads)
     elif name == "powerslide":

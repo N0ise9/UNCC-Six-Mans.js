@@ -74,14 +74,21 @@ class EpisodeTests(unittest.TestCase):
                 self.assertTrue(0 < reproduced["stability"] <= 1)
 
     def test_fractional_ground_miss_does_not_gain_credit_from_rounding(self):
-        # Rounding these inputs used to steer the instructor onto a successful line.
-        args = ("ground", 1, 10, 0.)
-        attempt = lessons.episode(*args)
+        # Keep a real miss independent of changes to the shooting instructor.
+        # Rounding these inputs steers the car onto a successful line.
+        args = ("ground", 1, 0, 0.)
+        turn = [.14, .14, .14, .9982, 1.152, .9318, 1.0032, 1.0974, 1.1307, 1.2131, 1.3841]
+        commands = np.array([[2, v, 1, 1, 1, 0, int(i > 0), 0] for i, v in enumerate(turn)], np.float32)
+        def run(values):
+            rows = iter(values)
+            return lessons.episode(*args, lambda _: [next(rows, [2, 1, 1, 1, 1, 0, 0, 0])])
+        attempt = run(commands)
         self.assertFalse(attempt["success"])
+        self.assertTrue(run(commands.round())["success"])
         self.assertTrue((attempt["actions"][:, :5] % 1 != 0).any())
-        self.assertIsNone(lessons.demonstration(*args))
-        rows = iter(attempt["actions"])
-        replay = lessons.episode(*args, lambda _: [next(rows)])
+        with patch.object(lessons, "episode", return_value=attempt):
+            self.assertIsNone(lessons.demonstration(*args))
+        replay = run(attempt["actions"])
         self.assertFalse(replay["success"])
         np.testing.assert_array_equal(replay["states"], attempt["states"])
 
@@ -120,7 +127,7 @@ class EpisodeTests(unittest.TestCase):
         for seed, difficulty in ((10 + 2**32, 0.), (10, 1.)):
             other = lessons.episode("ground", 1, seed, difficulty, straight)
             self.assertFalse(np.array_equal(initial, other["states"][0]))
-        self.assertIsNone(lessons.demonstration("ground", 1, 0, 0.))
+        self.assertTrue(lessons.demonstration("ground", 1, 0, 0.)["success"])
 
     def test_reject_bad_controls_and_courses(self):
         for values in ([[1] * 7], [[1.5] * 8], [[-1] * 8], [[2] * 8], [[3] * 5 + [0] * 3]):

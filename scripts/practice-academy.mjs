@@ -347,17 +347,40 @@ function trace(row) {
   return result;
 }
 
+function replayPosition(row) {
+  return bounded(row[0], 4500) && bounded(row[1], 6500) && bounded(row[2], 2400) && row[2] >= -100;
+}
+
+function replayBall(row) {
+  return Array.isArray(row) && row.length === 3 && replayPosition(row);
+}
+
+// Only known shot and approach outcomes can appear in a replay.
+const shotReasons = new Set([
+  "The ball went away from the attacking goal", "The ball went into the side wall or ceiling",
+  "The shot was wide or hit a post", "The shot was high or hit the crossbar", "The shot was high",
+  "The shot was wide", "The ball stopped or rebounded short",
+  "The full ball did not cross the goal line within 6 seconds",
+  "The ball did not clear the posts and crossbar",
+  "Norm jumped before finishing the ground shot",
+  "The car or ball was too high for a ground shot",
+  "Norm coasted into the ball without driving",
+  "Norm did not adjust his steering enough before contact",
+  "The original driver did not finish the shot",
+  "Contact fell outside the 0.2 to 3.5 second window",
+  "Contact changed ball velocity by less than 250 uu/s",
+  "The shot needed more than 700 uu/s toward goal",
+]);
+
 // Each 15 Hz sample has a ball, alternating blue/orange slots, then the
 // learner's controls. A demolished car can respawn far from its last pose.
 function replayFrame(frame, size) {
   const bit = n => n === 0 || n === 1;
-  const position = row => bounded(row[0], 4500) && bounded(row[1], 6500) &&
-    bounded(row[2], 2400) && row[2] >= -100;
   if (!Array.isArray(frame) || frame.length !== 2 * size + 2 ||
-      !Array.isArray(frame[0]) || frame[0].length !== 3 || !position(frame[0])) return false;
+      !replayBall(frame[0])) return false;
   for (let i = 1; i <= 2 * size; i++) {
     const car = frame[i];
-    if (!Array.isArray(car) || car.length !== 10 || !position(car) ||
+    if (!Array.isArray(car) || car.length !== 10 || !replayPosition(car) ||
         !bounded(car[3], 3.2) || !bounded(car[4], 1.6) || !bounded(car[5], 3.2) ||
         !measurement(car[6]) || car[6] > 2400 || !measurement(car[7]) || car[7] > 100 ||
         !bit(car[8]) || !bit(car[9])) return false;
@@ -384,8 +407,22 @@ function practiceReplays(rows, active, course, current) {
         (success && (error > radius) !== failed.includes("precision")) ||
         !Array.isArray(frames) || frames.length < 2 || frames.length > 136 ||
         !frames.every(frame => replayFrame(frame, size))) continue;
-    if (!clips.has(passed) || generation > clips.get(passed).generation)
-      clips.set(passed, { skill, level, generation, group, size, passed, success, error, radius, failed, frames });
+    if (clips.has(passed) && generation <= clips.get(passed).generation) continue;
+    const clip = { skill, level, generation, group, size, passed, success, error, radius, failed, frames };
+    // Only the ball is simulated after the shot. A malformed projection
+    // must never invalidate the actual approach or add fabricated car data.
+    const end = frames.at(-1), shot = row.shot;
+    if (skill === "ground" && end[1][8] && !end.slice(2, -1).some(car => car[8]) &&
+        typeof shot?.scored === "boolean" && (!success || shot.scored) &&
+        Array.isArray(shot.points) && shot.points.length && shot.points.length <= 90 &&
+        shot.points.every(replayBall)) {
+      clip.shot = { points: shot.points, scored: shot.scored };
+      if (!success && shotReasons.has(shot.reason)) clip.shot.reason = shot.reason;
+      // The terminal sample can land between 15 Hz steps at the goal.
+      if (Number.isFinite(shot.seconds) && shot.seconds > (shot.points.length - 1) / 15 &&
+          shot.seconds <= shot.points.length / 15) clip.shot.seconds = shot.seconds;
+    }
+    clips.set(passed, clip);
   }
   return [...clips.values()];
 }

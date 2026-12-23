@@ -598,6 +598,42 @@ test("a stale or inconsistent practice replay cannot suppress its valid sibling"
   assert.deepEqual(read().academy.replays, [wasteful]);
 });
 
+test("only an uncontested ground shot carries a bounded ball-only flight after the last input", t => {
+  const { save, read } = setup(t);
+  const { report, pass } = replayFixture(2);
+  const suite = roadmap(1 + watchSkills.indexOf("ground"));
+  const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+  const run = { ...pass, skill: suite.active };
+  const shot = { points: [[0, 3800, 98.9], [210, 5230, 152]], scored: true, seconds: 14/120 };
+  save({ ...base, replays: [{ ...run, shot: { ...shot, seed: "private", reason: "The shot was wide" } }] });
+  assert.deepEqual(read().academy.replays, [{ ...run, shot }]);
+  const miss = { ...run, success: false, passed: false, failed: ["completion"],
+    shot: { scored: false, points: Array(90).fill([210, 2900, 90]), seconds: 6, reason: "The shot was wide or hit a post" } };
+  save({ ...base, replays: [miss] });
+  assert.deepEqual(read().academy.replays, [miss]);
+  const jumped = { ...miss, shot: { ...shot, reason: "Norm jumped before finishing the ground shot" } };
+  save({ ...base, replays: [jumped] });
+  assert.deepEqual(read().academy.replays, [jumped]);
+  for (const seconds of ["6", 0, 5, 7]) {
+    save({ ...base, replays: [{ ...miss, shot: { ...miss.shot, seconds, reason: "private" } }] });
+    assert.deepEqual(read().academy.replays[0].shot, { scored: false, points: miss.shot.points });
+  }
+  for (const bad of [null, {}, { ...shot, scored: false }, { ...shot, scored: "yes" },
+    ...[[], [[0, 1]], [[0, 1, 2, "private"]], [[0, null, 2]], [[0, 6900, 90]], Array(91).fill([1, 2, 3])]
+      .map(points => ({ ...shot, points }))]) {
+    save({ ...base, replays: [{ ...run, shot: bad }] });
+    assert.deepEqual(read().academy.replays, [run]);
+  }
+  for (const [car, flag] of [[1, 0], [2, 1], [3, 1]]) {
+    const clip = structuredClone(run);
+    clip.frames.at(-1)[car][8] = flag;
+    save({ ...base, replays: [{ ...clip, shot }] });
+    assert.deepEqual(read().academy.replays, [clip]);
+  }
+  save({ ...report, replays: [{ ...pass, shot }] });
+  assert.deepEqual(read().academy.replays, [pass]);
+});
+
 test("mechanics replays expose only finite poses, flags and controls in fixed-size rows", t => {
   const { save, read } = setup(t);
   const { report, pass, miss } = replayFixture();

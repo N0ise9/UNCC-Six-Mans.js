@@ -7,12 +7,12 @@ import numpy as np
 
 from academy_metrics import Precision
 from academy_kickoff import kickoff_action
+import academy_strike
 from arena import Controls
 from controller import Controller, _recover as precise_recover
 import neural_air
 import neural_drills
 import neural_entries
-import neural_ground
 import neural_tactics
 from neural_examples import PROPOSALS
 from neural_features import CHANNELS, INPUTS, WIDTH, History, commands, pass_role
@@ -103,6 +103,9 @@ class _Proposal:
         self.skill, self.initial, self.passing = skill, initial, passing
         self.variant = variant
         self.driver = Controller()
+        if skill == "ground":
+            self.line = academy_strike.plan(academy_strike.approach(initial), (8., -.456), 0.,
+                                           variant=variant % 3)
         if skill in neural_drills.MODULES:
             module = neural_drills.MODULES[skill]
             self.plan = module.demonstration(skill, initial, rng, variant=variant)
@@ -145,13 +148,14 @@ class _Proposal:
             return PROPOSALS[self.skill](frame)
         if self.skill == "kickoff":
             return kickoff_action(frame, self.initial, tick, self.variant)
-        if self.variant and self.skill == "ground":
-            return neural_ground.ground_shot(frame, self.variant)
+        if self.skill == "ground":
+            steer, boost = self.line.drive(academy_strike.approach(frame))
+            return Controls(throttle=1., steer=steer, boost=boost)
         if self.variant and self.skill == "defense":
             return _intercept(frame, self.variant)
         if self.skill == "recovery":
             return _recover(frame, self.variant)
-        return self.driver.drive(frame, "strike" if self.skill == "ground" else "challenge")
+        return self.driver.drive(frame, "challenge")
 
 
 def _proposal_labels(command):
@@ -310,7 +314,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     start = before = frames(0)
     if recording is not None:
         recording.add(before, Controls())
-    trial = CoreAttempt(skill, before[0]) if not drill and not passing else None
+    trial = CoreAttempt(skill, before[0], record_shot=recording is not None) if not drill and not passing else None
     receiver_id = (passing.drill.receiver_id if passing else
                    drill.task.receiver_id if skill == "pass_play" else None)
     final_pad_y = before[0].me.direction * drill.task.route[-1] if skill == "small_pads" else None
@@ -392,6 +396,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         before = after
     if diagnose and skill == "recovery":
         sim._arena.set_car_bump_callback(None)
+    if recording is not None and skill == "ground" and trial.flight is not None:
+        recording.finish_shot(trial.flight, trial.shot_failure)
     error = float(precision.error())
     if not isfinite(error) or error < 0 or not isfinite(progress):
         raise ValueError("Invalid simulated mechanics outcome")
@@ -399,6 +405,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"approach": (teacher.line.cut, teacher.line.arc)} if teacher and skill == "ground" else {}),
                 **({"start": "ground" if start[0].me.grounded else "airborne"} if skill == "wave_dash" else {}),
                 **({"checks": evidence.rows, "difficulty": difficulty} if diagnose else {}),
                 efficiency=float(efficiency) if progress else 0., stability=float(stability) if progress else 0.,

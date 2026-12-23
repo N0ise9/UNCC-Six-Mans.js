@@ -953,6 +953,9 @@ footer{margin:20px 3px;max-width:1030px}
         <div id="mechanicStage" hidden>
           <div class="row"><small id="mechanicSource"></small><button id="clipLatest" hidden>Load latest</button></div>
           <canvas id="mechanicField" width="1280" height="640" role="img" aria-label="Norm’s practice attempt in RocketSim"></canvas>
+          <small class="inline" id="clipShot" hidden>
+            <b class="amber">Orange goal →</b><span id="clipFlight"></span>
+          </small>
           <small class="inline" id="clipDirections" hidden>
             <span class="mint">Facing</span><span class="travel">Travel (estimated)</span><b id="clipSeparation"></b>
           </small>
@@ -3024,11 +3027,15 @@ footer{margin:20px 3px;max-width:1030px}
   function practiceCamera(run,view){
     const canvas=$('mechanicField'),ctx=canvas.getContext('2d'),{frames}=run;
     const side=view==='Side',wide=view==='Field';
+    const shooting=run.skill==='ground',flight=run.shot?.points??[];
     const slide=run.skill==='powerslide'&&!side;
     $('clipDirections').hidden=!slide;
     const points=frames.flatMap(f=>[f[0],f[1]]);
+    // Keep the entire orange goal in view, even on a miss. Side view
+    // looks along the same attacking direction so the crossbar is visible.
+    if(shooting)points.push([-893,5120,0],[893,5620,643],...flight);
     const span=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
-    const axis=side&&span(0)>span(1)?0:1;
+    const axis=side&&!shooting&&span(0)>span(1)?0:1;
     const hor=p=>p[axis],ver=side?p=>-p[2]:p=>-p[0];
     const xs=points.map(hor),ys=points.map(ver);
     if(side)ys.push(0);
@@ -3056,6 +3063,11 @@ footer{margin:20px 3px;max-width:1030px}
       for(let z=0;z<=2000;z+=500){
         line(bg,0,y(-z),640,y(-z),z?'#284256':'#5b8193');
         bg.fillStyle='#a6c4d5';bg.font='16px Segoe UI, sans-serif';bg.fillText(z+' uu',11,y(-z)-6);
+      }
+      if(shooting){
+        bg.fillStyle='#452f24';bg.fillRect(x(5120),y(-643),850*scale,643*scale);
+        line(bg,x(5120),y(-643),x(5970),y(-643),orange,3);
+        line(bg,x(5120),y(-643),x(5120),floor,orange,2);
       }
     }else{
       for(const s of [-1,1]){
@@ -3091,6 +3103,15 @@ footer{margin:20px 3px;max-width:1030px}
     }
     bg.setLineDash([4,5]);trail(bg,1,frames.length-1,'#69d5b061',2);bg.setLineDash([]);
     dot(bg,X(frames[0][1]),Y(frames[0][1]),4,'#0d202b',mint,1.5);
+    function ballFlight(c,count,color){
+      const start=frames.at(-1)[0];
+      c.beginPath();c.moveTo(X(start),Y(start));
+      for(let j=0;j<count;j++)c.lineTo(X(flight[j]),Y(flight[j]));
+      c.strokeStyle=color;c.lineWidth=2.5;c.stroke();
+    }
+    if(flight.length){
+      bg.setLineDash([5,6]);ballFlight(bg,flight.length,'#dbeeff77');bg.setLineDash([]);
+    }
     // Slot zero is the ball. Even vehicle slots in the simulator are Blue.
     const color=k=>k===1?mint:k%2?blue:orange;
     function arrow(p,yaw,length,tint,dashed){
@@ -3134,12 +3155,16 @@ footer{margin:20px 3px;max-width:1030px}
       ctx.restore();
     }
     return i=>{
-      const row=frames[i],ball=row[0],input=row.at(-1);
+      const last=frames.length-1,step=Math.min(i,last),row=frames[step],input=row.at(-1);
+      const ball=i>last?flight[i-last-1]:row[0];
       ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(backdrop,0,0);ctx.scale(2,2);
       ctx.lineCap='round';ctx.lineJoin='round';
-      for(let k=2;k<row.length-1;k++)trail(ctx,k,i,color(k)+'66',1.6);
-      trail(ctx,1,i,mint,2.8);trail(ctx,0,i,'#c8e2f1aa',1.8);
-      for(let k=row.length-2;k>=1;k--)car(row[k],k,input);
+      if(i<=last){
+        for(let k=2;k<row.length-1;k++)trail(ctx,k,i,color(k)+'66',1.6);
+        trail(ctx,1,i,mint,2.8);
+        for(let k=row.length-2;k>=1;k--)car(row[k],k,input);
+      }else ballFlight(ctx,i-last,white);
+      trail(ctx,0,step,'#c8e2f1aa',1.8);
       if(slide){
         const p=row[1],travel=slideTravel(frames,i);
         if(travel!==null)arrow(p,travel,65,'#c8b0ff',true);
@@ -3203,7 +3228,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
     const display=readout.querySelectorAll('dd');
     const views=['Close','Field','Side'];
-    let run,clips=[],skill,unit,frame=0,firstTouch,paint,animation,view='Close',session;
+    let run,clips=[],skill,unit,frame=0,firstTouch,paint,animation,view='Close',session,duration;
     loop.checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;
     function pause(){
       cancelAnimationFrame(animation);animation=null;
@@ -3213,13 +3238,28 @@ footer{margin:20px 3px;max-width:1030px}
       view=next;
       for(const name of views)$('clip'+name).setAttribute('aria-pressed',name===view);
       paint=practiceCamera(run,view);
-      $('mechanicField').setAttribute('aria-label',view+' view of Norm practicing '+skill.name+' in '+format(run.size));
+      $('mechanicField').setAttribute('aria-label',view+' view of Norm practicing '+skill.name+' in '+format(run.size)+
+        (run.skill==='ground'?'. Norm attacks the orange goal on the right.':''));
       paint(frame);
     }
     function draw(i){
       frame=i;seek.value=String(i);
-      $('clipCursor').style.left=100*i/Number(seek.max)+'%';
-      $('clipClock').textContent=(i/fps).toFixed(2)+' / '+(Number(seek.max)/fps).toFixed(2)+' s';
+      const last=run.frames.length-1,flight=i>last;
+      $('clipCursor').style.left=100*Math.min(i,last)/last+'%';
+      $('clipClock').textContent=Math.min(duration,i/fps).toFixed(2)+' / '+duration.toFixed(2)+' s';
+      if(run.skill==='ground'){
+        $('clipFlight').textContent=flight?'Unopposed ball flight · cars and controls end at contact':
+          run.shot?'Dashed line shows the shot without another touch.':'Recording ends with the attempt.';
+      }
+      if(flight){
+        for(const dd of display){
+          dd.textContent='—';
+          dd.parentNode.removeAttribute('data-active');dd.parentNode.removeAttribute('data-braking');
+        }
+        actions[0].textContent='No inputs';actions[0].title='Ball-only simulation';
+        for(const tag of actions){tag.className='';tag.setAttribute('aria-label',tag.textContent+' inactive');}
+        paint(i);return;
+      }
       const row=run.frames[i],ball=row[0],car=row[1],buttons=row.at(-1);
       const [x,y,z,,,,pace,fuel,touched,out]=car,[gas]=buttons;
       const distance=Math.hypot(x-ball[0],y-ball[1],z-ball[2]);
@@ -3248,11 +3288,12 @@ footer{margin:20px 3px;max-width:1030px}
       if(frame===Number(seek.max))draw(0);
       const initial=frame,at=performance.now(),rate=Number(speed.value)*fps/1000;
       function tick(now){
-        const last=Number(seek.max),elapsed=now-at,i=Math.min(last,initial+Math.floor(Math.max(0,elapsed)*rate));
+        const last=Number(seek.max),elapsed=now-at,end=(duration*fps-initial)/rate;
+        const i=elapsed>=end?last:Math.min(last,initial+Math.floor(Math.max(0,elapsed)*rate));
         if(frame!==i)draw(i);
         if(i===last){
           if(!loop.checked)return pause();
-          if(elapsed>(last-initial)/rate+650){
+          if(elapsed>end+650){
             if(!latest.hidden)return select(run.passed,true);
             return start();
           }
@@ -3266,10 +3307,12 @@ footer{margin:20px 3px;max-width:1030px}
       run=clips.find(r=>r.passed===passed)??clips[0];latest.hidden=true;
       pass.setAttribute('aria-pressed',run.passed);miss.setAttribute('aria-pressed',!run.passed);
       $('clipMate').hidden=run.size===1;
+      $('clipShot').hidden=run.skill!=='ground';
       $('mechanicSource').textContent=[skill.name,'Level '+run.level,format(run.size),mechanicStarts[run.group],
         'Gen '+fmt(run.generation)].join(' · ');
       const result=$('clipResult');
       result.textContent=run.passed?'Passed':run.success?'Missed · '+run.failed.join(', '):'Maneuver incomplete';
+      if(run.shot)result.textContent=(run.shot.scored?'Would score':'No goal')+' · '+result.textContent;
       result.className=run.passed?'mint':'amber';
       const slide=run.skill==='powerslide';
       actions[3].textContent=slide?'Handbrake':'Slide';
@@ -3285,8 +3328,9 @@ footer{margin:20px 3px;max-width:1030px}
         contact.title=summary+' Jump to this frame.';
       }
       $('clipMetric').textContent=run.success?
-        skill.metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):summary;
-      seek.max=String(run.frames.length-1);
+        skill.metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):run.shot?.reason||summary;
+      seek.max=String(run.frames.length-1+(run.shot?.points.length??0));
+      duration=(run.frames.length-1)/fps+(run.shot?.seconds??(run.shot?.points.length??0)/fps);
       frame=animate?0:Number(seek.max);camera(view);draw(frame);
       if(animate)start();else pause();
     }

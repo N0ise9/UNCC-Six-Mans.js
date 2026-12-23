@@ -28,6 +28,9 @@ class PracticeVariationTests(TestCase):
     def test_boost_spacing_preserves_lanes_fuel_and_pad_clearance(self):
         self._check_spacing("boost")
 
+    def test_ground_shooting_keeps_approach_and_changes_only_early_rivals(self):
+        self._check_spacing("ground")
+
     def test_pathing_spacing_keeps_lanes_teams_and_pad_clearance_at_both_ends(self):
         self._check_spacing("pathing")
 
@@ -40,7 +43,11 @@ class PracticeVariationTests(TestCase):
             slot = 4 + team
 
             def sample(seed):
-                drill = start(name, {}, sim, 3, slot, Random(seed), difficulty=1.)
+                if name == "ground":
+                    reset_skill(sim, 3, slot, name, Random(seed), 1.)
+                    drill = None
+                else:
+                    drill = start(name, {}, sim, 3, slot, Random(seed), difficulty=1.)
                 vary(sim, slot, name, Random(seed ^ 392081), drill)
                 return [sim.frame(i).me for i in range(6)]
 
@@ -68,6 +75,28 @@ class PracticeVariationTests(TestCase):
                     for pad in sim._arena.get_boost_pads():
                         self.assertGreaterEqual(dist(pad.get_pos().as_tuple()[:2], b.pos[:2]), 229.99)
             self.assertTrue(changed and unchanged)
+
+    def test_ground_shot_has_room_for_the_cut_but_a_late_attack_is_still_blocked(self):
+        def race(boost):
+            sim = Simulation(364, 1)
+            reset_skill(sim, 1, 0, "ground", Random(5), 1.)
+            vary(sim, 0, "ground", Random(5 ^ 392081))
+            shooter, challenger = Controller(), Controller()
+            attempt = CoreAttempt("ground", sim.neural_frame(0))
+            for _ in range(46):
+                frame = sim.frame(0)
+                hit = shooter.drive(frame, "strike")
+                hit = replace(hit, boost=boost and hit.boost and hypot(*frame.me.vel[:2]) < 1580.)
+                sim.step_neural(hit, challenger.drive(sim.frame(1), "challenge"))
+                attempt.observe(sim, 0, hit)
+                if attempt.closed:
+                    return attempt.success, sim.frame(0).touched, sim.frame(1).touched
+            self.fail("No contact")
+
+        with patch("neural_variation._ground_race"):
+            self.assertEqual(race(True), (False, False, True))
+        self.assertEqual(race(True), (True, True, False))
+        self.assertEqual(race(False), (False, False, True))
 
     def test_pathing_race_is_winnable_but_still_punishes_a_slow_approach(self):
         # A fast crossing ball reaches a challenging wing player well before

@@ -167,33 +167,6 @@ def _track(frame, lead=.35):
     return int(error > .06) - int(error < -.06)
 
 
-def ground_shot(frame, variant):
-    """Lead a rolling ball, then cut across its path to shoot toward goal."""
-    car = frame.me
-    x, y = car.pos[:2]
-    bx, by = frame.ball[:2]
-    vx, vy = frame.velocity[:2]
-    dx, dy = bx - x, by - y
-    gap = max(1., hypot(dx, dy))
-    speed = max(1., hypot(*car.vel[:2]))
-    closing = max(300., speed - (dx*vx + dy*vy) / gap)
-    # First contact comes about 141 units before the car center reaches
-    # the ball. Include acceleration during the run-up in the time estimate.
-    run = max(0., gap - 141.)
-    eta = 2*run / (closing + (closing*closing + 2100*run)**.5)
-    px, py = bx + eta*vx, by + eta*vy
-    bearing = atan2(py - y, px - x)
-    target = atan2(5120*car.direction - py, -px)
-    # Approach on the side opposite the desired deflection. Moving balls
-    # carry some of their sideways speed through the impact.
-    width, drift = ((290., .35), (235., .20))[(variant - 1) % 2]
-    shift = width * (sin(bearing - target) - drift*car.direction*vx/speed)
-    angle = bearing + atan2(shift, max(130., hypot(px - x, py - y))) - car.yaw
-    angle = atan2(sin(angle), cos(angle))
-    turn = 9. * (angle - .05*car.angular[2])
-    return Controls(1., steer=max(-1., min(1., turn)), boost=abs(angle) < .35)
-
-
 def _controlled_turn(frame, variant=0, *, slide=False):
     """Aim through a rolling ball and unwind the wheel before the first touch."""
     car = frame.me

@@ -137,8 +137,12 @@ def _core(check, skill, t, before, after, first, success, collision=None):
         check("Keep the ball over midfield at 0.39 s after contact or score",
               success if t.contact is not None else None, "The reply stopped the attack or another teammate took over")
         return
-    check("Adjust the car with an effective steering or air input", t.adjusted,
-          "No qualifying turn or air adjustment")
+    if skill == "ground":
+        check("Steer before contact to turn ≥ 0.003 rad and vary steering magnitude by ≥ 0.01",
+              t.adjusted, "The approach lacked a controlled turn or steering adjustment")
+    else:
+        check("Adjust the car with an effective steering or air input", t.adjusted,
+              "No qualifying turn or air adjustment")
     check("Touch between 0.2 and 3.5 s", .2 <= after.time-t.start.time <= 3.5 if first else None,
           "First touch outside the time window")
     check("Change ball velocity by at least 250 uu/s", dist(before.velocity, after.velocity) >= 250 if first else None,
@@ -167,13 +171,14 @@ def _core(check, skill, t, before, after, first, success, collision=None):
               neural_trials.skill_success(skill, t.start, after, True) if first else None,
               "The clearance stayed too slow or too central")
     else:
-        check("Keep the car below 160 uu and the ball below 320 uu at contact",
-              car.pos[2] < 160 and after.ball[2] < 320 if first else None, "Hit too high for a ground shot")
-        check("Score or hit above 700 uu/s upfield with projected aim inside 850 uu of center",
-              neural_trials.skill_success(skill, t.start, after, True) if first else None,
-              "The ball was too slow or projected outside the goal lane")
-        check("Turn before contact and put the shot on target in simulated flight", success if first else None,
-              "The complete approach and goal-flight check failed")
+        check("Drive before contact with throttle magnitude > 0.1 or powered boost",
+              t.driven, "No active ground approach")
+        check("Drive into the shot without jumping · car below 45 uu before impact, car < 160 and ball < 320 at impact",
+              t.ground_hit if t.flight else None, "Jumped or hit above the ground-shot limit")
+        check("Send the ball toward the opponent's goal above 700 uu/s upfield",
+              forward > 700 if t.flight else None, "The first hit lacked upfield speed")
+        check("Score directly within 6 s of contact in unopposed flight · floor bounces allowed",
+              t.flight.direct if t.flight else None, t.flight.reason if t.flight else "")
 
 
 def _ground(check, skill, task, before, after, command, first, success):

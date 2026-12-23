@@ -152,7 +152,7 @@ class SuiteTests(unittest.TestCase):
                            ("boost", "boostCourse"), ("small_pads", "smallPadsCourse"),
                            ("pacing", "pacingCourse"), ("control", "controlCourse"),
                            ("catch", "catchCourse"), ("ground_dribble", "groundDribbleCourse"),
-                           ("bounce_dribble", "bounceDribbleCourse")):
+                           ("bounce_dribble", "bounceDribbleCourse"), ("ground", "groundShootingCourse")):
             with self.subTest(key=key):
                 self._check_race_revision(key, field)
 
@@ -168,9 +168,11 @@ class SuiteTests(unittest.TestCase):
         trainer.checkpoint()
         trainer.restore(trainer.path)
         self.assertEqual(trainer.report[field], training.COURSE_REVISIONS[key][1])
-        self.assertEqual(trainer.stage["successes"], 0 if key == "pacing" else 41)
+        self.assertEqual(trainer.stage["successes"], 0 if key in ("pacing", "ground") else 41)
         if key == "pacing":
             self.assertEqual(trainer.report["priorHoldSuccesses"], 41)
+        if key == "ground":
+            self.assertEqual(trainer.report["priorShotSuccesses"], 41)
         for name in ("current", "best", "bestGeneration", "blind", "developmentGeneration", "examSetbacks"):
             self.assertNotIn(name, trainer.report)
         self.assertEqual(trainer.report["lastExam"]["generation"], 98)

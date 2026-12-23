@@ -1010,6 +1010,47 @@ async function verify(firstVisit, skills) {
     check(byId("clipActions").querySelector('[aria-label="Reverse active"]') &&
       !byId("clipReadout").querySelector("[data-braking]"), "Backing up was labeled as braking");
     layout();
+    const shot = { ...replay(true, 20), skill: "ground",
+      shot: { points: [[0, 2000, 350], [0, 3900, 275], [0, 5270, 100]], scored: true, seconds: 20/120 } };
+    const offTarget = { ...shot, passed: false, success: false, failed: ["completion"], generation: 19,
+      shot: { points: [[1200, 4800, 98]], scored: false, reason: "The shot was wide or hit a post" } };
+    suite.active = shot.skill;
+    Object.assign(window.lesson, { skill: lessons.find(l => l.id === shot.skill).name, replays: [shot, offTarget] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("clipShot"), "No attacking goal in Ground shooting");
+    check(canvas.ariaLabel.includes("orange goal on the right") && byId("clipResult").textContent.includes("Would score") &&
+      slider.max === "6", "Ball flight did not extend the ground shot replay");
+    for (const view of ["Close", "Side", "Field"]) {
+      byId("clip" + view).click();
+      byId("clipContact").click();
+      check(slider.value === "3" && byId("clipActions").querySelector(".touch") &&
+        axes().every(value => value === "0%"), "Ground shooting lost the contact frame");
+      const atContact = canvas.toDataURL();
+      const recorder = canvas.getContext("2d"), shade = recorder.createRadialGradient;
+      let ball;
+      recorder.createRadialGradient = function(...args) {
+        ball = this.getTransform().transformPoint({ x: args[3], y: args[4] });
+        return shade.apply(this, args);
+      };
+      try {
+        slider.value = slider.max;
+        slider.dispatchEvent(new Event("input"));
+      } finally {
+        delete recorder.createRadialGradient;
+      }
+      check(ball.x > canvas.width * .75 && ball.x < canvas.width && ball.y > 0 && ball.y < canvas.height &&
+        byId("clipClock").textContent === "0.37 / 0.37 s", "Shot ended outside the target view or overstated flight time");
+      check(canvas.toDataURL() !== atContact && byId("clipFlight").textContent.includes("Unopposed") &&
+        !byId("clipActions").querySelector(".touch,.held") && axes().every(value => value === "—") &&
+        byId("clipCursor").style.left === "100%", "Ground shot projected extra car movement or controls");
+    }
+    byId("clipMiss").click();
+    byId("clipContact").click();
+    check(slider.max === "4" && byId("clipResult").textContent.includes("No goal") &&
+      byId("clipMetric").textContent === offTarget.shot.reason &&
+      byId("clipFlight").textContent.includes("Dashed"), "Ground shot missed flight or mixed up outcomes");
+    layout();
     // Every difficulty reaches 98%, but the ground launch still misses the independent target.
     const wave = lessons.find(s => s.id === "wave_dash");
     suite.active = wave.id;

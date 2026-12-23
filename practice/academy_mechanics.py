@@ -30,6 +30,7 @@ from academy_opening import Opening
 from academy_possession import POSSESSION, Possession, plan_possession
 from academy_rewards import valid_focus
 from academy_routes import ROUTES, Routes, plan_burst
+from academy_shooting import Shooting, plan_shots
 from academy_speed_flip import SpeedFlip, plan_sprint
 from academy_steering import Steering
 from academy_suite import ORDER, curriculum, roadmap
@@ -49,6 +50,7 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "speed_flip": ("speedFlipCourse", 2), "kickoff": ("kickoffCourse", 2),
                     "boost": ("boostCourse", 2), "small_pads": ("smallPadsCourse", 2),
                     "pacing": ("pacingCourse", 2), "control": ("controlCourse", 2),
+                    "ground": ("groundShootingCourse", 2),
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
 STEERING_REVISION = 3
@@ -93,6 +95,7 @@ class Player(nn.Module):
         self.routes = Routes()
         self.opening = Opening()
         self.possession = Possession()
+        self.shooting = Shooting()
         self.catch = Catch()
         self.dribble = Dribble()
 
@@ -125,7 +128,8 @@ def _upgrade(weights):
         weights.update(Routes().state_dict(prefix="routes."))
     if not any(key.startswith("opening.") for key in weights):
         weights.update(Opening().state_dict(prefix="opening."))
-    for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble)):
+    for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble),
+                         ("shooting.", Shooting)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
     return weights
@@ -141,9 +145,10 @@ def controls(model, rng=None, decisions=1):
     sprint = None
     burst = None
     follow = None
+    shots = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump, sprint, burst, follow
+        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
@@ -152,6 +157,7 @@ def controls(model, rng=None, decisions=1):
             sprint = plan_sprint(model, states)
             burst = plan_burst(model, states)
             follow = plan_possession(model, states)
+            shots = plan_shots(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
@@ -164,6 +170,8 @@ def controls(model, rng=None, decisions=1):
             burst(states, choices, list(range(len(states))))
         if follow is not None:
             follow(states, choices, list(range(len(states))))
+        if shots is not None:
+            shots(states, choices, list(range(len(states))))
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -450,6 +458,8 @@ def _clips(batch, trials, recordings, practice):
                                             size=size, passed=passed, success=row["success"], error=row["error"],
                                             radius=practice.radius, failed=failed, frames=data)
     for rank, i, clip in selected.values():
+        if recordings[i].shot is not None:
+            clip["shot"] = recordings[i].shot
         trials[i]["_replay"] = rank, clip
 
 
@@ -734,11 +744,12 @@ class Mechanics:
                     self.report[revision[0]] = revision[1]
                     self.report["history"] = []
                     self.report.pop("examSetbacks", None)
-                    if self.key == "pacing":
-                        # The old 0.32 s holds cannot count toward the new
-                        # follow-through. Preserve the model, total attempts
-                        # and all certificates, and re-earn this level only.
-                        self.report["priorHoldSuccesses"] = self.stage["successes"]
+                    if self.key in ("pacing", "ground"):
+                        # Short holds and jumping shots cannot count under
+                        # the stricter rules. Preserve the model, total attempts
+                        # and completed certificates. Re-earn this level only.
+                        field = "priorHoldSuccesses" if self.key == "pacing" else "priorShotSuccesses"
+                        self.report[field] = self.stage["successes"]
                         self.stage.update(successes=0)
                         tighten(self.stage, 0, self.skill.levels)
                 for name in ("best", "bestGeneration", "reward", "blind", "current", "developmentGeneration"):
@@ -901,6 +912,8 @@ class Mechanics:
             self.model.opening.fit(demos, self.skill, stage)
         if self.key in POSSESSION and steps:
             self.model.possession.fit(self.key, demos, self.skill, stage)
+        if self.key == "ground" and steps:
+            self.model.shooting.fit(demos, self.skill, stage)
         if self.key == "catch" and steps:
             self.model.catch.fit(demos, self.skill, stage)
         if self.key in DRIBBLES and steps:

@@ -1,5 +1,5 @@
 """Mechanics practice and independent, paired tests for frozen team policies."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import cache
 from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin
 from random import Random
@@ -71,6 +71,11 @@ def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, 
     z = rs.RLConst.BALL_REST_Z
     vx, vy, vz = uniform(-420, 420) * level, d * uniform(0, 400) * level, 0
     gap = uniform(550, 800) + 850 * level
+    if skill == "ground" and approaches and not legacy:
+        # A short start facing away from a crossing ball may leave no
+        # room to turn AND build enough power for a midfield finish.
+        # Keep the same spread and longest approach at full pressure.
+        gap += 300 * (1.-level)
     shift = uniform(-1, 1) * (65 + 650 * level)
     yaw = atan2(d * gap, -shift) + uniform(-.37, .37) * level
     boost = uniform(80 - 60 * level, 100)
@@ -186,9 +191,88 @@ def _on_target(frame):
     return arena.blue_score > blue if d == 1 else arena.orange_score > orange
 
 
+@dataclass(frozen=True, slots=True)
+class GroundFlight:
+    """The unopposed flight of one hit. A ricochet can score without qualifying."""
+    scored: bool
+    direct: bool
+    reason: str
+    path: tuple
+    crossing: tuple | None
+    seconds: float
+
+
+def ground_flight(frame, *, record=False, scored=False):
+    """Follow the struck ball in a separate native arena, without a second touch.
+
+    A shot must clear the goal opening on its own and fully cross the line.
+    Rolling and floor bounces are part of ground shooting. Wall, post and
+    crossbar deflections cannot turn a miss into a qualifying direct shot.
+    """
+    arena = _shot_arena()
+    arena.reset_kickoff(0)
+    arena.ball.set_state(rs.BallState(pos=rs.Vec(*frame.ball), vel=rs.Vec(*frame.velocity),
+                                     ang_vel=rs.Vec(*(frame.spin or (0, 0, 0)))))
+    # Same goal geometry as simulation._init_field. Check the whole sphere,
+    # including the brief interval before its center reaches the line.
+    line, post, bar = 5120., 892.755, 642.775
+    # RocketSim places the resting center above its nominal collision
+    # radius. Include this mesh contact margin at the posts and crossbar.
+    radius = max(arena.ball.get_radius(), rs.RLConst.BALL_REST_Z)
+    d = frame.me.direction
+    start_score = arena.blue_score if d == 1 else arena.orange_score
+    x, y, z = frame.ball
+    depth = d*y
+    forward = d*frame.velocity[1]
+    path = []
+    crossing = frame.ball if depth >= line else None
+    reason = "" if forward > 0 else "The ball went away from the attacking goal"
+
+    # Resolve the finish at 120 Hz to catch glancing collisions between
+    # decisions. Sample only the display path at the normal 15 Hz cadence.
+    ticks = 0
+    while not scored and ticks < 720:
+        step = 1 if depth > line-500 else min(8, 720-ticks)
+        arena.step(step)
+        ticks += step
+        state = arena.ball.get_state()
+        prev, old = (x, y, z), depth
+        x, y, z = point = state.pos.as_tuple()
+        depth = d*y
+        scored = (arena.blue_score if d == 1 else arena.orange_score) > start_score
+        if crossing is None and old < line <= depth:
+            fraction = (line-old)/(depth-old)
+            crossing = tuple(a + fraction*(b-a) for a, b in zip(prev, point))
+        if not reason:
+            # A midfield shot venturing into the side ramp or ceiling
+            # cannot return to goal on its original line.
+            if abs(x) >= 3750 or z >= 2048-radius:
+                reason = "The ball went into the side wall or ceiling"
+            elif depth >= line-radius:
+                reach = max(0., line-depth)
+                if hypot(reach, max(0., post-abs(x))) <= radius:
+                    reason = "The shot was wide or hit a post"
+                elif hypot(reach, max(0., bar-z)) <= radius:
+                    reason = "The shot was high or hit the crossbar"
+            if not reason and state.vel.y*d <= 0:
+                reason = ("The shot was wide" if abs(x) >= post-radius else
+                          "The shot was high" if z >= bar-radius else "The ball stopped or rebounded short")
+        done = scored or state.vel.y*d <= 0 or abs(x) >= 3750 or z >= 2048-radius
+        if record and (ticks % 8 == 0 or done):
+            path.append(point)
+        if done:
+            break
+    if not reason:
+        if not scored or crossing is None:
+            reason = "The full ball did not cross the goal line within 6 seconds"
+        elif abs(crossing[0])+radius > post or crossing[2]+radius > bar:
+            reason = "The ball did not clear the posts and crossbar"
+    return GroundFlight(scored, scored and not reason, reason, tuple(path), crossing, ticks/120)
+
+
 class CoreAttempt:
     """Attribute a core result to the driving that preceded it, on either team."""
-    def __init__(self, skill, start, *, strict=True):
+    def __init__(self, skill, start, *, strict=True, record_shot=False):
         self.skill = skill
         self.start = self.before = start
         self.adjusted = self.launched = self.accelerated = False
@@ -196,6 +280,12 @@ class CoreAttempt:
         self.beaten = False
         self.righted = 0.
         self.strict = strict
+        self.record_shot = record_shot
+        self.flight = None
+        self.shot_failure = ""
+        self.driven = self.ground_hit = False
+        self.steered = self.steer_max = 0.
+        self.steer_min = 1.
         self.stable = self.aimed = False
         self._wheel_contact = self._ground_contact = False
         self.recovery_failure = None
@@ -295,7 +385,24 @@ class CoreAttempt:
             return self.success
         self.accelerated |= bool(command.boost and old.boost > 0 and car.boost < old.boost)
         self.launched |= bool(old.grounded and command.jump and not car.grounded)
-        if old.grounded:
+        if skill == "ground" and self.strict:
+            # Contact can rotate the car. Credit only controlled changes
+            # made on the ground before the impact decision, including
+            # small analog corrections on an already well-aligned approach.
+            if old.grounded:
+                self.steer_min = min(self.steer_min, abs(command.steer))
+                self.steer_max = max(self.steer_max, abs(command.steer))
+            if not frame.touched and old.grounded and car.grounded:
+                self.driven |= abs(command.throttle) > .1 or self.accelerated
+                yaw = sin(car.yaw-old.yaw)
+                if abs(command.steer) >= .01 and command.steer*yaw > 0:
+                    self.steered += abs(yaw)
+                self.peak_turn = max(self.peak_turn, abs(sin(car.yaw-self.start.me.yaw)))
+            # Require an adjustment in steering magnitude. A timed release
+            # is valid. A constant arc or a blind full-lock wiggle is not.
+            self.adjusted = (self.steered >= .003 and self.peak_turn >= .003
+                             and self.steer_max-self.steer_min >= .01)
+        elif old.grounded:
             self.adjusted |= abs(command.steer) > .25 and (pitch if skill == "wall" else turn) > .006
         elif skill in ("aerial", "wall"):
             self.adjusted |= ((abs(command.pitch) > .25 and pitch > .01) or
@@ -314,6 +421,33 @@ class CoreAttempt:
                                (abs(command.pitch) > .25 and pitch > .01))
             return False
         self.closed = True
+        if skill == "ground" and self.strict:
+            self.ground_hit = (old.grounded and old.pos[2] < 45 and not self.launched and not command.jump
+                               and car.pos[2] < 160 and frame.ball[2] < 320)
+            self.flight = ground_flight(frame, record=self.record_shot,
+                                        scored=frame.scores[car.team] > self.start.scores[car.team])
+            # A ball can go in on a jump or a lucky deflection. Use the
+            # same checks for the replay explanation and the actual grade.
+            if not self.flight.direct:
+                self.shot_failure = self.flight.reason
+            elif self.launched or command.jump:
+                self.shot_failure = "Norm jumped before finishing the ground shot"
+            elif not self.ground_hit:
+                self.shot_failure = "The car or ball was too high for a ground shot"
+            elif not self.driven:
+                self.shot_failure = "Norm coasted into the ball without driving"
+            elif not self.adjusted:
+                self.shot_failure = "Norm did not adjust his steering enough before contact"
+            elif self.start.me.id != car.id or self.start.me.team != car.team:
+                self.shot_failure = "The original driver did not finish the shot"
+            elif not .2 <= t <= 3.5:
+                self.shot_failure = "Contact fell outside the 0.2 to 3.5 second window"
+            elif dist(prior.velocity, frame.velocity) < 250:
+                self.shot_failure = "Contact changed ball velocity by less than 250 uu/s"
+            elif frame.velocity[1]*car.direction <= 700:
+                self.shot_failure = "The shot needed more than 700 uu/s toward goal"
+            self.success = self.flight.direct and not self.shot_failure
+            return self.success
         if not skill_success(skill, self.start, frame, True):
             return False
         if skill == "kickoff":
@@ -339,9 +473,7 @@ class CoreAttempt:
             self.success = (abs(old.pos[0]) > 3650 and old.pos[2] > 210 and
                             (not self.strict or (aligned and (self.peak_pitch > .10 or self.peak_turn > .12))))
         else:
-            self.success = (car.pos[2] < 160 and frame.ball[2] < 320 and
-                            (not self.strict or (self.peak_turn > .06 and
-                             (frame.scores[car.team] > self.start.scores[car.team] or _on_target(frame)))))
+            self.success = car.pos[2] < 160 and frame.ball[2] < 320
         return self.success
 
 
