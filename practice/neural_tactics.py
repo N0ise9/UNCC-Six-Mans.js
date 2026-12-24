@@ -220,6 +220,7 @@ class Drill:
         self.lined_up = False
         self.responded = set()
         self.hold_contest = False
+        self.read_touch = self.reengaged = False
         self.collector = None
 
     def override(self, sim, controls, tick):
@@ -407,11 +408,23 @@ class Drill:
                 self.failed = True
             return 0.
         if self.skill == "fake_challenge":
+            if self.read_touch and self.other is None and (command.jump or command.boost) and self.braked:
+                self.failed = True
             if self.cue is not None and self.other is None:
                 self.braked |= command.throttle < -.25 or command.handbrake
                 self.retreated |= self.braked and me.vel[1] * d < 120
+            if self.read_touch and self.retreated:
+                # On the decision that produces the attacker's touch Norm
+                # cannot yet have seen it. Do not reward an early dive.
+                pressing = command.jump or command.boost or command.throttle > .25
+                if self.other is None or self.other >= after.time:
+                    if pressing:
+                        self.failed = True
+                elif d*before.velocity[1] < -600 and pressing and d*me.vel[1] > 120:
+                    self.reengaged = True
             if after.touched:
                 if (self.retreated and self.other and self.cue < self.other < after.time - .13
+                        and (not self.read_touch or self.reengaged)
                         and d * before.velocity[1] < -600 and forward > 400):
                     return 1.
                 self.failed = True
@@ -648,9 +661,20 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
     elif skill in ("challenge", "fake_challenge"):
         bait = skill == "fake_challenge"
         drill.hold_contest = academy and not bait
+        drill.read_touch = academy and bait
+        if drill.read_touch:
+            # Face a moving possession. Account for travel during the sell
+            # and vary when the attacker reaches the ball on either flank.
+            pace = rng.uniform(310, 380+80*level)
+            vy = -d*pace
+            learner_gap = 1640 + pace*.7 + rng.uniform(-120, 65)
+            rival_gap = 1160 - pace*.9 + rng.uniform(-65, 125)
+        else:
+            learner_gap = 1640 if bait else 1020
+            rival_gap = 1160 if bait else 960 + 100 * level
         learner = _car(x + (shift * .5 if bait else lateral + 40 * side),
-                       y - d * (1640 if bait else 1020), 17, yaw, 880, 60)
-        rival = _car(x, y + d * (1160 if bait else 960 + 100 * level), 17, -yaw,
+                       y - d * learner_gap, 17, yaw, 880, 60)
+        rival = _car(x, y + d * rival_gap, 17, -yaw,
                      520 + 240 * level if bait else 840, 60)
     elif skill == "corner_clear":
         x, y = side * rng.uniform(2720, 3050), -d * 3760
@@ -664,6 +688,16 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
         x, y, z = side * rng.uniform(340, 900), -d * 4330, 1030 + level * 110
         vy = -d * (1250 + 370 * level)
         line = rng.choice((-1, 1)) * rng.uniform(115, 145 + 25 * level)
+        if academy:
+            # Faster centers must start farther out. Otherwise the ball
+            # can ricochet before the defender can descend to clear it.
+            flight = rng.uniform(.548, .589)
+            y = -d * 5025 - vy * flight
+            if side * line < 0:
+                # A player approaching from the post needs to get across
+                # the shot in time to hit it back up that same wing.
+                # Leave a lateral gap even at the projected wall crossing.
+                vx = side * min(rng.uniform(132, 175), (abs(line)-42)/flight)
         learner = _car(x - line, -d * 5103, 1570 + level * 120, yaw, 590, 70, pitch=-pi / 2)
     elif skill in ("low_boost_save", "squishy_save"):
         x = side * (rng.uniform(455, 665) if skill == "low_boost_save" else rng.uniform(260, 520))

@@ -8,6 +8,13 @@ from simulation import Simulation
 
 
 class AttackTests(unittest.TestCase):
+    def test_dish_tracks_moving_pass_and_finishes_from_the_back_wall(self):
+        from academy_audit import probe
+        for level in (1, 7):
+            result = probe("doomsee", level, 1242026, 9, candidates=1)
+            self.assertEqual(result["passed"], 9)
+            self.assertLessEqual(result["worst"], 2.)
+
     def run_play(self, sim, slot, name, change=None, *, seed=1, level=0.):
         sim.fresh_cars()
         n = len(sim._cars)

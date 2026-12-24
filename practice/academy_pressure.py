@@ -36,13 +36,40 @@ class Move:
     steer: float
     timing: Timing
     brake: int = HORIZON
+    approach: float = 1.
+    counter_style: str = "level"
 
     def command(self, tick):
         timing = self.timing
         steer = self.first if tick == 0 else self.steer if tick < timing.switch else timing.exit
         release = self.brake+3 if timing.jump == HORIZON else timing.jump
-        return Controls(-1. if self.brake <= tick < release else 1., steer,
+        throttle = self.approach if tick < self.brake else -1. if tick < release else 1.
+        return Controls(throttle, steer,
                         jump=timing.jump <= tick < timing.jump+3, boost=tick >= timing.burn)
+
+
+class Counter:
+    """Hold the challenge line until a heavy touch is visible."""
+
+    def __init__(self):
+        self.release = None
+        self.braking = False
+
+    def command(self, move, tick, pace, incoming, gap):
+        steer = move.command(tick).steer
+        # Sell the challenge to within one braking distance of a safe
+        # holding position. A deeper start needs a longer approach.
+        self.braking |= gap < 1000.+pace*pace/7000.
+        if not self.braking:
+            return Controls(1., steer)
+        if self.release is None:
+            if incoming <= 600.:
+                return Controls(-1. if pace > 120. else 0., steer)
+            self.release = tick
+        elapsed = tick-self.release
+        jump = elapsed in (0, 2) if move.counter_style == "double" else elapsed < 3
+        lift = move.counter_style == "lift" and elapsed < 4
+        return Controls(1., steer, pitch=1. if lift else 0., jump=jump, boost=True)
 
 
 def _forecast(name, frame, move, boosted):
@@ -51,6 +78,7 @@ def _forecast(name, frame, move, boosted):
     side = d*direction(frame)
     contest = name == "challenge"
     fake = name == "fake_challenge"
+    counter = Counter() if fake else None
     feint = name == "fake"
     if contest or fake or feint:
         rival = opponent(frame)
@@ -84,7 +112,9 @@ def _forecast(name, frame, move, boosted):
             # jump can still be too early or late to return the heavy touch.
             cue = t
             foe.set_controls(rs.CarControls(throttle=1., boost=True))
-        if t in changes:
+        if fake:
+            car.set_controls(_inputs(counter.command(move, t, me.vel.y*d, -b.vel.y*d, (b.pos.y-me.pos.y)*d)))
+        elif t in changes:
             car.set_controls(_inputs(move.command(t)))
         previous, ball = me, b
         arena.step(8)
@@ -110,19 +140,18 @@ def _forecast(name, frame, move, boosted):
             elif feint:
                 toward = degrees(atan2(side*(-b.pos.x), 5120.-d*b.pos.y))
                 error = degrees(atan2(side*b.vel.x, forward))-toward
-                if them.pos.z <= 160. or not backed_off or other is not None:
+                if them.pos.z <= 160. or not backed_off or other is not None or forward < 475.:
                     return error, False
-                # Drive out underneath the defender. Additional touches
-                # affect the escape angle, even after an accurate first tap.
-                car.set_controls(rs.CarControls(throttle=1.))
+                # Coast underneath the defender. Favor one clean touch with
+                # enough margin to stay above 450 uu/s throughout the escape.
+                # Re-catching a slow tap makes the exit line unpredictable.
+                car.set_controls(rs.CarControls())
                 hit = me.ball_hit_info.tick_count_when_hit
                 for _ in range(16):
                     arena.step(8)
                     me, b, them = car.get_state(), arena.ball.get_state(), foe.get_state()
                     if me.ball_hit_info.tick_count_when_hit != hit:
-                        hit = me.ball_hit_info.tick_count_when_hit
-                        toward = degrees(atan2(side*(-b.pos.x), 5120.-d*b.pos.y))
-                        error = degrees(atan2(side*b.vel.x, d*b.vel.y))-toward
+                        break
                     if them.ball_hit_info.is_valid:
                         break
                     if d*(b.pos.y-them.pos.y) > 160. and d*b.vel.y > 450.:
@@ -146,6 +175,13 @@ def _timings(name, profiles):
     for timing, brake, estimate, initial in profiles:
         if name == "fake":
             alternates = ((timing, brake+delta) for delta in (-1, 1))
+        elif name == "fake_challenge":
+            # Earlier courses learned a single turn duration. Search
+            # either side of it when a moving pass shifts the contact.
+            alternates = ((Timing(timing.switch+delta, exit_turn, HORIZON, HORIZON), HORIZON)
+                          for delta, exit_turn in ((1, timing.exit), (0, -.3), (-1, timing.exit),
+                                                   (2, timing.exit), (0, -.15))
+                          if 3 <= timing.switch+delta <= 8)
         elif name == "challenge":
             alternates = ((Timing(timing.switch, timing.exit, timing.burn, timing.jump+delta), brake)
                           for delta in (-1, 1, -2, 2))
@@ -161,14 +197,25 @@ def aim(name, frame, profiles, boosted=False, tolerance=.65):
     """Search either wing on a 50/50. Keep a clear or heavy return straight."""
     sign = direction(frame)
     choice, best = None, float("inf")
-    for timing, brake, estimate, initial in _timings(name, profiles):
-        physical = Timing(timing.switch, timing.exit*sign, timing.burn, timing.jump)
+    # On wide fakes full throttle can leave too little braking distance.
+    # Try nearby approach speeds if the learned brake timings put contact
+    # between two decisions. The keeper still has to commit to the shot.
+    paces = (1., .75, .875, .625) if name == "fake" else (1.,)
+    styles = ("level", "lift", "double") if name == "fake_challenge" else ("level",)
+    sweeps = ((profile, pace, style) for pace in paces for style in styles
+              for profile in _timings(name, profiles))
+    for (timing, brake, estimate, initial), pace, style in sweeps:
+        # After selling the fake and braking, power the return under the
+        # keeper before the second defender arrives. Release on contact.
+        burn = brake+3 if name == "fake" else timing.burn
+        physical = Timing(timing.switch, timing.exit*sign, burn, timing.jump)
         for target in ((-60., 60.) if name == "challenge" else (0.,)):
             lo, hi = (-.5 if name == "fake" else 0.), 1.
             turn = max(.005, min(.995, estimate))
             for _ in range(12):
                 steer = float(np.float32(1.+sign*turn))-1.
-                move = Move(initial*sign if initial is not None else steer, steer, physical, brake)
+                move = Move(initial*sign if initial is not None else steer, steer, physical, brake,
+                            approach=pace, counter_style=style)
                 angle, valid = _forecast(name, frame, move, boosted)
                 if valid and abs(angle-target) < best:
                     best, choice = abs(angle-target), move
@@ -191,6 +238,7 @@ class Approach:
         self.name, self.start, self.profiles = name, frame, profiles
         self.tolerance = tolerance
         self.cut = None
+        self.counter = Counter() if name == "fake_challenge" else None
         self.finished = False
 
     def drive(self, frame, tick):
@@ -198,7 +246,9 @@ class Approach:
             return None
         self.finished |= frame.touched
         if self.finished:
-            return Controls(1.) if self.name in ("corner_clear", "fake") else None
+            if self.name == "fake":
+                return Controls()
+            return Controls(1.) if self.name == "corner_clear" else None
         if self.name == "challenge":
             if tick == 0:
                 return Controls(1., direction(self.start)*self.profiles[0][3])
@@ -206,10 +256,19 @@ class Approach:
                 rival = opponent(frame)
                 if rival is None:
                     return None
-                boosted = rival.boost < opponent(self.start).boost-.5
+                # A small pad can add 12 boost during the same frame the
+                # rival spends 2.2. At this approach speed full throttle
+                # gains ~42 uu/s per decision, boost gains ~107 uu/s.
+                previous = opponent(self.start)
+                closing_gain = (previous.vel[1]-rival.vel[1])*self.start.me.direction
+                boosted = closing_gain > 75. or rival.boost < previous.boost-.5
                 self.cut = aim(self.name, self.start, self.profiles, boosted, self.tolerance)
         elif tick == 0:
             self.cut = aim(self.name, self.start, self.profiles, tolerance=self.tolerance)
+        if self.cut and self.counter:
+            d = frame.me.direction
+            return self.counter.command(self.cut, tick, frame.me.vel[1]*d, -frame.velocity[1]*d,
+                                        (frame.ball[1]-frame.me.pos[1])*d)
         return self.cut.command(tick) if self.cut else None
 
 
@@ -224,13 +283,13 @@ def demonstrate(name, frame, variant):
                    (6, 0., 3, 7), (7, -.5, 3, 8), (6, 0., 5, 9), (8, -1., 1, 8),
                    (7, 0., 1, 9), (8, 0., 7, 10)]
     elif name == "fake_challenge":
-        timings = [(5, 0., 12, 12), (5, -.3, 12, 12), (6, 0., 12, 12)]
+        timings = [(5, 0., HORIZON, HORIZON), (5, -.3, HORIZON, HORIZON), (6, 0., HORIZON, HORIZON)]
     else:
         timings = [(4, 0., HORIZON, HORIZON), (5, -.25, HORIZON, HORIZON),
                    (3, 0., HORIZON, HORIZON), (6, -.9, HORIZON, HORIZON),
                    (5, -.5, HORIZON, HORIZON), (4, -.6, HORIZON, HORIZON)]
     i = variant % 3
-    brake = 7 if name == "fake_challenge" else HORIZON
+    brake = HORIZON
     if name == "fake":
         gap = frame.me.direction*(frame.ball[1]-frame.me.pos[1])
         brake = round((gap-340.)*15/(abs(frame.me.vel[1])+115.))

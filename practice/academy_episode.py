@@ -13,10 +13,16 @@ import academy_passing
 import academy_flight
 import academy_pinch
 import academy_pressure
+import academy_carry
+import academy_musty
+import academy_wall_defense
+import academy_resets
+import academy_pogo
+import academy_ceiling
+import academy_trick
 import academy_strike
 from arena import Controls
 from controller import Controller, _recover as precise_recover
-import neural_air
 import neural_drills
 import neural_entries
 import neural_tactics
@@ -124,6 +130,22 @@ class _Proposal:
             self.plan = academy_pressure.demonstrate(skill, initial, variant)
         elif skill in academy_pinch.SKILLS:
             self.plan = academy_pinch.demonstrate(skill, initial, variant)
+        elif skill in academy_trick.TRICKS:
+            self.plan = academy_trick.demonstrate(skill, initial, variant)
+        elif skill in academy_carry.CARRIES:
+            self.plan = academy_carry.demonstrate(skill, initial, variant)
+        elif skill in academy_musty.MUSTYS:
+            self.plan = academy_musty.demonstrate(skill, initial, variant)
+        elif skill in ("squishy_save", "backboard_clear"):
+            self.plan = academy_wall_defense.plan(skill, initial, variant)
+        elif skill == "chain_reset":
+            self.plan = academy_resets.demonstrate(initial, variant)
+        elif skill == "pogo":
+            self.plan = academy_pogo.plan(initial, variant)
+        elif skill == "doomsee":
+            self.plan = neural_drills.MODULES[skill].dish(initial, variant)
+        elif skill == "ceiling_shot":
+            self.plan = academy_ceiling.plan(initial, variant)
         elif skill in academy_flight.FLIGHTS:
             self.plan = academy_flight.demonstrate(skill, initial, variant)
         elif skill == "pass_play":
@@ -371,8 +393,6 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             states[tick, row, WIDTH:] = states[prior, row, :WIDTH]
         if teacher:
             proposals = (teacher.command(tick, i, before[i]) for i in slots)
-            if skill == "air_dribble" and variant % 2 and drill.task.count:
-                proposals = [neural_air.carry_follow(before[0])]
             choice = [_proposal_labels(c) for c in proposals]
             actions[tick] = _choices(choice, len(slots))
         else:
@@ -460,6 +480,9 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
                 **({"flightAim": teacher.plan.aim} if teacher and skill in academy_flight.FLIGHTS else {}),
+                **({"trick": teacher.plan.params} if teacher and skill in academy_trick.TRICKS else {}),
+                **({"musty": teacher.plan.params} if teacher and skill in academy_musty.MUSTYS else {}),
+                **({"chain": teacher.plan.params} if teacher and skill == "chain_reset" else {}),
                 **({"reboundCut": teacher.plan[0].cut} if teacher and skill == "trajectory"
                    and teacher.plan and hasattr(teacher.plan[0], "cut") else {}),
                 **({"approach": (teacher.line.cut, teacher.line.arc)} if teacher and hasattr(teacher, "line") else {}),

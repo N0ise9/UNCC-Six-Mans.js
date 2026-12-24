@@ -26,6 +26,8 @@ from academy_chip import Chip, plan_chip
 from academy_rebound_aim import ReboundAim, plan_returns
 from academy_outlet_aim import MODELS as OUTLET_MODELS, OutletAim
 from academy_pressure_aim import PRESSURE, PressureAim
+from academy_trick_aim import TRICKS, MUSTYS, TrickAim, MustyAim, ResetAim
+from academy_carry_aim import CARRIES, CarryAim
 from academy_passing import PassAim
 from academy_flight_aim import FLIGHTS, FlightAim
 from academy_pinch_aim import SKILLS as PINCHES, PinchAim
@@ -65,6 +67,7 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "hook_shot": ("hookShotCourse", 2), "defense": ("defenseCourse", 2),
                     "save": ("saveCourse", 2), "low_boost_save": ("lowBoostSaveCourse", 2),
                     **{name: ("approachCourse", 2) for name in (*PRESSURE, *FLIGHTS, *PINCHES, "pass_play")},
+                    "fake_challenge": ("approachCourse", 3),
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
 STEERING_REVISION = 3
@@ -119,6 +122,10 @@ class Player(nn.Module):
         self.pass_aim = PassAim()
         self.flight_aim = FlightAim()
         self.pinch = PinchAim()
+        self.trick_aim = TrickAim()
+        self.musty_aim = MustyAim()
+        self.reset_aim = ResetAim()
+        self.carry_aim = CarryAim()
         self.direction_aim = Shooting("direction")
         self.placement_aim = Shooting("placement")
         self.catch = Catch()
@@ -157,7 +164,8 @@ def _upgrade(weights):
                          ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
                          ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim),
                          ("pressure.", PressureAim), ("flight_aim.", FlightAim),
-                         ("pinch.", PinchAim), ("pass_aim.", PassAim)):
+                         ("pinch.", PinchAim), ("trick_aim.", TrickAim), ("carry_aim.", CarryAim),
+                         ("musty_aim.", MustyAim), ("reset_aim.", ResetAim), ("pass_aim.", PassAim)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
     for key, attr in OUTLET_MODELS.items():
@@ -1014,6 +1022,14 @@ class Mechanics:
             self.model.flight_aim.fit(self.key, demos, self.skill, stage)
         if self.key in PINCHES and steps:
             self.model.pinch.fit(self.key, demos, self.skill, stage)
+        if self.key in TRICKS and steps:
+            self.model.trick_aim.fit(self.key, demos, self.skill, stage)
+        if self.key in MUSTYS and steps:
+            self.model.musty_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "chain_reset" and steps:
+            self.model.reset_aim.fit(self.key, demos, self.skill, stage)
+        if self.key in CARRIES and steps:
+            self.model.carry_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "pass_play" and steps:
             self.model.pass_aim.fit(demos, self.skill, stage)
         if self.key in ("direction", "placement") and steps:

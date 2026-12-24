@@ -54,8 +54,12 @@ def _sample(name, row):
     switch = _first((steer != steer[1]) & (np.arange(len(steer)) >= 2))
     if switch >= len(steer) or np.any(steer[switch:] != steer[-1]):
         return
-    timing = (switch, round(float(steer[-1]), 4), _first(actions[:, 6]), _first(actions[:, 5]),
-              _first(actions[:, 0] < 1.))
+    # Re-entry follows the observed touch. Do not fit an absolute jump
+    # time from a particular attacker's approach.
+    burn, jump = ((HORIZON, HORIZON) if name == "fake_challenge" else
+                  (_first(actions[:, 6]), _first(actions[:, 5])))
+    brake = HORIZON if name == "fake_challenge" else _first(actions[:, 0] < 1.)
+    timing = (switch, round(float(steer[-1]), 4), burn, jump, brake)
     return timing, np.append(_design(frame), steer[1]), float(steer[0])
 
 
@@ -162,5 +166,5 @@ def plan_pressure(actor, states):
             if cmd is None:
                 del plans[i]
             else:
-                action[:] = (1.+cmd.throttle, 1.+cmd.steer, 1., 1., 1., cmd.jump, cmd.boost, 0.)
+                action[:] = (1.+cmd.throttle, 1.+cmd.steer, 1.+cmd.pitch, 1., 1., cmd.jump, cmd.boost, 0.)
     return apply

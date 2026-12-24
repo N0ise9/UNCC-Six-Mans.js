@@ -13,6 +13,12 @@ from simulation import Simulation
 
 
 class SpecialtyTests(unittest.TestCase):
+    def test_redirect_turns_into_a_fast_cross_and_scores_a_clean_goal(self):
+        from academy_audit import probe
+        for level in (6, 7):
+            result = probe("redirect", level, 194527, 9, candidates=1)
+            self.assertGreaterEqual(result["passed"], 8, result)
+
     def drive(self, sim, slot, skill, level, seed, boost_at=None):
         size = len(sim._cars) // 2
         drill = reset(sim, size, slot, skill, Random(seed), level)

@@ -14,10 +14,15 @@ STAGED = ("shuffle", "horse_dash", "hel_jump", "lix_jump", "ceiling_musty_double
 DEMOS = ("stall", "pancake", "pogo", "two_wheel_drift", "turtle", *STAGED)
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, academy=False):
     if (size not in (1, 2, 3) or len(sim._cars) != 2 * size or not 0 <= slot < size * 2
             or skill not in SKILLS or not 0 <= level <= 1):
         raise ValueError("Invalid freestyle drill")
+    if academy and skill == "lix_jump" and sim._arena.tick_count == 0:
+        # A new pitch's first suspension impulse differs from any later
+        # wall launch. Warm it before the reset, outside the timed drill.
+        sim._arena.step(1)
+        sim.fresh_cars()
     sim._begin(False)
     d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
     u = rng.uniform
@@ -27,7 +32,26 @@ def reset(sim, size, slot, skill, rng, level):
     ball, motion = (x, d * (y + 3550), 100), (0, d * 300, 0)
     # The first fifth covers the clean approach used for verified examples.
     spread = max(0., (level - .2) / .8)
-    if skill == "ceiling_musty_double":
+    if academy and skill == "ceiling_musty_double":
+        # Set up a descending or rising feed for the instant the backflip
+        # reaches the ball. Independent random heights and gaps previously
+        # put the feed outside the car's reach during that narrow window.
+        # Vary the time on the ceiling as well as both speeds and the lane.
+        delay = rng.randrange(1 + round(level * 2))
+        wait = delay / 15
+        speed = 1700 + u(-1, 1) * (12 + 18*level)
+        pace = 220 + u(-1, 1) * (18 + 27*level)
+        vz = u(-1, 1) * (18 + 22*level)
+        # Leave a longer return for a faster launch. Account for car
+        # travel before releasing the wheels and gravity on the feed.
+        y = (u(1650, 1790) - 3*(speed-1700) + 1.6*(pace-220) - 1.4*vz - speed*wait)
+        learner = _car(x, d * y, 2031, d * pi/2, speed, 100, roll=pi)
+        # About 0.7 s from launch to nose contact. The wheels lose height
+        # each tick on the ceiling, lowering the subsequent dodge arc.
+        gap = 1160 + .705*(speed-pace-1480) + wait*(speed-pace) + 1.4*delay
+        height = 1805 - 19.5*delay + 325*wait*(1.4+wait) - vz*(.7+wait)
+        ball, motion = (x, d * (y + gap), height), (0, d * pace, vz)
+    elif skill == "ceiling_musty_double":
         # A faster run-up and a high target leave room for the backflip
         # before contact, then a real rebound above the opponent's crossbar.
         # With this much room behind the first touch, coasting after the
@@ -57,6 +81,17 @@ def reset(sim, size, slot, skill, rng, level):
         # to overcome gravity. Start slowly before varying entry speed.
         learner = _car(x, d * y, 17, d * pi / 2 + u(-.1, .1) * spread,
                        u(295, 315) + 330 * spread, 100)
+    elif skill == "lix_jump" and academy:
+        # Sample the transition as the front wheels clear the ramp. The
+        # angular velocity from climbing the curve is essential to a wall
+        # catch. A fast straight vertical start can only run to the ceiling.
+        vy = round(u(160-24*level, 192+24*level))
+        vz = round(u(1306-8*level, 1314+10*level))
+        turn = side*d
+        learner = _car(side*4081, d*round(y), round(u(287-2*level, 292+3*level)),
+                       d*pi/2+turn*.0492, 0, 80, pitch=1.43, roll=turn*1.62)
+        learner.vel = rs.Vec(side*32, d*vy, vz)
+        learner.ang_vel = rs.Vec(-d*.05, -side*1.23, turn*.35)
     elif skill == "lix_jump":
         # First rehearse the wall jump, side dodge and release together.
         # Later repetitions include driving up from the ground.
@@ -65,6 +100,19 @@ def reset(sim, size, slot, skill, rng, level):
                            80, pitch=1.29 - .32 * spread, roll=side * d * pi / 2)
         else:
             learner = _car(side * (3410 - 530 * level), d * y, 17, atan2(d * .32, side), 2190, 80)
+    elif skill == "turtle" and academy:
+        # An impact hundreds of units before the ramp launches the ball
+        # out of reach. Start from a moving, angled carry and vary the
+        # approach while keeping the ball within one chase of the roof.
+        cx = side*round(u(3340-70*level, 3420))
+        cy = d*round(y)
+        vx, vy = side*round(u(1340-60*level, 1440)), d*round(u(-75, 75)*level)
+        learner = _car(cx, cy, 50, atan2(vy, vx), hypot(vx, vy), 100, roll=pi, airborne=True)
+        learner.vel = rs.Vec(vx, vy, 0.)
+        gap = round(u(183, 198)+15*level)
+        cross = round(u(-24, 24)*level)
+        ball = (cx+side*gap, cy+round(.19*cross+u(-6, 6)*level), 108)
+        motion = (vx-side*round(u(158, 215)+85*level), vy-cross, 0)
     elif skill == "turtle":
         # Start close enough to practise the curved transition. Later
         # attempts add a longer carry, a crossing angle and lateral offset.
@@ -101,7 +149,7 @@ def reset(sim, size, slot, skill, rng, level):
         else:
             car.set_state(_car((-1 if i % 2 else 1) * 2700, 1700 + (i // 2) * 900, 17, -pi / 2, 0, 40))
     sim._observe()
-    return _Trick(skill, slot, sim.frame(slot))
+    return _Trick(skill, slot, sim.frame(slot), academy=academy)
 
 
 def prerequisite(name, frame0, rng):
@@ -173,6 +221,9 @@ def demonstration(name, frame0, rng, *, variant=0):
         return [Controls(throttle=1, jump=i in (0, 16, 20, 22),
                          pitch=-1 if i in (16, 22) else int(i < 4 or i == 20)) for i in range(26)]
     if name == "ceiling_musty_double":
+        if frame0.velocity[2]:
+            from academy_chain import ceiling_return
+            return ceiling_return(frame0, variant)
         # Pitch forward while inverted. Dodge backward as the nose passes
         # vertical, then boost into the path of the return. Only the second
         # touch after a verified rebound can count as a successful shot.
@@ -215,8 +266,9 @@ def demonstration(name, frame0, rng, *, variant=0):
 
 
 class _Trick:
-    def __init__(self, name, slot, start):
+    def __init__(self, name, slot, start, *, academy=False):
         self.name, self.slot, self.start = name, slot, start
+        self.academy = academy
         self.paid = self.duration = 0.
         self.closed = self.jump = self.departed = self.rolled = self.bounced = False
         self.guided = False
@@ -393,6 +445,11 @@ class _Trick:
                              else .06 if self.departed and old.pitch < -.7 else 0.,
                              self.burn > 3 and self.bounced and after.touched and _on_target(after))
         if name == "lix_jump":
+            # A car driven all the way to the ceiling can drop with a
+            # flip intact without ever executing a wall release.
+            if self.academy and (z > 1920 or z >= 1750 and count):
+                self.closed = True
+                return 0., False
             if (pressed and abs(x) > 3780 and 65 < z < 560 and old.grounded
                     and not me.grounded and native.has_jumped):
                 self.departed = True
@@ -412,7 +469,8 @@ class _Trick:
             return self._pay(.42 if self.guided else .35 if self.bounced else .24 if self.rolled else .17 if airborne
                              else .12 if self.departed else .04 if climbing else 0.,
                              self.guided and abs(x) < 3880 and z > 400 and not me.grounded
-                             and after.flip_available and not native.has_jumped and abs(me.vel[0]) > 200)
+                             and after.flip_available and not native.has_jumped and abs(me.vel[0]) > 200
+                             and (not self.academy or me.vel[0]*x < 0))
         if name == "hel_jump":
             if pressed and old.grounded and old.pos[2] < 38:
                 self.departed = True

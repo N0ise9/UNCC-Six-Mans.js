@@ -1,0 +1,155 @@
+"""Practice two separate wheel resets with a real airborne stall between them."""
+from math import cos, dist, hypot, pi, remainder, sin, tau
+
+import numpy as np
+import RocketSim as rs
+
+from academy_finishing import _inputs, _reset
+from academy_metrics import _wheel_angle
+from arena import Controls, Frame
+from simulation import _observe
+
+
+def approach(sim, slot, rng, level):
+    """Enter the return lane from below with both jumps already spent."""
+    d = 1 if slot % 2 == 0 else -1
+    car = sim._cars[slot].get_state()
+    b = sim._arena.ball.get_state()
+    u = rng.uniform
+    # Match the pass horizontally while closing from below. A single
+    # reset's arbitrary crossing pass rarely stays within range of a stall.
+    side = rng.choice((-1, 1))
+    pace = u(641-48*level, 675+60*level)
+    rise = u(206-10*level, 215+12*level)
+    drift = u(-1., 1.) * (12 + 80*level)
+    b.vel = rs.Vec(drift, d*pace, rise)
+    b.pos = rs.Vec(b.pos.x, b.pos.y, u(925, 1210))
+    # Vary entry depth and closing speed together. The impact should
+    # follow the roll and counter-roll, with time to control the rebound.
+    height = u(292-9*level, 306+9*level)
+    car.pos = rs.Vec(b.pos.x-.003*drift, b.pos.y-d*(9.5 + .003*(pace-650)), b.pos.z-height)
+    car.vel = rs.Vec(drift, d*pace, rise+450+(height-299.35)/.45)
+    lean = u(2.45, 2.48+.04*level)
+    car.rot_mat = rs.Angle(yaw=d*pi/2, roll=side*lean).as_rot_mat()
+    sim._cars[slot].set_state(car)
+    sim._arena.ball.set_state(b)
+    sim._observe()
+
+
+def _axis(value):
+    return float(np.float32(1.+max(-1., min(1., value))))-1.
+
+
+def demonstrate(frame, variant):
+    timings = (10, 9, 11, 12)
+    times = timings[variant % 3:] + timings[:variant % 3]
+    return aim(frame, ((wait, pitch, roll) for pitch in (-.04, .05, -.12, .13, -.21)
+                       for wait in times for roll in (-.14, -.08)))
+
+
+def _forecast(frame, path):
+    """Estimate wheel alignment at both native contacts on an isolated field."""
+    arena, car = _reset(frame)
+    state = car.get_state()
+    state.is_on_ground = False
+    state.wheels_with_contact = (False,)*4
+    state.has_jumped = state.has_double_jumped = True
+    car.set_state(state)
+    error = 0.
+    hits = 0
+    spent = False
+    for i, cmd in enumerate(path[:39]):
+        b = arena.ball.get_state()
+        if callable(cmd):
+            cmd = cmd(Frame(i/15, _observe(car, state), (), b.pos.as_tuple(), b.vel.as_tuple(),
+                            flip_available=state.has_flip_or_jump()))
+        car.set_controls(_inputs(cmd))
+        if not state.has_flip_or_jump() and dist(b.pos.as_tuple(), state.pos.as_tuple()) < 170:
+            for tick in range(8):
+                arena.step(1)
+                current = car.get_state()
+                if current.has_flip_or_jump():
+                    if hits and not spent:
+                        return 180.
+                    error = max(error, _wheel_angle(_observe(car, state), b.pos.as_tuple()))
+                    hits += 1
+                    if tick < 7:
+                        arena.step(7-tick)
+                    break
+                state, b = current, arena.ball.get_state()
+        else:
+            arena.step(8)
+        state = car.get_state()
+        if cmd.jump:
+            spent = state.has_flipped and not state.has_flip_or_jump()
+            if not spent:
+                return 180.
+        if hits == 2 and not state.is_on_ground:
+            if state.got_flip_reset() and hypot(*state.ang_vel.as_tuple()) < 3.6:
+                return error
+            break
+        if i > 9 and not hits:
+            break
+    return 180.
+
+
+class Return(list):
+    def __init__(self, side, strength, params):
+        self.params = params
+        super().__init__(plan(side, strength, *params))
+
+
+def aim(frame, profiles):
+    side = 1 if frame.me.roll > 0 else -1
+    strength = (pi-abs(frame.me.roll))/(pi-2.45)
+    best, choice = float("inf"), None
+    for params in profiles:
+        error = _forecast(frame, plan(side, strength, *params))
+        if error < best:
+            best, choice = error, params
+            if best < 1.25:
+                break
+    if 1.5 < best < 25.:
+        for step in (.06, .025, .01):
+            for axis in (1, 2):
+                for direction in (-1., 1.):
+                    trial = list(choice)
+                    trial[axis] += direction*step
+                    error = _forecast(frame, plan(side, strength, *trial))
+                    if error < best:
+                        best, choice = error, tuple(trial)
+                        if best < 1.2:
+                            return Return(side, strength, choice)
+    return Return(side, strength, choice)
+
+
+def plan(side, strength, wait, pitch_bias, roll_bias):
+    first = None
+
+    def balance(f):
+        nonlocal first
+        m = f.me
+        if first is None:
+            if not f.flip_available:
+                return Controls()
+            first = f.time
+        delta = round((f.time-first)*15)
+        if delta == wait:
+            return Controls(jump=True, roll=side, yaw=-side)
+        if delta > wait and f.flip_available:
+            return Controls()
+        wx, wy, _ = m.angular
+        spin = wx*cos(m.yaw)+wy*sin(m.yaw)
+        tilt = wx*sin(m.yaw)-wy*cos(m.yaw)
+        height = max(110., f.ball[2]-m.pos[2])
+        roll = -m.direction*(f.ball[0]-m.pos[0])/height
+        pitch = -(m.direction*(f.ball[1]-m.pos[1])-8.75)/height
+        bank = remainder(pi+roll-m.roll, tau)+.10*spin+side*roll_bias
+        nose = m.pitch-pitch+.24*tilt+pitch_bias
+        # Coast through wheel release. Adding torque at the instant
+        # of contact can spin the car back out of a successful reset.
+        roll_input = 0. if height < 121. else _axis(3.6*bank)
+        return Controls(roll=roll_input, pitch=_axis(4.*nose))
+
+    return ([Controls(roll=_axis(side*strength))]*3 +
+            [Controls(roll=_axis(-side*strength))]*2 + [balance]*47)

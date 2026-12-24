@@ -1,0 +1,121 @@
+"""Read the surface departure, time the backflip and steer the resulting shot."""
+from math import atan2, degrees
+
+import numpy as np
+
+from academy_finishing import _inputs, _reset
+from arena import Controls
+
+
+MUSTYS = ("musty_wall", "musty_ceiling")
+
+
+def approach(wall, level, side, u):
+    """Build moving passes that intersect a backflip after the nose turns down."""
+    speed = u(1630 - 170*level, 1740 + 85*level)
+    vy, vz = u(180 - 70*level, 275 + 80*level), u(-110, 110)*level
+    y = u(-1700, 1100)
+    if wall:
+        # The wall jump and a sideways dodge move the car infield. Account
+        # for the incoming ball's motion over the same flight.
+        t = .80
+        vx = -side*u(35, 95 + 50*level)
+        cx = side*4079
+        x = cx - side*u(366 - 24*level, 399 + 17*level) - vx*t
+        z = u(885, 1460)
+        cz = z - u(78 - 25*level, 112 + 21*level) + vz*t
+        gap = t*(speed-vy) + u(196 - 12*level, 228 + 12*level)
+    else:
+        t = .70
+        vx = u(-90, 90)*level
+        x = u(-550 - 560*level, 550 + 560*level)
+        cx = x + vx*t + side*u(6, 27 + 22*level)
+        z, cz = 2031 - u(228 - 19*level, 273 + 21*level) - vz*t, 2031
+        gap = t*(speed-vy) + u(155 - 12*level, 194 + 15*level)
+    return x, y, z, vx, vy, vz, cx, y-gap, cz, speed
+
+
+def _move(wall, turn, params, i):
+    dodge, burn, hold, trim = params
+    return Controls(jump=i < hold or i == dodge, boost=i < burn,
+                    yaw=(turn if wall else trim) if i < dodge else 0.,
+                    pitch=1. if i == dodge else (trim if wall else 1.) if i < dodge else 0.)
+
+
+def _preview(frame, wall, turn, params):
+    arena, car = _reset(frame)
+    dodge = int(params[0])
+    old = car.get_state()
+    for i in range(dodge+9):
+        if i in (0, params[1], params[2], dodge, dodge+1):
+            car.set_controls(_inputs(_move(wall, turn, params, i)))
+        arena.step(8)
+        state = car.get_state()
+        if i == dodge and (not state.has_flipped or state.flip_rel_torque.y >= -.6
+                           or old.rot_mat.forward.z >= -.62 or old.rot_mat.up.z >= .12):
+            break
+        if state.ball_hit_info.is_valid:
+            b = arena.ball.get_state()
+            forward = b.vel.y * frame.me.direction
+            if i < dodge or forward <= 900. or b.vel.z <= 15.:
+                break
+            return degrees(atan2(b.vel.x, forward) - atan2(-b.pos.x, 5120. - frame.me.direction*b.pos.y))
+        old = state
+    return None
+
+
+class Shot(list):
+    def __init__(self, wall, turn, params):
+        self.params = params
+        super().__init__(_move(wall, turn, params, i) for i in range(int(params[0])+9))
+
+
+def aim(key, frame, profiles):
+    wall = key == "musty_wall"
+    turn = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
+    best, choice = float("inf"), None
+    for dodge, burn, hold, initial in profiles:
+        # Roll on the surface changes which local axis moves the nose
+        # across the goal. Sweep a small interval then refine each hit.
+        for offset in (0., -.04, .04, -.08, .08, -.12, .12, -.16, .16):
+            trim = initial + offset
+            for _ in range(4):
+                if abs(trim) > .28:
+                    break
+                trim = float(np.float32(1.+trim))-1.
+                params = (dodge, burn, hold, trim)
+                if choice is None:
+                    choice = params
+                error = _preview(frame, wall, turn, params)
+                if error is None:
+                    break
+                if abs(error) < best:
+                    best, choice = abs(error), params
+                    if best < .85:
+                        return Shot(wall, turn, choice)
+                trim -= error / (-220.*turn if wall else 470.)
+        if best < 1.6:
+            break
+    # Simultaneous bumper and wheel contacts can shift by one physics
+    # tick. Check nearby stick positions around the best glancing hit.
+    if best < 12.:
+        dodge, burn, hold, trim = choice
+        for step in range(1, 18):
+            for sign in (-1, 1):
+                axis = float(np.float32(1.+trim+sign*step*.0015))-1.
+                params = dodge, burn, hold, axis
+                error = _preview(frame, wall, turn, params)
+                if error is not None and abs(error) < best:
+                    best, choice = abs(error), params
+                    if best < 1.25:
+                        return Shot(wall, turn, choice)
+    return Shot(wall, turn, choice)
+
+
+def demonstrate(key, frame, variant):
+    if key == "musty_wall":
+        timings = [(9, 6, 1), (9, 7, 1), (10, 4, 2), (10, 5, 2), (9, 5, 1), (10, 6, 1)]
+    else:
+        timings = [(8, 9, 2), (8, 9, 3), (8, 7, 2), (8, 6, 2), (9, 8, 2), (9, 9, 3)]
+    i = variant % 3
+    return aim(key, frame, [(*t, 0.) for t in timings[i:]+timings[:i]])

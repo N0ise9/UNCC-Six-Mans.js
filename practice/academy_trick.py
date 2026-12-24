@@ -1,0 +1,177 @@
+"""Forecast inverted carries and wall-jump releases in a separate one-car arena."""
+from math import atan2, degrees, dist, hypot, pi
+
+import numpy as np
+import RocketSim as rs
+
+from academy_finishing import _inputs, _reset
+from arena import Controls
+
+
+TRICKS = ("turtle", "lix_jump")
+
+
+def _axis(value):
+    return float(np.float32(1.+min(1., max(-1., value))))-1.
+
+
+def _lix(frame, params):
+    height, entry, turn, lean, dodge, pitch, burn, exit_turn, roll, up = params
+    side = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
+    driving = Controls(throttle=1., steer=_axis(-side*entry), boost=True)
+    launch = [Controls(throttle=1., jump=i == 0, pitch=1., roll=_axis(side*lean),
+                       yaw=_axis(side*turn)) for i in range(2)]
+    launch.extend((Controls(jump=True, pitch=_axis(dodge), yaw=-side),
+                   Controls(pitch=_axis(pitch), steer=side)))
+    leave = Controls(pitch=_axis(up), steer=_axis(side*exit_turn), roll=_axis(side*roll),
+                     yaw=_axis(side*exit_turn), boost=True)
+    arena, car = _reset(frame)
+    if not arena.tick_count:
+        arena.step(1)
+        arena, car = _reset(frame)
+    path, start = [], None
+    flipped = bounced = reset = False
+    for i in range(35):
+        state = car.get_state()
+        if start is None:
+            if state.is_on_ground and abs(state.pos.x) > 4050 and state.pos.z > height and state.vel.z > 150:
+                start = i
+            elif i > 15 or state.pos.z > 515:
+                break
+        if start is None:
+            cmd = driving
+        elif i-start < 4:
+            cmd = launch[i-start]
+        else:
+            cmd = leave if i-start >= 4+burn else Controls(pitch=leave.pitch, steer=leave.steer,
+                                                            yaw=leave.yaw, roll=leave.roll)
+        path.append(cmd)
+        car.set_controls(_inputs(cmd))
+        arena.step(8)
+        if start is None:
+            continue
+        m = car.get_state()
+        x, y, z = m.pos.as_tuple()
+        if i == start and (z >= 560 or m.is_on_ground or not m.has_jumped):
+            break
+        if i == start+2:
+            flipped = m.has_flipped and abs(x) > 3860
+            if not flipped:
+                break
+        if flipped and abs(x) > 3990 and any(m.wheels_with_contact):
+            bounced = True
+        if bounced and abs(x) > 3990 and z < 1750 and not m.has_jumped and m.has_flip_or_jump():
+            reset = True
+        if z > 1920 or (z >= 1750 and (not reset or any(m.wheels_with_contact))):
+            break
+        if reset and abs(x) < 3880 and z > 400 and not m.is_on_ground and not m.has_jumped and m.has_flip_or_jump():
+            vx, vy, vz = m.vel.as_tuple()
+            if abs(vx) > 200 and vx*x < 0:
+                return degrees(atan2(vy, hypot(vx, vz))), path
+    return None, path
+
+
+def _turtle(frame, params):
+    switch, pitch, yaw, roll, guide, bank = params
+    side = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
+    carry = Controls(throttle=1., boost=True, pitch=_axis(-pitch), yaw=_axis(side*yaw), roll=_axis(side*roll))
+    follow = Controls(throttle=1., boost=True, yaw=_axis(side*guide), roll=_axis(side*bank))
+    arena, car = _reset(frame)
+    # The practice launcher places in whole units. Undo normalisation
+    # roundoff before simulating the tiny roof contacts at the ramp.
+    vx, vy, _ = map(round, frame.me.vel)
+    m = rs.CarState(pos=rs.Vec(*map(round, frame.me.pos)), vel=rs.Vec(vx, vy, 0.),
+                    rot_mat=rs.Angle(yaw=atan2(vy, vx), roll=pi).as_rot_mat(), boost=frame.me.boost,
+                    is_on_ground=False, wheels_with_contact=(False,)*4,
+                    has_jumped=True, has_double_jumped=True)
+    car.set_state(m)
+    arena.ball.set_state(rs.BallState(pos=rs.Vec(*map(round, frame.ball)),
+                                      vel=rs.Vec(*map(round, frame.velocity))))
+    path = []
+    initial = abs(m.pos.x)
+    first = climbing = last = False
+    contact = -100
+    for i in range(23):
+        cmd = carry if abs(m.pos.x) < switch else follow
+        path.append(cmd)
+        car.set_controls(_inputs(cmd))
+        arena.step(8)
+        m = car.get_state()
+        x, y, z = m.pos.as_tuple()
+        angles = m.rot_mat.as_angle()
+        if abs(x) < 3750 and abs(angles.roll) < 1.95:
+            break
+        hit = m.ball_hit_info
+        touch = hit.is_valid and hit.tick_count_when_hit >= arena.tick_count-8
+        if touch:
+            contact = i
+        inverted = abs(angles.roll) > 2.25 or abs(angles.pitch) > .9
+        if inverted and touch and abs(x) < 3750:
+            first = True
+        if abs(x) <= 3750:
+            continue
+        if not first:
+            break
+        pos = arena.ball.get_state().pos.as_tuple()
+        if dist((x,y,z), pos) >= 255.:
+            break
+        if inverted and not any(m.wheels_with_contact) and abs(x)-initial > 200:
+            if m.vel.z > 100:
+                last |= climbing and touch and z > 155
+                climbing |= cmd.pitch >= 0
+            if last and abs(x) > 3800 and z > 355 and pos[2] > 410 and i-contact <= 5:
+                return y-pos[1], path
+    return None, path
+
+
+def _candidates(key, frame, variant, count):
+    from random import Random
+    rng = Random(5891+variant)
+    for i in range(count):
+        if key == "lix_jump":
+            # Keep boost off during the roll until the nose is facing
+            # infield. An early burn pushes the car along the wall.
+            yield (245, 0., 1., rng.uniform(.77, 1.), rng.uniform(.54, .68), 1.,
+                   rng.randrange(7, 13), rng.uniform(.32, .99),
+                   rng.uniform(-.2, .25), rng.uniform(.48, .92))
+        else:
+            yield (rng.uniform(3680, 3910), rng.uniform(.58, 1.), rng.uniform(-.38, .38),
+                   rng.uniform(-.38, .38), rng.uniform(-1., 1.), rng.uniform(-1., 1.))
+
+
+class Maneuver(list):
+    def __init__(self, inputs, params):
+        super().__init__(inputs)
+        self.params = tuple(params)
+
+
+def aim(key, frame, candidates):
+    preview = _lix if key == "lix_jump" else _turtle
+    best, path, solution = float("inf"), None, None
+
+    def evaluate(params):
+        nonlocal best, path, solution
+        error, commands = preview(frame, params)
+        if path is None:
+            path = Maneuver(commands, params)
+        if error is not None and abs(error) < best:
+            best, path, solution = abs(error), Maneuver(commands, params), params
+        return best < 1.4
+
+    for params in candidates:
+        if evaluate(params):
+            return path
+    if solution is not None:
+        axes = (4, 2, 3, 7) if key == "lix_jump" else (4, 5, 3, 2, 1)
+        for step in (.3, .1, .04, .015, .005, .002):
+            for axis in axes:
+                for delta in (step, -step):
+                    test = list(solution)
+                    test[axis] = min(1., max(-1., test[axis]+delta))
+                    if evaluate(test):
+                        return path
+    return path
+
+
+def demonstrate(skill, frame, variant):
+    return aim(skill, frame, _candidates(skill, frame, variant, 90))

@@ -78,6 +78,52 @@ def _chip_proposal(frame0, variant):
     return [follow] * 53
 
 
+def _meet_cross(frame, side, variant):
+    """Turn into a crossing pass, then tune lift and yaw for a clean redirected goal."""
+    d = frame.me.direction
+    heading = d*(pi/2 - .51*side)
+    best, choice = pi, None
+    for pitch in (0., -.12, .12, -.24, .24):
+        for trim in (0., .04, -.04, .08, -.08, .12, -.12, .16, -.16):
+            arena, car = academy_finishing._reset(frame)
+            state = car.get_state()
+            state.is_on_ground = False
+            state.wheels_with_contact = (False,)*4
+            state.has_jumped = True
+            state.air_time_since_jump = .25
+            car.set_state(state)
+            turn = neural_air.Approach(heading)
+            path = []
+            for i in range(16):
+                old = state.rot_mat.as_angle()
+                wx, wy, wz = state.ang_vel.as_tuple()
+                rate = wx*sin(old.yaw) - wy*cos(old.yaw)
+                yaw = remainder(heading+d*side*trim-old.yaw, tau)-.11*wz
+                tilt = pitch-old.pitch-.11*rate
+                cmd = (Controls(1., boost=True, jump=True) if i == variant % 2 else
+                       Controls(1., boost=True, yaw=max(-1., min(1., 6*yaw)),
+                                pitch=max(-1., min(1., 6*tilt))))
+                path.append(cmd)
+                car.set_controls(academy_finishing._inputs(cmd))
+                arena.step(8)
+                state = car.get_state()
+                if state.ball_hit_info.is_valid:
+                    break
+                turn.observe(i == 0, old.yaw, state.rot_mat.as_angle().yaw, cmd.yaw)
+            b = arena.ball.get_state()
+            if not turn.aligned or not state.ball_hit_info.is_valid or d*b.vel.y <= 850:
+                continue
+            error = abs(academy_finishing._error(b, d))
+            if error >= best:
+                continue
+            result = replace(frame, ball=b.pos.as_tuple(), velocity=b.vel.as_tuple(), spin=b.ang_vel.as_tuple())
+            if neural_air._on_target(result):
+                best, choice = error, path
+                if error < .025:
+                    return choice
+    return choice or path
+
+
 def _cross_proposal(frame, heading, variant):
     """Use the spare jump for lift on a high pass, preserving yaw for the redirect."""
     m = frame.me
@@ -149,6 +195,9 @@ def demonstration(name, frame0, rng, *, variant=0):
         return [Controls(throttle=1, jump=2 <= i < 4, boost=i >= 3,
                          pitch=1 if 2 <= i < 7 else -1 if i == 7 else 0) for i in range(40)]
     if name == "redirect":
+        side = 1 if frame0.ball[0] > 0 else -1
+        if side*cos(frame0.me.yaw) > 0:
+            return _meet_cross(frame0, side, variant)
         heading = frame0.me.direction * (pi / 2 + (.43 if frame0.ball[0] > 0 else -.43))
         if frame0.flip_available and (variant or frame0.ball[2] - frame0.me.pos[2] > 130):
             return _cross_proposal(frame0, heading, variant)
@@ -212,7 +261,10 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         raise ValueError("Invalid specialty drill")
     if skill == "chain_reset":
         first = neural_air.reset(sim, size, slot, "flip_reset", rng, level)
-        if level <= .2:
+        if academy:
+            from academy_resets import approach
+            approach(sim, slot, rng, level)
+        elif level <= .2:
             # Initially keep the ball above the car long enough for the
             # stall. Both resets still start with the wheels off target.
             car = sim._cars[slot].get_state()
@@ -231,6 +283,7 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
             sim._observe()
         drill = _Special(skill, slot)
         drill.flight = first
+        drill.track_reorientation = academy
         return drill
     sim._begin(False)
     d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
@@ -255,6 +308,21 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
             # with enough space to catch it and redirect the falling ball.
             x = (1 if x > 0 else -1) * (1110 + abs(x)*.18)
             y, cy = .5*y - 1450, cy - .5*y - 1450
+        elif academy:
+            # A low moving pass, timed so the grounded attacker can pop
+            # it on takeoff. Driving through a stationary-height roller
+            # often sends it beyond reach before the first airborne touch.
+            axis = pi/2 + u(-1., 1.)*(.12+.38*level)
+            pace = u(180, 400)
+            closing = u(470, 560)
+            eta = u(.22, .40)
+            gap = 150 + eta*(closing+45)
+            fall = u(-95., -15.)
+            z = max(95., u(133., 140.) - eta*(fall+325.*eta))
+            vz = fall + 650.*eta
+            cx, cy = x-gap*cos(axis), y-gap*sin(axis)
+            cvx, cvy = (pace+closing)*cos(axis), (pace+closing)*sin(axis)
+            yaw = d*axis + side*u(.033, .060+.036*level)
         elif rng.random() < .6 * (1 - level):
             # A slow, rising ball can be lifted on the first jump. An
             # approach at full pace tends to knock a rolling ball away.
@@ -262,7 +330,10 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
             z, vy, vz = u(124, 128), u(187, 195), u(100, 108)
         else:
             cvy += 360
-        vx = level * u(-240, 240)
+        if academy and skill == "ground_air":
+            vx, vy = pace*cos(axis), pace*sin(axis)
+        else:
+            vx = level * u(-240, 240)
         if skill == "chip_shoot":
             vx *= .3
             cx = x + vx*(y-cy)/1100. + shift*.08
@@ -274,6 +345,21 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         cx, cy, cz = shift, y - u(575, 720) - 260 * level, z + u(-120, -35) - 180 * level
         cvy, cvz = u(880, 1020), vz
         yaw += d * side * .43
+        if academy:
+            # Face the source of the pass. Pick a variable arrival time
+            # and allow for drag, powered flight and the lateral distance
+            # spent turning onto the intercept from either starting yaw.
+            yaw = d*(pi/2 - side*.51)
+            t = u(.56, .66) + .055*level
+            yaw_error = d*side*(1 if shift > 0 else -1)*(.162+.24*level)
+            x = cx + side*(.99*abs(vx)*t + 225*t*t + 26 - 220*yaw_error + u(-9, 9)) - .08*cx
+            cy = y - (cvy-vy)*t - 440*t*t - 115
+            cz = z - 292*t - u(1, 23)
+    elif academy and skill in _MUSTY:
+        from academy_musty import approach
+        wall = skill == "musty_wall"
+        x, y, z, vx, vy, vz, cx, cy, cz, cvy = approach(wall, level, side, u)
+        roll = side*d*pi/2 if wall else pi
     elif skill in _MUSTY:
         # A wall approach from only 305 units behind hits the ball before
         # the nose can turn down. Start with a full run-up and a target
@@ -318,7 +404,8 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
     grounded = skill in _GROUND or skill in _MUSTY
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz)))
     drill = _Special(skill, slot)
-    heading = yaw if skill == "musty_wall" else yaw + level * u(-.25, .25)
+    aligned = skill == "musty_wall" or (academy and skill in ("ground_air", "musty_ceiling"))
+    heading = yaw if aligned else yaw + level * u(-.25, .25)
     rotation = rs.Angle(yaw=heading, pitch=pitch, roll=roll).as_rot_mat()
     if skill == "chip_shoot":
         # Start approaching across the ball's line. Accelerating straight
@@ -408,6 +495,9 @@ class _Special:
         self.jumped = self.follow = self.lifted = False
         self.paid = 0.
         self.count = 0
+        self.track_reorientation = False
+        self.rebound_up = None
+        self.return_turn = 0.
 
     def _credit(self, value, ok=False):
         delta = max(0., value - self.paid)
@@ -622,12 +712,30 @@ class _Special:
         if self.count and self.dodge is None:
             if after.me.grounded or after.me.pos[2] < 160:
                 return self._end()
+            if self.track_reorientation:
+                # The first wheel impulse tips the car away from the ball.
+                # A controlled recovery starts before spending the dodge.
+                # Count only active rotation from the peak, never repeated
+                # rocking or the impact itself, toward the same .18 limit.
+                old = cos(before.me.roll)*cos(before.me.pitch)
+                new = cos(after.me.roll)*cos(after.me.pitch)
+                if self.rebound_up is None or old > self.rebound_up:
+                    self.rebound_up, self.return_turn = old, 0.
+                if not after.touched and (command.pitch or command.roll):
+                    self.return_turn += max(0., old-new)
+                self.return_turn = min(self.return_turn, max(0., self.rebound_up-new))
             if (command.jump and before.flip_available and after.flip_available is False
                     and sim._cars[self.slot].get_state().has_flipped):
                 self.dodge = after.time
                 self.flight = neural_air._Flight(self.slot, "flip_reset")
+                if self.track_reorientation:
+                    self.flight.initial_up = self.rebound_up
+                    self.flight.inverted = self.return_turn
                 return self._credit(.62)
             return 0., False
+        if (self.count and self.track_reorientation and after.touched
+                and not self.flight.separated and self.flight.contact < 0):
+            return self._end()
         reward, ok = self.flight.step(sim, before, after, command, done)
         if ok:
             self.count += 1

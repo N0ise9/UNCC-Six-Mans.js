@@ -182,6 +182,10 @@ def observe(check, skill, task, before, after, command, success):
         check("Brake to below 120 uu/s upfield before the opponent touches",
               task.retreated if task.cue is not None else None,
               "Brake with throttle below −0.25 or the handbrake and slow down before the attacker hits.")
+        if task.read_touch:
+            check("Hold off, then drive at the loose ball after the attacker hits it toward you above 600 uu/s",
+                  task.reengaged if task.retreated else None,
+                  "Stay grounded and hold back until the heavy touch. Then accelerate to intercept it.")
         check("Wait over 0.13 s after the attacker’s touch for a ball coming at over 600 uu/s",
               task.other is not None and task.other < after.time - .13 and before.velocity[1] * d < -600
               if task.retreated and after.touched else None, "The challenge came too early or the incoming ball was too slow.")

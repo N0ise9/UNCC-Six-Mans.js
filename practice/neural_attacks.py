@@ -119,6 +119,15 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         dx, dy = -side * 1180, 0.
         x, y, z = side * 495, 4960 - 110 * level, 470 + 165 * level
         vx, vz = -side * (250 + 150 * level), 105
+        if academy:
+            # The faster pass needs a wider origin. Otherwise it has
+            # already crossed center and is dropping out of the strike
+            # window by the time the car gets across the post.
+            x += side * (205 * level + u(-18, 18))
+            vx += side * u(-10, 10)
+            y += u(-9, 9)
+            height = u(-55, 55)
+            cz, z = cz + height, z + height + u(-8, 8)
     elif skill == "hook_shot":
         # Approach from the outside of a rolling ball and cut across its path.
         cx, cy = x + side * (345 + 200 * level), y - 890 - 310 * level
@@ -128,6 +137,10 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
     elif skill == "ceiling_shot":
         cx, cy, cz, roll = x, y - 1840 - 415 * level, 2031, pi
         dy, z, vz = 1130, 1500 + 170 * level, 385
+        if academy:
+            # The car falls without jumping. Start over the crossing
+            # lane, with a lateral error to correct during the drop.
+            cx += vx*(1.45+.35*level) + u(-1., 1.)*(9.+23.*level)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz)))
     sim._cars[slot].set_state(rs.CarState(
         pos=rs.Vec(cx, d * cy, cz), vel=rs.Vec(dx, d * dy, dz),
@@ -257,6 +270,59 @@ def _double_jump(frame, variant):
             break
         steer = target
     return result
+
+
+def _dish_preview(frame, path, limit):
+    d = frame.me.direction
+    field, car = academy_finishing._reset(frame)
+    before = field.blue_score if d > 0 else field.orange_score
+    for cmd in path:
+        car.set_controls(academy_finishing._inputs(cmd))
+        field.step(8)
+        c = car.get_state()
+        if c.ball_hit_info.is_valid:
+            break
+    if not c.ball_hit_info.is_valid or not c.has_flipped or abs(c.pos.x) >= 1130:
+        return None
+    ball = field.ball.get_state()
+    error = abs(academy_finishing._error(ball, d))
+    if ball.vel.y*d < 220 or error >= limit:
+        return None
+    # Require a clean score in the preview, just as the actual arena
+    # will require on the subsequent attempt.
+    car.set_controls(rs.CarControls(throttle=1.))
+    field.step(130)
+    if ((field.blue_score if d > 0 else field.orange_score) > before and
+            car.get_state().ball_hit_info.tick_count_when_hit == c.ball_hit_info.tick_count_when_hit):
+        return error
+    return None
+
+
+def dish(frame, variant):
+    """Predict the crossing, then aim the jump off the back wall and the dodge independently."""
+    m, d = frame.me, frame.me.direction
+    side = 1 if m.pos[0] > 0 else -1
+    closing = side*(frame.velocity[0]-m.vel[0])
+    arrival = round(15*(side*(m.pos[0]-frame.ball[0])-100)/max(100., closing+75))
+    arrival = min(19, max(6, arrival))
+    best, limit = None, pi
+    # A pitch adjustment during the flight changes where the car points
+    # off the wall. Dodge yaw moves the striking corner vertically.
+    for shift in (0, -1, 1, -2, 2):
+        dodge = arrival + shift
+        for jump in (variant % 2, 1-variant % 2):
+            for k in (0, -2, -4, -6, 2, 4, -1, -3, -5, -7, 1, 3):
+                for corner in (0., .8, -.8):
+                    path = [Controls(1., jump=i in (jump, dodge),
+                                     pitch=-1. if i == dodge else k/40 if jump < i < dodge-1 else 0.,
+                                     yaw=side*d*corner if i == dodge else 0.)
+                            for i in range(dodge+6)]
+                    error = _dish_preview(frame, path, limit)
+                    if error is not None:
+                        best, limit = path + [Controls(1.)]*17, error
+                        if error < .034:
+                            return best
+    return best or path
 
 
 def demonstration(name, frame0, rng, *, variant=0):

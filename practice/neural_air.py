@@ -109,15 +109,15 @@ def line_up(frame, heading, controls):
             for i, control in enumerate(controls)]
 
 
-def _run_up(state, *, ball=False):
-    """Start four decisions earlier in flight so there is time to steer."""
-    t = 4 / 15
+def _run_up(state, *, ball=False, ticks=4):
+    """Rewind a coast in flight so there is time to steer."""
+    t = ticks / 15
     x, y, z = state.pos.as_tuple()
     vx, vy, vz = state.vel.as_tuple()
     # Undo the free-flight gravity steps. The ball also has drag.
     if ball:
         k = .97 ** (1 / 120)
-        decay = k ** 32
+        decay = k ** (8*ticks)
         terminal = -650 / (120 * (1 - k))
         scale = k * (1 - decay) / ((1 - k) * 120)
         vx, vy, vz = vx / decay, vy / decay, (vz - terminal) / decay + terminal
@@ -130,7 +130,7 @@ def _run_up(state, *, ball=False):
     state.pos = rs.Vec(x - vx * scale, y - vy * scale, z)
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, academy=False):
     """Start out of contact, already in flight, with both jumps spent."""
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
@@ -145,6 +145,9 @@ def reset(sim, size, slot, skill, rng, level):
     yaw = d * pi / 2 + u(-1, 1) * (.06 + .4 * level)
     side = 1 if yaw > d * pi / 2 else -1
     roll = u(-.45, .45) * level
+    runway = 4
+    angle = .162 + .26 * level
+    carry = academy and skill == "air_dribble"
     if skill == "backboard":
         # Leave enough run-up for an actual read, flight above the return
         # and a downward strike that clears the bar as a whole ball.
@@ -166,6 +169,44 @@ def reset(sim, size, slot, skill, rng, level):
         shift *= .48
         roll = pi + rng.choice((-1, 1)) * (u(.95, 1.16) + u(.85, 1.9) * level)
         pitch = u(-1, 1) * (.06 + .45 * level)
+    elif carry:
+        # Enter a moving dribble lane with a real closing speed. A
+        # cross-field chase can leave no room for three controlled hits
+        # before falling below the ball. Bank off the lane until corrected.
+        axis = pi/2 + u(-1., 1.)*(.12 + .38*level)
+        y, z = u(-1450, -450), u(650, 1120)
+        pace, vz = u(650, 860), u(260, 520)
+        chase, climb = pace + u(350, 450), vz + u(12, 54)
+        span, rise, pitch = u(340, 440), u(89, 116), u(.22, .36)
+        vx, vy = pace*cos(axis), pace*sin(axis)
+        shift, gap = -span*cos(axis), span*sin(axis)
+        speed, roll = chase*sin(axis), 0.
+        angle = u(.164, .21 + .20*level)
+    elif academy and skill in _TOUCHES:
+        # Vary the approach to a moving ball in the shooting lane. An
+        # arbitrary long aerial at high difficulty often touched the floor
+        # before there was time for the additional hits and board return.
+        # Faster setups need more room before the opponent's backboard.
+        x = u(-1, 1) * (300 + 180*level)
+        vx = shift = roll = 0.
+        double, triple = skill == "double_touch", skill == "triple_touch"
+        # A double starts with a steeper climb. Keep the extra approach
+        # ticks short enough to start safely above the floor.
+        runway = rng.randint(6, 8 + round((1 if double else 7)*level))
+        angle = u(.17, .31 + .27*level)
+        if double:
+            # One direct setup instead of a carry. Meet the feed from
+            # below with enough headroom to fly over the rebound.
+            change = u(-75, 115)
+            y, z = u(3075, 3125) - 1.4*change, u(804, 837)
+            gap, rise, pitch = 365, 105, .02
+            vy, vz, speed, climb = 640 + change, 350, 1160 + change, 590
+        else:
+            change = u(-48, 10) if triple else u(35, 70)
+            y = (2800 - 1.65*change if triple else 2030 - 2.25*change) + u(-60, -20)
+            z = u(922, 967) if triple else u(1090, 1150)
+            gap, rise, pitch = 246, 93, .31 if triple else .273
+            vy, vz, speed, climb = 815 + change, 230, 1236 + change, 261
     elif rng.random() < .6 * (1 - level):
         # Practise boost timing before adding a lateral correction. Start
         # farther from the board for each extra touch. The same separation,
@@ -190,32 +231,32 @@ def reset(sim, size, slot, skill, rng, level):
             else:
                 y, z, pitch = u(-800, 550), u(620, 1100), .265
     else:
-        carry = skill == "air_dribble"
-        y = u(-500, 500) if carry else u(2100, 2550) - 540 * (_TOUCHES[skill] - 2)
-        z = (u(550, 820) if carry else u(740, 940)) + 250 * level
+        dribble = skill == "air_dribble"
+        y = u(-500, 500) if dribble else u(2100, 2550) - 540 * (_TOUCHES[skill] - 2)
+        z = (u(550, 820) if dribble else u(740, 940)) + 250 * level
         vy, vz = u(510, 770), u(260, 430)
         gap, rise = u(235, 270) + 310 * level, u(104, 129) + 145 * level
-        speed = vy + (u(265, 370) if carry else u(430, 650))
+        speed = vy + (u(265, 370) if dribble else u(430, 650))
         climb, pitch = vz + 90, u(.34, .62)
     ball = rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz))
     car = rs.CarState(
         pos=rs.Vec(x + shift, d * (y - gap), z - rise),
-        vel=rs.Vec(vx * (1 - level), d * speed, climb),
+        vel=rs.Vec(chase*cos(axis) if carry else vx * (1 - level), d * speed, climb),
         rot_mat=rs.Angle(yaw=yaw, pitch=pitch, roll=roll).as_rot_mat(),
         boost=u(90 - level * 38, 100), is_on_ground=False, wheels_with_contact=(False,) * 4,
         has_jumped=True, has_double_jumped=True)
     drill = _Flight(slot, skill)
     if skill != "flip_reset":
-        if skill != "backboard":
-            _run_up(car)
-            _run_up(ball, ball=True)
+        if skill != "backboard" and not carry:
+            _run_up(car, ticks=runway)
+            _run_up(ball, ball=True, ticks=runway)
         # Board reads align to the pass in motion, even at full difficulty
         # when the airborne car starts with no sideways velocity.
         lateral = vx if skill == "backboard" else vx * (1 - level)
-        heading = atan2(d * speed, lateral - shift)
+        heading = d*axis if carry else atan2(d * speed, lateral - shift)
         drill.approach = Approach(heading)
         facing = rs.Angle(yaw=heading, pitch=pitch, roll=roll).as_rot_mat()
-        car.rot_mat = off_axis(facing, side * (.162 + .26 * level))
+        car.rot_mat = off_axis(facing, side * angle)
     sim._arena.ball.set_state(ball)
     sim._cars[slot].set_state(car)
     allies, rivals = iter((-1, 1)), iter((0, -1, 1))
@@ -235,6 +276,11 @@ def reset(sim, size, slot, skill, rng, level):
 def _chain_approach(name, frame, variant):
     """Turn toward the projected ball lane, check spin and time the pursuit."""
     me = frame.me
+    if name in _TOUCHES and abs(me.pos[0] - frame.ball[0]) < .01:
+        from academy_chain import chase
+        proposal = chase(name, frame, variant)
+        if proposal:
+            return proposal
     # Project lateral separation six decisions ahead. Aim to close the
     # remaining offset over the next second, turning about the car's up axis.
     drift = frame.ball[0] - me.pos[0] + (frame.velocity[0] - me.vel[0]) * .4
@@ -277,11 +323,12 @@ def _chain_approach(name, frame, variant):
     return plan
 
 
-def _carry_approach(frame):
+def _carry_approach(frame, heading=None):
     """Align to the drifting intercept line, then check the spin before contact."""
     me = frame.me
     cross = frame.ball[0] - me.pos[0] + .26 * (frame.velocity[0] - me.vel[0])
-    heading = atan2(me.vel[1], me.vel[0] + cross)
+    if heading is None:
+        heading = atan2(me.vel[1], me.vel[0] + cross)
     rotation = rs.Angle(yaw=me.yaw, pitch=me.pitch, roll=me.roll).as_rot_mat()
 
     def lateral(axis):
