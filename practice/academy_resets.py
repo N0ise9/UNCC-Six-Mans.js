@@ -1,4 +1,4 @@
-"""Practice two separate wheel resets with a real airborne stall between them."""
+"""Practice wheel resets, including a second reset after an airborne stall."""
 from math import cos, dist, hypot, pi, remainder, sin, tau
 
 import numpy as np
@@ -7,6 +7,7 @@ import RocketSim as rs
 from academy_finishing import _inputs, _reset
 from academy_metrics import _wheel_angle
 from arena import Controls, Frame
+from neural_air import controlled_exit, wheel_aim
 from simulation import _observe
 
 
@@ -47,8 +48,39 @@ def demonstrate(frame, variant):
                        for wait in times for roll in (-.14, -.08)))
 
 
-def _forecast(frame, path):
-    """Estimate wheel alignment at both native contacts on an isolated field."""
+def single(frame, variant):
+    """Correct pitch and bank against the projected first wheel contact."""
+    def plan(pitch, bank):
+        def drive(f):
+            if f.flip_available and hypot(*f.me.angular) >= 3.6:
+                # A moving pass can transfer spin on every axis. Counter the
+                # wheel impulse in the car's own frame without using the flip.
+                m = f.me
+                axes = rs.Angle(yaw=m.yaw, pitch=m.pitch, roll=m.roll).as_rot_mat()
+                def rate(axis):
+                    return sum(a*b for a, b in zip(m.angular, axis.as_tuple()))
+                return Controls(roll=_axis(.3*rate(axes.forward)), pitch=_axis(.5*rate(axes.right)),
+                                yaw=_axis(-.55*rate(axes.up)))
+            cmd = wheel_aim(f, trim=pitch, bank_trim=bank)
+            return Controls(roll=_axis(cmd.roll), pitch=_axis(cmd.pitch), yaw=_axis(cmd.yaw))
+        return [drive]*22
+
+    trims = (-.06, 0., -.12)
+    pitch, bank = trims[variant % 3], 0.
+    best = _forecast(frame, plan(pitch, bank), single=True)
+    for step in (.08, .04, .02, .01):
+        for dp, db in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            if best < 1.5:
+                return plan(pitch, bank)
+            trial = pitch+dp*step, bank+db*step
+            error = _forecast(frame, plan(*trial), single=True)
+            if error < best:
+                best, (pitch, bank) = error, trial
+    return plan(pitch, bank)
+
+
+def _forecast(frame, path, *, single=False):
+    """Estimate wheel alignment at native contacts on an isolated field."""
     arena, car = _reset(frame)
     state = car.get_state()
     state.is_on_ground = False
@@ -73,6 +105,7 @@ def _forecast(frame, path):
                         return 180.
                     error = max(error, _wheel_angle(_observe(car, state), b.pos.as_tuple()))
                     hits += 1
+                    acquired = i
                     if tick < 7:
                         arena.step(7-tick)
                     break
@@ -80,6 +113,12 @@ def _forecast(frame, path):
         else:
             arena.step(8)
         state = car.get_state()
+        if single and hits:
+            if (state.got_flip_reset() and not state.is_on_ground
+                    and controlled_exit(_observe(car, state), cmd)):
+                return error
+            if i >= acquired+2:
+                break
         if cmd.jump:
             spent = state.has_flipped and not state.has_flip_or_jump()
             if not spent:
@@ -88,7 +127,7 @@ def _forecast(frame, path):
             if state.got_flip_reset() and hypot(*state.ang_vel.as_tuple()) < 3.6:
                 return error
             break
-        if i > 9 and not hits:
+        if not single and i > 9 and not hits:
             break
     return 180.
 

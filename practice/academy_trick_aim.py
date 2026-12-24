@@ -65,7 +65,9 @@ class TrickAim(nn.Module):
 
 def _candidates(key, frame, bank):
     order = np.argsort(np.sum((bank[:, :8]-_features(frame))**2, axis=1))
-    stop = 18 if key == "lix_jump" else 14
+    # A turtle launch can include a timed correction on the wall. Earlier
+    # banks have zero padding here, which leaves the original inputs intact.
+    stop = 18 if key == "lix_jump" else 17
     for i in order[:80]:
         yield tuple(bank[i, 8:stop])
     for i in order[:20]:

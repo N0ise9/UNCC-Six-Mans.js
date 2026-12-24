@@ -11,8 +11,11 @@ from academy_kickoff import kickoff_action
 import academy_outlet
 import academy_passing
 import academy_flight
+import academy_flick
 import academy_pinch
 import academy_pressure
+import academy_intercept
+import academy_entry
 import academy_carry
 import academy_musty
 import academy_wall_defense
@@ -24,7 +27,6 @@ import academy_strike
 from arena import Controls
 from controller import Controller, _recover as precise_recover
 import neural_drills
-import neural_entries
 import neural_tactics
 from neural_examples import PROPOSALS
 from neural_features import CHANNELS, INPUTS, WIDTH, History, commands, pass_role
@@ -116,7 +118,9 @@ class _Proposal:
         self.skill, self.initial, self.passing = skill, initial, passing
         self.variant = variant
         self.driver = Controller()
-        if skill in ("ground", "direction", "placement"):
+        if passing:
+            self.release_line = academy_passing.joint_release(initial, passing.drill.receiver_id, variant)
+        elif skill in ("ground", "direction", "placement"):
             side = 0
             if skill != "ground":
                 keeper = min((c for c in initial.others if c.team != initial.me.team), key=lambda c: abs(c.pos[0]))
@@ -128,6 +132,8 @@ class _Proposal:
             self.cleared = False
         elif skill in academy_pressure.PRESSURE:
             self.plan = academy_pressure.demonstrate(skill, initial, variant)
+        elif skill == "demo":
+            self.plan = academy_intercept.demonstrate(initial, variant)
         elif skill in academy_pinch.SKILLS:
             self.plan = academy_pinch.demonstrate(skill, initial, variant)
         elif skill in academy_trick.TRICKS:
@@ -138,6 +144,8 @@ class _Proposal:
             self.plan = academy_musty.demonstrate(skill, initial, variant)
         elif skill in ("squishy_save", "backboard_clear"):
             self.plan = academy_wall_defense.plan(skill, initial, variant)
+        elif skill == "flip_reset":
+            self.plan = academy_resets.single(initial, variant)
         elif skill == "chain_reset":
             self.plan = academy_resets.demonstrate(initial, variant)
         elif skill == "pogo":
@@ -148,6 +156,10 @@ class _Proposal:
             self.plan = academy_ceiling.plan(initial, variant)
         elif skill in academy_flight.FLIGHTS:
             self.plan = academy_flight.demonstrate(skill, initial, variant)
+        elif skill in academy_flick.FLICKS:
+            self.plan = academy_flick.demonstrate(skill, initial, variant)
+        elif skill in PROPOSALS:
+            self.entry = academy_entry.approach(skill, initial, variant)
         elif skill == "pass_play":
             self.pass_line = academy_passing.demonstrate(initial, variant)
             self.release = None
@@ -173,7 +185,8 @@ class _Proposal:
         if self.passing:
             if slot not in (0, self.passing.drill.outlet):
                 return self.driver.drive(frame, "cover")
-            return neural_tactics.joint_controls(self.passing, slot, tick, frame, self.variant)
+            return neural_tactics.joint_controls(self.passing, slot, tick, frame, self.variant,
+                                                 release_line=self.release_line)
         if self.skill in ("ground", "direction", "placement"):
             if frame.velocity[1]*frame.me.direction > 600:
                 return Controls()
@@ -196,19 +209,7 @@ class _Proposal:
             command = self.plan[tick]
             return command(frame) if callable(command) else command
         if self.skill in PROPOSALS:
-            if self.variant:
-                # Try a different takeoff time or lead distance. This affects
-                # the proposed input only, never the physical ball or clock.
-                shift = (-1, 1, -2)[(self.variant-1) % 3]
-                if self.skill == "aerial":
-                    tick = max(0, tick + shift)
-                    frame = replace(frame, time=tick/15)
-                else:
-                    frame = replace(frame, ball=tuple(x + v*shift/15
-                                                      for x, v in zip(frame.ball, frame.velocity)))
-            if self.initial.ball[2] < 260:  # Full floor approach before the climb or launch.
-                return neural_entries.pilot(self.skill, frame, tick)
-            return PROPOSALS[self.skill](frame)
+            return self.entry(tick, frame)
         if self.skill == "kickoff":
             return kickoff_action(frame, self.initial, tick, self.variant)
         if self.skill == "recovery":

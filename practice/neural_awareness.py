@@ -26,8 +26,8 @@ def demonstration(name, frame0, rng, *, variant=0):
             return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0., boost=True)
         return [intercept] * 26
     if name == "avoid_demo":
-        # Time the jump from the pursuer's closing speed, then steer back
-        # into the play after landing. A fixed countdown cannot read the rush.
+        # A short hop clears a ground demo without hanging in the air while
+        # another car takes the ball. Start the return turn as the rival passes.
         pursuer = min((c for c in frame0.others if c.team != me.team),
                       key=lambda c: dist(c.pos, me.pos))
         def evade(frame):
@@ -35,12 +35,15 @@ def demonstration(name, frame0, rng, *, variant=0):
             rival = next(c for c in frame.others if c.id == pursuer.id)
             gap = (car.pos[1] - rival.pos[1]) * d
             closing = (rival.vel[1] - car.vel[1]) * d
-            if gap > 0 or not car.grounded:
-                leap = 0 < gap < closing * .38
-                return Controls(float(leap or gap <= 0), jump=leap)
-            turn = _aim(car, frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1])
-            turn -= (.15, .025, .065)[option] * car.angular[2]
-            return Controls(1., steer=1. if turn > .05 else -1. if turn < -.05 else 0.)
+            if gap > 0:
+                leap = gap < closing * (.38, .34, .42)[option]
+                return Controls(float(leap), jump=leap and car.grounded)
+            error = _aim(car, frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1])
+            if not car.grounded:
+                yaw = ((.55, .67, .45)[option]*error - .20*car.angular[2])/.30
+                return Controls(1., yaw=max(-1., min(1., yaw)))
+            steer = (error - .035*car.angular[2])/.15
+            return Controls(1., steer=max(-1., min(1., steer)))
         return [evade] * 52
     if name == "fake":
         # An offset approach must sell a credible shot. Brake at closing
@@ -412,6 +415,12 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         ally = i % 2 == slot % 2
         cx = next(lanes[i % 2]) * rng.uniform(1950, 2650)
         cy = d * (-1 if ally else 1) * rng.uniform(3750, 4100)
+        if academy and skill == "avoid_demo" and not ally and cx*side > 0:
+            # On the ball side a second attacker could clear the ball
+            # before even the shortest hop landed. Start that car on a
+            # wide chase from behind. Keep the actual pursuer unchanged.
+            cx = side * rng.uniform(2900, 3250)
+            cy = -d * rng.uniform(1650, 2200)
         car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 300 + 540 * level, 55))
     sim._observe()
     return drill

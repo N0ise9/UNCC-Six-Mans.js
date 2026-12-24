@@ -28,7 +28,7 @@ def pass_controls(drill, sender, tick, launch, frame):
     return Controls(float(drill.first is not None and tick >= launch))
 
 
-def joint_controls(passing, slot, tick, frame, variant=0):
+def joint_controls(passing, slot, tick, frame, variant=0, *, release_line=None):
     """Line up a rolling release, then cushion its descent on the receiver's roof."""
     me = frame.me
     x, y, z = frame.ball
@@ -54,6 +54,9 @@ def joint_controls(passing, slot, tick, frame, variant=0):
         outlet = next((c for c in frame.others if c.id == passing.drill.receiver_id and not c.demolished), None)
         if outlet is None:
             return Controls()
+        if release_line is not None:
+            limit, steer = release_line
+            return Controls(float(speed < limit), steer)
         gap = max(0., hypot(x - me.pos[0], y - me.pos[1]) - 140.)
         eta = gap / max(400., speed - hypot(vx, vy))
         px, py = x + vx * eta, y + vy * eta
@@ -67,8 +70,20 @@ def joint_controls(passing, slot, tick, frame, variant=0):
     along = c*vx + s*vy
     direction = 1 if along > 0 else -1
     if passing.receiver is not None:
-        target = abs(along) + 1.25 * me.direction * (y - me.pos[1])
-        return Controls(float(direction if speed < target else 0))
+        # Track the ball's velocity and brake when it drops behind the car.
+        # Coasting after reception can leave the ball rolling away untouched.
+        tx = vx + 3.*(x-me.pos[0])
+        ty = vy + 3.*(y-me.pos[1]-40.*me.direction)
+        target = c*tx+s*ty
+        turn = atan2(direction*(c*ty-s*tx), max(450., direction*target)) - .072*me.angular[2]
+        throttle = (target-c*me.vel[0]-s*me.vel[1])/150.
+        return Controls(max(-1., min(1., throttle)), direction*max(-1., min(1., turn/.16)))
+    # A short pass can arrive before its descending height crossing. Move
+    # with the pass instead of steering in place until the last frame.
+    eta = ((me.pos[0]-x)*vx + (me.pos[1]-y)*vy) / max(1., vx*vx+vy*vy)
+    if eta <= (.29, .35)[variant % 3]:
+        turn = atan2(direction*(c*vy-s*vx), abs(along)) - .07*me.angular[2]
+        return Controls(float(direction), direction*max(-1., min(1., turn/.15)))
     # Solve z + vz*t - 325*t^2 = height for the descending crossing. Leave
     # room to accelerate onto the pass rather than waiting underneath it.
     time = max(.04, (vz + max(0., vz*vz + 1300*(z - height))**.5) / 650)
@@ -114,8 +129,14 @@ def demonstration(name, frame0, rng, *, variant=0):
         x, y = frame.ball[:2]
         steer = 0.
         if name == "boost_steal":
-            pad = (3072, 3066, 3078)[option]
-            steer = _steer(me, pad if me.pos[0] > 0 else -pad, d * 4096)
+            # A minimum burst beats the faster rival to the corner. Ease out
+            # of the turn continuously to cross the actual centre of the pad.
+            dx = (3072 if me.pos[0] > 0 else -3072) - me.pos[0]
+            dy = d * 4096 - me.pos[1]
+            c, s = cos(me.yaw), sin(me.yaw)
+            error = atan2(c*dy - s*dx, c*dx + s*dy)
+            steer = (error - .06*me.angular[2])/.15
+            return Controls(1., max(-1., min(1., steer)), boost=tick < (2, 3, 0)[option])
         elif name == "small_pads":
             # Join the line from either side. A full-lock pulse followed by
             # a dead zone can hit the pad while missing its centre by 20 uu.
@@ -533,7 +554,7 @@ class Drill:
         return self.progress - previous, self.success
 
 
-def _team_start(sim, drill, rng):
+def _team_start(sim, drill, rng, *, academy=False):
     """A pass, a moving outlet and (in standard) a third player covering."""
     u, level = rng.uniform, drill.level
     slot, size = drill.slot, drill.size
@@ -581,6 +602,20 @@ def _team_start(sim, drill, rng):
         heading = atan2(y + .55 * lead * dy - ry, x + .55 * lead * dx - rx)
         heading += pi if approach == "turn" else 0.
         pace = u(820, 1310) + 230 * level
+    if academy and drill.pressured:
+        # A crossing defender could hit the ball before the sender had
+        # time to turn. Allow one decision each to turn and release while
+        # keeping the defender on the same line at the same speed.
+        distance = hypot(rx-x, ry-y)
+        closing = max(0., ((x-rx)*cos(heading) + (y-ry)*sin(heading))*pace/distance)
+        cap = rs.RLConst.CAR_MAX_SPEED
+        release = (gap-140.) / (1020.-speed) + 2./15.
+        cost = (cap-closing)**2 / (2.*1200.)
+        minimum = cap*release - cost + 150.
+        if distance < minimum:
+            wall = 3700. if rx > x else -3700.
+            scale = min(minimum/distance, (wall-x)/(rx-x))
+            rx, ry = x + (rx-x)*scale, y + (ry-y)*scale
     sim._cars[drill.rival].set_state(_car(rx, ry, 17, heading, pace, u(18, 74)))
     other = 0
     for i, car in enumerate(sim._cars):
@@ -635,7 +670,7 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
     sim._begin(False)
     drill = Drill(slot, skill, level, size)
     if joint:
-        _team_start(sim, drill, rng)
+        _team_start(sim, drill, rng, academy=academy)
         drill.receiver_id = sim.frame(drill.outlet).me.id
         return drill
     d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))

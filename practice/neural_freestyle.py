@@ -61,6 +61,17 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
                        1700 + u(-90, 90) * spread, 100, roll=pi)
         ball = (x, d * (y + 1160 + u(-90, 90) * spread), u(1804, 1806) + u(-85, 65) * spread)
         motion = (0, d * (220 + u(-80, 80) * spread), 0)
+    elif skill == "shuffle" and academy:
+        # Enter the rounded seam with enough upward momentum to reach
+        # both wheel transfers. Start a faster lateral run farther infield
+        # so it reaches the same part of the curve about 0.1 s later.
+        vx = 745 + u(-35, 35)*level
+        cx = 3840 - .1*(vx-710) + u(-3, 3)*level
+        learner = _car(side*cx, d*y, 1982 + u(-1, 1)*level,
+                       d*pi/2 + side*d*(.14 + u(-.015, .015)*level), 0, 100,
+                       pitch=.226 + u(-.007, .007)*level,
+                       roll=pi + side*d*(.27 + u(-.015, .015)*level), airborne=True)
+        learner.vel = rs.Vec(side*vx, d*(1320 + u(-35, 35)*level), 326 + u(-10, 10)*level)
     elif skill == "shuffle":
         # Carry momentum through the curved ceiling transition. A flat
         # upside-down spawn falls away before the second weight transfer.
@@ -126,7 +137,15 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         # on both teams. The student has to countersteer to hold the edge.
         learner = _car(x, d * y, 31 + 9 * level, yaw, 1120, 100,
                        roll=side * (.4 + .24 * level), airborne=True)
-        learner.vel = rs.Vec(-side * d * (610 - 270 * level), d * 1080, -24 - 21 * level)
+        if academy:
+            # Sample slip in the car's frame. An independent world-axis
+            # velocity can cancel the skid when the entry yaw changes.
+            pace = 1080 + u(-70, 70)*level
+            slip = side*(610 - u(30, 125)*level)
+            learner.vel = rs.Vec(pace*cos(yaw) - slip*sin(yaw), pace*sin(yaw) + slip*cos(yaw),
+                                 -24 - 21*level)
+        else:
+            learner.vel = rs.Vec(-side * d * (610 - 270 * level), d * 1080, -24 - 21 * level)
     elif skill == "stall":
         learner = _car(x, d * y, 960, yaw, 700, 80, airborne=True, roll=side * level)
         learner.has_double_jumped = False
@@ -247,8 +266,11 @@ def demonstration(name, frame0, rng, *, variant=0):
         return path
     if name == "two_wheel_drift":
         lean = 1 if frame0.me.roll > 0 else -1
-        return ([Controls(throttle=1, roll=lean, steer=-lean, yaw=-lean)] * (6+shift)
-                + [Controls(throttle=1, roll=-lean, steer=lean, yaw=lean)] * 10)
+        # Hold the edge for six decisions (0.4 s). Full opposite lock
+        # then starts a new skid instead of aligning the exit with travel.
+        trim = lean * (.125, .2, .3)[variant]
+        return ([Controls(throttle=1, roll=lean, steer=-lean, yaw=-lean)] * 6
+                + [Controls(throttle=1, roll=-lean, steer=trim, yaw=trim)] * 10)
     if name == "turtle":
         def follow_ramp(frame):
             return Controls(throttle=1, boost=True, pitch=-int(abs(frame.me.pos[0]) < 3750+80*shift))
@@ -337,11 +359,13 @@ class _Trick:
             if z < 1950 or command.jump or command.boost:
                 self.closed = True
                 return 0., False
-            if abs(command.roll) > .5:
-                self.guided |= self.dash * command.roll < 0
-                self.dash = command.roll
             if (0 < count < 4 and abs(me.roll) > 2.45 and command.throttle > 0
-                    and abs(command.roll) > .5 and command.steer * command.roll < 0):
+                    and abs(command.roll) > .5 and abs(command.steer) > .1 and command.steer * command.roll < 0):
+                # Count reversals under partial wheel load. A roll tap
+                # before contact cannot demonstrate a controlled shuffle.
+                self.turn += int(self.dash * command.roll < 0)
+                self.guided = self.turn >= 2
+                self.dash = command.roll
                 side = (wheels[0] + wheels[2]) - (wheels[1] + wheels[3])
                 if side:
                     if self.last_side * side < 0:
@@ -362,12 +386,13 @@ class _Trick:
                 return 0., False
             if not self.guided:
                 drifting = (edge and .16 < abs(me.roll) < 1.3 and slip > 180
-                            and hypot(*me.vel[:2]) > 600 and command.steer * me.roll < 0)
+                            and hypot(*me.vel[:2]) > 600 and abs(command.steer) > .1 and command.steer * me.roll < 0)
                 self.duration = self.duration + dt if drifting else 0.
                 self.guided = self.duration >= .39
             else:
                 # Countersteer out of the slide and drive away under control.
-                self.rolled |= command.steer * self.start.me.roll > 0 and abs(me.roll) < abs(old.roll)
+                self.rolled |= (abs(command.steer) > .1 and command.steer * self.start.me.roll > 0
+                                and abs(me.roll) < abs(old.roll))
             return self._pay(.7 * self.duration, self.guided and self.rolled and count == 4
                              and abs(me.roll) < .15 and slip < 180 and hypot(*me.vel[:2]) > 730)
         if name == "turtle":

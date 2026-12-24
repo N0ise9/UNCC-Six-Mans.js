@@ -150,9 +150,9 @@ def observe(check, skill, task, before, after, command, success, *, sim=None):
         check("Regain the flip airborne within 0.14 s of touching, with sideways ball speed <420 uu/s",
               _when(task.guided, success), "No controlled airborne reset within 220 uu of the ball and below 3.6 rad/s spin")
     elif skill == "shuffle":
-        check("Reverse roll input using >0.5 strength in both directions", task.guided,
-              "No opposing roll inputs while staying above 1,950 uu without jumping or boosting")
-        check("Spend >0.65 s on 1–3 wheels with throttle, opposite steering and |roll| >2.45 rad",
+        check("Reverse roll input twice on 1–3 wheels using >0.5 strength in both directions", task.guided,
+              "Too few loaded reversals above 1,950 uu without jumping or boosting")
+        check("Spend >0.65 s on 1–3 wheels with throttle, opposite steering >0.1 and |roll| >2.45 rad",
               task.duration > .65, "Too little time balancing on part of the wheels")
         check("Transfer wheel contact between sides at least twice", task.chain >= 2,
               "The loaded side did not switch twice")
@@ -208,9 +208,10 @@ def observe(check, skill, task, before, after, command, success, *, sim=None):
         check("Land supersonic at >2,050 uu/s forward within 0.25 s of the dodge and 2.8 s total",
               _when(task.chain, success), "The unboosted landing missed the speed or time limit")
     elif skill == "two_wheel_drift":
-        check("Slide on two same-side wheels for ≥0.39 s at >600 uu/s with sideways slip >180 uu/s",
+        check("Slide on two same-side wheels for ≥0.39 s at >600 uu/s with slip >180 uu/s and steering >0.1",
               task.guided, "The tilted slide ended too soon or lacked steering against the tilt")
-        check("Countersteer to reduce the tilt", _when(task.guided, task.rolled), "No steering correction toward level")
+        check("Countersteer above 0.1 to reduce the tilt", _when(task.guided, task.rolled),
+              "No steering correction toward level")
         check("Exit on four wheels at >730 uu/s with slip <180 uu/s and |roll| <0.15 rad",
               _when(task.rolled, success), "The exit was slow, sliding or off balance")
     elif skill == "stall":

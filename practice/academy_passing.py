@@ -4,6 +4,7 @@ from math import atan2, cos, degrees, dist, hypot, sin
 from zlib import crc32
 
 import numpy as np
+import RocketSim as rs
 import torch
 from torch import nn
 
@@ -29,6 +30,51 @@ class Pass:
         if not self.jump:
             return Controls()
         return Controls(throttle=1., steer=self.chase, boost=True, jump=self.jump <= age < self.jump+3)
+
+
+def joint_release(frame, receiver_id, variant):
+    """Preview a rolling pass in the intended receiver's moving frame."""
+    if variant % 3 == 2:
+        return None  # Keep the original ground reception as another candidate.
+    mate = next((c for c in frame.others if c.id == receiver_id and not c.demolished), None)
+    if mate is None:
+        return None
+    pace = (1200., 1250.)[variant % 3]
+    fx, fy = cos(frame.me.yaw), sin(frame.me.yaw)
+    lo, hi = -1., 1.
+    best, choice = 180., None
+    for _ in range(13):
+        turn = (lo+hi)*.5
+        arena, sender = _reset(frame)
+        outlet = arena.add_car(mate.team)
+        outlet.set_state(rs.CarState(pos=rs.Vec(*mate.pos), vel=rs.Vec(*mate.vel),
+                                     rot_mat=rs.Angle(yaw=mate.yaw).as_rot_mat(), boost=mate.boost,
+                                     is_on_ground=True, wheels_with_contact=(True,)*4))
+        outlet.set_controls(_inputs(Controls()))
+        car = sender.get_state()
+        for _ in range(20):
+            sender.set_controls(_inputs(Controls(float(hypot(car.vel.x, car.vel.y) < pace), turn)))
+            arena.step(8)
+            car, ball = sender.get_state(), arena.ball.get_state()
+            dx, dy = ball.pos.x-car.pos.x, ball.pos.y-car.pos.y
+            if car.ball_hit_info.is_valid or dx*fx + dy*fy < 0:
+                break
+        if car.ball_hit_info.is_valid:
+            other = outlet.get_state()
+            dx, dy = other.pos.x-ball.pos.x, other.pos.y-ball.pos.y
+            vx, vy = ball.vel.x-other.vel.x, ball.vel.y-other.vel.y
+            error = degrees(atan2(dx*vy-dy*vx, dx*vx+dy*vy))
+            if abs(error) < best and hypot(ball.vel.x, ball.vel.y) >= 760. and abs(turn) > .2:
+                best, choice = abs(error), (pace, turn)
+                if best < .25:
+                    break
+        else:
+            error = fx*dy-fy*dx
+        if error > 0:
+            lo = turn
+        else:
+            hi = turn
+    return choice
 
 
 def _team(frame, target, estimate):

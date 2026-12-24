@@ -158,6 +158,10 @@ def _upgrade(weights):
         weights.update(SpeedFlip().state_dict(prefix="speed_flip."))
     if not any(key.startswith("routes.") for key in weights):
         weights.update(Routes().state_dict(prefix="routes."))
+    else:
+        # Certificates are checked tensor by tensor before advancing, without
+        # a PyTorch load. Apply the same lossless migration to both snapshots.
+        Routes().upgrade(weights, "routes.")
     if not any(key.startswith("opening.") for key in weights):
         weights.update(Opening().state_dict(prefix="opening."))
     for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble),

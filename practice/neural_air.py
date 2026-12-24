@@ -68,7 +68,7 @@ def _clip(axis):
     return max(-1., min(1., axis))
 
 
-def wheel_aim(frame, *, wall=False, trim=0.):
+def wheel_aim(frame, *, wall=False, trim=0., bank_trim=0.):
     """Meet the ball with the axle midpoint and brake the roll before contact."""
     m = frame.me
     spin = _roll_rate(m)
@@ -91,7 +91,7 @@ def wheel_aim(frame, *, wall=False, trim=0.):
         vx, vy, vz = (b - a for a, b in zip(m.vel, frame.velocity))
         eta = max(0., (z - 112.) / max(1., -vz))
         x, y = x + vx*eta, y + vy*eta
-        roll = pi + atan2(c*y - s*x, 110.)
+        roll = pi + atan2(c*y - s*x, 110.) + bank_trim
         pitch = trim - atan2(c*x + s*y - 8.75, 110.)
         tilt = _clip(4 * (pitch - m.pitch - .16 * (wx*s - wy*c)))
         turn = 0.
@@ -246,6 +246,24 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         boost=u(90 - level * 38, 100), is_on_ground=False, wheels_with_contact=(False,) * 4,
         has_jumped=True, has_double_jumped=True)
     drill = _Flight(slot, skill)
+    if academy and skill == "flip_reset":
+        # A roll can line up the wheels, but cannot bring a pass hundreds of
+        # units off the flight path within reach. Keep the moving ball, the
+        # inversion, pitch and yaw, and the time available to counter-roll.
+        eta = (rise-112.)/(climb-vz)
+        dx, dy = -shift+eta*vx*level, gap+eta*(vy-speed)-8.75
+        miss = hypot(dx, dy)
+        if miss > 18.:
+            # Aim the *approach* inside the wheelbase, with varied slip.
+            # Excessive cross speed causes a spinning body hit even when
+            # the axle arrives centered. Keep a controllable closing speed.
+            scale = (10.+6.*level)/miss
+            cross = max(-70., min(70., (shift+dx*scale)/eta))
+            forward = max(-40., min(40., (gap-8.75-dy*scale)/eta))
+            closing = (climb-vz)*(1.-.25*level)
+            car.vel = rs.Vec(vx-cross, d*(vy+forward), vz+closing)
+            car.pos = rs.Vec(x+eta*cross-dx*scale, d*(y-8.75-eta*forward-dy*scale),
+                             z-112.-eta*closing)
     if skill != "flip_reset":
         if skill != "backboard" and not carry:
             _run_up(car, ticks=runway)

@@ -72,10 +72,14 @@ def _lix(frame, params):
 
 
 def _turtle(frame, params):
-    switch, pitch, yaw, roll, guide, bank = params
+    switch, pitch, yaw, roll, guide, bank = params[:6]
     side = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
     carry = Controls(throttle=1., boost=True, pitch=_axis(-pitch), yaw=_axis(side*yaw), roll=_axis(side*roll))
     follow = Controls(throttle=1., boost=True, yaw=_axis(side*guide), roll=_axis(side*bank))
+    # Older learned launches have no final wall adjustment.
+    trim = None
+    if len(params) == 9 and params[6] > 0:
+        trim = Controls(throttle=1., boost=True, yaw=_axis(side*params[7]), roll=_axis(side*params[8]))
     arena, car = _reset(frame)
     # The practice launcher places in whole units. Undo normalisation
     # roundoff before simulating the tiny roof contacts at the ramp.
@@ -85,14 +89,22 @@ def _turtle(frame, params):
                     is_on_ground=False, wheels_with_contact=(False,)*4,
                     has_jumped=True, has_double_jumped=True)
     car.set_state(m)
+    # Academy variation reads and reapplies the native car state to set
+    # the starting boost. Match its unit conversion here. A one-float
+    # velocity difference at the ramp can lose the second wall touch.
+    car.set_state(car.get_state())
     arena.ball.set_state(rs.BallState(pos=rs.Vec(*map(round, frame.ball)),
                                       vel=rs.Vec(*map(round, frame.velocity))))
     path = []
     initial = abs(m.pos.x)
     first = climbing = last = False
+    burn = 0.
     contact = -100
     for i in range(23):
         cmd = carry if abs(m.pos.x) < switch else follow
+        if trim and i >= params[6]:
+            cmd = trim
+        fuel = m.boost
         path.append(cmd)
         car.set_controls(_inputs(cmd))
         arena.step(8)
@@ -105,7 +117,10 @@ def _turtle(frame, params):
         touch = hit.is_valid and hit.tick_count_when_hit >= arena.tick_count-8
         if touch:
             contact = i
-        inverted = abs(angles.roll) > 2.25 or abs(angles.pitch) > .9
+        wheels = any(m.wheels_with_contact)
+        inverted = abs(angles.roll) > 2.25 or (abs(angles.pitch) > .9 and not wheels)
+        if inverted and not wheels and cmd.pitch < -.5:
+            burn += max(0., fuel-m.boost)
         if inverted and touch and abs(x) < 3750:
             first = True
         if abs(x) <= 3750:
@@ -115,7 +130,7 @@ def _turtle(frame, params):
         pos = arena.ball.get_state().pos.as_tuple()
         if dist((x,y,z), pos) >= 255.:
             break
-        if inverted and not any(m.wheels_with_contact) and abs(x)-initial > 200:
+        if inverted and not wheels and burn > 5 and abs(x)-initial > 200:
             if m.vel.z > 100:
                 last |= climbing and touch and z > 155
                 climbing |= cmd.pitch >= 0
@@ -136,7 +151,7 @@ def _candidates(key, frame, variant, count):
                    rng.uniform(-.2, .25), rng.uniform(.48, .92))
         else:
             yield (rng.uniform(3680, 3910), rng.uniform(.58, 1.), rng.uniform(-.38, .38),
-                   rng.uniform(-.38, .38), rng.uniform(-1., 1.), rng.uniform(-1., 1.))
+                   rng.uniform(-.38, .38), rng.uniform(-1., 1.), rng.uniform(-1., 1.), 0, 0., 0.)
 
 
 class Maneuver(list):
@@ -148,10 +163,13 @@ class Maneuver(list):
 def aim(key, frame, candidates):
     preview = _lix if key == "lix_jump" else _turtle
     best, path, solution = float("inf"), None, None
+    carries = []
 
     def evaluate(params):
         nonlocal best, path, solution
         error, commands = preview(frame, params)
+        if key == "turtle" and error is not None:
+            carries.append((abs(error), len(commands), tuple(params[:6])))
         if path is None:
             path = Maneuver(commands, params)
         if error is not None and abs(error) < best:
@@ -170,6 +188,16 @@ def aim(key, frame, candidates):
                     test[axis] = min(1., max(-1., test[axis]+delta))
                     if evaluate(test):
                         return path
+    if key == "turtle" and best > 1.9:
+        # Changing the approach changes the first touch and often loses
+        # the carry entirely. Try a small, bounded set of wall corrections
+        # after reaching the ramp, retaining the two best approach lines.
+        for _, length, launch in sorted(set(carries))[:2]:
+            for tick in range(max(7, length-8), length-3):
+                for yaw in (-1., 0., 1.):
+                    for roll in (-1., 0., 1.):
+                        if evaluate((*launch, tick, yaw, roll)) or best <= 1.9:
+                            return path
     return path
 
 

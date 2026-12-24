@@ -1,5 +1,5 @@
 """Seeded variation of practice starts, after a task places its critical actors."""
-from math import atan2, cos, dist, hypot, remainder, sin, tau
+from math import atan2, cos, dist, hypot, remainder, sin, sqrt, tau
 
 import RocketSim as rs
 
@@ -234,6 +234,16 @@ def vary(sim, slot, name, rng, drill=None):
         _pathing_race(sim, slot, frame, pads)
     elif name == "powerslide":
         _powerslide_race(sim, slot, frame, pads)
+    elif name in ("flick", "flick_45", "flick_90", "delayed_flick"):
+        # The first catch must be followed by a 0.20 s carry. Budget for
+        # jump/release, a full turn at native yaw acceleration, or the
+        # mandatory delay, then one dodge decision. A late flick can still
+        # be challenged. Keep the defender's actual controls and velocity.
+        bx, by, bz = frame.ball
+        drop = sqrt(2*max(0., bz-151.)/650.)
+        ticks = {"flick": 2, "flick_45": 7, "flick_90": 10, "delayed_flick": 6}[name]
+        eta = drop + .20 + (ticks+1)/15
+        _space_challengers(sim, slot, pads, frame.me.direction, bx, by+eta*frame.me.vel[1], eta)
     elif name in ("pacing", "control"):
         # The native drill ends on a rival touch, including during the
         # mandatory follow-through. Leave room for a clean, timely hold.

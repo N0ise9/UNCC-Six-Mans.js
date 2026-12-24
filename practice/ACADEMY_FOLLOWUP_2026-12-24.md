@@ -156,3 +156,39 @@ Chained shots use moving lanes, with varied speed, angle, height and time to con
 ## Reproduction
 
 From the practice directory, run `python academy_audit.py --seed 2026122401 --count 9 --candidates 3 --output audit.jsonl`. Use a new output filename for each run. The 27-start follow-up used `--levels 7 --seed 2026122409 --count 27 --candidates 3 --refine` with the lesson keys listed above. The driving check used the seeds and native braking configuration in the earlier audit.
+
+## Demolitions and remaining lessons
+
+At Level 4 the learner completed 300 of 300 demolitions but met the closing-angle limit on only 209. The instructor alternated full steering inputs near the target. It now accounts for how fast the target crosses the line of sight and eases out of the turn. Norm fits the steering response from qualifying practice examples. Acceleration, boost and the decision to jump remain with the policy. The native demolition event, 2.2-second deadline and final 2° limit still apply.
+
+For a paired check, generation 111,484 ran the same 90 independent starts at each level before and after fitting steering from 36 separate Level 4 practice starts. Passes rose from 78 to 90 at Level 4 and from 21 to 90 at Level 7. The test used audit seeds 2412094 for measurement and 243711 for practice. It never wrote a live checkpoint. The running learner resumed at generation 112,112 and passed its own three Level 4 exams with 600/600 each at 112,116.
+
+### Instructor coverage
+
+The new baseline covered 83 mechanics with 9 starts per level for all seven levels. Ground driving separately passed 251 of 252 reference runs with native braking. Five combinations had no qualifying demonstration in the baseline sample. They were Level 5 aerials, flip resets and ceiling shuffles, Level 6 two-wheel drifts and Level 7 delayed flicks.
+
+The same seed was rerun across all seven levels for the 14 updated lessons. Some starts changed to allow a physically reachable approach or enough time for the mandatory carry before a challenge. The table measures the combined setup and instruction. The learner must still qualify independently.
+
+| Lesson | Before, out of 63 | After, out of 63 |
+|---|---:|---:|
+| Demolitions | 51 | 63 |
+| Demo avoidance | 50 | 62 |
+| Boost steals | 55 | 63 |
+| Coordinated passing | 36 | 41 |
+| Aerials | 19 | 46 |
+| Wall touches | 40 | 56 |
+| Flicks | 40 | 62 |
+| 45° flicks | 61 | 63 |
+| 90° flicks | 43 | 63 |
+| Delayed flicks | 30 | 62 |
+| Flip resets | 27 | 59 |
+| Turtle dribbles | 49 | 63 |
+| Two-wheel drifts | 39 | 63 |
+| Ceiling shuffles | 16 | 63 |
+| **Total** | **556** | **829** |
+
+Across the 48 lessons from Demolitions onward, none of 576 fixed-input runs completed the maneuver. Each lesson used three Level 7 starts and four input sequences covering idle, straight boost, full steering with boost, and held jump with boost. This checks common shortcuts only. Separate tests cover late releases, a passive pass receiver and a blind roll pulse.
+
+The next lessons to monitor are air bumps, coordinated passes and pancakes. On 27 fresh Level 7 starts with fine corrections, the instructors qualified on 9 air bumps, 12 coordinated passes, 14 pancakes, 16 Kuxir pinches, 19 ground pinches and 23 aerials. These small samples cannot establish mastery or predict performance in matches.
+
+To repeat the sweep, use `python academy_audit.py --seed 2026122441 --count 9 --candidates 3 --output sweep.jsonl`. For the independent checks use `--levels 7 --seed 2026122485 --count 27 --candidates 3 --refine` and the six lesson keys. Fixed inputs used the first three starts of each nine-start set with seed 2026122448. Driving used 12 starts per variant with seeds `2740947 + level * 10 + variant` for variants 1 through 3.

@@ -142,7 +142,12 @@ def _cross_proposal(frame, heading, variant):
         car = now.me
         wx, wy, wz = car.angular
         rate = wx*sin(car.yaw) - wy*cos(car.yaw)
-        yaw = remainder(heading - car.yaw, tau) - .11*wz
+        # The approach faces the incoming pass. Turn through the contact
+        # toward goal once the ball is within one decision of the nose.
+        target = heading
+        if now.time - frame.time + 1./15 >= eta:
+            target = atan2(5120*car.direction - now.ball[1], -now.ball[0])
+        yaw = remainder(target - car.yaw, tau) - .11*wz
         tilt = pitch - car.pitch - .11*rate
         return Controls(throttle=1, boost=True, yaw=max(-1., min(1., 6*yaw)),
                         pitch=max(-1., min(1., 6*tilt)))
