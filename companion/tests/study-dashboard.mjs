@@ -830,7 +830,7 @@ async function verify(firstVisit, skills) {
       frames: [0,1,2,3].map(i => [
         [0, 200+i*40, 95+i*15],
         [45-i*20, -750+i*300, 17, Math.PI/2+i*.1, 0, 0, 1200, 78-i, Number(i===3), 0],
-        [200, 800-i*70, 17, -1.5, 0, 0, 800, 54, 0, 0],
+        [200, 800-i*70, i ? 160 : 17, -Math.PI/2, i===1 ? .3 : 0, i===2 ? Math.PI : 0, 800, 54, 0, 0],
         [850, -2000, 17, 1.25, 0, 0, 0, 22, 0, 0],
         [0, 2200, 17, -1.2, 0, 0, 0, 45, 0, 0],
         i === 1 ? [.725, .25, .375, -.125, .625, 0, 1, 0] :
@@ -902,6 +902,32 @@ async function verify(firstVisit, skills) {
     byId("clipSide").click();
     check(fieldView !== close && canvas.toDataURL() !== fieldView && byId("clipSide").ariaPressed === "true",
       "Replay camera did not change");
+    // Sample one wheel per car. The canvas transform gives the nose direction
+    // and the wheel's vertical offset from the car's longitudinal axis.
+    function sidePoses(frame) {
+      const ctx = canvas.getContext("2d"), arc = ctx.arc, cars = [];
+      ctx.arc = function(x, y, radius, ...args) {
+        if (radius === 3.5 && x === 8) {
+          const { a, b, d } = this.getTransform();
+          cars.push({ noseX: a, noseY: b, wheelY: d*y });
+        }
+        return arc.call(this, x, y, radius, ...args);
+      };
+      try {
+        slider.value = String(frame);
+        slider.dispatchEvent(new Event("input"));
+      } finally {
+        delete ctx.arc;
+      }
+      return cars;
+    }
+    const [defender, norm] = sidePoses(0).slice(-2);
+    check(defender.noseX < 0 && norm.noseX > 0 && defender.wheelY > 0 && norm.wheelY > 0,
+      "Facing the other car turned an upright car upside down");
+    check(sidePoses(2).at(-2).wheelY < 0, "Side view hid an actual roll onto the roof");
+    const jumping = sidePoses(1).at(-2);
+    check(jumping.noseX < 0 && jumping.noseY < 0 && jumping.wheelY > 0,
+      "Left-facing defender lost its nose-up pitch");
     change("clipSpeed", ".25");
     window.lesson.replays = [replay(false,20)];
     const focus = byId("driveFocusParts");
@@ -984,6 +1010,7 @@ async function verify(firstVisit, skills) {
     slide.skill = suite.active = "powerslide";
     const turn = [[0,0],[-60,60],[0,120],[0,200]];
     slide.frames.forEach((row,i) => {
+      row[0][0] = 500; // Force the side camera to use X as the horizontal axis.
       row[1].splice(0, 4, ...turn[i], 17, Math.PI);
       row.at(-1)[7] = Number(i===1);
     });
@@ -992,6 +1019,8 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => visible("clipHandbrake"), "Missing Powerslide input legend");
     check(!visible("clipDirections"), "Side view showed a top-down angle");
+    const sliding = sidePoses(1).at(-1);
+    check(sliding.noseX < 0 && sliding.wheelY > 0, "Side view inverted a car facing negative X");
     byId("clipClose").click();
     const poses = [];
     overheadPose(canvas, slider, 1, poses);

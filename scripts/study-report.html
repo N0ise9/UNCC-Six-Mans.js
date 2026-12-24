@@ -3167,8 +3167,13 @@ footer{margin:20px 3px;max-width:1030px}
       const factor=Math.max(wide?.49:.66,Math.min(1.4,scale*4.4))*(main?1.15:.94);
       if(p[8])dot(ctx,u,v,22*factor,null,tint,2);
       ctx.save();ctx.translate(u,v);ctx.scale(factor,factor);
-      const forward=axis?Math.sin(p[3]):Math.cos(p[3]);
-      ctx.rotate(side?Math.atan2(-Math.sin(p[4]),forward*Math.cos(p[4])):overheadHeading(p[3]));
+      if(side){
+        // Mirror left-facing cars so changing heading keeps the wheels below
+        // the chassis. Recorded roll still moves them above it when inverted.
+        const forward=axis?Math.sin(p[3]):Math.cos(p[3]);
+        if(forward<0)ctx.scale(-1,1);
+        ctx.rotate(Math.atan2(-Math.sin(p[4]),Math.abs(forward)*Math.cos(p[4])));
+      }else ctx.rotate(overheadHeading(p[3]));
       if(main&&control[6]){
         ctx.fillStyle='#ffc569';ctx.beginPath();ctx.moveTo(-11,-5);ctx.lineTo(-35,0);ctx.lineTo(-11,5);ctx.fill();
         line(ctx,-12,0,-24,0,'#fff9cd',3);
