@@ -190,6 +190,7 @@ class PracticeMemory:
                                     for outcome in (original, changed, instructor)]
         verified, corrections = [], []
         for i, (first, second, demo) in enumerate(zip(trials, retries, demos, strict=True)):
+            aim_hint = demo.pop("aimHint", None)
             # Keep at most one verified trajectory from each start. A good
             # student play can beat the instructor and supply its own target.
             candidates = []
@@ -211,6 +212,8 @@ class PracticeMemory:
                 # as another verified play.
                 if row is second and repair > .0001:
                     corrections.append(_correction(first, second, repair))
+                elif aim_hint and eligible[i] and not original_ok[i]:
+                    corrections.append(aim_hint)
                 elif row is demo and demo.get("earlierBoost") and not first["success"] and repair > .0001:
                     # Only teach the first differing input at an identical
                     # observation. The rest of the new trajectory has diverged.
@@ -248,6 +251,9 @@ class PracticeMemory:
         steps = min(UPDATES, 2 * evidence) if evidence else int(bool(examples))
         self.history.append(dict(starts=len(trials), passed=report["passed"],
                                  completed=report["proficiency"]["completion"],
+                                 precise=report["proficiency"]["precision"],
+                                 learnerCompleted=result["proficiency"]["completion"],
+                                 learnerPrecise=result["proficiency"]["precision"],
                                  alternatives=sum(d["proposals"]-1 for d in demos),
                                  rescued=sum(bool(ok) and d["proposals"] > 1
                                              for d, ok in zip(demos, eligible)),

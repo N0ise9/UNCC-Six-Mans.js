@@ -430,6 +430,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"reboundCut": teacher.plan[0].cut} if teacher and skill == "trajectory"
+                   and teacher.plan and hasattr(teacher.plan[0], "cut") else {}),
                 **({"approach": (teacher.line.cut, teacher.line.arc)} if teacher and hasattr(teacher, "line") else {}),
                 **({"start": "ground" if start[0].me.grounded else "airborne"} if skill == "wave_dash" else {}),
                 **({"checks": evidence.rows, "difficulty": difficulty} if diagnose else {}),

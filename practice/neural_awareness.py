@@ -100,20 +100,8 @@ def demonstration(name, frame0, rng, *, variant=0):
             return Controls(1., steer=1. if turn > .04 else -1. if turn < -.04 else 0.)
         return [cover] * 35
     if name == "trajectory":
-        # Enter the rebound lane before the wall contact. Use the measured
-        # exit velocity to lead the ball and jump through the second bounce.
-        side = 1 if ball[0] > 0 else -1
-        outside = (90., 65., 115.)[option] + .7 * max(0., abs(frame0.velocity[0]) - 1660)
-        def rebound(frame):
-            car = frame.me
-            vx, vy = frame.velocity[:2]
-            if vx * side > 0:
-                return Controls(0., -side*d)
-            dx, dy = frame.ball[0] - car.pos[0], frame.ball[1] - car.pos[1]
-            eta = max(0., dy*d - 75) / max(400., d * (car.vel[1] - vy) + 200)
-            angle = _aim(car, dx + vx*eta + side*outside, dy + vy*eta) - .07 * car.angular[2]
-            return Controls(1., int(angle > .035) - int(angle < -.035), jump=eta < .18)
-        return [rebound] * 35
+        from academy_rebound import demonstrate
+        return demonstrate(frame0, option)
     raise ValueError("Unknown awareness demonstration")
 
 

@@ -23,6 +23,7 @@ from academy_dribble import DRIBBLES, Dribble
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges, training_windows
 from academy_chip import Chip, plan_chip
+from academy_rebound_aim import ReboundAim, plan_returns
 from academy_strikers import FINISHERS, Strikers, plan_finishes
 from academy_inference import Accelerator
 import academy_replay
@@ -104,6 +105,7 @@ class Player(nn.Module):
         self.shooting = Shooting()
         self.strikers = Strikers()
         self.chip = Chip()
+        self.rebound = ReboundAim()
         self.direction_aim = Shooting("direction")
         self.placement_aim = Shooting("placement")
         self.catch = Catch()
@@ -140,7 +142,7 @@ def _upgrade(weights):
         weights.update(Opening().state_dict(prefix="opening."))
     for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble),
                          ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
-                         ("strikers.", Strikers), ("chip.", Chip)):
+                         ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
     return weights
@@ -157,10 +159,10 @@ def controls(model, rng=None, decisions=1):
     burst = None
     follow = None
     shots = None
-    finishes = chip = None
+    finishes = chip = returns = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots, finishes, chip
+        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots, finishes, chip, returns
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
@@ -172,6 +174,7 @@ def controls(model, rng=None, decisions=1):
             shots = plan_shots(model, states)
             finishes = plan_finishes(model, states)
             chip = plan_chip(model, states)
+            returns = plan_returns(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
@@ -190,6 +193,8 @@ def controls(model, rng=None, decisions=1):
             finishes(states, choices, list(range(len(states))), tick)
         if chip is not None:
             chip(states, choices, list(range(len(states))), tick)
+        if returns is not None:
+            returns(states, choices, list(range(len(states))))
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -303,6 +308,7 @@ class Instruction:
     refine: bool = False
     focus: dict | None = None
     capture: tuple[int, int] | None = None  # Fresh practice domain and rotating start index.
+    aim_only: bool = False
 
     def __post_init__(self):
         if self.candidates not in (1, 2, 3):
@@ -317,8 +323,22 @@ class Instruction:
         sparse = previous and previous["passed"] * 2 < previous["starts"]
         scarce = bool(previous and previous.get("verified", previous["passed"]) * 6 < previous["starts"])
         refine = scarce or bool(stalled and sparse)
+        # Detect a persistent accuracy gap from practice alone. A high
+        # completion rate used to turn off corrections even at a plateau.
+        aim_only = False
+        if (not refine and previous and previous.get("window", 0) >= 4
+                and previous.get("level") == stage["level"]
+                and (stalled or stage.get("successes", 0) >= stage.get("needed", 1))):
+            target = previous["starts"] * stage["overall"]
+            aim_only = any(previous.get(precise, target) < target <= previous.get(completed, 0)
+                           for precise, completed in (("precise", "completed"),
+                                                      ("learnerPrecise", "learnerCompleted")))
         return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, refine,
-                   _saved_focus(report, stage["level"], generation - 1)), stalled
+                   _saved_focus(report, stage["level"], generation - 1), aim_only=aim_only), stalled
+
+    def _aim_practice(self, args):
+        # Never revisit a retired exam start or a separate rehearsal here.
+        return self.aim_only and self.capture is not None and args[2] >> CASE_BITS == self.capture[0]
 
     def demonstrate(self, args):
         """Keep the field, clock and opponents identical across instructor attempts."""
@@ -347,14 +367,16 @@ class Instruction:
             if best is None or (demo["success"], demo["progress"], -demo["error"]) > (
                     best["success"], best["progress"], -best["error"]):
                 best = demo
-        if self.refine and not result["passed"]:
+        precise_miss = best["success"] and best["error"] > self.radius
+        if not result["passed"] and (self.refine or (precise_miss and self._aim_practice(args))):
             roles = args[1] if args[0] == "joint_pass" else 1
             rng = Random(f"refine/{args[2]}")
             keep = None
-            aim = (_aim_edits(best, roles) if best["success"] and best["error"] > self.radius
-                   else None)
+            aim = _aim_edits(best, roles) if precise_miss else None
             edit = next(aim, None) if aim else None
             for i in range(4):
+                if edit is None and not self.refine:
+                    break
                 candidate = episode(*args, edit or _edit(best, rng, roles, i))
                 attempts += 1
                 score, _ = measures(skill, state, [candidate])
@@ -387,6 +409,28 @@ class Instruction:
         if (args[0] == "powerslide" and actor is not None and not self.refine
                 and (not original["success"] or original["error"] > self.radius)):
             return self._retry_slide(args, actor, original)
+        if (self._aim_practice(args) and original["success"] and original["error"] > self.radius
+                and args[2] % 4 == 0):
+            # On at most six of 24 fresh starts, test a single change on
+            # Norm's line if the instructor already passes on the first try.
+            # Keep the primary demonstration intact for specialist fitting.
+            demo = self.demonstrate(args)
+            if demo["proposals"] == 1 and demo["success"]:
+                skill = curriculum(args[0])
+                state = dict(level=self.level, practiceRadius=self.radius)
+                edits = _aim_edits(original, args[1] if args[0] == "joint_pass" else 1)
+                edit = next(edits, None)
+                while edit is not None:
+                    candidate = episode(*args, edit)
+                    if measures(skill, state, [candidate])[0]["passed"]:
+                        advantage = min(.5, (original["error"]-candidate["error"])/self.radius)
+                        demo["aimHint"] = _correction(original, candidate, advantage)
+                        break
+                    try:
+                        edit = edits.send(candidate)
+                    except StopIteration:
+                        break
+            return demo
         # On a lost race, test an earlier burn using the learner's own line.
         # The signed intercept margin comes from the visible starting field.
         # Keep the full search budget for sparse courses.
@@ -938,6 +982,8 @@ class Mechanics:
             self.model.strikers.fit(self.key, demos, self.skill, stage)
         if self.key == "chip_shoot" and steps:
             self.model.chip.fit(demos, self.skill, stage)
+        if self.key == "trajectory" and steps:
+            self.model.rebound.fit(demos, self.skill, stage)
         if self.key in ("direction", "placement") and steps:
             getattr(self.model, self.key+"_aim").fit(demos, self.skill, stage)
         if self.key == "catch" and steps:

@@ -1,5 +1,19 @@
 # Academy training checks
 
+## Side-wall trajectory reads, December 23
+
+The original instructor led the rebound using three lateral offsets and full-left, neutral or full-right steering. It ignored the angle from the contact point to goal center. At generation 83,930 Norm had 11,106 practice successes and 227/300 on the Level 3 development check. The target was 285/300 overall and 90/100 per group. The correction search previously stayed off when demonstrations frequently completed the maneuver but missed the accuracy requirement.
+
+The updated instructor searches continuous offsets and takeoff times. The learner stores fitted steering and approach coefficients and motion averages from verified practice. It cannot access the instructor during an exam. Both controllers observe the actual wall reversal and update steering and jump inputs as the ball moves. The practice controller also checks the recent precision of both drivers for all mechanics.
+
+| Check | Result |
+|---|---|
+| Same 90 fresh Level 3 starts, audit seed 982078 | Generation 83,496 passed 64/90 at Level 3. Generation 83,937 passed 90/90 even at the final two-degree limit. |
+| Live generation 83,937 | Three 600/600 exams. Earlier Level 1 and Level 2 retests passed 299/300 and 300/300. |
+| Frozen Level 3 certificate on separate Level 1 and Level 7 starts, audit seed 34106372 | 90/90 for each at the final limits. The Level 7 sample had a 95th percentile error of 1.20°. |
+
+The isolated probes give no advancement credit. Run `python -m unittest neural_academy_rebound_test neural_academy_precision_test neural_awareness_test` for transfer, instructor isolation, identical CPU and GPU calibration, practice-only corrections and blind controls.
+
 ## Verify the scoring contact, December 23
 
 In the previous Chip and Shoot setup, all 180 attempts in a probe had two touches, but 142 first pops would have scored without the follow-up. Hit Direction also ended at an upfield marker with no goal requirement. The revised drills start off center. Chip and Shoot tests the first pop independently, including rebounds, and requires a separate scoring strike. Hit Direction measures the lane angle and requires the ball to finish directly in the open half of the net.

@@ -34,9 +34,15 @@ Every qualifying attempt must meet **completion, precision, speed, efficiency an
 
 The same emphasis applies to every alternative for that batch. A full pass always wins over a miss. Among passing plays, improving a weaker category counts more than the same incremental gain near its ceiling. Mechanics compare the full range of the three bonus speed points after the deadline check. Stronger verified repairs of Norm's own misses receive more sampling weight. These percentages describe the comparison. The number of examples and optimizer steps depends on the available evidence. The scorecard still reports actual points and the number of retries that earned more points.
 
+When an instructor or learner regularly completes a mechanic but falls short on precision, practice can try up to four small corrections to the steering or yaw before contact. This requires at least four batches of recent evidence at the same level and either a stall or a completed practice quota. The trainer can test Norm's own line on up to six fresh starts per batch. A successful correction teaches one control and gives no extra practice credit.
+
 ### Execution quality
 
 The card follows the most recent development assessment and identifies its generation. Its thresholds are the level's test limits. The practice replay can come from another generation and may use a wider tolerance while the level is still tightening.
+
+**Trajectory reads** requires moving toward the side wall before the ball reverses, reaching the rebound within 2.3 seconds and sending it upfield above 350 uu/s. The ball must move at least 175 uu upfield in two thirds of a second and keep moving forward. Precision measures the return angle toward goal center at impact. A goal is optional in this defensive drill.
+
+Norm learns the approach, steering response and jump timing from at least 24 distinct, qualifying first-choice demonstrations. The instructor and learner use the same physics to preview candidate contacts on a separate field. Norm starts from his own saved estimates, steers from the observed bounce and can slow down for a high return off the curved wall. Assessment freezes those estimates. Only the real play with the other cars present earns credit.
 
 **Wave dash** splits each 24-start practice batch into 12 rolling ground starts and 12 airborne descents. From the ground, Norm must jump within 0.55 seconds and release the button in flight. Both starts require an active nose lift, a forward dodge just before touchdown, a speed gain and a stable landing. The simulator measures travel direction after landing. The instructor supplies examples during practice. Norm chooses all inputs on his own assessment runs.
 
