@@ -1,5 +1,23 @@
 # Academy training checks
 
+## Save and curriculum audit, December 24
+
+See the [84-lesson audit](ACADEMY_AUDIT_2026-12-24.md) for results by level and the additional probes on lessons with no final-level passes.
+
+The saved learner at generation 89,005 had stopped 300/300 shots but only cleared 255 at the required angle in the last development check. Level 2 required 285 overall and at least 90 in each group of 100. Its 19,757 practice successes already exceeded the quota of 1,200. On 90 independent Level 2 starts, seed 8054913, the learner passed 81 and its instructor passed 80 including retries.
+
+Defense, Save and Low boost save now maintain separate steering fits. Save learns takeoff timing relative to the incoming ball. Its approach fit ends at the first touch, while credit still depends on the entire safety window. The fast crosses retain their speed and height range with extra space to turn and jump. In the low-reserve drill the approach has a lane beside the goal pad and supporting teammates start wider. Picking up boost still fails the attempt.
+
+| Verification | Result |
+|---|---|
+| Updated learner after 99 Level 2 demonstrations on a separate practice sample | Passed all 90 original Level 2 starts and 88/90 at final limits |
+| Save learner after 54 Level 2 and 144 Level 7 demonstrations | Passed 180/180 at seed 6252109, 180/180 at seed 7443 and 90/90 at maximum difficulty, seed 6125, all at final limits |
+| Low boost save learner with the same practice counts | Passed 180/180 at seed 6252109 and 90/90 at maximum difficulty, seed 6125 |
+| Two isolated updates from generation 89,005 on CUDA, followed by a reload | Passed 300/300 on the development check. The temporary run left the original checkpoint unchanged. |
+| Live Save Level 2, generation 89,013 | Passed 300/300 on development, then 600/600 on each of three exams and advanced to Level 3 |
+
+Only the last row contributes to the live course. The high-level probes use copies with extra practice to check the learning path. They do not certify a later level. Competitive play was not tested.
+
 ## Defense clearances, December 23
 
 At generation 87,282 Norm had accumulated 29,389 practice successes against a quota of 1,200, yet scored 278/300 on the Level 2 development check. The instructor usually challenged the ball directly. Its alternative steering aimed at fixed offsets. The required outlet was on the side of the ball immediately before contact, which could change as a cross developed.

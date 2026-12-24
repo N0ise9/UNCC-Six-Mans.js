@@ -1,0 +1,148 @@
+"""Airborne pinch practice. Intersect the surface in space and time, then aim."""
+from math import atan2, copysign, degrees, remainder, tau
+
+import numpy as np
+import RocketSim as rs
+
+from academy_finishing import _error, _field
+from arena import Controls
+from neural_air import Approach
+from neural_specials import _PINCH as SKILLS, pinch_impact
+
+
+def approach(skill, level, side, uniform):
+    """Vary both flight paths around a common, moving surface contact."""
+    # With only half a second available, offsetting the car by 300 uu
+    # perpendicular to its velocity can make even reaching the ball
+    # impossible. Work backward from the shot, including the ball's fall.
+    t = uniform(.33, .39) + level*uniform(0., .20)
+    y = uniform(-1600., -300.) if skill == "kuxir" else uniform(-2200., 600.)
+    vy = uniform(150., 320.)
+    if skill in ("wall_pinch", "kuxir"):
+        vx = side*uniform(20., 50.)
+        x = side*4003.-vx*t
+        z = uniform(540., 770.) if skill == "kuxir" else uniform(610., 990.)
+        vz = uniform(-25., 145.)
+        cvx, cvy = side*uniform(1400., 1560.), uniform(1010., 1190.)
+        cvz = vz+level*uniform(-95., 95.)
+        cx = side*(4003.-100.)-cvx*t
+        cy = y+(vy-cvy)*t-80.
+        cz = z+(vz-cvz)*t+level*uniform(-10., 10.)
+        pitch = 0.
+    else:
+        ceiling = skill == "ceiling_pinch"
+        contact = 1955. if ceiling else rs.RLConst.BALL_REST_Z
+        vz = uniform(440., 610.) if ceiling else 0.
+        z = contact-vz*t+325.*t*t if ceiling else contact
+        cvy = uniform(930., 1120.)
+        cvz = uniform(1550., 1750.) if ceiling else -uniform(1050., 1270.)
+        x = uniform(-560., 560.)
+        vx, cvx = uniform(-80., 80.)*level, uniform(-90., 90.)*level
+        cx = x+(vx-cvx)*t+uniform(-9., 9.)*level
+        cy = y+(vy-cvy)*t-(95. if ceiling else 125.)
+        cz = contact+(-120. if ceiling else 130.)-cvz*t+325.*t*t
+        pitch = atan2(cvz, cvy)
+    return x, y, z, vx, vy, vz, cx, cy, cz, cvx, cvy, cvz, pitch
+
+
+def _preview(frame, skill, heading, path):
+    a = _field()
+    for previous in a.get_cars():
+        a.remove_car(previous)
+    a.reset_kickoff(0)
+    m = frame.me
+    car = a.add_car(m.team)
+    car.set_state(rs.CarState(pos=rs.Vec(*m.pos), vel=rs.Vec(*m.vel),
+                              rot_mat=rs.Angle(yaw=m.yaw, pitch=m.pitch, roll=m.roll).as_rot_mat(),
+                              ang_vel=rs.Vec(*m.angular), boost=m.boost, is_on_ground=False,
+                              wheels_with_contact=(False,)*4, has_jumped=True, air_time_since_jump=.25))
+    a.ball.set_state(rs.BallState(pos=rs.Vec(*frame.ball), vel=rs.Vec(*frame.velocity),
+                                  ang_vel=rs.Vec(*(frame.spin or (0., 0., 0.)))))
+    line = Approach(heading)
+    before, ball = car.get_state(), a.ball.get_state()
+    for j, cmd in enumerate(path):
+        car.set_controls(rs.CarControls(yaw=cmd.yaw, pitch=cmd.pitch, boost=cmd.boost))
+        a.step(8)
+        after = car.get_state()
+        hit = after.ball_hit_info
+        if hit.is_valid:
+            b = a.ball.get_state()
+            kuxir = skill == "kuxir"
+            if not (line.aligned and m.direction*b.vel.y >= (1700. if kuxir else 1200.)
+                    and pinch_impact(skill, hit, before.vel.as_tuple(), ball.vel.as_tuple(), b.vel.as_tuple())):
+                return None
+            error = degrees(_error(b, m.direction))
+            if kuxir:
+                if abs(error) > 13.:
+                    return None
+                car.set_controls(rs.CarControls())
+                initial = a.blue_score if m.team == 0 else a.orange_score
+                a.step(8*(89-j))
+                if (a.blue_score if m.team == 0 else a.orange_score) == initial:
+                    return None
+            return error
+        if after.is_on_ground:
+            return None
+        line.observe(j == 0, before.rot_mat.as_angle().yaw, after.rot_mat.as_angle().yaw, cmd.yaw)
+        before, ball = after, a.ball.get_state()
+
+
+def _axis(x):
+    # Match exactly how the training controller encodes analog axes.
+    return float(np.float32(1.+min(1., max(-1., x))))-1.
+
+
+def _candidates(duration, variant):
+    # Sample the launch, counter-yaw and pitch on different cycles. A
+    # 120 Hz difference in impact can change the side of the squeeze.
+    for j in range(variant*110, (variant+1)*110):
+        k = duration+int(j % 11 == 5)
+        turn = .76+.24*((.29311*j+.999) % 1.)
+        brake = 1.-.99*((j*.618033) % 1.)
+        delay = 20 if j % 3 != 2 else j % 8
+        tilt = 0. if j < 6 else .84*((j*.424458) % 1.-.5)
+        yield k, turn, brake, delay, tilt
+
+
+def aim(skill, frame, candidates):
+    """Test an approach in isolation and adjust analog inputs near a close strike."""
+    heading = atan2(frame.me.vel[1], frame.me.vel[0])
+    sign = copysign(1., remainder(heading-frame.me.yaw, tau))
+    best, path, line = float("inf"), None, None
+
+    def evaluate(candidate):
+        nonlocal best, path, line
+        k, u, reverse, delay, pitch = candidate
+        turn, brake, tilt = _axis(sign*u), _axis(-sign*reverse), _axis(pitch)
+        commands = [Controls(yaw=turn if i < k else brake if i < k+2 else 0.,
+                             pitch=tilt if i < 3 else 0., boost=i >= delay) for i in range(12)]
+        miss = _preview(frame, skill, heading, commands)
+        if miss is not None and abs(miss) < best:
+            best, path, line = abs(miss), commands, candidate
+        return best < 1.35
+
+    for candidate in candidates:
+        if evaluate(candidate):
+            return path
+    if line:
+        for step in (.15, .06, .025, .01, .004):
+            for i in (1, 2, 4):
+                for delta in (step, -step):
+                    adjusted = list(line)
+                    adjusted[i] += delta
+                    if evaluate(adjusted):
+                        return path
+    return path
+
+
+def demonstrate(skill, frame, variant):
+    heading = atan2(frame.me.vel[1], frame.me.vel[0])
+    error = remainder(heading-frame.me.yaw, tau)
+    wall = skill in ("wall_pinch", "kuxir")
+    duration = 3 if abs(error) > (.27 if wall else .45) else 2
+    path = aim(skill, frame, _candidates(duration, variant))
+    if path is None:
+        # Still offer an active attempt when the isolated shot failed.
+        turn = copysign(1., error)
+        path = [Controls(yaw=turn)]*duration + [Controls(yaw=-turn)]*2
+    return path + [Controls()]*(90-len(path))

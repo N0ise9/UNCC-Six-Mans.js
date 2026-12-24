@@ -1,6 +1,6 @@
 """RocketSim jump control, catches and finishes from the floor, walls and ceiling."""
 from functools import lru_cache
-from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
+from math import atan2, cos, dist, hypot, pi, remainder, sin, sqrt, tau
 
 import RocketSim as rs
 
@@ -21,7 +21,7 @@ def _shot_heading(x, y, vx, vy, cx, cy):
     return atan2(y + .6 * vy - cy, x + .6 * vx - cx)
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, academy=False):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
             or skill not in SKILLS or not 0 <= level <= 1):
@@ -46,6 +46,11 @@ def reset(sim, size, slot, skill, rng, level):
         cy, z, vz = y - 730 - 175 * level, 325 + 65 * level, 250
     elif skill == "fast_aerial":
         cy, dy, z, vz = y - 1180 - 400 * level, 770, 780 + 290 * level, 275
+        if academy:
+            # Center the randomized takeoff lane on the developing pass.
+            # The two jumps give little sideways authority before the
+            # ball starts dropping.
+            cx = x + 1.09*vx + .66*(cx-x)
     elif skill in ("air_roll_shot", "reverse_aerial"):
         flying = True
         z, cz = 665 + 310 * level, 650 + 235 * level
@@ -58,6 +63,14 @@ def reset(sim, size, slot, skill, rng, level):
             # A memorized roll and boost cannot line up the approach.
             cx += side * u(43, 50)
             yaw += rng.choice((-1, 1)) * u(.14, .18 + .15 * level)
+            if academy:
+                cy -= 620  # Leave room to line up, bank and check the spin.
+        if academy:
+            # An airborne car cannot steer with its wheels. Carry part
+            # of the crossing speed into the approach. Leave a random
+            # residual offset for the pilot to correct under power.
+            t = (sqrt(dy**2 + 2000*(y-cy-155)) - dy)/1000
+            dx = (.85 if skill == "air_roll_shot" else .75)*((x-cx)/t + vx)
     elif skill == "power_shot":
         y += 650
         # Approach across a rising pass. Launching straight up the pitch
@@ -79,6 +92,12 @@ def reset(sim, size, slot, skill, rng, level):
         # The ball is off the wall, beyond a passive drive along it.
         x, y, z = side * (3890 - 85 * level), u(480, 560), cz + 15
         cy, dy, vy, vz = y - 740 - 370 * level, 1600, 130, 75
+        if academy:
+            # Center the pass on a reachable jump off the wall. Leave
+            # lateral motion in the intercept to vary launch and pitch.
+            closing = dy-vy
+            t = (sqrt(closing**2 + 2000*(y-cy-135)) - closing)/1000
+            x -= .82*t*vx
     elif skill == "catch":
         # Leave room to finish the carry before the goal line. Even an
         # introductory drop crosses the car's path and requires steering.
@@ -127,6 +146,11 @@ def reset(sim, size, slot, skill, rng, level):
             # and arrive before the attacking car could complete its arc.
             # Approach from goal side, still contesting a slow run-up.
             py = d * (4230 + 170 * level)
+        if academy and skill == "wall_shot" and not ally and side*lane > 0:
+            # The same-wing challenger should pressure the wall approach.
+            # Starting that car downfield on the first bounce line blocked
+            # even correctly placed strikes. Keep the far-side defenders.
+            py = d * (-500 + 1100*level)
         if skill == "catch":
             # Chasing from separate lanes leaves time to collect a tall
             # rebound before another car can disrupt a correct catch.

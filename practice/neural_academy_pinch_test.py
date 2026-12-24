@@ -1,0 +1,96 @@
+"""Pinch instructors and learners must produce real controlled squeezes."""
+from random import Random
+from unittest import TestCase
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from academy_audit import starts
+from academy_decisions import Decisions
+from academy_episode import _start, episode, episodes_batch
+from academy_feedback import measures
+from academy_mechanics import Instruction, _upgrade, controls
+from academy_pinch import SKILLS
+from academy_pinch_aim import PinchAim, _frame, plan_pinches
+from academy_suite import curriculum
+from neural_academy_approach_test import untrained
+from neural_specials import reset
+from simulation import Simulation
+
+
+class PinchTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.skill = curriculum("ground_pinch")
+        cls.stage = dict(level=1, practiceRadius=cls.skill.levels[0].radius)
+        guide = Instruction(1, cls.stage["practiceRadius"], 1)
+        cls.demos = [guide.demonstrate(a) for _, a in starts("ground_pinch", 1, 22419, 36)]
+
+    def test_needs_verified_distinct_attempts_and_restores_old_models(self):
+        player = untrained()
+        old = {k: v for k, v in player.state_dict().items() if not k.startswith("pinch.")}
+        player.load_state_dict(_upgrade(old))
+        good = next(r for r in self.demos if r["success"] and r["error"] < 2.)
+        fails = [dict(good, **change) for change in (
+            dict(success=False), dict(proposals=2), dict(error=180.), dict(seconds=9.),
+            dict(efficiency=0.), dict(stability=0.))]
+        player.pinch.fit("ground_pinch", fails, self.skill, self.stage)
+        player.pinch.fit("wall_pinch", self.demos, self.skill, self.stage)
+        self.assertEqual(int(player.pinch.examples.sum()), 0)
+        player.pinch.fit("ground_pinch", [good]*36, self.skill, self.stage)
+        self.assertEqual(int(player.pinch.examples.sum()), 1)
+        self.assertIsNone(plan_pinches(player, good["states"][:1]))
+
+    def test_full_airborne_pose_is_available_and_untrained_aim_fails(self):
+        for skill in SKILLS:
+            case = (skill, 2, 2837, .95)
+            f = _start(*case)[0].neural_frame(0)
+            straight = episode(*case, lambda rows: np.tile([1, 1, 1, 1, 1, 0, 1, 0], (len(rows), 1)))
+            self.assertFalse(straight["success"])
+            m = _frame(straight["states"][0]).me
+            self.assertFalse(m.grounded)
+            for field in ("roll", "pitch", "yaw"):
+                self.assertAlmostEqual(getattr(f.me, field), getattr(m, field), delta=1.e-5)
+
+    def test_learned_turn_reaches_new_starts_without_the_teacher(self):
+        player = untrained()
+        player.pinch.fit("ground_pinch", self.demos, self.skill, self.stage)
+        self.assertGreaterEqual(int(player.pinch.examples.sum()), 24)
+        initial = {k: v.clone() for k, v in player.pinch.state_dict().items()}
+        if torch.cuda.is_available():
+            gpu = PinchAim().cuda()
+            gpu.fit("ground_pinch", self.demos, self.skill, self.stage)
+            for k, v in gpu.state_dict().items():
+                torch.testing.assert_close(v.cpu(), initial[k], rtol=0., atol=0.)
+        args = [a for _, a in starts("ground_pinch", 1, 44458, 9)]
+        with patch("academy_episode._Proposal", side_effect=AssertionError("Teacher in assessment")), \
+             patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
+            rows = episodes_batch(args, Decisions(player, args))
+            serial = episode(*args[0], controls(player))
+        self.assertGreaterEqual(measures(self.skill, self.stage, rows)[0]["passed"], 7)
+        np.testing.assert_array_equal(serial["actions"], rows[0]["actions"])
+        for key, v in player.pinch.state_dict().items():
+            self.assertTrue(torch.equal(v, initial[key]))
+
+    def test_high_pressure_proposals_require_real_physics(self):
+        for skill in SKILLS:
+            with self.subTest(skill=skill):
+                rows = [episode(*a) for _, a in starts(skill, 7, 21124, 9)]
+                self.assertTrue(any(row["success"] and row["error"] <= 2. for row in rows))
+                if skill == "kuxir":
+                    self.assertTrue(all(len(row["states"]) > 12 for row in rows if row["success"]))
+
+    def test_each_side_has_varied_reachable_launch_windows(self):
+        sim = Simulation(3, 1)
+        for skill in SKILLS:
+            for slot in (0, 1):
+                windows = set()
+                for seed in range(8):
+                    reset(sim, 1, slot, skill, Random(seed), 1., academy=True)
+                    f = sim.neural_frame(slot)
+                    gap = f.ball[1]-f.me.pos[1]
+                    windows.add(round(gap))
+                    self.assertGreater(f.me.direction*gap, 200.)
+                    self.assertGreater(f.me.pos[2], 150.)
+                self.assertGreaterEqual(len(windows), 6)

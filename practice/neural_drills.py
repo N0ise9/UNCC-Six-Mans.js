@@ -168,11 +168,14 @@ def draw_level(name, levels, size, rng):
     return difficulty
 
 
-def start(name, levels, sim, size, slot, rng, *, difficulty=None, wave_ground=None):
+def start(name, levels, sim, size, slot, rng, *, difficulty=None, wave_ground=None, academy=False):
     if difficulty is None:
         difficulty = draw_level(name, levels, size, rng)
     target = levels.get(f"stage_{name}_{size}", 3)
     options = {"wave_ground": wave_ground} if name == "wave_dash" else {}
+    if academy and MODULES[name] in (neural_specials, neural_attacks, neural_ground, neural_tactics,
+                                     neural_awareness):
+        options["academy"] = True
     return Attempt(MODULES[name].reset(sim, size, slot, name, rng, difficulty, **options), name, target)
 
 

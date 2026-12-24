@@ -15,10 +15,10 @@ class FreestyleTests(TestCase):
     def setUp(self):
         self.sim = Simulation(61)
 
-    def run_trick(self, name, slot, seed, action=None):
+    def run_trick(self, name, slot, seed, action=None, *, level=0.):
         if name in STAGED:
             self.sim.fresh_cars()
-        drill = Attempt(reset(self.sim, 1, slot, name, Random(seed), 0.))
+        drill = Attempt(reset(self.sim, 1, slot, name, Random(seed), level))
         frame = self.sim.neural_frame(slot)
         path = demonstration(name, frame, Random(seed)) if action is None else []
         total = 0.
@@ -48,6 +48,13 @@ class FreestyleTests(TestCase):
                     # Try a range of starts, requiring a full native success.
                     seeds = range(64) if name == "turtle" else (2, 4, 8)
                     self.assertTrue(any(self.run_trick(name, slot, seed) for seed in seeds))
+
+    def test_fast_hel_jump_entries_slow_before_the_partial_wheel_landing(self):
+        for slot in (0, 1):
+            for level in (.5, .7, .9, 1.):
+                with self.subTest(slot=slot, level=level):
+                    self.assertGreaterEqual(sum(self.run_trick("hel_jump", slot, seed, level=level)
+                                                for seed in range(5)), 4)
 
     def test_partial_progress_is_bounded_and_never_completes_the_trick(self):
         forward = Controls(throttle=1)

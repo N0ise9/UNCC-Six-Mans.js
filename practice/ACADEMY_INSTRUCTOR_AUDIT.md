@@ -1,5 +1,7 @@
 # Academy instructor audit
 
+The [December 24 audit](ACADEMY_AUDIT_2026-12-24.md) covers every lesson at all seven levels and lists which instructors still failed to provide a qualifying example on larger follow-up sets.
+
 See the [latest training checks](ACADEMY_TRAINING_CHECKS.md) for all 84 lessons, the revised graders and follow-up tests on the weakest Level 7 instructors. This earlier audit covers the 82 mechanics after Car control.
 
 December 22, 2026

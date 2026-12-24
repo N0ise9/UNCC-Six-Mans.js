@@ -55,7 +55,8 @@ def _setup(check, skill, task, before, after, success):
         check("Shoot at >1,150 uu/s forward", _when(second, after.velocity[1] * after.me.direction > 1150),
               "The second touch lacked upfield speed")
         check("Score directly within 6 s of the second touch in unopposed flight",
-              flight.direct if second else None, flight.reason if second else "")
+              flight.direct if second else None,
+              flight.reason if second and flight.reason else "The second touch did not score directly within six seconds")
 
 
 def _pinch(check, skill, task, before, after, success, sim):

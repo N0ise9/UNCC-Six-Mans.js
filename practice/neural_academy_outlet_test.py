@@ -127,3 +127,40 @@ class OutletTests(TestCase):
         self.assertEqual(original.me.pos, legacy.me.pos)
         academy = _start(KEY, 1, 12, 1.)[0].frame(0)
         self.assertNotEqual(academy.ball, legacy.ball)
+
+    def test_saves_require_safe_follow_through_and_low_reserve_avoids_pickups(self):
+        learner = untrained()
+        old = {k: v for k, v in learner.state_dict().items()
+               if not k.startswith(("save_aim.", "low_save_aim."))}
+        learner.load_state_dict(_upgrade(old))
+        guide = Instruction(7, 2., 1)
+        for key, model in (("save", learner.save_aim), ("low_boost_save", learner.low_save_aim)):
+            with self.subTest(key=key):
+                demos = [guide.demonstrate(a) for level in (2, 7)
+                         for _, a in starts(key, level, 293200+level, 36)]
+                skill = curriculum(key)
+                model.fit(self.rows, skill, FINAL)
+                self.assertEqual(int(model.examples), 0)
+                model.fit(demos, skill, FINAL)
+                self.assertGreater(int(model.examples), 60)
+                self.assertEqual(int(learner.outlet.examples), 0)
+                args = [a for level in (1, 2, 7) for _, a in starts(key, level, 8054913, 18)]
+                with patch("academy_outlet.demonstrate", side_effect=AssertionError("Instructor in test")), \
+                     patch("academy_episode._Proposal", side_effect=AssertionError("Instructor in test")):
+                    results = episodes_batch(args, Decisions(learner, args), diagnose=True)
+                    single = episode(*args[0], controls(learner))
+                np.testing.assert_array_equal(results[0]["actions"], single["actions"])
+                self.assertGreaterEqual(measures(skill, FINAL, results)[0]["passed"], 53)
+                if key == "save":
+                    jumps = 0
+                    for row in results:
+                        if row["success"]:
+                            contact = np.flatnonzero(row["states"][:, 8])[0]
+                            self.assertGreaterEqual(len(row["actions"])-contact, 6)
+                            jumps += int(row["actions"][:contact, 5].any())
+                    self.assertGreater(jumps, 0)
+                else:
+                    for row in results:
+                        self.assertLess(row["states"][0, 34], .10)
+                        self.assertFalse(row["actions"][:, 6].any())
+                        self.assertEqual(row["checks"]["Avoid collecting boost before the save"][0], 2)

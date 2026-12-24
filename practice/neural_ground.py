@@ -57,7 +57,7 @@ def resource_control(before, after, command, controlled=False):
     return .008 * min(1., travel / 40)
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, academy=False):
     if (size not in (1, 2, 3) or len(sim._cars) != size * 2 or not 0 <= slot < size * 2
             or skill not in SKILLS or not 0 <= level <= 1):
         raise ValueError("Invalid ground drill")
@@ -125,6 +125,10 @@ def reset(sim, size, slot, skill, rng, level):
         speed = 920
     elif skill == "save":
         x, y = u(-1050, 1050), -d * u(1450, 1950)
+        if academy:
+            # A faster, lofted cross needs room to turn and take off.
+            # Retain the speed, goal-line target and full height range.
+            y += d * 1100. * max(0., level-.5)
         target = side * u(180, 650)
         vy = -d * (1450 + 1200 * level)
         vx = (target - x) * abs(vy) / (5120 - abs(y))
@@ -148,6 +152,10 @@ def reset(sim, size, slot, skill, rng, level):
            else atan2(d * gap, -offset)) + angle
     if skill == "save":
         yaw = d * pi / 2 + d * side * .16
+        if academy:
+            # The shortest crosses arrive before a defender facing away
+            # can turn back through the shot and square up to the ball.
+            yaw -= d * side * max(0., level-.4) * .53
     learner = _car(x + offset, y - d * gap, 17, yaw, speed, boost)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     allies, rivals = iter((side, -side)), iter((0, side, -side))

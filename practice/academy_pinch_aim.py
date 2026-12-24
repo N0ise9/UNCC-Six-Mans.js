@@ -1,0 +1,138 @@
+"""Fit airborne turns from a bounded bank of verified pinch controls."""
+from dataclasses import replace
+from math import atan2, cos, hypot, remainder, sin, tau
+from zlib import crc32
+
+import numpy as np
+import torch
+from torch import nn
+
+from academy_feedback import requirements
+from academy_pinch import SKILLS, aim
+from academy_strikers import _pose
+from neural_features import OBJECTIVES
+
+
+CAPACITY = 192
+MIN_EXAMPLES = 24
+
+
+def _frame(x):
+    f = _pose(x)
+    yaw = f.me.yaw
+    pitch = atan2(x[27], hypot(x[25], x[26]))
+    roll = atan2(x[29]*cos(yaw)-x[28]*sin(yaw), x[30]/cos(pitch))
+    return replace(f, me=replace(f.me, grounded=False, pitch=pitch, roll=roll))
+
+
+def _design(frame):
+    # Mirror across the attack axis. Compare time to the surface, initial
+    # rotation error, attack angle and relative motion in each lane.
+    car = frame.me
+    vx, vy, vz = car.vel
+    dx, dy, dz = (x-y for x, y in zip(frame.ball, car.pos))
+    side = 1 if frame.ball[0] > 0 else -1
+    return [side*remainder(atan2(vy, vx)-car.yaw, tau)*4.,
+            dy/300., side*dx/300., dz/300., side*frame.velocity[0]/150.,
+            frame.velocity[1]/200., (vz-frame.velocity[2])/400., abs(frame.ball[0])/500.]
+
+
+def _sample(skill, row):
+    start = row["states"][0]
+    family, task = OBJECTIVES[skill]
+    if not (start[family] and start[task]) or start[8] or start[35] or start[36]:
+        return None
+    hits = np.flatnonzero(row["states"][:, 8])
+    actions = row["actions"][:hits[0] if len(hits) else None]
+    turn = actions[:, 3]-1.
+    pivot = np.flatnonzero(turn*turn[0] < 0.)
+    if not len(pivot) or not 2 <= pivot[0] <= 4:
+        return None
+    boosts = np.flatnonzero(actions[:, 6])
+    delay = int(boosts[0]) if len(boosts) else 20
+    return (*_design(_frame(start)), int(pivot[0]), abs(turn[0]), abs(turn[pivot[0]]),
+            delay, actions[0, 2]-1.)
+
+
+class PinchAim(nn.Module):
+    """Keep a small rotating set of turn profiles per objective without retaining any replay."""
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("examples", torch.zeros(len(SKILLS), dtype=torch.long))
+        self.register_buffer("recent", torch.full((len(SKILLS), CAPACITY), -1, dtype=torch.long))
+        self.register_buffer("profiles", torch.zeros(len(SKILLS), CAPACITY, 13, dtype=torch.float64))
+
+    def fit(self, key, demos, skill, stage):
+        i = SKILLS.index(key)
+        count = int(self.examples[i])
+        seen = self.recent[i].cpu().numpy().copy()
+        profiles = self.profiles[i].cpu().numpy().copy()
+        for row in demos:
+            if (row.get("proposals") != 1 or not row["success"]
+                    or not all(requirements(skill, stage, row["error"], row["seconds"],
+                                            row["efficiency"], row["stability"]).values())):
+                continue
+            fingerprint = crc32(row["states"][0, 9:36].tobytes())
+            if fingerprint in seen:
+                continue
+            sample = _sample(key, row)
+            if sample is None:
+                continue
+            profiles[count % CAPACITY] = sample
+            seen[count % CAPACITY] = fingerprint
+            count += 1
+        self.recent[i].copy_(torch.from_numpy(seen))
+        self.profiles[i].copy_(torch.from_numpy(profiles))
+        self.examples[i].fill_(count)
+
+
+def _candidates(frame, bank):
+    target = _design(frame)
+    distances = np.sum((bank[:, :8]-target)**2, axis=1)
+    nearest = np.argsort(distances)
+    for i in nearest[:96]:
+        yield tuple(bank[i, 8:])
+    # A harder entry can require a longer turn than any in the bank.
+    # Keep the learned pitch, yaw and boost together while checking a
+    # neighboring brake time or a slightly stronger counter-rotation.
+    for i in nearest[:48]:
+        k, turn, brake, delay, tilt = bank[i, 8:]
+        delta = abs(target[0])-abs(bank[i, 0])
+        if abs(delta) > .20:
+            yield max(2., min(4., k+1 if delta > 0 else k-1)), turn, brake, delay, tilt
+        yield k, turn, max(.02, brake-.17), delay, tilt
+        yield k, turn, min(1., brake+.17), delay, tilt
+
+
+def plan_pinches(actor, states):
+    model = getattr(getattr(actor, "actor", actor), "pinch", None)
+    if not isinstance(model, PinchAim):
+        return None
+    plans = {}
+    for i, skill in enumerate(SKILLS):
+        family, task = OBJECTIVES[skill]
+        if int(model.examples[i]) < MIN_EXAMPLES:
+            continue
+        bank = model.profiles[i, :int(model.examples[i])].cpu().numpy()
+        for index, x in enumerate(states):
+            if not (x[family] and x[task]) or x[8] or x[35] or x[36]:
+                continue
+            frame = _frame(x)
+            path = aim(skill, frame, _candidates(frame, bank))
+            if path:
+                plans[index] = family, task, path
+    if not plans:
+        return None
+
+    def apply(rows, actions, indices, tick):
+        for x, action, i in zip(rows, actions, indices, strict=True):
+            if i not in plans:
+                continue
+            family, task, path = plans[i]
+            if tick >= len(path) or x[8] or x[35] or x[36] or not (x[family] and x[task]):
+                del plans[i]
+                continue
+            cmd = path[tick]
+            action[:] = (1., 1., 1.+cmd.pitch, 1.+cmd.yaw, 1., 0., cmd.boost, 0.)
+    return apply

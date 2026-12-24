@@ -205,7 +205,7 @@ def demonstration(name, frame0, rng, *, variant=0):
     raise ValueError("No proposal for this specialty drill")
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, academy=False):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
             or skill not in SKILLS or not 0 <= level <= 1):
@@ -289,6 +289,10 @@ def reset(sim, size, slot, skill, rng, level):
         else:
             z, cz, roll = u(1790, 1810) - 235 * level, 2031, pi
             cy = y - u(1140, 1180) - 160 * level
+    elif academy and skill in _PINCH:
+        from academy_pinch import approach
+        (x, y, z, vx, vy, vz, cx, cy, cz, cvx, cvy, cvz, pitch) = approach(skill, level, side, u)
+        yaw = atan2(d * cvy, cvx)
     elif skill in ("wall_pinch", "kuxir"):
         y = u(-2000, -1300) if skill == "wall_pinch" else u(-650, 420)
         x, z = side * 3990, u(490, 900)
@@ -345,6 +349,13 @@ def reset(sim, size, slot, skill, rng, level):
             # first bounce before the learner can hit a controlled chip.
             py = -d*u(3650, 4400)
             px += 950 if px >= 0 else -950
+        if academy and skill == "kuxir" and enemy:
+            # Practise the long shot on a transition. A defender parked
+            # on the center line can block the required goal-center angle
+            # even after a perfect squeeze. Have rivals recover behind
+            # the play, keeping them active and able to contest slow shots.
+            py = -d*u(3400, 4250)
+            px *= .62
         if skill == "bounce_dribble":
             if enemy:
                 py = d * min(4550, d*py + 280)
@@ -363,6 +374,10 @@ def _floor_bounce(before, after):
 
 
 def _pinched(skill, hit, before, after):
+    return pinch_impact(skill, hit, before.me.vel, before.velocity, after.velocity)
+
+
+def pinch_impact(skill, hit, car, incoming, outgoing):
     # The exact 120 Hz contact point matters. At the next 15 Hz decision
     # the ball can already be hundreds of units away from the surface.
     x, _, z = hit.ball_pos.as_tuple()
@@ -373,11 +388,11 @@ def _pinched(skill, hit, before, after):
     else:
         axis, inward, clearance = 0, -1 if x > 0 else 1, 4096 - abs(x)
     contact = hit.relative_pos_on_ball.as_tuple()[axis] * inward
-    planar = hypot(*(v for i, v in enumerate(after.velocity) if i != axis))
+    planar = hypot(*(v for i, v in enumerate(outgoing) if i != axis))
     return (hit.is_valid and 60 <= clearance <= 106 and contact > 34
-            and before.me.vel[axis] * inward < -425 and after.velocity[axis] * inward >= -65
-            and planar > 1700 and hypot(*after.velocity) > hypot(*before.velocity) + 850
-            and hypot(*after.velocity) > 1.08 * hypot(*before.me.vel))
+            and car[axis] * inward < -425 and outgoing[axis] * inward >= -65
+            and planar > 1700 and hypot(*outgoing) > hypot(*incoming) + 850
+            and hypot(*outgoing) > 1.08 * hypot(*car))
 
 
 class _Special:

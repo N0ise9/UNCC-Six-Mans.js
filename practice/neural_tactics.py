@@ -219,11 +219,28 @@ class Drill:
         self.braked = self.turned = False
         self.lined_up = False
         self.responded = set()
+        self.hold_contest = False
+        self.collector = None
 
     def override(self, sim, controls, tick):
         if self.success or self.failed:
             return
-        if self.skill in ("challenge", "boost_steal") and self.other is None:
+        # In Academy a 50/50 can span several decisions. Don't switch
+        # the attacker to an unrelated driving policy between contacts.
+        contest = self.hold_contest and self.other is not None and tick/15-self.other < .2
+        if self.collector is not None:
+            # Show for the pass through reception. An unrelated shadow
+            # rotation can take the assigned receiver out of the lane.
+            receiver = sim.frame(self.collector)
+            rising = False
+            if self.first is not None:
+                gap = dist(receiver.me.pos[:2], receiver.ball[:2])
+                closing = dist(receiver.me.vel[:2], receiver.velocity[:2])
+                eta = max(0., gap-120.) / max(1., closing)
+                height = receiver.ball[2]+eta*(receiver.velocity[2]-325.*eta)
+                rising = eta < .43 and height > 132.
+            controls[self.collector] = Controls(throttle=.14, jump=rising)
+        elif self.skill in ("challenge", "boost_steal") and (self.other is None or contest):
             controls[self.rival] = Controls(1., boost=self.level > .6)
         elif self.skill == "fake_challenge" and self.other is None:
             # Commit the attacker to a heavy touch when the defender closes.
@@ -596,7 +613,7 @@ def _small_pad_start(sim, drill, rng, d, side):
     sim._observe()
 
 
-def reset(sim, size, slot, skill, rng, level, *, joint=False):
+def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != 2 * size
             or type(slot) is not int or not 0 <= slot < 2 * size
             or skill not in SKILLS or not 0 <= level <= 1
@@ -630,6 +647,7 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
         return drill
     elif skill in ("challenge", "fake_challenge"):
         bait = skill == "fake_challenge"
+        drill.hold_contest = academy and not bait
         learner = _car(x + (shift * .5 if bait else lateral + 40 * side),
                        y - d * (1640 if bait else 1020), 17, yaw, 880, 60)
         rival = _car(x, y + d * (1160 if bait else 960 + 100 * level), 17, -yaw,
@@ -637,6 +655,10 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
     elif skill == "corner_clear":
         x, y = side * rng.uniform(2720, 3050), -d * 3760
         vy = -d * (160 + 510 * level)
+        # Fast returns reach the bumper before the defender can unwind
+        # the turn and face upfield. Keep the strike deep in the corner.
+        if academy:
+            y += d * 170 * level
         learner = _car(x - side * rng.uniform(400 - 60 * level, 445), -d * 4780, 17, yaw, 620, 45)
     elif skill == "backboard_clear":
         x, y, z = side * rng.uniform(340, 900), -d * 4330, 1030 + level * 110
@@ -648,7 +670,13 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
         if skill == "low_boost_save":
             y, vy = -d * rng.uniform(1650, 1810), -d * (1630 + 780 * level)
             vz = 280 * level
-            learner = _car(x - side * rng.uniform(355, 425), -d * 4650, 17, yaw + d * side * .16,
+            gap = rng.uniform(355, 425)
+            if academy:
+                # A central pad lies directly in front of the goal. Keep
+                # the same run across goal but leave a lane beside the pad.
+                x = side * (gap + 190. + (abs(x)-455.)*.67)
+                y += d * 440. * max(0., level-.5)
+            learner = _car(x - side * gap, -d * 4650, 17, yaw + d * side * .16,
                            250, rng.uniform(0, 9))
         else:
             y, vy, z, vz = -d * 3840, -d * (1650 + 440 * level), 420, 90
@@ -663,12 +691,19 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
     elif size == 1:
         x = side * (3800 - 550 * level)
         angle = atan2(d, side * 1.1)
+        if academy:
+            # A full passing lane's lateral spread can start the car
+            # beyond the bank angle. Vary the approach on the inside.
+            shift *= .12
         learner = _car(x - 650 * cos(angle) + shift, y - 650 * sin(angle), 17,
                        angle + .28 * d * side, 720, 85)
     else:
         learner = _car(x, y - d * 730, 17, yaw + side * (.32 + .23 * level), 640, 70)
         receiver = (slot + 2) % (size * 2)
-        target = _car(x + shift, y + d * 1390, 17, yaw, 240, 40)
+        if academy:
+            drill.collector = receiver
+            yaw = atan2(-d*1390, -shift)
+        target = _car(x + shift, y + d * 1390, 17, yaw, 320 if academy else 240, 40)
         sim._cars[receiver].set_state(target)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     sim._cars[slot].set_state(learner)
@@ -680,6 +715,10 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False):
         ally = i % 2 == slot % 2
         cx = next(lanes[i % 2]) * rng.uniform(1450, 1900)
         cy = d * (-1 if ally else 1) * rng.uniform(2990, 3400)
+        if academy and skill == "low_boost_save" and ally:
+            # A teammate in the incoming shot lane can reach the ball
+            # before the low-reserve goalkeeper has time to intervene.
+            cx += 1150 if cx > 0 else -1150
         car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 380 + 360 * level, 55))
     sim._observe()
     if receiver is not None:

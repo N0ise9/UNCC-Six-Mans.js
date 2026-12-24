@@ -9,6 +9,10 @@ from academy_metrics import Precision
 from academy_ball import Outcome
 from academy_kickoff import kickoff_action
 import academy_outlet
+import academy_passing
+import academy_flight
+import academy_pinch
+import academy_pressure
 import academy_strike
 from arena import Controls
 from controller import Controller, _recover as precise_recover
@@ -35,7 +39,7 @@ def _start(skill, size, seed, difficulty):
     # Same physics and seeded variation as Watch, preserving full-width Academy
     # seed domains. Never consult the other trainer's status or model files.
     sim, drill, passing, *_ = _prepare(skill, size, seed, difficulty, {}, Simulation(seed, size),
-                                     outlet=skill == "defense")
+                                     academy=True)
     vary(sim, 0, skill, Random(seed ^ 392081), passing.drill if passing else drill)
     return sim, drill, passing
 
@@ -113,8 +117,20 @@ class _Proposal:
                 side = -initial.me.direction if keeper.pos[0] > 0 else initial.me.direction
             self.line = academy_strike.plan(academy_strike.approach(initial), (8., -.456), 0.,
                                            variant=variant % 3, skill=skill, side=side)
-        elif skill == "defense":
-            self.outlet = academy_outlet.demonstrate(initial, variant)
+        elif skill in academy_outlet.OUTLETS:
+            self.outlet = academy_outlet.demonstrate(initial, variant, skill)
+            self.cleared = False
+        elif skill in academy_pressure.PRESSURE:
+            self.plan = academy_pressure.demonstrate(skill, initial, variant)
+        elif skill in academy_pinch.SKILLS:
+            self.plan = academy_pinch.demonstrate(skill, initial, variant)
+        elif skill in academy_flight.FLIGHTS:
+            self.plan = academy_flight.demonstrate(skill, initial, variant)
+        elif skill == "pass_play":
+            self.pass_line = academy_passing.demonstrate(initial, variant)
+            self.release = None
+            if self.pass_line is None:
+                self.plan = neural_tactics.demonstration(skill, initial, rng, variant=variant)
         elif skill in neural_drills.MODULES:
             module = neural_drills.MODULES[skill]
             self.plan = module.demonstration(skill, initial, rng, variant=variant)
@@ -141,6 +157,17 @@ class _Proposal:
                 return Controls()
             steer, boost = self.line.drive(academy_strike.approach(frame))
             return Controls(throttle=1., steer=steer, boost=boost)
+        if self.skill in academy_outlet.OUTLETS:
+            self.cleared |= frame.touched
+            if self.cleared:
+                return Controls()
+            if self.outlet:
+                return self.outlet.command(tick)
+            return _intercept(frame, self.variant+1)
+        if self.skill == "pass_play" and self.pass_line:
+            if frame.touched and self.release is None:
+                self.release = tick
+            return self.pass_line.drive(tick-self.release+1 if self.release is not None else None)
         if self.skill in neural_drills.MODULES:
             if tick >= len(self.plan):
                 return Controls()
@@ -162,10 +189,6 @@ class _Proposal:
             return PROPOSALS[self.skill](frame)
         if self.skill == "kickoff":
             return kickoff_action(frame, self.initial, tick, self.variant)
-        if self.skill == "defense":
-            if self.outlet:
-                return self.outlet.command(tick)
-            return _intercept(frame, self.variant+1)
         if self.skill == "recovery":
             return _recover(frame, self.variant)
         return self.driver.drive(frame, "challenge")
@@ -436,6 +459,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"flightAim": teacher.plan.aim} if teacher and skill in academy_flight.FLIGHTS else {}),
                 **({"reboundCut": teacher.plan[0].cut} if teacher and skill == "trajectory"
                    and teacher.plan and hasattr(teacher.plan[0], "cut") else {}),
                 **({"approach": (teacher.line.cut, teacher.line.arc)} if teacher and hasattr(teacher, "line") else {}),

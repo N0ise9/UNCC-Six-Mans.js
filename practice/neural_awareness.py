@@ -348,7 +348,7 @@ class Drill:
         return self.progress - previous, self.success
 
 
-def reset(sim, size, slot, skill, rng, level):
+def reset(sim, size, slot, skill, rng, level, *, academy=False):
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != 2 * size
             or type(slot) is not int or not 0 <= slot < 2 * size
             or skill not in SKILLS or not 0 <= level <= 1):
@@ -377,8 +377,12 @@ def reset(sim, size, slot, skill, rng, level):
         learner, rival = (attacker, target) if skill == "demo" else (target, attacker)
         x, y = x + side * (440 + 320 * level), y + d * 1900
     elif skill == "fake":
-        learner = _car(x + side * level * 160, y - d * rng.uniform(620, 790),
-                       17, yaw, 700 + 240 * level, boost)
+        # Keep the lateral cut and defender pressure. Academy starts below
+        # the 780 uu/s commitment speed so the player has to accelerate
+        # into the fake and still has room to brake before striking.
+        approach = rng.uniform(620, 790) + (40 * level if academy else 0.)
+        learner = _car(x + side * level * 160, y - d * approach,
+                       17, yaw, 700 + (40 if academy else 240) * level, boost)
         rival = _car(x, y + d * (950 - 140 * level), 17, -yaw, 380, 60)
     elif skill == "reaction":
         learner = _car(x, y - d * 1800, 17, yaw, 310, boost)

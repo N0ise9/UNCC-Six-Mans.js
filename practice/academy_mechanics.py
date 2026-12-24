@@ -18,13 +18,17 @@ from academy_ball import SHOOTING
 from academy_curriculum import (completed, correcting, lesson, note_retest, practice_progress,
                                 readiness_due, record_readiness, remember_exam, tighten)
 from academy_catch import Catch
-from academy_decisions import Decisions, perturb, predict
+from academy_decisions import Decisions, perturb, planned_controls, predict
 from academy_dribble import DRIBBLES, Dribble
 from academy_episode import episode, episodes_batch
 from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges, training_windows
 from academy_chip import Chip, plan_chip
 from academy_rebound_aim import ReboundAim, plan_returns
-from academy_outlet_aim import OutletAim, plan_outlets
+from academy_outlet_aim import MODELS as OUTLET_MODELS, OutletAim
+from academy_pressure_aim import PRESSURE, PressureAim
+from academy_passing import PassAim
+from academy_flight_aim import FLIGHTS, FlightAim
+from academy_pinch_aim import SKILLS as PINCHES, PinchAim
 from academy_strikers import FINISHERS, Strikers, plan_finishes
 from academy_inference import Accelerator
 import academy_replay
@@ -59,6 +63,8 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "direction": ("hitDirectionCourse", 3), "placement": ("placementCourse", 3),
                     "power_shot": ("powerShotCourse", 2), "flip_shot": ("flipShotCourse", 2),
                     "hook_shot": ("hookShotCourse", 2), "defense": ("defenseCourse", 2),
+                    "save": ("saveCourse", 2), "low_boost_save": ("lowBoostSaveCourse", 2),
+                    **{name: ("approachCourse", 2) for name in (*PRESSURE, *FLIGHTS, *PINCHES, "pass_play")},
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
 STEERING_REVISION = 3
@@ -107,7 +113,12 @@ class Player(nn.Module):
         self.strikers = Strikers()
         self.chip = Chip()
         self.rebound = ReboundAim()
-        self.outlet = OutletAim()
+        for key, attr in OUTLET_MODELS.items():
+            setattr(self, attr, OutletAim(key))
+        self.pressure = PressureAim()
+        self.pass_aim = PassAim()
+        self.flight_aim = FlightAim()
+        self.pinch = PinchAim()
         self.direction_aim = Shooting("direction")
         self.placement_aim = Shooting("placement")
         self.catch = Catch()
@@ -145,9 +156,13 @@ def _upgrade(weights):
     for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble),
                          ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
                          ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim),
-                         ("outlet.", OutletAim)):
+                         ("pressure.", PressureAim), ("flight_aim.", FlightAim),
+                         ("pinch.", PinchAim), ("pass_aim.", PassAim)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
+    for key, attr in OUTLET_MODELS.items():
+        if not any(name.startswith(attr+".") for name in weights):
+            weights.update(OutletAim(key).state_dict(prefix=attr+"."))
     return weights
 
 
@@ -162,10 +177,11 @@ def controls(model, rng=None, decisions=1):
     burst = None
     follow = None
     shots = None
-    finishes = chip = returns = outlets = None
+    finishes = chip = returns = None
+    plans = []
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots, finishes, chip, returns, outlets
+        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots, finishes, chip, returns, plans
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
@@ -178,7 +194,7 @@ def controls(model, rng=None, decisions=1):
             finishes = plan_finishes(model, states)
             chip = plan_chip(model, states)
             returns = plan_returns(model, states)
-            outlets = plan_outlets(model, states)
+            plans = planned_controls(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
@@ -199,8 +215,8 @@ def controls(model, rng=None, decisions=1):
             chip(states, choices, list(range(len(states))), tick)
         if returns is not None:
             returns(states, choices, list(range(len(states))))
-        if outlets is not None:
-            outlets(states, choices, list(range(len(states))), tick)
+        for plan in plans:
+            plan(states, choices, list(range(len(states))), tick)
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -990,8 +1006,16 @@ class Mechanics:
             self.model.chip.fit(demos, self.skill, stage)
         if self.key == "trajectory" and steps:
             self.model.rebound.fit(demos, self.skill, stage)
-        if self.key == "defense" and steps:
-            self.model.outlet.fit(demos, self.skill, stage)
+        if self.key in OUTLET_MODELS and steps:
+            getattr(self.model, OUTLET_MODELS[self.key]).fit(demos, self.skill, stage)
+        if self.key in PRESSURE and steps:
+            self.model.pressure.fit(self.key, demos, self.skill, stage)
+        if self.key in FLIGHTS and steps:
+            self.model.flight_aim.fit(self.key, demos, self.skill, stage)
+        if self.key in PINCHES and steps:
+            self.model.pinch.fit(self.key, demos, self.skill, stage)
+        if self.key == "pass_play" and steps:
+            self.model.pass_aim.fit(demos, self.skill, stage)
         if self.key in ("direction", "placement") and steps:
             getattr(self.model, self.key+"_aim").fit(demos, self.skill, stage)
         if self.key == "catch" and steps:

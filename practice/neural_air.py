@@ -21,16 +21,19 @@ class Approach:
     def correct(self, before, after, command):
         if after.touched:
             return 0.
-        old = remainder(self.heading - before.me.yaw, tau)
-        error = abs(remainder(self.heading - after.me.yaw, tau))
-        if before.time == 0:
-            self.initial = abs(old)
         steer = command.steer if before.me.grounded else command.yaw
+        return self.observe(before.time == 0, before.me.yaw, after.me.yaw, steer)
+
+    def observe(self, start, old_yaw, yaw, steer):
+        old = remainder(self.heading - old_yaw, tau)
+        error = abs(remainder(self.heading - yaw, tau))
+        if start:
+            self.initial = abs(old)
         if steer * old > 0:
             self.gain += max(0., abs(old) - error)
             # Alternating controls can accumulate a tiny same-direction
             # drift without ever committing to an actual turn.
-            self.turning |= abs(remainder(after.me.yaw - before.me.yaw, tau)) > .04
+            self.turning |= abs(remainder(yaw - old_yaw, tau)) > .04
         # Count only improvement from the actual starting angle. Drifting
         # off line and back, or tapping roll on an inbound car, earns nothing.
         made = min(self.gain, max(0., self.initial - error))

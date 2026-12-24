@@ -41,7 +41,12 @@ class TrickCheckTests(TestCase):
             _, success = drill.step(self.sim, before, after, actions[slot], done)
             rows = []
             checks.observe(check, skill, task, before, after, actions[slot], success, sim=self.sim)
-            self.assertTrue(2 <= len(rows) <= 5)
+            if skill == "chip_shoot":
+                # The chip must need its follow-up and that second touch
+                # must score. These are distinct pieces of evidence.
+                self.assertEqual(len(rows), 6 + int(task.approach is not None))
+            else:
+                self.assertTrue(2 <= len(rows) <= 5)
             self.assertEqual(self.labels.setdefault(skill, rows), rows)
             if success:
                 self.assertEqual(met, {label for label, _ in rows})

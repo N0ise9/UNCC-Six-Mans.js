@@ -14,9 +14,24 @@ from academy_strikers import FINISHERS, plan_finishes
 from academy_chip import plan_chip
 from academy_rebound_aim import plan_returns
 from academy_outlet_aim import plan_outlets
+from academy_outlet import OUTLETS
+from academy_flight_aim import FLIGHTS, plan_flights
+from academy_pressure_aim import PRESSURE, plan_pressure
+from academy_passing import plan_passes
+from academy_pinch_aim import SKILLS as PINCHES, plan_pinches
 from academy_feedback import decision_count
 from academy_speed_flip import plan_sprint
 from academy_steering import analog_axes
+
+
+PLANNERS = ((OUTLETS, plan_outlets), (PRESSURE, plan_pressure), (FLIGHTS, plan_flights),
+            (PINCHES, plan_pinches), (("pass_play",), plan_passes))
+
+
+def planned_controls(actor, states, skills=None):
+    """Use the same fitted controllers for individual and batched runs."""
+    return [plan for keys, planner in PLANNERS if skills is None or not skills.isdisjoint(keys)
+            if (plan := planner(actor, states)) is not None]
 
 
 def perturb(choices, states, rng):
@@ -96,8 +111,9 @@ class Decisions:
         self.finishing = any(case[0] in FINISHERS for case in args)
         self.chipping = any(case[0] == "chip_shoot" for case in args)
         self.trajectory = any(case[0] == "trajectory" for case in args)
-        self.defense = any(case[0] == "defense" for case in args)
-        self.finishes = self.chip = self.returns = self.outlets = None
+        self.skills = {case[0] for case in args}
+        self.plans = []
+        self.finishes = self.chip = self.returns = None
         self.double_jump = any(case[0] == "double_jump" for case in args)
         self.jump = None
         self.flips = None
@@ -134,10 +150,9 @@ class Decisions:
                 self.chip = plan_chip(self.actor, states)
             if self.trajectory:
                 self.returns = plan_returns(self.actor, states)
-            if self.defense:
-                self.outlets = plan_outlets(self.actor, states)
-            if any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
-                                           self.follow, self.shots, self.finishes, self.chip, self.returns, self.outlets)):
+            self.plans = planned_controls(self.actor, states, self.skills)
+            if self.plans or any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
+                                                         self.follow, self.shots, self.finishes, self.chip, self.returns)):
                 self.offsets = np.cumsum([0, *self.roles])
         if self.originals is None:
             choices = predict(self.actor, states, sizes)
@@ -177,8 +192,8 @@ class Decisions:
         return choices
 
     def steer(self, states, choices, indices):
-        if all(p is None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
-                                   self.follow, self.shots, self.finishes, self.chip, self.returns, self.outlets)):
+        if not self.plans and all(p is None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
+                                                     self.follow, self.shots, self.finishes, self.chip, self.returns)):
             return
         rows = [j for i in indices for j in range(self.offsets[i], self.offsets[i+1])]
         if self.routes is not None:
@@ -201,5 +216,5 @@ class Decisions:
             self.chip(states, choices, rows, self.tick)
         if self.returns is not None:
             self.returns(states, choices, rows)
-        if self.outlets is not None:
-            self.outlets(states, choices, rows, self.tick)
+        for plan in self.plans:
+            plan(states, choices, rows, self.tick)

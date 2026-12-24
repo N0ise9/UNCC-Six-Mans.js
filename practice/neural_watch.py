@@ -157,7 +157,7 @@ def _start(skill, size, seed, level, folder=FOLDER, *, arena=None):
     return start
 
 
-def _prepare(skill, size, seed, level, levels, sim, *, outlet=False):
+def _prepare(skill, size, seed, level, levels, sim, *, academy=False):
     rng = Random(seed)
     drill = passing = None
     if skill == "joint_pass":
@@ -167,9 +167,10 @@ def _prepare(skill, size, seed, level, levels, sim, *, outlet=False):
         # groups. Alternating entries balances each group and keeps playback
         # identical to the original start without exposing a cue to the model.
         drill = neural_drills.start(skill, levels, sim, size, 0, rng, difficulty=level,
-                                    wave_ground=bool(seed & 1))
+                                    wave_ground=bool(seed & 1), academy=academy)
     else:
-        neural_trials.reset_skill(sim, size, 0, skill, rng, level, approaches=True, outlet=outlet)
+        neural_trials.reset_skill(sim, size, 0, skill, rng, level, approaches=True,
+                                  outlet=academy and skill == "defense")
     return sim, drill, passing, seed, level, rng
 
 
