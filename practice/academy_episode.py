@@ -8,6 +8,7 @@ import numpy as np
 from academy_metrics import Precision
 from academy_ball import Outcome
 from academy_kickoff import kickoff_action
+import academy_outlet
 import academy_strike
 from arena import Controls
 from controller import Controller, _recover as precise_recover
@@ -33,7 +34,8 @@ def _start(skill, size, seed, difficulty):
         raise ValueError("Invalid Academy mechanics course")
     # Same physics and seeded variation as Watch, preserving full-width Academy
     # seed domains. Never consult the other trainer's status or model files.
-    sim, drill, passing, *_ = _prepare(skill, size, seed, difficulty, {}, Simulation(seed, size))
+    sim, drill, passing, *_ = _prepare(skill, size, seed, difficulty, {}, Simulation(seed, size),
+                                     outlet=skill == "defense")
     vary(sim, 0, skill, Random(seed ^ 392081), passing.drill if passing else drill)
     return sim, drill, passing
 
@@ -111,6 +113,8 @@ class _Proposal:
                 side = -initial.me.direction if keeper.pos[0] > 0 else initial.me.direction
             self.line = academy_strike.plan(academy_strike.approach(initial), (8., -.456), 0.,
                                            variant=variant % 3, skill=skill, side=side)
+        elif skill == "defense":
+            self.outlet = academy_outlet.demonstrate(initial, variant)
         elif skill in neural_drills.MODULES:
             module = neural_drills.MODULES[skill]
             self.plan = module.demonstration(skill, initial, rng, variant=variant)
@@ -158,8 +162,10 @@ class _Proposal:
             return PROPOSALS[self.skill](frame)
         if self.skill == "kickoff":
             return kickoff_action(frame, self.initial, tick, self.variant)
-        if self.variant and self.skill == "defense":
-            return _intercept(frame, self.variant)
+        if self.skill == "defense":
+            if self.outlet:
+                return self.outlet.command(tick)
+            return _intercept(frame, self.variant+1)
         if self.skill == "recovery":
             return _recover(frame, self.variant)
         return self.driver.drive(frame, "challenge")

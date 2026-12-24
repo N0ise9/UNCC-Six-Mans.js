@@ -1,7 +1,7 @@
 """Mechanics practice and independent, paired tests for frozen team policies."""
 from dataclasses import dataclass, replace
 from functools import cache
-from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin
+from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin, sqrt
 from random import Random
 from typing import Callable
 from warnings import warn
@@ -30,8 +30,33 @@ def _car(x, y, z, yaw, speed, boost, *, pitch=0, roll=0, airborne=False):
                        has_jumped=airborne, has_double_jumped=airborne)
 
 
+def _outlet_start(x, depth, pace, vz, target, cx, side):
+    """Leave space to get inside a goal-bound shot and turn it out to the wing."""
+    # The lateral run is relative to the moving intercept, not the goal-line
+    # target. Budget a fraction of a boosted approach (initial 200 uu/s,
+    # roughly 1800 uu/s²), reserving the rest for closing and countersteering.
+    share = .36 + .10 * (abs(cx-target)-410.) / 430.
+    # Preserve the spread of launch depths. Slow rolling shots need to
+    # remain close enough to be a real scoring threat at interception.
+    extra = min(570.+.5*(depth-1650.), max(0., 2.5*(pace-1500.)))
+    earliest = depth-extra
+    while True:
+        vx = (target-x) * pace / (5120.-depth)
+        gap = 4550.-depth-140.
+        t = 2*gap / (200.+pace+sqrt((200.+pace)**2 + 3600.*gap))
+        intercept = x+vx*t
+        reach = share*(200.*t+900.*t*t)
+        # Launch a long cross earlier rather than slowing the incoming
+        # shot. Give a rising ball time to descend to bumper height.
+        if depth <= earliest or (side*(cx-intercept) <= reach and (vz < 255. or t >= .86)):
+            break
+        depth = max(earliest, depth-60.)
+    offset = max(260., min(side*(cx-intercept), reach))
+    return depth, vx, intercept + side*offset
+
+
 def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, difficulty: float, *,
-                legacy=False, approaches=False):
+                legacy=False, approaches=False, outlet=False):
     """Place the drill and return True for a full approach from the floor."""
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
@@ -116,6 +141,9 @@ def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, 
         vx = (target - x) * abs(vy) / (5120 - abs(y))
         vz = uniform(0, 350) * level
         cx = target + (shift if legacy else side * uniform(410, 590 + 250 * level))
+        if outlet and not legacy:
+            depth, vx, cx = _outlet_start(x, abs(y), abs(vy), vz, target, cx, side)
+            y = -d * depth
         facing = atan2(y + d * 4550, x - cx) if legacy else d * pi / 2
         learner = _car(cx, -d * 4550, 17, facing, 200, boost)
     else:

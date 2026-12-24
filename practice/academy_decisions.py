@@ -13,6 +13,7 @@ from academy_shooting import SHOTS, plan_shots
 from academy_strikers import FINISHERS, plan_finishes
 from academy_chip import plan_chip
 from academy_rebound_aim import plan_returns
+from academy_outlet_aim import plan_outlets
 from academy_feedback import decision_count
 from academy_speed_flip import plan_sprint
 from academy_steering import analog_axes
@@ -95,7 +96,8 @@ class Decisions:
         self.finishing = any(case[0] in FINISHERS for case in args)
         self.chipping = any(case[0] == "chip_shoot" for case in args)
         self.trajectory = any(case[0] == "trajectory" for case in args)
-        self.finishes = self.chip = self.returns = None
+        self.defense = any(case[0] == "defense" for case in args)
+        self.finishes = self.chip = self.returns = self.outlets = None
         self.double_jump = any(case[0] == "double_jump" for case in args)
         self.jump = None
         self.flips = None
@@ -132,8 +134,10 @@ class Decisions:
                 self.chip = plan_chip(self.actor, states)
             if self.trajectory:
                 self.returns = plan_returns(self.actor, states)
+            if self.defense:
+                self.outlets = plan_outlets(self.actor, states)
             if any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
-                                           self.follow, self.shots, self.finishes, self.chip, self.returns)):
+                                           self.follow, self.shots, self.finishes, self.chip, self.returns, self.outlets)):
                 self.offsets = np.cumsum([0, *self.roles])
         if self.originals is None:
             choices = predict(self.actor, states, sizes)
@@ -174,7 +178,7 @@ class Decisions:
 
     def steer(self, states, choices, indices):
         if all(p is None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
-                                   self.follow, self.shots, self.finishes, self.chip, self.returns)):
+                                   self.follow, self.shots, self.finishes, self.chip, self.returns, self.outlets)):
             return
         rows = [j for i in indices for j in range(self.offsets[i], self.offsets[i+1])]
         if self.routes is not None:
@@ -197,3 +201,5 @@ class Decisions:
             self.chip(states, choices, rows, self.tick)
         if self.returns is not None:
             self.returns(states, choices, rows)
+        if self.outlets is not None:
+            self.outlets(states, choices, rows, self.tick)

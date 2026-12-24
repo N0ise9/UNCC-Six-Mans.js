@@ -1,5 +1,23 @@
 # Academy training checks
 
+## Defense clearances, December 23
+
+At generation 87,282 Norm had accumulated 29,389 practice successes against a quota of 1,200, yet scored 278/300 on the Level 2 development check. The instructor usually challenged the ball directly. Its alternative steering aimed at fixed offsets. The required outlet was on the side of the ball immediately before contact, which could change as a cross developed.
+
+Academy now budgets the defender's lateral run against the predicted intercept. Long crosses can launch from farther upfield while preserving goal-line aim, downfield speed and vertical speed. Slow rollers stay close enough to threaten the goal. The other trainer's versioned transfer fixtures retain the original starts. The qualification rules, including the three-second goal threat and clearance checks, are unchanged.
+
+The instructor tests analog turns in isolated physics. The learner estimates steering separately for each demonstrated timing and uses its own forecasts from the initial observation. Only verified first proposals within 2° feed that fit. The real simulator still judges the attempted clear with all cars present. The forecast cannot supply a score or a demonstration during assessment.
+
+| Check | Result |
+|---|---|
+| Same 90 original Level 2 starts, audit seed 7623101 | Generation 87,053 passed 79/90. The previous instructor passed 55/90 including retries. Generation 87,344 passed 90/90, including 88/90 at final limits. |
+| Separate 90 Level 1 and 90 Level 7 starts, seed 453883, both graded at final limits | The Level 2 certificate with 24 qualifying examples passed 89/90 and 86/90. Generation 87,344 with 1,488 examples passed 90/90 on both sets. |
+| Live Level 2 exams, generation 87,283 | 600/600, 600/600 and 599/600 |
+| Live Level 3 exams, generation 87,358 | 600/600 on all three |
+| 90 additional maximum-difficulty shots, seed 973614, Level 3 certificate, final limits | 89/90 with Norm's own steering. Replaying a different attempt's steering on each start, mirrored to turn toward the incoming shot, passed 1/90. Boosting straight ahead passed 0/90. |
+
+Run `python -m unittest neural_academy_outlet_test neural_academy_deflections_test` for both teams, varied starts, checkpoint compatibility, CPU and CUDA calibration, frozen assessment, transfer fixture isolation and ball outcomes. These tests and the separate probes grant no practice credit.
+
 ## Side-wall trajectory reads, December 23
 
 The original instructor led the rebound using three lateral offsets and full-left, neutral or full-right steering. It ignored the angle from the contact point to goal center. At generation 83,930 Norm had 11,106 practice successes and 227/300 on the Level 3 development check. The target was 285/300 overall and 90/100 per group. The correction search previously stayed off when demonstrations frequently completed the maneuver but missed the accuracy requirement.
