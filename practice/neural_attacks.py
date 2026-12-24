@@ -122,6 +122,11 @@ def reset(sim, size, slot, skill, rng, level):
         ally = i % 2 == slot % 2
         lane = next(allies if ally else rivals)
         px, py = lane * 2660 + u(-140, 140), d * (-3910 if ally else 2010 + 980 * level)
+        if skill == "hook_shot" and not ally and abs(lane) < 1:
+            # The third challenger used to start beside the moving ball
+            # and arrive before the attacking car could complete its arc.
+            # Approach from goal side, still contesting a slow run-up.
+            py = d * (4230 + 170 * level)
         if skill == "catch":
             # Chasing from separate lanes leaves time to collect a tall
             # rebound before another car can disrupt a correct catch.

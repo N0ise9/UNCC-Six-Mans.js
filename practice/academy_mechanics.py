@@ -20,7 +20,9 @@ from academy_catch import Catch
 from academy_decisions import Decisions, perturb, predict
 from academy_dribble import DRIBBLES, Dribble
 from academy_episode import episode, episodes_batch
-from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges
+from academy_feedback import UPDATES, PracticeMemory, _correction, improvement, measures, speed_dodges, training_windows
+from academy_chip import Chip, plan_chip
+from academy_strikers import FINISHERS, Strikers, plan_finishes
 from academy_inference import Accelerator
 import academy_replay
 from academy_half_flip import HalfFlip, plan_flip
@@ -97,6 +99,8 @@ class Player(nn.Module):
         self.opening = Opening()
         self.possession = Possession()
         self.shooting = Shooting()
+        self.strikers = Strikers()
+        self.chip = Chip()
         self.direction_aim = Shooting("direction")
         self.placement_aim = Shooting("placement")
         self.catch = Catch()
@@ -132,7 +136,8 @@ def _upgrade(weights):
     if not any(key.startswith("opening.") for key in weights):
         weights.update(Opening().state_dict(prefix="opening."))
     for name, module in (("possession.", Possession), ("catch.", Catch), ("dribble.", Dribble),
-                         ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting)):
+                         ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
+                         ("strikers.", Strikers), ("chip.", Chip)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
     return weights
@@ -149,9 +154,10 @@ def controls(model, rng=None, decisions=1):
     burst = None
     follow = None
     shots = None
+    finishes = chip = None
     @torch.inference_mode()
     def act(states):
-        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots
+        nonlocal tick, routes, flips, jump, sprint, burst, follow, shots, finishes, chip
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
@@ -161,6 +167,8 @@ def controls(model, rng=None, decisions=1):
             burst = plan_burst(model, states)
             follow = plan_possession(model, states)
             shots = plan_shots(model, states)
+            finishes = plan_finishes(model, states)
+            chip = plan_chip(model, states)
         if routes is not None:
             routes.steer(states, choices, list(range(len(states))), tick)
         if flips is not None:
@@ -175,6 +183,10 @@ def controls(model, rng=None, decisions=1):
             follow(states, choices, list(range(len(states))))
         if shots is not None:
             shots(states, choices, list(range(len(states))))
+        if finishes is not None:
+            finishes(states, choices, list(range(len(states))), tick)
+        if chip is not None:
+            chip(states, choices, list(range(len(states))), tick)
         if tick == change:
             perturb(choices, states, rng)
         tick += 1
@@ -592,6 +604,7 @@ def learn(model, optimizer, examples, seed, steps=UPDATES):
     """Use one weight per play, evenly divided across its decisions and roles."""
     if not examples:
         return 0
+    examples = training_windows(examples)
     device = next(model.net.parameters()).device
     x = torch.as_tensor(np.concatenate([row["states"] for row, _ in examples]), device=device)
     y = torch.as_tensor(np.concatenate([row["actions"] for row, _ in examples]), device=device)
@@ -918,6 +931,10 @@ class Mechanics:
             self.model.possession.fit(self.key, demos, self.skill, stage)
         if self.key == "ground" and steps:
             self.model.shooting.fit(demos, self.skill, stage)
+        if self.key in FINISHERS and steps:
+            self.model.strikers.fit(self.key, demos, self.skill, stage)
+        if self.key == "chip_shoot" and steps:
+            self.model.chip.fit(demos, self.skill, stage)
         if self.key in ("direction", "placement") and steps:
             getattr(self.model, self.key+"_aim").fit(demos, self.skill, stage)
         if self.key == "catch" and steps:

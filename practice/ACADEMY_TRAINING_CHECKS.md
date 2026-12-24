@@ -1,5 +1,23 @@
 # Academy training checks
 
+## Power Shots and transfer to other lessons, December 23
+
+Power Shots stalled at Level 5 despite passing the practice quota several times over. At generation 79,558, all 72 learner attempts scored on practice probe 483091257. Only 61 met the current accuracy limit. The learner spent 883 of 1,516 decisions after the strike and 38 of 72 retries changed an input after it was too late to correct the shot. On a separate 54-start Level 5 probe, Norm used the same jump timing 53 times. The instructor varied the timing and passed 54/54 under the final two-degree limit. Norm passed 20/54.
+
+Single-strike lessons now give the full example weight to the decisions through contact. Retry selection uses the same interval. The original trajectories still drive the outcome, replay, precision and time checks. Mechanics practice also checks for four consecutive batches with an instructor passing at least 80% and leading by at least five percentage points. After the quota, a qualifying demonstration can then add a small correction at the first differing control on a matching observation. Simultaneous changes to multiple controls cannot earn this correction.
+
+| Check | Result |
+|---|---|
+| Frozen copy of generation 79,808, same 90 fresh Level 7 starts, seed 6141392, learned Power Shot planner disabled | 82 completions, 24/90 passed |
+| Same snapshot and starts, planner enabled | 90/90 passed, 95th percentile error 0.43°, worst 1.33° |
+| Live Level 5 exams, generation 79,759 | 600/600, 600/600 and 599/600 |
+| Live Level 6 exams, generation 79,960 | 600/600 in all three, passed the five earlier-level retests and advanced to Level 7 |
+| Instructors, 60 Level 7 and 60 maximum-difficulty starts per lesson, seed 17231291 | Power 120/120, flip 120/120, hook 119/120, chip 119/120 |
+
+The central Hook Shot challenger now starts on the goal side so the third opponent can contest the finish without spawning alongside the moving ball. A blocked hook and a chip beyond two degrees still failed the instructor probe. Only live exams count toward promotion. A good instructor score alone does not establish learner proficiency.
+
+Run `python -m unittest neural_academy_credit_test neural_academy_strikers_test neural_academy_chip_test neural_academy_refine_test` to check decision windows across the syllabus, timing transfer on new starts, checkpoint compatibility, instructor isolation and difficult crosses.
+
 ## Ball outcomes and upcoming shooting lessons, December 23
 
 Hit Direction used the velocity at contact. It now tracks the ball for 1,200 uu of upfield travel and measures the open-lane angle there. The old Shot Placement instructor reached the final two-unit target just once over 135 starts, even though many of the shots scored. The revised instructor previews the rolling ball and tests different lines and boost release speeds. Both lessons fit separate steering and approach coefficients from qualifying demonstrations. The learner uses its own observations and coefficients during exams.

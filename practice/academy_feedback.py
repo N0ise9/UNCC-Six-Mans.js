@@ -3,9 +3,42 @@ from collections import deque
 
 import numpy as np
 
+from academy_ball import LIVE_GOALS
 from academy_rewards import learning_values, proficiency, training_focus
+from neural_features import OBJECTIVES, V4_WIDTH, V5_WIDTH
 
 UPDATES = 16
+
+
+# These episodes keep every car running until the ball crosses the line.
+# Unlike a bump or a pass, the only permitted finish is the initial strike.
+_STRIKES = frozenset(OBJECTIVES[key] for key in LIVE_GOALS if key != "air_bump")
+
+
+def decision_count(row, roles=1):
+    """Count actions through the strike, preserving the entire observed flight."""
+    n = len(row["actions"]) // roles
+    if n < 2 or roles != 1:
+        return n
+    states = row["states"]
+    objective = tuple(np.flatnonzero(states[0, V4_WIDTH:V5_WIDTH]) + V4_WIDTH)
+    if objective not in _STRIKES:
+        return n
+    # A touch is visible in the *next* observation. The command on the
+    # preceding row is part of the shot and must remain in the example.
+    contacts = np.flatnonzero(states[:, 8])
+    return int(contacts[0]) if len(contacts) and contacts[0] else n
+
+
+def training_windows(examples):
+    """Keep the full weight per play without copying post-impact inputs."""
+    windows = []
+    for row, gain in examples:
+        n = decision_count(row)
+        if n < len(row["actions"]):
+            row = dict(row, states=row["states"][:n], actions=row["actions"][:n])
+        windows.append((row, gain))
+    return windows
 
 
 def _minimum(skill, state):
@@ -65,7 +98,7 @@ def measures(skill, state, trials):
 
 def _correction(first, second, advantage):
     """Teach only the changed decision, never the rest of a failed trajectory."""
-    size = min(len(first["actions"]), len(second["actions"]))
+    size = min(decision_count(first), decision_count(second))
     changed = np.flatnonzero(np.any(first["actions"][:size] != second["actions"][:size], axis=1))
     if not len(changed):
         return None
@@ -136,6 +169,7 @@ class PracticeMemory:
         self.recent = deque(maxlen=48)
         self.history = deque(maxlen=30)
         self.races = deque(maxlen=8)
+        self.transfer = deque(maxlen=4)
         self.focus = focus
 
     def examples(self, skill, stage, trials, retries, demos):
@@ -144,6 +178,13 @@ class PracticeMemory:
         result, original, original_ok = _measure(skill, stage, trials)
         _, changed, retry_ok = _measure(skill, stage, retries)
         report, instructor, eligible = _measure(skill, stage, demos)
+        # If good demonstrations repeatedly fail to transfer after the
+        # practice quota, spend a small extra share on the actual point
+        # of divergence. Use only fresh practice, never assessment data.
+        n = len(trials)
+        self.transfer.append(report["passed"] >= .8*n and report["passed"] - result["passed"] >= .05*n)
+        refocus = (stage.get("successes", 0) >= stage.get("needed", 1)
+                   and len(self.transfer) == self.transfer.maxlen and all(self.transfer))
         self.focus = training_focus(original, self.focus, mechanics=True)
         base, alternate, teacher = [learning_values(outcome, self.focus, mechanics=True)
                                     for outcome in (original, changed, instructor)]
@@ -176,6 +217,11 @@ class PracticeMemory:
                     hint = _correction(first, demo, repair)
                     if hint and hint[0]["actions"][0, 6] == 1:
                         self.races.append((0, demo["error"], hint))
+                elif refocus and row is demo and not original_ok[i] and repair > .0001:
+                    # A full play spreads its weight across all controls
+                    # and frames. Revisit at most one matched correction,
+                    # excluding the flight and ambiguous multi-axis changes.
+                    corrections.append(_correction(first, demo, repair))
             else:
                 delta = improvement(first, second, skill, stage, self.focus)
                 hint = _correction(first, second, delta) if delta else None
