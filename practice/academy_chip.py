@@ -95,7 +95,7 @@ class Chip(nn.Module):
         self.moments.copy_(torch.from_numpy(moments))
         self.weights.copy_(torch.from_numpy(weights))
         self.recent.copy_(torch.from_numpy(seen))
-        self.powers.add_(torch.from_numpy(np.bincount(pedals, minlength=101)))
+        self.powers.add_(self.powers.new_tensor(np.bincount(pedals, minlength=self.powers.numel())))
         self.follow.add_(self.follow.new_tensor(np.sum(follow, axis=0)))
 
 

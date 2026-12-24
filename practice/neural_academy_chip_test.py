@@ -1,5 +1,5 @@
 """Chip calibration needs a real pop, pursuit and separate scoring contact."""
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 import numpy as np
@@ -21,6 +21,22 @@ class ChipTests(TestCase):
         cls.key = "chip_shoot"
         cls.skill = curriculum(cls.key)
         cls.demos = [dict(episode(cls.key, 1+i%3, 2560+i, (i%5)/4), proposals=1) for i in range(36)]
+
+    @skipUnless(torch.cuda.is_available(), "requires the neural CUDA environment")
+    def test_cuda_updates_from_cpu_rollouts_match_cpu_after_resume(self):
+        cpu, gpu = Chip(), Chip().cuda()
+        for batch in (self.demos[:24], self.demos[20:]):
+            cpu.fit(batch, self.skill, FINAL)
+            gpu.fit(batch, self.skill, FINAL)
+            self.assertGreater(int(cpu.powers.sum()), 0)
+            for name, value in gpu.state_dict().items():
+                self.assertTrue(value.is_cuda, name)
+                torch.testing.assert_close(value.cpu(), cpu.state_dict()[name], rtol=0, atol=0)
+            # Checkpoints are read on CPU, then loaded into the GPU trainer.
+            saved = gpu.cpu().state_dict()
+            gpu = Chip().cuda()
+            gpu.load_state_dict(saved)
+        self.assertGreaterEqual(int(gpu.powers.sum()), 24)
 
     def test_weak_duplicated_or_assessment_examples_cannot_activate(self):
         chip = Chip()
