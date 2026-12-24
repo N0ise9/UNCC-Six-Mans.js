@@ -111,15 +111,32 @@ def _target_error(ball, skill, side):
     offset = side*1200. / 3**.5 if lane else side*550. - bx
     aim = atan2(target - by, offset)
     prev = ball
+    error = None
+    start_score = arena.blue_score
+    open_finish = False
     for _ in range(70):
         arena.step(8)
         b = arena.ball.get_state()
-        if b.pos.y >= target:
+        if error is None and b.pos.y >= target:
             dx = prev.pos.x-bx + (b.pos.x-prev.pos.x)*(target-prev.pos.y)/(b.pos.y-prev.pos.y)
-            return atan2(target-by, dx)-aim, lane or b.pos.z < 525.
+            error = atan2(target-by, dx)-aim
+            if not lane:
+                return error, b.pos.z < 525.
+        # Keep the measured lane angle, but continue the same ball until
+        # it scores. A shot above the bar can still cross the 1,200 uu mark.
+        if lane and error is not None:
+            if prev.pos.y < 5120. <= b.pos.y:
+                fraction = (5120.-prev.pos.y)/(b.pos.y-prev.pos.y)
+                x = prev.pos.x + fraction*(b.pos.x-prev.pos.x)
+                z = prev.pos.z + fraction*(b.pos.z-prev.pos.z)
+                open_finish = 0. < side*x < 790. and z < 545.
+            if arena.blue_score > start_score:
+                return error, open_finish
         if b.vel.y < 100 or abs(b.pos.x) > 3900:
             break
         prev = b
+    if error is not None:
+        return error, False
     return remainder(atan2(ball.vel.y, ball.vel.x)-aim, tau), False
 
 

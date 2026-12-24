@@ -405,7 +405,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
                     or (skill == "chip_shoot" and drill.task.finish_flight is not None)
                     or (skill in ("double_touch", "triple_touch", "quad_touch", "backboard")
                         and drill.task.rebound)))
-        if outcome.observe(before[0], after[0], size, success, passing, precision, terminal_hit=hit):
+        if outcome.observe(before[0], after[0], size, success, passing, precision, terminal_hit=hit,
+                           other_touch=outcome.strike is not None and any(f.touched for f in after[1:])):
             # A completed motion with a failed ball outcome cannot earn a
             # success or become a positive retry or instructor example.
             success, done, progress = False, True, 0.
@@ -419,7 +420,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     if diagnose:
         outcome.explain(evidence, success)
     if recording is not None and skill == "ground" and trial.flight is not None:
-        recording.finish_shot(trial.flight, trial.shot_failure)
+        recording.finish_shot(trial.flight, outcome.failure or trial.shot_failure)
     elif recording is not None and outcome.flight is not None:
         recording.finish_shot(outcome.flight, outcome.failure, outcome.kind)
     error = float(precision.error())

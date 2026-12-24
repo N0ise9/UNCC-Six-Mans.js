@@ -43,14 +43,15 @@ def _setup(check, skill, task, before, after, success):
               _when(pop and task.bounced and task.follow, success),
               "No qualifying second pop at >185 uu/s up and strictly between 230 and 1,800 uu/s forward")
     else:
+        setup = task.setup_flight
+        check("Set up a chip that needs a second hit to score",
+              not setup.scored if setup is not None else None,
+              "The first pop would already have scored without a second shot")
         flight = task.finish_flight
         second = flight is not None
         check("Hit again within 3 s after moving the ball >165 uu upfield",
               _when(task.follow, second and (after.ball[1] - task.first.ball[1]) * after.me.direction > 165),
               "The second touch was late, too close to the pop or missing")
-        check("Change ball velocity by ≥250 uu/s on the second touch",
-              _when(second, dist(before.velocity, after.velocity) >= 250),
-              "The second hit barely changed the chip")
         check("Shoot at >1,150 uu/s forward", _when(second, after.velocity[1] * after.me.direction > 1150),
               "The second touch lacked upfield speed")
         check("Score directly within 6 s of the second touch in unopposed flight",

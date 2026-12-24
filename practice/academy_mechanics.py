@@ -14,6 +14,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from academy_ball import SHOOTING
 from academy_curriculum import (completed, correcting, lesson, note_retest, practice_progress,
                                 readiness_due, record_readiness, remember_exam, tighten)
 from academy_catch import Catch
@@ -52,8 +53,10 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "speed_flip": ("speedFlipCourse", 2), "kickoff": ("kickoffCourse", 2),
                     "boost": ("boostCourse", 2), "small_pads": ("smallPadsCourse", 2),
                     "pacing": ("pacingCourse", 2), "control": ("controlCourse", 2),
-                    "ground": ("groundShootingCourse", 2),
-                    "direction": ("hitDirectionCourse", 2), "placement": ("placementCourse", 2),
+                    "ground": ("groundShootingCourse", 3), "chip_shoot": ("chipShootingCourse", 2),
+                    "direction": ("hitDirectionCourse", 3), "placement": ("placementCourse", 3),
+                    "power_shot": ("powerShotCourse", 2), "flip_shot": ("flipShotCourse", 2),
+                    "hook_shot": ("hookShotCourse", 2),
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
 STEERING_REVISION = 3
@@ -760,10 +763,10 @@ class Mechanics:
                     self.report[revision[0]] = revision[1]
                     self.report["history"] = []
                     self.report.pop("examSetbacks", None)
-                    if self.key in ("pacing", "ground", "direction", "placement"):
-                        # Short holds and jumping shots cannot count under
-                        # the stricter rules. Preserve the model, total attempts
-                        # and completed certificates. Re-earn this level only.
+                    if self.key == "pacing" or self.key in SHOOTING:
+                        # Old holds and shots may lack the required evidence.
+                        # Keep weights and certificates. Re-earn this level,
+                        # then retest earlier levels under the current rules.
                         field = {"pacing": "priorHoldSuccesses", "direction": "priorDirectionSuccesses",
                                  "placement": "priorPlacementSuccesses"}.get(self.key, "priorShotSuccesses")
                         self.report[field] = self.stage["successes"]

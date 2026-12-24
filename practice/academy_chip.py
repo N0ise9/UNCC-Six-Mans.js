@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from academy_feedback import requirements
+from academy_finishing import chip_scores
 from neural_features import OBJECTIVES
 from simulation import _init_field
 
@@ -42,7 +43,9 @@ def _features(data, chase=False, offset=0.):
     # gives the second touch no viable approach, even on a fast chase.
     if dy < 400.:
         heading = max(pi/2-.12, min(pi/2+.12, heading))
-    return remainder(heading-yaw, tau), spin, bx/max(1., 5120.-by)*100./ahead
+    # First keep the pop in the outside lane. Only the follow-up cuts inside.
+    lane = 1160. if bx > 0 else -1160.
+    return remainder(heading-yaw, tau), spin, (bx-lane)/max(1., 5120.-by)*100./ahead
 
 
 class Chip(nn.Module):
@@ -130,17 +133,24 @@ def _forecast(state, weights, pedals, offset):
             car.set_controls(rs.CarControls(throttle=throttle, boost=boost,
                                             steer=_steer(weights, data, chase, offset)))
             arena.step(8)
+            incoming = b.vel
             c, b = car.get_state(), arena.ball.get_state()
             hit = c.ball_hit_info
             if not hit.is_valid or hit.tick_count_when_hit < arena.tick_count-8:
                 free |= dist(c.pos.as_tuple(), b.pos.as_tuple()) > 185
             elif free:
                 if chase:
-                    if b.vel.y <= 0:
+                    if (b.vel.y <= 1150 or b.pos.y-pop.pos.y <= 165
+                            or dist(incoming.as_tuple(), b.vel.as_tuple()) < 350
+                            or dist(incoming.as_tuple()[:2], b.vel.as_tuple()[:2]) < 220):
                         break
-                    return remainder(atan2(b.vel.y, b.vel.x)-atan2(5120.-b.pos.y, -b.pos.x), tau)
+                    error = remainder(atan2(b.vel.y, b.vel.x)-atan2(5120.-b.pos.y, -b.pos.x), tau)
+                    if abs(error) < .035 and (chip_scores(pop, 1) or not chip_scores(b, 1)):
+                        break
+                    return error
                 if b.vel.z < 200 or abs(data[2]-pi/2) >= .16:
                     break
+                pop = b
                 chase, free = True, False
     finally:
         arena.remove_car(car)

@@ -92,11 +92,33 @@ class AttackTests(unittest.TestCase):
                 # validator with its full-difficulty 2,580 uu/s minimum.
                 wins = [self.run_play(sim, slot, "power_shot", seed=i, level=1.)[0] for i in range(6)]
                 self.assertGreaterEqual(sum(wins), 4)
-        for seed, variant in ((0, 0), (3, 1), (0, 2)):
-            row = episode("power_shot", 1, seed, 1., variant=variant)
+        # The same rising pass allows all three launches to clear the bar.
+        for variant, jumps in enumerate(([3, 4], [3, 4, 5, 7], [4, 5, 6, 8])):
+            row = episode("power_shot", 1, 2, 1., variant=variant)
             self.assertTrue(row["success"])
             self.assertLess(row["error"], 2.)
-            self.assertEqual(int(row["actions"][:, 5].sum()), 4 if variant else 2)
+            self.assertEqual([i for i, jump in enumerate(row["actions"][:, 5]) if jump], jumps)
+
+    def test_power_shot_switches_launch_when_the_preferred_one_clips_the_bar(self):
+        from unittest.mock import patch
+        from academy_episode import episode
+        from academy_finishing import refine
+
+        def first_launch(frame, name, options):
+            return refine(frame, name, options[:1])
+
+        for seed, variant in ((3, 1), (0, 2)):
+            with self.subTest(seed=seed, variant=variant):
+                with patch("academy_finishing.refine", side_effect=first_launch):
+                    high = episode("power_shot", 1, seed, 1., variant=variant)
+                self.assertEqual(int(high["actions"][:, 5].sum()), 4)
+                self.assertLess(high["error"], 2.)
+                self.assertFalse(high["success"])
+                self.assertEqual(high["progress"], 0.)
+                clean = episode("power_shot", 1, seed, 1., variant=variant)
+                self.assertTrue(clean["success"])
+                self.assertLess(clean["error"], 2.)
+                self.assertEqual(int(clean["actions"][:, 5].sum()), 2)
 
     def test_shots_need_active_aim_before_contact_on_both_sides(self):
         sim = Simulation(101)

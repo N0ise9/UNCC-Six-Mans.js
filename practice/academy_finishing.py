@@ -40,6 +40,9 @@ def _inputs(cmd):
 
 
 def _preview(frame, name, path):
+    from dataclasses import replace
+    from neural_trials import ground_flight
+
     arena, car = _reset(frame)
     m, d = frame.me, frame.me.direction
     jumped = False
@@ -70,7 +73,7 @@ def _preview(frame, name, path):
             else:
                 valid = jumped and aligned and c.has_flipped
             error = _error(b, d)
-            if valid and abs(error) < .12 and b.vel.y*d > 500:
+            if valid and abs(error) < .12 and b.vel.y*d >= 1000:
                 # Continue the hit in physics. Reject a high launch or
                 # a second contact before the ball goes in.
                 tick = c.ball_hit_info.tick_count_when_hit
@@ -80,7 +83,12 @@ def _preview(frame, name, path):
                     if car.get_state().ball_hit_info.tick_count_when_hit != tick:
                         break
                     if (arena.blue_score if d > 0 else arena.orange_score) > start:
-                        return error, True
+                        # A shot that clipped the bar can still score. Check
+                        # clearance at full physics resolution before settling
+                        # on this jump timing, using the forecasted hit only.
+                        hit = replace(frame, ball=b.pos.as_tuple(), velocity=b.vel.as_tuple(),
+                                      spin=b.ang_vel.as_tuple())
+                        return error, ground_flight(hit).direct
                     if d*arena.ball.get_state().vel.y < 0:
                         break
             return error, False
@@ -171,6 +179,23 @@ def refine(frame, name, options, *, strict=False):
     return result + [Controls()] * 48
 
 
+@cache
+def _chip_field():
+    from simulation import _init_field
+    _init_field()
+    return rs.Arena(rs.GameMode.SOCCAR)
+
+
+def chip_scores(ball, d):
+    """Would this unassisted touch score, including any rebounds in six seconds?"""
+    arena = _chip_field()
+    arena.reset_kickoff(0)
+    arena.ball.set_state(ball)
+    start = arena.blue_score if d > 0 else arena.orange_score
+    arena.step(720)
+    return (arena.blue_score if d > 0 else arena.orange_score) > start
+
+
 def chip_control(d, pose, ball, velocity, power, cut, follow):
     cx, cy, cvy, yaw, rate = pose
     x, y, z = ball
@@ -183,7 +208,7 @@ def chip_control(d, pose, ball, velocity, power, cut, follow):
         turn = atan2(cvy, vx + (dx + cut)/max(.22, eta))
     else:
         eta = max(0., d*dy-155.)/max(450., d*(cvy-vy)+125.)
-        offset = 105.*x/max(500., 5120.-d*y)
+        offset = 105.*(x - (1160. if x > 0 else -1160.))/max(500., 5120.-d*y)
         turn = atan2(dy+vy*eta, dx+vx*eta+offset)
         if d*dy < 400.:
             # Square up before the pop. Preserve a lateral correction
@@ -212,18 +237,22 @@ def _chip_preview(frame, power, cut):
         if chip is None:
             if not separated or ball.vel.z < 200 or abs(remainder(c.rot_mat.as_angle().yaw - d*pi/2, tau)) >= .16:
                 return None
-            chip = ball.pos.y
+            chip = ball
             separated = False
-        elif separated and d*(ball.pos.y-chip) > 165 and d*ball.vel.y > 1150:
-            if dist(b.vel.as_tuple(), ball.vel.as_tuple()) < 250:
+        elif separated and d*(ball.pos.y-chip.pos.y) > 165 and d*ball.vel.y > 1150:
+            if (dist(b.vel.as_tuple(), ball.vel.as_tuple()) < 350
+                    or hypot(b.vel.x-ball.vel.x, b.vel.y-ball.vel.y) < 220):
                 return None
-            return _error(ball, d)
+            error = _error(ball, d)
+            if abs(error) < .035 and (chip_scores(chip, d) or not chip_scores(ball, d)):
+                return None
+            return error
     return None
 
 
 def chip_line(frame, variant):
     """Choose a recoverable chip first, then aim the separated second hit."""
-    powers = (.86, .72, 1., .56, .4, .25)
+    powers = (.86, .72, 1., .56, .4, .25, .94, .8, .66, .5, .35, .2)
     start = variant % len(powers)
     best, result = float("inf"), (.86, 0.)
     d = frame.me.direction

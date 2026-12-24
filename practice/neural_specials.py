@@ -1,4 +1,5 @@
 """Ball setups, timed dodges and pinches in the ordinary RocketSim field."""
+from dataclasses import replace
 from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
@@ -250,8 +251,10 @@ def reset(sim, size, slot, skill, rng, level):
             start = .4*y - 3000 - 4*(z-260)
             y, cy = start, cy + start - y
         elif skill == "chip_shoot":
-            # Leave room for a distinct second hit before crossing the line.
-            y, cy = y + 400, cy + 400
+            # Start outside the goal mouth. The pop runs along the wing
+            # with enough space to catch it and redirect the falling ball.
+            x = (1 if x > 0 else -1) * (1110 + abs(x)*.18)
+            y, cy = .5*y - 1450, cy - .5*y - 1450
         elif rng.random() < .6 * (1 - level):
             # A slow, rising ball can be lifted on the first jump. An
             # approach at full pace tends to knock a rolling ball away.
@@ -261,7 +264,8 @@ def reset(sim, size, slot, skill, rng, level):
             cvy += 360
         vx = level * u(-240, 240)
         if skill == "chip_shoot":
-            cx = x + vx*(y-cy)/1100. + shift*.26
+            vx *= .3
+            cx = x + vx*(y-cy)/1100. + shift*.08
     elif skill == "redirect":
         # A cross-field pass. A straight hit along its old heading cannot
         # reach the target, even in a duel with no passing partner.
@@ -383,6 +387,7 @@ class _Special:
         self.left_surface = False
         self.active = False
         self.first = self.dodge = None
+        self.setup_flight = None
         self.finish_flight = None
         self.approach = None
         self.jumped = self.follow = self.lifted = False
@@ -502,6 +507,17 @@ class _Special:
             if (not before.me.grounded or before.ball[2] > 215 or forward < 220
                     or after.velocity[2] < 200 or (self.skill == "bounce_dribble" and not self.bounced)):
                 return self._end()
+            if self.skill == "chip_shoot":
+                self.setup_flight = ground_flight(after, scored=after.scores[car.team] > before.scores[car.team])
+                # A rejected direct line can still score off a post. The setup
+                # must need a second hit even if we let the rebound play out.
+                if not self.setup_flight.scored:
+                    ball = rs.BallState(pos=rs.Vec(*after.ball), vel=rs.Vec(*after.velocity),
+                                        ang_vel=rs.Vec(*(after.spin or (0., 0., 0.))))
+                    if academy_finishing.chip_scores(ball, car.direction):
+                        self.setup_flight = replace(self.setup_flight, scored=True)
+                if self.setup_flight.scored:
+                    return self._end()
             self.first, self.bounced = after, False
             return self._credit(.27)
         if (self.skill != "chip_shoot" and gap > 780) or after.time - self.first.time > 3:

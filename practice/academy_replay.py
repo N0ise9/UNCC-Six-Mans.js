@@ -21,7 +21,7 @@ class Recording:
             self.shot = dict(scored=flight.scored, reason=reason, seconds=flight.seconds,
                              points=[[round(v, 1) for v in p] for p in flight.path])
             if kind:
-                self.shot.update(kind=kind, met=flight.direct)
+                self.shot.update(kind=kind, met=flight.direct and not reason)
 
     def add(self, frames, command):
         if self.count < len(self.data):

@@ -4,7 +4,7 @@ A drill's own mechanic is always required. When the drill would stop at
 contact we continue the free ball with its actual spin in a separate arena.
 The continuation cannot provide an observation or an action to the player.
 """
-from math import atan2, degrees, dist
+from math import atan2, degrees, dist, hypot
 
 from academy_deflections import Deflections, SKILLS as DEFLECTIONS, free_ball, requirement
 from neural_trials import GroundFlight, ground_flight
@@ -16,6 +16,11 @@ LIVE_GOALS = frozenset(("placement", "power_shot", "flip_shot", "hook_shot", "ai
 # Ground shooting has the same flight test built into CoreAttempt.
 FINISHES = frozenset(("chip_shoot", "redirect", "backboard", "double_touch", "triple_touch",
                       "quad_touch", "ceiling_musty_double"))
+# These full-field finishes also need a clean flight from the striking
+# contact. Wall pinches and backboard attacks have different legal paths.
+DIRECT_LIVE = frozenset(("placement", "power_shot", "flip_shot", "hook_shot"))
+SHOOTING = DIRECT_LIVE | {"ground", "direction", "chip_shoot"}
+SHOT_SKILLS = LIVE_GOALS | FINISHES | SHOOTING
 # Actual distance in the attacking direction. Launch drills require a
 # strong exit, whereas a carry must leave a reachable ball for the next touch.
 ADVANCE = {
@@ -90,21 +95,79 @@ def travel(frame, skill, side=0, *, record=False):
     return GroundFlight(scored, not reason, reason, tuple(path), crossing, step/15)
 
 
+class Strike:
+    """Separate the driver's actual impact from the later scoreboard event."""
+
+    def __init__(self, skill):
+        self.live = skill in LIVE_GOALS
+        self.min_speed = 600 if skill in SHOOTING else 350
+        # A chip already has momentum. Require a real horizontal redirect
+        # as well as the drill's separate pop, chase and total velocity change.
+        self.min_change = 220 if skill == "chip_shoot" else 500 if skill in SHOOTING else 250
+        self.min_total = 350 if skill == "chip_shoot" else 0
+        self.min_forward = 1000 if skill in DIRECT_LIVE else 0
+        self.hit = None
+        self.failure = ""
+
+    def observe(self, before, after, other_touch, final):
+        if other_touch:
+            self.failure = "Another car touched the shot"
+        if not after.touched or not (self.live or final):
+            return
+        if self.hit is not None:
+            self.failure = "An extra touch changed the original shot"
+            return
+        self.hit = after
+        if self.failure:
+            return
+        car = before.me
+        if (car.id != after.me.id or car.team != after.me.team or car.demolished
+                or after.me.demolished or after.scores[1-car.team] > before.scores[1-car.team]):
+            self.failure = "The original driver did not make the scoring touch"
+        elif hypot(*car.vel) < self.min_speed:
+            self.failure = f"The car was moving at less than {self.min_speed} uu/s before impact"
+        elif dist(before.velocity[:2], after.velocity[:2]) < self.min_change:
+            self.failure = f"The hit changed horizontal ball velocity by less than {self.min_change} uu/s"
+        elif self.min_total and dist(before.velocity, after.velocity) < self.min_total:
+            self.failure = f"The hit changed total ball velocity by less than {self.min_total} uu/s"
+        elif car.direction * after.velocity[1] < self.min_forward:
+            self.failure = "The strike lacked goalward speed"
+
+    def explain(self, evidence):
+        label = (f"Strike at ≥{self.min_speed} uu/s and change horizontal ball velocity "
+                 f"by ≥{self.min_change} uu/s without another car’s touch")
+        if self.min_forward:
+            label += f" · ≥{self.min_forward:,} uu/s toward goal"
+        if self.min_total:
+            label += f" · ≥{self.min_total} uu/s total change"
+        evidence.check(label, False if self.failure else True if self.hit else None,
+                       self.failure or "No finishing contact")
+
+
 class Outcome:
     def __init__(self, skill, record=False):
         self.skill, self.record = skill, record
         self.deflections = Deflections(skill, record) if skill in DEFLECTIONS else None
+        self.strike = Strike(skill) if skill in SHOT_SKILLS else None
+        self.lane = None
         self.flight = self.kind = None
         self.failure = ""
 
-    def observe(self, before, after, size, success, passing, precision, *, terminal_hit=False):
+    def observe(self, before, after, size, success, passing, precision, *, terminal_hit=False, other_touch=False):
         key = self.skill
+        if self.strike:
+            self.strike.observe(before, after, other_touch, success or terminal_hit)
         if self.deflections:
             self.failure = self.deflections.observe(before, after, size, success, passing)
             self.flight, self.kind = self.deflections.flight, "clear"
         elif success and key in LIVE_GOALS:
             if after.scores[after.me.team] <= before.scores[after.me.team]:
                 self.failure = "The ball never crossed the attacking goal line"
+            elif key in DIRECT_LIVE and self.strike.hit is not None:
+                # Full-field decisions and replay continue through the goal.
+                # Verify the same shot could clear the posts on its own.
+                flight = ground_flight(self.strike.hit, scored=self.strike.hit is after)
+                self.failure = flight.reason
         elif (success or terminal_hit) and key in FINISHES:
             self.flight = ground_flight(after, record=self.record,
                                         scored=after.scores[after.me.team] > before.scores[after.me.team])
@@ -118,14 +181,35 @@ class Outcome:
             if side and self.flight.crossing is not None:
                 dx = side*(self.flight.crossing[0] - after.ball[0])
                 precision.value = abs(degrees(atan2(dx, ADVANCE[key])) - 30.)
+            if side:
+                self.lane = self.flight
+                self.flight = ground_flight(after, record=self.record,
+                                            scored=after.scores[after.me.team] > before.scores[after.me.team])
+                self.kind = "goal"
+                self.failure = self.failure or self.flight.reason
+                if not self.failure and side * self.flight.crossing[0] <= 0:
+                    self.failure = "The shot missed the open half of the goal"
+        if success and self.strike:
+            if not self.strike.hit or (not self.strike.live and not after.touched):
+                self.strike.failure = "No finishing contact by Norm"
+            self.failure = self.strike.failure or self.failure
         return self.failure
 
     def explain(self, evidence, success):
         key = self.skill
+        if self.strike:
+            self.strike.explain(evidence)
+        if key in DIRECT_LIVE:
+            evidence.check("Score directly without banking off a wall, post or crossbar",
+                           success if self.strike.hit else None, self.failure or "No clean goal")
+            return
         if key in ADVANCE:
             label = f"Move the ball {ADVANCE[key]} uu upfield"
             if key == "direction":
                 label += " through the open lane · measure angle over actual travel"
+                evidence.check(label, self.lane.direct if self.lane else None,
+                               self.lane.reason if self.lane else "No shot through the lane")
+                label = "Finish the same shot directly in the open half of the attacking goal"
             elif key in CARRIES:
                 label += " and keep it within 450 uu of the car’s path after 0.2 s"
         elif key in RESETS:

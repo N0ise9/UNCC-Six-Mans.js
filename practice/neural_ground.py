@@ -108,7 +108,15 @@ def reset(sim, size, slot, skill, rng, level):
             angle = side * d * u(.14, .27)
     elif skill in ("direction", "placement"):
         # An offset defender marks one lane. The opposite lane is open.
-        x, y = -side * u(0, 150), d * (2700 if skill == "placement" else 200)
+        if skill == "direction":
+            # The open 30 degree line must pass through the net, with room
+            # to measure 1,200 uu of forward travel before the goal line.
+            # Leave space for drift during the run-up and for the full ball
+            # at the post. Keep varying the distance and finish position.
+            y = d * 3000 + .2 * y
+            x = side * (u(385, 535) - (5120 - d*y - 65) / 3**.5)
+        else:
+            x, y = -side * u(0, 150), d * 2700
         vx, vy = u(-130, 130) * level, 80 * d
         gap += u(220, 350)
         offset = -side * (u(245, 355) if skill == "direction" else u(100, 180)) + u(-350, 350) * level
@@ -152,8 +160,11 @@ def reset(sim, size, slot, skill, rng, level):
         cx = lane * 2750 + u(-180, 180)
         cy = d * (-3900 if ally else 3850 - 1000 * level)
         if not ally and not lane and skill in ("placement", "direction"):
-            cx = -side * (510 if skill == "placement" else 1150)
-            cy = d * (4700 if skill == "placement" else 2400)
+            # Start the keeper at the closed post for the nearer shot.
+            # A keeper already rushing out can reach the pass before the
+            # fastest angled approach on the longest direction starts.
+            cx = -side * (510 if skill == "placement" else 630)
+            cy = d * (4700 if skill == "placement" else 5050)
         car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), 300, u(25, 75)))
     sim._observe()
     return _Ground(slot, skill, sim.frame(slot), side, level)

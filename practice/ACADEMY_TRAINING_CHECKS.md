@@ -1,5 +1,19 @@
 # Academy training checks
 
+## Verify the scoring contact, December 23
+
+In the previous Chip and Shoot setup, all 180 attempts in a probe had two touches, but 142 first pops would have scored without the follow-up. Hit Direction also ended at an upfield marker with no goal requirement. The revised drills start off center. Chip and Shoot tests the first pop independently, including rebounds, and requires a separate scoring strike. Hit Direction measures the lane angle and requires the ball to finish directly in the open half of the net.
+
+All scoring lessons check the driver, car speed before impact, horizontal velocity change and interference by other cars. Placement, power, flip and hook finishes must clear the frame directly and score in the live arena. The planner checks post and crossbar clearance when selecting launch timing. Pinches and backboard maneuvers retain their own valid paths. The practice replay distinguishes the unopposed continuation from full-field play.
+
+| Check | Result |
+|---|---|
+| Saved Level 7 models for the first six shooting lessons and the active Chip and Shoot model, 108 new Level 7 starts per lesson under final limits, audit seed 815183492 | 754/756 passed. Hook Shots passed 106/108. Another car touched the ball on both misses. All other lessons passed 108/108. |
+| Restored generation 82,099, 180 maximum-difficulty Chip and Shoot starts | Learner 180/180. Instructor 179/180 with one 2.049° miss. |
+| Chip and Shoot Level 3 after the change | 1,152 prior practice successes recorded separately. The trainer re-earned the quota and passed all three 600-start exams and both earlier-level retests at generation 82,174. |
+
+The separate probes award no practice or exam credit. Use `python -m unittest neural_academy_ball_test neural_academy_chip_setup_test neural_academy_chip_test neural_academy_strikers_test neural_academy_refine_test neural_academy_execution_test` to check simultaneous touches, weak impacts, misleading score changes, old and new chip setups, CPU/GPU calibration after resume, direct finishes and blind controls.
+
 ## Power Shots and transfer to other lessons, December 23
 
 Power Shots stalled at Level 5 despite passing the practice quota several times over. At generation 79,558, all 72 learner attempts scored on practice probe 483091257. Only 61 met the current accuracy limit. The learner spent 883 of 1,516 decisions after the strike and 38 of 72 retries changed an input after it was too late to correct the shot. On a separate 54-start Level 5 probe, Norm used the same jump timing 53 times. The instructor varied the timing and passed 54/54 under the final two-degree limit. Norm passed 20/54.
