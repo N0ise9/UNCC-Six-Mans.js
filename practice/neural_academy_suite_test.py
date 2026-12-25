@@ -154,7 +154,7 @@ class SuiteTests(unittest.TestCase):
                            ("catch", "catchCourse"), ("ground_dribble", "groundDribbleCourse"),
                            ("bounce_dribble", "bounceDribbleCourse"), ("ground", "groundShootingCourse"),
                            ("direction", "hitDirectionCourse"), ("placement", "placementCourse"),
-                           ("pass_play", "approachCourse")):
+                           ("pass_play", "approachCourse"), ("joint_pass", "coordinatedCourse")):
             with self.subTest(key=key):
                 self._check_race_revision(key, field)
 
@@ -172,8 +172,10 @@ class SuiteTests(unittest.TestCase):
         trainer.checkpoint()
         trainer.restore(trainer.path)
         self.assertEqual(trainer.report[field], training.COURSE_REVISIONS[key][1])
-        reearn = key in ("pacing", "ground", "direction", "placement", "pass_play")
+        reearn = key in ("pacing", "ground", "direction", "placement", "pass_play", "joint_pass")
         self.assertEqual(trainer.stage["successes"], 0 if reearn else 41)
+        if key == "joint_pass":
+            self.assertEqual(trainer.report["priorCoordinatedSuccesses"], 41)
         if key == "pass_play":
             self.assertEqual(trainer.report["priorPassSuccesses"], 41)
             self.assertEqual(trainer.model.pass_aim.examples.tolist(), [50, 0])

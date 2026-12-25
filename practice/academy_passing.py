@@ -14,6 +14,7 @@ from academy_strikers import _pose
 from arena import Controls
 from controller import _recover
 from neural_features import OBJECTIVES
+from simulation import brake_ticks, release_brake
 
 
 FAMILY, TASK = OBJECTIVES["pass_play"]
@@ -92,14 +93,8 @@ def _bank_pose(x):
     return replace(frame, me=replace(frame.me, grounded=bool(x[35]), pitch=pitch, roll=roll))
 
 
-def joint_release(frame, receiver_id, variant):
-    """Preview a rolling pass in the intended receiver's moving frame."""
-    if variant % 3 == 2:
-        return None  # Keep the original ground reception as another candidate.
-    mate = next((c for c in frame.others if c.id == receiver_id and not c.demolished), None)
-    if mate is None:
-        return None
-    pace = (1200., 1250.)[variant % 3]
+def _joint_aim(frame, mate, pace):
+    """Locate a rolling release and keep both bodies' states at contact."""
     fx, fy = cos(frame.me.yaw), sin(frame.me.yaw)
     lo, hi = -1., 1.
     best, choice = 180., None
@@ -125,7 +120,7 @@ def joint_release(frame, receiver_id, variant):
             vx, vy = ball.vel.x-other.vel.x, ball.vel.y-other.vel.y
             error = degrees(atan2(dx*vy-dy*vx, dx*vx+dy*vy))
             if abs(error) < best and hypot(ball.vel.x, ball.vel.y) >= 760. and abs(turn) > .2:
-                best, choice = abs(error), (pace, turn)
+                best, choice = abs(error), (turn, other, ball)
                 if best < .25:
                     break
         else:
@@ -135,6 +130,136 @@ def joint_release(frame, receiver_id, variant):
         else:
             hi = turn
     return choice
+
+
+def _bound(value):
+    return max(-1., min(1., value))
+
+
+def _catch(pos, vel, yaw, angular, ball, velocity, d, delay, target, received):
+    """Accelerate onto the pass as it arrives, then match the ball's motion."""
+    c, s = cos(yaw), sin(yaw)
+    dx, dy = ball[0]-pos[0], ball[1]-pos[1]
+    vx, vy = velocity[:2]
+    speed = c*vel[0]+s*vel[1]
+    along = c*vx+s*vy
+    direction = 1 if along > 0 else -1
+    if received:
+        tx, ty = vx + 2.85*dx, vy + 2.85*(dy-40.*d)
+        goal = c*tx+s*ty
+        turn = atan2(direction*(c*ty-s*tx), max(350., direction*goal))-.072*angular
+        return Controls(_bound((goal-speed)/130.), direction*_bound(turn/.16))
+    rx, ry = vx-vel[0], vy-vel[1]
+    eta = -(dx*rx+dy*ry)/max(1., rx*rx+ry*ry)
+    turn = atan2(direction*(c*vy-s*vx), abs(along))-.070*angular
+    return Controls(_bound((direction*target-speed)/100.) if eta < delay else 0., direction*_bound(turn/.18))
+
+
+@dataclass(slots=True)
+class JointLine:
+    params: tuple
+    steer: float
+    released: bool = False
+    received: bool = False
+
+    def controls(self, sender, tick, frame):
+        car = frame.me
+        pace, delay, target = self.params
+        self.released |= bool(sender and frame.touched or hypot(*frame.velocity[:2]) >= 700.)
+        if sender:
+            speed = hypot(*car.vel[:2])
+            if self.released:
+                return Controls(-1. if speed > 300. else 0.)
+            return Controls(float(speed < pace), self.steer)
+        if not self.released:
+            return Controls()
+        self.received |= bool(frame.touched)
+        return _catch(car.pos, car.vel, car.yaw, car.angular[2], frame.ball, frame.velocity, car.direction,
+                      delay, target, self.received)
+
+
+def _forecast_catch(arena, runner, initial, release, d, delay, target):
+    """Rank the run by time to settle the ball. Only live play can earn credit."""
+    runner.set_state(initial)
+    arena.ball.set_state(release)
+    car, ball = initial, release
+    received = None
+    active, held = [], 0
+    rest = 0.
+    for tick in range(43):
+        command = _catch(car.pos.as_tuple(), car.vel.as_tuple(), car.rot_mat.as_angle().yaw, car.ang_vel.z,
+                         ball.pos.as_tuple(), ball.vel.as_tuple(), d, delay, target, received is not None)
+        active.append(abs(command.throttle) > .2 or abs(command.steer) > .2)
+        # Opposing analog pedals pulse the brake at 120 Hz in Academy.
+        # The preview must predict the same catch as both live controllers.
+        inputs = _inputs(command)
+        forward = sum(a*b for a, b in zip(car.rot_mat.forward.as_tuple(), car.vel.as_tuple()))
+        steps, rest = brake_ticks(command.throttle, forward, rest)
+        runner.set_controls(inputs)
+        if steps:
+            arena.step(steps)
+        if steps < 8:
+            release_brake(runner, inputs)
+            arena.step(8-steps)
+        prev, car, ball = car, runner.get_state(), arena.ball.get_state()
+        touch = car.ball_hit_info
+        if received is None:
+            if (ball.pos.y-car.pos.y)*d > 250.:
+                break
+            if not touch.is_valid or touch.tick_count_when_hit+8 < arena.tick_count:
+                continue
+            if (tick < 3 or dist(ball.pos.as_tuple(), release.pos.as_tuple()) <= 600.
+                    or ball.vel.y*d < -250. or dist(car.pos.as_tuple(), initial.pos.as_tuple()) <= 55.
+                    or dist(prev.vel.as_tuple(), initial.vel.as_tuple()) <= 120.
+                    or sum(active) < 2 or not any(active[-4:])):
+                break
+            received, start, origin = tick, car, ball.pos.y
+            active.clear()
+            continue
+        owns = (ball.pos.z < 245. and hypot(car.pos.x-ball.pos.x, car.pos.y-ball.pos.y) < 225.
+                and (ball.pos.y-car.pos.y)*d > -65. and dist(car.vel.as_tuple(), ball.vel.as_tuple()) < 470.
+                and hypot(ball.vel.x, ball.vel.y) > 150.)
+        if owns and not held:
+            control_y = origin if tick-received == 1 else ball.pos.y
+        held = held+1 if owns else 0
+        gain = (ball.pos.y-origin)*d
+        if (held >= 3 and sum(active[-held:]) >= 2 and any(active[-4:])
+                and dist(car.pos.as_tuple(), start.pos.as_tuple()) > 60.
+                and dist(prev.vel.as_tuple(), start.vel.as_tuple()) > 65.
+                and gain > 100. and ball.vel.y*d > 0.
+                and (tick-received == 12 or held >= 8 and gain > 350. and (ball.pos.y-control_y)*d > 350.)):
+            return tick
+        if tick-received >= 12:
+            break
+    return None
+
+
+def plan_joint(frame, mate, candidates):
+    """Preview candidate release speeds and receiving runs from visible poses."""
+    if mate is None or mate.demolished:
+        return None
+    aims, best, choice = {}, 100, None
+    for pace, delay, target in candidates:
+        if pace not in aims:
+            aims[pace] = _joint_aim(frame, mate, pace)
+            arena, runner = _reset(frame)
+        aim = aims[pace]
+        if not aim:
+            continue
+        turn, initial, ball = aim
+        tick = _forecast_catch(arena, runner, initial, ball, frame.me.direction, delay, target)
+        if tick is not None and tick < best:
+            best, choice = tick, JointLine((pace, delay, target), turn)
+            if best <= 25:
+                break
+    return choice
+
+
+def joint_release(frame, receiver_id, variant):
+    mate = next((c for c in frame.others if c.id == receiver_id), None)
+    pace = (1200., 1250., 1150.)[variant % 3]
+    return plan_joint(frame, mate, ((pace, delay, speed) for delay in (.52, .57, .47, .64, .42, .35, .70, .28)
+                                    for speed in (1100., 870., 700., 525.)))
 
 
 def _team(frame, target, estimate):

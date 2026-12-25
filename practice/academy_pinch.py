@@ -1,5 +1,5 @@
 """Airborne pinch practice. Intersect the surface in space and time, then aim."""
-from math import atan2, copysign, degrees, remainder, tau
+from math import atan2, copysign, degrees, remainder, sin, tau
 
 import numpy as np
 import RocketSim as rs
@@ -61,7 +61,7 @@ def _preview(frame, skill, heading, path):
     line = Approach(heading)
     before, ball = car.get_state(), a.ball.get_state()
     for j, cmd in enumerate(path):
-        car.set_controls(rs.CarControls(yaw=cmd.yaw, pitch=cmd.pitch, boost=cmd.boost))
+        car.set_controls(rs.CarControls(yaw=cmd.yaw, pitch=cmd.pitch, roll=cmd.roll, boost=cmd.boost))
         a.step(8)
         after = car.get_state()
         hit = after.ball_hit_info
@@ -73,14 +73,21 @@ def _preview(frame, skill, heading, path):
                 return None
             error = degrees(_error(b, m.direction))
             if kuxir:
-                if abs(error) > 13.:
-                    return None
+                # A legal squeeze that misses the posts can still tell us how
+                # to adjust pitch and roll. Never use it as a finished shot.
+                if abs(error) > 7.:
+                    return abs(error)+12., False
                 car.set_controls(rs.CarControls())
                 initial = a.blue_score if m.team == 0 else a.orange_score
-                a.step(8*(89-j))
-                if (a.blue_score if m.team == 0 else a.orange_score) == initial:
-                    return None
-            return error
+                for _ in range(j+1, 90):
+                    a.step(8)
+                    shot = a.ball.get_state()
+                    if shot.vel.y*m.direction < 0 or (abs(shot.pos.x)>2600 and abs(shot.pos.y)>3900):
+                        break
+                    if (a.blue_score if m.team == 0 else a.orange_score) > initial:
+                        return abs(error), True
+                return abs(error)+8.+max(0., shot.pos.z-500.)/150., False
+            return abs(error), True
         if after.is_on_ground:
             return None
         line.observe(j == 0, before.rot_mat.as_angle().yaw, after.rot_mat.as_angle().yaw, cmd.yaw)
@@ -92,7 +99,7 @@ def _axis(x):
     return float(np.float32(1.+min(1., max(-1., x))))-1.
 
 
-def _candidates(duration, variant):
+def _candidates(duration, variant, skill):
     # Sample the launch, counter-yaw and pitch on different cycles. A
     # 120 Hz difference in impact can change the side of the squeeze.
     for j in range(variant*110, (variant+1)*110):
@@ -102,6 +109,15 @@ def _candidates(duration, variant):
         delay = 20 if j % 3 != 2 else j % 8
         tilt = 0. if j < 6 else .84*((j*.424458) % 1.-.5)
         yield k, turn, brake, delay, tilt
+    if skill in ("kuxir", "ground_pinch"):
+        # Change the contact edge independently of alignment. A flat nose
+        # can squeeze the ball too high even on a well-aimed approach.
+        for j in range(204*variant, (variant+1)*204):
+            turn = .73+.27*((.29311*j+.999) % 1.)
+            brake = .99*((j*.618033) % 1.)+.01
+            delay = 20 if j % 3 == 1 else (j//2) % 8
+            tilt = 1.45*((j*.424458) % 1.-.5)
+            yield duration if j % 2 else 2, turn, brake, delay, tilt, .93*sin(j*2.31) if j % 3 else 0.
 
 
 def aim(skill, frame, candidates):
@@ -109,24 +125,39 @@ def aim(skill, frame, candidates):
     heading = atan2(frame.me.vel[1], frame.me.vel[0])
     sign = copysign(1., remainder(heading-frame.me.yaw, tau))
     best, path, line = float("inf"), None, None
+    tried = {}
 
     def evaluate(candidate):
         nonlocal best, path, line
-        k, u, reverse, delay, pitch = candidate
+        k, u, reverse, delay, pitch, roll = candidate
         turn, brake, tilt = _axis(sign*u), _axis(-sign*reverse), _axis(pitch)
+        bank = _axis(sign*roll)
+        key = k, turn, brake, delay, tilt, bank
+        if key in tried:
+            return False
+        tried[key] = None
         commands = [Controls(yaw=turn if i < k else brake if i < k+2 else 0.,
-                             pitch=tilt if i < 3 else 0., boost=i >= delay) for i in range(12)]
+                             pitch=tilt if i < 3 else 0., roll=bank if i < 3 else 0.,
+                             boost=i >= delay) for i in range(12)]
         miss = _preview(frame, skill, heading, commands)
-        if miss is not None and abs(miss) < best:
-            best, path, line = abs(miss), commands, candidate
+        if miss is not None and miss[0] < best:
+            best, line = miss[0], candidate
+            if miss[1]:
+                path = commands
         return best < 1.35
 
-    for candidate in candidates:
+    for j, candidate in enumerate(candidates):
+        if len(candidate) == 5:
+            candidate = (*candidate, 0.)
         if evaluate(candidate):
             return path
+        if skill in ("kuxir", "ground_pinch") and j % 2 == 0:
+            k, u, brake, delay, pitch, roll = candidate
+            if evaluate((k, u, brake, delay, pitch, roll+1.8*((j*.618033)%1.-.5))):
+                return path
     if line:
-        for step in (.15, .06, .025, .01, .004):
-            for i in (1, 2, 4):
+        for step in (.22, .11, .06, .025, .01, .004, .001):
+            for i in (1, 2, 4, 5):
                 for delta in (step, -step):
                     adjusted = list(line)
                     adjusted[i] += delta
@@ -140,7 +171,7 @@ def demonstrate(skill, frame, variant):
     error = remainder(heading-frame.me.yaw, tau)
     wall = skill in ("wall_pinch", "kuxir")
     duration = 3 if abs(error) > (.27 if wall else .45) else 2
-    path = aim(skill, frame, _candidates(duration, variant))
+    path = aim(skill, frame, _candidates(duration, variant, skill))
     if path is None:
         # Still offer an active attempt when the isolated shot failed.
         turn = copysign(1., error)

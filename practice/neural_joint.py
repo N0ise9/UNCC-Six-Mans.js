@@ -100,6 +100,8 @@ class Pass:
         self.shot = self.onward = self.converted = False
         self.shooter = self.delivery = None
         self.broken = False
+        self.failure = ""
+        self.control_y = None
 
     def guidance(self, frames):
         """Sparse labels from the observed arrival. Never supply the actual action."""
@@ -164,7 +166,7 @@ class Pass:
                 or dist(car.pos, players[i].pos) < 75 or dist(car.vel, players[i].vel) < 100):
             return
         self._contact(i, before, frames, rewards)
-        if self.shooter == i or owns_ball(frame):
+        if self.shooter == i or (owns_ball(frame) and frame.velocity[1] * car.direction > 0):
             self.onward = True
             rewards[self.receiver] += .3
             rewards[i] += .2
@@ -176,6 +178,8 @@ class Pass:
         hits = [j for j, f in enumerate(frames) if f.touched]
         goal = any(frame.scores)
         if blocked or len(hits) > 1:
+            self.failure = ("An opponent broke up the play after reception." if blocked else
+                            "Multiple teammates touched the ball together after reception.")
             if blocked and not hits and not goal:
                 self.followed = True
                 if not self.broken and self.shooter is None:
@@ -191,6 +195,8 @@ class Pass:
             if not self.broken and hits[0] != i:
                 self._relay(hits[0], before, frames, rewards)
                 self.broken = True
+                if not self.onward:
+                    self.failure = "Another teammate took the ball without completing a controlled relay."
             elif not self.broken and active:
                 self._contact(i, before, frames, rewards)
             else:
@@ -202,25 +208,38 @@ class Pass:
                 rewards[self.drill.slot // 2] += .12
             return True
         if not self.broken and owns_ball(frame):
+            # A loose ball can travel a long way before the receiver catches
+            # up. Count only distance covered in this continuous possession.
+            if not self.control:
+                self.control_y = self.origin[1] if self.ticks == 1 else frame.ball[1]
             self.control += 1
             self.active_control += int(_active(commands[i], before[i]))
         else:
             self.control = self.active_control = 0
+        d = frame.me.direction
+        progress = (frame.ball[1] - self.origin[1]) * d
+        advancing = progress > 0 and frame.velocity[1] * d > 0
+        controlled = self.control >= 3 and self.active_control >= 2 and active
         if self.ticks == 12:
             self.followed = True
             # The curriculum uses this same flag. A passive rebound or
             # another player's touch cannot advance the possession level.
-            self.retained = self.control >= 3 and self.active_control >= 2 and active
+            self.retained = controlled and advancing
             if self.retained:
                 # Complete the reward only after consecutive controlled play.
                 rewards[i] += .45
                 rewards[self.drill.slot // 2] += .36
-        if active and self.control >= 3 and self.active_control >= 2:
-            progress = (frame.ball[1] - self.origin[1]) * frame.me.direction
+            elif controlled:
+                self.failure = "At 0.8 s the ball had not advanced or was moving back toward the defending goal."
+            elif not self.failure:
+                self.failure = ("The receiver lost close control before the 0.8 s check." if self.control < 3 else
+                                "The receiver needed active driving during the controlled run.")
+        if controlled:
             if not self.cushioned and self.ticks <= 8 and progress > -50:
                 self.cushioned = True
                 rewards[i] += .14
-            if not self.carried and self.control >= 8 and progress > 350:
+            if (not self.carried and self.control >= 8 and advancing and progress > 350
+                    and (frame.ball[1] - self.control_y) * d > 350):
                 self.carried = True
                 rewards[i] += .25
         return done or self.ticks >= FOLLOW_TICKS or (self.broken and self.followed and self.shooter is None)
@@ -260,6 +279,17 @@ class Pass:
         if drill.failed:
             # Ambiguous simultaneous contacts do not prove an interception.
             self.intercepted = self.released and blocked and not any(frame.touched for frame in frames)
+            self.failure = drill.pass_failure
+            if self.intercepted:
+                self.failure = "An opponent intercepted the pass before reception."
+            elif self.released and not self.failure:
+                target = frames[drill.outlet // 2]
+                if target.touched:
+                    self.failure = ("The receiver knocked the ball back faster than 250 uu/s."
+                                    if target.velocity[1] * target.me.direction < -250 else
+                                    "The receiver did not sustain an active run into the pass.")
+                else:
+                    self.failure = "The passing window closed before the intended teammate made contact."
             return rewards, True
         if received:
             hits = [i for i, f in enumerate(frames) if f.touched]

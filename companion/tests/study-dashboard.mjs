@@ -1212,6 +1212,16 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => byId("clipMetric").textContent === passFailure, "The receiver touch hid a loss of control");
+    suite.active = "joint_pass";
+    const joint = { ...passing, skill: suite.active, receiverSlot: 4,
+      frames: passing.frames.map(row => [row[0], row[1], row[2], row[5], row[4], row[3], row[6], row[7]]) };
+    Object.assign(window.lesson, { skill: lessons.find(l => l.id === joint.skill).name, replays: [joint] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("clipTarget").textContent === "Coordinated pass", "Missing coordinated pass clip");
+    byId("clipRelease").click();
+    check(slider.value === "7" && byId("clipFlight").textContent.includes("Receiver") &&
+      byId("executionSetup").textContent.includes("both the passer"), "Wrong receiver in a three-car team");
     // Every difficulty reaches 98%, but the ground launch still misses the independent target.
     const wave = lessons.find(s => s.id === "wave_dash");
     suite.active = wave.id;

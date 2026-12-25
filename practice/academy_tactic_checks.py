@@ -90,16 +90,16 @@ def _pass(check, task, after, joint):
     check("Turn and change the ball’s velocity by at least 520 uu/s on the first touch", release,
           "No qualifying first touch after turning. A glancing contact can miss the velocity threshold.")
     if joint:
-        check("Release at 760 uu/s or faster toward the intended receiver",
+        check("Release at ≥760 uu/s within 45.6° of the intended receiver",
               task.released if release else None,
-              "The release needed a clean touch within about 45.6° of the intended receiver.")
+              drill.pass_failure or "The intended receiver was outside the release lane.")
         received = drill.success and task.receiver == drill.outlet // 2
-        check("Have the intended receiver react and take the next touch after over 600 units and 0.2–3 s",
+        check("Receiver moves >55 uu, changes velocity by >120 uu/s and uses ≥2 active inputs. Take the next touch after >600 uu in 0.2–3 s",
               received if task.released else None,
-              "The outlet must move over 55 units, change velocity by over 120 uu/s and use at least two active inputs.")
-        check("Keep control at 0.8 s, carry over 350 units forward, shoot or complete a relay",
+              task.failure or "No clean touch from the intended receiver within the passing window.")
+        check("Keep active upfield control at 0.8 s for ≥3 ticks, carry >350 uu upfield over ≥8 controlled ticks, shoot or complete a relay",
               (task.retained or task.carried or task.shot or task.onward) if received else None,
-              "Reception alone did not create sustained possession, a carry, a qualifying shot or another pass.")
+              task.failure or "Reception alone did not create sustained possession, a carry, a qualifying shot or another pass.")
         return
 
     # Development combines 1v1 self-passes with team passes. Report each

@@ -1,7 +1,7 @@
 """Mechanics practice and independent, paired tests for frozen team policies."""
 from dataclasses import dataclass, replace
 from functools import cache
-from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin, sqrt
+from math import atan2, comb, cos, dist, hypot, isfinite, pi, sin, sqrt, tanh
 from random import Random
 from typing import Callable
 from warnings import warn
@@ -56,7 +56,7 @@ def _outlet_start(x, depth, pace, vz, target, cx, side):
 
 
 def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, difficulty: float, *,
-                legacy=False, approaches=False, outlet=False):
+                legacy=False, approaches=False, outlet=False, flight_entry=False):
     """Place the drill and return True for a full approach from the floor."""
     if (type(size) is not int or size not in (1, 2, 3) or len(sim._cars) != size * 2
             or type(slot) is not int or not 0 <= slot < size * 2
@@ -115,6 +115,17 @@ def reset_skill(sim: Simulation, size: int, slot: int, skill: str, rng: Random, 
         vz = uniform(140, 300)
         airborne = level < .5
         height = z - 165 - 320 * level if airborne else 17
+        if flight_entry and airborne:
+            # Already double-jumped, with little time to yaw before contact.
+            # Reserve most of the boost acceleration for climbing and closing.
+            # Bound only the lateral offset from the projected flight line.
+            # Keep the original heading, inertia and crossing ball velocity.
+            forward = 500.*cos(.25)
+            closing = d * (forward*sin(yaw) - vy)
+            t = (sqrt(closing**2 + 1800.*(gap-110.)) - closing) / 900.
+            line = (vx - forward*cos(yaw))*t - 500.*cos(yaw)*t*t
+            reach = (130.+155.*level)*t*t
+            shift = line + reach*tanh((shift-line)/reach)
         learner = _car(x + shift, y - d * gap, height, yaw, 500 if airborne else 850, 100,
                        pitch=.25 if airborne else 0, airborne=airborne)
     elif skill == "wall":

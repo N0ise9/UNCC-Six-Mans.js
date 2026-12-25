@@ -29,6 +29,11 @@ from academy_pressure_aim import PRESSURE, PressureAim
 from academy_trick_aim import TRICKS, MUSTYS, TrickAim, MustyAim, ResetAim
 from academy_carry_aim import CARRIES, CarryAim
 from academy_passing import PassAim
+from academy_entry_aim import EntryAim, SKILLS as ENTRY_SKILLS
+from academy_joint_aim import JointAim
+from academy_pancake import PancakeAim
+from academy_air_control_aim import AirControlAim
+from academy_redirect_aim import RedirectAim
 from academy_flight_aim import FLIGHTS, FlightAim
 from academy_pinch_aim import SKILLS as PINCHES, PinchAim
 from academy_strikers import FINISHERS, Strikers, plan_finishes
@@ -68,6 +73,7 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "save": ("saveCourse", 2), "low_boost_save": ("lowBoostSaveCourse", 2),
                     **{name: ("approachCourse", 2) for name in (*PRESSURE, *FLIGHTS, *PINCHES)},
                     "pass_play": ("approachCourse", 3),
+                    "joint_pass": ("coordinatedCourse", 2),
                     "fake_challenge": ("approachCourse", 3),
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
@@ -121,6 +127,11 @@ class Player(nn.Module):
             setattr(self, attr, OutletAim(key))
         self.pressure = PressureAim()
         self.pass_aim = PassAim()
+        self.entry_aim = EntryAim()
+        self.joint_aim = JointAim()
+        self.pancake_aim = PancakeAim()
+        self.air_control_aim = AirControlAim()
+        self.redirect_aim = RedirectAim()
         self.flight_aim = FlightAim()
         self.pinch = PinchAim()
         self.trick_aim = TrickAim()
@@ -170,12 +181,18 @@ def _upgrade(weights):
                          ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim),
                          ("pressure.", PressureAim), ("flight_aim.", FlightAim),
                          ("pinch.", PinchAim), ("trick_aim.", TrickAim), ("carry_aim.", CarryAim),
-                         ("musty_aim.", MustyAim), ("reset_aim.", ResetAim), ("pass_aim.", PassAim)):
+                         ("musty_aim.", MustyAim), ("reset_aim.", ResetAim), ("pass_aim.", PassAim),
+                         ("redirect_aim.", RedirectAim),
+                         ("air_control_aim.", AirControlAim),
+                         ("pancake_aim.", PancakeAim),
+                         ("entry_aim.", EntryAim),
+                         ("joint_aim.", JointAim)):
         if not any(key.startswith(name) for key in weights):
             weights.update(module().state_dict(prefix=name))
     for key, attr in OUTLET_MODELS.items():
         if not any(name.startswith(attr+".") for name in weights):
             weights.update(OutletAim(key).state_dict(prefix=attr+"."))
+    PinchAim.upgrade(weights, "pinch.")
     return weights
 
 
@@ -559,6 +576,8 @@ def _clips(batch, trials, recordings, practice):
             clip["shot"] = recordings[i].shot
         if recordings[i].pass_failure:
             clip["passFailure"] = recordings[i].pass_failure
+        if recordings[i].receiver_slot is not None:
+            clip["receiverSlot"] = recordings[i].receiver_slot
         trials[i]["_replay"] = rank, clip
 
 
@@ -852,11 +871,12 @@ class Mechanics:
                         aim.examples[1].zero_()
                         aim.entries[1].zero_()
                         aim.recent[1].fill_(-1)
-                    if self.key in ("pacing", "pass_play") or self.key in SHOOTING:
+                    if self.key in ("pacing", "pass_play", "joint_pass") or self.key in SHOOTING:
                         # Earlier passes, holds and shots may lack outcome evidence.
                         # Keep weights and certificates. Re-earn this level,
                         # then retest earlier levels under the current rules.
                         field = {"pacing": "priorHoldSuccesses", "pass_play": "priorPassSuccesses",
+                                 "joint_pass": "priorCoordinatedSuccesses",
                                  "direction": "priorDirectionSuccesses",
                                  "placement": "priorPlacementSuccesses"}.get(self.key, "priorShotSuccesses")
                         self.report[field] = self.stage["successes"]
@@ -1048,6 +1068,16 @@ class Mechanics:
             self.model.carry_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "pass_play" and steps:
             self.model.pass_aim.fit(demos, self.skill, stage)
+        if self.key in ENTRY_SKILLS and steps:
+            self.model.entry_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "joint_pass" and steps:
+            self.model.joint_aim.fit(demos, self.skill, stage)
+        if self.key == "pancake" and steps:
+            self.model.pancake_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "air_control" and steps:
+            self.model.air_control_aim.fit(demos, self.skill, stage)
+        if self.key == "redirect" and steps:
+            self.model.redirect_aim.fit(demos, self.skill, stage)
         if self.key in ("direction", "placement") and steps:
             getattr(self.model, self.key+"_aim").fit(demos, self.skill, stage)
         if self.key == "catch" and steps:

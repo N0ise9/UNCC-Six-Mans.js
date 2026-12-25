@@ -50,8 +50,9 @@ def _sample(skill, row):
         return None
     boosts = np.flatnonzero(actions[:, 6])
     delay = int(boosts[0]) if len(boosts) else 20
+    roll = np.sign(turn[0])*(actions[0, 4]-1.)
     return (*_design(_frame(start)), int(pivot[0]), abs(turn[0]), abs(turn[pivot[0]]),
-            delay, actions[0, 2]-1.)
+            delay, actions[0, 2]-1., roll)
 
 
 class PinchAim(nn.Module):
@@ -61,7 +62,15 @@ class PinchAim(nn.Module):
         super().__init__()
         self.register_buffer("examples", torch.zeros(len(SKILLS), dtype=torch.long))
         self.register_buffer("recent", torch.full((len(SKILLS), CAPACITY), -1, dtype=torch.long))
-        self.register_buffer("profiles", torch.zeros(len(SKILLS), CAPACITY, 13, dtype=torch.float64))
+        self.register_buffer("profiles", torch.zeros(len(SKILLS), CAPACITY, 14, dtype=torch.float64))
+
+    @staticmethod
+    def upgrade(weights, prefix):
+        """Profiles recorded before roll control used a neutral roll axis."""
+        key = prefix+"profiles"
+        profiles = weights.get(key)
+        if profiles is not None and profiles.shape[-1] == 13:
+            weights[key] = torch.nn.functional.pad(profiles, (0, 1))
 
     def fit(self, key, demos, skill, stage):
         i = SKILLS.index(key)
@@ -97,12 +106,14 @@ def _candidates(frame, bank):
     # Keep the learned pitch, yaw and boost together while checking a
     # neighboring brake time or a slightly stronger counter-rotation.
     for i in nearest[:48]:
-        k, turn, brake, delay, tilt = bank[i, 8:]
+        k, turn, brake, delay, tilt, roll = bank[i, 8:]
         delta = abs(target[0])-abs(bank[i, 0])
         if abs(delta) > .20:
-            yield max(2., min(4., k+1 if delta > 0 else k-1)), turn, brake, delay, tilt
-        yield k, turn, max(.02, brake-.17), delay, tilt
-        yield k, turn, min(1., brake+.17), delay, tilt
+            yield max(2., min(4., k+1 if delta > 0 else k-1)), turn, brake, delay, tilt, roll
+        yield k, turn, max(.02, brake-.17), delay, tilt, roll
+        yield k, turn, min(1., brake+.17), delay, tilt, roll
+        if roll:
+            yield k, turn, brake, delay, tilt, -roll
 
 
 def plan_pinches(actor, states):
@@ -134,5 +145,5 @@ def plan_pinches(actor, states):
                 del plans[i]
                 continue
             cmd = path[tick]
-            action[:] = (1., 1., 1.+cmd.pitch, 1.+cmd.yaw, 1., 0., cmd.boost, 0.)
+            action[:] = (1., 1., 1.+cmd.pitch, 1.+cmd.yaw, 1.+cmd.roll, 0., cmd.boost, 0.)
     return apply

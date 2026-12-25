@@ -171,7 +171,7 @@ def _prepare(skill, size, seed, level, levels, sim, *, academy=False):
                                     wave_ground=bool(seed & 1), academy=academy)
     else:
         neural_trials.reset_skill(sim, size, 0, skill, rng, level, approaches=True,
-                                  outlet=academy and skill == "defense")
+                                  outlet=academy and skill == "defense", flight_entry=academy and skill == "aerial")
     return sim, drill, passing, seed, level, rng
 
 

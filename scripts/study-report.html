@@ -3030,6 +3030,7 @@ footer{margin:20px 3px;max-width:1030px}
   // Other lessons verify distance upfield without requiring a goal.
   function replayTarget(run){
     if(run.skill==='pass_play')return run.size===1?'bank':'receiver';
+    if(run.skill==='joint_pass'&&run.receiverSlot)return 'receiver';
     if(run.skill==='direction')return 'direction';
     if(['flip_reset','chain_reset'].includes(run.skill))return 'reset';
     if(['save','defense','low_boost_save','squishy_save','backboard_clear','corner_clear'].includes(run.skill))return 'clear';
@@ -3040,10 +3041,10 @@ footer{margin:20px 3px;max-width:1030px}
     return null;
   }
   function passSequence(run,first,fps){
-    if(run.skill!=='pass_play')return null;
-    // Pass Play assigns simulator slot 2 to receive. The ball occupies
-    // index zero in each recording. Coordinated passing has a different assignment.
-    const receiver=run.size>1?3:null,frames=run.frames;
+    if(run.skill!=='pass_play'&&!(run.skill==='joint_pass'&&run.receiverSlot))return null;
+    // The ball occupies index zero. In Coordinated Passing the receiver
+    // can be either of the other blue cars, even if the cover car is nearer.
+    const receiver=run.size>1?(run.receiverSlot??2)+1:null,frames=run.frames;
     const release=first>=0&&frames[first][1][8]&&!frames[first].slice(2,-1).some(p=>p[8])?first:-1;
     const next=release<0?-1:frames.findIndex((row,i)=>i>release&&row.slice(1,-1).some(p=>p[8]));
     let touch='',reason='',outcome='No second touch recorded.';
@@ -3337,6 +3338,8 @@ footer{margin:20px 3px;max-width:1030px}
         const {receiver,release,end,outcome}=passLine;
         let cue=receiver?'Lead the marked teammate into the passing lane.':'Use the highlighted wall, then play the rebound upfield.';
         if(flight)cue='Projected ball flight after the second touch.';
+        else if(run.skill==='joint_pass'&&passLine.touch==='Receiver'&&i>end)
+          cue=i===last?(run.success?'The receiver completed the next play.':run.passFailure||'Incomplete follow-through.'):'Watch how the receiver controls the next play.';
         else if(receiver&&passLine.touch==='Receiver'&&i>end)
           cue=i===last&&run.success?'Receiver kept control and advanced the ball.':'Watch the receiver keep the ball close and move upfield.';
         else if(release>=0&&i>=end)cue=outcome;
@@ -3410,7 +3413,7 @@ footer{margin:20px 3px;max-width:1030px}
       $('clipPassPath').hidden=!passLine||passLine.release<0||passLine.end===passLine.release;
       $('clipShot').hidden=!target;
       $('clipTarget').textContent=target==='clear'?'← Defend blue goal':target==='direction'?'Open lane · 30°':
-        target==='bank'?'Side-wall self-pass':target==='receiver'?'Team pass':
+        target==='bank'?'Side-wall self-pass':target==='receiver'?(run.skill==='joint_pass'?'Coordinated pass':'Team pass'):
         target==='reset'?'Keep ball in reach':
         target==='upfield'?'Upfield →':
         run.skill==='placement'?'Orange goal · 550 uu off center →':'Orange goal →';
@@ -4069,6 +4072,8 @@ footer{margin:20px 3px;max-width:1030px}
         'Each step counts once per start. A step can succeed even when the full play fails.'+
         (varied?' Difficulty varies by start from '+fmt(detail.difficulty[0],3)+' to '+fmt(detail.difficulty[1],3)+' on a 0–1 scale.':''):
         'Individual steps were not recorded for this assessment. The next development test will measure them.';
+      if(mechanic.id==='joint_pass')$('executionSetup').textContent=
+        'Norm controls both the passer and the marked receiver. Watch for a clean first touch followed by upfield possession, a carry, a relay or a shot that scores. Inputs show the passer. '+$('executionSetup').textContent;
       if(mechanic.id==='pass_play')$('executionSetup').textContent=
         'In 1v1, Norm uses the side wall to pass to himself and plays the rebound upfield. In 2v2 and 3v3, he leads a moving teammate who must take the next touch and keep control moving upfield. '+$('executionSetup').textContent;
       for(const row of detail?.checks??[]){

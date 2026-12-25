@@ -1,14 +1,19 @@
 """Validate launch and wall approaches in the full field, including the exit angle."""
+from random import Random
 from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
 
 from academy_audit import starts
-from academy_episode import episode
+from academy_decisions import Decisions
+from academy_episode import episode, episodes_batch
 from academy_feedback import measures
-from academy_mechanics import Instruction
+from academy_mechanics import Instruction, _upgrade, controls
 from academy_suite import curriculum
+from neural_academy_approach_test import untrained
+from neural_trials import reset_skill
+from simulation import Simulation
 
 
 class EntryTests(TestCase):
@@ -34,3 +39,63 @@ class EntryTests(TestCase):
                     self.assertAlmostEqual(replay["error"], row["error"])
                     np.testing.assert_array_equal(replay["actions"], row["actions"])
                     break
+
+    def test_verified_approaches_transfer_without_the_instructor(self):
+        player = untrained()
+        old = {k: v for k, v in player.state_dict().items() if not k.startswith("entry_aim.")}
+        player.load_state_dict(_upgrade(old))
+        self.assertFalse(player.entry_aim.examples.any())
+        stage = dict(level=7, practiceRadius=2.)
+        guide = Instruction(7, 2., 3)
+        for index, key in enumerate(("aerial", "wall")):
+            with self.subTest(skill=key):
+                skill = curriculum(key)
+                demos = [guide.demonstrate(a) for _, a in starts(key, 7, 620503, 45)]
+                bank = player.entry_aim
+                bank.fit(key, [dict(d, success=False) for d in demos], skill, stage)
+                bank.fit(key, [dict(d, error=2.01) for d in demos], skill, stage)
+                self.assertEqual(int(bank.examples[index]), 0)
+                bank.fit(key, demos, skill, stage)
+                count = int(bank.examples[index])
+                self.assertGreaterEqual(count, 24)
+                bank.fit(key, demos, skill, stage)
+                self.assertEqual(int(bank.examples[index]), count)
+                args = [a for _, a in starts(key, 7, 620504, 9)]
+                with patch("academy_entry.approach", side_effect=AssertionError("Used instructor")), \
+                     patch("academy_episode._Proposal", side_effect=AssertionError("Used instructor")):
+                    rows = episodes_batch(args, Decisions(player, args))
+                    serial = episode(*args[0], controls(player))
+                self.assertGreaterEqual(measures(skill, stage, rows)[0]["passed"], 7)
+                np.testing.assert_array_equal(rows[0]["actions"], serial["actions"])
+                self.assertEqual(int(bank.examples[index]), count)
+
+    def test_airborne_practice_preserves_the_cross_and_needs_an_active_turn(self):
+        sim = Simulation(1, 2)
+        count = 0
+        for seat in (0, 1):
+            for seed in range(15):
+                def place(bounded):
+                    reset_skill(sim, 2, seat, "aerial", Random(seed), .28, approaches=True,
+                                flight_entry=bounded)
+                    return sim.frame(seat)
+                before, after = place(False), place(True)
+                self.assertEqual(before.ball, after.ball)
+                self.assertEqual(before.velocity, after.velocity)
+                self.assertEqual(before.me.vel, after.me.vel)
+                self.assertEqual(before.me.yaw, after.me.yaw)
+                self.assertEqual(before.me.pos[1:], after.me.pos[1:])
+                if after.me.grounded:
+                    self.assertEqual(before.me.pos, after.me.pos)
+                else:
+                    count += int(before.me.pos != after.me.pos)
+                    self.assertFalse(after.flip_available)
+        self.assertGreater(count, 10)
+        cases = [a for _, a in starts("aerial", 1, 58979, 18)]
+        guide = Instruction(1, curriculum("aerial").levels[0].radius, 3)
+        demos = [guide.demonstrate(a) for a in cases]
+        airborne = [(a, d) for a, d in zip(cases, demos) if not d["states"][0, 35]]
+        self.assertGreaterEqual(len(airborne), 6)
+        self.assertTrue(all(d["success"] for _, d in airborne))
+        for args, _ in airborne:
+            blind = episode(*args, lambda x: np.array([[2., 1., 1., 1., 1., 0., 1., 0.]]))
+            self.assertFalse(blind["success"])

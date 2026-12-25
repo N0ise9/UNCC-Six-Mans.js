@@ -10,6 +10,8 @@ from academy_ball import Outcome
 from academy_kickoff import kickoff_action
 import academy_outlet
 import academy_passing
+import academy_pancake
+import academy_air_control_aim
 import academy_flight
 import academy_flick
 import academy_pinch
@@ -165,6 +167,10 @@ class _Proposal:
             self.pass_run = academy_passing.PassRun(academy_passing.demonstrate(initial, variant), solo)
             if self.pass_run.line is None:
                 self.plan = neural_tactics.demonstration(skill, initial, rng, variant=variant)
+        elif skill == "air_control":
+            self.plan = academy_air_control_aim.demonstrate(initial, variant)
+        elif skill == "pancake":
+            self.plan = academy_pancake.demonstrate(initial, variant)
         elif skill in neural_drills.MODULES:
             module = neural_drills.MODULES[skill]
             self.plan = module.demonstration(skill, initial, rng, variant=variant)
@@ -471,6 +477,10 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         outcome.explain(evidence, success)
     if recording is not None and skill == "pass_play" and not success:
         recording.pass_failure = drill.task.pass_failure
+    if recording is not None and passing:
+        recording.receiver_slot = passing.drill.outlet
+        if not success:
+            recording.pass_failure = outcome.failure or passing.failure
     if recording is not None and skill == "ground" and trial.flight is not None:
         recording.finish_shot(trial.flight, outcome.failure or trial.shot_failure)
     elif recording is not None and outcome.flight is not None:
@@ -482,6 +492,11 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"joint": teacher.release_line.params}
+                   if teacher and passing and hasattr(teacher.release_line, "params") else {}),
+                **({"pin": teacher.plan.pin} if teacher and skill == "pancake" else {}),
+                **({"redirectAim": teacher.plan.aim}
+                   if teacher and skill == "redirect" and hasattr(teacher.plan, "aim") else {}),
                 **({"flightAim": teacher.plan.aim} if teacher and skill in academy_flight.FLIGHTS else {}),
                 **({"trick": teacher.plan.params} if teacher and skill in academy_trick.TRICKS else {}),
                 **({"musty": teacher.plan.params} if teacher and skill in academy_musty.MUSTYS else {}),

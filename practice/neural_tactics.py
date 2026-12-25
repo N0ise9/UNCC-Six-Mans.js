@@ -30,6 +30,8 @@ def pass_controls(drill, sender, tick, launch, frame):
 
 def joint_controls(passing, slot, tick, frame, variant=0, *, release_line=None):
     """Line up a rolling release, then cushion its descent on the receiver's roof."""
+    if hasattr(release_line, "controls"):
+        return release_line.controls(slot == passing.drill.slot, tick, frame)
     me = frame.me
     x, y, z = frame.ball
     vx, vy, vz = frame.velocity
@@ -102,6 +104,10 @@ def demonstration(name, frame0, rng, *, variant=0):
     if name == "pass_play":
         return _pass_demonstration(frame0, option)
     if name == "air_bump":
+        from academy_bump import intercept
+        path = intercept(frame0, option)
+        if path:
+            return path
         # Release a glancing shot, then dip the nose to descend into the
         # goalkeeper's lane. A lateral offset also needs a yaw correction.
         side = frame0.me.direction if frame0.ball[0] > frame0.me.pos[0] else -frame0.me.direction
@@ -591,13 +597,16 @@ def _team_start(sim, drill, rng, *, academy=False):
     u, level = rng.uniform, drill.level
     slot, size = drill.slot, drill.size
     d, side = (1 if slot % 2 == 0 else -1), rng.choice((-1, 1))
-    x, y = u(-1400, 1400), d * u(-1100, 1100)
+    # Academy practices a breakout. Keep enough field ahead of the
+    # runner to finish a controlled carry before reaching the goalmouth.
+    x = u(-1250, 1250) if academy else u(-1400, 1400)
+    y = d * (u(-2320, -1490) if academy else u(-1100, 1100))
     # Give the passer time to turn onto the passing line. A head-on spawn
     # used to send a pass into a parked teammate without a single command.
     angle = d * (pi / 2 - side * u(0, .83) * level)
     dx, dy = cos(angle), sin(angle)
     gap = u(650, 750) + 310 * level
-    lead = u(900, 1080) + 510 * level
+    lead = u(880, 1030) + 400 * level if academy else u(900, 1080) + 510 * level
     drift = u(-150, 150) * level
     speed = u(0, 280) * level
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, rs.RLConst.BALL_REST_Z),
@@ -607,15 +616,17 @@ def _team_start(sim, drill, rng, *, academy=False):
     drill.low_boost = rng.random() < .08 + .47 * level
     low = rng.choice((slot, receiver)) if drill.low_boost else None
     aim_error = side * u(.28, .34) * (1 + .65 * level)
+    entry = u(480, 660)
     sim._cars[slot].set_state(_car(x - gap * dx, y - gap * dy, 17, angle + aim_error,
-                                   u(480, 660), u(0, 16) if low == slot else u(32, 85)))
+                                   entry, u(0, 16) if low == slot else u(32, 85)))
     # Mix runs upfield with checking back toward the passer. A receiver
     # arriving head-on must slow down to avoid returning the ball to a rival.
-    receive_angle = angle + u(-.85, .85) * level
+    spread = .54 if academy else .85
+    receive_angle = angle + u(-spread, spread) * level
     if level > 0 and rng.random() < .4:
-        receive_angle += side * u(.78, 1.) * pi
+        receive_angle += side * u(.92 if academy else .78, 1.) * pi
     sim._cars[receiver].set_state(_car(x + lead * dx - dy * drift, y + lead * dy + dx * drift,
-                                       17, receive_angle, u(160, 755) * level,
+                                       17, receive_angle, u(160, 620 if academy else 755) * level,
                                        u(0, 16) if low == receiver else u(32, 85)))
     drill.outlet = receiver
     # Similar approaches can represent a real intercept or a defender
@@ -624,8 +635,10 @@ def _team_start(sim, drill, rng, *, academy=False):
                 if rng.random() < .06 + .89 * level else "deep")
     drill.pressured = approach in ("cross", "chase")
     if approach == "deep":
-        rx, ry = -side * u(1500, 2100), d * u(2650, 3050)
+        rx, ry = -side * u(1500, 2100), d * (u(3500, 4210) if academy else u(2650, 3050))
         heading, pace = atan2(y - ry, x - rx), u(200, 570)
+        if academy:
+            heading += pi
     elif approach == "chase":
         rx, ry = x - side * u(480, 850), y - d * u(1120, 1470)
         heading, pace = atan2(y - ry, x - rx), u(1300, 1820)
@@ -635,33 +648,45 @@ def _team_start(sim, drill, rng, *, academy=False):
         heading += pi if approach == "turn" else 0.
         pace = u(820, 1310) + 230 * level
     if academy and drill.pressured:
-        # A crossing defender could hit the ball before the sender had
-        # time to turn. Allow one decision each to turn and release while
-        # keeping the defender on the same line at the same speed.
-        distance = hypot(rx-x, ry-y)
-        closing = max(0., ((x-rx)*cos(heading) + (y-ry)*sin(heading))*pace/distance)
+        # Cross the release point, not the middle of the receiving lane.
+        # A clean turn beats the press. A delayed pass is still vulnerable.
+        # Meet the moving ball from the side. A shallower approach can
+        # recover onto the runner sooner if the receiver fumbles.
+        along = .55 if approach == "cross" else .41
+        across = side*d*(1.-along*along)**.5
         cap = rs.RLConst.CAR_MAX_SPEED
-        release = (gap-140.) / (1020.-speed) + 2./15.
-        cost = (cap-closing)**2 / (2.*1200.)
-        minimum = cap*release - cost + 150.
-        if distance < minimum:
-            wall = 3700. if rx > x else -3700.
-            scale = min(minimum/distance, (wall-x)/(rx-x))
-            rx, ry = x + (rx-x)*scale, y + (ry-y)*scale
+        eta = (gap-140.) / (900.+130.*level-speed) + .18
+        # Slow entrants need additional time to accelerate during the turn.
+        # With a nearly stationary ball contact also occurs at a lower pace.
+        eta += max(0., 615.-entry)/1050. + max(0., 145.-speed)/2900.
+        distance = cap*eta - (cap-pace)**2 / 2800. + 100.
+        tx, ty = x+speed*dx*(eta-.15), y+speed*dy*(eta-.15)
+        rx = tx + distance*(dx*along-dy*across)
+        ry = ty + distance*(dy*along+dx*across)
+        rx = max(-3790., min(3790., rx))
+        heading = atan2(ty-ry, tx-rx)
     sim._cars[drill.rival].set_state(_car(rx, ry, 17, heading, pace, u(18, 74)))
     other = 0
+    # Preserve the neutral defenders' rotating starts. Extra randomization
+    # must not convert every covering player into a second immediate press.
+    if academy:
+        drill.breakout = True
     for i, car in enumerate(sim._cars):
         if i in (slot, drill.rival, receiver):
             continue
         if i % 2 == slot % 2:
             # Cover either centrally or wider on the opposite wing.
-            cx, cy = rng.choice((u(-650, 650), -side * u(1350, 2200))), -d * u(3200, 3900)
+            cx = rng.choice((u(-650, 650), -side * u(1350, 2200)))
+            cy = -d * (u(3950, 4450) if academy else u(3200, 3900))
         elif other == 0:
-            cx, cy = u(-1350, 1350), d * u(3800, 4500)
+            cx, cy = u(-1350, 1350), d * (u(4050, 4570) if academy else u(3800, 4500))
             other += 1
         else:
-            cx, cy = side * u(2550, 3150), d * u(1850, 3000)
-        car.set_state(_car(cx, cy, 17, atan2(y - cy, x - cx), u(260, 900), u(10, 75)))
+            cx, cy = side * u(2550, 3150), d * (u(2950, 3570) if academy else u(1850, 3000))
+        heading = atan2(y-cy, x-cx)
+        if academy and i % 2 != slot % 2:
+            heading += pi
+        car.set_state(_car(cx, cy, 17, heading, u(260, 900), u(10, 75)))
     sim._observe()
 
 

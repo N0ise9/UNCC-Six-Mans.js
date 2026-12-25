@@ -598,6 +598,22 @@ test("only failed pass attempts expose their short simulator reason", t => {
   }
 });
 
+test("coordinated clips identify the assigned teammate, never a rival or another arena", t => {
+  const { save, read } = setup(t);
+  const suite = roadmap(1 + watchSkills.indexOf("joint_pass"));
+  for (const size of [2, 3]) {
+    const { report, miss } = replayFixture(size);
+    const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+    const failure = { ...miss, skill: suite.active, success: false, failed: ["completion"],
+      passFailure: "An opponent broke up the play after reception." };
+    for (const receiverSlot of [0, 1, 2, 3, 4, 5, 6, "2"]) {
+      const run = { ...failure, receiverSlot };
+      save({ ...base, replays: [run] });
+      assert.deepEqual(read().academy.replays, [receiverSlot === 2 || (size === 3 && receiverSlot === 4) ? run : failure]);
+    }
+  }
+});
+
 test("a stale or inconsistent practice replay cannot suppress its valid sibling", t => {
   const { save, read } = setup(t);
   const { report, pass, miss } = replayFixture(2);

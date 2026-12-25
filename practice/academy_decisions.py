@@ -20,6 +20,11 @@ from academy_pressure_aim import PRESSURE, plan_pressure
 from academy_trick_aim import TRICKS, MUSTYS, plan_mustys, plan_resets, plan_tricks
 from academy_carry_aim import CARRIES, plan_carries
 from academy_passing import plan_passes
+from academy_entry_aim import plan_entries, SKILLS as ENTRIES
+from academy_joint_aim import plan_teams
+from academy_pancake import plan_pancake
+from academy_air_control_aim import plan_air_control
+from academy_redirect_aim import plan_redirects
 from academy_pinch_aim import SKILLS as PINCHES, plan_pinches
 from academy_feedback import decision_count
 from academy_speed_flip import plan_sprint
@@ -28,7 +33,12 @@ from academy_steering import analog_axes
 
 PLANNERS = ((OUTLETS, plan_outlets), (PRESSURE, plan_pressure), (FLIGHTS, plan_flights),
             (TRICKS, plan_tricks), (MUSTYS, plan_mustys), (CARRIES, plan_carries), (PINCHES, plan_pinches),
-            (("chain_reset",), plan_resets), (("pass_play",), plan_passes))
+            (("chain_reset",), plan_resets), (("pass_play",), plan_passes),
+            (("redirect",), plan_redirects),
+            (("air_control",), plan_air_control),
+            (("pancake",), plan_pancake),
+            (ENTRIES, plan_entries),
+            (("joint_pass",), plan_teams))
 
 
 def planned_controls(actor, states, skills=None):

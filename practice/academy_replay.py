@@ -14,6 +14,7 @@ class Recording:
         self.count = 0
         self.shot = None
         self.pass_failure = ""
+        self.receiver_slot = None
 
     def finish_shot(self, flight, reason, kind=None):
         # The isolated physics check continues past the last decision.

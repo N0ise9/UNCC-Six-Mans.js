@@ -19,6 +19,12 @@ from simulation import Simulation
 
 class BatchTests(TestCase):
     def assert_same(self, actual, expected):
+        # Recorded commands must reproduce every measurement. A replay
+        # cannot provide the instructor's private catch parameters.
+        if "joint" in expected:
+            self.assertNotIn("joint", actual)
+            self.assertEqual(len(expected["joint"]), 3)
+            expected = {k: v for k, v in expected.items() if k != "joint"}
         self.assertEqual(actual.keys(), expected.keys())
         for key in actual:
             if key in ("states", "actions"):

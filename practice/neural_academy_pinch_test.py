@@ -29,6 +29,14 @@ class PinchTests(TestCase):
 
     def test_needs_verified_distinct_attempts_and_restores_old_models(self):
         player = untrained()
+        legacy = player.state_dict()
+        prior = legacy["pinch.profiles"][..., :13].clone()
+        prior[..., 12] = .37
+        legacy["pinch.profiles"] = prior
+        PinchAim.upgrade(legacy, "pinch.")
+        PinchAim.upgrade(legacy, "pinch.")
+        self.assertTrue(torch.equal(legacy["pinch.profiles"][..., :13], prior))
+        self.assertFalse(legacy["pinch.profiles"][..., 13].any())
         old = {k: v for k, v in player.state_dict().items() if not k.startswith("pinch.")}
         player.load_state_dict(_upgrade(old))
         good = next(r for r in self.demos if r["success"] and r["error"] < 2.)

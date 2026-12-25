@@ -99,38 +99,74 @@ def refine(frame, skill, pilot):
     post-touch path still have to pass the independent full-field simulation.
     """
     path, hit, error = _preview(frame, skill, pilot)
+    return adjust(frame, skill, path, hit, error)
+
+
+def adjust(frame, skill, path, hit, error):
+    """Correct a candidate path with physics, independent of its source."""
     best, choice = abs(error) if error is not None else float("inf"), None
     if best < 1.:
         return None
-    for lead in (10, 15, 6, 12, 8):
+    # A short flight or a glancing wall impact can need more than one
+    # frame of steering authority. First correct one impulse. For a miss,
+    # turn for several ticks, then trim pitch or heading around that line.
+    for sweep in range(3):
+        if sweep == 2 and choice is None:
+            break
+        if choice:
+            path, hit, error = _preview(frame, skill, None, choice)
+        for axis, start, stop in _pulses(frame, skill, path, hit, sweep):
+            first = getattr(path[start], axis)
+            points = [(first, error)] if error is not None and stop == start+1 else []
+            for value in (-1., 1., -.5, .5, 0.):
+                if abs(first-value) < 1.e-6 and stop == start+1:
+                    continue
+                # A sign change can bracket the ideal exit. Verify every
+                # proposal because a different impact face breaks continuity.
+                for _ in range(5):
+                    candidate = path.copy()
+                    analog = float(np.float32(1.+value))-1.
+                    for i in range(start, stop):
+                        candidate[i] = replace(path[i], **{axis: analog})
+                    line, _, miss = _preview(frame, skill, None, candidate)
+                    if miss is None:
+                        break
+                    if abs(miss) < best:
+                        best, choice = abs(miss), line
+                        if best < 1.:
+                            return choice
+                    opposite = [(x, y) for x, y in points if y*miss < 0.]
+                    points.append((value, miss))
+                    if not opposite:
+                        break
+                    x, y = min(opposite, key=lambda pair: abs(value-pair[0]))
+                    value += (x-value)*min(.85, max(.15, miss/(miss-y)))
+    return choice
+
+
+def _pulses(frame, skill, path, hit, sweep):
+    if sweep == 1:
+        if skill == "wall":
+            for t in (0, 2, 4, 6):
+                if t+3 < hit and not any(cmd.jump for cmd in path[t:t+3]):
+                    yield "steer", t, t+3
+        else:
+            # Do not turn a neutral second jump into a directional dodge.
+            for t in (0, 1, 5, 7):
+                if t+3 >= hit or any(i and path[i].jump and not path[i-1].jump for i in range(t, t+3)):
+                    continue
+                yield "yaw", t, t+3
+                yield "pitch", t, t+3
+        return
+    tried = set()
+    for lead in (10, 15, 6, 12, 8, 18, 4, 13, 9):
         i = max(0, hit-lead)
-        # Keep the second jump neutral to avoid triggering an accidental dodge.
         if i and path[i].jump and not path[i-1].jump:
             i -= 1
-        axis = "steer" if skill == "wall" or (not i and frame.me.grounded) else "yaw"
-        if skill == "wall" and path[i].jump:
+        if i in tried or (skill == "wall" and path[i].jump):
             continue
-        initial = getattr(path[i], axis)
-        points = [(initial, error)] if error is not None else []
-        for value in (-1., 1., -.5, .5, 0.):
-            if abs(initial-value) < 1.e-6:
-                continue
-            # A sign change brackets a straight exit. A bank or a different
-            # contact surface may break continuity, so verify every proposal.
-            for _ in range(5):
-                candidate = path.copy()
-                candidate[i] = replace(path[i], **{axis: float(np.float32(1.+value))-1.})
-                line, _, miss = _preview(frame, skill, pilot, candidate)
-                if miss is None:
-                    break
-                if abs(miss) < best:
-                    best, choice = abs(miss), line
-                    if best < 1.:
-                        return choice
-                opposite = [(x, y) for x, y in points if y*miss < 0.]
-                points.append((value, miss))
-                if not opposite:
-                    break
-                x, y = min(opposite, key=lambda pair: abs(value-pair[0]))
-                value += (x-value)*min(.85, max(.15, miss/(miss-y)))
-    return choice
+        tried.add(i)
+        axis = "steer" if skill == "wall" or (not i and frame.me.grounded) else "yaw"
+        yield axis, i, i+1
+        if sweep == 2 and axis == "yaw":
+            yield "pitch", i, i+1

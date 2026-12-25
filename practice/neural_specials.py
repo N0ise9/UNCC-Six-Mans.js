@@ -78,49 +78,62 @@ def _chip_proposal(frame0, variant):
     return [follow] * 53
 
 
-def _meet_cross(frame, side, variant):
-    """Turn into a crossing pass, then tune lift and yaw for a clean redirected goal."""
+class Cross(list):
+    def __init__(self, pitch, trim, delay):
+        super().__init__()
+        self.aim = (pitch, trim, delay)
+
+
+def preview_cross(frame, side, pitch, trim, delay):
+    """Forecast one airborne turn and the free ball after it using only visible state."""
     d = frame.me.direction
     heading = d*(pi/2 - .51*side)
+    arena, car = academy_finishing._reset(frame)
+    state = car.get_state()
+    state.is_on_ground = False
+    state.wheels_with_contact = (False,)*4
+    state.has_jumped = True
+    state.air_time_since_jump = .25
+    car.set_state(state)
+    turn = neural_air.Approach(heading)
+    path = Cross(pitch, trim, delay)
+    for i in range(16):
+        old = state.rot_mat.as_angle()
+        wx, wy, wz = state.ang_vel.as_tuple()
+        rate = wx*sin(old.yaw) - wy*cos(old.yaw)
+        yaw = remainder(heading+d*side*trim-old.yaw, tau)-.11*wz
+        tilt = pitch-old.pitch-.11*rate
+        cmd = (Controls(1., boost=True, jump=True) if i == delay else
+               Controls(1., boost=True, yaw=max(-1., min(1., 6*yaw)),
+                        pitch=max(-1., min(1., 6*tilt))))
+        path.append(cmd)
+        car.set_controls(academy_finishing._inputs(cmd))
+        arena.step(8)
+        state = car.get_state()
+        if state.ball_hit_info.is_valid:
+            break
+        turn.observe(i == 0, old.yaw, state.rot_mat.as_angle().yaw, cmd.yaw)
+    b = arena.ball.get_state()
+    if not turn.aligned or not state.ball_hit_info.is_valid or d*b.vel.y <= 850:
+        return path, None, False
+    error = academy_finishing._error(b, d)
+    result = replace(frame, ball=b.pos.as_tuple(), velocity=b.vel.as_tuple(), spin=b.ang_vel.as_tuple())
+    return path, error, neural_air._on_target(result)
+
+
+def _meet_cross(frame, side, variant):
+    """Turn into a crossing pass, then tune lift and yaw for a clean redirected goal."""
     best, choice = pi, None
-    for pitch in (0., -.12, .12, -.24, .24):
-        for trim in (0., .04, -.04, .08, -.08, .12, -.12, .16, -.16):
-            arena, car = academy_finishing._reset(frame)
-            state = car.get_state()
-            state.is_on_ground = False
-            state.wheels_with_contact = (False,)*4
-            state.has_jumped = True
-            state.air_time_since_jump = .25
-            car.set_state(state)
-            turn = neural_air.Approach(heading)
-            path = []
-            for i in range(16):
-                old = state.rot_mat.as_angle()
-                wx, wy, wz = state.ang_vel.as_tuple()
-                rate = wx*sin(old.yaw) - wy*cos(old.yaw)
-                yaw = remainder(heading+d*side*trim-old.yaw, tau)-.11*wz
-                tilt = pitch-old.pitch-.11*rate
-                cmd = (Controls(1., boost=True, jump=True) if i == variant % 2 else
-                       Controls(1., boost=True, yaw=max(-1., min(1., 6*yaw)),
-                                pitch=max(-1., min(1., 6*tilt))))
-                path.append(cmd)
-                car.set_controls(academy_finishing._inputs(cmd))
-                arena.step(8)
-                state = car.get_state()
-                if state.ball_hit_info.is_valid:
-                    break
-                turn.observe(i == 0, old.yaw, state.rot_mat.as_angle().yaw, cmd.yaw)
-            b = arena.ball.get_state()
-            if not turn.aligned or not state.ball_hit_info.is_valid or d*b.vel.y <= 850:
-                continue
-            error = abs(academy_finishing._error(b, d))
-            if error >= best:
-                continue
-            result = replace(frame, ball=b.pos.as_tuple(), velocity=b.vel.as_tuple(), spin=b.ang_vel.as_tuple())
-            if neural_air._on_target(result):
-                best, choice = error, path
-                if error < .025:
-                    return choice
+    # A near cross can need extra pitch or one more frame of free rotation
+    # before spending the second jump. Keep the entire lift and turn together.
+    for delay in (variant % 2, 1 - variant % 2):
+        for pitch in (0., -.12, .12, -.24, .24, .36, .42, .30, .39):
+            for trim in (0., .04, -.04, .08, -.08, .12, -.12, .16, -.16):
+                path, error, on_target = preview_cross(frame, side, pitch, trim, delay)
+                if on_target and abs(error) < best:
+                    best, choice = abs(error), path
+                    if best < .025:
+                        return choice
     return choice or path
 
 

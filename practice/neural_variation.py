@@ -26,6 +26,9 @@ def _fixed(sim, slot, name, task):
         fixed.add((slot + 2) % len(sim._cars))
     if hasattr(task, "outlet"):
         fixed.add(task.outlet)
+    if name == "joint_pass" and getattr(task, "breakout", False):
+        # These starts already randomize the press and recovering defenders.
+        fixed.update(range(1-slot % 2, len(sim._cars), 2))
     return fixed
 
 
