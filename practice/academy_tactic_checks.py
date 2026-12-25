@@ -3,6 +3,7 @@ from math import cos, dist, hypot, sin
 
 import neural_awareness
 import neural_tactics
+from academy_deflections import requirement
 
 
 SKILLS = (*neural_awareness.SKILLS, *neural_tactics.SKILLS, "joint_pass")
@@ -110,9 +111,11 @@ def _pass(check, task, after, joint):
     setup = release and (drill.rebound and drill.read_bank if drill.size == 1 else bool(drill.receivers))
     check("Aim within about 45.6° of the intended teammate or adjust for a side-wall bank in 1v1",
           setup if release else None, "The intended teammate was outside the lane or the solo bank lacked a driving adjustment.")
-    check("Find the intended teammate within 3 s after over 600 units or retouch the solo bank above 400 uu/s upfield",
-          drill.success if setup else None,
-          "The next clean touch must come after 0.2 s for a teammate or after 0.3 s for a solo bank.")
+    received = drill.success if drill.size == 1 else drill.received_at is not None
+    check("Within 3 s, find the receiver after >600 uu and >0.2 s, or retouch the solo bank after >0.3 s above 400 uu/s upfield",
+          received if setup else None, drill.pass_failure or "No clean second touch in the required window.")
+    if drill.size > 1 and received and drill.failed:
+        check(requirement("pass_play"), False, drill.pass_failure or "Possession ended before control was established.")
 
 
 def _pads(check, skill, task, after):

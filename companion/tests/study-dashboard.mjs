@@ -1143,6 +1143,75 @@ async function verify(firstVisit, skills) {
       }
       layout();
     }
+    // The designated receiver in slot 2 can be farther away than the
+    // covering teammate. Keep that car visible even before the release.
+    const passing = { ...replay(true, 20), skill: "pass_play", size: 3 };
+    const bank = { ...replay(false, 19), skill: "pass_play", size: 1,
+      shot: { kind: "clear", met: true, scored: false, seconds: 2/15,
+        points: [[-3200, 1800, 120], [-3050, 1900, 105]] } };
+    const carAt = (x,y,hit=false) => [x,y,17,Math.PI/2,0,0,900,40,+hit,0];
+    const idle = [0,0,0,0,0,0,0,0];
+    passing.frames = Array.from({ length: 8 }, (_,i) => [
+      [0, Math.max(0,i-1)*150, 95], carAt(0,-260+i*70,i===1), carAt(1300, 1850),
+      carAt(100,2250-i*160,i===7), carAt(-1300,2300), carAt(-300,200), carAt(0,3800), idle,
+    ]);
+    bank.frames = passing.frames.map((row,i) => [
+      [-3980+Math.abs(i-4)*180, i*200, 100],carAt(-3260,i*170,i===1||i===7),row[2],idle,
+    ]);
+    suite.active = passing.skill;
+    Object.assign(window.lesson, { skill: lessons.find(l => l.id === passing.skill).name, replays: [passing,bank] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("clipTarget").textContent === "Team pass", "Missing team pass guide");
+    byId("clipContact").click();
+    check(visible("clipPassPath") && byId("clipRelease").textContent.includes("Receiver") &&
+      byId("clipMetric").textContent.includes("Release angle") && slider.value === "1" &&
+      byId("executionSetup").textContent.includes("side wall"), "Pass replay lost the assigned receiver or mixed the two modes");
+    const proto = CanvasRenderingContext2D.prototype, label = proto.fillText, line = proto.lineTo;
+    const markers = [], route = [];
+    proto.fillText = function(text,x,y,...args) {
+      if (text==="Receiver") markers.push([x,y]);
+      return label.call(this,text,x,y,...args);
+    };
+    proto.lineTo = function(x,y) {
+      if (this.getLineDash().join() === "6,5") route.push([x,y]);
+      return line.call(this,x,y);
+    };
+    try { byId("clipField").click(); byId("clipClose").click(); }
+    finally { proto.fillText = label; proto.lineTo = line; }
+    check(markers.length===2 && Math.abs(markers[0][0]-(320+2090*294/8192))<.01 &&
+      markers[1][0]<640 && markers[1][0]>0 && route.length===12 &&
+      Math.abs(route[5][0]-(320+900*294/8192))<.01, "Pass path or label used the wrong car, frames or camera");
+    byId("clipRelease").click();
+    check(slider.value==="7" && byId("clipFlight").textContent.includes("Receiver · 0.40 s"),
+      "Receiver touch shortcut lost the time since release");
+    byId("clipMiss").click();
+    byId("clipSide").click();
+    byId("clipRelease").click();
+    check(byId("clipTarget").textContent === "Side-wall self-pass" && !visible("clipMate") &&
+      byId("clipMetric").textContent.includes("Finish angle") && byId("clipFlight").textContent.includes("Norm again") &&
+      slider.value==="7" && slider.max==="9", "The 1v1 rebound was labeled as a pass to a teammate");
+    slider.value=slider.max;
+    slider.dispatchEvent(new Event("input"));
+    check(byId("clipFlight").textContent.includes("Projected") && byId("clipResult").textContent.includes("Advanced upfield"),
+      "Bank follow-through confused the actual second touch and projected flight");
+    layout();
+    const stolen = { ...passing, passed: false, success: false, failed: ["completion"], size: 2,
+      frames: passing.frames.slice(0,6).map((row,i) => [row[0],row[1],carAt(100,600,i===5),row[3],row[4],idle]) };
+    window.lesson.replays = [stolen];
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("clipLatest"), "New team pass did not become available");
+    byId("clipLatest").click();
+    byId("clipRelease").click();
+    check(slider.value==="5" && byId("clipMetric").textContent.includes("opponent took the next touch") &&
+      byId("clipRelease").textContent.includes("Opponent") && visible("clipMate"),
+      "An intercepted pass inherited a solo bank, a projected shot or receiver credit");
+    const passFailure = "Another car took the ball before the receiver had control.";
+    window.lesson.replays = [{ ...passing, generation: 18, passed: false, success: false, failed: ["completion"], passFailure }];
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("clipMetric").textContent === passFailure, "The receiver touch hid a loss of control");
     // Every difficulty reaches 98%, but the ground launch still misses the independent target.
     const wave = lessons.find(s => s.id === "wave_dash");
     suite.active = wave.id;

@@ -13,6 +13,7 @@ class Recording:
         self.data = np.empty((136, 3 + 2*size*10 + 8), dtype=np.float32)
         self.count = 0
         self.shot = None
+        self.pass_failure = ""
 
     def finish_shot(self, flight, reason, kind=None):
         # The isolated physics check continues past the last decision.

@@ -243,6 +243,8 @@ class Drill:
         self.hold_contest = False
         self.read_touch = self.reengaged = False
         self.collector = None
+        self.received_at = self.received_ball = None
+        self.pass_failure = ""
 
     def override(self, sim, controls, tick):
         if self.success or self.failed:
@@ -251,17 +253,18 @@ class Drill:
         # the attacker to an unrelated driving policy between contacts.
         contest = self.hold_contest and self.other is not None and tick/15-self.other < .2
         if self.collector is not None:
-            # Show for the pass through reception. An unrelated shadow
-            # rotation can take the assigned receiver out of the lane.
+            # Start an upfield run when the ball is released. Match pace and
+            # cushion the ball, then stay with it through the control window.
             receiver = sim.frame(self.collector)
-            rising = False
-            if self.first is not None:
+            command = Controls(.05)
+            if self.first is not None and self.received_at is None:
                 gap = dist(receiver.me.pos[:2], receiver.ball[:2])
                 closing = dist(receiver.me.vel[:2], receiver.velocity[:2])
-                eta = max(0., gap-120.) / max(1., closing)
+                eta = max(0., gap-135.) / max(1., closing)
                 height = receiver.ball[2]+eta*(receiver.velocity[2]-325.*eta)
-                rising = eta < .43 and height > 132.
-            controls[self.collector] = Controls(throttle=.14, jump=rising)
+                run = hypot(*receiver.me.vel[:2]) < 810.
+                command = Controls(1. if run else .10, boost=run, jump=eta < .30 and height > 130.)
+            controls[self.collector] = command
         elif self.skill in ("challenge", "boost_steal") and (self.other is None or contest):
             controls[self.rival] = Controls(1., boost=self.level > .6)
         elif self.skill == "fake_challenge" and self.other is None:
@@ -317,17 +320,40 @@ class Drill:
         self.failed = True
         return 0.
 
+    def _missed_pass(self, reason):
+        self.failed = True
+        self.pass_failure = reason
+        return 0.
+
+    def _receive(self, after, hits):
+        """Observe the real play after the named runner meets the pass."""
+        receiver = next((c for c in after.others if c.id == self.receiver_id), None)
+        if receiver is None or receiver.demolished:
+            return self._missed_pass("The receiver was unavailable.")
+        if after.touched or hits - self.receivers:
+            return self._missed_pass("Another car took the ball before the receiver had control.")
+        if after.velocity[1]*after.me.direction < 200.:
+            return self._missed_pass("The reception sent the ball backward or slowed it below 200 uu/s upfield.")
+        if dist(after.ball, receiver.pos) > 400. or dist(receiver.vel, after.velocity) > 800.:
+            return self._missed_pass("The ball got more than 400 uu away or moved over 800 uu/s relative to the receiver.")
+        if after.time - self.received_at + 1.e-6 < 4./15:
+            return .55
+        if (after.ball[1]-self.received_ball[1])*after.me.direction < 80.:
+            return self._missed_pass("The receiver gained less than 80 uu upfield after the catch.")
+        return 1.
+
     def _pass(self, before, after, hits, command):
         # A partner must be in the lane at release and make the next touch.
         # In solo practice bank a self-pass off the side wall and play it again.
         me, d = after.me, after.me.direction
+        if self.received_at is not None:
+            return self._receive(after, hits)
         if self.first is None:
             if hits:
-                self.failed = True
+                return self._missed_pass("Another car got to the ball before a clean release.")
             if after.touched:
                 if not self.turned or dist(before.velocity, after.velocity) < 520:
-                    self.failed = True
-                    return 0.
+                    return self._missed_pass("The release needed a turn and a velocity change of at least 520 uu/s.")
                 self.first, self.origin = after.time, after.ball
                 self.release = command
                 self.read_bank = False
@@ -339,16 +365,18 @@ class Drill:
                     dx, dy = car.pos[0] - after.ball[0], car.pos[1] - after.ball[1]
                     if dx * vx + dy * vy > .70 * hypot(dx, dy) * hypot(vx, vy):
                         self.receivers.add(car.id)
-                if hypot(vx, vy) < 760 or (self.size > 1 and not self.receivers):
-                    self.failed = True
+                if hypot(vx, vy) < 760:
+                    return self._missed_pass("The pass left the car below 760 uu/s.")
+                if self.size > 1 and not self.receivers:
+                    return self._missed_pass("The pass missed the intended teammate’s lane.")
                 return .12
             return 0.
         age = after.time - self.first
         if age > 3.:
-            self.failed = True
+            return self._missed_pass("No clean second touch within 3 seconds.")
         if self.size == 1:
             if hits:
-                self.failed = True
+                return self._missed_pass("An opponent intercepted the self-pass.")
             # The second approach must involve a real adjustment after release.
             # An unchanged drive can otherwise bounce the ball back into the car.
             if not after.touched and before.me.grounded:
@@ -365,18 +393,22 @@ class Drill:
             if after.touched:
                 if self.rebound and self.read_bank and age > .30 and after.velocity[1] * d > 400:
                     return 1.
-                self.failed = True
+                return self._missed_pass("The retouch came too early, missed the wall or lacked upfield speed.")
             return .25 if self.rebound else 0.
         if after.touched:
-            self.failed = True
+            return self._missed_pass("Norm touched the ball again before the receiver.")
         if hits:
             if (len(hits) == 1 and hits <= self.receivers and age > .20
                     and dist(after.ball, self.origin) > 600):
                 if hasattr(self, "outlet") and (not hits <= self.responded or d * after.velocity[1] < -250):
                     self.failed = True
                     return 0.
+                if self.collector is not None:
+                    self.received_at, self.received_ball = after.time, after.ball
+                    return self._receive(after, hits)
                 return 1.
-            self.failed = True
+            return self._missed_pass("Another car intercepted the pass." if hits - self.receivers else
+                                     "The receiver touched too early or the pass traveled at most 600 uu.")
         return 0.
 
     def _aerial_bump(self, before, after, rival, hits):
@@ -771,8 +803,15 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
         receiver = (slot + 2) % (size * 2)
         if academy:
             drill.collector = receiver
-            yaw = atan2(-d*1390, -shift)
-        target = _car(x + shift, y + d * 1390, 17, yaw, 320 if academy else 240, 40)
+            # Vary the lane and the run independently. The teammate starts
+            # nearer than the 600 uu minimum and must run onto a lead pass.
+            lane = side * rng.uniform(.04, .15 + .10*level)
+            run = lane + rng.uniform(-1., 1.)*(.05 + .13*level)
+            gap = rng.uniform(515., 540.)
+            target = _car(x + gap*sin(lane), y + d*gap*cos(lane), 17,
+                          atan2(d*cos(run), sin(run)), rng.uniform(82., 100.), 40)
+        else:
+            target = _car(x + shift, y + d * 1390, 17, yaw, 240, 40)
         sim._cars[receiver].set_state(target)
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, y, z), vel=rs.Vec(vx, vy, vz)))
     sim._cars[slot].set_state(learner)

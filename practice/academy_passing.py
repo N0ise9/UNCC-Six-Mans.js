@@ -1,5 +1,5 @@
 """Steer a pass into the moving receiver's lane, or follow a solo wall bank."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import atan2, cos, degrees, dist, hypot, sin
 from zlib import crc32
 
@@ -12,10 +12,12 @@ from academy_feedback import requirements
 from academy_finishing import _error, _inputs, _reset
 from academy_strikers import _pose
 from arena import Controls
+from controller import _recover
 from neural_features import OBJECTIVES
 
 
 FAMILY, TASK = OBJECTIVES["pass_play"]
+_LAUNCH, _BURST, _RETURN = 2, 8, 16  # 15 Hz decisions
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,13 +25,71 @@ class Pass:
     steer: float
     chase: float = 0.
     jump: int = 0
+    launch: bool = False
 
     def drive(self, age):
         if age is None:
             return Controls(throttle=1., steer=self.steer)
         if not self.jump:
             return Controls()
-        return Controls(throttle=1., steer=self.chase, boost=True, jump=self.jump <= age < self.jump+3)
+        return Controls(throttle=1., steer=self.chase, boost=age <= _BURST,
+                        jump=self.jump <= age < self.jump+3)
+
+
+def _overrun(pos, vel, ball, velocity, direction):
+    if (ball[1]-pos[1])*direction < -125.:
+        return True
+    # A player on the curved wall can arrive slightly above the ball.
+    # Do not brake in the middle of a closing intercept.
+    height = pos[2]-ball[2]
+    if height <= 90. or vel[2] <= 120.:
+        return False
+    return height > 180. or sum((pos[i]-ball[i])*(vel[i]-velocity[i]) for i in range(3)) >= 0.
+
+
+def _brake_or_recover(car):
+    if not car.grounded:
+        return _recover(car)
+    # Brake against forward motion. A held reverse pedal would just
+    # accelerate down the wrong lane once the car has slowed.
+    forward = cos(car.yaw)*car.vel[0] + sin(car.yaw)*car.vel[1]
+    return Controls(throttle=-1. if forward > 180. or car.vel[2] > 240. else 0.)
+
+
+@dataclass(slots=True)
+class PassRun:
+    """Follow one forecast. Once abandoned, never restart the same chase."""
+    line: Pass | None
+    solo: bool
+    release: int | None = None
+    abandoned: bool = False
+
+    def command(self, tick, touched, frame):
+        if touched and self.release is None:
+            self.release = tick
+        age = tick-self.release+1 if self.release is not None else None
+        if age is None and tick >= (14 if self.solo else 20):
+            self.abandoned = True
+        if not self.line and age is None and not self.abandoned:
+            return None  # A cold policy still controls its own initial approach.
+        if not self.solo:
+            return self.line.drive(None) if self.line and age is None and not self.abandoned else Controls()
+        car = frame.me
+        self.abandoned |= _overrun(car.pos, car.vel, frame.ball, frame.velocity, car.direction)
+        if self.line and not self.abandoned:
+            if age is None:
+                return Controls(1., self.line.steer, boost=self.line.launch and tick < _LAUNCH)
+            if age <= _RETURN:
+                return self.line.drive(age)
+        return _brake_or_recover(car)
+
+
+def _bank_pose(x):
+    frame = _pose(x)
+    yaw = frame.me.yaw
+    pitch = atan2(x[27], hypot(x[25], x[26]))
+    roll = atan2((cos(yaw)*x[29]-sin(yaw)*x[28])*cos(pitch), x[30])
+    return replace(frame, me=replace(frame.me, grounded=bool(x[35]), pitch=pitch, roll=roll))
 
 
 def joint_release(frame, receiver_id, variant):
@@ -78,17 +138,22 @@ def joint_release(frame, receiver_id, variant):
 
 
 def _team(frame, target, estimate):
-    # The receiver is driving straight toward the ball's original
-    # position. In the moving frame the pass must lead along that axis.
+    # Measure the release in the runner's moving frame, as the grader does.
+    # Simulate the run-up too, since different turns change time to contact.
     d = frame.me.direction
     s = 1 if cos(frame.me.yaw) > 0 else -1
-    bearing = atan2(s*(target[0]-frame.ball[0]), d*(target[1]-frame.ball[1]))
+    pos, vel = target
     lo, hi = .21, 1.
     turn = min(.96, max(.25, estimate))
     best, choice = 180., None
     for _ in range(13):
         line = Pass(d*s*turn)
         arena, car = _reset(frame)
+        runner = arena.add_car(frame.me.team)
+        runner.set_state(rs.CarState(pos=rs.Vec(*pos), vel=rs.Vec(*vel),
+                                     rot_mat=rs.Angle(yaw=atan2(vel[1], vel[0])).as_rot_mat(),
+                                     boost=40, is_on_ground=True, wheels_with_contact=(True,)*4))
+        runner.set_controls(_inputs(Controls(.05)))
         car.set_controls(_inputs(line.drive(None)))
         for tick in range(18):
             arena.step(8)
@@ -96,7 +161,10 @@ def _team(frame, target, estimate):
             if c.ball_hit_info.is_valid or d*(b.pos.y-c.pos.y) < -150:
                 break
         if c.ball_hit_info.is_valid:
-            error = degrees(atan2(s*b.vel.x, d*b.vel.y)-bearing)
+            other = runner.get_state()
+            dx, dy = other.pos.x-b.pos.x, other.pos.y-b.pos.y
+            vx, vy = b.vel.x-other.vel.x, b.vel.y-other.vel.y
+            error = degrees(d*s*atan2(vx*dy-vy*dx, vx*dx+vy*dy))
             if d*b.vel.y > 760. and abs(error) < best:
                 best, choice = abs(error), line
                 if best < .4:
@@ -112,17 +180,28 @@ def _team(frame, target, estimate):
 
 
 def _bank_error(frame, line):
+    """Preview the release, wall deflection and follow-up with the actual boost limit."""
     arena, car = _reset(frame)
     d, first, bank = frame.me.direction, None, False
+    if line.launch:
+        car.set_controls(_inputs(Controls(1., line.steer, boost=True)))
+        arena.step(_LAUNCH*8)
     car.set_controls(_inputs(line.drive(None)))
+    # At the initial range the first six decisions are clear of the ball.
+    arena.step((6-_LAUNCH*line.launch)*8)
     ball = arena.ball.get_state()
-    for tick in range(44):
-        if first is not None and tick-first in (1, line.jump, line.jump+3):
-            car.set_controls(_inputs(line.drive(tick-first)))
+    for tick in range(6, 14+_RETURN):
+        if first is not None:
+            age = tick-first
+            if age > _RETURN:
+                break
+            if age in (1, line.jump, line.jump+3, _BURST+1):
+                car.set_controls(_inputs(line.drive(age)))
         old = ball
         arena.step(8)
         ball = arena.ball.get_state()
-        info = car.get_state().ball_hit_info
+        state = car.get_state()
+        info = state.ball_hit_info
         if first is None:
             if tick > 13:
                 break
@@ -134,6 +213,8 @@ def _bank_error(frame, line):
             if bank and tick-first > 4 and ball.vel.y*d > 400.:
                 return degrees(_error(ball, d))
             break
+        elif _overrun(state.pos.as_tuple(), state.vel.as_tuple(), ball.pos.as_tuple(), ball.vel.as_tuple(), d):
+            break  # Never select a forecast the live controller would abandon.
         elif (abs(old.pos.x) > 3800. and old.vel.x*old.pos.x > 0.
               and abs(old.vel.x)-abs(ball.vel.x) > 350.):
             bank = True
@@ -141,48 +222,97 @@ def _bank_error(frame, line):
 
 
 def _bank(frame, choices):
-    # Adjust the second run separately. A change of first touch can
-    # change both the rebound height and time available for takeoff.
-    best, choice = 180., None
+    # Steering into the wall changes the rebound height and timing. Adjust
+    # either turn, keeping takeoff time fixed within each local search.
+    best, choice, tried = 180., None, {}
+    limit = 96
+
+    def preview(steer, chase, jump, launch):
+        nonlocal best, choice
+        if abs(steer) > 1. or abs(chase) > 1. or len(tried) >= limit:
+            return None
+        # Round-trip the actual float32 controller labels before forecasting.
+        line = Pass(float(np.float32(1.+steer))-1., float(np.float32(1.+chase))-1., jump, launch)
+        if line not in tried:
+            error = tried[line] = _bank_error(frame, line)
+            if error is not None and abs(error) < best:
+                best, choice = abs(error), line
+        return tried[line]
+
     for line in choices:
-        error = _bank_error(frame, line)
-        if error is None or abs(error) >= best:
-            continue
-        choice, best = line, abs(error)
-        if best < 1.2:
+        if len(tried) >= limit or best < 1.1:
             break
-        for step in (.10, -.10, .025, -.025):
-            nearby = Pass(line.steer, max(-1., min(1., line.chase+step)), line.jump)
-            changed = _bank_error(frame, nearby)
-            if changed is None:
-                continue
-            if abs(changed) < best:
-                choice, best = nearby, abs(changed)
-            if error*changed < 0:
-                u = line.chase + (nearby.chase-line.chase)*error/(error-changed)
-                proposal = Pass(line.steer, u, line.jump)
-                test = _bank_error(frame, proposal)
-                if test is not None and abs(test) < best:
-                    choice, best = proposal, abs(test)
-            if best < 1.2:
+        a, b, j, launch = line.steer, line.chase, line.jump, line.launch
+        bound = min(best+1., 23.)
+        error = preview(a, b, j, launch)
+        if error is None or abs(error) > bound:
+            continue
+        # Estimate the zero crossing locally. A discontinuous change in
+        # contact often misses entirely, so verify every correction in physics.
+        for da, db in ((.005, 0.), (-.005, 0.), (0., .04), (0., -.04)):
+            if best < 1.1 or len(tried) >= limit:
                 return choice
+            scale = 1.
+            changed = preview(a+da, b+db, j, launch)
+            for _ in range(3):
+                if changed is None or abs(error-changed) < .03 or best < 1.1:
+                    break
+                scale *= max(-2., min(3., error/(error-changed)))
+                test = preview(a+scale*da, b+scale*db, j, launch)
+                if test is None or abs(test) >= abs(changed):
+                    break
+                changed = test
     return choice
+
+
+# Wall distance, launch pulse, and (release steering, return steering,
+# jump delay) proposals. A narrow bank can roll up the curve before takeoff.
+# A wide one needs a running start and a jump almost immediately after release.
+_BANK_ROUTES = (
+    (320., False, ((.37, 0., 8), (.42, 0., 10), (.32, 0., 6), (.34, -.1, 9),
+                   (.39, .05, 8), (.44, .1, 10), (.29, -.45, 8))),
+    (435., False, ((.57, 1., 9), (.57, .8, 8), (.59, .86, 7), (.555, .87, 9),
+                   (.61, .95, 5), (.60, .8, 4), (.625, 1., 5), (.55, .75, 10),
+                   (.62, .92, 5), (.55, .75, 9), (.54, 1., 8), (.58, .95, 7))),
+    (530., False, ((.29, 0., 2), (.33, .5, 3), (.37, 1., 2), (.35, .5, 4),
+                   (.35, .8, 3), (.41, 1., 3), (.37, .8, 3), (.39, .9, 4))),
+    (590., True, ((.34, .5, 2), (.38, .75, 3), (.38, .95, 2), (.34, .5, 3),
+                  (.34, .75, 3), (.32, -.25, 2))),
+    (700., True, ((.42, .5, 4), (.38, .5, 3), (.38, .3, 6), (.42, .5, 5),
+                  (.48, 1., 3), (.42, .95, 2), (.38, .75, 2), (.42, .75, 3),
+                  (.42, .7, 4), (.38, .5, 5), (.45, .5, 4))),
+    (815., True, ((.48, 1., 3), (.42, .5, 4), (.44, .45, 5), (.38, .3, 6),
+                  (.45, 1., 2), (.51, 1., 3), (.45, .5, 4), (.49, .7, 4),
+                  (.52, .95, 4), (.55, 1., 5), (.48, .8, 3), (.40, .45, 4))),
+)
+
+
+def _routes(frame, variant=0, learned=()):
+    side = frame.me.direction*(1 if frame.ball[0] > 0 else -1)
+    gap = 4096.-abs(frame.ball[0])
+    nearby = sorted(_BANK_ROUTES, key=lambda route: abs(gap-route[0]))[:3]
+    yield from learned
+    # Shape the remaining search around the closest successful release and
+    # takeoff. Preserve distinct wall distances even on sparse checkpoints.
+    if learned:
+        def distance(turn):
+            u, v, j = turn
+            return min(abs(u+side*line.steer) + .10*abs(v-side*line.chase)
+                       + .02*abs(j-line.jump) for line in learned)
+
+        nearby = [(gap, pulse, sorted(turns, key=distance)) for gap, pulse, turns in nearby]
+    for shift in (0., .01, -.01, .02, -.02):
+        for _, launch, turns in nearby:
+            for u, v, jump in turns:
+                yield Pass(-side*(u+shift+.006*variant), side*v, jump, launch)
 
 
 def demonstrate(frame, variant):
     mate = min((c for c in frame.others if c.team == frame.me.team),
                key=lambda c: dist(frame.ball, c.pos), default=None)
     if mate:
-        return _team(frame, mate.pos, (.55, .70, .40)[variant % 3])
-    s = frame.me.direction*(1 if frame.ball[0] > 0 else -1)
-    # A positive turn after release points back infield.
-    gap = 4096.-abs(frame.ball[0])
-    modes = [(0., 10), (.5, 4), (1., 8), (.5, 2), (1., 10), (0., 8)]
-    if gap > 400:
-        modes = modes[1:]+modes[:1]
-    return _bank(frame, (Pass(-s*(u+.008*variant), s*v, j)
-                         for u in (.35, .4, .45, .3, .5, .25, .55, .375, .425, .325, .475)
-                         for v, j in modes))
+        return _team(frame, (mate.pos, mate.vel), (.55, .70, .40)[variant % 3])
+    return _bank(frame, _routes(frame, variant))
 
 
 def _features(state):
@@ -193,7 +323,9 @@ def _features(state):
     if teammates:
         receiver = max(teammates, key=lambda c: c[1])
         target = tuple(p+float(v)*5200 for p, v in zip(frame.me.pos, receiver[:3]))
-        return frame, target, [abs(cos(frame.me.yaw)), abs(target[0]-frame.ball[0])/500., 0.]
+        velocity = tuple(float(v)*2300 for v in receiver[3:6])
+        return frame, (target, velocity), [abs(cos(frame.me.yaw)), abs(target[0]-frame.ball[0])/500.,
+                                         velocity[0]*(-1 if cos(frame.me.yaw)>0 else 1)/100.]
     return frame, None, [abs(frame.ball[0])/100., abs(frame.ball[0]-frame.me.pos[0])/100., frame.ball[1]/800.]
 
 
@@ -230,6 +362,10 @@ class PassAim(nn.Module):
             s = 1 if frame.ball[0] > 0 else -1
             jumps = np.flatnonzero(inputs[hit:, 5])
             timing = int(jumps[0])+1 if len(jumps) else 32
+            if not mode and inputs[0, 6]:
+                # The sign records a short running start. Older checkpoints
+                # have only positive delays and retain their unboosted starts.
+                timing = -timing
             index = counts[mode] % len(recent[mode])
             entries[mode, index] = [*features, abs(inputs[0, 1]-1.), s*(inputs[hit, 1]-1.), timing]
             recent[mode, index] = key
@@ -243,12 +379,13 @@ def plan_passes(actor, states):
     model = getattr(getattr(actor, "actor", actor), "pass_aim", None)
     if not isinstance(model, PassAim):
         return None
-    plans, contacts = {}, {}
+    plans = {}
     for i, x in enumerate(states):
         if not (x[FAMILY] and x[TASK] and x[35]) or x[8] or x[36]:
             continue
         frame, target, features = _features(x)
         mode = int(target is not None)
+        plans[i] = PassRun(None, not mode)
         count = int(model.examples[mode])
         if count < 24:
             continue
@@ -258,11 +395,12 @@ def plan_passes(actor, states):
             line = _team(frame, target, float(bank[order[:4], 3].mean()))
         else:
             side = 1 if frame.ball[0] > 0 else -1
-            candidates = dict.fromkeys(Pass(-side*float(u), side*float(v), int(j))
-                                       for u, v, j in bank[order, 3:])
-            line = _bank(frame, list(candidates)[:36])
-        if line:
-            plans[i] = line
+            # Prefer the controls from successful nearby banks. If a different
+            # rebound calls for new timing, also explore other launch angles.
+            learned = dict.fromkeys(Pass(-side*float(u), side*float(v), int(abs(j)), bool(j < 0))
+                                    for u, v, j in bank[order[:24], 3:])
+            line = _bank(frame, _routes(frame, learned=list(learned)[:8]))
+        plans[i].line = line
     if not plans:
         return None
 
@@ -270,11 +408,13 @@ def plan_passes(actor, states):
         for x, action, i in zip(rows, actions, indices, strict=True):
             if i not in plans:
                 continue
-            if not (x[FAMILY] and x[TASK]) or x[36] or tick >= 44:
+            if not (x[FAMILY] and x[TASK]) or x[36]:
                 del plans[i]
                 continue
-            if x[8]:
-                contacts.setdefault(i, tick)
-            cmd = plans[i].drive(tick-contacts[i]+1 if i in contacts else None)
-            action[:] = (1.+cmd.throttle, 1.+cmd.steer, 1., 1., 1., cmd.jump, cmd.boost, 0.)
+            run = plans[i]
+            cmd = run.command(tick, x[8], _bank_pose(x) if run.solo else None)
+            if cmd is None:
+                continue
+            action[:] = (1.+cmd.throttle, 1.+cmd.steer, 1.+cmd.pitch, 1.+cmd.yaw, 1.+cmd.roll,
+                         cmd.jump, cmd.boost, cmd.handbrake)
     return apply

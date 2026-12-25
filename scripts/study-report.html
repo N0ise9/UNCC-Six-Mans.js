@@ -218,6 +218,7 @@ details[open] .topic:before{transform:rotate(90deg)}
 #clipLegend span{display:inline-flex;align-items:center;gap:5px}
 #clipLegend span:before{content:"";width:8px;height:8px;border-radius:2px;background:currentColor}
 #clipLegend .ball:before{border-radius:50%}
+#clipLegend .passPath:before{width:19px;height:0;background:none;border-top:2px dashed}
 #clipDirections span{display:inline-flex;align-items:center;gap:5px}
 #clipDirections span:before{content:"";width:22px;border-top:2px solid}
 #clipDirections .travel{color:var(--violet)}
@@ -960,7 +961,7 @@ footer{margin:20px 3px;max-width:1030px}
             <span class="mint">Facing</span><span class="travel">Travel (estimated)</span><b id="clipSeparation"></b>
           </small>
           <div class="row">
-            <small id="clipLegend"><span class="mint">Norm</span><span class="ball">Ball</span><span class="blue" id="clipMate">Team</span><span class="amber">Opponent</span></small>
+            <small id="clipLegend"><span class="mint">Norm</span><span class="ball">Ball</span><span class="blue" id="clipMate">Team</span><span class="amber">Opponent</span><span class="passPath" id="clipPassPath" hidden>Recorded pass</span></small>
             <div class="choices" role="group" aria-label="Camera view">
               <button id="clipClose" aria-pressed="true">Close</button>
               <button id="clipField" aria-pressed="false">Field</button>
@@ -3028,6 +3029,7 @@ footer{margin:20px 3px;max-width:1030px}
   // Goal-line shots and saves can play out entirely in the recorded frames.
   // Other lessons verify distance upfield without requiring a goal.
   function replayTarget(run){
+    if(run.skill==='pass_play')return run.size===1?'bank':'receiver';
     if(run.skill==='direction')return 'direction';
     if(['flip_reset','chain_reset'].includes(run.skill))return 'reset';
     if(['save','defense','low_boost_save','squishy_save','backboard_clear','corner_clear'].includes(run.skill))return 'clear';
@@ -3037,9 +3039,30 @@ footer{margin:20px 3px;max-width:1030px}
       'triple_touch','quad_touch','ceiling_musty_double','doomsee','air_bump','kuxir'].includes(run.skill))return 'goal';
     return null;
   }
+  function passSequence(run,first,fps){
+    if(run.skill!=='pass_play')return null;
+    // Pass Play assigns simulator slot 2 to receive. The ball occupies
+    // index zero in each recording. Coordinated passing has a different assignment.
+    const receiver=run.size>1?3:null,frames=run.frames;
+    const release=first>=0&&frames[first][1][8]&&!frames[first].slice(2,-1).some(p=>p[8])?first:-1;
+    const next=release<0?-1:frames.findIndex((row,i)=>i>release&&row.slice(1,-1).some(p=>p[8]));
+    let touch='',reason='',outcome='No second touch recorded.';
+    if(next>=0){
+      const cars=frames[next].slice(1,-1).flatMap((p,i)=>p[8]?[i+1]:[]);
+      const [k]=cars;
+      touch=cars.length>1?'Contested touch':k===1?'Norm again':k===receiver?'Receiver':k%2?'Other teammate':'Opponent';
+      outcome=touch+' · '+((next-release)/fps).toFixed(2)+' s after release';
+      if(cars.length===1&&k!==(receiver??1)){
+        reason=k===1?'Norm touched the ball again before the receiver.':
+          k%2?'The pass reached the wrong teammate.':'An opponent took the next touch.';
+      }
+    }
+    const end=next<0?frames.length-1:next;
+    return {receiver,release,next,touch,end,outcome,reason};
+  }
   // The camera stays fixed for a whole attempt. Use +Y to the right, as in
   // Driving, and keep the original simulator order for cars that cross paths.
-  function practiceCamera(run,view){
+  function practiceCamera(run,view,passLine){
     const canvas=$('mechanicField'),ctx=canvas.getContext('2d'),{frames}=run;
     const side=view==='Side',wide=view==='Field';
     const target=replayTarget(run),flight=run.shot?.points??[];
@@ -3049,6 +3072,10 @@ footer{margin:20px 3px;max-width:1030px}
     const slide=run.skill==='powerslide'&&!side;
     $('clipDirections').hidden=!slide;
     const points=frames.flatMap(f=>[f[0],f[1]]);
+    const receiver=passLine?.receiver;
+    if(receiver)for(const row of frames)if(!row[receiver][9])points.push(row[receiver]);
+    const wall=target==='bank'?(frames[0][0][0]>0?4096:-4096):0;
+    if(wall)points.push([wall,frames[0][0][1],0]);
     // Include the defended or attacking goal and all ball samples, even on
     // a miss. Keep the ball-only continuation separate from car controls.
     points.push(...flight);
@@ -3057,7 +3084,7 @@ footer{margin:20px 3px;max-width:1030px}
     const lane=release&&[release[0]+openSide*1200/Math.sqrt(3),release[1]+1200,0];
     if(lane&&!side)points.push(lane);
     const span=i=>Math.max(...points.map(p=>p[i]))-Math.min(...points.map(p=>p[i]));
-    const axis=side&&!target&&span(0)>span(1)?0:1;
+    const axis=side&&(wall||!target&&span(0)>span(1))?0:1;
     const hor=p=>p[axis],ver=side?p=>-p[2]:p=>-p[0];
     const xs=points.map(hor),ys=points.map(ver);
     if(side)ys.push(0);
@@ -3121,18 +3148,27 @@ footer{margin:20px 3px;max-width:1030px}
         dot(bg,X(lane),Y(lane),9,null,orange,2);
       }
     }
+    if(wall){
+      if(side)line(bg,x(wall),0,x(wall),y(0),orange,4);
+      else line(bg,x(-4230),y(-wall),x(4230),y(-wall),orange,4);
+    }
     // Show the entire recorded route faintly. Bright trails end at playback time.
-    function trail(c,slot,end,color,width){
+    function trail(c,slot,end,color,width,start=0){
       c.beginPath();
-      for(let i=0;i<=end;i++){
+      for(let i=start;i<=end;i++){
         const p=frames[i][slot];
-        if(i===0||p[9]||frames[i-1][slot][9])c.moveTo(X(p),Y(p));
+        if(i===start||p[9]||frames[i-1][slot][9])c.moveTo(X(p),Y(p));
         else c.lineTo(X(p),Y(p));
       }
       c.strokeStyle=color;c.lineWidth=width;c.stroke();
     }
     bg.setLineDash([4,5]);trail(bg,1,frames.length-1,'#69d5b061',2);bg.setLineDash([]);
     dot(bg,X(frames[0][1]),Y(frames[0][1]),4,'#0d202b',mint,1.5);
+    if(passLine&&passLine.release>=0){
+      bg.setLineDash([6,5]);
+      trail(bg,0,passLine.end,'#dbeeffad',2.5,passLine.release);
+      bg.setLineDash([]);
+    }
     function ballFlight(c,count,color){
       const start=frames.at(-1)[0];
       c.beginPath();c.moveTo(X(start),Y(start));
@@ -3166,6 +3202,14 @@ footer{margin:20px 3px;max-width:1030px}
       }
       const factor=Math.max(wide?.49:.66,Math.min(1.4,scale*4.4))*(main?1.15:.94);
       if(p[8])dot(ctx,u,v,22*factor,null,tint,2);
+      if(k===receiver){
+        const r=18*factor;
+        dot(ctx,u,v,r,null,blue,2);
+        ctx.save();ctx.font='600 17px Segoe UI, sans-serif';ctx.textAlign='center';
+        const left=Math.max(48,Math.min(592,u)),top=v>r+25?v-r-7:v+r+19;
+        ctx.lineWidth=4;ctx.strokeStyle='#09131e';ctx.strokeText('Receiver',left,top);
+        ctx.fillStyle=blue;ctx.fillText('Receiver',left,top);ctx.restore();
+      }
       ctx.save();ctx.translate(u,v);ctx.scale(factor,factor);
       if(side){
         // Mirror left-facing cars so changing heading keeps the wheels below
@@ -3263,7 +3307,7 @@ footer{margin:20px 3px;max-width:1030px}
     }
     const display=readout.querySelectorAll('dd');
     const views=['Close','Field','Side'];
-    let run,clips=[],skill,unit,frame=0,firstTouch,paint,animation,view='Close',session,duration;
+    let run,clips=[],skill,unit,frame=0,firstTouch,passLine,paint,animation,view='Close',session,duration;
     loop.checked=!matchMedia('(prefers-reduced-motion: reduce)').matches;
     function pause(){
       cancelAnimationFrame(animation);animation=null;
@@ -3272,10 +3316,12 @@ footer{margin:20px 3px;max-width:1030px}
     function camera(next){
       view=next;
       for(const name of views)$('clip'+name).setAttribute('aria-pressed',name===view);
-      paint=practiceCamera(run,view);
+      paint=practiceCamera(run,view,passLine);
       const target=replayTarget(run);
       $('mechanicField').setAttribute('aria-label',view+' view of Norm practicing '+skill.name+' in '+format(run.size)+
         (target==='clear'?'. Norm protects the blue goal on the left.':
+        target==='bank'?'. Bank the ball off the highlighted side wall and play the rebound upfield.':
+        target==='receiver'?'. Pass to the teammate marked Receiver.':
         target==='direction'?'. Aim 30 degrees into the open lane.':
         target==='reset'?'. Keep the ball in reach for the next touch.':
         target==='upfield'?'. Upfield is to the right.':
@@ -3287,7 +3333,16 @@ footer{margin:20px 3px;max-width:1030px}
       const last=run.frames.length-1,flight=i>last;
       $('clipCursor').style.left=100*Math.min(i,last)/last+'%';
       $('clipClock').textContent=Math.min(duration,i/fps).toFixed(2)+' / '+duration.toFixed(2)+' s';
-      if(replayTarget(run)){
+      if(passLine){
+        const {receiver,release,end,outcome}=passLine;
+        let cue=receiver?'Lead the marked teammate into the passing lane.':'Use the highlighted wall, then play the rebound upfield.';
+        if(flight)cue='Projected ball flight after the second touch.';
+        else if(receiver&&passLine.touch==='Receiver'&&i>end)
+          cue=i===last&&run.success?'Receiver kept control and advanced the ball.':'Watch the receiver keep the ball close and move upfield.';
+        else if(release>=0&&i>=end)cue=outcome;
+        else if(release>=0&&i>=release)cue=receiver?'Watch who touches next.':'Move to meet the rebound.';
+        $('clipFlight').textContent=cue;
+      }else if(replayTarget(run)){
         $('clipFlight').textContent=flight?'Unopposed ball flight · cars and controls end at contact':
           run.shot?'Dashed line shows the ball path without another touch.':
           firstTouch>=0&&i>firstTouch?'Recorded play · '+((i-firstTouch)/fps).toFixed(2)+' s after first touch':
@@ -3350,18 +3405,23 @@ footer{margin:20px 3px;max-width:1030px}
       pass.setAttribute('aria-pressed',run.passed);miss.setAttribute('aria-pressed',!run.passed);
       $('clipMate').hidden=run.size===1;
       const target=replayTarget(run);
+      firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
+      passLine=passSequence(run,firstTouch,fps);
+      $('clipPassPath').hidden=!passLine||passLine.release<0||passLine.end===passLine.release;
       $('clipShot').hidden=!target;
       $('clipTarget').textContent=target==='clear'?'← Defend blue goal':target==='direction'?'Open lane · 30°':
+        target==='bank'?'Side-wall self-pass':target==='receiver'?'Team pass':
         target==='reset'?'Keep ball in reach':
         target==='upfield'?'Upfield →':
         run.skill==='placement'?'Orange goal · 550 uu off center →':'Orange goal →';
-      $('clipTarget').className=target==='clear'?'blue':'amber';
+      $('clipTarget').className=target==='clear'||target==='receiver'?'blue':'amber';
       $('mechanicSource').textContent=[skill.name,'Level '+run.level,format(run.size),mechanicStarts[run.group],
         'Gen '+fmt(run.generation)].join(' · ');
       const result=$('clipResult');
       result.textContent=run.passed?'Passed':run.success?'Missed · '+run.failed.join(', '):'Maneuver incomplete';
       if(run.shot){
         const outcome=target==='clear'?(run.shot.met?'Cleared':'Unsafe clearance'):
+          target==='bank'?(run.shot.met?'Advanced upfield':'Missed upfield target'):
           target==='direction'?(run.shot.met?'Reached lane':'Missed lane'):
           target==='reset'?(run.shot.met?'In reach':'Out of reach'):
           target==='upfield'?(run.shot.met?'Reached target':'Missed target'):
@@ -3372,14 +3432,13 @@ footer{margin:20px 3px;max-width:1030px}
       const slide=run.skill==='powerslide';
       actions[3].textContent=slide?'Handbrake':'Slide';
       practiceMotion(run.frames,slide);
-      firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
       contact.hidden=firstTouch<0;
-      // A double touch, chip finish or reset can have several contacts.
-      // Jump directly to Norm's last hit to inspect the resulting path.
-      const lastHit=target?run.frames.findLastIndex(row=>row[1][8]):-1;
+      // Inspect who made the next touch, then watch the receiving play.
+      // For shots jump to Norm's last hit to inspect the resulting path.
+      const lastHit=passLine?passLine.next:target?run.frames.findLastIndex(row=>row[1][8]):-1;
       release.hidden=lastHit<=firstTouch;
       if(!release.hidden){
-        release.textContent='Last hit · '+(lastHit/fps).toFixed(2)+' s';
+        release.textContent=(passLine?.touch||'Last hit')+' · '+(lastHit/fps).toFixed(2)+' s';
         release.onclick=()=>{draw(lastHit);pause();};
       }
       let summary='No ball contact recorded.';
@@ -3390,8 +3449,10 @@ footer{margin:20px 3px;max-width:1030px}
         contact.textContent='First touch · '+(firstTouch/fps).toFixed(2)+' s';
         contact.title=summary+' Jump to this frame.';
       }
+      if(passLine)summary=run.passFailure||passLine.reason||(passLine.release>=0?passLine.outcome:summary);
+      const metric=target==='receiver'?'Release angle to the moving receiver':target==='bank'?'Finish angle to goal':skill.metric;
       $('clipMetric').textContent=run.success?
-        skill.metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):run.shot?.reason||summary;
+        metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):run.shot?.reason||summary;
       seek.max=String(run.frames.length-1+(run.shot?.points.length??0));
       duration=(run.frames.length-1)/fps+(run.shot?.seconds??(run.shot?.points.length??0)/fps);
       frame=animate?0:Number(seek.max);camera(view);draw(frame);
@@ -4008,6 +4069,8 @@ footer{margin:20px 3px;max-width:1030px}
         'Each step counts once per start. A step can succeed even when the full play fails.'+
         (varied?' Difficulty varies by start from '+fmt(detail.difficulty[0],3)+' to '+fmt(detail.difficulty[1],3)+' on a 0–1 scale.':''):
         'Individual steps were not recorded for this assessment. The next development test will measure them.';
+      if(mechanic.id==='pass_play')$('executionSetup').textContent=
+        'In 1v1, Norm uses the side wall to pass to himself and plays the rebound upfield. In 2v2 and 3v3, he leads a moving teammate who must take the next touch and keep control moving upfield. '+$('executionSetup').textContent;
       for(const row of detail?.checks??[]){
         const causes=row.misses.map(m=>fmt(m.count)+' × '+m.reason);
         if(row.unreached)causes.push(fmt(row.unreached)+' never reached this step');

@@ -582,6 +582,22 @@ test("Academy keeps two bounded mechanics replays with their actual actor genera
   assert.deepEqual(read().academy.trace, trace);
 });
 
+test("only failed pass attempts expose their short simulator reason", t => {
+  const { save, read } = setup(t);
+  const { report, pass, miss } = replayFixture(2);
+  const suite = roadmap(1 + watchSkills.indexOf("pass_play"));
+  const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+  const good = { ...pass, skill: suite.active };
+  const bad = { ...miss, skill: suite.active, success: false, failed: ["completion"] };
+  const passFailure = "Another car took the ball before the receiver had control.";
+  save({ ...base, replays: [{ ...good, passFailure }, { ...bad, passFailure }] });
+  assert.deepEqual(read().academy.replays, [good, { ...bad, passFailure }]);
+  for (const reason of ["<html>", "a".repeat(181), "car\ncontrols"]) {
+    save({ ...base, replays: [{ ...bad, passFailure: reason }] });
+    assert.deepEqual(read().academy.replays, [bad]);
+  }
+});
+
 test("a stale or inconsistent practice replay cannot suppress its valid sibling", t => {
   const { save, read } = setup(t);
   const { report, pass, miss } = replayFixture(2);

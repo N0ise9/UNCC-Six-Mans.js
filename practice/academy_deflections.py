@@ -28,7 +28,8 @@ def requirement(skill):
     if skill == "joint_pass":
         return "Control or relay a completed pass, or score from the receiver’s shot"
     if skill == "pass_play":
-        return "Find the receiver over 600 uu away or advance the solo bank 200 uu in ⅔ s"
+        return ("Keep the ball within 400 uu and 800 uu/s relative to the receiver for 0.27 s, "
+                "gaining 80 uu at ≥200 uu/s upfield, or advance the solo bank 200 uu in ⅔ s")
     return f"Move the ball at least {_UPFIELD[skill]} uu upfield in ⅔ s and keep it moving forward"
 
 
@@ -115,8 +116,8 @@ class Deflections:
         if not success:
             return ""
         if skill == "pass_play" and size > 1:
-            # A team pass already requires 600 units of actual travel to the
-            # designated player. Only a solo bank needs a follow-up check.
+            # Team success includes four live frames of controlled advancement
+            # after reception. Only the solo retouch needs a free-flight check.
             return ""
         if skill == "joint_pass":
             # A live relay earns onward for either controlled reception OR

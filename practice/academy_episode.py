@@ -161,9 +161,9 @@ class _Proposal:
         elif skill in PROPOSALS:
             self.entry = academy_entry.approach(skill, initial, variant)
         elif skill == "pass_play":
-            self.pass_line = academy_passing.demonstrate(initial, variant)
-            self.release = None
-            if self.pass_line is None:
+            solo = not any(c.team == initial.me.team for c in initial.others)
+            self.pass_run = academy_passing.PassRun(academy_passing.demonstrate(initial, variant), solo)
+            if self.pass_run.line is None:
                 self.plan = neural_tactics.demonstration(skill, initial, rng, variant=variant)
         elif skill in neural_drills.MODULES:
             module = neural_drills.MODULES[skill]
@@ -199,10 +199,10 @@ class _Proposal:
             if self.outlet:
                 return self.outlet.command(tick)
             return _intercept(frame, self.variant+1)
-        if self.skill == "pass_play" and self.pass_line:
-            if frame.touched and self.release is None:
-                self.release = tick
-            return self.pass_line.drive(tick-self.release+1 if self.release is not None else None)
+        if self.skill == "pass_play":
+            command = self.pass_run.command(tick, frame.touched, frame)
+            if command is not None:
+                return command
         if self.skill in neural_drills.MODULES:
             if tick >= len(self.plan):
                 return Controls()
@@ -469,6 +469,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         sim._arena.set_car_bump_callback(None)
     if diagnose:
         outcome.explain(evidence, success)
+    if recording is not None and skill == "pass_play" and not success:
+        recording.pass_failure = drill.task.pass_failure
     if recording is not None and skill == "ground" and trial.flight is not None:
         recording.finish_shot(trial.flight, outcome.failure or trial.shot_failure)
     elif recording is not None and outcome.flight is not None:

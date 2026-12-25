@@ -234,6 +234,15 @@ def vary(sim, slot, name, rng, drill=None):
         _pathing_race(sim, slot, frame, pads)
     elif name == "powerslide":
         _powerslide_race(sim, slot, frame, pads)
+    elif name == "pass_play" and getattr(task, "collector", None) is not None:
+        # Allow a timely pass and four control frames. Challengers remain
+        # live throughout the run, so a late or loose ball can be stolen.
+        bx, by, _ = frame.ball
+        d = frame.me.direction
+        runner = sim.frame(task.collector).me
+        # The runner can meet a clean pass on tick 22. Budget the full
+        # control interval too, not just the first contact.
+        _space_challengers(sim, slot, pads, d, bx+1.6*(runner.pos[0]-bx), by+d*1000., (22+4)/15)
     elif name in ("flick", "flick_45", "flick_90", "delayed_flick"):
         # The first catch must be followed by a 0.20 s carry. Budget for
         # jump/release, a full turn at native yaw acceleration, or the

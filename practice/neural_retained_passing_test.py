@@ -10,6 +10,7 @@ import numpy as np
 
 import neural_curriculum as curriculum
 import neural_demonstrations as archive
+from arena import Controls
 from drill_audit import PROBES, probe
 from neural_examples import Examples
 from neural_features import INPUTS
@@ -19,8 +20,13 @@ from neural_trials import SKILLS
 
 class RetainedPassingTests(unittest.TestCase):
     def test_touch_only_team_setup_is_not_selected_by_training(self):
-        # Reproduce a case where two open-loop cars accidentally connect.
-        self.assertTrue(probe("pass_play", 3, 5, .6, PROBES["wiggle"]))
+        # The old wiggle seed misses the lane on the current field. Reproduce
+        # the legacy false positive with a fixed turn, then no inputs at all.
+        # The accidental receiver touch sends the ball back toward its own net.
+        self.assertFalse(probe("pass_play", 3, 5, .6, PROBES["wiggle"]))
+        def coast(tick):
+            return Controls(1., .65) if tick < 9 else Controls()
+        self.assertTrue(probe("pass_play", 3, 2, .6, coast))
         for size in (1, 2, 3):
             field = Arena(size, Random(98), "fundamentals")
             config = dict.fromkeys(SKILLS, .45) | {"retained_team_passes": True}

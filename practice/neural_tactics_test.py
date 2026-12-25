@@ -115,6 +115,39 @@ class TacticalTests(unittest.TestCase):
                     command = demonstration("pass_play", start, Random(0))[0](blocked)
                 self.assertEqual(command, Controls())
 
+    def test_academy_needs_forward_possession_after_the_named_runner_touches(self):
+        sim = Simulation(17, 3)
+        for slot in (0, 1):
+            for fault in ("back", "loose", "interception", "retouch", "slow", "late", None):
+                with self.subTest(slot=slot, fault=fault):
+                    drill = reset(sim, 3, slot, "pass_play", Random(5), .5, academy=True)
+                    start = sim.frame(slot)
+                    d, receiver = start.me.direction, drill.receiver_id
+                    cars = tuple(replace(c, pos=(0, d*800, 17), vel=(0, d*500, 0))
+                                 if c.id == receiver else c for c in start.others)
+                    hit = replace(start, others=cars, time=.5, ball=(0, 0, 93), velocity=(0, d*1400, 0),
+                                  touched=True)
+                    drill.turned = True
+                    drill._pass(start, hit, set(), Controls(1.))
+                    self.assertEqual(drill.receivers, {receiver})
+                    catch = replace(hit, time=3.6 if fault == "late" else 1., touched=False, ball=(0, d*750, 93),
+                                    velocity=(0, d*(-1100 if fault == "back" else 500), 0))
+                    self.assertLess(drill._pass(hit, catch, {receiver}, Controls()), 1.)
+                    prev = catch
+                    for tick in range(1, 5):
+                        if drill.failed:
+                            break
+                        y = 750 + tick*(15 if fault == "slow" else 30)
+                        after = replace(catch, time=1.+tick/15, touched=fault == "retouch",
+                                        ball=(500 if fault == "loose" else 0, d*y, 93),
+                                        velocity=(0, d*(225 if fault == "slow" else 450), 0))
+                        hits = {sim.frame(drill.rival).me.id} if fault == "interception" else set()
+                        value = drill._pass(prev, after, hits, Controls())
+                        self.assertEqual(value == 1., tick == 4 and fault is None)
+                        prev = after
+                    self.assertEqual(drill.failed, fault is not None)
+                    self.assertEqual(bool(drill.pass_failure), drill.failed)
+
     def test_lost_challenge_cannot_win_from_a_later_rebound(self):
         sim = Simulation(17)
         task = reset(sim, 1, 0, "challenge", Random(5), 0.)

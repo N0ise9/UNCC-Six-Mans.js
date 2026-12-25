@@ -66,7 +66,8 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "power_shot": ("powerShotCourse", 2), "flip_shot": ("flipShotCourse", 2),
                     "hook_shot": ("hookShotCourse", 2), "defense": ("defenseCourse", 2),
                     "save": ("saveCourse", 2), "low_boost_save": ("lowBoostSaveCourse", 2),
-                    **{name: ("approachCourse", 2) for name in (*PRESSURE, *FLIGHTS, *PINCHES, "pass_play")},
+                    **{name: ("approachCourse", 2) for name in (*PRESSURE, *FLIGHTS, *PINCHES)},
+                    "pass_play": ("approachCourse", 3),
                     "fake_challenge": ("approachCourse", 3),
                     "catch": ("catchCourse", 2), "ground_dribble": ("groundDribbleCourse", 2),
                     "bounce_dribble": ("bounceDribbleCourse", 2)}
@@ -556,6 +557,8 @@ def _clips(batch, trials, recordings, practice):
     for rank, i, clip in selected.values():
         if recordings[i].shot is not None:
             clip["shot"] = recordings[i].shot
+        if recordings[i].pass_failure:
+            clip["passFailure"] = recordings[i].pass_failure
         trials[i]["_replay"] = rank, clip
 
 
@@ -841,11 +844,20 @@ class Mechanics:
                     self.report[revision[0]] = revision[1]
                     self.report["history"] = []
                     self.report.pop("examSetbacks", None)
-                    if self.key == "pacing" or self.key in SHOOTING:
-                        # Old holds and shots may lack the required evidence.
+                    if self.key == "pass_play":
+                        # The old outlet ran at the sender. Its steering examples
+                        # could all be backward deflections. Keep solo returns,
+                        # the neural weights and optimizer, and refit team leads.
+                        aim = self.model.pass_aim
+                        aim.examples[1].zero_()
+                        aim.entries[1].zero_()
+                        aim.recent[1].fill_(-1)
+                    if self.key in ("pacing", "pass_play") or self.key in SHOOTING:
+                        # Earlier passes, holds and shots may lack outcome evidence.
                         # Keep weights and certificates. Re-earn this level,
                         # then retest earlier levels under the current rules.
-                        field = {"pacing": "priorHoldSuccesses", "direction": "priorDirectionSuccesses",
+                        field = {"pacing": "priorHoldSuccesses", "pass_play": "priorPassSuccesses",
+                                 "direction": "priorDirectionSuccesses",
                                  "placement": "priorPlacementSuccesses"}.get(self.key, "priorShotSuccesses")
                         self.report[field] = self.stage["successes"]
                         self.stage.update(successes=0)

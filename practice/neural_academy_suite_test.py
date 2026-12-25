@@ -153,13 +153,16 @@ class SuiteTests(unittest.TestCase):
                            ("pacing", "pacingCourse"), ("control", "controlCourse"),
                            ("catch", "catchCourse"), ("ground_dribble", "groundDribbleCourse"),
                            ("bounce_dribble", "bounceDribbleCourse"), ("ground", "groundShootingCourse"),
-                           ("direction", "hitDirectionCourse"), ("placement", "placementCourse")):
+                           ("direction", "hitDirectionCourse"), ("placement", "placementCourse"),
+                           ("pass_play", "approachCourse")):
             with self.subTest(key=key):
                 self._check_race_revision(key, field)
 
     def _check_race_revision(self, key, field):
         trainer = self.trainer
         trainer.begin(key)
+        if key == "pass_play":
+            trainer.model.pass_aim.examples.fill_(50)
         tighten(trainer.stage, 41, trainer.skill.levels)
         score = mark(300, trainer.skill.deadline)
         trainer.report.pop(field)
@@ -169,7 +172,12 @@ class SuiteTests(unittest.TestCase):
         trainer.checkpoint()
         trainer.restore(trainer.path)
         self.assertEqual(trainer.report[field], training.COURSE_REVISIONS[key][1])
-        self.assertEqual(trainer.stage["successes"], 0 if key in ("pacing", "ground", "direction", "placement") else 41)
+        reearn = key in ("pacing", "ground", "direction", "placement", "pass_play")
+        self.assertEqual(trainer.stage["successes"], 0 if reearn else 41)
+        if key == "pass_play":
+            self.assertEqual(trainer.report["priorPassSuccesses"], 41)
+            self.assertEqual(trainer.model.pass_aim.examples.tolist(), [50, 0])
+            trainer.model.pass_aim.examples[1] = 17
         if key == "pacing":
             self.assertEqual(trainer.report["priorHoldSuccesses"], 41)
         if key == "ground":
@@ -183,6 +191,8 @@ class SuiteTests(unittest.TestCase):
         trainer.checkpoint()
         trainer.restore(trainer.path)
         self.assertEqual(trainer.report["current"], score)
+        if key == "pass_play":
+            self.assertEqual(trainer.model.pass_aim.examples.tolist(), [50, 17])
 
     def test_final_speed_practice_rehearses_short_sprints_without_changing_exam_sampling(self):
         stage = lesson(7, standards=curriculum("speed").levels)

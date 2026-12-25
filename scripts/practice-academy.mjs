@@ -463,6 +463,8 @@ function practiceReplays(rows, active, course, current) {
     // must never invalidate the actual approach or add fabricated car data.
     const shot = replayFlight(skill, row.shot, success, frames);
     if (shot) clip.shot = shot;
+    if (skill === "pass_play" && !success && executionLabel(row.passFailure, 180))
+      clip.passFailure = row.passFailure;
     clips.set(passed, clip);
   }
   return [...clips.values()];
