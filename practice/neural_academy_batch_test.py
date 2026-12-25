@@ -32,6 +32,34 @@ class BatchTests(TestCase):
             else:
                 self.assertEqual(actual[key], expected[key], key)
 
+    def test_recall_preserves_shrinking_batches_and_uses_the_same_policy_for_both_roles(self):
+        import academy_recall
+        from neural_academy_approach_test import untrained
+
+        active, saved = untrained(), untrained()
+        with torch.no_grad():
+            saved.prior[0, 0] = 4.
+            saved.prior[1, 2] = 5.
+        active.certificates = dict(joint_pass=object(), car_control=object())
+        self.assertIsNone(academy_recall.objective(np.zeros(INPUTS)))
+        args = [("joint_pass", 3, 654, .9), ("car_control", 1, 659, .4),
+                ("air_control", 2, 621, .8), ("joint_pass", 2, 772, .5)]
+        calls = []
+
+        def select(actor, key):
+            if getattr(actor, "certificates", {}).get(key):
+                calls.append(key)
+                return saved
+            return actor
+
+        with patch("academy_recall.select", side_effect=select):
+            batch = episodes_batch(args, Decisions(active, args))
+            self.assertEqual(set(calls), {"joint_pass", "car_control"})
+            for a, row in zip(args, batch):
+                expected = episode(*a, controls(saved if a[0] in active.certificates else active))
+                self.assert_same(row, expected)
+                self.assert_same(episode(*a, controls(active)), expected)
+
     def test_every_instructor_axis_reaches_simulation_history_and_replay(self):
         command = Controls(throttle=.75, steer=-.375, pitch=.125, yaw=.5, roll=-.625, boost=True)
         axes = np.array([.75, -.375, .125, .5, -.625], dtype=np.float32)

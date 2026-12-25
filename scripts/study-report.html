@@ -908,6 +908,7 @@ footer{margin:20px 3px;max-width:1030px}
         </table>
         <small id="driveSkillRule" hidden></small>
         <p id="driveGuidance" hidden></p>
+        <p id="driveRecall" hidden></p>
         <details id="driveReward" hidden>
           <summary>Average practice reward <span id="driveRewardMean" class="blue"></span></summary>
           <p id="driveRewardRuns"></p>
@@ -3748,7 +3749,8 @@ footer{margin:20px 3px;max-width:1030px}
     }
     for(const [key,label] of Object.entries(limits.starts)){
       const [done,total]=score.groups?.[key]??[];
-      if(done/total<limits.direction)checks.push(pc(limits.direction,1)+' '+label.toLowerCase());
+      if(done/total<limits.direction)checks.push(label+' '+fmt(done)+'/'+fmt(total)+
+          ' (need '+fmt(Math.ceil(total*limits.direction))+'/'+fmt(total)+')');
     }
     if(score.miss>limits.accuracy)checks.push('median error ≤ '+num(limits.accuracy,limits.unit,2));
     if(number(limits.tail)&&(!number(score.p95)||score.p95>limits.tail))checks.push('P95 error ≤ '+num(limits.tail,limits.unit,2));
@@ -4230,8 +4232,8 @@ footer{margin:20px 3px;max-width:1030px}
   function showTrainingWorkload(a){
     clearTimeout(workloadExpiry);
     const pace=$('drivePace'),panel=$('driveSpeed'),resources=$('driveResources');
-    const guidance=$('driveGuidance');
-    const hide=()=>{pace.hidden=panel.hidden=resources.hidden=guidance.hidden=true;};
+    const guidance=$('driveGuidance'),recall=$('driveRecall');
+    const hide=()=>{pace.hidden=panel.hidden=resources.hidden=guidance.hidden=recall.hidden=true;};
     hide();
     if(!a?.active)return;
     const age=Date.now()-Date.parse(a?.updatedAt);
@@ -4259,11 +4261,23 @@ footer{margin:20px 3px;max-width:1030px}
       resources.hidden=false;
     }
     const speed=a.throughput,mechanic=a.suite&&a.suite.active!=='driving';
+    const past=a.recall&&a.suite?.lessons?.find(row=>row.id===a.recall.skill);
+    if(mechanic&&past&&a.suite.completed.includes(past.id)){
+      const spot=a.recall;
+      recall.hidden=false;
+      recall.className=spot.passed===spot.total?'sub':'amber';
+      recall.textContent='Earlier skill check · '+past.name+' · '+fmt(spot.passed)+'/'+fmt(spot.total)+
+        ' fresh Level 7 starts. Gen '+fmt(spot.generation)+' used the certified controls from Gen '+
+        fmt(spot.certified)+'. This check gives no practice or exam credit.';
+    }
     const g=a.guidance;
     if(mechanic&&a.phase==='learning'&&g&&g.level===a.curriculum?.level&&g.generation===a.generation){
       guidance.hidden=false;
       guidance.className=g.stalled||!g.verified?'amber':'sub';
-      guidance.textContent=(g.stalled?'No new best in 30 generations. Norm is trying more alternatives. ':'')+
+      const focus=g.weakGroup?'Norm is practicing fresh '+g.weakGroup+' starts. '+
+        (g.repairCount?'Rehearsing '+fmt(g.repairCount)+' verified '+(g.repairCount===1?'correction. ':'corrections. '):''):
+        'Norm is trying more alternatives. ';
+      guidance.textContent=(g.stalled?'No new best in 30 generations. '+focus:'')+
         'Over the last '+fmt(g.starts)+' practice starts, the instructor passed '+fmt(g.passed)+
         ', including '+fmt(g.rescued)+' after trying a different approach. '+
         (g.verified?fmt(g.verified)+' starts supplied a passing example from Norm or the instructor.':

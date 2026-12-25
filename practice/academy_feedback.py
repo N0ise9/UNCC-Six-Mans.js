@@ -170,9 +170,16 @@ class PracticeMemory:
         self.history = deque(maxlen=30)
         self.races = deque(maxlen=8)
         self.transfer = deque(maxlen=4)
+        self.repairs = deque(maxlen=8)
         self.focus = focus
 
-    def examples(self, skill, stage, trials, retries, demos):
+    def examples(self, skill, stage, trials, retries, demos, *, targeted=()):
+        # Briefly revisit verified fixes to fresh misses in a stalled group.
+        # Rehearsals never become additional wins, attempts or exam evidence.
+        active = {i % 3 for i in targeted}
+        self.repairs = deque(((age+1, group, row) for age, group, row in self.repairs
+                              if age < 12 and group in active
+                              and row["error"] <= stage["practiceRadius"]), maxlen=8)
         self.races = deque(((age+1, error, hint) for age, error, hint in self.races
                             if age < 15 and error <= stage["practiceRadius"]), maxlen=8)
         result, original, original_ok = _measure(skill, stage, trials)
@@ -206,6 +213,8 @@ class PracticeMemory:
                 # Norm's original play, especially repairs of outright misses.
                 repair = min(.5, max(0., float(quality - base[i])))
                 verified.append((row, .1 + float(quality) + repair))
+                if i in targeted and not original_ok[i] and len(row["states"]) <= 512:
+                    self.repairs.append((0, i % 3, row))
                 # Retries perturb one control on the original start. Give
                 # that decision a separate, bounded share of this update
                 # when it wins. Never rehearse the extra hint or count it
@@ -241,6 +250,11 @@ class PracticeMemory:
             # A boost decision gets diluted among ~20 frames and eight controls.
             # Rehearse briefly alongside fresh wins, never as stand-alone evidence.
             examples.extend((r, w * .9**age) for age, _, (r, w) in self.races)
+            if self.repairs:
+                # Cap extra mass even on sparse batches. No repair may drive
+                # an update on its own or override the original batch score.
+                cap = min(.5, .15 * sum(w for _, w in verified) / len(self.repairs))
+                examples.extend((row, cap * .9**age) for age, _, row in self.repairs)
         self.recent.extend(verified)
         while sum(len(r["states"]) for r, _ in self.recent) > 8192:
             self.recent.popleft()
@@ -260,4 +274,6 @@ class PracticeMemory:
                                  verified=evidence))
         guidance = {key: sum(row[key] for row in self.history) for key in self.history[0]}
         guidance["window"] = len(self.history)
+        if targeted:
+            guidance["repairCount"] = len(self.repairs) if verified else 0
         return result, original, int((changed.total > original.total).sum()), examples, steps, guidance

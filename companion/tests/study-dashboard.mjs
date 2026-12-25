@@ -847,7 +847,7 @@ async function verify(firstVisit, skills) {
     Object.assign(window.lesson, { phase: "learning", resources, exams: [],
       assessmentInterval: 8, developmentGeneration: 16,
       history: [8,16].map(generation => ({ generation, passed: 60, total: 60 })),
-      guidance: { level: 7, generation: 21, starts: 120, passed: 81, rescued: 14, verified: 88, stalled: true },
+      guidance: { level: 7, generation: 21, starts: 120, passed: 81, rescued: 14, verified: 88, stalled: true, weakGroup: "pressure", repairCount: 2 },
       throughput: { ...window.lesson.throughput, kind: "mechanics", workers: 8, practicePerMinute: 1800 } });
     window.fastRevision++;
     byId("refresh").click();
@@ -939,6 +939,8 @@ async function verify(firstVisit, skills) {
       byId("driveRewardMean").textContent === "69 / 100" && byId("driveRewardParts").textContent.includes("14 / 30"),
       "Training emphasis replaced or mixed up raw reward points");
     check(visible("driveGuidance") && byId("driveGuidance").textContent.includes("No new best") &&
+      byId("driveGuidance").textContent.includes("fresh pressure starts") &&
+      byId("driveGuidance").textContent.includes("2 verified corrections") &&
       byId("driveGuidance").textContent.includes("14 after") && byId("driveGuidance").textContent.includes("88 starts"),
       "Practice feedback mixed up instructor alternatives and verified starts");
     check(workerStats()[0] === "8 / 8" && byId("driveSpeedNote").textContent.includes("8 simulation workers") &&
@@ -1008,6 +1010,8 @@ async function verify(firstVisit, skills) {
     // One-sided differences would incorrectly point diagonally.
     const slide = replay(true,20);
     slide.skill = suite.active = "powerslide";
+    suite.completed = lessons.slice(0,lessons.findIndex(row=>row.id==="powerslide")).map(row=>row.id);
+    window.lesson.recall = { skill: "car_control", passed: 8, total: 9, certified: 10, generation: 19 };
     const turn = [[0,0],[-60,60],[0,120],[0,200]];
     slide.frames.forEach((row,i) => {
       row[0][0] = 500; // Force the side camera to use X as the horizontal axis.
@@ -1018,6 +1022,9 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => visible("clipHandbrake"), "Missing Powerslide input legend");
+    check(visible("driveRecall") && byId("driveRecall").textContent.includes("8/9 fresh Level 7") &&
+      byId("driveRecall").textContent.includes("certified controls from Gen 10"), "Missing earlier skill check");
+    delete window.lesson.recall;
     check(!visible("clipDirections"), "Side view showed a top-down angle");
     const sliding = sidePoses(1).at(-1);
     check(sliding.noseX < 0 && sliding.wheelY > 0, "Side view inverted a car facing negative X");

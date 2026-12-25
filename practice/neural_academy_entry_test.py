@@ -7,7 +7,9 @@ import numpy as np
 
 from academy_audit import starts
 from academy_decisions import Decisions
-from academy_episode import episode, episodes_batch
+from academy_episode import _start, episode, episodes_batch
+from academy_entry_aim import _crossing, _design, _forecast
+from arena import Controls
 from academy_feedback import measures
 from academy_mechanics import Instruction, _upgrade, controls
 from academy_suite import curriculum
@@ -99,3 +101,28 @@ class EntryTests(TestCase):
         for args, _ in airborne:
             blind = episode(*args, lambda x: np.array([[2., 1., 1., 1., 1., 0., 1., 0.]]))
             self.assertFalse(blind["success"])
+
+    def test_sparse_high_launch_survives_nearer_incompatible_examples(self):
+        frames = (_start(*a)[0].frame(0) for _, a in starts("aerial", 7, 510202, 18))
+        frame = next(f for f in frames if f.me.grounded and f.ball[2] > 800.)
+        # A compatible launch must remain available even when the rest of
+        # the bank contains nearer examples of starts already in the air.
+        poses = np.tile(_design(frame, "aerial")[1], (48, 1))
+        poses[:-1, -1] = 0.
+        poses[-1, 0] += 4.
+        moves = np.zeros((48, 36, 6))
+        moves[-1, :, 0] = moves[-1, :, 5] = 1.
+        moves[-1, :3, 2] = moves[-1, :3, 4] = moves[-1, 4, 4] = 1.
+        with patch("academy_entry_aim._preview", return_value=([Controls()], 0, 0.)) as preview:
+            self.assertIsNone(_forecast(frame, "aerial", poses[:-1], moves[:-1]))
+            preview.assert_not_called()
+            self.assertTrue(_forecast(frame, "aerial", poses, moves))
+            self.assertTrue(preview.call_args.args[-1][0].jump)
+        # Retarget the flight without making a second jump out of a
+        # single-jump demo, or converting its neutral jump into a dodge.
+        path = [Controls(1., jump=i < 3 or i == 4, boost=True,
+                         pitch=1. if i < 3 else 0.) for i in range(30)]
+        self.assertIsNone(_crossing(frame, path[:4], 0, 1.35))
+        flight, _, _ = _crossing(frame, path, 0, 1.35)
+        self.assertEqual(flight[4], path[4])
+        self.assertTrue(any(c.yaw for c in flight))

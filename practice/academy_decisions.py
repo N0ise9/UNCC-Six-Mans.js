@@ -4,6 +4,7 @@ from random import Random
 import numpy as np
 import torch
 
+import academy_recall
 from academy_half_flip import plan_flip
 from academy_jump import plan_jump
 from academy_landing import plan_routes
@@ -20,6 +21,7 @@ from academy_pressure_aim import PRESSURE, plan_pressure
 from academy_trick_aim import TRICKS, MUSTYS, plan_mustys, plan_resets, plan_tricks
 from academy_carry_aim import CARRIES, plan_carries
 from academy_passing import plan_passes
+from academy_ceiling_aim import plan_ceiling
 from academy_entry_aim import plan_entries, SKILLS as ENTRIES
 from academy_joint_aim import plan_teams
 from academy_pancake import plan_pancake
@@ -37,6 +39,7 @@ PLANNERS = ((OUTLETS, plan_outlets), (PRESSURE, plan_pressure), (FLIGHTS, plan_f
             (("redirect",), plan_redirects),
             (("air_control",), plan_air_control),
             (("pancake",), plan_pancake),
+            (("ceiling_shot",), plan_ceiling),
             (ENTRIES, plan_entries),
             (("joint_pass",), plan_teams))
 
@@ -125,6 +128,13 @@ class Decisions:
         self.chipping = any(case[0] == "chip_shoot" for case in args)
         self.trajectory = any(case[0] == "trajectory" for case in args)
         self.skills = {case[0] for case in args}
+        self.mixed = None
+        saved = getattr(getattr(actor, "actor", actor), "certificates", {})
+        if not self.skills.isdisjoint(saved):
+            if len(self.skills) == 1:
+                self.actor = academy_recall.select(actor, args[0][0])
+            else:
+                self.mixed = academy_recall.MixedDecisions(Decisions, actor, args, originals, alternate)
         self.plans = []
         self.finishes = self.chip = self.returns = None
         self.double_jump = any(case[0] == "double_jump" for case in args)
@@ -142,6 +152,9 @@ class Decisions:
 
     def __call__(self, states, indices):
         sizes = [self.roles[i] for i in indices]
+        if self.mixed is not None:
+            self.tick += 1
+            return self.mixed(states, indices, sizes)
         if self.tick == 0:
             if self.recovery:
                 self.routes = plan_routes(self.actor, states, alternate=self.alternate)

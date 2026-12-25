@@ -1,5 +1,6 @@
 """Fetch verified takeoffs and wall entries and retarget them to a new flight."""
-from math import atan2, remainder, tau
+from dataclasses import replace
+from math import atan2, cos, hypot, remainder, sin, tau
 from zlib import crc32
 
 import numpy as np
@@ -74,19 +75,90 @@ class EntryAim(nn.Module):
         self.examples[k] = count
 
 
+def _axis(value):
+    return float(np.float32(1.+max(-1., min(1., value))))-1.
+
+
+def _crossing(frame, path, launch, lead):
+    """Retarget a learned launch to the crossing point, including lateral inertia."""
+    second = next((i for i in range(launch+1, len(path))
+                   if path[i].jump and not path[i-1].jump), None)
+    if second is None:
+        return None
+
+    def pilot(tick, state):
+        car = state.me
+        dx, dy, dz = (b-c for b, c in zip(state.ball, car.pos))
+        vx, vy, vz = state.velocity
+        cmd = path[min(tick, len(path)-1)]
+        if tick < launch:
+            t = lead-state.time
+            turn = remainder(atan2(dy+vy*t, dx+vx*t)-car.yaw, tau)
+            return replace(cmd, steer=_axis(6.*turn-.4*car.angular[2]))
+        if tick in (second-1, second):
+            return cmd
+        # After the jump the two bodies share gravity. Aim boost through
+        # the remaining displacement, reserving space for nose contact.
+        vx, vy, vz = vx-car.vel[0], vy-car.vel[1], vz-car.vel[2]
+        t = .06
+        while t < 1.85 and hypot(dx+vx*t, dy+vy*t, dz+vz*t) > 110.+480.*t*t:
+            t += .03
+        x, y, z = dx+vx*t, dy+vy*t, dz+vz*t
+        wx, wy, wz = car.angular
+        yaw = remainder(atan2(y, x)-car.yaw, tau)-.2*wz
+        pitch = atan2(z, hypot(x, y))-car.pitch-.2*(wx*sin(car.yaw)-wy*cos(car.yaw))
+        return replace(cmd, yaw=_axis(7.*yaw),
+                       pitch=cmd.pitch if tick < second else _axis(7.*pitch))
+
+    return _preview(frame, "aerial", pilot)
+
+
+def _wall_variants(lines):
+    """Change entry speed before the curve, or when to leave a moving wall ball."""
+    for path, hit, _ in lines[:4]:
+        jump = next((t for t, cmd in enumerate(path) if cmd.jump), None)
+        if jump is not None:
+            for delta in (-2, -1, 1, 2):
+                yield [replace(cmd, jump=t >= jump+delta) for t, cmd in enumerate(path)]
+        for start in (0, 3, 6):
+            if start+3 >= hit:
+                continue
+            for turn in (-1., 0., 1.):
+                trial = path.copy()
+                for t in range(start, start+3):
+                    trial[t] = replace(trial[t], steer=turn, boost=not trial[t].boost)
+                yield trial
+
+
 def _forecast(frame, key, poses, moves):
     sign, features = _design(frame, key)
     distance = np.sum((poses-features)**2, axis=1)
     lines = []
-    for i in np.argsort(distance)[:36]:
-        if not np.array_equal(poses[i, -2:], features[-2:]):
-            continue
+    launches = {}
+    matches = np.flatnonzero(np.all(poses[:, -2:] == features[-2:], axis=1))
+    for i in matches[np.argsort(distance[matches])[:36]]:
         path = [Controls(t, s*sign, p, y*sign, jump=bool(j), boost=bool(b))
                 for t, s, p, y, j, b in moves[i].tolist()]
+        if key == "aerial" and frame.me.grounded and frame.ball[2] >= 260.:
+            launch = next((t for t, cmd in enumerate(path) if cmd.jump), None)
+            if launch is not None:
+                launches.setdefault(launch, path)
         path, hit, error = _preview(frame, key, None, path)
         if error is not None and abs(error) < 1.4:
             return path
         lines.append((path, hit, error))
+    if launches:
+        # Sparse banks often contain only immediate launches. Move a
+        # practiced jump later or earlier to give the car turning room.
+        first = min(launches)
+        ascent = launches[first][first:]
+        for ticks in (0, 2, 3, 4, 5):
+            launches.setdefault(ticks, [Controls(.4)]*ticks + ascent)
+    for launch, path in launches.items():
+        for lead in ((1.35, 1.0, 1.85) if launch else (1.35,)):
+            line = _crossing(frame, path, launch, lead)
+            if line:
+                lines.append(line)
     ranked = sorted(lines, key=lambda r: 180. if r[2] is None else abs(r[2]))
     best, choice = 180., None
     for path, hit, error in ranked[:5]:
@@ -96,7 +168,18 @@ def _forecast(frame, key, poses, moves):
         if error is not None and abs(error) < best:
             best, choice = abs(error), path
             if best < 1.4:
-                break
+                return choice
+    if key == "wall":
+        changed = [_preview(frame, key, None, path) for path in _wall_variants(ranked)]
+        trials = sorted((r for r in changed if r[2] is not None), key=lambda r: abs(r[2]))
+        for path, hit, error in trials[:3]:
+            adjusted = adjust(frame, key, path, hit, error)
+            if adjusted:
+                path, _, error = _preview(frame, key, None, adjusted)
+            if error is not None and abs(error) < best:
+                best, choice = abs(error), path
+                if best < 1.4:
+                    break
     return choice
 
 

@@ -167,6 +167,20 @@ test("execution steps report independent misses only for the measured mechanic",
   }
 });
 
+test("skill checks report only earlier qualified lessons and keep their credit separate", t => {
+  const { save, read } = setup(t);
+  const suite = roadmap(3);
+  const row = { suite, skill: suite.lessons[3].name, curriculum: course(2) };
+  const recall = { skill: suite.lessons[2].id, generation: 3, certified: 2, passed: 8, total: 9 };
+  save({ ...row, recall: { ...recall, seed: "private" } });
+  assert.deepEqual(read().academy.recall, recall);
+  for (const change of [{ skill: suite.active }, { skill: "driving" }, { certified: 4 }, { generation: 4 },
+    { passed: 10 }, { total: 10 }]) {
+    save({ ...row, recall: { ...recall, ...change } });
+    assert.equal(read().academy.recall, undefined);
+  }
+});
+
 test("mechanics guidance shows only valid current practice totals", t => {
   const { save, read } = setup(t);
   const suite = roadmap(1);
@@ -175,6 +189,13 @@ test("mechanics guidance shows only valid current practice totals", t => {
     alternatives: 31, rescued: 8, verified: 33, stalled: false };
   save({ ...row, guidance: { ...guidance, inputs: "private" } });
   assert.deepEqual(read().academy.guidance, guidance);
+  const targeted = { ...guidance, stalled: true, weakGroup: "pressure", repairCount: 3 };
+  save({ ...row, guidance: targeted });
+  assert.deepEqual(read().academy.guidance, targeted);
+  for (const change of [{ stalled: false }, { weakGroup: "unknown" }, { repairCount: 9 }]) {
+    save({ ...row, guidance: { ...targeted, ...change } });
+    assert.equal(read().academy.guidance.weakGroup, undefined);
+  }
   save({ ...row, guidance: { ...guidance, alternatives: 288 } });
   assert.equal(read().academy.guidance.alternatives, 288);
   for (const change of [{ verified: 26 }, { completed: 24 }, { rescued: 30 }, { alternatives: 0 },

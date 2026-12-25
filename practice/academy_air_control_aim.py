@@ -40,7 +40,7 @@ def _clip(value):
     return float(np.float32(1. + max(-1., min(1., value))))-1.
 
 
-def _forecast(frame, gains, delay, lead, override=None):
+def _forecast(frame, gains, delay, lead, override=None, *, reverse=False):
     """Try an approach with the observed momentum and remaining boost."""
     arena = _field()
     for previous in arena.get_cars():
@@ -58,70 +58,112 @@ def _forecast(frame, gains, delay, lead, override=None):
     path = []
     state, ball = car.get_state(), arena.ball.get_state()
     stable = boosts = 0
+    corrected = False
     for tick in range(28):
         rot = state.rot_mat
+        bank = rot.as_angle().roll
         nose, up, right = rot.forward.as_tuple(), rot.up.as_tuple(), rot.right.as_tuple()
         delta = tuple(a-b for a, b in zip(ball.pos.as_tuple(), state.pos.as_tuple()))
         if override is not None:
             cmd = override[min(tick, len(override)-1)]
         else:
             speed = tuple(a-b for a, b in zip(ball.vel.as_tuple(), state.vel.as_tuple()))
-            axes = _axes(delta, speed, nose, up, right, state.ang_vel.as_tuple(), rot.as_angle().roll, lead)
+            axes = _axes(delta, speed, nose, up, right, state.ang_vel.as_tuple(), bank, lead)
             pitch, yaw, roll = (_clip(a*x+b*v) for (x, v), (a, b) in zip(axes, gains))
+            if reverse and tick < 4:
+                # Cross the inverted attitude instead of taking the shorter
+                # roll when it would turn the car away from a lateral pass.
+                roll = 1. if m.roll > 0. else -1.
             cmd = Controls(pitch=pitch, yaw=yaw, roll=roll, boost=tick >= delay)
         path.append(cmd)
         car.set_controls(_inputs(cmd))
         arena.step(8)
         state, ball = car.get_state(), arena.ball.get_state()
+        airborne = not state.is_on_ground and state.pos.z >= 220 and ball.pos.z >= 270
+        after = state.rot_mat.as_angle().roll
+        corrected |= bool(cmd.roll) and abs(after) < abs(bank)-.03
         if state.ball_hit_info.is_valid:
             across, high = _dot(delta, right), _dot(delta, up)
             error = degrees(atan2(hypot(across, high), _dot(delta, nose)))
-            valid = stable >= 3 and boosts >= 2 and ball.vel.y*m.direction > 550
+            # An impact just below the cutoff can inform a pitch adjustment,
+            # but only airborne hits qualify for the selected approach.
+            valid = airborne and stable >= 3 and boosts >= 2 and ball.vel.y*m.direction > 550
             return error, valid, path, (across/hypot(*delta), high/hypot(*delta))
         offset = tuple(a-b for a, b in zip(ball.pos.as_tuple(), state.pos.as_tuple()))
-        if (abs(state.rot_mat.as_angle().roll) < .45 and hypot(*state.ang_vel.as_tuple()) < 2.75
+        if (corrected and abs(after) < .45 and hypot(*state.ang_vel.as_tuple()) < 2.75
                 and _dot(offset, state.rot_mat.forward.as_tuple()) > .93*hypot(*offset)):
             stable += 1
             boosts += int(cmd.boost and state.boost > 0)
         else:
             stable = boosts = 0
-        if m.direction*(state.pos.y-ball.pos.y) > 150 or state.pos.z < 220 or ball.pos.z < 270:
+        if not airborne or m.direction*(state.pos.y-ball.pos.y) > 150:
             break
     return 180., False, path, (0., 0.)
 
 
-def _plan(frame, gains, launch):
-    # Explore earlier and later boost when the turn needs extra time.
-    delays = dict.fromkeys((launch, 5, 7, 3, 9, 11))
-    best = float("inf")
+def _approaches(frame, gains, launch):
+    # Try the usual burn first, including the locally learned timing.
     for lead in (1., 1.25, .8, 1.5, .6):
-        for delay in delays:
-            error, valid, path, residual = _forecast(frame, gains, delay, lead)
-            score = error + 200*(not valid)
-            if score < best:
-                best, choice = score, path
-                if best < 1.15:
-                    return choice
-            if error > 20 or len(path) < 4:
-                continue
-            # Trim one analog pitch/yaw command before impact. Account for
-            # how long the changed angular velocity acts before contact.
-            for early in (3, 4):
-                trial, (across, high) = path.copy(), residual
-                for _ in range(2):
-                    cmd = trial[-early]
-                    trial[-early] = replace(cmd, pitch=_clip(cmd.pitch + high*18/(early-1)),
-                                            yaw=_clip(cmd.yaw + across*23/(early-1)))
-                    error, valid, adjusted, (across, high) = _forecast(frame, gains, delay, lead, trial)
-                    score = error + 200*(not valid)
-                    if score < best:
-                        best, choice = score, adjusted
-                        if best < 1.15:
-                            return choice
-                    if error > 20:
-                        break
-                if best < 1.25:
-                    return choice
+        for delay in dict.fromkeys((launch, 5, 7, 3, 9, 11)):
+            yield gains, delay, lead, False
+    # A one-tick difference changes the contact edge on a fast cross.
+    for lead in (1., 1.25, .8, 1.5):
+        for delay in (6, 8, 4, 10, 12, 2):
+            yield gains, delay, lead, False
+    if abs(frame.me.roll) > 2.:
+        # Near inversion either direction may be useful. Try the other
+        # roll and, if spin persists at contact, brake pitch and yaw sooner.
+        damped = [(a, b*1.2 if i < 2 else b) for i, (a, b) in enumerate(gains)]
+        for feedback in (gains, damped):
+            for lead in (1., 1.25, 1.1, 1.2, 1.3, .8):
+                for delay in (7, 8, 9, 6, 5, 10, 11):
+                    yield feedback, delay, lead, True
+
+
+def _plan(frame, gains, launch):
+    best = float("inf")
+    nearest = None
+
+    def candidates():
+        yield from _approaches(frame, gains, launch)
+        # Fine changes in lead can move impact to the other side of a
+        # physics tick. Refine only the best approach if still outside aim.
+        if nearest is not None:
+            control, delay, center, reverse = nearest
+            for delta in (.01, -.01, .02, -.02, .04, -.04):
+                yield control, delay, center+delta, reverse
+
+    for feedback, delay, lead, reverse in candidates():
+        error, valid, path, residual = _forecast(frame, feedback, delay, lead, reverse=reverse)
+        score = error + 200*(not valid)
+        if score < best:
+            best, choice = score, path
+            nearest = feedback, delay, lead, reverse
+            if best < 1.15:
+                return choice
+        if error > 20 or len(path) < 4:
+            continue
+        # Trim one analog pitch/yaw command before impact. Account for
+        # how long the changed angular velocity acts before contact.
+        for early in (3, 4, 5, 6):
+            if early > len(path):
+                break
+            trial, (across, high) = path.copy(), residual
+            for _ in range(2):
+                cmd = trial[-early]
+                trial[-early] = replace(cmd, pitch=_clip(cmd.pitch + high*18/(early-1)),
+                                        yaw=_clip(cmd.yaw + across*23/(early-1)))
+                error, valid, adjusted, (across, high) = _forecast(frame, feedback, delay, lead, trial)
+                score = error + 200*(not valid)
+                if score < best:
+                    best, choice = score, adjusted
+                    nearest = feedback, delay, lead, reverse
+                    if best < 1.15:
+                        return choice
+                if error > 20:
+                    break
+            if best < 1.25:
+                return choice
     return choice
 
 
@@ -157,7 +199,7 @@ class AirControlAim(nn.Module):
             if stamp in recent or not len(burn) or burn[0] >= len(launches):
                 continue
             # Exclude terminal corrections. Fit only the observed approach.
-            for obs, cmd in zip(x[:-4], row["actions"][:-4], strict=True):
+            for obs, cmd in zip(x[:-6], row["actions"][:-6], strict=True):
                 forward = obs[25:28].astype(float)
                 up = obs[28:31].astype(float)
                 right = (up[1]*forward[2]-up[2]*forward[1], up[2]*forward[0]-up[0]*forward[2],

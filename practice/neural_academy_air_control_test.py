@@ -53,3 +53,25 @@ class AirControlTests(TestCase):
         incorrect[1, 36] = 1.
         incorrect[2, 8] = 1.
         self.assertIsNone(plan_air_control(player, incorrect))
+
+    def test_inverted_crossing_passes_need_a_choice_of_roll_and_burn(self):
+        skill = curriculum("air_control")
+        player = untrained()
+        demos = [dict(episode(*a), proposals=1) for _, a in starts("air_control", 1, 874199, 36)]
+        player.air_control_aim.fit(demos, skill, FINAL)
+        # These independent pressure starts include hard crosses to each side
+        # where the shortest roll can send the nose away from the intercept.
+        pressure = [a for group, a in starts("air_control", 7, 4567, 1800) if group == 2]
+        args = [pressure[i] for i in (13, 258, 295, 350, 449)]
+        with patch("academy_air_control_aim.demonstrate", side_effect=AssertionError("Used teacher")):
+            trials = episodes_batch(args, Decisions(player, args))
+        result = measures(skill, FINAL, trials)[0]
+        self.assertEqual(result["passed"], len(args), result)
+        sides = set()
+        for row in trials:
+            x = row["states"][0]
+            self.assertLess(x[30], 0.)
+            sides.add(np.sign(x[9]))
+            self.assertTrue((row["actions"][:, 4] != 1.).any())
+            self.assertGreaterEqual(row["actions"][:, 6].sum(), 2)
+        self.assertEqual(sides, {-1, 1})

@@ -77,3 +77,56 @@ class PracticeAimTests(TestCase):
                 self.assertEqual(np.flatnonzero(hint["actions"][0] != -100).tolist(), [1])
                 self.assertTrue(0 < weight <= .0125)
             self.assertTrue(np.all(original["actions"] == 1.))
+
+    def test_stall_targets_fresh_pressure_without_changing_the_exam(self):
+        stage = dict(self.stage, direction=.98, retention=[], graduation=[])
+        groups = dict(standard=[100, 100], varied=[100, 100], pressure=[97, 100])
+        report = dict(current=dict(groups=groups, qualified=False), bestGeneration=9, exams=[],
+                      guidance=dict(starts=720, passed=718, verified=719, level=3, window=30,
+                                    learnerCompleted=717, learnerPrecise=715))
+        guide, stalled = Instruction.for_update(stage, 100, report)
+        self.assertTrue(stalled)
+        self.assertEqual(guide.weak_group, "pressure")
+        guide = replace(guide, capture=(211, 0))
+
+        def args(seed, i):
+            return ("trajectory", 1, (seed << CASE_BITS) + i, .5)
+
+        self.assertEqual([i for i in range(24) if guide.targets(args(211, i))], list(range(2, 24, 3)))
+        self.assertFalse(any(guide.targets(args(212, i)) for i in range(24)))
+        self.assertFalse(guide.aim_only)
+        self.assertIsNone(Instruction.for_update(dict(stage, successes=1799), 100, report)[0].weak_group)
+        self.assertIsNone(Instruction.for_update(dict(stage, correction={"level": 2}), 100, report)[0].weak_group)
+        groups["pressure"][0] = 98
+        self.assertIsNone(Instruction.for_update(stage, 100, report)[0].weak_group)
+
+    def test_rotating_sample_includes_both_launch_parities(self):
+        for i in range(24):
+            args = ("wave_dash", 2, (211 << CASE_BITS) + i, .6)
+            selected = [replace(self.guide, capture=(211, j))._edit_student(args) for j in range(4)]
+            self.assertEqual(sum(selected), 1)
+            self.assertTrue(selected[i % 4])
+
+    def test_targeted_rehearsal_requires_a_real_fix_and_never_earns_credit(self):
+        memory = PracticeMemory()
+        failed = trial(success=False)
+        fixed = trial(error=1.)
+        starts = [trial(), trial(), failed]
+
+        def practice(demo, targets):
+            return memory.examples(self.skill, self.stage, starts, starts, [trial(), trial(), demo],
+                                   targeted=targets)
+
+        *_, stats = practice(trial(error=16.), {2})
+        self.assertEqual(stats["repairCount"], 0)
+        result, _, _, examples, _, stats = practice(fixed, {2})
+        self.assertEqual(result["passed"], 2)
+        self.assertEqual(result["groups"]["pressure"], [0, 1])
+        self.assertEqual(stats["repairCount"], 1)
+        self.assertEqual(sum(row is fixed for row, _ in examples), 2)
+        for _ in range(13):
+            *_, stats = practice(failed, {2})
+        self.assertEqual(stats["repairCount"], 0)
+        practice(fixed, {2})
+        practice(fixed, set())
+        self.assertFalse(memory.repairs)

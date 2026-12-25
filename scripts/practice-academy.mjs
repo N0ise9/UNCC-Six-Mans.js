@@ -294,7 +294,10 @@ function practiceGuidance(row, course, generation) {
       !count(passed) || passed > completed || !validCounts(verified, starts) || verified < passed ||
       !count(alternatives) || alternatives > 6 * starts || !count(rescued) ||
       rescued > Math.min(alternatives, passed) || typeof stalled !== "boolean") return null;
-  return { level, generation, window, starts, passed, completed, alternatives, rescued, verified, stalled };
+  const { weakGroup, repairCount } = row;
+  const targeted = stalled && mechanicsGroups.includes(weakGroup) && validCounts(repairCount, 8);
+  return { level, generation, window, starts, passed, completed, alternatives, rescued, verified, stalled,
+    ...(targeted && { weakGroup, repairCount }) };
 }
 
 function trainingSpeed(row, generation, driving) {
@@ -504,6 +507,12 @@ export function academySnapshot(row) {
     previousExam(row.lastExam, suite, course, counters.generation);
   const replays = driving ? [] : practiceReplays(row.replays, suite.active, course, counters.generation);
   const reward = practiceReward(row.reward, course, counters.generation, driving);
+  const spot = row.recall;
+  const recall = !driving && spot && suite?.completed.includes(spot.skill) &&
+    spot.skill !== "driving" && spot.skill !== suite.active &&
+    spot.total === 9 && validCounts(spot.passed, spot.total) &&
+    validCounts(spot.generation, counters.generation) && validCounts(spot.certified, spot.generation) &&
+    { skill: spot.skill, passed: spot.passed, total: spot.total, generation: spot.generation, certified: spot.certified };
   const guidance = !driving && row.phase === "learning" && practiceGuidance(row.guidance, course, counters.generation);
   const throughput = row.phase === "learning" && trainingSpeed(row.throughput, counters.generation, driving);
   const resources = activePhases.includes(row.phase) && trainingResources(row.resources);
@@ -520,6 +529,7 @@ export function academySnapshot(row) {
       ...(replays.length && { replays }),
       ...(reward && { reward }),
       ...(guidance && { guidance }),
+      ...(recall && { recall }),
       ...(throughput && { throughput }),
       ...(resources && { resources }),
       ...(row.phase === "paused" && row.pauseReason === "memory" && { pauseReason: "memory" }),

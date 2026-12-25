@@ -14,6 +14,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+import academy_recall
 from academy_ball import SHOOTING
 from academy_curriculum import (completed, correcting, lesson, note_retest, practice_progress,
                                 readiness_due, record_readiness, remember_exam, tighten)
@@ -29,6 +30,7 @@ from academy_pressure_aim import PRESSURE, PressureAim
 from academy_trick_aim import TRICKS, MUSTYS, TrickAim, MustyAim, ResetAim
 from academy_carry_aim import CARRIES, CarryAim
 from academy_passing import PassAim
+from academy_ceiling_aim import CeilingAim
 from academy_entry_aim import EntryAim, SKILLS as ENTRY_SKILLS
 from academy_joint_aim import JointAim
 from academy_pancake import PancakeAim
@@ -102,6 +104,7 @@ class Player(nn.Module):
 
     def __init__(self, driver):
         super().__init__()
+        self.certificates = {}  # Rebuilt from validated earlier lessons on resume.
         self.driver = deepcopy(driver).eval().requires_grad_(False)
         self.net = nn.Sequential(nn.Linear(INPUTS + 2, 256), nn.LayerNorm(256), nn.SiLU(),
                                  nn.Linear(256, 128), nn.SiLU(), nn.Linear(128, 24))
@@ -127,6 +130,7 @@ class Player(nn.Module):
             setattr(self, attr, OutletAim(key))
         self.pressure = PressureAim()
         self.pass_aim = PassAim()
+        self.ceiling_aim = CeilingAim()
         self.entry_aim = EntryAim()
         self.joint_aim = JointAim()
         self.pancake_aim = PancakeAim()
@@ -185,6 +189,7 @@ def _upgrade(weights):
                          ("redirect_aim.", RedirectAim),
                          ("air_control_aim.", AirControlAim),
                          ("pancake_aim.", PancakeAim),
+                         ("ceiling_aim.", CeilingAim),
                          ("entry_aim.", EntryAim),
                          ("joint_aim.", JointAim)):
         if not any(key.startswith(name) for key in weights):
@@ -212,6 +217,9 @@ def controls(model, rng=None, decisions=1):
     @torch.inference_mode()
     def act(states):
         nonlocal tick, routes, flips, jump, sprint, burst, follow, shots, finishes, chip, returns, plans
+        nonlocal model
+        if tick == 0 and getattr(model, "certificates", None):
+            model = academy_recall.select(model, academy_recall.objective(states[0]))
         choices = predict(model, states, [len(states)]).astype(np.float32, copy=False)
         if tick == 0:
             routes = plan_routes(model, states)
@@ -352,6 +360,16 @@ def _saved_focus(report, level, generation):
     return None
 
 
+def _weak_group(stage, result):
+    """Use aggregate counts only. Never copy development starts into practice."""
+    if (stage.get("successes", 0) < stage.get("needed", 1) or result["qualified"]
+            or stage.get("correction")):
+        return None
+    rates = [(p / n, name) for name, (p, n) in result.get("groups", {}).items()
+             if n and p < stage["direction"] * n]
+    return min(rates)[1] if rates else None
+
+
 @dataclass(frozen=True)
 class Instruction:
     level: int
@@ -361,6 +379,7 @@ class Instruction:
     focus: dict | None = None
     capture: tuple[int, int] | None = None  # Fresh practice domain and rotating start index.
     aim_only: bool = False
+    weak_group: str | None = None
 
     def __post_init__(self):
         if self.candidates not in (1, 2, 3):
@@ -385,12 +404,28 @@ class Instruction:
             aim_only = any(previous.get(precise, target) < target <= previous.get(completed, 0)
                            for precise, completed in (("precise", "completed"),
                                                       ("learnerPrecise", "learnerCompleted")))
+        weak = _weak_group(stage, report["current"]) if stalled else None
         return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, refine,
-                   _saved_focus(report, stage["level"], generation - 1), aim_only=aim_only), stalled
+                   _saved_focus(report, stage["level"], generation - 1), aim_only=aim_only,
+                   weak_group=weak), stalled
+
+    def targets(self, args):
+        if not self.weak_group or self.capture is None or args[2] >> CASE_BITS != self.capture[0]:
+            return False
+        # cases() numbers each fresh triple independently of the seed, even
+        # when the batch also contains retired tests or rehearsal courses.
+        index = args[2] & ((1 << CASE_BITS) - 1)
+        return curriculum(args[0]).groups[index % 3] == self.weak_group
 
     def _aim_practice(self, args):
         # Never revisit a retired exam start or a separate rehearsal here.
-        return self.aim_only and self.capture is not None and args[2] >> CASE_BITS == self.capture[0]
+        return self.targets(args) or (self.aim_only and self.capture is not None
+                                      and args[2] >> CASE_BITS == self.capture[0])
+
+    def _edit_student(self, args):
+        # A fixed quarter never selected odd starts (including one entire
+        # wave dash launch type). Rotate it with the practice generation.
+        return self.targets(args) or (self._aim_practice(args) and args[2] % 4 == self.capture[1] % 4)
 
     def demonstrate(self, args):
         """Keep the field, clock and opponents identical across instructor attempts."""
@@ -420,14 +455,15 @@ class Instruction:
                     best["success"], best["progress"], -best["error"]):
                 best = demo
         precise_miss = best["success"] and best["error"] > self.radius
-        if not result["passed"] and (self.refine or (precise_miss and self._aim_practice(args))):
+        refine = self.refine or self.targets(args)
+        if not result["passed"] and (refine or (precise_miss and self._aim_practice(args))):
             roles = args[1] if args[0] == "joint_pass" else 1
             rng = Random(f"refine/{args[2]}")
             keep = None
             aim = _aim_edits(best, roles) if precise_miss else None
             edit = next(aim, None) if aim else None
             for i in range(4):
-                if edit is None and not self.refine:
+                if edit is None and not refine:
                     break
                 candidate = episode(*args, edit or _edit(best, rng, roles, i))
                 attempts += 1
@@ -461,9 +497,8 @@ class Instruction:
         if (args[0] == "powerslide" and actor is not None and not self.refine
                 and (not original["success"] or original["error"] > self.radius)):
             return self._retry_slide(args, actor, original)
-        if (self._aim_practice(args) and original["success"] and original["error"] > self.radius
-                and args[2] % 4 == 0):
-            # On at most six of 24 fresh starts, test a single change on
+        if (original["success"] and original["error"] > self.radius and self._edit_student(args)):
+            # On a rotating sample or the weak group, test a single change on
             # Norm's line if the instructor already passes on the first try.
             # Keep the primary demonstration intact for specialist fitting.
             demo = self.demonstrate(args)
@@ -968,6 +1003,26 @@ class Mechanics:
             r.update(best=result, bestGeneration=self.generation)
             self.checkpoint(self.path.with_name("best.pt"))
 
+    def recall(self):
+        """Spot-check one past skill on fresh starts outside every training split."""
+        keys = tuple(self.model.certificates)
+        if not keys:
+            return
+        prior = self.report.get("recall", {})
+        if self.generation - prior.get("generation", -64) < 64:
+            return
+        key = keys[(self.generation // 64) % len(keys)]
+        actor = academy_recall.select(self.model, key)
+        skill = curriculum(key)
+        level = len(skill.levels)
+        batch = cases(key, self.seed(6, self.generation), 9, level, None)
+        trials = list(self.simulate(actor, batch))
+        state = dict(level=level, practiceRadius=skill.levels[-1].radius)
+        score, _ = measures(skill, state, trials)
+        self.report["recall"] = dict(skill=key, generation=self.generation,
+                                     certified=self.model.certificates[key].generation,
+                                     passed=score["passed"], total=score["total"])
+
     def review(self, guide, number, guidance, budget):
         """Supplement sparse practice without replacing or scoring a single start."""
         if (guide.level < 2 or budget > 2 or guidance["verified"]*6 >= guidance["starts"]
@@ -992,7 +1047,7 @@ class Mechanics:
         actor = deepcopy(self.model).cpu().eval()
         trials, retries, demos = [], [], []
         seed = self.seed(2, number)
-        starts = practice_cases(self.key, seed, stage)
+        starts = list(practice_cases(self.key, seed, stage))
         # Spend extra simulation time only on unsolved starts. Increase
         # the search when recent instructors or the learner are struggling.
         guide, stalled = Instruction.for_update(stage, number, r)
@@ -1011,8 +1066,11 @@ class Mechanics:
             demos.append(demo)
         if self.landing_optimizer is not None:
             self.model.landing.compare(trials, self.skill, stage)
+        targeted = {i for i, (_, args) in enumerate(starts) if guide.targets(args)}
         result, original, improved, examples, budget, guidance = self.memory.examples(
-            self.skill, stage, trials, retries, demos)
+            self.skill, stage, trials, retries, demos, targeted=targeted)
+        if targeted:
+            guidance["weakGroup"] = guide.weak_group
         review = self.review(guide, number, guidance, budget)
         if review:
             # A single light rehearsal step at most. Preserve the weight
@@ -1068,6 +1126,8 @@ class Mechanics:
             self.model.carry_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "pass_play" and steps:
             self.model.pass_aim.fit(demos, self.skill, stage)
+        if self.key == "ceiling_shot" and steps:
+            self.model.ceiling_aim.fit(demos, self.skill, stage)
         if self.key in ENTRY_SKILLS and steps:
             self.model.entry_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "joint_pass" and steps:
@@ -1116,6 +1176,7 @@ class Mechanics:
                 or (not correction and steps and r["current"]["qualified"] and stage["successes"] >= stage["needed"]
                     and r.get("examSetbacks", 0) < 2)):
             self.record()
+        self.recall()
         self.checkpoint()
         for passed, (_, clip) in clips.items():
             self.replays[passed] = dict(clip, generation=number-1, frames=academy_replay.frames(clip["frames"]))
@@ -1205,6 +1266,7 @@ class Mechanics:
                 or any(not torch.equal(v.cpu(), certified["model"][k]) for k, v in weights.items())):
             raise ValueError("The stored mechanic does not match its qualification")
         if level == len(self.skill.levels):
+            self.model.certificates[self.key] = academy_recall.Certificate(path, self.run_id, self.generation)
             return True
         self.stage = lesson(level + 1, self.stage["cleared"], self.skill.levels)
         self.times.clear()

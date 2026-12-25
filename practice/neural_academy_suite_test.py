@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 import academy_mechanics as training
+import academy_recall
 from academy_curriculum import (correcting, lesson, note_retest, practice_progress, readiness_due,
                                 record_readiness, tighten)
 from academy_model import Driver
@@ -389,6 +390,30 @@ class SuiteTests(unittest.TestCase):
         trainer.begin(ORDER[2])
         self.assertEqual(trainer.stage["level"], 1)
         self.assertEqual(trainer.report["suite"]["completed"], list(ORDER[:2]))
+        self.assertEqual(list(trainer.model.certificates), [ORDER[1]])
+        self.assertIs(academy_recall.select(trainer.model, ORDER[2]), trainer.model)
+        before = torch.random.get_rng_state()
+        prior = academy_recall.select(trainer.model, ORDER[1])
+        self.assertTrue(torch.equal(before, torch.random.get_rng_state()))
+        self.assertFalse(prior.training)
+        self.assertFalse(any(p.requires_grad for p in prior.parameters()))
+        self.assertFalse(prior.certificates)
+        self.assertEqual(set(prior.state_dict()), set(trainer.model.state_dict()))
+        ref = trainer.model.certificates[ORDER[1]]
+        wrong = academy_recall.Certificate(ref.path, ref.run+1, ref.generation)
+        with patch.dict(trainer.model.certificates, {ORDER[1]: wrong}), self.assertRaises(ValueError):
+            academy_recall.select(trainer.model, ORDER[1])
+        with patch.object(trainer, "simulate", return_value=[
+                dict(success=True, seconds=1., error=.5, progress=1., efficiency=.85, stability=.95)
+                for _ in range(9)]) as simulate:
+            trainer.recall()
+            trainer.recall()
+            self.assertEqual(simulate.call_count, 1)
+            self.assertIs(simulate.call_args.args[0], prior)
+            self.assertEqual({a[2] >> training.CASE_BITS for _, a in simulate.call_args.args[1]},
+                             {trainer.seed(6, trainer.generation)})
+            self.assertEqual(trainer.report["recall"]["passed"], 9)
+            self.assertEqual(trainer.stage["successes"], 0)
         previous = trainer.report["lastExam"]
         self.assertEqual((previous["skill"], previous["level"]), (ORDER[1], 7))
         self.assertEqual((len(previous["exams"]), len(previous["retention"]), len(previous["graduation"])), (3, 6, 3))
