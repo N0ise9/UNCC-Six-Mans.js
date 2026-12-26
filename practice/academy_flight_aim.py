@@ -10,6 +10,7 @@ from torch import nn
 from academy_feedback import direct_instructor, requirements
 from academy_flight import FLIGHTS, aim
 from academy_strikers import _pose
+from arena import Car
 from neural_features import OBJECTIVES
 
 
@@ -19,6 +20,18 @@ def _start(x, key):
             or bool(x[35]) != (key in ("fast_aerial", "wall_shot")) or x[10] < .1):
         return None
     frame = _pose(x)
+    if key == "wall_shot":
+        # All three opposing slots are relative to the observer. The most
+        # distant defender can intercept the shot after it crosses the field.
+        rivals = []
+        for start in range(76, 133, 19):
+            row = x[start:start+19]
+            if row[18] and not row[17]:
+                pos = tuple(a + float(b)*5200. for a, b in zip(frame.me.pos, row[:3]))
+                vel = tuple(float(v)*2300. for v in row[3:6])
+                rivals.append(Car(len(rivals)+1, 1, pos, vel, atan2(row[7], row[6]),
+                                  float(row[15])*100., grounded=bool(row[16])))
+        frame = replace(frame, others=tuple(rivals))
     yaw = frame.me.yaw
     pitch = atan2(x[27], hypot(x[25], x[26]))
     roll = atan2((cos(yaw)*x[29]-sin(yaw)*x[28])*cos(pitch), x[30])
@@ -106,6 +119,6 @@ def plan_flights(actor, states):
                 del paths[i]
                 continue
             cmd = path[tick]
-            action[:] = (1.+cmd.throttle, 1., 1.+cmd.pitch, 1.+cmd.yaw, 1.+cmd.roll,
+            action[:] = (1.+cmd.throttle, 1.+cmd.steer, 1.+cmd.pitch, 1.+cmd.yaw, 1.+cmd.roll,
                          cmd.jump, cmd.boost, 0.)
     return apply

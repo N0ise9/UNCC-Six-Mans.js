@@ -37,6 +37,8 @@ from academy_pancake import PancakeAim
 from academy_air_control_aim import AirControlAim
 from academy_redirect_aim import RedirectAim
 from academy_flight_aim import FLIGHTS, FlightAim
+from academy_board_aim import SKILLS as BOARDS, BoardAim
+from academy_save_aim import SKILLS as SAVES, SaveAim
 from academy_pinch_aim import SKILLS as PINCHES, PinchAim
 from academy_strikers import FINISHERS, Strikers, plan_finishes
 from academy_inference import Accelerator
@@ -137,6 +139,8 @@ class Player(nn.Module):
         self.air_control_aim = AirControlAim()
         self.redirect_aim = RedirectAim()
         self.flight_aim = FlightAim()
+        self.board_aim = BoardAim()
+        self.wall_save_aim = SaveAim()
         self.pinch = PinchAim()
         self.trick_aim = TrickAim()
         self.musty_aim = MustyAim()
@@ -184,6 +188,7 @@ def _upgrade(weights):
                          ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
                          ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim),
                          ("pressure.", PressureAim), ("flight_aim.", FlightAim),
+                         ("board_aim.", BoardAim), ("wall_save_aim.", SaveAim),
                          ("pinch.", PinchAim), ("trick_aim.", TrickAim), ("carry_aim.", CarryAim),
                          ("musty_aim.", MustyAim), ("reset_aim.", ResetAim), ("pass_aim.", PassAim),
                          ("redirect_aim.", RedirectAim),
@@ -1138,6 +1143,10 @@ class Mechanics:
             getattr(self.model, OUTLET_MODELS[self.key]).fit(demos, self.skill, stage)
         if self.key in PRESSURE and steps:
             self.model.pressure.fit(self.key, demos, self.skill, stage)
+        if self.key in BOARDS and steps:
+            self.model.board_aim.fit(self.key, demos, self.skill, stage)
+        if self.key in SAVES and steps:
+            self.model.wall_save_aim.fit(self.key, demos, self.skill, stage)
         if self.key in FLIGHTS and steps:
             self.model.flight_aim.fit(self.key, demos, self.skill, stage)
         if self.key in PINCHES and steps:

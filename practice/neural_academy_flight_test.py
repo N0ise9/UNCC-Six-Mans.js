@@ -76,6 +76,44 @@ class FlightTests(TestCase):
         for k, buf in saved.flight_aim.state_dict().items():
             self.assertTrue(torch.equal(buf, learner.flight_aim.state_dict()[k]))
 
+    def test_wall_shots_replan_for_visible_challengers_before_the_strike(self):
+        key = "wall_shot"
+        model = untrained()
+        model.flight_aim.fit(key, self.demos[key], curriculum(key), FINAL)
+        fields = [a for _, a in starts(key, 1, 2026122651, 54)]
+        args = [fields[i] for i in (11, 35)]
+        # Only the forecast changes. Both assessments play against the
+        # same defenders, and the instructor is unavailable throughout.
+        with patch("academy_flight.demonstrate", side_effect=AssertionError("Used instructor")):
+            with patch("academy_flight._open_lane", return_value=True):
+                empty = episodes_batch(args, Decisions(model, args), diagnose=True)
+            rows = episodes_batch(args, Decisions(model, args), diagnose=True)
+        self.assertEqual(measures(curriculum(key), FINAL, rows)[0]["passed"], len(args))
+        for old, new in zip(empty, rows, strict=True):
+            self.assertFalse(old["success"])
+            self.assertIn("Another car touched the shot", [reason for _, reason in old["checks"].values()])
+            first = np.flatnonzero(new["states"][:, 8])[0]
+            self.assertFalse(np.array_equal(old["actions"][:first], new["actions"][:first]))
+            self.assertTrue(new["actions"][:first, 5].any())
+            self.assertGreater(len(new["states"]), first+10)
+
+    def test_covered_bounce_can_use_a_diagonal_dodge_before_impact(self):
+        key = "wall_shot"
+        model = untrained()
+        model.flight_aim.fit(key, self.demos[key], curriculum(key), FINAL)
+        fields = [a for _, a in starts(key, 1, 2026122667, 108)]
+        args = [fields[i] for i in (3, 55, 61)]
+        with patch("academy_flight.demonstrate", side_effect=AssertionError("Used instructor")):
+            rows = episodes_batch(args, Decisions(model, args))
+        self.assertEqual(measures(curriculum(key), FINAL, rows)[0]["passed"], len(args))
+        for row in rows:
+            hit, = np.flatnonzero(row["states"][:, 8])
+            takeoff, dodge = np.flatnonzero(row["actions"][:hit, 5])
+            self.assertGreater(dodge, takeoff+1)
+            self.assertFalse(row["states"][dodge, 35])
+            self.assertEqual(row["actions"][dodge, 2], 0.)
+            self.assertEqual(abs(row["actions"][dodge, 3]-1.), 1.)
+
     def test_long_wall_crosses_beat_the_covering_defender_in_live_physics(self):
         key = "wall_shot"
         skill = curriculum(key)

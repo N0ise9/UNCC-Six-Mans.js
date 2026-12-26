@@ -42,9 +42,11 @@ def instructor(states, aim=65., *, precision=False):
         throttle = ((desired - forward) / 145).clamp(-1, 1)
         throttle = torch.where((distance < 1.3) & (forward.abs() < 35), 0., throttle)
         steer = (angle * 5 - spin * .22 - lateral / 900).clamp(-1, 1)
-        escape = _open_turn(x, distance, TURN_CLEARANCE)
-        throttle = torch.where(escape, 1., throttle)
-        steer = torch.where(escape, 0., steer)
+    # A target inside the turning circle can trap the reference at any
+    # level. Make space for a second approach even before fine braking.
+    escape = _open_turn(x, distance, TURN_CLEARANCE)
+    throttle = torch.where(escape, 1., throttle)
+    steer = torch.where(escape, 0., steer)
     return torch.stack((throttle, steer), dim=-1)
 
 

@@ -184,24 +184,24 @@ def demonstration(name, frame0, rng, *, variant=0):
         # Tilt slightly before the low backward dodge, counterpitch on
         # partial wheel contact and lift on boost with the reset intact.
         lean = rng.choice((-1, 1))
-        # An immediate jump at high entry speed carries the car past
-        # the narrow partial-wheel landing. Brake on fast entries, then
-        # let the suspension settle before starting the jump sequence.
+        # Let the suspension settle for at least two decisions. At 15 Hz
+        # a full brake sheds about 230 uu/s, a coast about 34. Ease back
+        # into the throttle after braking to avoid drifting sideways on
+        # the climb. Retries change entry speed, preserving the low dodge.
         speed = hypot(*frame0.me.vel[:2])
-        lead = []
-        if speed > 365:
-            brake = speed > 535
-            if brake:
-                lead.append(Controls(throttle=-1.))
-            coast = max(1, round((speed-575)/35)) if brake else max(2, round((speed-355)/35))
-            # Adjust the entry speed instead of moving the flip into
-            # the air or delaying it until after touchdown.
-            coast += (0, 1, -1)[variant]
-            lead += [Controls()] * max(1 if brake else 2, coast)
-            shift = 0
-        jump = [Controls(jump=i in (0, 16+shift), roll=lean if i-shift in (14, 15) else 0,
-                         pitch=-1 if i == 0 or i-shift in (17, 18) else int(i-shift in (15, 16, 19, 20)),
-                         boost=i > 16+shift) for i in range(55)]
+        goal = (346., 356., 336.)[variant]
+        brake = speed > 535.
+        lead = [Controls(throttle=-1. if brake else 0.)]
+        speed -= 230. if brake else 33.
+        coast = min(4, max(int(speed >= goal), round((speed-goal)/34.)))
+        if coast:
+            lead += [Controls()] * coast
+            speed -= 34.*coast
+        if coast < 4 and (not coast or speed < goal-4.):
+            lead.append(Controls(throttle=max(.02, min(1., (goal-speed)/84.))))
+        jump = [Controls(jump=i in (0, 16), roll=lean if i in (14, 15) else 0,
+                         pitch=-1 if i in (0, 17, 18) else int(i in (15, 16, 19, 20)),
+                         boost=i > 16) for i in range(55)]
         return lead + jump
     if name in ("lix_jump", "shuffle"):
         wall = frame0.me.direction * (1 if frame0.me.pos[0] > 0 else -1)

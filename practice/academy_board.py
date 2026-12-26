@@ -75,8 +75,8 @@ def _preview(frame, approach, wall, entry, tilt, delay, dive):
     return d*(end.pos.x-ball.pos.x)/130., (ball.pos.z+100-end.pos.z)/130., path, False
 
 
-def read(frame, variant):
-    """Vary the powered approach and dive using the predicted impact error."""
+def crossing(frame):
+    """Estimate approach heading, rebound time and the entry angles from the visible ball."""
     car, d = frame.me, frame.me.direction
     approach = atan2(car.vel[1], frame.velocity[0] + frame.ball[0]-car.pos[0])
     wall = (5025.-d*frame.ball[1])/abs(frame.velocity[1])
@@ -84,12 +84,24 @@ def read(frame, variant):
     estimate = t*t*500.
     lead = frame.ball[0]-car.pos[0]+(frame.velocity[0]-car.vel[0])*t
     lift = frame.ball[2]-car.pos[2]+(frame.velocity[2]-car.vel[2])*t+100.+.15*(650*wall-frame.velocity[2])
+    return approach, wall, d*pi/2 - d*lead/estimate, lift/estimate
+
+
+class Flight(list):
+    """Label the proposed flight for fitting only after a verified goal."""
+    def __init__(self, controls, aim):
+        super().__init__(controls)
+        self.aim = aim
+
+
+def read(frame, variant):
+    """Vary the powered approach and dive using the predicted impact error."""
+    approach, wall, heading, elevation = crossing(frame)
     best = float("inf")
     choices = ((0, .04), (2, -.08), (0, .18), (3, .08))
     start = variant % len(choices)
     for delay, dive in choices[start:]+choices[:start]:
-        entry = d*pi/2 - d*lead/estimate
-        tilt = lift/estimate
+        entry, tilt = heading, elevation
         for _ in range(12):
             x, z, path, score = _preview(frame, approach, wall, entry, tilt, delay, dive)
             cost = abs(x) + (0. if score else 5.+abs(z))
@@ -113,5 +125,5 @@ def read(frame, variant):
             return _pilot(rot, m.angular, heading, tilt if now.time < wall+dive else -.72,
                           now.time >= delay/15)
 
-        return [pursue]*35
-    return result + [Controls()]*(35-len(result))
+        return Flight([pursue]*35, aim)
+    return Flight(result + [Controls()]*(35-len(result)), aim)

@@ -17,6 +17,8 @@ from academy_rebound_aim import plan_returns
 from academy_outlet_aim import plan_outlets
 from academy_outlet import OUTLETS
 from academy_flight_aim import FLIGHTS, plan_flights
+from academy_board_aim import SKILLS as BOARDS, plan_boards
+from academy_save_aim import SKILLS as SAVES, plan_saves
 from academy_pressure_aim import PRESSURE, plan_pressure
 from academy_trick_aim import TRICKS, MUSTYS, plan_mustys, plan_resets, plan_tricks
 from academy_carry_aim import CARRIES, plan_carries
@@ -34,6 +36,7 @@ from academy_steering import analog_axes
 
 
 PLANNERS = ((OUTLETS, plan_outlets), (PRESSURE, plan_pressure), (FLIGHTS, plan_flights),
+            (BOARDS, plan_boards), (SAVES, plan_saves),
             (TRICKS, plan_tricks), (MUSTYS, plan_mustys), (CARRIES, plan_carries), (PINCHES, plan_pinches),
             (("chain_reset",), plan_resets), (("pass_play",), plan_passes),
             (("redirect",), plan_redirects),

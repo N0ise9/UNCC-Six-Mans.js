@@ -27,20 +27,25 @@ def _scored(arena, car, d):
     return (arena.blue_score if d > 0 else arena.orange_score) > base
 
 
-def _wall_preview(frame, trim, jump, hold, lift):
+def _wall_preview(frame, trim, jump, hold, lift, steer=0., delay=0, dodge=None):
     """Jump off the wall, turn in, then adjust pitch to the crossing ball."""
     arena, car = _reset(frame)
     d = frame.me.direction
     side = 1 if frame.me.pos[0] > 0 else -1
     trim = float(np.float32(1.+trim))-1.
+    yaw = float(np.float32(1.-side*d*lift))-1.
+    steer = float(np.float32(1.+side*d*steer))-1.
     path = Flight(trim, jump, hold)
     turned = False
     for i in range(18):
         before = car.get_state()
         pitch = 1. if jump <= i <= jump+1 else trim if jump+2 <= i <= jump+4 else 0.
         # Banked against the wall, yaw changes the vertical contact point.
-        cmd = Controls(1., boost=True, jump=jump <= i < jump+hold, pitch=pitch,
-                       yaw=-side*d*lift if jump <= i < jump+4 else 0.)
+        cmd = Controls(1., steer=steer if i < jump else 0., boost=i >= delay,
+                       jump=jump <= i < jump+hold, pitch=pitch,
+                       yaw=yaw if jump <= i < jump+4 else 0.)
+        if i == dodge and i > jump+hold:
+            cmd = replace(cmd, jump=True, pitch=-1., yaw=side*d)
         path.append(cmd)
         car.set_controls(_inputs(cmd))
         arena.step(8)
@@ -57,6 +62,48 @@ def _wall_preview(frame, trim, jump, hold, lift):
     return (180. if side*(end.pos.x-ball.pos.x) > 0 else -180.), False, path
 
 
+def _open_lane(frame, path):
+    """Stress-test a scoring line against a possible immediate challenge.
+
+    Use only observed cars and ball. The defenders in the real arena choose
+    their own actions and can still stop a forecast that looked clear.
+    """
+    import RocketSim as rs
+    from arena import Frame
+    from controller import Controller
+    from simulation import _observe
+
+    rivals = [c for c in frame.others if c.team != frame.me.team and c.grounded and not c.demolished]
+    if not rivals:
+        return True
+    arena, striker = _reset(frame)
+    defence = []
+    for rival in rivals:
+        car = arena.add_car(rival.team)
+        car.set_state(rs.CarState(pos=rs.Vec(*rival.pos), vel=rs.Vec(*rival.vel),
+                                  rot_mat=rs.Angle(yaw=rival.yaw).as_rot_mat(), boost=rival.boost,
+                                  is_on_ground=True, wheels_with_contact=(True,)*4))
+        defence.append((car, Controller()))
+    blue = frame.me.team == 0
+    start = arena.blue_score if blue else arena.orange_score
+    for tick in range(len(path)+45):
+        if tick < len(path):
+            striker.set_controls(_inputs(path[tick]))
+        elif tick == len(path):
+            arena.remove_car(striker)
+        ball = arena.ball.get_state()
+        for car, driver in defence:
+            scene = Frame(tick/15, _observe(car, car.get_state()), (),
+                          ball.pos.as_tuple(), ball.vel.as_tuple())
+            car.set_controls(_inputs(driver.drive(scene, "challenge")))
+        arena.step(8)
+        if any(car.get_state().ball_hit_info.is_valid for car, _ in defence):
+            return False
+        if (arena.blue_score if blue else arena.orange_score) > start:
+            return True
+    return False
+
+
 def _wall(frame, turn, launch, hold):
     """Vary release and launch independently where a pitch change cannot reach."""
     jumps = sorted(range(5), key=lambda i: abs(i-launch))
@@ -66,19 +113,32 @@ def _wall(frame, turn, launch, hold):
     gap = abs(frame.ball[1]-frame.me.pos[1])
     holds = (2, 1) if hold >= 1.5 or gap > 920. else (1, 2)
     best = float("inf")
-    # Start with a square strike. Test smaller vertical adjustments
-    # before the extreme ones that change the bounce point dramatically.
-    for lift, tick in product((0., -.3, .3, -.5, .5, .75, -.75), jumps):
+    blocked = 0
+    # A defender can meet a well-aimed bounce. Shift the takeoff height,
+    # contact point or boost onset to send the ball past that interception.
+    adjustments = ((0., 0., 0), (0., -.3, 0), (0., .3, 0), (-.125, 0., 1),
+                   (.375, -.15, 0), (.25, 0., 0), (-.25, 0., 0), (.0625, .3, 0),
+                   (-.125, .15, 1), (.375, -.5, 0), (-.125, .5, 0), (.125, -.5, 0),
+                   (.25, .5, 0), (0., -.5, 0), (0., .5, 0), (0., .75, 0),
+                   (0., -.75, 0), (.375, 0., 0), (-.375, 0., 0))
+    for (steer, lift, delay), tick in product(adjustments, jumps):
         for length in holds:
             lo, hi = -.95, 1.
             trim = max(-.8, min(.8, turn))
             for i in range(10):
-                error, valid, path = _wall_preview(frame, trim, tick, length, lift)
+                error, valid, path = _wall_preview(frame, trim, tick, length, lift, steer, delay)
                 cost = abs(error) + (0. if valid else 100.)
                 if cost < best:
                     best, choice = cost, path
-                    if best < .7:
-                        return choice
+                if valid and abs(error) < 1.45:
+                    if _open_lane(frame, path):
+                        return path
+                    # Vary the contact point or jump timing before retrying
+                    # this lane. Keep a legal fallback if every line is risky.
+                    blocked += 1
+                    if blocked >= 20:
+                        return _shift_contact(frame, choice)
+                    break
                 if error > 0:
                     lo = trim
                 else:
@@ -86,9 +146,37 @@ def _wall(frame, turn, launch, hold):
                 if abs(error) > 7 and i > 1:
                     break
                 trim = (lo+hi)*.5
-            if best < 1.45:
-                return choice
-    return choice
+    return _shift_contact(frame, choice) if blocked else choice
+
+
+def _shift_contact(frame, fallback):
+    # The same takeoff can send a ball through different parts of the
+    # defender's reach. Sample combined inputs only on a contested route.
+    _, tick, hold = fallback.aim
+    checked = 0
+    for j in range(48):
+        lift = ((j*.61803399) % 1. - .5)*1.6
+        steer = ((j*.41421356) % 1. - .5)*.9
+        trim = ((j*.75487767) % 1. - .5)*1.9
+        error, valid, path = _wall_preview(frame, trim, tick, hold, lift, steer, (j//2) % 3)
+        if valid and abs(error) < 1.85:
+            if _open_lane(frame, path):
+                return path
+            checked += 1
+            if checked == 10:
+                break
+    # If the bounce is still being covered, add a diagonal dodge near
+    # the forecast impact. Release jump for a full decision first. Search
+    # a narrow window around that impact, never the actual future touch.
+    for j in range(96):
+        dodge = max(tick+2, len(fallback)-1 + (0, 1, -1)[j % 3])
+        trim = ((j*.4142135623) % 1. - .5)*1.94
+        steer = ((j*.61803399) % 1. - .5)*.8
+        lift = ((j*.75487767) % 1. - .5)*1.85
+        error, valid, path = _wall_preview(frame, trim, tick, 1, lift, steer, (j//3) % 4, dodge)
+        if valid and dodge < len(path) and abs(error) < 1.8 and _open_lane(frame, path):
+            return path
+    return fallback
 
 
 def _preview(frame, skill, turn, tilt, bank):

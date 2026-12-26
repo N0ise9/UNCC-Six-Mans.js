@@ -56,6 +56,20 @@ class FreestyleTests(TestCase):
                     self.assertGreaterEqual(sum(self.run_trick("hel_jump", slot, seed, level=level)
                                                 for seed in range(5)), 4)
 
+    def test_hel_jump_settles_before_takeoff_and_keeps_the_reset_with_low_drift(self):
+        from academy_audit import starts
+        from academy_episode import episode
+        for level, indices in ((2, (1, 4, 7)), (6, (4, 5, 8)), (7, (1, 3, 4, 7))):
+            cases = [args for _, args in starts("hel_jump", level, 2026122650, 9)]
+            for index in indices:
+                with self.subTest(level=level, case=index):
+                    row = episode(*cases[index])
+                    jumps = [i for i, action in enumerate(row["actions"]) if action[5]]
+                    self.assertGreaterEqual(jumps[0], 2)
+                    self.assertEqual(jumps, [jumps[0], jumps[0]+16])
+                    self.assertTrue(row["success"])
+                    self.assertLessEqual(row["error"], 2.)
+
     def test_partial_progress_is_bounded_and_never_completes_the_trick(self):
         forward = Controls(throttle=1)
         tilt = Controls(throttle=1, pitch=1)

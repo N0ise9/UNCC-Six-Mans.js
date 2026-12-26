@@ -265,6 +265,15 @@ class DrivingTests(unittest.TestCase):
         np.testing.assert_allclose(reward.components["stability"], [.1, .05, 0])
         self.assertLessEqual(reward.total[2], .03751)
 
+    def test_reference_escapes_a_tight_turn_before_the_precision_lesson(self):
+        # The fourth car used to orbit more than 300 units from the mark
+        # for the entire 12-second timeout. A valid hold must finish the run.
+        options = academy.course(2612265224, 9, 6, variant=0, native_brake=True)
+        reference = options["benchmark"][0]
+        self.assertEqual(reference["passed"], 9)
+        self.assertLess(reference["durations"][3], 12.)
+        self.assertLessEqual(reference["errors"][3], DRIVING[5].radius)
+
     def test_turn_escape_and_pedal_calibration_are_learned_and_saved(self):
         states = torch.tensor([[25., 300., 610., 0., 2.2], [25., -300., 610., 0., -2.2],
                                [1.65, 0., 0., 0., 0.], [1.65, 0., 32., 0., 0.],

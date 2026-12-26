@@ -395,7 +395,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         # wheel impulse on the curved ramp. Keep the first wall observation at
         # sensor precision until the route is planned. Replay and training
         # rows always retain the usual float32 shape and values.
-        planning = skill == "wall" and tick == 0 and not teacher
+        planning = tick == 0 and not teacher and skill in ("wall", "squishy_save", "backboard_clear")
         for row, slot in enumerate(slots):
             memory = histories[row]
             observed = memory.observe(before[slot], controls[slot], dtype=np.float64 if planning else np.float32)
@@ -409,7 +409,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             choice = [_proposal_labels(c) for c in proposals]
             actions[tick] = _choices(choice, len(slots))
         else:
-            # Wall Play controls one car. At tick zero its lookback is itself.
+            # These lessons control one car. At tick zero its lookback is itself.
             observation = np.tile(observed, (1, 2)) if planning else states[tick]
             actions[tick] = yield observation
         controls[1::2] = opponents(before[1::2], tick == 0)
@@ -506,6 +506,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
                 **({"redirectAim": teacher.plan.aim}
                    if teacher and skill == "redirect" and hasattr(teacher.plan, "aim") else {}),
                 **({"flightAim": teacher.plan.aim} if teacher and skill in academy_flight.FLIGHTS else {}),
+                **({"boardAim": teacher.plan.aim} if teacher and skill == "backboard"
+                   and hasattr(teacher.plan, "aim") else {}),
                 **({"trick": teacher.plan.params} if teacher and skill in academy_trick.TRICKS else {}),
                 **({"musty": teacher.plan.params} if teacher and skill in academy_musty.MUSTYS else {}),
                 **({"chain": teacher.plan.params} if teacher and skill == "chain_reset" else {}),
