@@ -13,8 +13,34 @@ class Recording:
         self.data = np.empty((136, 3 + 2*size*10 + 8), dtype=np.float32)
         self.count = 0
         self.shot = None
+        self.air_bump = None
         self.pass_failure = ""
         self.receiver_slot = None
+
+    def observe_air_bump(self, task, frame):
+        """Attach only instructor-independent events confirmed by the live drill."""
+        carry = getattr(task, "carry", None)
+        if carry is None:
+            return
+        if self.air_bump is None:
+            self.air_bump = dict(keeperSlot=task.rival, touches=[])
+        events = self.air_bump
+        # add() already stored the interval's ending pose. A contact that
+        # spans multiple decisions is only one touch in the drill.
+        if frame.touched and carry.count > len(events["touches"]):
+            events["touches"].append(self.count-1)
+        if carry.released:
+            events.setdefault("release", self.count-1)
+        else:
+            # A later controlled touch can start another carry phase.
+            events.pop("release", None)
+        if task.other is not None and "bump" not in events:
+            events["bump"] = self.count-1
+        if carry.failure:
+            events["failure"] = carry.failure
+        # A live goal can stop physics before all eight ticks have elapsed.
+        events["seconds"] = frame.time
+        events["scored"] = bool(frame.scores[frame.me.team])
 
     def finish_shot(self, flight, reason, kind=None):
         # The isolated physics check continues past the last decision.

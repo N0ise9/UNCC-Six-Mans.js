@@ -28,6 +28,7 @@ from academy_rebound_aim import ReboundAim, plan_returns
 from academy_outlet_aim import MODELS as OUTLET_MODELS, OutletAim
 from academy_pressure_aim import PRESSURE, PressureAim
 from academy_trick_aim import TRICKS, MUSTYS, TrickAim, MustyAim, ResetAim
+from academy_bump_aim import BumpAim
 from academy_carry_aim import CARRIES, CarryAim
 from academy_passing import PassAim
 from academy_ceiling_aim import CeilingAim
@@ -146,6 +147,7 @@ class Player(nn.Module):
         self.musty_aim = MustyAim()
         self.reset_aim = ResetAim()
         self.carry_aim = CarryAim()
+        self.bump_aim = BumpAim()
         self.direction_aim = Shooting("direction")
         self.placement_aim = Shooting("placement")
         self.catch = Catch()
@@ -188,7 +190,7 @@ def _upgrade(weights):
                          ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
                          ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim),
                          ("pressure.", PressureAim), ("flight_aim.", FlightAim),
-                         ("board_aim.", BoardAim), ("wall_save_aim.", SaveAim),
+                         ("bump_aim.", BumpAim), ("board_aim.", BoardAim), ("wall_save_aim.", SaveAim),
                          ("pinch.", PinchAim), ("trick_aim.", TrickAim), ("carry_aim.", CarryAim),
                          ("musty_aim.", MustyAim), ("reset_aim.", ResetAim), ("pass_aim.", PassAim),
                          ("redirect_aim.", RedirectAim),
@@ -615,6 +617,8 @@ def _clips(batch, trials, recordings, practice):
     for rank, i, clip in selected.values():
         if recordings[i].shot is not None:
             clip["shot"] = recordings[i].shot
+        if recordings[i].air_bump is not None:
+            clip["airBump"] = recordings[i].air_bump
         if recordings[i].pass_failure:
             clip["passFailure"] = recordings[i].pass_failure
         if recordings[i].receiver_slot is not None:
@@ -959,6 +963,16 @@ class Mechanics:
         if key in COURSE_REVISIONS:
             field, version = COURSE_REVISIONS[key]
             self.report[field] = version
+        if key == "air_bump":
+            self.report["airBumpCourse"] = 2
+            revised = self.path.parent / "course-2" / "training.pt"
+            if revised.exists():
+                self.path = revised
+            elif any(revised.parent.glob("*.pt")):
+                raise RuntimeError("Missing revised air bump checkpoint")
+            elif self.path.exists():
+                self._resume_bump(revised)
+                return
         if self.path.exists():
             self.restore(self.path)
         elif any(self.path.parent.glob("level-*.pt")):
@@ -967,6 +981,24 @@ class Mechanics:
             if last_exam:
                 self.report["lastExam"] = last_exam
             self.checkpoint()
+
+    def _resume_bump(self, revised):
+        """Re-earn all levels of the changed drill, only on unfinished legacy runs."""
+        fresh = self.report
+        self.restore(self.path)
+        if "airBumpCourse" in self.report or len(self.stage["cleared"]) == len(self.skill.levels):
+            return
+        if self.path.with_name(f"level-{len(self.skill.levels)}.pt").exists():
+            raise RuntimeError("Cannot replace a certified air bump course")
+        # Keep the restored weights, optimizer, generation and earlier skills.
+        # Quarantine the old level files in place. Until the atomic checkpoint
+        # succeeds, a restart can safely repeat this from the untouched original.
+        self.path = revised
+        self.path.parent.mkdir(exist_ok=True)
+        self.memory = PracticeMemory()
+        self.report = dict(fresh, generation=self.generation)
+        self.stage = self.report["curriculum"]
+        self.checkpoint()
 
     def evaluate(self, actor, seed, count, *, level=None, variant=None):
         stage = self.stage
@@ -1157,6 +1189,8 @@ class Mechanics:
             self.model.musty_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "chain_reset" and steps:
             self.model.reset_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "air_bump" and steps:
+            self.model.bump_aim.fit(demos, self.skill, stage)
         if self.key in CARRIES and steps:
             self.model.carry_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "pass_play" and steps:

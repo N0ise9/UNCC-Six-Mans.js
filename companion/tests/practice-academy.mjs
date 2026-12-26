@@ -610,6 +610,31 @@ test("Academy keeps two bounded mechanics replays with their actual actor genera
   assert.deepEqual(read().academy.trace, trace);
 });
 
+test("air bump clips validate carrier contacts, keeper identity and live elapsed time", t => {
+  const { save, read } = setup(t);
+  const { report, pass } = replayFixture(2, 8);
+  const suite = roadmap(1 + watchSkills.indexOf("air_bump"));
+  const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+  const run = { ...pass, skill: suite.active };
+  run.frames.forEach((row, i) => { row[1][8] = Number(i === 1 || i === 4); });
+  const events = { keeperSlot: 3, touches: [1, 4], release: 5, bump: 6, seconds: 52/120, scored: true };
+  save({ ...base, replays: [{ ...run, airBump: { ...events, seed: 123, failure: "Ignore" } }] });
+  assert.deepEqual(read().academy.replays, [{ ...run, airBump: events }]);
+  for (const invalid of [{ keeperSlot: 2 }, { keeperSlot: 5 }, { touches: [1, 2] },
+    { touches: [4, 1] }, { touches: [1, 1] }, { touches: [1] }, { bump: 4 }, { bump: 8 },
+    { bump: undefined }, { scored: false }]) {
+    save({ ...base, replays: [{ ...run, airBump: { ...events, ...invalid } }] });
+    assert.deepEqual(read().academy.replays, [run]);
+  }
+  const miss = { ...run, success: false, passed: false, failed: ["completion"] };
+  const partial = { keeperSlot: 1, touches: [1], scored: false };
+  for (const failure of ["The ball got away", "<html>", "a".repeat(181)]) {
+    save({ ...base, replays: [{ ...miss, airBump: { ...partial, seconds: .03, failure } }] });
+    const airBump = failure === "The ball got away" ? { ...partial, failure } : partial;
+    assert.deepEqual(read().academy.replays, [{ ...miss, airBump }]);
+  }
+});
+
 test("only failed pass attempts expose their short simulator reason", t => {
   const { save, read } = setup(t);
   const { report, pass, miss } = replayFixture(2);

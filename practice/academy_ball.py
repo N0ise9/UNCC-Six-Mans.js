@@ -100,6 +100,7 @@ class Strike:
 
     def __init__(self, skill):
         self.live = skill in LIVE_GOALS
+        self.carry = skill == "air_bump"
         self.min_speed = 600 if skill in SHOOTING else 350
         # A chip already has momentum. Require a real horizontal redirect
         # as well as the drill's separate pop, chase and total velocity change.
@@ -115,7 +116,12 @@ class Strike:
         if not after.touched or not (self.live or final):
             return
         if self.hit is not None:
-            self.failure = "An extra touch changed the original shot"
+            # Air dribble bumps require repeated controlled contacts. The
+            # live task rejects loss of control and any post-bump touch.
+            if not self.carry:
+                self.failure = "An extra touch changed the original shot"
+            elif self.hit.me.id != after.me.id or self.hit.me.team != after.me.team:
+                self.failure = "The original driver lost possession"
             return
         self.hit = after
         if self.failure:

@@ -10,6 +10,7 @@ import numpy as np
 import torch
 
 import academy_mechanics as training
+from academy_audit import starts
 from academy_episode import episode, episodes_batch
 from academy_model import Driver
 from academy_replay import Recording, failures, frames
@@ -18,6 +19,37 @@ from simulation import Simulation
 
 
 class ReplayTests(unittest.TestCase):
+    def test_ground_rush_does_not_invent_carry_or_keeper_clearance(self):
+        recording = Recording(2)
+        args = ("air_bump", 2, 77913, .5)
+        result, = episodes_batch([args], lambda *_: [[2., 1., 1., 1., 1., 0., 1., 0.]],
+                                 recordings={0: recording})
+        self.assertFalse(result["success"])
+        self.assertEqual(recording.air_bump["touches"], [])
+        self.assertNotIn("bump", recording.air_bump)
+        self.assertEqual(recording.air_bump["seconds"], result["seconds"])
+        self.assertEqual(len(recording.finished()), len(result["actions"])+1)
+
+    def test_air_bump_replay_marks_verified_carry_and_keeper_only(self):
+        group, args = next(iter(starts("air_bump", 1, 906841, 9)))
+        inputs = iter(episode(*args)["actions"])
+        rec = Recording(args[1])
+        trial, = episodes_batch([args], lambda *_: [next(inputs)], recordings={0: rec})
+        self.assertTrue(trial["success"])
+        guide = training.Instruction(1, 50., 1, capture=(args[2] >> training.CASE_BITS, 0))
+        training._clips([(group, args)], [trial], {0: rec}, guide)
+        clip = trial["_replay"][1]
+        events, poses = clip["airBump"], frames(clip["frames"])
+        self.assertTrue(events["scored"])
+        self.assertEqual(events["seconds"], trial["seconds"])
+        self.assertGreaterEqual(len(events["touches"]), 2)
+        self.assertTrue(all(poses[i][1][8] for i in events["touches"]))
+        self.assertLess(events["touches"][-1], events["release"])
+        self.assertLess(events["release"], events["bump"])
+        self.assertLess(events["bump"], len(poses)-1)
+        self.assertGreater(poses[-1][0][1], 5120)
+        self.assertNotIn("shot", clip)
+
     def test_original_steps_include_terminal_contact_without_affecting_history(self):
         args = ("car_control", 2, 42, 0.)
         reference = episode(*args)

@@ -298,6 +298,27 @@ def _dish_preview(frame, path, limit):
     return None
 
 
+def _dish_aim(frame, path, jump, dodge, limit):
+    # A fast pass can have a clean window narrower than the 1/40 pitch
+    # grid. Refine scoring lines within about ten degrees separately:
+    # the closest coarse shot may be at the edge of the striking corner.
+    error = _dish_preview(frame, path, max(limit, .17))
+    if error is None:
+        return None, path
+    if .034 <= error < .17:
+        pitch = path[jump+1].pitch
+        for offset in (2, -2, 1, -1, 3, -3):
+            candidate = path.copy()
+            trim = Controls(1., pitch=pitch+offset/160)
+            candidate[jump+1:dodge-1] = [trim] * (dodge-jump-2)
+            refined = _dish_preview(frame, candidate, min(limit, error))
+            if refined is not None:
+                error, path = refined, candidate
+                if error < .034:
+                    break
+    return error, path
+
+
 def dish(frame, variant):
     """Predict the crossing, then aim the jump off the back wall and the dodge independently."""
     m, d = frame.me, frame.me.direction
@@ -317,8 +338,8 @@ def dish(frame, variant):
                                      pitch=-1. if i == dodge else k/40 if jump < i < dodge-1 else 0.,
                                      yaw=side*d*corner if i == dodge else 0.)
                             for i in range(dodge+6)]
-                    error = _dish_preview(frame, path, limit)
-                    if error is not None:
+                    error, path = _dish_aim(frame, path, jump, dodge, limit)
+                    if error is not None and error < limit:
                         best, limit = path + [Controls(1.)]*17, error
                         if error < .034:
                             return best

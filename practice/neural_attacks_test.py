@@ -15,6 +15,14 @@ class AttackTests(unittest.TestCase):
             self.assertEqual(result["passed"], 9)
             self.assertLessEqual(result["worst"], 2.)
 
+    def test_dish_refines_off_target_goals_on_fast_crosses(self):
+        from academy_audit import probe
+        # Four of these nine starts scored but missed the two-degree
+        # aim window when pitch was restricted to the coarse search.
+        result = probe("doomsee", 7, 2026122807, 9, candidates=1)
+        self.assertEqual(result["passed"], 9)
+        self.assertLessEqual(result["worst"], 2.)
+
     def run_play(self, sim, slot, name, change=None, *, seed=1, level=0.):
         sim.fresh_cars()
         n = len(sim._cars)

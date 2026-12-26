@@ -245,7 +245,8 @@ details[open] .topic:before{transform:rotate(90deg)}
 #clipPace{border-top:1px solid var(--line);padding-top:10px}
 #clipPace .row{min-height:32px;gap:6px 12px}
 #clipPace small{font-size:12px}
-#clipContact,#clipRelease{font-size:12px;min-height:30px;padding:4px 9px}
+#clipContact,#clipRelease,#clipBumpEvents button{font-size:12px;min-height:30px;padding:4px 9px}
+#clipBumpEvents button[aria-current=step]{color:var(--mint);border-color:var(--mint)}
 #clipPlot{position:relative;height:82px;margin:9px 2px 3px 40px;background:#0b1926}
 #clipPlot small{position:absolute;right:calc(100% + 7px);white-space:nowrap;font-variant-numeric:tabular-nums}
 #clipPlot small:first-child{top:-6px}
@@ -988,6 +989,7 @@ footer{margin:20px 3px;max-width:1030px}
               <div class="inline">
                 <button id="clipContact" hidden></button>
                 <button id="clipRelease" hidden></button>
+                <span class="inline" id="clipBumpEvents" hidden></span>
               </div>
             </div>
             <div id="clipPlot">
@@ -3074,8 +3076,9 @@ footer{margin:20px 3px;max-width:1030px}
     const slide=run.skill==='powerslide'&&!side;
     $('clipDirections').hidden=!slide;
     const points=frames.flatMap(f=>[f[0],f[1]]);
-    const receiver=passLine?.receiver;
-    if(receiver)for(const row of frames)if(!row[receiver][9])points.push(row[receiver]);
+    const receiver=passLine?.receiver,keeper=run.airBump?run.airBump.keeperSlot+1:null;
+    const tracked=receiver??keeper;
+    if(tracked)for(const row of frames)if(!row[tracked][9])points.push(row[tracked]);
     const wall=target==='bank'?(frames[0][0][0]>0?4096:-4096):0;
     if(wall)points.push([wall,frames[0][0][1],0]);
     // Include the defended or attacking goal and all ball samples, even on
@@ -3204,13 +3207,14 @@ footer{margin:20px 3px;max-width:1030px}
       }
       const factor=Math.max(wide?.49:.66,Math.min(1.4,scale*4.4))*(main?1.15:.94);
       if(p[8])dot(ctx,u,v,22*factor,null,tint,2);
-      if(k===receiver){
+      if(k===receiver||k===keeper){
         const r=18*factor;
-        dot(ctx,u,v,r,null,blue,2);
+        const label=k===keeper?'Keeper':'Receiver';
+        dot(ctx,u,v,r,null,tint,2);
         ctx.save();ctx.font='600 17px Segoe UI, sans-serif';ctx.textAlign='center';
         const left=Math.max(48,Math.min(592,u)),top=v>r+25?v-r-7:v+r+19;
-        ctx.lineWidth=4;ctx.strokeStyle='#09131e';ctx.strokeText('Receiver',left,top);
-        ctx.fillStyle=blue;ctx.fillText('Receiver',left,top);ctx.restore();
+        ctx.lineWidth=4;ctx.strokeStyle='#09131e';ctx.strokeText(label,left,top);
+        ctx.fillStyle=tint;ctx.fillText(label,left,top);ctx.restore();
       }
       ctx.save();ctx.translate(u,v);ctx.scale(factor,factor);
       if(side){
@@ -3299,6 +3303,7 @@ footer{margin:20px 3px;max-width:1030px}
   function practicePlayer(){
     const play=$('clipPlay'),seek=$('clipSeek'),speed=$('clipSpeed'),loop=$('clipLoop'),latest=$('clipLatest');
     const pass=$('clipPass'),miss=$('clipMiss'),contact=$('clipContact'),release=$('clipRelease'),fps=15;
+    const bumpEvents=$('clipBumpEvents');
     const actions=[...$('clipActions').querySelectorAll('span')];
     const readout=list('clipReadout');
     for(const title of ['Speed','Boost','To ball'])readout.append(desc(title,''));
@@ -3321,7 +3326,8 @@ footer{margin:20px 3px;max-width:1030px}
       paint=practiceCamera(run,view,passLine);
       const target=replayTarget(run);
       $('mechanicField').setAttribute('aria-label',view+' view of Norm practicing '+skill.name+' in '+format(run.size)+
-        (target==='clear'?'. Norm protects the blue goal on the left.':
+        (run.airBump?'. Carry the ball in the air, bump the marked keeper and score in the orange goal on the right.':
+        target==='clear'?'. Norm protects the blue goal on the left.':
         target==='bank'?'. Bank the ball off the highlighted side wall and play the rebound upfield.':
         target==='receiver'?'. Pass to the teammate marked Receiver.':
         target==='direction'?'. Aim 30 degrees into the open lane.':
@@ -3335,7 +3341,17 @@ footer{margin:20px 3px;max-width:1030px}
       const last=run.frames.length-1,flight=i>last;
       $('clipCursor').style.left=100*Math.min(i,last)/last+'%';
       $('clipClock').textContent=Math.min(duration,i/fps).toFixed(2)+' / '+duration.toFixed(2)+' s';
-      if(passLine){
+      if(run.airBump){
+        const {touches,release,bump,scored,failure}=run.airBump;
+        const count=touches.filter(at=>at<=i).length;
+        const cue=i===last?(failure||(scored?'Goal':'No goal')):
+          i===bump?'Keeper bumped · the keeper reached this shot in the no-bump simulation':
+          i>bump?'Watch the shot':i===release?'Ball released':i>release?'Fly ahead to clear the keeper':
+          count>=2?'Separate from the ball':'Keep the ball close in the air';
+        $('clipFlight').textContent=count+' verified carry '+(count===1?'touch':'touches')+' · '+cue;
+        for(const button of bumpEvents.children)
+          button.setAttribute('aria-current',Number(button.dataset.frame)===i?'step':'false');
+      }else if(passLine){
         const {receiver,release,end,outcome}=passLine;
         let cue=receiver?'Lead the marked teammate into the passing lane.':'Use the highlighted wall, then play the rebound upfield.';
         if(flight)cue='Projected ball flight after the second touch.';
@@ -3413,7 +3429,7 @@ footer{margin:20px 3px;max-width:1030px}
       passLine=passSequence(run,firstTouch,fps);
       $('clipPassPath').hidden=!passLine||passLine.release<0||passLine.end===passLine.release;
       $('clipShot').hidden=!target;
-      $('clipTarget').textContent=target==='clear'?'← Defend blue goal':target==='direction'?'Open lane · 30°':
+      $('clipTarget').textContent=run.airBump?'Air carry → Bump → Goal':target==='clear'?'← Defend blue goal':target==='direction'?'Open lane · 30°':
         target==='bank'?'Side-wall self-pass':target==='receiver'?(run.skill==='joint_pass'?'Coordinated pass':'Team pass'):
         target==='reset'?'Keep ball in reach':
         target==='upfield'?'Upfield →':
@@ -3436,11 +3452,12 @@ footer{margin:20px 3px;max-width:1030px}
       const slide=run.skill==='powerslide';
       actions[3].textContent=slide?'Handbrake':'Slide';
       practiceMotion(run.frames,slide);
-      contact.hidden=firstTouch<0;
+      const air=run.airBump;
+      contact.hidden=firstTouch<0||!!air?.touches.length;
       // Inspect who made the next touch, then watch the receiving play.
       // For shots jump to Norm's last hit to inspect the resulting path.
       const lastHit=passLine?passLine.next:target?run.frames.findLastIndex(row=>row[1][8]):-1;
-      release.hidden=lastHit<=firstTouch;
+      release.hidden=lastHit<=firstTouch||!!air;
       if(!release.hidden){
         release.textContent=(passLine?.touch||'Last hit')+' · '+(lastHit/fps).toFixed(2)+' s';
         release.onclick=()=>{draw(lastHit);pause();};
@@ -3454,11 +3471,27 @@ footer{margin:20px 3px;max-width:1030px}
         contact.title=summary+' Jump to this frame.';
       }
       if(passLine)summary=run.passFailure||passLine.reason||(passLine.release>=0?passLine.outcome:summary);
+      bumpEvents.hidden=!air;
+      bumpEvents.replaceChildren();
+      if(air){
+        function mark(label,at){
+          const seconds=at===run.frames.length-1&&air.seconds?air.seconds:at/fps;
+          const button=el('button',label+' · '+seconds.toFixed(2)+' s');
+          button.dataset.frame=at;
+          button.onclick=()=>{draw(at);pause();};
+          bumpEvents.append(button);
+        }
+        air.touches.forEach((at,i)=>mark('Carry '+(i+1),at));
+        if(air.release!==undefined)mark('Release',air.release);
+        if(air.bump!==undefined)mark('Keeper bump',air.bump);
+        if(air.scored)mark('Goal',run.frames.length-1);
+        summary=air.failure||summary;
+      }
       const metric=target==='receiver'?'Release angle to the moving receiver':target==='bank'?'Finish angle to goal':skill.metric;
       $('clipMetric').textContent=run.success?
         metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):run.shot?.reason||summary;
       seek.max=String(run.frames.length-1+(run.shot?.points.length??0));
-      duration=(run.frames.length-1)/fps+(run.shot?.seconds??(run.shot?.points.length??0)/fps);
+      duration=air?.seconds??((run.frames.length-1)/fps+(run.shot?.seconds??(run.shot?.points.length??0)/fps));
       frame=animate?0:Number(seek.max);camera(view);draw(frame);
       if(animate)start();else pause();
     }
@@ -3480,6 +3513,7 @@ footer{margin:20px 3px;max-width:1030px}
       pass.disabled=!clips.some(r=>r.passed);miss.disabled=!clips.some(r=>!r.passed);
       const current=clips.find(r=>r.passed===run?.passed);
       if(!run||session!==key||!current||run.generation>current.generation){
+        if(lesson.id==='air_bump'&&session!==key)view='Side';
         session=key;
         const newest=clips.reduce((best,r)=>r.generation>best.generation? r:best);
         return select(newest.passed,loop.checked&&!document.hidden);

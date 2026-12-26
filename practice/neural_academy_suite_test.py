@@ -159,6 +159,67 @@ class SuiteTests(unittest.TestCase):
             with self.subTest(key=key):
                 self._check_race_revision(key, field)
 
+    def test_legacy_air_bump_restarts_only_that_course_once_after_interrupted_publish(self):
+        trainer = self.trainer
+        trainer.begin("air_bump")
+        original = trainer.path
+        trainer.report.pop("airBumpCourse")
+        trainer.stage = lesson(5, [dict(level=i) for i in range(1, 5)], trainer.skill.levels)
+        tighten(trainer.stage, 6921, trainer.skill.levels)
+        score = mark(300, trainer.skill.deadline)
+        trainer.report.update(generation=121, curriculum=trainer.stage, attempts=9800, exams=[score],
+                              best=score, current=score, history=[score])
+        trainer.optimizer.param_groups[0]["lr"] = .0001
+        with torch.no_grad():
+            trainer.model.net[0].weight.fill_(.25)
+        trainer.checkpoint()
+        for name in ("best.pt", "level-1.pt", "level-2.pt", "level-3.pt", "level-4.pt"):
+            original.with_name(name).write_bytes(b"previous course")
+        previous = {p: p.read_bytes() for p in original.parent.glob("*.pt")}
+        certificates = {k: object() for k in ORDER[1:ORDER.index("air_bump")]}
+        trainer.model.certificates = certificates.copy()
+        with torch.no_grad():
+            trainer.model.net[0].weight.zero_()
+        with patch.object(training, "save", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            trainer.begin("air_bump")
+        revised = trainer.path
+        self.assertNotEqual(revised.parent, original.parent)
+        self.assertFalse(revised.exists())
+        trainer.begin("air_bump")
+        self.assertEqual(trainer.path, revised)
+        self.assertEqual(trainer.report["airBumpCourse"], 2)
+        self.assertEqual(trainer.stage, lesson(standards=trainer.skill.levels))
+        self.assertEqual(trainer.report["attempts"], 0)
+        self.assertFalse(trainer.report["history"] or trainer.report["exams"])
+        for field in ("current", "best", "lastExam"):
+            self.assertNotIn(field, trainer.report)
+        self.assertEqual((trainer.generation, trainer.report["generation"]), (121, 121))
+        self.assertEqual(trainer.optimizer.param_groups[0]["lr"], .0001)
+        self.assertTrue(torch.all(trainer.model.net[0].weight == .25))
+        self.assertEqual(trainer.model.certificates, certificates)
+        self.assertEqual(trainer.report["suite"]["completed"], list(ORDER[:ORDER.index("air_bump")]))
+        tighten(trainer.stage, 37, trainer.skill.levels)
+        trainer.checkpoint()
+        trainer.begin("air_bump")
+        self.assertEqual(trainer.stage["successes"], 37)
+        self.assertEqual({p: p.read_bytes() for p in previous}, previous)
+
+    def test_fresh_or_completed_air_bump_keeps_its_original_checkpoint(self):
+        trainer = self.trainer
+        trainer.begin("air_bump")
+        original = trainer.path
+        tighten(trainer.stage, 12, trainer.skill.levels)
+        trainer.checkpoint()
+        trainer.begin("air_bump")
+        self.assertEqual(trainer.path, original)
+        self.assertEqual(trainer.stage["successes"], 12)
+        trainer.report.pop("airBumpCourse")
+        trainer.report["curriculum"] = lesson(7, [dict(level=i) for i in range(1, 8)], trainer.skill.levels)
+        trainer.checkpoint()
+        trainer.begin("air_bump")
+        self.assertEqual(trainer.path, original)
+        self.assertEqual(len(trainer.stage["cleared"]), 7)
+
     def _check_race_revision(self, key, field):
         trainer = self.trainer
         trainer.begin(key)

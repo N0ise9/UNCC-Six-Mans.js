@@ -1153,6 +1153,53 @@ async function verify(firstVisit, skills) {
       }
       layout();
     }
+    const carry = { ...replay(true, 20), skill: "air_bump",
+      airBump: { keeperSlot: 3, touches: [1, 3], release: 4, bump: 5, scored: true, seconds: 44/120 } };
+    const failedCarry = { ...replay(false, 19), skill: "air_bump", success: false, failed: ["completion"],
+      airBump: { keeperSlot: 1, touches: [3], scored: false, failure: "The ball got away" } };
+    carry.frames[1][1][8] = 1;
+    for (const y of [4400, 4900, 5220]) {
+      const row = structuredClone(carry.frames.at(-1));
+      row[1][8] = 0;
+      row[0][1] = y;
+      carry.frames.push(row);
+    }
+    suite.active = carry.skill;
+    Object.assign(window.lesson, { skill: lessons.find(l => l.id === carry.skill).name, replays: [carry, failedCarry] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("clipBumpEvents"), "Missing live carry and bump markers");
+    const marks = byId("clipBumpEvents").children;
+    check(marks.length === 5 && byId("clipSide").ariaPressed === "true" &&
+      !visible("clipRelease") && !visible("clipContact"), "Air bump replay did not highlight the carry sequence");
+    for (const [index, at, label] of [[0, 1, "1 verified carry touch"], [1, 3, "2 verified carry touches"],
+      [2, 4, "Ball released"], [3, 5, "Keeper bumped"], [4, 6, "Goal"]]) {
+      marks[index].click();
+      check(slider.value === String(at) && marks[index].ariaCurrent === "step" &&
+        byId("clipFlight").textContent.includes(label), "Air bump marker skipped " + label);
+    }
+    check(byId("clipClock").textContent === "0.37 / 0.37 s" && axes().every(value => value !== "—"),
+      "Keeper play lost controls or overstated the terminal substep");
+    const keeperLabels = [], paint = canvas.getContext("2d"), drawText = paint.fillText;
+    paint.fillText = function(text, x, y, ...args) {
+      if (text === "Keeper") keeperLabels.push(x);
+      return drawText.call(this, text, x, y, ...args);
+    };
+    try { byId("clipField").click(); } finally { delete paint.fillText; }
+    check(keeperLabels.length === 1 && Math.abs(keeperLabels[0] - (320+2200*294/8192)) < .01,
+      "Keeper label followed the wrong opponent");
+    layout();
+    byId("clipMiss").click();
+    marks[0].click();
+    check(marks.length === 1 && byId("clipMetric").textContent === failedCarry.airBump.failure &&
+      byId("clipFlight").textContent.includes("The ball got away"), "Miss inherited a bump or lost its reason");
+    const legacyBump = { ...replay(false, 20), skill: "air_bump" };
+    window.lesson.replays = [legacyBump];
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("clipLatest"), "No newer legacy replay");
+    byId("clipLatest").click();
+    check(!visible("clipBumpEvents") && visible("clipContact"), "A legacy replay invented verified bump events");
     // The designated receiver in slot 2 can be farther away than the
     // covering teammate. Keep that car visible even before the release.
     const passing = { ...replay(true, 20), skill: "pass_play", size: 3 };

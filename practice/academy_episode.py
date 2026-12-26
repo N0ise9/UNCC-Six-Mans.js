@@ -392,10 +392,10 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     success = False
     for tick in range(limit):
         # Rounding the normalized launch velocity or position can change the
-        # wheel impulse on the curved ramp. Keep the first wall observation at
+        # wheel impulse on the curved ramp or the ball on the hood. Keep the first observation at
         # sensor precision until the route is planned. Replay and training
         # rows always retain the usual float32 shape and values.
-        planning = tick == 0 and not teacher and skill in ("wall", "squishy_save", "backboard_clear")
+        planning = tick == 0 and not teacher and skill in ("wall", "squishy_save", "backboard_clear", "air_bump")
         for row, slot in enumerate(slots):
             memory = histories[row]
             observed = memory.observe(before[slot], controls[slot], dtype=np.float64 if planning else np.float32)
@@ -444,6 +444,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             m.observe(before[slot], after[slot], controls[slot])
         if drill:
             change, success = drill.step(sim, before[0], after[0], controls[0], done)
+            if recording is not None and skill == "air_bump":
+                recording.observe_air_bump(drill.task, after[0])
             credit += change
             progress = max(progress, credit)
             done |= drill.finished

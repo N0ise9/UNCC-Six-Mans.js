@@ -446,6 +446,26 @@ function replayFrame(frame, size) {
     controls.every((value, i) => i < 5 ? bounded(value, 1) : bit(value));
 }
 
+function airBumpEvents(events, { frames, size, success }) {
+  if (!events) return;
+  const { keeperSlot, touches, release, bump, seconds, scored, failure } = events;
+  // Slot numbers start at zero in the simulator. The ball precedes the
+  // cars in a replay, so the learner's contact flag is at [1][8].
+  const last = frames.length - 1;
+  if (!count(keeperSlot) || keeperSlot % 2 !== 1 || keeperSlot >= 2 * size ||
+      !Array.isArray(touches) || touches.length > last ||
+      !touches.every((i, j) => count(i) && i > (touches[j - 1] ?? 0) && i <= last && frames[i][1][8]) ||
+      typeof scored !== "boolean" || (success && (!scored || bump === undefined)) ||
+      (bump !== undefined && (!count(bump) || touches.length < 2 || bump <= touches.at(-1) || bump > last))) return;
+  const result = { keeperSlot, touches, scored };
+  if (count(release) && touches.length >= 2 && release > touches.at(-1) &&
+      release <= last && (bump === undefined || release < bump)) result.release = release;
+  if (bump !== undefined) result.bump = bump;
+  if (Number.isFinite(seconds) && seconds > (last - 1) / 15 && seconds <= last / 15) result.seconds = seconds;
+  if (!success && executionLabel(failure, 180)) result.failure = failure;
+  return result;
+}
+
 function practiceReplays(rows, active, course, current) {
   if (!course || !Array.isArray(rows)) return [];
   const clips = new Map();
@@ -469,6 +489,10 @@ function practiceReplays(rows, active, course, current) {
     // must never invalidate the actual approach or add fabricated car data.
     const shot = replayFlight(skill, row.shot, success, frames);
     if (shot) clip.shot = shot;
+    if (skill === "air_bump") {
+      const events = airBumpEvents(row.airBump, clip);
+      if (events) clip.airBump = events;
+    }
     if (skill === "joint_pass" && (row.receiverSlot === 2 || (size === 3 && row.receiverSlot === 4)))
       clip.receiverSlot = row.receiverSlot;
     if ((skill === "pass_play" || skill === "joint_pass") && !success && executionLabel(row.passFailure, 180))

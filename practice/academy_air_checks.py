@@ -81,9 +81,16 @@ def _flight(check, skill, task, before, after, success, other_touch):
         check("Read a clean backboard reversal · 740–1,760 uu high, within 2,850 uu of center",
               _when(task.count >= setup, task.rebound),
               "The ball must reverse from over 250 uu/s toward goal to over 120 uu/s away from goal.")
-    check("Spend at least 3 boost pursuing the finish between contacts",
-          _when(task.count >= setup, task.follow >= 3),
-          "Powered pursuit fell short of 3 boost before the finishing touch.")
+    if setup > 1:
+        # The last setup touch can leave the car on the rebound line.
+        # The scorer allows coasting from that touch into the finish.
+        check("Spend at least 3 boost between each pair of setup touches",
+              _when(task.count >= setup, task.follow >= 3),
+              "Powered pursuit fell short of 3 boost between setup touches.")
+    else:
+        check("Spend at least 3 boost pursuing the finish between contacts",
+              _when(task.count >= setup, task.follow >= 3),
+              "Powered pursuit fell short of 3 boost before the finishing touch.")
     check("Finish the rebound on goal · score or reach the net in under 2 s at ≥ 500 uu/s upfield",
           _when(task.rebound, success),
           "The shot failed to clear the goal opening in time.")

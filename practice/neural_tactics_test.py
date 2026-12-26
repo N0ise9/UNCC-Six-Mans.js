@@ -33,7 +33,9 @@ def example(skill, drill, tick, frame):
         turn = -me.direction if frame.ball[0] > me.pos[0] else me.direction
         return Controls(1., steer=turn if tick < 2 else 0, jump=3 <= tick <= 5, boost=True)
     if skill == "air_bump":
-        return Controls(1., jump=3 <= tick <= 4, boost=tick < 16)
+        if not tick:
+            drill.plan = demonstration(skill, frame, Random(5))
+        return drill.plan[tick] if tick < len(drill.plan) else Controls()
     if skill == "pass_play":
         return Controls(1., aim if drill.first is None else 0., boost=drill.size == 1 and drill.first is not None)
     return Controls(1., aim)
@@ -76,6 +78,11 @@ class TacticalTests(unittest.TestCase):
                     self.assertTrue(drill.success)
                     if skill == "pass_play":
                         self.assertTrue(drill.rebound)
+
+    def test_old_single_hit_bump_no_longer_counts(self):
+        for slot in (0, 1):
+            old = lambda i: Controls(1., jump=3 <= i <= 4, boost=i < 16)
+            self.assertFalse(self.play(Simulation(17), "air_bump", slot, driver=old).success)
 
     def test_connected_team_passes(self):
         for size in (2, 3):

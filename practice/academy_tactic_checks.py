@@ -196,13 +196,23 @@ def observe(check, skill, task, before, after, command, success):
               forward > 400 if task.retreated and after.touched else None, "The return did not travel upfield fast enough.")
     elif skill == "air_bump":
         check("Jump off the ground", task.launched, "No jump from the surface registered.")
-        check("Strike on target above 150 units high and add over 350 uu/s upfield",
-              task.first is not None if task.launched else None, "No airborne touch added enough forward speed on target.")
-        check("Bump the keeper in the shooting lane within 1.5 s while still airborne above 55 units",
-              task.other is not None if task.first is not None else None,
-              "The ball must still be on target within 275 units sideways of the keeper. Demo or displace above 300 uu/s.")
-        check("Score under 1.6 s after the bump", task.success if task.other is not None else None,
-              "The shot did not score in time without another car touching the ball.")
+        carry = task.carry
+        check("Cushion the ball overhead while airborne at 135 units or higher",
+              carry.count >= 1 if task.launched else None,
+              "Keep the ball at least 35 units above the car, moving upfield at 500+ uu/s, within 800 uu/s of car velocity.")
+        check("Carry for at least 300 units and 0.32 s, separate beyond 185 units and reconnect",
+              carry.count >= 2 if carry.count else None,
+              carry.failure or "Stay within 445 units and spend at least 3 boost pursuing the next touch.")
+        check("Release the ball and fly underneath it",
+              carry.released if carry.count >= 2 else None, "Let the ball separate and drop at least 80 units below it.")
+        check("Spend at least 3 boost after release contact and bump the jumping keeper within 1.5 s",
+              task.other is not None if carry.released else None,
+              carry.failure or "Stay airborne above 55 units. Beat the ball there and displace the keeper by over 300 uu/s or demo.")
+        check("Clear a keeper who would otherwise save this ball",
+              carry.threat if carry.snapshot is not None and task.bumps else None,
+              "The unbumped keeper must stop the same ball in a separate simulation.")
+        check("Score under 1.6 s after the bump without another touch",
+              task.success if task.other is not None else None, carry.failure or "The release did not score in time.")
     elif skill == "corner_clear":
         _turn(check, task)
         check("Strike from the corner above 850 uu/s upfield and aim over 1,600 units from the centerline",

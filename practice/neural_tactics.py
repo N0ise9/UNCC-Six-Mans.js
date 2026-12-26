@@ -105,23 +105,7 @@ def demonstration(name, frame0, rng, *, variant=0):
         return _pass_demonstration(frame0, option)
     if name == "air_bump":
         from academy_bump import intercept
-        path = intercept(frame0, option)
-        if path:
-            return path
-        # Release a glancing shot, then dip the nose to descend into the
-        # goalkeeper's lane. A lateral offset also needs a yaw correction.
-        side = frame0.me.direction if frame0.ball[0] > frame0.me.pos[0] else -frame0.me.direction
-        if option == 1:
-            start = rng.randint(3, 4)
-            return [Controls(1., jump=start <= i < start + 2, boost=i < 16) for i in range(36)]
-        goal = min((c for c in frame0.others if c.team != frame0.me.team),
-                   key=lambda c: dist(c.pos, frame0.ball))
-        # Delay the yaw pulse on a nearly straight run to the goalkeeper.
-        aligned = abs(goal.pos[0] - frame0.me.pos[0]) < 10
-        start, burn, yaw = (2, 14, 9 if aligned else 5) if not option else (2, 12, 4)
-        return [Controls(1., pitch=-1. if i == start + 1 else 0.,
-                         yaw=-side if i == start + yaw else 0.,
-                         jump=start <= i < start + 3, boost=i < burn) for i in range(36)]
+        return intercept(frame0, option)
     jump = {"challenge": (7, 10), "backboard_clear": (3, 5), "squishy_save": (2, 3)}.get(name)
     start = rng.randint(*jump) if jump else -4
     # Try both a fast descent and a slower one. Timing depends on where
@@ -251,6 +235,9 @@ class Drill:
         self.collector = None
         self.received_at = self.received_ball = None
         self.pass_failure = ""
+        if skill == "air_bump":
+            from neural_bump import Carry
+            self.carry = Carry()
 
     def override(self, sim, controls, tick):
         if self.success or self.failed:
@@ -281,9 +268,11 @@ class Drill:
                     and abs(me.pos[0] - frame.ball[0]) < 240 and me.vel[1] * me.direction > 800):
                 self.cue = frame.time
             controls[self.rival] = (Controls(1., boost=True) if self.cue is not None else Controls(.17))
-        elif self.skill == "air_bump" and not self.bumps:
-            # A goalkeeper holding the shot line until the challenge.
-            controls[self.rival] = Controls()
+        elif self.skill == "air_bump":
+            if self.other is not None:
+                controls[self.rival] = Controls()
+            else:
+                self.carry.defend(sim, self, controls, tick)
 
     def _pads(self, me, rival, after):
         if self.skill == "boost_steal":
@@ -417,34 +406,6 @@ class Drill:
                                      "The receiver touched too early or the pass traveled at most 600 uu.")
         return 0.
 
-    def _aerial_bump(self, before, after, rival, hits):
-        me, d = after.me, after.me.direction
-        if hits:
-            self.failed = True
-        if self.first is None:
-            if self.bumps:
-                self.failed = True
-            if (self.launched and after.touched and me.pos[2] > 150 and not me.grounded
-                    and d * (after.velocity[1] - before.velocity[1]) > 350 and _on_target(after, d)):
-                self.first = after.time
-                return .15
-            return .06 if self.launched and not me.grounded and me.pos[2] > 120 else 0.
-        if self.other is None:
-            if (me.id, rival.id) in self.bumps:
-                # Require a contest in the shot lane, not contact after
-                # the ball has already passed a stranded defender.
-                if (not before.me.grounded and before.me.pos[2] > 55
-                        and (before.ball[1] - rival.pos[1]) * d < 0
-                        and abs(before.ball[0] - rival.pos[0]) < 275
-                        and (rival.demolished or hypot(*rival.vel) > 300)
-                        and after.time - self.first <= 1.5 and _on_target(before, d)):
-                    self.other = after.time
-                    return .30
-                self.failed = True
-        elif after.scores[me.team] and after.time - self.other < 1.6:
-            return 1.
-        return 0.
-
     def _defend(self, before, after, rival, hits, command):
         me, d = after.me, after.me.direction
         forward = d * after.velocity[1]
@@ -575,7 +536,7 @@ class Drill:
             if self.skill == "pass_play":
                 value = self._pass(before, after, hits, command)
             elif self.skill == "air_bump":
-                value = self._aerial_bump(before, after, rival, hits)
+                value = self.carry.observe(self, before, after, rival, hits, command)
             else:
                 value = self._defend(before, after, rival, hits, command)
         self.success = not self.failed and value >= 1.
@@ -809,11 +770,8 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
             line = rng.choice((-1, 1)) * rng.uniform(105, 160 + 32 * level)
             learner = _car(x - line, -d * 5670, 625, yaw, 1100, 50, roll=pi)
     elif skill == "air_bump":
-        # A glancing touch can send the ball past the goalkeeper while
-        # the attacking car continues into the defender's lane.
-        x, y, z, vy, vz = -side * rng.uniform(200, 340), d * 3500, 300, d * 600, 300
-        learner = _car(x - side * 65 - shift * .2, y - d * (950 + 100 * level), 17, yaw, 800, 85)
-        rival = _car(x - side * 65, d * 4800, 17, -yaw, 0, 35)
+        from neural_bump import feed
+        learner, rival, (x, y, z), (vx, vy, vz) = feed(rng, level, d, side)
     elif size == 1:
         x = side * (3800 - 550 * level)
         angle = atan2(d, side * 1.1)
@@ -848,6 +806,10 @@ def reset(sim, size, slot, skill, rng, level, *, joint=False, academy=False):
         ally = i % 2 == slot % 2
         cx = next(lanes[i % 2]) * rng.uniform(1450, 1900)
         cy = d * (-1 if ally else 1) * rng.uniform(2990, 3400)
+        if skill == "air_bump" and not ally:
+            # A breakaway against the last defender. Other opponents
+            # recover from the sides behind the attack, still under AI control.
+            cy = -d*rng.uniform(500, 1350)
         if academy and skill == "low_boost_save" and ally:
             # A teammate in the incoming shot lane can reach the ball
             # before the low-reserve goalkeeper has time to intervene.
