@@ -8,7 +8,7 @@ import RocketSim as rs
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_finishing import chip_scores
 from neural_features import OBJECTIVES
 from simulation import _init_field
@@ -66,7 +66,7 @@ class Chip(nn.Module):
         index = int(self.powers.sum())
         samples, pedals, follow = [], [], []
         for row in demos:
-            if (not row["success"] or row.get("proposals") != 1
+            if (not row["success"] or not direct_instructor(row)
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

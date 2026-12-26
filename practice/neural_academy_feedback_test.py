@@ -405,6 +405,29 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual(trainer.report["guidance"]["verified"], 0)
             self.assertFalse(trainer.memory.recent)
 
+    def test_aerial_rehearsal_refills_the_controller_without_practice_credit(self):
+        with TemporaryDirectory() as folder:
+            trainer = Mechanics(Path(folder), 79, Driver(precision=True), 215, workers=1)
+            trainer.begin("aerial")
+            trainer.stage.update(level=6, practiceRadius=2.)
+            trainer.report.update(current=dict(qualified=False), developmentGeneration=215)
+            self.assertEqual([trainer._review_level(i) for i in range(216, 219)], [1, 2, 3])
+            with patch.object(trainer, "simulate", return_value=[(self.miss,)*3]*24), \
+                    patch.object(trainer, "check"), patch.object(trainer, "record"), \
+                    patch.object(trainer.model.entry_aim, "fit") as fit, \
+                    patch.object(trainer.pool, "wave", return_value=[trial()]) as review:
+                trainer.update()
+            self.assertEqual(review.call_count, 9)
+            self.assertEqual(len(fit.call_args.args[1]), 24 + 9)
+            self.assertEqual(trainer.report["attempts"], 24)
+            self.assertEqual(trainer.report["guidance"]["reviewLevel"], 1)
+            self.assertEqual(trainer.report["guidance"]["reviewPassed"], 9)
+            self.assertEqual(trainer.report["reward"]["passed"], 0)
+            self.assertEqual(trainer.stage["successes"], 0)
+            self.assertFalse(trainer.memory.recent)
+            with patch.object(trainer.model.entry_aim, "needs_airborne", return_value=False):
+                self.assertIsNone(trainer._review_level(217))
+
     def test_independent_audit_covers_legal_sizes_and_groups(self):
         ids = set()
         for key in ORDER[2:]:

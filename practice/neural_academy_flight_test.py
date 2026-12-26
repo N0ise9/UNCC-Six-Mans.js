@@ -76,6 +76,24 @@ class FlightTests(TestCase):
         for k, buf in saved.flight_aim.state_dict().items():
             self.assertTrue(torch.equal(buf, learner.flight_aim.state_dict()[k]))
 
+    def test_long_wall_crosses_beat_the_covering_defender_in_live_physics(self):
+        key = "wall_shot"
+        skill = curriculum(key)
+        model = untrained()
+        model.flight_aim.fit(key, self.demos[key], skill, FINAL)
+        # These stale low bounces previously let the covering opponent
+        # touch the ball before the shot crossed, despite good initial aim.
+        crosses = [a for _, a in starts(key, 7, 2026122517, 108)]
+        args = [crosses[i] for i in (14, 15, 25, 60, 87)]
+        with patch("academy_flight.demonstrate", side_effect=AssertionError("Used instructor")):
+            rows = episodes_batch(args, Decisions(model, args))
+        self.assertEqual(measures(skill, FINAL, rows)[0]["passed"], len(args))
+        for row in rows:
+            touch, = np.flatnonzero(row["states"][:, 8])
+            self.assertTrue(row["actions"][:touch, 5].any())
+            self.assertFalse(row["states"][touch, 35])
+            self.assertGreater(len(row["states"]), touch+10)
+
     def test_both_teams_finish_in_physics_and_blind_boost_fails(self):
         sim = Simulation(42)
         for key in FLIGHTS:

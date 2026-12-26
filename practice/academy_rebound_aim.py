@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_rebound import Return, aim, approach
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
@@ -72,7 +72,7 @@ class ReboundAim(nn.Module):
         seen = self.recent.cpu().numpy().copy()
         cuts, turns, motion = [], [], []
         for row in demos:
-            if (not row["success"] or row.get("proposals") != 1 or "reboundCut" not in row
+            if (not row["success"] or not direct_instructor(row) or "reboundCut" not in row
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

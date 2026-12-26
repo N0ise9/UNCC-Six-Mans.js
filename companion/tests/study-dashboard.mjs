@@ -847,7 +847,8 @@ async function verify(firstVisit, skills) {
     Object.assign(window.lesson, { phase: "learning", resources, exams: [],
       assessmentInterval: 8, developmentGeneration: 16,
       history: [8,16].map(generation => ({ generation, passed: 60, total: 60 })),
-      guidance: { level: 7, generation: 21, starts: 120, passed: 81, rescued: 14, verified: 88, stalled: true, weakGroup: "pressure", repairCount: 2 },
+      guidance: { level: 7, generation: 21, starts: 120, passed: 81, rescued: 14, verified: 88, stalled: true, weakGroup: "pressure", repairCount: 2,
+        reviewLevel: 4, reviewStarts: 9, reviewPassed: 7 },
       throughput: { ...window.lesson.throughput, kind: "mechanics", workers: 8, practicePerMinute: 1800 } });
     window.fastRevision++;
     byId("refresh").click();
@@ -939,6 +940,8 @@ async function verify(firstVisit, skills) {
       byId("driveRewardMean").textContent === "69 / 100" && byId("driveRewardParts").textContent.includes("14 / 30"),
       "Training emphasis replaced or mixed up raw reward points");
     check(visible("driveGuidance") && byId("driveGuidance").textContent.includes("No new best") &&
+      byId("driveGuidance").textContent.includes("Extra Level 4 practice supplied 7 of 9") &&
+      byId("driveGuidance").textContent.includes("no credit toward graduation") &&
       byId("driveGuidance").textContent.includes("fresh pressure starts") &&
       byId("driveGuidance").textContent.includes("2 verified corrections") &&
       byId("driveGuidance").textContent.includes("14 after") && byId("driveGuidance").textContent.includes("88 starts"),

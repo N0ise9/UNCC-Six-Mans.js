@@ -8,7 +8,7 @@ import numpy as np
 from academy_audit import starts
 from academy_decisions import Decisions
 from academy_episode import _start, episode, episodes_batch
-from academy_entry_aim import _crossing, _design, _forecast
+from academy_entry_aim import CAPACITY, _bands, _crossing, _design, _forecast, _retime, _slot
 from arena import Controls
 from academy_feedback import measures
 from academy_mechanics import Instruction, _upgrade, controls
@@ -126,3 +126,52 @@ class EntryTests(TestCase):
         flight, _, _ = _crossing(frame, path, 0, 1.35)
         self.assertEqual(flight[4], path[4])
         self.assertTrue(any(c.yaw for c in flight))
+
+    def test_one_launch_type_cannot_evict_another_during_later_levels(self):
+        # Begin with a full, older bank containing only high takeoffs.
+        bank = untrained().entry_aim
+        bank.examples[0] = CAPACITY
+        poses = bank.poses[0].numpy()
+        poses[:, 3] = 4.1
+        poses[:, -1] = 3.
+        self.assertTrue(bank.needs_airborne())
+        kinds = _bands(poses)
+        for i, kind in enumerate([0]*64 + [1]*300 + [2]*300 + [3]*4096):
+            j = _slot(i + CAPACITY, kinds, kind)
+            poses[j, 3] = 4.1 if kind == 3 else 2.5
+            poses[j, -2:] = (3. if kind == 1 else 0., 3. if kind else 0.)
+            kinds[j] = kind
+        np.testing.assert_array_equal(kinds, _bands(poses))
+        np.testing.assert_array_equal(np.bincount(kinds), [64, 64, 64, 64])
+        self.assertFalse(bank.needs_airborne())
+
+    def test_braking_before_takeoff_still_requires_a_real_aimed_touch(self):
+        args = [a for _, a in starts("aerial", 4, 2661250, 108)]
+        # A high ball, an approach from the ground and little horizontal room.
+        # Use a verified ascent from another field, then apply only the
+        # retimed controls with the instructor disabled.
+        guide = Instruction(7, 2., 3)
+        for _, source in starts("aerial", 7, 622526, 18):
+            demo = guide.demonstrate(source)
+            x = demo["states"][0]
+            if demo["success"] and demo["error"] <= 2 and x[35] and x[11] > .13:
+                break
+        else:
+            self.fail("Missing qualified high takeoff")
+        commands = [Controls(t-1., s-1., p-1., y-1., jump=bool(j), boost=bool(b))
+                    for t, s, p, y, r, j, b, h in demo["actions"]]
+        jump = next(i for i, c in enumerate(commands) if c.jump)
+        for index in (4, 8, 31, 32):
+            arg = args[index]
+            frame = _start(*arg)[0].frame(0)
+            path = _retime(frame, {jump: commands}, None, 180.)
+            self.assertTrue(frame.me.grounded)
+            self.assertGreater(frame.ball[2], 260.)
+            self.assertTrue(path)
+            self.assertLess(path[0].throttle, 0.)
+            actions = iter([[1+c.throttle, 1+c.steer, 1+c.pitch, 1+c.yaw, 1., c.jump, c.boost, 0.] for c in path])
+            with patch("academy_entry.approach", side_effect=AssertionError("Used instructor")):
+                row = episode(*arg, lambda _: np.asarray([next(actions, [1.,1.,1.,1.,1.,0.,0.,0.])]))
+            self.assertTrue(row["success"])
+            self.assertLessEqual(row["error"], 2.)
+            self.assertTrue(any(c.jump for c in path))

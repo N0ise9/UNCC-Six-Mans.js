@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_pressure import Approach, HORIZON, PRESSURE, Timing, direction, opponent
 from academy_strikers import _pose
 from arena import Car
@@ -85,7 +85,7 @@ class PressureAim(nn.Module):
         index = {tuple(p): j for j, p in enumerate(profiles) if moments[j, 0, 0]}
         updated = set()
         for row in demos:
-            if (row.get("proposals") != 1 or not row["success"] or row["error"] > 2.
+            if (not direct_instructor(row) or not row["success"] or row["error"] > 2.
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

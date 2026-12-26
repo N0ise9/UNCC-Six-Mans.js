@@ -189,6 +189,13 @@ test("mechanics guidance shows only valid current practice totals", t => {
     alternatives: 31, rescued: 8, verified: 33, stalled: false };
   save({ ...row, guidance: { ...guidance, inputs: "private" } });
   assert.deepEqual(read().academy.guidance, guidance);
+  const review = { ...guidance, reviewLevel: 1, reviewStarts: 9, reviewPassed: 8 };
+  save({ ...row, guidance: review });
+  assert.deepEqual(read().academy.guidance, review);
+  for (const change of [{ reviewLevel: 0 }, { reviewLevel: 2 }, { reviewStarts: 8 }, { reviewPassed: 10 }]) {
+    save({ ...row, guidance: { ...review, ...change } });
+    assert.deepEqual(read().academy.guidance, guidance);
+  }
   const targeted = { ...guidance, stalled: true, weakGroup: "pressure", repairCount: 3 };
   save({ ...row, guidance: targeted });
   assert.deepEqual(read().academy.guidance, targeted);

@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 import academy_musty
 import academy_resets
 from academy_musty import MUSTYS
@@ -42,7 +42,7 @@ class TrickAim(nn.Module):
         bank = self.bank[i].cpu().numpy().copy()
         seen = self.recent[i].cpu().numpy().copy()
         for row in demos:
-            if (self.label not in row or row.get("proposals") != 1 or not row["success"]
+            if (self.label not in row or not direct_instructor(row) or not row["success"]
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

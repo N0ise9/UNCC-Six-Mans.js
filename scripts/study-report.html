@@ -4277,7 +4277,10 @@ footer{margin:20px 3px;max-width:1030px}
       const focus=g.weakGroup?'Norm is practicing fresh '+g.weakGroup+' starts. '+
         (g.repairCount?'Rehearsing '+fmt(g.repairCount)+' verified '+(g.repairCount===1?'correction. ':'corrections. '):''):
         'Norm is trying more alternatives. ';
-      guidance.textContent=(g.stalled?'No new best in 30 generations. '+focus:'')+
+      const review=g.reviewLevel?'Extra Level '+fmt(g.reviewLevel)+' practice supplied '+
+        fmt(g.reviewPassed)+' of '+fmt(g.reviewStarts)+' examples that met the current standards. '+
+        'These attempts earn no credit toward graduation. ':'';
+      guidance.textContent=review+(g.stalled?'No new best in 30 generations. '+focus:'')+
         'Over the last '+fmt(g.starts)+' practice starts, the instructor passed '+fmt(g.passed)+
         ', including '+fmt(g.rescued)+' after trying a different approach. '+
         (g.verified?fmt(g.verified)+' starts supplied a passing example from Norm or the instructor.':

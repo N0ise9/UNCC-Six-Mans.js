@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_outlet import HOLD, OUTLETS, aim, approach
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
@@ -77,7 +77,7 @@ class OutletAim(nn.Module):
         exits = self.exits.cpu().numpy().copy()
         updated = set()
         for row in demos:
-            if (row.get("proposals") != 1 or not row["success"] or row["error"] > 2.
+            if (not direct_instructor(row) or not row["success"] or row["error"] > 2.
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

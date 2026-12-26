@@ -360,6 +360,28 @@ class SuiteTests(unittest.TestCase):
         with self.assertRaises(training.Paused):
             trainer.check()
 
+    def test_intermediate_retest_failure_triggers_bounded_rehearsal(self):
+        trainer = self.trainer
+        trainer.begin("speed")
+        stage = trainer.stage
+        stage.update(lesson(4, standards=trainer.skill.levels))
+        tighten(stage, stage["needed"], trainer.skill.levels)
+        budget = trainer.skill.deadline
+        trainer.report.update(current=mark(300, budget), blind=dict(total=300, passed=0),
+                              developmentGeneration=trainer.generation)
+
+        def assess(actor, seed, count, **kwargs):
+            return mark(count, budget, missed=40 if kwargs.get("level") == 2 else 0)
+
+        with patch.object(trainer, "evaluate", side_effect=assess):
+            self.assertFalse(trainer.qualify())
+        self.assertFalse(stage["cleared"])
+        self.assertEqual([r["qualified"] for r in stage["retention"]], [True, False])
+        last = trainer.generation + training.ASSESSMENT_INTERVAL
+        self.assertEqual(stage["rehearse"], dict(level=2, through=last))
+        self.assertEqual(trainer._review_level(last), 2)
+        self.assertIsNone(trainer._review_level(last+1))
+
     def test_graduation_is_separate_and_cannot_skip_any_level_or_earlier_retest(self):
         trainer = self.trainer
         trainer.begin(ORDER[1])

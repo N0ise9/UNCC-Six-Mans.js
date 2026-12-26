@@ -26,7 +26,11 @@ def approach(skill, initial, variant):
                 dy = frame.ball[1] - car.pos[1] + eta*frame.velocity[1]
                 angle = remainder(atan2(dy, dx) - car.yaw, tau)
                 turn = max(-1., min(1., angle*6. - .42*car.angular[2]))
-                return Controls(.4, turn)
+                # Closing quickly on a high ball leaves too little room
+                # to rise. On a retry, brake before taking off instead of
+                # overshooting the ball while the nose is still coming up.
+                short = initial.ball[1] - initial.me.pos[1] < 1250.
+                return Controls(-1. if short and variant % 3 == 1 else .4, turn)
             tick -= lineup
             frame = replace(frame, time=tick/15)
         elif variant:

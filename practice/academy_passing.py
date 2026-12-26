@@ -8,7 +8,7 @@ import RocketSim as rs
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_finishing import _error, _inputs, _reset
 from academy_strikers import _pose
 from arena import Controls
@@ -465,7 +465,7 @@ class PassAim(nn.Module):
         counts, entries = self.examples.tolist(), self.entries.cpu().numpy().copy()
         recent = self.recent.cpu().numpy().copy()
         for row in demos:
-            if (not row["success"] or row.get("proposals") != 1 or row["error"] > 2.
+            if (not row["success"] or not direct_instructor(row) or row["error"] > 2.
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

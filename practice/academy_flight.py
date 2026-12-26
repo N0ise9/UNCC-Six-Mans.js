@@ -60,11 +60,15 @@ def _wall_preview(frame, trim, jump, hold, lift):
 def _wall(frame, turn, launch, hold):
     """Vary release and launch independently where a pitch change cannot reach."""
     jumps = sorted(range(5), key=lambda i: abs(i-launch))
-    holds = (1, 2) if hold < 1.5 else (2, 1)
+    # A longer jump gives the car more inward speed on a deep crossing.
+    # One-frame releases on these passes often turn an accurate strike
+    # into a low, slow bounce within reach of a covering defender.
+    gap = abs(frame.ball[1]-frame.me.pos[1])
+    holds = (2, 1) if hold >= 1.5 or gap > 920. else (1, 2)
     best = float("inf")
-    # Loft the first attempt to keep the early flight above challenging
-    # cars. If a cross needs more horizontal turn, try striking square.
-    for lift, tick in product((.75, 0., -.75), jumps):
+    # Start with a square strike. Test smaller vertical adjustments
+    # before the extreme ones that change the bounce point dramatically.
+    for lift, tick in product((0., -.3, .3, -.5, .5, .75, -.75), jumps):
         for length in holds:
             lo, hi = -.95, 1.
             trim = max(-.8, min(.8, turn))

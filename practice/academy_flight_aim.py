@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_flight import FLIGHTS, aim
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
@@ -50,7 +50,7 @@ class FlightAim(nn.Module):
         seen = self.recent[i].cpu().numpy().copy()
         samples = []
         for row in demos:
-            if ("flightAim" not in row or row.get("proposals") != 1 or not row["success"]
+            if ("flightAim" not in row or not direct_instructor(row) or not row["success"]
                     or row["error"] > 2. or not all(requirements(skill, stage, row["error"],
                              row["seconds"], row["efficiency"], row["stability"]).values())):
                 continue

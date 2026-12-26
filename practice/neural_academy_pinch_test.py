@@ -50,6 +50,25 @@ class PinchTests(TestCase):
         self.assertEqual(int(player.pinch.examples.sum()), 1)
         self.assertIsNone(plan_pinches(player, good["states"][:1]))
 
+    def test_later_direct_teacher_variant_is_not_an_edited_learner_path(self):
+        good = next(r for r in self.demos if r["success"] and r["error"] < 2.)
+        first = dict(good, success=False, error=180.)
+        with patch("academy_mechanics.episode", side_effect=[first, dict(good)]) as teacher:
+            guide = Instruction(1, self.stage["practiceRadius"], 3)
+            later = guide.demonstrate(next(iter(starts("ground_pinch", 1, 22419, 9)))[1])
+        self.assertEqual(teacher.call_count, 2)
+        self.assertEqual(later["instructorAttempt"], 2)
+        self.assertEqual(later["proposals"], 2)
+        fit = PinchAim()
+        unverified = dict(later)
+        del unverified["instructorAttempt"]
+        fit.fit("ground_pinch", [unverified, dict(later, proposals=3),
+                                 dict(later, success=False), dict(later, error=180.)],
+                self.skill, self.stage)
+        self.assertEqual(int(fit.examples.sum()), 0)
+        fit.fit("ground_pinch", [later, later], self.skill, self.stage)
+        self.assertEqual(int(fit.examples.sum()), 1)
+
     def test_full_airborne_pose_is_available_and_untrained_aim_fails(self):
         for skill in SKILLS:
             case = (skill, 2, 2837, .95)

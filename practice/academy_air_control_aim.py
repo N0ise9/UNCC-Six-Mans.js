@@ -8,7 +8,7 @@ import RocketSim as rs
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_finishing import _field, _inputs
 from academy_flight_aim import _start
 from arena import Controls
@@ -187,7 +187,7 @@ class AirControlAim(nn.Module):
         launches = self.launches.cpu().numpy().copy()
         samples = []
         for row in demos:
-            if (row.get("proposals") != 1 or not row["success"] or row["error"] > 2.
+            if (not direct_instructor(row) or not row["success"] or row["error"] > 2.
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

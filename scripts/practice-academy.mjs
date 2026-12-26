@@ -294,9 +294,12 @@ function practiceGuidance(row, course, generation) {
       !count(passed) || passed > completed || !validCounts(verified, starts) || verified < passed ||
       !count(alternatives) || alternatives > 6 * starts || !count(rescued) ||
       rescued > Math.min(alternatives, passed) || typeof stalled !== "boolean") return null;
-  const { weakGroup, repairCount } = row;
+  const { weakGroup, repairCount, reviewLevel, reviewStarts, reviewPassed } = row;
+  const review = validCounts(reviewLevel, level - 1) && reviewLevel > 0 &&
+    reviewStarts === 9 && validCounts(reviewPassed, reviewStarts);
   const targeted = stalled && mechanicsGroups.includes(weakGroup) && validCounts(repairCount, 8);
   return { level, generation, window, starts, passed, completed, alternatives, rescued, verified, stalled,
+    ...(review && { reviewLevel, reviewStarts, reviewPassed }),
     ...(targeted && { weakGroup, repairCount }) };
 }
 

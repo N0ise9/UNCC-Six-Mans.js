@@ -35,6 +35,23 @@ def _design(frame, skill):
     return sign, features
 
 
+def _bands(poses):
+    """Distinguish airborne, rising from the floor, and short or high launches."""
+    return np.where(poses[:, -1] == 0, 0, np.where(poses[:, -2] != 0, 1,
+                    np.where(poses[:, 3] < 3.5, 2, 3)))
+
+
+def _slot(count, bands, band):
+    if count < len(bands):
+        return count
+    # Reserve a share for each start type actually encountered. Keep the
+    # original fixed-size checkpoint and cycle within the selected group.
+    sizes = np.bincount(bands, minlength=4)
+    donor = sizes.argmax() if sizes[band] < len(bands)//4 else band
+    candidates = np.flatnonzero(bands == donor)
+    return candidates[count % len(candidates)]
+
+
 class EntryAim(nn.Module):
     def __init__(self):
         super().__init__()
@@ -43,11 +60,17 @@ class EntryAim(nn.Module):
         self.register_buffer("poses", torch.zeros(len(SKILLS), CAPACITY, 11))
         self.register_buffer("moves", torch.zeros(len(SKILLS), CAPACITY, TICKS, 6))
 
+    def needs_airborne(self):
+        """An older checkpoint may have replaced every midair approach."""
+        n = min(int(self.examples[0]), CAPACITY)
+        return int((self.poses[0, :n, -1] == 0.).sum()) < CAPACITY//4
+
     def fit(self, key, demos, skill, stage):
         k = SKILLS.index(key)
         family, task = OBJECTIVES[key]
         count = int(self.examples[k])
         poses, moves, recent = [buf[k].cpu().numpy().copy() for buf in (self.poses, self.moves, self.recent)]
+        bands = _bands(poses)
         for row in demos:
             if (not row["success"] or row["error"] > 2. or not all(requirements(
                     skill, stage, row["error"], row["seconds"], row["efficiency"], row["stability"]).values())):
@@ -62,7 +85,9 @@ class EntryAim(nn.Module):
             if len(commands) > TICKS or np.any(commands[:, 4] != 1.) or np.any(commands[:, 7]):
                 continue
             sign, features = _design(_bank_pose(x), key)
-            i = count % CAPACITY
+            band = _bands(np.asarray([features]))[0]
+            i = _slot(count, bands, band)
+            bands[i] = band
             recent[i], poses[i] = stamp, features
             # Retain only control inputs, mirrored across the upfield axis.
             # The new field supplies all positions, velocities and predictions.
@@ -111,6 +136,46 @@ def _crossing(frame, path, launch, lead):
                        pitch=cmd.pitch if tick < second else _axis(7.*pitch))
 
     return _preview(frame, "aerial", pilot)
+
+
+def _retime(frame, launches, choice, best):
+    """Adapt a practiced ascent when the approach is too fast for the climb."""
+    first = min(launches)
+    ascent = launches[first][first:]
+    # Early boost commits horizontal momentum while the nose is still low.
+    # Try coasting or braking through the run-up and delaying boost until
+    # the nose rises. Keep the actual jump, release and dodge inputs.
+    lines = []
+    for throttle, delay in ((-1., 0), (0., 0), (0., 3), (1., 5), (0., 5)):
+        climb = [replace(c, boost=False) if i < delay else c for i, c in enumerate(ascent)]
+        for ticks in (2, 3, 4, 1, 5, 6):
+            path = [Controls(throttle)]*ticks + climb
+            for lead in ((1.35, 1., 1.85) if throttle < 0 else (.85, 1.25, 1.8)):
+                line = _crossing(frame, path, ticks, lead)
+                if line is None or line[2] is None:
+                    continue
+                if abs(line[2]) < 1.4:
+                    return line[0]
+                lines.append(line)
+        if lines and min(abs(line[2]) for line in lines) < 8:
+            path, hit, error = min(lines, key=lambda line: abs(line[2]))
+            adjusted = adjust(frame, "aerial", path, hit, error)
+            if adjusted:
+                path, _, error = _preview(frame, "aerial", None, adjusted)
+            if error is not None and abs(error) < best:
+                choice, best = path, abs(error)
+                if best < 1.4:
+                    return choice
+            lines.clear()
+    for path, hit, error in sorted(lines, key=lambda line: abs(line[2]))[:3]:
+        adjusted = adjust(frame, "aerial", path, hit, error)
+        if adjusted:
+            path, _, error = _preview(frame, "aerial", None, adjusted)
+        if error is not None and abs(error) < best:
+            choice, best = path, abs(error)
+            if best < 1.4:
+                break
+    return choice
 
 
 def _wall_variants(lines):
@@ -169,6 +234,8 @@ def _forecast(frame, key, poses, moves):
             best, choice = abs(error), path
             if best < 1.4:
                 return choice
+    if launches and best > 1.4:
+        return _retime(frame, launches, choice, best)
     if key == "wall":
         changed = [_preview(frame, key, None, path) for path in _wall_variants(ranked)]
         trials = sorted((r for r in changed if r[2] is not None), key=lambda r: abs(r[2]))
@@ -180,6 +247,9 @@ def _forecast(frame, key, poses, moves):
                 best, choice = abs(error), path
                 if best < 1.4:
                     break
+        if ranked and best >= 1.4:
+            from academy_wall_entry import refine_wall
+            choice = refine_wall(frame, ranked, choice, best)
     return choice
 
 

@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 import academy_strike
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from neural_features import OBJECTIVES
 
 SHOTS = ("ground", "direction", "placement")
@@ -51,7 +51,7 @@ class Shooting(nn.Module):
     def fit(self, demos, skill, stage):
         turns, offsets = [], []
         for row in demos:
-            if (not row["success"] or "approach" not in row or row.get("proposals", 1) != 1
+            if (not row["success"] or "approach" not in row or not direct_instructor(row, allow_missing=True)
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

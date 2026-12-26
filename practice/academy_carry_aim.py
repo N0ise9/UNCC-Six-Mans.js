@@ -9,7 +9,7 @@ import torch
 from torch import nn
 
 from academy_carry import CARRIES, aim, heading, intercept
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
 
@@ -59,7 +59,7 @@ class CarryAim(nn.Module):
         seen = self.recent[i].cpu().numpy().copy()
         profiles = self.profiles[i].cpu().numpy().copy()
         for row in demos:
-            if (row.get("proposals") != 1 or not row["success"] or row["error"] > 2.
+            if (not direct_instructor(row) or not row["success"] or row["error"] > 2.
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

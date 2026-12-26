@@ -15,6 +15,17 @@ UPDATES = 16
 _STRIKES = frozenset(OBJECTIVES[key] for key in LIVE_GOALS if key != "air_bump")
 
 
+def direct_instructor(row, *, allow_missing=False):
+    """Only accept verified direct teacher paths, including later variants."""
+    attempts = row.get("proposals", 1 if allow_missing else None)
+    if type(attempts) is not int or attempts < 1:
+        return False
+    origin = row.get("instructorAttempt")
+    if origin is None:
+        return attempts == 1  # Historical single-proposal examples.
+    return type(origin) is int and origin == attempts
+
+
 def decision_count(row, roles=1):
     """Count actions through the strike, preserving the entire observed flight."""
     n = len(row["actions"]) // roles

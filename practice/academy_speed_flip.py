@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from academy_feedback import requirements
+from academy_feedback import direct_instructor, requirements
 from neural_features import OBJECTIVES, V3_WIDTH
 
 
@@ -82,7 +82,7 @@ class SpeedFlip(nn.Module):
     def fit(self, demos, skill, stage):
         rows = []
         for row in demos:
-            if (not row["success"] or row.get("proposals", 1) != 1
+            if (not row["success"] or not direct_instructor(row, allow_missing=True)
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
                                             row["efficiency"], row["stability"]).values())):
                 continue

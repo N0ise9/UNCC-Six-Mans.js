@@ -449,6 +449,7 @@ class Instruction:
             demo = episode(*args, variant=variant)
             result, _ = measures(skill, state, [demo])
             if result["passed"]:
+                demo["instructorAttempt"] = attempts
                 best = demo
                 break
             if best is None or (demo["success"], demo["progress"], -demo["error"]) > (
@@ -1023,15 +1024,36 @@ class Mechanics:
                                      certified=self.model.certificates[key].generation,
                                      passed=score["passed"], total=score["total"])
 
+    def _review_level(self, number):
+        # Early retests can uncover the same forgetting as graduation.
+        # Only the aggregate failed level is used. No exam seed, observation
+        # or result is supplied to the learner.
+        stage = self.stage
+        if correcting(stage):
+            return None
+        if self.key == "aerial" and stage["level"] >= 5 and self.model.entry_aim.needs_airborne():
+            # Refill old checkpoints with newly flown examples. Rotate
+            # through the three courses with reliably airborne starts.
+            return 1 + number % 3
+        earlier = stage.get("rehearse")
+        if earlier and number <= earlier["through"]:
+            return earlier["level"]
+        return None
+
     def review(self, guide, number, guidance, budget):
         """Supplement sparse practice without replacing or scoring a single start."""
-        if (guide.level < 2 or budget > 2 or guidance["verified"]*6 >= guidance["starts"]
-                or correcting(self.stage) or number % 3):
-            return []
-        # Cap added work at nine starts every third update, no edits or
-        # replay capture. Even simpler starts must clear today's full gates.
+        level = self._review_level(number)
+        if level is not None:
+            batch = cases(self.key, self.seed(7, number), 9, level, None)
+            guidance["reviewLevel"] = level
+        else:
+            if (guide.level < 2 or budget > 2 or guidance["verified"]*6 >= guidance["starts"]
+                    or correcting(self.stage) or number % 3):
+                return []
+            batch = _review_starts(self.key, self.seed(5, number), guide.level)
+        # No replay capture. Even simpler starts must clear today's full gates.
         review = replace(guide, candidates=2, refine=False, capture=None)
-        jobs = [(review, args) for _, args in _review_starts(self.key, self.seed(5, number), guide.level)]
+        jobs = [(review, args) for _, args in batch]
         accepted = []
         for i in range(0, len(jobs), self.pool.workers):
             self.check()
@@ -1073,12 +1095,16 @@ class Mechanics:
             guidance["weakGroup"] = guide.weak_group
         review = self.review(guide, number, guidance, budget)
         if review:
-            # A single light rehearsal step at most. Preserve the weight
-            # of current-level passes and keep review out of the queue,
-            # grading, specialist calibration and practice credit.
-            mass = min(.1, .20 * sum(w for _, w in examples)) if budget == 2 else .05
+            # Rehearsal never changes the original score, memory queue or
+            # practice credit. Let a verified retest repair reach the fitted
+            # controller too, with a bounded share of neural training.
+            if "reviewLevel" in guidance:
+                demos.extend(review)
+                mass = max(.05, .15 * sum(w for _, w in examples))
+            else:
+                mass = min(.1, .20 * sum(w for _, w in examples)) if budget == 2 else .05
             examples.extend((row, mass / len(review)) for row in review)
-            budget += 1
+            budget = min(UPDATES, budget + 1)
 
         start = time.perf_counter()
         for group in self.optimizer.param_groups:
@@ -1222,6 +1248,8 @@ class Mechanics:
         for old in range(len(stage["retention"])+1, level):
             result = self.evaluate(frozen, self.seed(20+old, self.generation), DEVELOPMENT, level=old)
             stage["retention"].append(dict(**result, level=old, name=self.skill.levels[old-1].name))
+            if not result["qualified"] and level < len(self.skill.levels):
+                stage["rehearse"] = dict(level=old, through=self.generation + ASSESSMENT_INTERVAL)
             note_retest(stage, stage["retention"][-1], self.generation,
                         target=ASSESSMENT_INTERVAL * PRACTICE // 2)
             self.checkpoint()
