@@ -391,9 +391,15 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     progress = credit = 0.
     success = False
     for tick in range(limit):
+        # Rounding the normalized launch velocity or position can change the
+        # wheel impulse on the curved ramp. Keep the first wall observation at
+        # sensor precision until the route is planned. Replay and training
+        # rows always retain the usual float32 shape and values.
+        planning = skill == "wall" and tick == 0 and not teacher
         for row, slot in enumerate(slots):
             memory = histories[row]
-            states[tick, row, :WIDTH] = memory.observe(before[slot], controls[slot])
+            observed = memory.observe(before[slot], controls[slot], dtype=np.float64 if planning else np.float32)
+            states[tick, row, :WIDTH] = observed
             if memory.fresh:
                 reset[row] = tick
             prior = max(reset[row], tick-2)
@@ -403,7 +409,9 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             choice = [_proposal_labels(c) for c in proposals]
             actions[tick] = _choices(choice, len(slots))
         else:
-            actions[tick] = yield states[tick]
+            # Wall Play controls one car. At tick zero its lookback is itself.
+            observation = np.tile(observed, (1, 2)) if planning else states[tick]
+            actions[tick] = yield observation
         controls[1::2] = opponents(before[1::2], tick == 0)
         if not passing and size > 1:
             controls[2::2] = partners(before[2::2], tick == 0)

@@ -3,8 +3,27 @@ from dataclasses import replace
 from math import atan2, cos, pi, remainder, sin, tau
 
 import numpy as np
+import RocketSim as rs
 
 from academy_entry import _launch, _preview, adjust
+
+
+def ramp_pose(frame):
+    """Keep the measured heading when RocketSim rebuilds a flat launch."""
+    car = frame.me
+    if not car.grounded or car.pos[2] > 30. or car.pitch or car.roll:
+        return frame
+    # At shallow angles, matrix -> yaw -> matrix can shift the heading
+    # by a float32 step. The resulting wheel impulse on the seam can
+    # change the entire approach. Only accept a round-tripping heading.
+    def reported(angle):
+        return rs.Angle(yaw=angle).as_rot_mat().as_angle().yaw
+
+    yaw = float(np.float32(car.yaw))
+    drift = reported(yaw) - yaw
+    if drift and reported(yaw - drift) == yaw:
+        return replace(frame, me=replace(car, yaw=yaw - drift))
+    return frame
 
 
 def _arc(frame):

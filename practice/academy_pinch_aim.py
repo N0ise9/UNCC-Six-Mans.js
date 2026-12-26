@@ -96,7 +96,7 @@ class PinchAim(nn.Module):
         self.examples[i].fill_(count)
 
 
-def _candidates(frame, bank):
+def _candidates(frame, bank, skill=None):
     target = _design(frame)
     distances = np.sum((bank[:, :8]-target)**2, axis=1)
     nearest = np.argsort(distances)
@@ -115,6 +115,24 @@ def _candidates(frame, bank):
         if roll:
             yield k, turn, brake, delay, tilt, -roll
 
+    # A Kuxir squeeze has to score on the initial strike. A one-tick
+    # difference to the wall can change both the depth and elevation of
+    # that strike. Keep a verified yaw profile as the starting point and
+    # vary the edge of contact, boost onset and counter-turn together.
+    # Only reached when the cheaper transferred profiles fall short.
+    if skill == "kuxir":
+        neighbors = nearest[:36]
+        for n in range(540):
+            k, turn, brake, delay, pitch, roll = bank[neighbors[n % len(neighbors)], 8:]
+            if n % 2:
+                k = 2 if abs(target[0]) < 1.08 else 3
+            # Different cycles keep the axes from moving in lockstep.
+            yield (k, max(.73, min(1., turn + ((n*.29311) % 1.-.5)*.32)),
+                   max(.01, min(1., brake + ((n*.754877) % 1.-.5)*1.5)),
+                   (n//2) % 8 if n % 3 else delay,
+                   max(-1., min(1., pitch + ((n*.424458) % 1.-.5)*1.2)),
+                   max(-1., min(1., roll + ((n*.618033) % 1.-.5)*1.8)))
+
 
 def plan_pinches(actor, states):
     model = getattr(getattr(actor, "actor", actor), "pinch", None)
@@ -130,7 +148,7 @@ def plan_pinches(actor, states):
             if not (x[family] and x[task]) or x[8] or x[35] or x[36]:
                 continue
             frame = _frame(x)
-            path = aim(skill, frame, _candidates(frame, bank))
+            path = aim(skill, frame, _candidates(frame, bank, skill))
             if path:
                 plans[index] = family, task, path
     if not plans:

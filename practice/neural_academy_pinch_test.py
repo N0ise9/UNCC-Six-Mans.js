@@ -100,6 +100,30 @@ class PinchTests(TestCase):
         for key, v in player.pinch.state_dict().items():
             self.assertTrue(torch.equal(v, initial[key]))
 
+    def test_retimed_kuxir_variants_produce_direct_goals_from_new_angles(self):
+        from academy_pinch import aim
+        from academy_pinch_aim import _candidates, _sample
+        source = next(iter(starts("kuxir", 7, 2026122526, 54)))[1]
+        demo = Instruction(7, 2., 3, True).demonstrate(source)
+        self.assertTrue(demo["success"])
+        self.assertLessEqual(demo["error"], 2.)
+        # Isolate the new candidate search using a single demonstrated
+        # profile. The production policy still needs its full sample quota.
+        bank = np.asarray([_sample("kuxir", demo)])
+        fields = [a for _, a in starts("kuxir", 7, 2026122600, 54)]
+        with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
+            for i in (23, 46, 50):
+                args = fields[i]
+                frame = _start(*args)[0].neural_frame(0)
+                self.assertIsNone(aim("kuxir", frame, _candidates(frame, bank)))
+                path = aim("kuxir", frame, _candidates(frame, bank, "kuxir"))
+                self.assertTrue(path)
+                commands = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, 0., c.boost, 0.] for c in path)
+                neutral = [1., 1., 1., 1., 1., 0., 0., 0.]
+                result = episode(*args, lambda x: np.array([next(commands, neutral)]))
+                self.assertTrue(result["success"])
+                self.assertLessEqual(result["error"], 2.)
+
     def test_high_pressure_proposals_require_real_physics(self):
         for skill in SKILLS:
             with self.subTest(skill=skill):

@@ -196,6 +196,9 @@ def _wall_variants(lines):
 
 
 def _forecast(frame, key, poses, moves):
+    if key == "wall":
+        from academy_wall_entry import ramp_pose, refine_wall
+        frame = ramp_pose(frame)
     sign, features = _design(frame, key)
     distance = np.sum((poses-features)**2, axis=1)
     lines = []
@@ -248,7 +251,6 @@ def _forecast(frame, key, poses, moves):
                 if best < 1.4:
                     break
         if ranked and best >= 1.4:
-            from academy_wall_entry import refine_wall
             choice = refine_wall(frame, ranked, choice, best)
     return choice
 

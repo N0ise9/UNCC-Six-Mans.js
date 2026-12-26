@@ -72,6 +72,8 @@ def predict(actor, states, sizes):
     """Recheck near ties using the original CPU shape, including all joint-pass roles."""
     if actor is None:
         return np.tile([1, 1, 1, 1, 1, 0, 0, 0], (len(states), 1))
+    # Physics plans may use a more precise first observation than the network.
+    states = states.astype(np.float32, copy=False)
     if hasattr(actor, "logits"):
         logits = actor.logits(states)
         cpu = actor.actor
@@ -177,6 +179,8 @@ class Decisions:
             if self.trajectory:
                 self.returns = plan_returns(self.actor, states)
             self.plans = planned_controls(self.actor, states, self.skills)
+            # Compare retries with the same precision as the stored trajectory.
+            states = states.astype(np.float32, copy=False)
             if self.plans or any(p is not None for p in (self.routes, self.flips, self.jump, self.sprint, self.burst,
                                                          self.follow, self.shots, self.finishes, self.chip, self.returns)):
                 self.offsets = np.cumsum([0, *self.roles])
