@@ -3,12 +3,25 @@ from unittest import TestCase
 
 import numpy as np
 
+from academy_audit import starts
 from academy_episode import _start, episode
 from academy_feedback import measures
+from academy_mechanics import Instruction
 from academy_suite import curriculum
 
 
 class AcademySingleResetTests(TestCase):
+    def test_short_approaches_and_fast_crossing_passes_require_controlled_exits(self):
+        skill = curriculum("flip_reset")
+        for level, indices in ((1, (3, 8)), (4, (2,)), (7, (4, 5))):
+            cases = list(starts("flip_reset", level, 2026122717, 9))
+            guide = Instruction(level, skill.levels[level-1].radius, 3)
+            for index in indices:
+                with self.subTest(level=level, index=index):
+                    demo = guide.demonstrate(cases[index][1])
+                    self.assertTrue(demo["success"])
+                    self.assertLessEqual(demo["error"], 2.)
+
     def test_roll_then_counterroll_beats_a_blind_pulse(self):
         for seed in (0, 5, 9):
             case = ("flip_reset", 1, seed, .95)

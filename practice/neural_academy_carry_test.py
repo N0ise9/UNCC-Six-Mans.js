@@ -49,6 +49,17 @@ class CarryTests(TestCase):
         for k, value in b.state_dict().items():
             torch.testing.assert_close(value.cpu(), a.state_dict()[k], atol=0., rtol=0.)
 
+    def test_high_level_pop_profiles_retime_a_shorter_approach(self):
+        key = "ground_air"
+        guide = Instruction(7, 2., 3)
+        model = untrained()
+        demos = [guide.demonstrate(a) for _, a in starts(key, 7, 2026122693, 54)]
+        model.carry_aim.fit(key, demos, curriculum(key), FINAL)
+        args = list(starts(key, 1, 2026122694, 54))[13][1]
+        with patch("academy_carry.demonstrate", side_effect=AssertionError("Assisted retest")):
+            row = episode(*args, controls(model))
+        self.assertEqual(measures(curriculum(key), FINAL, [row])[0]["passed"], 1)
+
     def test_frozen_learner_and_blind_controls(self):
         p = untrained()
         for key, rows in self.rows.items():
@@ -62,7 +73,15 @@ class CarryTests(TestCase):
                 results = episodes_batch(args, Decisions(saved, args), diagnose=True)
                 report = measures(curriculum(key), FINAL, results)[0]
                 self.assertGreaterEqual(report["passed"], 24, (key, report))
-                row = next(r for r in results if r["success"])
+                case, row = next((a, r) for a, r in zip(args, results) if r["success"])
+                # Keep the successful launch and first touch exactly intact.
+                # A passive coast from there cannot complete either carry.
+                hit = np.flatnonzero(row["states"][:, 8])[0]
+                prefix = iter(row["actions"][:hit])
+                neutral = np.array([1., 1., 1., 1., 1., 0., 0., 0.])
+                coast = episode(*case, lambda x: next(prefix, neutral)[None])
+                self.assertFalse(coast["success"])
+                np.testing.assert_array_equal(coast["states"][hit], row["states"][hit])
                 self.assertTrue(row["actions"][:, 6].any())
                 self.assertGreaterEqual(np.count_nonzero(row["states"][:, 8]), 2)
                 if key == "ground_air":

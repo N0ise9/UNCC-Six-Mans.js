@@ -7,7 +7,7 @@ import RocketSim as rs
 from academy_finishing import _inputs, _reset
 from academy_metrics import _wheel_angle
 from arena import Controls, Frame
-from neural_air import controlled_exit, wheel_aim
+from neural_air import _roll_rate, controlled_exit, wheel_aim
 from simulation import _observe
 
 
@@ -50,7 +50,7 @@ def demonstrate(frame, variant):
 
 def single(frame, variant):
     """Correct pitch and bank against the projected first wheel contact."""
-    def plan(pitch, bank):
+    def plan(pitch, bank, brake, pedal):
         def drive(f):
             if f.flip_available and hypot(*f.me.angular) >= 3.6:
                 # A moving pass can transfer spin on every axis. Counter the
@@ -61,22 +61,39 @@ def single(frame, variant):
                     return sum(a*b for a, b in zip(m.angular, axis.as_tuple()))
                 return Controls(roll=_axis(.3*rate(axes.forward)), pitch=_axis(.5*rate(axes.right)),
                                 yaw=_axis(-.55*rate(axes.up)))
-            cmd = wheel_aim(f, trim=pitch, bank_trim=bank)
-            return Controls(roll=_axis(cmd.roll), pitch=_axis(cmd.pitch), yaw=_axis(cmd.yaw))
+            # On short approaches, counter-roll before full inversion.
+            # The wheel impulse must not be what arrests a spinning car.
+            cmd = wheel_aim(f, trim=pitch, bank_trim=bank+brake*_roll_rate(f.me))
+            return Controls(roll=_axis(cmd.roll), pitch=_axis(cmd.pitch), yaw=_axis(cmd.yaw),
+                            throttle=pedal if f.time-frame.time < .4 and not f.flip_available else 0.)
         return [drive]*22
 
     trims = (-.06, 0., -.12)
-    pitch, bank = trims[variant % 3], 0.
-    best = _forecast(frame, plan(pitch, bank), single=True)
+    pitch, bank, brake, pedal = trims[variant % 3], 0., 0., 0.
+    best = _forecast(frame, plan(pitch, bank, brake, pedal), single=True)
+    if best > 2. and variant % 3 != 1:
+        # Adjust the relative approach speed when changing wheel angles
+        # alone can't bring the exit spin under control. Vary the search
+        # order on retries and keep one pure angle search in case a
+        # marginal speed correction fails on the field.
+        options = ((.035, 0.), (0., -1.), (0., .25), (.065, 0.), (0., .5), (0., -.5))
+        offset = variant % 3
+        for params in ((p, b, k, t) for k, t in options[offset:]+options[:offset]
+                       for p in (pitch, -.02) for b in (0., -.04, .04)):
+            error = _forecast(frame, plan(*params), single=True)
+            if error < best:
+                best, (pitch, bank, brake, pedal) = error, params
+                if best < 1.5:
+                    break
     for step in (.08, .04, .02, .01):
         for dp, db in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             if best < 1.5:
-                return plan(pitch, bank)
+                return plan(pitch, bank, brake, pedal)
             trial = pitch+dp*step, bank+db*step
-            error = _forecast(frame, plan(*trial), single=True)
+            error = _forecast(frame, plan(*trial, brake, pedal), single=True)
             if error < best:
                 best, (pitch, bank) = error, trial
-    return plan(pitch, bank)
+    return plan(pitch, bank, brake, pedal)
 
 
 def _forecast(frame, path, *, single=False):
@@ -90,6 +107,10 @@ def _forecast(frame, path, *, single=False):
     error = 0.
     hits = 0
     spent = False
+    if single:
+        settled = False
+        initial_up = cos(frame.me.roll)*cos(frame.me.pitch)
+        contact = None
     for i, cmd in enumerate(path[:39]):
         b = arena.ball.get_state()
         if callable(cmd):
@@ -113,8 +134,24 @@ def _forecast(frame, path, *, single=False):
         else:
             arena.step(8)
         state = car.get_state()
-        if single and hits:
-            if (state.got_flip_reset() and not state.is_on_ground
+        if single:
+            # Wheel acquisition and body contact can be a decision apart.
+            # Freeze approach quality at the last free-flight sample, just
+            # as the lesson does, then allow two decisions for recovery.
+            if contact is None and state.ball_hit_info.is_valid:
+                contact = i
+            if contact is not None and i > contact+2:
+                break
+            if not hits and contact is None and not any(state.wheels_with_contact):
+                gap = dist(state.pos.as_tuple(), arena.ball.get_state().pos.as_tuple())
+                up = state.rot_mat.up.z
+                settled = (gap < 210 and initial_up-up >= .18 and up < -.7
+                           and hypot(*state.ang_vel.as_tuple()) < 3.9)
+            if not hits:
+                continue
+            if not settled:
+                return 180.
+            if (contact is not None and state.got_flip_reset() and not state.is_on_ground
                     and controlled_exit(_observe(car, state), cmd)):
                 return error
             if i >= acquired+2:

@@ -22,7 +22,19 @@ def _align(check, approach):
           approach.aligned, "The turn did not reduce the starting error enough or left the car off line.")
 
 
-def _flight(check, skill, task, after, success):
+def _read(check, task, before, after, other_touch):
+    # The ball can reverse correctly even if the car never turns to meet it.
+    # The scorer records task.rebound only when both conditions coincide.
+    clean = not (after.touched or other_touch) and neural_air._rebounded(before, after)
+    check("Get a clean backboard reversal at 740-1,760 uu high, within 2,850 uu of center",
+          clean, "No untouched reversal from over 250 uu/s toward goal to over 120 uu/s away "
+          "at the required height and position.")
+    check("At the bounce, turn onto the intercept line by at least 0.065 rad and finish under 0.16 rad off line",
+          _when(clean, task.rebound),
+          "The ball rebounded cleanly, but the car was off line or had not turned enough at the bounce.")
+
+
+def _flight(check, skill, task, before, after, success, other_touch):
     if skill == "flip_reset":
         check("Rotate wheels up · reduce the vertical up-axis component by at least 0.18",
               task.inverted >= .18, "The car did not actively rotate far enough toward the ball.")
@@ -39,7 +51,10 @@ def _flight(check, skill, task, after, success):
               "The wheel reset, timing and controlled roll exit did not coincide.")
         return
 
-    _align(check, task.approach)
+    if skill == "backboard":
+        _read(check, task, before, after, other_touch)
+    else:
+        _align(check, task.approach)
     if skill == "air_dribble":
         check("Cushion the ball at least 35 uu above the car · forward speed ≥ 250 uu/s, velocity gap ≤ 800 uu/s",
               _when(task.approach.aligned or after.touched, task.count >= 1),
@@ -63,9 +78,9 @@ def _flight(check, skill, task, after, success):
               "An extra setup touch occurred before the rebound." if task.extra_setup else
               "The required setup touches were not followed by a clean rebound." if task.count == setup else
               "Too few setup touches met the separation, flight and forward-speed rules.")
-    check("Read a clean backboard reversal · 740–1,760 uu high, within 2,850 uu of center",
-          _when(task.count >= setup, task.rebound),
-          "The ball must reverse from over 250 uu/s toward goal to over 120 uu/s away from goal.")
+        check("Read a clean backboard reversal · 740–1,760 uu high, within 2,850 uu of center",
+              _when(task.count >= setup, task.rebound),
+              "The ball must reverse from over 250 uu/s toward goal to over 120 uu/s away from goal.")
     check("Spend at least 3 boost pursuing the finish between contacts",
           _when(task.count >= setup, task.follow >= 3),
           "Powered pursuit fell short of 3 boost before the finishing touch.")
@@ -248,10 +263,10 @@ def _shot(check, skill, t, before, after, success):
           "The shot did not score in time without another touch.")
 
 
-def observe(check, skill, task, before, after, command, success):
+def observe(check, skill, task, before, after, command, success, *, other_touch=False):
     """Report each milestone independently. Only the native judge decides completion."""
     if skill in neural_air.SKILLS:
-        _flight(check, skill, task, after, success)
+        _flight(check, skill, task, before, after, success, other_touch)
     elif skill in neural_movement.SKILLS:
         _movement(check, skill, task, after)
     elif skill in ("diagonal_flip", "dodge"):

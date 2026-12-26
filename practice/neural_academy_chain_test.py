@@ -2,6 +2,8 @@
 from random import Random
 from unittest import TestCase
 
+from academy_audit import starts
+from academy_episode import episode
 from academy_metrics import Precision
 from arena import Controls
 import neural_air
@@ -71,9 +73,26 @@ class AcademyChains(TestCase):
                     self.assertGreaterEqual(len(times), 6)
                     self.assertGreaterEqual(len(set(times)), 2)
 
+    def test_ceiling_return_retimes_pursuit_for_a_direct_finish(self):
+        for level, seed, index in ((2, 2026122680, 5), (7, 2026122717, 4)):
+            args = list(starts("ceiling_musty_double", level, seed, 9))[index][1]
+            with self.subTest(level=level):
+                attempt = episode(*args, variant=2)
+                self.assertTrue(attempt["success"])
+                self.assertLessEqual(attempt["error"], 2.)
+
     def test_removing_pursuit_or_turn_does_not_count(self):
         sim = Simulation(42)
         for skill in ("double_touch", "triple_touch", "quad_touch", "ceiling_musty_double"):
             self.assertIsNone(self.play(sim, skill, 0, 0, 0, remove="pursuit"))
             if skill != "ceiling_musty_double":
                 self.assertIsNone(self.play(sim, skill, 0, 0, 0, remove="turn"))
+
+    def test_slower_triple_touch_reaches_the_rebound(self):
+        # Both starts used to give the first two hits but miss the finish.
+        for level, index in ((1, 6), (7, 5)):
+            with self.subTest(level=level):
+                _, args = list(starts("triple_touch", level, 2026122717, 9))[index]
+                result = episode(*args, variant=2)
+                self.assertTrue(result["success"])
+                self.assertLessEqual(result["error"], 2.)

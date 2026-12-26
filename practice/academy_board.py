@@ -1,10 +1,14 @@
 """Preview the return off the backboard before committing to an aerial line."""
+from dataclasses import replace
 from functools import cache
 from math import atan2, cos, hypot, pi, remainder, sin, tau
 
+import numpy as np
 import RocketSim as rs
 
 from arena import Controls
+from neural_air import Approach
+from neural_trials import ground_flight
 
 
 @cache
@@ -25,7 +29,7 @@ def _pilot(rot, rates, heading, tilt, boost):
     return Controls(pitch=max(-1., min(1., pitch)), yaw=max(-1., min(1., yaw)), boost=boost)
 
 
-def _preview(frame, approach, wall, entry, tilt, delay, dive):
+def _preview(frame, approach, wall, entry, tilt, delay, dive, *, cut=0.):
     arena = _field()
     for old in arena.get_cars():
         arena.remove_car(old)
@@ -33,42 +37,52 @@ def _preview(frame, approach, wall, entry, tilt, delay, dive):
     m, d = frame.me, frame.me.direction
     car = arena.add_car(m.team)
     car.set_state(rs.CarState(pos=rs.Vec(*m.pos), vel=rs.Vec(*m.vel),
+                              ang_vel=rs.Vec(*m.angular),
                               rot_mat=rs.Angle(yaw=m.yaw, pitch=m.pitch, roll=m.roll).as_rot_mat(),
                               boost=m.boost, is_on_ground=False, wheels_with_contact=(False,)*4,
                               has_jumped=True, has_double_jumped=True))
-    arena.ball.set_state(rs.BallState(pos=rs.Vec(*frame.ball), vel=rs.Vec(*frame.velocity)))
+    arena.ball.set_state(rs.BallState(pos=rs.Vec(*frame.ball), vel=rs.Vec(*frame.velocity),
+                                     ang_vel=rs.Vec(*(frame.spin or (0., 0., 0.)))))
     path = []
+    turn = Approach(approach)
     board = aimed = False
     for i in range(35):
         c, b = car.get_state(), arena.ball.get_state()
         # Get above the projected bounce first. Straighten out on the
         # approach and tip the nose down just before meeting the return.
-        heading = entry if .20 <= i/15 < wall-.30 else approach
+        if cut:
+            # On wide feeds, build lateral speed immediately, square up for
+            # the bounce, then turn back across the returning ball.
+            heading = entry if i/15 < wall-.50 else approach + (
+                cut if i/15 >= wall else (.10 if cut > 0 else -.10))
+        else:
+            heading = entry if .20 <= i/15 < wall-.30 else approach
         cmd = _pilot(c.rot_mat, c.ang_vel.as_tuple(), heading, tilt if i/15 < wall+dive else -.72, i >= delay)
+        # Match the action tensor's offset float32 representation.
+        cmd = replace(cmd, pitch=float(np.float32(1.+cmd.pitch))-1.,
+                      yaw=float(np.float32(1.+cmd.yaw))-1.)
         path.append(cmd)
         car.set_controls(rs.CarControls(pitch=cmd.pitch, yaw=cmd.yaw, boost=cmd.boost))
         arena.step(8)
         end, ball = car.get_state(), arena.ball.get_state()
-        if b.vel.y*d > 250 and ball.vel.y*d < -120:
+        if not board:
+            turn.observe(i == 0, c.rot_mat.as_angle().yaw, end.rot_mat.as_angle().yaw, cmd.yaw)
+        if not end.ball_hit_info.is_valid and b.vel.y*d > 250 and ball.vel.y*d < -120:
             board = True
-            aimed = abs(remainder(approach-end.rot_mat.as_angle().yaw, tau)) < .16
+            aimed = turn.aligned
         if end.ball_hit_info.is_valid:
             target = max(-500., min(500., ball.pos.x))
             error = remainder(atan2(ball.vel.y, ball.vel.x) - atan2(d*5120.-ball.pos.y, target-ball.pos.x), tau)
             angle = atan2(ball.vel.z, hypot(ball.vel.y, ball.vel.x))
             desired = atan2(270.-ball.pos.z, max(150., 5120.-d*ball.pos.y))
             if board and aimed and abs(error) < .12 and ball.vel.y*d > 500:
-                arena.remove_car(car)
-                score = arena.blue_score if d > 0 else arena.orange_score
-                for _ in range(30):
-                    arena.step(8)
-                    shot = arena.ball.get_state()
-                    if d*shot.pos.y > 5020 and (shot.pos.z > 539 or abs(shot.pos.x) > 790):
-                        break
-                    if (arena.blue_score if d > 0 else arena.orange_score) > score:
-                        return error, angle-desired, path, True
-                    if d*shot.vel.y < 0:
-                        break
+                # Predict the entire ball clearing the frame. At control
+                # frequency a glancing bar deflection can look like a goal.
+                predicted = replace(frame, ball=ball.pos.as_tuple(), velocity=ball.vel.as_tuple(),
+                                    spin=ball.ang_vel.as_tuple())
+                flight = ground_flight(predicted)
+                if flight.direct and flight.seconds < 2.:
+                    return error, angle-desired, path, True
             return error, angle-desired, path, False
         if d*(ball.pos.y-end.pos.y) < 100:
             break

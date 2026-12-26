@@ -119,6 +119,15 @@ def _candidates(duration, variant, skill):
             tilt = 1.45*((j*.424458) % 1.-.5)
             yield duration if j % 2 else 2, turn, brake, delay, tilt, .93*sin(j*2.31) if j % 3 else 0.
 
+    if skill == "kuxir":
+        # A direct goal needs both a low exit and the right line. The
+        # second sweep above can have only one turn duration.
+        # Try both timings at each boost onset and vary the contact edge
+        # independently. The existing shot preview must still see a goal.
+        for j in range(540*variant, 540*(variant+1)):
+            yield (2+j % 2, .74+.26*((.29311*j) % 1.), .01+.99*((j*.754877) % 1.),
+                   (j//2) % 8, 1.8*((j*.424458) % 1.-.5), 1.9*((j*.618033) % 1.-.5))
+
 
 def aim(skill, frame, candidates):
     """Test an approach in isolation and adjust analog inputs near a close strike."""

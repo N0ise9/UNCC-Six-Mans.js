@@ -95,9 +95,14 @@ def _lines(stats):
     # Changing approach speed can put the preferred launch between two
     # control frames. Test adjacent decisions with the observed pedal and
     # stick combinations rather than copying a complete start.
-    for n, pedal, pulse, brake, delay in list(options):
-        for delta in (1, -1):
-            options[n+delta, pedal, pulse, brake, delay] = None
+    # A high-level bank can contain only the nominal takeoff tick.
+    # Leave the normal search order intact and widen the fallback by
+    # one more decision for unusually early or late returns.
+    original = tuple(options)
+    for distance in (1, 2):
+        for n, pedal, pulse, brake, delay in original:
+            for delta in (distance, -distance):
+                options[n+delta, pedal, pulse, brake, delay] = None
     return options
 
 

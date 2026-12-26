@@ -50,6 +50,22 @@ def _sample(key, row):
     return (*geometry, launch, burn, switch, dodge, yaw, pitch, turn)
 
 
+def _slot(bank, count, sample):
+    """Keep one verified copy of each distinct launch and aerial correction."""
+    slot = count % len(bank)
+    if count < len(bank):
+        return slot
+    # Steering is fitted again at inference. Losing the last of a particular
+    # jump, boost, yaw or pitch pattern cannot be repaired by steering alone.
+    profiles = bank[:, 7:13]
+    if (np.array_equal(profiles[slot], np.asarray(sample[7:13], dtype=bank.dtype))
+            or np.count_nonzero(np.all(profiles == profiles[slot], axis=1)) > 1):
+        return slot
+    _, groups, sizes = np.unique(profiles, axis=0, return_inverse=True, return_counts=True)
+    donors = np.flatnonzero(groups.reshape(-1) == sizes.argmax())
+    return int(donors[count % len(donors)]) if len(donors) > 1 else slot
+
+
 class SaveAim(nn.Module):
     """Bounded banks of observed approaches, never replay frames or scenario IDs."""
     def __init__(self):
@@ -74,7 +90,7 @@ class SaveAim(nn.Module):
             sample = _sample(key, row)
             if sample is None:
                 continue
-            slot = count % CAPACITY
+            slot = _slot(bank, count, sample)
             recent[slot], bank[slot] = stamp, sample
             count += 1
         self.examples[i] = count

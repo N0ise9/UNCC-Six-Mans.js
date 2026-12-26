@@ -124,6 +124,14 @@ class PinchTests(TestCase):
                 self.assertTrue(result["success"])
                 self.assertLessEqual(result["error"], 2.)
 
+    def test_kuxir_instructor_can_retime_both_turn_and_contact_for_direct_goals(self):
+        fields = [a for _, a in starts("kuxir", 7, 2026122680, 9)]
+        for i in (2, 5):
+            with self.subTest(index=i):
+                demo = episode(*fields[i])
+                self.assertTrue(demo["success"])
+                self.assertLessEqual(demo["error"], 2.)
+
     def test_high_pressure_proposals_require_real_physics(self):
         for skill in SKILLS:
             with self.subTest(skill=skill):

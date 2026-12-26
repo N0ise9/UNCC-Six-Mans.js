@@ -73,7 +73,8 @@ class Execution:
                                                        and not any(f.touched for f in after[1:])))
                 _ground(check, skill, task, old, frame, command, measured, success)
         elif skill in academy_air_checks.SKILLS:
-            academy_air_checks.observe(check, skill, task, old, frame, command, success)
+            academy_air_checks.observe(check, skill, task, old, frame, command, success,
+                                       other_touch=skill == "backboard" and any(c.touched for c in after[1:]))
         elif skill in academy_trick_checks.SKILLS:
             academy_trick_checks.observe(check, skill, task, old, frame, command, success, sim=sim)
         else:

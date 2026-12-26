@@ -89,18 +89,31 @@ def _route(frame, bank):
     for wait, shift in ((2, -2), (0, 2), (3, 1), (0, -1), (1, 0), (2, 1),
                         (1, -2), (3, -1), (0, 3), (4, 1), (2, 0), (4, -2)):
         timings.append((turn, pitch, delay + wait, dive + shift/15.))
-    for turn, pitch, delay, dive in timings:
-        for blend in (1., .25, 0.):
-            entry, tilt = heading + blend*sign*turn, elevation + blend*pitch
-            for _ in range(12):
-                x, z, path, scored = _preview(frame, approach, wall, entry, tilt, delay, dive)
-                if scored and abs(x) < best:
-                    best, choice = abs(x), path
-                    if best < .02:
-                        return choice
-                entry += max(-.25, min(.25, x*.23))
-                if not scored:
-                    tilt += max(-.22, min(.22, z*.14))
+
+    def options():
+        for i, (turn, pitch, delay, dive) in enumerate(timings):
+            for blend in (1., .25, 0.):
+                yield heading + blend*sign*turn, elevation + blend*pitch, delay, dive, 0.
+            if i == 0 and abs(heading-pi/2) > .10:
+                # A straight run after alignment can leave a wide rebound
+                # out of reach. Delay boost until the nose points across
+                # the field, then vary the cut and dive after the rebound.
+                lead = heading + .6*(heading-pi/2)
+                for cut in (.35, .55, .80):
+                    for wait in (4, 3, 2):
+                        for shift in (.30, .20, .10):
+                            yield lead, elevation, wait, shift, sign*cut
+
+    for entry, tilt, delay, dive, cut in options():
+        for _ in range(14 if cut else 12):
+            x, z, path, scored = _preview(frame, approach, wall, entry, tilt, delay, dive, cut=cut)
+            if scored and abs(x) < best:
+                best, choice = abs(x), path
+                if best < .02:
+                    return choice
+            entry += max(-.25, min(.25, x*(.135 if cut else .23)))
+            if not scored:
+                tilt += max(-.22, min(.22, z*.14))
     return choice
 
 

@@ -11,7 +11,7 @@ from academy_episode import episode, episodes_batch
 from academy_feedback import measures
 from academy_mechanics import Instruction, _upgrade, controls
 from academy_outlet_aim import OutletAim
-from academy_save_aim import SKILLS, SaveAim, plan_saves
+from academy_save_aim import SKILLS, SaveAim, _slot, plan_saves
 from academy_suite import curriculum
 from neural_academy_approach_test import FINAL, untrained
 
@@ -52,6 +52,21 @@ class SaveAimTests(TestCase):
             model.fit(key, [good]*36, curriculum(key), FINAL)
             self.assertEqual(int(model.examples[i]), 1)
             self.assertIsNone(plan_saves(player, good["states"][:1]))
+
+    def test_later_demos_cannot_evict_the_only_rare_yaw_or_pitch_correction(self):
+        # Arrival coordinates and steering strength vary. A different jump,
+        # boost or midair correction is a distinct transferable maneuver.
+        for rare in ((5, 8, 6, 0, -1., 0.), (5, 4, 6, 0, 1., 0.), (2, 0, 2, 0, 0., .8)):
+            bank = np.zeros((16, 14), dtype=np.float32)
+            common = (3, 0, 4, 0, 0., 0.)
+            for count in range(80):
+                profile = rare if count == 0 else common
+                sample = (count, 0., 0., 0., 0., 0., 0., *profile, .31+count/200.)
+                bank[_slot(bank, count, sample)] = sample
+            np.testing.assert_allclose(bank[0, 7:13], rare)
+            self.assertGreaterEqual(np.count_nonzero(bank[:, 0] >= 64), 14)
+            # The last copy itself may be replaced by fresher evidence.
+            self.assertEqual(_slot(bank, 80, (0.,)*7 + rare + (.67,)), 0)
 
     def test_transfer_requires_a_surface_jump_and_real_near_wing_clear(self):
         player = untrained()

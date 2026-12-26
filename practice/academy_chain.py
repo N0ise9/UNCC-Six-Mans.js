@@ -20,11 +20,14 @@ def ceiling_return(frame, variant):
     # The dodge carries the nose up through the return line. Start the
     # burn after the first hit, while the car is pointing upward, then
     # coast so the rebound has room to drop below the car.
-    burn = (3, 2, 4)[variant % 3]
+    # A longer pulse at the same instant can carry the car past the
+    # rebound. On the last retry, let the nose rise one frame further
+    # before spending the same two ticks of boost as the short pursuit.
+    coast, burn = ((2, 3), (2, 2), (3, 2))[variant % 3]
     def pursue(now):
         return Controls(boost=now.me.pitch > .2 and d*now.velocity[1] > 800)
 
-    return approach + launch + [Controls()] * 2 + [pursue] * burn + [Controls()] * 30
+    return approach + launch + [Controls()] * coast + [pursue] * burn + [Controls()] * 30
 
 
 def _turn(error):
@@ -83,7 +86,13 @@ def chase(name, frame, variant):
     rot = rs.Angle(yaw=m.yaw, pitch=m.pitch, roll=m.roll).as_rot_mat()
     yaw = _turn(atan2(d*rot.forward.x, -d*rot.right.x))
     triple = name == "triple_touch"
-    tilt = ((.83, .815, .85) if triple else (0., .08, -.12))[variant % 3]
+    # A steeper second hit can carry the rebound over the car. Give
+    # slower approaches a flatter option on the last attempt.
+    if triple:
+        fallback = .75 if start >= 17 else .78
+        tilt = (.83, .815, fallback if d * m.vel[1] < 1210 else .85)[variant % 3]
+    else:
+        tilt = (0., .08, -.12)[variant % 3]
     stop = start + {"double_touch": 7, "triple_touch": 10, "quad_touch": 15}[name]
     plan = [Controls(yaw=yaw[i] if i < len(yaw) else 0., boost=start <= i < stop)
             for i in range(stop + 23)]

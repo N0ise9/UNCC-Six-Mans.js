@@ -37,6 +37,18 @@ class BoardAimTests(TestCase):
             rows = episodes_batch(args, Decisions(player, args), diagnose=True)
             result = measures(skill, FINAL, rows)[0]
             self.assertGreaterEqual(result["passed"], 26, result)
+            # These wide returns previously produced no plan, a deflected goal
+            # or a finish outside the two-degree margin. Use a bank fitted
+            # only on the unrelated Level 1 examples above.
+            wide = []
+            for size, seed, indices in ((108, 2026122679, (65,)), (108, 2026122680, (5, 92)),
+                                        (216, 2026122682, (38, 137)), (216, 2026122683, (122, 164)),
+                                        (108, 2026122684, (77,))):
+                wide.extend(a for i, (_, a) in enumerate(starts(key, 7, seed, size)) if i in indices)
+            attempts = episodes_batch(wide, Decisions(player, wide), diagnose=True)
+            self.assertEqual(len(attempts), 8)
+            self.assertEqual(measures(skill, FINAL, attempts)[0]["passed"], 8,
+                             [(r["success"], r["error"]) for r in attempts])
             for a, row in zip(args[::9], rows[::9]):
                 single = episode(*a, controls(player))
                 np.testing.assert_array_equal(row["actions"], single["actions"])
