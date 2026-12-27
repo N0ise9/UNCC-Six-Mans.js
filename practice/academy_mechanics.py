@@ -213,6 +213,8 @@ def _upgrade(weights):
         if not any(name.startswith(attr+".") for name in weights):
             weights.update(OutletAim(key).state_dict(prefix=attr+"."))
     PinchAim.upgrade(weights, "pinch.")
+    ChainAim.upgrade(weights, "chain_aim.")
+    FlickAim.upgrade(weights, "flick_aim.")
     return weights
 
 
@@ -376,7 +378,7 @@ def _saved_focus(report, level, generation):
 
 
 def _weak_group(stage, result):
-    """Use aggregate counts only. Never copy development starts into practice."""
+    """Use aggregate counts only. Never copy assessment starts into practice."""
     if (stage.get("successes", 0) < stage.get("needed", 1) or result["qualified"]
             or stage.get("correction")):
         return None
@@ -420,6 +422,18 @@ class Instruction:
                            for precise, completed in (("precise", "completed"),
                                                       ("learnerPrecise", "learnerCompleted")))
         weak = _weak_group(stage, report["current"]) if stalled else None
+        # A passed development check can hide a weak group in mastery.
+        # Keep only its name after the live exam clears, and retire that
+        # focus at the next development check, even if it arrives early.
+        if (report.get("current", {}).get("qualified") and not stage.get("correction")
+                and not stage.get("retention") and not stage.get("graduation")
+                and stage.get("successes", 0) >= stage.get("needed", 1)):
+            age = generation - report.get("developmentGeneration", generation)
+            if age == 1 and report.get("exams"):
+                weak = _weak_group(stage, report["exams"][-1])
+            elif (1 < age <= ASSESSMENT_INTERVAL and previous
+                  and previous.get("level") == stage["level"] and previous.get("generation") == generation - 1):
+                weak = previous.get("weakGroup")
         return cls(stage["level"], stage["practiceRadius"], 3 if stalled or sparse else 2, refine,
                    _saved_focus(report, stage["level"], generation - 1), aim_only=aim_only,
                    weak_group=weak), stalled
@@ -1202,7 +1216,7 @@ class Mechanics:
         if self.key == "air_bump" and steps:
             self.model.bump_aim.fit(demos, self.skill, stage)
         if self.key in FLICKS and steps:
-            self.model.flick_aim.fit(self.key, demos, self.skill, stage)
+            self.model.flick_aim.fit(self.key, demos, self.skill, stage, trials=trials)
         if self.key in CHAINS and steps:
             self.model.chain_aim.fit(self.key, demos, self.skill, stage)
         if self.key in CARRIES and steps:

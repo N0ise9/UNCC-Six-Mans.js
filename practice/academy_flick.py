@@ -51,7 +51,7 @@ def _advance(arena, car, state, cmd):
     return state, hit.is_valid and hit.tick_count_when_hit >= arena.tick_count-8 and hit.tick_count_when_hit > last+2
 
 
-def _preview(frame, skill, steer, balance, burn, side, hold, dodge=None, *, entry=None):
+def _preview(frame, skill, steer, balance, burn, side, hold, dodge=None, *, entry=None, windup=0.):
     """Project one proposal. The actual drill still checks every player and touch."""
     arena, car = _reset(frame)
     d = frame.me.direction
@@ -81,7 +81,11 @@ def _preview(frame, skill, steer, balance, burn, side, hold, dodge=None, *, entr
                 throttle = entry
             elif tick == 0 or tick == catch:
                 throttle = max(.25, throttle)
-            cmd = Controls(throttle=throttle, steer=steer if tick < 2 else 0.)
+            # A short steering pulse on the last grounded decision carries
+            # yaw velocity into the jump. The whole 90 degrees must still
+            # be turned in the air, measured from the takeoff heading.
+            final = catch is not None and tick+1 == catch+hold
+            cmd = Controls(throttle=throttle, steer=steer if tick < 2 else windup*turn if final else 0.)
         else:
             age = tick-lift
             yaw = 0.
@@ -138,6 +142,17 @@ def _challenged(frame, horizon=1.05):
     return False
 
 
+def _quick_turns(profile):
+    # The standard ten-decision rotation often loses to a jumping defender.
+    # Keep the controlled carry, start yawing as we leave it and test a
+    # nine-decision rotation. The simulator must still find a clean strike.
+    correction, balance, burn, side, _, _ = profile
+    quick = correction, balance, burn, side, 3, 9
+    for pedal in (None, -.375, .125):
+        for windup in (1., .5):
+            yield quick, pedal, windup
+
+
 def _approaches(skill, frame, profiles):
     """Try a different closing speed before repeating the same steering search."""
     d = frame.me.direction
@@ -149,37 +164,51 @@ def _approaches(skill, frame, profiles):
     short = gap < .48*closing
     rushed = skill == "flick" and _challenged(frame)
     delayed = skill == "delayed_flick" and _challenged(frame, 19/15)
-    for i, profile in enumerate(profiles):
+    turning = skill == "flick_90" and _challenged(frame, 23/15)
+    tried = set()
+    for i, supplied in enumerate(profiles):
+        profile = tuple(supplied[:6])
         correction, balance, burn, side, hold, dodge = profile
+        if len(supplied) == 8 and abs(supplied[6]) <= 1.:
+            yield profile, supplied[6], supplied[7]
+        if turning and i < 24:
+            # Nearly identical approaches often dominate the nearest
+            # examples. Test distinct catch offsets and both turn directions.
+            signature = round(correction, 3), balance, burn, side
+            if signature not in tried:
+                tried.add(signature)
+                yield from _quick_turns(profile)
+                if len(tried) <= 2:
+                    yield from _quick_turns((correction, balance+5, burn, side, hold, dodge))
         if rushed and i < 8:
             # Shorten the first jump, leave a release frame and use
             # the earliest dodge after the full controlled carry.
             quick = correction, balance, burn, side, 3, 3
-            yield quick, None
-            yield quick, .125
+            yield quick, None, 0.
+            yield quick, .125, 0.
         if delayed and i < 5:
             # Preserve a genuine delayed flick even when challenged.
             # Trade approach speed for room and wait the full six ticks.
             protected = correction, balance, burn, side, 3, 6
-            yield protected, -1.
-            yield protected, -.375
+            yield protected, -1., 0.
+            yield protected, -.375, 0.
         if short and i < 10:
-            yield profile, .125
-        yield profile, None
+            yield profile, .125, 0.
+        yield profile, None, 0.
         if not short and i < 10:
-            yield profile, .125
+            yield profile, .125, 0.
         if i < 6:
-            yield profile, -.375
-            yield profile, -1.
+            yield profile, -.375, 0.
+            yield profile, -1., 0.
             if skill == "delayed_flick":
                 # Both delays meet the 0.4 s minimum. A higher catch
                 # can lose contact before the seventh decision.
                 alternate = correction, balance, burn, side, hold, 7 if dodge == 6 else 6
-                yield alternate, None
-                yield alternate, -.125
-                yield alternate, -.625
+                yield alternate, None, 0.
+                yield alternate, -.125, 0.
+                yield alternate, -.625, 0.
         elif i < 18:
-            yield profile, -.125
+            yield profile, -.125, 0.
 
 
 def aim(skill, frame, profiles):
@@ -187,26 +216,40 @@ def aim(skill, frame, profiles):
     best = None
     center = lead(frame)
     angled = skill in ("flick_45", "flick_90")
-    # Longer rotations give defenders extra time. Among accurate turns
-    # prefer the earliest actual impact, not just the earliest jump.
-    contest = angled and _challenged(frame, (20 if skill == "flick_45" else 23)/15)
+    # A learned seven-tick delay can be accurate in isolation but lose
+    # the ball to a challenge. Compare actual impact times after the full
+    # required wait, just as for the longer airborne turns.
+    delayed = skill == "delayed_flick"
+    ninety = skill == "flick_90"
+    # Keep the extra search bounded. Each row gives the contest horizon
+    # in decisions, the preview budget once accurate and an early exit.
+    if ninety:
+        horizon, budget, safe_ticks = 23, 74, 21
+    elif delayed:
+        horizon, budget, safe_ticks = 19, 36, 18
+    else:
+        horizon, budget, safe_ticks = 20, 12, 0
+    contest = (angled or delayed) and _challenged(frame, horizon/15)
     early = None
-    for i, (profile, entry) in enumerate(_approaches(skill, frame, profiles)):
-        if early is not None and i >= 12:
+    for i, (profile, entry, windup) in enumerate(_approaches(skill, frame, profiles)):
+        if early is not None and (i >= budget or len(early[1]) <= safe_ticks):
             return early[1]
         correction, balance, burn, side, hold, dodge = profile
         steer = center + correction
         for _ in range(4):
-            result = _preview(frame, skill, steer, balance, burn, side, hold, dodge, entry=entry)
+            result = _preview(frame, skill, steer, balance, burn, side, hold, dodge, entry=entry,
+                              windup=windup)
             if result is None:
                 break
             if best is None or abs(result[0]) < abs(best[0]):
                 best = result
-            if abs(result[0]) < 1.6:
+            if abs(result[0]) < (1.95 if ninety and contest else 1.6):
                 if not contest:
                     return result[1]
                 if early is None or (len(result[1]), abs(result[0])) < (len(early[1]), abs(early[0])):
                     early = result
+                if delayed:
+                    break
             if angled:
                 break
             # A small analog steering edit changes the launch by about two

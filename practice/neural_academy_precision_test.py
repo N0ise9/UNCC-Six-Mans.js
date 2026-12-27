@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 from academy_feedback import PracticeMemory
-from academy_mechanics import CASE_BITS, Instruction
+from academy_mechanics import ASSESSMENT_INTERVAL, CASE_BITS, Instruction
 from academy_suite import curriculum
 from neural_academy_feedback_test import trial
 
@@ -99,6 +99,39 @@ class PracticeAimTests(TestCase):
         self.assertIsNone(Instruction.for_update(dict(stage, correction={"level": 2}), 100, report)[0].weak_group)
         groups["pressure"][0] = 98
         self.assertIsNone(Instruction.for_update(stage, 100, report)[0].weak_group)
+
+    def test_failed_mastery_group_guides_only_fresh_starts_until_the_next_check(self):
+        stage = dict(self.stage, direction=.98, retention=[], graduation=[])
+        passed = dict(qualified=True, groups=dict(standard=[200, 200], varied=[200, 200], pressure=[200, 200]))
+        failed = dict(qualified=False, groups=dict(standard=[195, 200], varied=[195, 200], pressure=[194, 200]))
+        report = dict(current=dict(qualified=True), developmentGeneration=100, bestGeneration=100,
+                      exams=[passed, failed])
+        for age in range(1, ASSESSMENT_INTERVAL + 1):
+            guide, stalled = Instruction.for_update(stage, 100 + age, report)
+            self.assertFalse(stalled)
+            self.assertEqual(guide.weak_group, "pressure")
+            guide = replace(guide, capture=(211, 0))
+            self.assertEqual([i for i in range(9) if guide.targets(("flick_90", 1, (211 << CASE_BITS) + i, .9))],
+                             [2, 5, 8])
+            self.assertFalse(guide.targets(("flick_90", 1, (212 << CASE_BITS) + 2, .9)))
+            self.assertFalse(replace(guide, capture=None).targets(("flick_90", 1, (211 << CASE_BITS) + 2, .9)))
+            report.update(exams=[], guidance=dict(level=stage["level"], generation=100 + age,
+                                                 starts=24, passed=24, weakGroup=guide.weak_group))
+            early = dict(report, developmentGeneration=100 + age)
+            self.assertIsNone(Instruction.for_update(stage, 101 + age, early)[0].weak_group)
+        self.assertIsNone(Instruction.for_update(stage, 101 + ASSESSMENT_INTERVAL, report)[0].weak_group)
+
+    def test_only_active_rate_misses_can_start_mastery_focus(self):
+        stage = dict(self.stage, direction=.98, retention=[], graduation=[])
+        failed = dict(qualified=False, groups=dict(standard=[196, 200], varied=[195, 200], pressure=[196, 200]))
+        report = dict(current=dict(qualified=True), developmentGeneration=100, exams=[failed])
+        self.assertEqual(Instruction.for_update(stage, 101, report)[0].weak_group, "varied")
+        for changed in (dict(successes=1799), dict(correction={"level": 2}),
+                        dict(retention=[failed]), dict(graduation=[failed])):
+            self.assertIsNone(Instruction.for_update(dict(stage, **changed), 101, report)[0].weak_group)
+        for stale in (dict(exams=[], lastExam=dict(exams=[failed])), dict(developmentGeneration=99),
+                      dict(exams=[dict(qualified=False, groups=dict.fromkeys(failed["groups"], [196, 200]))])):
+            self.assertIsNone(Instruction.for_update(stage, 101, dict(report, **stale))[0].weak_group)
 
     def test_rotating_sample_includes_both_launch_parities(self):
         for i in range(24):

@@ -69,6 +69,14 @@ class PinchTests(TestCase):
         fit.fit("ground_pinch", [later, later], self.skill, self.stage)
         self.assertEqual(int(fit.examples.sum()), 1)
 
+    def test_dodge_direction_is_not_a_counterturn_sample(self):
+        from academy_pinch_aim import _sample
+        good = next(r for r in self.demos if _sample("ground_pinch", r) is not None)
+        pivot = int(_sample("ground_pinch", good)[8])
+        actions = good["actions"].copy()
+        actions[pivot, 5] = 1.
+        self.assertIsNone(_sample("ground_pinch", dict(good, actions=actions)))
+
     def test_full_airborne_pose_is_available_and_untrained_aim_fails(self):
         for skill in SKILLS:
             case = (skill, 2, 2837, .95)
@@ -133,6 +141,17 @@ class PinchTests(TestCase):
                 self.assertTrue(demo["success"])
                 self.assertLessEqual(demo["error"], 2.)
 
+    def test_instructor_beats_recovering_defenders_on_long_kuxir_feeds(self):
+        # These unopposed previews scored within six seconds, but the
+        # recovering cars intercepted all three attempts on the real field.
+        fields = [a for _, a in starts("kuxir", 1, 2027010101, 9)]
+        guide = Instruction(1, 2., 3)
+        for index in (0, 6, 8):
+            with self.subTest(index=index):
+                demo = guide.demonstrate(fields[index])
+                self.assertTrue(demo["success"])
+                self.assertLessEqual(demo["error"], 2.)
+
     def test_faster_kuxir_keeps_precision_and_still_scores_with_cars_on_the_field(self):
         from academy_pinch import aim
         from academy_pinch_aim import _candidates, _retimed, _sample
@@ -156,6 +175,7 @@ class PinchTests(TestCase):
         self.assertLess(fast["seconds"], original["seconds"])
 
     def test_ground_pinch_corrects_a_wide_learned_line_in_the_real_arena(self):
+        from dataclasses import replace
         from academy_pinch import aim
         from academy_pinch_aim import _candidates, _sample, _trim
         from neural_features import History
@@ -163,7 +183,8 @@ class PinchTests(TestCase):
         source = next(iter(starts(key, 7, 824652, 99)))[1]
         bank = np.asarray([_sample(key, Instruction(7, 2., 3).demonstrate(source))])
         args = next(iter(starts(key, 7, 824917, 36)))[1]
-        frame = _frame(History(key).observe(_start(*args)[0].neural_frame(0)))
+        # Isolate the analog correction when a dodge is no longer available.
+        frame = replace(_frame(History(key).observe(_start(*args)[0].neural_frame(0))), flip_available=False)
         path = aim(key, frame, _candidates(frame, bank, key))
         results = []
         with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
@@ -172,6 +193,36 @@ class PinchTests(TestCase):
                 results.append(episode(*args, lambda _: np.array([next(inputs)])))
         self.assertTrue(all(t["success"] for t in results))
         self.assertLess(results[1]["error"], results[0]["error"])
+
+    def test_timed_dodge_changes_the_exit_of_a_wide_pinch(self):
+        from academy_pinch import aim
+        from academy_pinch_aim import _candidates, _sample, _trim
+        from neural_features import History
+        for key, index in (("ground_pinch", 28), ("wall_pinch", 3)):
+            with self.subTest(skill=key):
+                source = next(iter(starts(key, 7, 824652, 99)))[1]
+                demo = Instruction(7, 2., 3).demonstrate(source)
+                self.assertTrue(demo["success"])
+                self.assertLessEqual(demo["error"], 2.)
+                bank = np.asarray([_sample(key, demo)])
+                args = list(starts(key, 7, 2026122702, 99))[index][1]
+                frame = _frame(History(key).observe(_start(*args)[0].neural_frame(0)))
+                self.assertTrue(frame.flip_available)
+                with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
+                    path = _trim(key, frame, aim(key, frame, _candidates(frame, bank, key)))
+                self.assertEqual(sum(c.jump for c in path), 1)
+
+                def play(dodge):
+                    inputs = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, dodge and c.jump, c.boost, 0.]
+                                  for c in path)
+                    return episode(*args, lambda _: np.array([next(inputs)]))
+
+                # Both attempts actually run in the full arena. Releasing
+                # jump while keeping the same axes must lose the finish.
+                strike, coast = play(True), play(False)
+                self.assertTrue(strike["success"])
+                self.assertLessEqual(strike["error"], 2.)
+                self.assertFalse(coast["success"] and coast["error"] <= 2.)
 
     def test_high_pressure_proposals_require_real_physics(self):
         for skill in SKILLS:

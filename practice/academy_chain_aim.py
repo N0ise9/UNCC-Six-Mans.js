@@ -7,7 +7,7 @@ import RocketSim as rs
 import torch
 from torch import nn
 
-from academy_chain import _analog, _project, _turn
+from academy_chain import _analog, _project, _turn, ceiling_route
 from academy_feedback import direct_instructor, requirements
 from academy_passing import _bank_pose
 from arena import Controls
@@ -15,15 +15,18 @@ from neural_air import _TOUCHES
 from neural_features import OBJECTIVES
 
 
-CHAINS = tuple(_TOUCHES)
+CEILING = "ceiling_musty_double"
+CHAINS = (*_TOUCHES, CEILING)
 CAPACITY = 192
 
 
 def _pose(x, key):
     family, task = OBJECTIVES[key]
-    if not x[family] or not x[task] or x[8] or x[35] or x[36]:
+    if not x[family] or not x[task] or x[8] or bool(x[35]) != (key == CEILING) or x[36]:
         return None
     f = _bank_pose(x)
+    if key == CEILING and (f.me.pos[2] < 1900 or x[30] >= 0.):
+        return None
     if f.me.vel[1] <= f.velocity[1] or f.me.pos[1] >= f.ball[1]:
         return None
     return f
@@ -44,8 +47,50 @@ def _features(f):
             f.me.vel[2]/450., f.ball[2]/400., f.velocity[2]/450.)
 
 
+def _ceiling_sample(f, y):
+    jumps = np.flatnonzero(y[:, 5])
+    if len(jumps) < 2:
+        return None
+    first, dodge = int(jumps[0]), int(jumps[-1])
+    pursuit = np.flatnonzero(y[dodge:, 6]) + dodge
+    if not len(pursuit) or pursuit[-1]-pursuit[0]+1 != len(pursuit):
+        return None
+    # Save time to reach the feed at take-off, independent of how long
+    # this particular approach spent driving on the ceiling.
+    closing = f.me.vel[1]-f.velocity[1]
+    lead = (f.ball[1]-f.me.pos[1])/closing-first/15
+    return (*_features(f), lead, len(jumps)-1, dodge-first, int(y[:dodge, 6].sum()),
+            int(pursuit[0])-first, len(pursuit))
+
+
+def _ceiling_profiles(f, bank):
+    closing = f.me.vel[1]-f.velocity[1]
+    eta = (f.ball[1]-f.me.pos[1])/closing
+    seen = set()
+    # The departure is learned from the gap and closing speed. Nearby
+    # feeds can still reverse earlier or later at the backboard.
+    for row in bank[np.argsort(np.sum((bank[:, :5]-_features(f))**2, axis=1))]:
+        wait = max(0, round(15*(eta-row[5])))
+        if wait > 15:
+            continue
+        line = wait, *map(int, row[6:])
+        if line not in seen:
+            seen.add(line)
+            yield line
+    for wait, hold, dodge, launch, start, burn in sorted(seen):
+        for dt, extra in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (2, -1)):
+            line = wait, hold, dodge, launch, start+dt, burn+extra
+            if line not in seen and start+dt > dodge and burn+extra >= 2:
+                seen.add(line)
+                yield line
+        if launch > hold:
+            yield wait, hold, dodge, launch-1, start, burn
+
+
 def _sample(x, y, key):
     f = _pose(x, key)
+    if f is not None and key == CEILING:
+        return _ceiling_sample(f, y)
     burn = np.flatnonzero(y[:, 6])
     pulse = np.flatnonzero(y[:, 2] != 1.)
     if (f is None or not len(burn) or burn[-1]-burn[0]+1 != len(burn)
@@ -67,6 +112,19 @@ class ChainAim(nn.Module):
         self.register_buffer("examples", torch.zeros(len(CHAINS), dtype=torch.long))
         self.register_buffer("recent", torch.full((len(CHAINS), CAPACITY), -1, dtype=torch.long))
         self.register_buffer("profiles", torch.zeros(len(CHAINS), CAPACITY, 11, dtype=torch.float64))
+
+    @staticmethod
+    def upgrade(weights, prefix):
+        """Append an empty ceiling bank to checkpoints from the three aerial chains."""
+        for name, default in (("examples", 0), ("profiles", 0.), ("recent", -1)):
+            key = prefix + name
+            old = weights.get(key)
+            if old is not None and old.shape[0] == len(_TOUCHES):
+                weights[key] = torch.cat((old, torch.full_like(old[:1], default)))
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        self.upgrade(state_dict, prefix)
+        super()._load_from_state_dict(state_dict, prefix, *args)
 
     def fit(self, key, demos, skill, stage):
         i = CHAINS.index(key)
@@ -162,7 +220,8 @@ def plan_chains(actor, states):
         for j, x in enumerate(states):
             frame = _pose(x, key)
             if frame:
-                path = _route(frame, _TOUCHES[key], bank)
+                path = (ceiling_route(frame, _ceiling_profiles(frame, bank))
+                        if key == CEILING else _route(frame, _TOUCHES[key], bank))
                 if path:
                     plans[j] = key, path
     if not plans:
@@ -174,9 +233,12 @@ def plan_chains(actor, states):
                 continue
             key, path = plans[i]
             family, task = OBJECTIVES[key]
-            if tick >= len(path) or x[35] or x[36] or not (x[family] and x[task]):
+            # A ceiling launch starts with the wheels planted upside down.
+            # A subsequent wall or floor landing still cancels the route.
+            ceiling = key == CEILING and x[21]*5200. >= 1900 and x[30] < 0.
+            if tick >= len(path) or (x[35] and not ceiling) or x[36] or not (x[family] and x[task]):
                 del plans[i]
                 continue
             cmd = path[tick]
-            action[:] = (1., 1., 1.+cmd.pitch, 1.+cmd.yaw, 1., 0., cmd.boost, 0.)
+            action[:] = (1.+cmd.throttle, 1., 1.+cmd.pitch, 1.+cmd.yaw, 1., cmd.jump, cmd.boost, 0.)
     return apply

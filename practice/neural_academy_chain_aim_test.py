@@ -39,6 +39,19 @@ class ChainAimTests(TestCase):
             self.assertEqual(int(p.chain_aim.examples[i]), 1)
             self.assertIsNone(plan_chains(p, row["states"][:1]))
 
+    def test_ceiling_upgrade_preserves_preexisting_aerial_calibration(self):
+        p = untrained()
+        for key in CHAINS[:-1]:
+            p.chain_aim.fit(key, self.rows[key], curriculum(key), FINAL)
+        old = {k: v[:-1].clone() if k.startswith("chain_aim.") else v
+               for k, v in p.state_dict().items()}
+        loaded = untrained()
+        loaded.load_state_dict(old)
+        upgraded = _upgrade(old)
+        for key, value in p.chain_aim.state_dict().items():
+            self.assertTrue(torch.equal(value, loaded.chain_aim.state_dict()[key]))
+            self.assertTrue(torch.equal(value, upgraded["chain_aim."+key]))
+
     def test_frozen_low_level_bank_must_earn_a_new_backboard_finish(self):
         original, frozen = untrained(), untrained()
         for key, rows in self.rows.items():
@@ -46,6 +59,7 @@ class ChainAimTests(TestCase):
         self.assertGreaterEqual(int(original.chain_aim.examples.min()), 24)
         frozen.load_state_dict(original.state_dict())
         with patch("academy_episode._Proposal", side_effect=AssertionError("Instructor during assessment")), \
+             patch("academy_chain.ceiling_return", side_effect=AssertionError("Teacher during assessment")), \
              patch("academy_chain.chase", side_effect=AssertionError("Teacher during assessment")):
             for key in CHAINS:
                 with self.subTest(skill=key):

@@ -7,6 +7,7 @@ import numpy as np
 import RocketSim as rs
 
 from academy_entry import _launch
+from academy_finishing import _inputs, _reset
 from arena import Controls
 from academy_metrics import _goal
 from neural_air import _TOUCHES, _airborne_contact, _on_target, _rebounded
@@ -21,20 +22,56 @@ def ceiling_return(frame, variant):
     # A launch includes an early boost and a backward dodge. Together
     # they cover about 120 uu more than coasting to the flip at 0.7 s.
     wait = max(0, min(2, round(15 * ((gap - 120)/closing - .7))))
-    approach = [Controls(throttle=1)] * wait
-    launch = [Controls(jump=i in (0, 1, 8), pitch=int(i <= 8), boost=i < 6)
-              for i in range(11)]
-    # The dodge carries the nose up through the return line. Start the
-    # burn after the first hit, while the car is pointing upward, then
-    # coast so the rebound has room to drop below the car.
-    # A longer pulse at the same instant can carry the car past the
-    # rebound. On the last retry, let the nose rise one frame further
-    # before spending the same two ticks of boost as the short pursuit.
-    coast, burn = ((2, 3), (2, 2), (3, 2))[variant % 3]
-    def pursue(now):
-        return Controls(boost=now.me.pitch > .2 and d*now.velocity[1] > 800)
+    # A rising feed needs a different pursuit from a dropping one. Try
+    # both sides of the nominal timing before giving up on the rebound.
+    pulses = ((13, 3), (13, 2), (14, 2), (12, 3), (12, 2), (15, 2), (13, 4), (14, 3))
+    offset = variant % 3
+    # A low feed can require releasing boost before the first touch,
+    # changing the rebound height while keeping the backflip intact.
+    return ceiling_route(frame, ((wait, 2, 8, launch, start, burn)
+                                 for launch in (6, 5)
+                                 for start, burn in pulses[offset:] + pulses[:offset]))
 
-    return approach + launch + [Controls()] * coast + [pursue] * burn + [Controls()] * 30
+
+def ceiling_route(frame, profiles):
+    """Verify the first hit, wall reversal and second shot in a private field."""
+    d = frame.me.direction
+    fallback = None
+    for wait, hold, dodge, launch, start, burn in profiles:
+        path = [Controls(throttle=1)] * wait + [
+            Controls(jump=i < hold or i == dodge, pitch=int(i <= dodge),
+                     boost=i < launch or start <= i < start+burn)
+            for i in range(start+burn+30)]
+        if fallback is None:
+            fallback = path
+        arena, car = _reset(frame)
+        previous = frame
+        struck = rebound = False
+        for tick, cmd in enumerate(path):
+            if tick == wait + start and not struck:
+                break
+            car.set_controls(_inputs(cmd))
+            arena.step(8)
+            state, ball = car.get_state(), arena.ball.get_state()
+            if state.pos.z < 175 or ball.pos.z < 140:
+                break
+            hit = state.ball_hit_info
+            touched = hit.is_valid and hit.tick_count_when_hit >= arena.tick_count-8
+            current = replace(frame, time=frame.time+(tick+1)/15, ball=ball.pos.as_tuple(),
+                              velocity=ball.vel.as_tuple())
+            if touched:
+                if rebound:
+                    finish = replace(current, spin=ball.ang_vel.as_tuple())
+                    if _on_target(finish) and _goal(finish, previous, rebound=True) <= 2.:
+                        return path
+                    break
+                if tick < wait+dodge or d*ball.vel.y <= 800:
+                    break
+                struck = True
+            elif struck and _rebounded(previous, current):
+                rebound = True
+            previous = current
+    return fallback
 
 
 def _turn(error):

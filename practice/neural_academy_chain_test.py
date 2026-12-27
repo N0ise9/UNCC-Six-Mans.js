@@ -85,7 +85,8 @@ class AcademyChains(TestCase):
                     self.assertGreaterEqual(len(set(times)), 2)
 
     def test_ceiling_return_retimes_pursuit_for_a_direct_finish(self):
-        for level, seed, index in ((2, 2026122680, 5), (7, 2026122717, 4)):
+        for level, seed, index in ((2, 2026122680, 5), (7, 2026122717, 4),
+                                   (7, 2026123101, 4), (7, 2026123101, 5)):
             args = list(starts("ceiling_musty_double", level, seed, 9))[index][1]
             with self.subTest(level=level):
                 attempt = episode(*args, variant=2)

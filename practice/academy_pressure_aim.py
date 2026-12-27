@@ -14,16 +14,20 @@ from arena import Car
 from neural_features import OBJECTIVES
 
 
-def _frame(row):
+def _frame(row, *, all_rivals=False):
     frame = _pose(row)
-    # The first two 19-value car slots are teammates. A contest starts
-    # opposite the closest rival. Observe its boost use on the next tick.
-    x = row[76:95]
-    if not x[18] or x[17]:
-        return frame
-    pos = tuple(a + float(b)*5200. for a, b in zip(frame.me.pos, x[:3]))
-    rival = Car(1, 1, pos, tuple(float(v)*2300. for v in x[3:6]), atan2(x[7], x[6]), float(x[15])*100.)
-    return replace(frame, others=(rival,))
+    # The first two 19-value car slots are teammates. Head-on contests
+    # use the closest rival. A developing play can involve all three.
+    rivals = []
+    for index in range(3 if all_rivals else 1):
+        start = 76 + 19*index
+        x = row[start:start+19]
+        if not x[18] or x[17]:
+            continue
+        pos = tuple(a + float(b)*5200. for a, b in zip(frame.me.pos, x[:3]))
+        rivals.append(Car(2*index+1, 1, pos, tuple(float(v)*2300. for v in x[3:6]),
+                          atan2(x[7], x[6]), float(x[15])*100.))
+    return replace(frame, others=tuple(rivals))
 
 
 def _design(frame):

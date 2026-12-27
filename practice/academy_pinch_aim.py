@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from academy_feedback import direct_instructor, requirements
-from academy_pinch import SKILLS, _axis, _preview, aim
+from academy_pinch import KUXIR_TARGET, SKILLS, _trim, aim
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
 
@@ -22,7 +22,8 @@ def _frame(x):
     yaw = f.me.yaw
     pitch = atan2(x[27], hypot(x[25], x[26]))
     roll = atan2(x[29]*cos(yaw)-x[28]*sin(yaw), x[30]/cos(pitch))
-    return replace(f, me=replace(f.me, grounded=False, pitch=pitch, roll=roll))
+    return replace(f, me=replace(f.me, grounded=False, pitch=pitch, roll=roll),
+                   flip_available=bool(x[6]) if x[7] else None)
 
 
 def _design(frame):
@@ -44,7 +45,12 @@ def _sample(skill, row):
         return None
     hits = np.flatnonzero(row["states"][:, 8])
     actions = row["actions"][:hits[0] if len(hits) else None]
-    turn = actions[:, 3]-1.
+    # The stick at a dodge specifies the strike direction. Only use
+    # pre-dodge yaw to learn when the approach actually counter-turned.
+    jumps = np.flatnonzero(actions[:, 5])
+    turn = actions[:jumps[0] if len(jumps) else None, 3]-1.
+    if not len(turn):
+        return None
     pivot = np.flatnonzero(turn*turn[0] < 0.)
     if not len(pivot) or not 2 <= pivot[0] <= 4:
         return None
@@ -151,36 +157,6 @@ def _retimed(frame, bank):
                max(-1., min(1., roll + ((n*.618033) % 1.-.5)*1.85)))
 
 
-def _trim(skill, frame, path):
-    """Correct one control interval at a time on an otherwise legal squeeze."""
-    if not path or skill not in ("wall_pinch", "ground_pinch"):
-        return path
-    heading = atan2(frame.me.vel[1], frame.me.vel[0])
-    initial = _preview(frame, skill, heading, path)
-    if not initial or initial[0] <= 2.:
-        return path
-    error = initial[0]
-    # Shifting a whole yaw or pitch pulse can lose the squeeze. Keep the
-    # learned run-up and only retain changes verified by the same physics.
-    for step in (1., .5, .22, .08, .035, .012, .004, .001):
-        axes = ("boost", "roll", "pitch", "yaw") if step == 1. else ("roll", "pitch", "yaw")
-        for axis in axes:
-            for i in range(8):
-                base = getattr(path[i], axis)
-                changes = (not base,) if axis == "boost" else (_axis(base+step), _axis(base-step))
-                for value in changes:
-                    if value == base:
-                        continue
-                    trial = path.copy()
-                    trial[i] = replace(path[i], **{axis: value})
-                    forecast = _preview(frame, skill, heading, trial)
-                    if forecast and forecast[1] and forecast[0] < error:
-                        path, error = trial, forecast[0]
-                        if error <= 1.75:
-                            return path
-    return path
-
-
 def plan_pinches(actor, states):
     model = getattr(getattr(actor, "actor", actor), "pinch", None)
     if not isinstance(model, PinchAim):
@@ -199,7 +175,7 @@ def plan_pinches(actor, states):
             # trying a different edge and favor goals by 4.8 s to give
             # recovering defenders less time to intercept.
             path = aim(skill, frame, _candidates(frame, bank, skill),
-                       goal_ticks=72 if skill == "kuxir" else 90,
+                       goal_ticks=KUXIR_TARGET if skill == "kuxir" else 90,
                        alternatives=_retimed(frame, bank) if skill == "kuxir" else None)
             if path:
                 plans[index] = family, task, _trim(skill, frame, path)
@@ -215,5 +191,5 @@ def plan_pinches(actor, states):
                 del plans[i]
                 continue
             cmd = path[tick]
-            action[:] = (1., 1., 1.+cmd.pitch, 1.+cmd.yaw, 1.+cmd.roll, 0., cmd.boost, 0.)
+            action[:] = (1., 1., 1.+cmd.pitch, 1.+cmd.yaw, 1.+cmd.roll, cmd.jump, cmd.boost, 0.)
     return apply

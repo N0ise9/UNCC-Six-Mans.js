@@ -1,5 +1,6 @@
 """Airborne pinch practice. Intersect the surface in space and time, then aim."""
-from math import atan2, copysign, degrees, remainder, sin, tau
+from dataclasses import replace
+from math import atan2, copysign, cos, degrees, remainder, sin, tau
 
 import numpy as np
 import RocketSim as rs
@@ -8,6 +9,11 @@ from academy_finishing import _error, _field
 from arena import Controls
 from neural_air import Approach
 from neural_specials import _PINCH as SKILLS, pinch_impact
+
+
+# Prefer goals before recovering defenders can get back. Retain slower
+# direct goals when the faster alternatives would sacrifice accuracy.
+KUXIR_TARGET = 72  # 4.8 seconds at 15 Hz.
 
 
 def approach(skill, level, side, uniform):
@@ -61,7 +67,8 @@ def _preview(frame, skill, heading, path):
     line = Approach(heading)
     before, ball = car.get_state(), a.ball.get_state()
     for j, cmd in enumerate(path):
-        car.set_controls(rs.CarControls(yaw=cmd.yaw, pitch=cmd.pitch, roll=cmd.roll, boost=cmd.boost))
+        car.set_controls(rs.CarControls(yaw=cmd.yaw, pitch=cmd.pitch, roll=cmd.roll, boost=cmd.boost,
+                                        jump=cmd.jump))
         a.step(8)
         after = car.get_state()
         hit = after.ball_hit_info
@@ -87,7 +94,7 @@ def _preview(frame, skill, heading, path):
                     if (a.blue_score if m.team == 0 else a.orange_score) > initial:
                         return abs(error), True, tick+1
                 return abs(error)+8.+max(0., shot.pos.z-500.)/150., False, 0
-            return abs(error), True, 0
+            return abs(error), True, j+1
         if after.is_on_ground:
             return None
         line.observe(j == 0, before.rot_mat.as_angle().yaw, after.rot_mat.as_angle().yaw, cmd.yaw)
@@ -129,12 +136,74 @@ def _candidates(duration, variant, skill):
                    (j//2) % 8, 1.8*((j*.424458) % 1.-.5), 1.9*((j*.618033) % 1.-.5))
 
 
+def _strike(frame, skill, heading, approaches):
+    """Dodge into the surface on the last decision of a real squeeze."""
+    # Once aligned, more rotation can lose the pinch altogether. Let the
+    # dodge change the impact velocity independently of the approach.
+    # Sample different contact edges instead of just the nearest miss.
+    best = min(approaches, key=lambda row: row[0])
+    # Wall contacts are especially sensitive to the approach. Trade
+    # some angular resolution for more distinct contact lines there.
+    count, directions = (48, 12) if skill == "wall_pinch" else (10, 20)
+    stride = max(1, (len(approaches)-count)//16)
+    lines = [best, *approaches[:count], *approaches[count::stride][:16]]
+    for _, tick, line in lines:
+        for i in range(directions):
+            angle = tau*i/directions
+            path = line.copy()
+            path[tick] = Controls(pitch=_axis(-cos(angle)), yaw=_axis(sin(angle)),
+                                  jump=True, boost=line[tick].boost)
+            preview = _preview(frame, skill, heading, path)
+            if preview and preview[1] and preview[0] < best[0]:
+                best = preview[0], tick, path
+                if best[0] <= 1.65:
+                    return path
+    return best[2]
+
+
+def _rank(preview, goal_ticks):
+    error, _, ticks = preview
+    return error > 2., max(0, ticks-goal_ticks) if error <= 2. else 0, error
+
+
+def _trim(skill, frame, path):
+    """Correct one control interval at a time on an otherwise legal squeeze."""
+    if not path or skill not in ("wall_pinch", "ground_pinch", "kuxir"):
+        return path
+    heading = atan2(frame.me.vel[1], frame.me.vel[0])
+    initial = _preview(frame, skill, heading, path)
+    target = KUXIR_TARGET if skill == "kuxir" else 90
+    if not initial or (initial[0] <= 2. and initial[2] <= target):
+        return path
+    best = _rank(initial, target)
+    # Shifting a whole yaw or pitch pulse can lose the squeeze. Keep the
+    # learned run-up and only retain changes verified by the same physics.
+    for step in (1., .5, .22, .08, .035, .012, .004, .001):
+        axes = ("boost", "roll", "pitch", "yaw") if step == 1. else ("roll", "pitch", "yaw")
+        for axis in axes:
+            for i in range(8):
+                base = getattr(path[i], axis)
+                changes = (not base,) if axis == "boost" else (_axis(base+step), _axis(base-step))
+                for value in changes:
+                    if value == base:
+                        continue
+                    trial = path.copy()
+                    trial[i] = replace(path[i], **{axis: value})
+                    forecast = _preview(frame, skill, heading, trial)
+                    if forecast and forecast[1] and _rank(forecast, target) < best:
+                        path, best = trial, _rank(forecast, target)
+                        if not best[1] and best[2] <= 1.75:
+                            return path
+    return path
+
+
 def aim(skill, frame, candidates, *, goal_ticks=90, alternatives=None):
     """Test an approach in isolation and adjust analog inputs near a close strike."""
     heading = atan2(frame.me.vel[1], frame.me.vel[0])
     sign = copysign(1., remainder(heading-frame.me.yaw, tau))
     best, path, line = (True, 0, float("inf")), None, None
     tried = {}
+    approaches = []
 
     def evaluate(candidate):
         nonlocal best, path, line
@@ -152,9 +221,11 @@ def aim(skill, frame, candidates, *, goal_ticks=90, alternatives=None):
         if preview is None:
             return False
         error, valid, ticks = preview
+        if frame.flip_available and valid and skill in ("ground_pinch", "wall_pinch"):
+            approaches.append((error, ticks-1, commands))
         # Among shots inside the final two-degree tolerance, avoid giving
         # recovering defenders extra time. Keep a slow goal as a fallback.
-        rank = error > 2., max(0, ticks-goal_ticks) if error <= 2. else 0, error
+        rank = _rank(preview, goal_ticks)
         if rank < best:
             best, line = rank, candidate
             if valid:
@@ -186,6 +257,8 @@ def aim(skill, frame, candidates, *, goal_ticks=90, alternatives=None):
                     adjusted[i] += delta
                     if evaluate(adjusted):
                         return path
+    if approaches and best[2] > 2.:
+        return _strike(frame, skill, heading, approaches)
     return path
 
 
@@ -194,7 +267,10 @@ def demonstrate(skill, frame, variant):
     error = remainder(heading-frame.me.yaw, tau)
     wall = skill in ("wall_pinch", "kuxir")
     duration = 3 if abs(error) > (.27 if wall else .45) else 2
-    path = aim(skill, frame, _candidates(duration, variant, skill))
+    path = aim(skill, frame, _candidates(duration, variant, skill),
+               goal_ticks=KUXIR_TARGET if skill == "kuxir" else 90)
+    if skill == "kuxir":
+        path = _trim(skill, frame, path)
     if path is None:
         # Still offer an active attempt when the isolated shot failed.
         turn = copysign(1., error)

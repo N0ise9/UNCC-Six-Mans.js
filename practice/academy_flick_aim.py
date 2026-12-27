@@ -13,6 +13,10 @@ from neural_features import OBJECTIVES
 
 
 CAPACITY = 192
+# Verified instructor repairs of failed practice carries survive the
+# fast turnover of the general bank. Keep only their control parameters.
+REPAIRS = 48
+FIELDS = 14
 
 
 def _features(frame):
@@ -40,7 +44,9 @@ def _sample(key, row):
         return
     frame = _pose(x)
     correction = float(actions[0, 1])-1.-lead(frame)
-    return (*_features(frame), correction, row["flickBalance"], burn, side, hold, dodge-lift)
+    pedal = float(actions[0, 0])-1.
+    windup = (float(actions[lift-1, 1])-1.)*side
+    return (*_features(frame), correction, row["flickBalance"], burn, side, hold, dodge-lift, pedal, windup)
 
 
 class FlickAim(nn.Module):
@@ -49,14 +55,33 @@ class FlickAim(nn.Module):
         super().__init__()
         self.register_buffer("examples", torch.zeros(len(FLICKS), dtype=torch.long))
         self.register_buffer("recent", torch.full((len(FLICKS), CAPACITY), -1, dtype=torch.long))
-        self.register_buffer("profiles", torch.zeros(len(FLICKS), CAPACITY, 12, dtype=torch.float64))
+        self.register_buffer("profiles", torch.zeros(len(FLICKS), CAPACITY, FIELDS, dtype=torch.float64))
+        self.register_buffer("corrections", torch.zeros(len(FLICKS), dtype=torch.long))
+        self.register_buffer("repairs", torch.zeros(len(FLICKS), REPAIRS, FIELDS, dtype=torch.float64))
 
-    def fit(self, key, demos, skill, stage):
+    @staticmethod
+    def upgrade(weights, prefix):
+        old = weights.get(prefix+"profiles")
+        if old is not None and old.shape[-1] == 12:
+            # Earlier profiles used the default pedal and no takeoff steer.
+            profiles = torch.nn.functional.pad(old, (0, 2))
+            profiles[..., 12] = 2.  # Outside [-1,1] means use the approach controller.
+            weights[prefix+"profiles"] = profiles
+            weights[prefix+"corrections"] = old.new_zeros(len(FLICKS), dtype=torch.long)
+            weights[prefix+"repairs"] = old.new_zeros(len(FLICKS), REPAIRS, FIELDS)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args):
+        self.upgrade(state_dict, prefix)
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+    def fit(self, key, demos, skill, stage, *, trials=()):
         i = FLICKS.index(key)
         count = int(self.examples[i])
         seen = self.recent[i].cpu().numpy().copy()
         profiles = self.profiles[i].cpu().numpy().copy()
-        for row in demos:
+        corrections = int(self.corrections[i])
+        repairs = self.repairs[i].cpu().numpy().copy()
+        for index, row in enumerate(demos):
             if ("flickBalance" not in row or not direct_instructor(row) or not row["success"]
                     or row["error"] > 2.
                     or not all(requirements(skill, stage, row["error"], row["seconds"],
@@ -71,15 +96,31 @@ class FlickAim(nn.Module):
             profiles[count % CAPACITY] = profile
             seen[count % CAPACITY] = stamp
             count += 1
+            # Extra rehearsal rows have no paired learner attempt. An
+            # unseen test never enters either bank.
+            if index < len(trials):
+                attempt = trials[index]
+                if ((not attempt["success"] or attempt["error"] > 2.)
+                        and np.array_equal(attempt["states"][0], row["states"][0])):
+                    repairs[corrections % REPAIRS] = profile
+                    corrections += 1
+        self.corrections[i].fill_(corrections)
+        self.repairs[i].copy_(torch.from_numpy(repairs))
         self.examples[i].fill_(count)
         self.recent[i].copy_(torch.from_numpy(seen))
         self.profiles[i].copy_(torch.from_numpy(profiles))
 
 
-def _candidates(frame, bank):
-    nearest = np.argsort(np.sum((bank[:, :6]-_features(frame))**2, axis=1))
+def _candidates(frame, bank, repairs=None):
+    features = _features(frame)
+    nearest = np.argsort(np.sum((bank[:, :6]-features)**2, axis=1))
     profiles = bank[nearest[:36], 6:].tolist()
+    if repairs is not None and len(repairs):
+        closest = np.argsort(np.sum((repairs[:, :6]-features)**2, axis=1))
+        for i, idx in enumerate(closest[:6]):
+            profiles.insert(3*i+1, repairs[idx, 6:].tolist())
     yield from profiles
+    profiles = [p[:6] for p in profiles]
     # A softer feed often lands farther back on the hood. Every top-level
     # example may use the same release time, leaving the shorter approaches
     # without a match. Probe the adjacent hold with each learned launch.
@@ -107,11 +148,12 @@ def plan_flicks(actor, states):
             continue
         family, task = OBJECTIVES[key]
         bank = model.profiles[i, :count].cpu().numpy()
+        repairs = model.repairs[i, :int(model.corrections[i])].cpu().numpy()
         for j, x in enumerate(states):
             if not (x[family] and x[task] and x[35]) or x[8] or x[36]:
                 continue
-            frame = _pressure_frame(x)
-            path = aim(key, frame, _candidates(frame, bank))
+            frame = _pressure_frame(x, all_rivals=True)
+            path = aim(key, frame, _candidates(frame, bank, repairs))
             if path:
                 plans[j] = family, task, path
     if not plans:
