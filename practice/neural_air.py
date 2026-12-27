@@ -1,5 +1,5 @@
 """Aerial chains. Score only events observed during one uninterrupted flight."""
-from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
+from math import atan2, ceil, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
@@ -264,6 +264,15 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
             car.vel = rs.Vec(vx-cross, d*(vy+forward), vz+closing)
             car.pos = rs.Vec(x+eta*cross-dx*scale, d*(y-8.75-eta*forward-dy*scale),
                              z-112.-eta*closing)
+        # Some close launches had only three or four decisions to turn
+        # over and brake. The wheels arrived while the car was still
+        # accelerating into the roll. Allow six decisions to wheel height.
+        # Rewind both bodies on their own free-flight paths, preserving
+        # the pass, slip, entry orientation and speed at the intercept.
+        extra = ceil(6 - eta*15)
+        if extra > 0:
+            _run_up(car, ticks=extra)
+            _run_up(ball, ball=True, ticks=extra)
     if skill != "flip_reset":
         if skill != "backboard" and not carry:
             _run_up(car, ticks=runway)

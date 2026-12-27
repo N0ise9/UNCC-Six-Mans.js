@@ -38,6 +38,10 @@ from academy_ceiling_aim import CeilingAim
 from academy_entry_aim import EntryAim, SKILLS as ENTRY_SKILLS
 from academy_joint_aim import JointAim
 from academy_pancake import PancakeAim
+from academy_pogo import PogoAim
+from academy_dish_aim import DishAim
+from academy_drift_aim import DriftAim
+from academy_freestyle_aim import DASHES, FreestyleAim
 from academy_air_control_aim import AirControlAim
 from academy_redirect_aim import RedirectAim
 from academy_flight_aim import FLIGHTS, FlightAim
@@ -140,6 +144,10 @@ class Player(nn.Module):
         self.entry_aim = EntryAim()
         self.joint_aim = JointAim()
         self.pancake_aim = PancakeAim()
+        self.pogo_aim = PogoAim()
+        self.dish_aim = DishAim()
+        self.drift_aim = DriftAim()
+        self.freestyle_aim = FreestyleAim()
         self.air_control_aim = AirControlAim()
         self.redirect_aim = RedirectAim()
         self.flight_aim = FlightAim()
@@ -204,6 +212,10 @@ def _upgrade(weights):
                          ("redirect_aim.", RedirectAim),
                          ("air_control_aim.", AirControlAim),
                          ("pancake_aim.", PancakeAim),
+                         ("pogo_aim.", PogoAim),
+                         ("dish_aim.", DishAim),
+                         ("drift_aim.", DriftAim),
+                         ("freestyle_aim.", FreestyleAim),
                          ("ceiling_aim.", CeilingAim),
                          ("entry_aim.", EntryAim),
                          ("joint_aim.", JointAim)):
@@ -1231,6 +1243,14 @@ class Mechanics:
             self.model.joint_aim.fit(demos, self.skill, stage)
         if self.key == "pancake" and steps:
             self.model.pancake_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "pogo" and steps:
+            self.model.pogo_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "doomsee" and steps:
+            self.model.dish_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "two_wheel_drift" and steps:
+            self.model.drift_aim.fit(self.key, demos, self.skill, stage)
+        if self.key in DASHES and steps:
+            self.model.freestyle_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "air_control" and steps:
             self.model.air_control_aim.fit(demos, self.skill, stage)
         if self.key == "redirect" and steps:

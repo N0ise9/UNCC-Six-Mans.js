@@ -1,5 +1,5 @@
 """Read the surface departure, time the backflip and steer the resulting shot."""
-from math import atan2, degrees
+from math import atan2, degrees, hypot
 
 import numpy as np
 
@@ -36,9 +36,14 @@ def approach(wall, level, side, u):
 
 
 def _move(wall, turn, params, i):
-    dodge, burn, hold, trim = params
+    dodge, burn, hold, trim = params[:4]
+    yaw = (turn if wall else trim) if i < dodge else 0.
+    if i == dodge and len(params) > 4:
+        # Store wall adjustments relative to the infield turn so the
+        # same evidence works on both surfaces.
+        yaw = params[4]*turn if wall else params[4]
     return Controls(jump=i < hold or i == dodge, boost=i < burn,
-                    yaw=(turn if wall else trim) if i < dodge else 0.,
+                    yaw=yaw,
                     pitch=1. if i == dodge else (trim if wall else 1.) if i < dodge else 0.)
 
 
@@ -49,6 +54,10 @@ def _preview(frame, wall, turn, params):
     for i in range(dodge+9):
         if i in (0, params[1], params[2], dodge, dodge+1):
             car.set_controls(_inputs(_move(wall, turn, params, i)))
+        # A descending ball can already have considerable speed. Match
+        # the actual drill's speed gain on the decision with contact.
+        if i >= dodge:
+            incoming = arena.ball.get_state().vel.as_tuple()
         arena.step(8)
         state = car.get_state()
         if i == dodge and (not state.has_flipped or state.flip_rel_torque.y >= -.6
@@ -57,7 +66,8 @@ def _preview(frame, wall, turn, params):
         if state.ball_hit_info.is_valid:
             b = arena.ball.get_state()
             forward = b.vel.y * frame.me.direction
-            if i < dodge or forward <= 900. or b.vel.z <= 15.:
+            if (i < dodge or forward <= 900. or b.vel.z <= 15.
+                    or hypot(*b.vel.as_tuple()) <= hypot(*incoming) + 380.):
                 break
             return degrees(atan2(b.vel.x, forward) - atan2(-b.pos.x, 5120. - frame.me.direction*b.pos.y))
         old = state
@@ -75,26 +85,43 @@ def _timings(wall, profiles):
     # extra tick of boost or an earlier release from the wall, even if
     # that timing never occurred in the nearest successful examples.
     known = {}
-    for dodge, burn, hold, trim in profiles:
+    for profile in profiles:
+        dodge, burn, hold, trim = profile[:4]
         known[dodge, burn, hold] = trim
-        yield dodge, burn, hold, trim
-    if not wall:
-        return
+        yield dodge, burn, hold, trim, profile[4] if len(profile) > 4 else 0.
     seen = set(known)
+    if not wall:
+        # A longer ceiling jump drives the car down. Pair it with less
+        # boost so it strikes under the dropping pass rather than grazing it.
+        for (dodge, burn, hold), trim in known.items():
+            for jump in (hold, hold+1, hold-1):
+                for fuel in (burn-2, burn-1, burn+1):
+                    timing = dodge, fuel, jump
+                    if timing not in seen and 0 < fuel <= dodge+1 and 0 < jump < dodge:
+                        seen.add(timing)
+                        yield *timing, trim, 0.
+        # A high cross near the outside edge can require a lateral
+        # impulse at impact. Keep full backward pitch and require the
+        # native nose-down flip and torque checks on every candidate.
+        for yaw in (.35, -.35, .15, -.15):
+            for dodge, burn, hold in sorted(seen, reverse=True):
+                if hold in (2, 3) and burn >= dodge-1:
+                    yield dodge, burn, hold, -yaw*.18, float(np.float32(1.+yaw))-1.
+        return
     for dt, fuel, jump in ((0, 1, 0), (0, -1, 0), (0, 2, 0), (0, -2, 0),
                            (0, 0, -1), (0, 0, 1), (1, 0, 0), (-1, 0, 0)):
         for (dodge, burn, hold), trim in known.items():
             timing = dodge+dt, burn+fuel, hold+jump
             if timing not in seen and 0 < timing[1] <= timing[0] and 0 < timing[2] < timing[0]:
                 seen.add(timing)
-                yield *timing, trim
+                yield *timing, trim, 0.
 
 
 def aim(key, frame, profiles):
     wall = key == "musty_wall"
     turn = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
     best, choice = float("inf"), None
-    for dodge, burn, hold, initial in _timings(wall, profiles):
+    for dodge, burn, hold, initial, yaw in _timings(wall, profiles):
         # Roll on the surface changes which local axis moves the nose
         # across the goal. Sweep a small interval then refine each hit.
         for offset in (0., -.04, .04, -.08, .08, -.12, .12, -.16, .16):
@@ -103,7 +130,7 @@ def aim(key, frame, profiles):
                 if abs(trim) > .28:
                     break
                 trim = float(np.float32(1.+trim))-1.
-                params = (dodge, burn, hold, trim)
+                params = (dodge, burn, hold, trim, yaw)
                 if choice is None:
                     choice = params
                 error = _preview(frame, wall, turn, params)
@@ -119,11 +146,25 @@ def aim(key, frame, profiles):
     # Simultaneous bumper and wheel contacts can shift by one physics
     # tick. Check nearby stick positions around the best glancing hit.
     if best < 12.:
-        dodge, burn, hold, trim = choice
+        dodge, burn, hold, trim, yaw = choice
         for step in range(1, 18):
             for sign in (-1, 1):
                 axis = float(np.float32(1.+trim+sign*step*.0015))-1.
-                params = dodge, burn, hold, axis
+                params = dodge, burn, hold, axis, yaw
+                error = _preview(frame, wall, turn, params)
+                if error is not None and abs(error) < best:
+                    best, choice = abs(error), params
+                    if best < 1.25:
+                        return Shot(wall, turn, choice)
+    if wall and 2. < best < 12.:
+        # If a glancing wall strike still misses, adjust the impulse
+        # without changing where the car left the wall or its backflip.
+        dodge, burn, hold, trim, _ = choice
+        for yaw in (.15, -.15, .35, -.35):
+            for offset in (0., -.04, .04, -.08, .08):
+                axis = float(np.float32(1.+trim+offset))-1.
+                bias = (float(np.float32(1.+yaw*turn))-1.)*turn
+                params = dodge, burn, hold, axis, bias
                 error = _preview(frame, wall, turn, params)
                 if error is not None and abs(error) < best:
                     best, choice = abs(error), params

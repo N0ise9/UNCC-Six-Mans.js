@@ -116,13 +116,18 @@ def _timings(key, frame, bank):
     order = np.argsort(np.sum((bank[:, :8]-target)**2, axis=1))
     seen = set()
     for i in order:
-        params = list(bank[i, 8:12])
-        timing = tuple(params[:3])
+        # Column 12 was zero padding in earlier banks, corresponding
+        # to a straight backflip. Mirror both steering and dodge yaw.
+        params = list(bank[i, 8:13])
+        if len(params) == 4:
+            params.append(0.)
+        if key == "musty_ceiling" and np.sign(bank[i, 0]) != np.sign(target[0]):
+            params[3] *= -1
+            params[4] *= -1
+        timing = (*params[:3], params[4])
         if timing in seen:
             continue
         seen.add(timing)
-        if key == "musty_ceiling" and np.sign(bank[i, 0]) != np.sign(target[0]):
-            params[3] *= -1
         yield params
 
 

@@ -3,7 +3,7 @@ from math import cos, sin
 
 import numpy as np
 
-from academy_resets import SinglePlan, _forecast
+from academy_resets import refine
 from academy_trick_aim import TrickAim, _plans
 
 
@@ -38,7 +38,7 @@ def _profiles(key, frame, bank):
     nearest = np.argsort(np.sum((bank[:, :8]-features)**2, axis=1))
     seen = set()
     for i in nearest:
-        params = tuple(bank[i, 8:12])
+        params = tuple(bank[i, 8:13])
         if params not in seen:
             seen.add(params)
             yield params
@@ -46,8 +46,8 @@ def _profiles(key, frame, bank):
     # pedal inputs. Even a short reverse pulse can change which wheels
     # meet a crossing pass first, and how much spin the impact adds.
     for i in nearest[:36]:
-        pitch, bank_trim, brake, pedal = bank[i, 8:12]
-        params = pitch, bank_trim, brake, pedal*.5
+        pitch, bank_trim, brake, pedal, approach = bank[i, 8:13]
+        params = pitch, bank_trim, brake, pedal*.5, approach
         if pedal and params not in seen:
             seen.add(params)
             yield params
@@ -58,25 +58,7 @@ def _choose(frame, profiles):
     # instructor's search, and never spend the newly acquired dodge.
     # Aim inside one degree to leave margin for contact variation.
     target = 1.
-    best, choice = float("inf"), None
-    for params in profiles:
-        error = _forecast(frame, SinglePlan(frame, *params), single=True)
-        if error < best:
-            best, choice = error, params
-        if best < target:
-            return SinglePlan(frame, *choice)
-    if best < 180.:
-        for step in (.04, .02, .01, .005):
-            for axis in (0, 1):
-                for sign in (-1, 1):
-                    trial = list(choice)
-                    trial[axis] += sign*step
-                    error = _forecast(frame, SinglePlan(frame, *trial), single=True)
-                    if error < best:
-                        best, choice = error, trial
-                    if best < target:
-                        return SinglePlan(frame, *choice)
-    return SinglePlan(frame, *choice)
+    return refine(frame, profiles, target)
 
 
 def _aim(key, frame, profiles):

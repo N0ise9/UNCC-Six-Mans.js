@@ -31,6 +31,10 @@ from academy_ceiling_aim import plan_ceiling
 from academy_entry_aim import plan_entries, SKILLS as ENTRIES
 from academy_joint_aim import plan_teams
 from academy_pancake import plan_pancake
+from academy_pogo import plan_pogo
+from academy_dish_aim import plan_dish
+from academy_drift_aim import plan_drift
+from academy_freestyle_aim import DASHES, plan_freestyle
 from academy_air_control_aim import plan_air_control
 from academy_redirect_aim import plan_redirects
 from academy_pinch_aim import SKILLS as PINCHES, plan_pinches
@@ -47,6 +51,10 @@ PLANNERS = ((OUTLETS, plan_outlets), (PRESSURE, plan_pressure), (FLIGHTS, plan_f
             (("redirect",), plan_redirects),
             (("air_control",), plan_air_control),
             (("pancake",), plan_pancake),
+            (("pogo",), plan_pogo),
+            (("doomsee",), plan_dish),
+            (("two_wheel_drift",), plan_drift),
+            (DASHES, plan_freestyle),
             (("ceiling_shot",), plan_ceiling),
             (ENTRIES, plan_entries),
             (("joint_pass",), plan_teams))

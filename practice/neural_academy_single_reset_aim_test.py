@@ -65,6 +65,32 @@ class SingleResetTests(TestCase):
         for name, value in player.single_reset_aim.state_dict().items():
             self.assertTrue(torch.equal(value, frozen.single_reset_aim.state_dict()[name]))
 
+    def test_late_air_throttle_controls_spin_on_fast_crossing_passes(self):
+        guide = Instruction(7, 2., 3)
+        demos = [guide.demonstrate(a) for _, a in starts("flip_reset", 7, 2027010205, 72)]
+        player = untrained()
+        player.single_reset_aim.fit(demos, self.skill, FINAL)
+        self.assertTrue((player.single_reset_aim.bank[0, :, 12] != 0.).any())
+        fields = [a for _, a in starts("flip_reset", 7, 2027010202, 297)]
+        # Old profiles coasted at 0.4 seconds even if wheel contact was
+        # still several decisions away. Replay the same pitch, yaw and
+        # roll with that coast to verify what the pedal actually fixes.
+        cases = [fields[i] for i in (2, 5, 72, 145, 274)]
+        with patch("academy_resets.single", side_effect=AssertionError("Instructor during assessment")):
+            rows = episodes_batch(cases, Decisions(player, cases))
+        self.assertEqual(measures(self.skill, FINAL, rows)[0]["passed"], len(cases))
+        for case, row in zip(cases, rows, strict=True):
+            with self.subTest(case=case[2]):
+                self.assertFalse(row["actions"][:, 5].any())
+                self.assertTrue(np.any(row["actions"][6:, 0] < 1.))
+                actions = row["actions"].copy()
+                actions[6:, 0] = 1.
+                stream = iter(actions)
+                neutral = np.array([1., 1., 1., 1., 1., 0., 0., 0.])
+                coast = episode(*case, act=lambda _: next(stream, neutral)[None])
+                self.assertFalse(coast["success"])
+                self.assertTrue(coast["states"][:, 6].any())
+
     def test_fast_passes_leave_a_controlled_reset(self):
         guide = Instruction(7, 2., 3)
         demos = [guide.demonstrate(a) for _, a in starts("flip_reset", 7, 2026122990, 36)]

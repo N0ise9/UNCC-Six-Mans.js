@@ -50,8 +50,10 @@ def demonstrate(frame, variant):
 
 class SinglePlan(list):
     """Apply a wheel approach to the current pass and control the exit spin."""
-    def __init__(self, frame, pitch, bank, brake, pedal):
-        self.params = pitch, bank, brake, pedal
+    def __init__(self, frame, pitch, bank, brake, pedal, approach=0.):
+        # A separate late throttle trims relative speed without changing
+        # the initial roll. Earlier four-value profiles coast after 0.4 s.
+        self.params = pitch, bank, brake, pedal, approach
 
         def drive(f):
             if f.flip_available:
@@ -65,14 +67,57 @@ class SinglePlan(list):
                 axes = rs.Angle(yaw=m.yaw, pitch=m.pitch, roll=m.roll).as_rot_mat()
                 def rate(axis):
                     return sum(a*b for a, b in zip(m.angular, axis.as_tuple()))
-                return Controls(roll=_axis(.3*rate(axes.forward)), pitch=_axis(.5*rate(axes.right)),
+                # Near zero roll rate a tiny countersteer can reverse the
+                # rotation as the wheels separate. Keep damping pitch and yaw.
+                roll = .3*rate(axes.forward)
+                return Controls(roll=_axis(roll) if abs(roll) >= .08 else 0., pitch=_axis(.5*rate(axes.right)),
                                 yaw=_axis(-.55*rate(axes.up)))
             # On short approaches, counter-roll before full inversion.
             # The wheel impulse must not be what arrests a spinning car.
             cmd = wheel_aim(f, trim=pitch, bank_trim=bank+brake*_roll_rate(f.me))
             return Controls(roll=_axis(cmd.roll), pitch=_axis(cmd.pitch), yaw=_axis(cmd.yaw),
-                            throttle=pedal if f.time-frame.time < .4 and not f.flip_available else 0.)
+                            throttle=pedal if f.time-frame.time < .4 else approach)
         super().__init__([drive]*22)
+
+
+def refine(frame, profiles, target):
+    """Keep the best actual wheel recovery while varying speed and alignment."""
+    best, choice = float("inf"), None
+    seen = set()
+    ranked = []
+
+    def try_line(params):
+        nonlocal best, choice
+        path = SinglePlan(frame, *params)
+        if path.params in seen:
+            return False
+        seen.add(path.params)
+        cost = _forecast(frame, path, single=True)
+        if cost < best:
+            best, choice = cost, path
+        ranked.append((cost, path.params))
+        return best < target
+
+    for params in profiles:
+        if try_line(params):
+            return choice
+
+    # Rapid crossing passes can spin the car out even on a centered
+    # reset. Adjust the air throttle before the wheels reach the ball.
+    if best > target:
+        for _, params in sorted(ranked)[:8]:
+            for pedal in (-1., -.5, .5, 1.):
+                if try_line((*params[:4], pedal)):
+                    return choice
+    if best < 180.:
+        for step in (.04, .02, .01, .005):
+            for axis in (0, 1):
+                for sign in (-1, 1):
+                    trial = list(choice.params)
+                    trial[axis] += sign*step
+                    if try_line(trial):
+                        return choice
+    return choice
 
 
 def single(frame, variant):
@@ -105,6 +150,9 @@ def single(frame, variant):
             error = _forecast(frame, plan(*trial, brake, pedal), single=True)
             if error < best:
                 best, (pitch, bank) = error, trial
+    if best > 1.5:
+        # Retime the speed correction on the original instructor line.
+        return refine(frame, [(pitch, bank, brake, pedal)], 1.5)
     return plan(pitch, bank, brake, pedal)
 
 
@@ -165,13 +213,18 @@ def _forecast(frame, path, *, single=False, returning=False):
                 continue
             if not settled:
                 return 180.
-            if (contact is not None and state.got_flip_reset() and not state.is_on_ground
-                    and controlled_exit(_observe(car, state), cmd)):
-                # The wheel impulse varies slightly between arenas. Prefer
-                # exits with room below the 3.6 rad/s limit, without ever
-                # ranking a miss above a shot inside the two-degree target.
-                spin = max(0., hypot(*state.ang_vel.as_tuple())-2.9)
-                return error + min(max(0., 2.-error), 6.*spin**2)
+            if contact is not None and state.got_flip_reset() and not state.is_on_ground:
+                # A forecast can differ slightly from the actual wheel
+                # impulse. Rank the available margin instead of clamping
+                # very different exits to an identical two-degree score.
+                speed = hypot(*state.ang_vel.as_tuple())
+                cost = error + 8.*max(0., speed-2.65)**2
+                if controlled_exit(_observe(car, state), cmd):
+                    return cost if error <= 2. else 10. + error
+                if i >= acquired+2:
+                    # A real reset with excess spin is still a useful
+                    # direction to refine. It cannot outrank a clean one.
+                    return 10. + min(160., cost)
             if i >= acquired+2:
                 break
         if cmd.jump:
