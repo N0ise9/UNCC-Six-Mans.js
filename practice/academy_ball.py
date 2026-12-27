@@ -139,14 +139,14 @@ class Strike:
         elif car.direction * after.velocity[1] < self.min_forward:
             self.failure = "The strike lacked goalward speed"
 
-    def explain(self, evidence):
+    def explain(self, evidence, *, reached=True):
         label = (f"Strike at ≥{self.min_speed} uu/s and change horizontal ball velocity "
                  f"by ≥{self.min_change} uu/s without another car’s touch")
         if self.min_forward:
             label += f" · ≥{self.min_forward:,} uu/s toward goal"
         if self.min_total:
             label += f" · ≥{self.min_total} uu/s total change"
-        evidence.check(label, False if self.failure else True if self.hit else None,
+        evidence.check(label, None if not reached else False if self.failure else True if self.hit else None,
                        self.failure or "No finishing contact")
 
 
@@ -203,6 +203,21 @@ class Outcome:
 
     def explain(self, evidence, success):
         key = self.skill
+        if key in ("backboard", "double_touch", "triple_touch", "quad_touch"):
+            # A terminal collision can produce a replay projection even
+            # when the drill rejected the contact. Only report shot tests
+            # after a qualifying impact, independently of the final grade.
+            hit = self.strike.hit if evidence.rebound_contact else None
+            self.strike.explain(evidence, reached=hit is not None)
+            scored = hit is not None and hit.scores[hit.me.team] > 0
+            evidence.check("Send the rebound ≥500 uu/s toward goal or score on contact",
+                           (scored or hit.me.direction * hit.velocity[1] >= 500) if hit else None,
+                           "The finishing touch sent the ball toward goal at less than 500 uu/s.")
+            flight = self.flight if hit is not None else None
+            evidence.check("Score directly in under 2 s in unopposed flight · floor bounces allowed",
+                           (flight.direct and (scored or flight.seconds < 2)) if flight else None,
+                           flight.reason if flight and flight.reason else "The ball took at least 2 s to score.")
+            return
         if self.strike:
             self.strike.explain(evidence)
         if key in DIRECT_LIVE:

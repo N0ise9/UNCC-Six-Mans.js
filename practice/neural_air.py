@@ -431,6 +431,19 @@ def _rebounded(before, after):
                     <= d * f.ball[1] <= 5060 for f in (before, after)))
 
 
+def _airborne_contact(native, car, gap):
+    """Distinguish a four-wheel touch on the ball from an arena landing.
+
+    RocketSim marks all four wheels on the ball as grounded during the
+    impulse. Only admit it in free space, away from walls and curved ramps.
+    The caller must also verify a fresh hit during a continuous flight.
+    """
+    x, y, z = car.pos
+    return (gap <= 155 and abs(x) < 2850 and abs(y) < 4920 and 300 < z < 1750
+            and not native.has_world_contact and all(native.wheels_with_contact)
+            and native.has_flip_or_jump())
+
+
 def _on_target(frame):
     # Keep the required strike speed. The flight, including spin and floor
     # bounces, decides if a rebound or redirect actually reaches the net.
@@ -484,7 +497,9 @@ class _Flight:
             self.separated = True
         if self.skill == "flip_reset":
             return self._flip(sim, before, after, command, gap, fresh)
-        if car.grounded:
+        if car.grounded and not (
+                self.skill in _TOUCHES and self.rebound and fresh and not before.me.grounded
+                and _airborne_contact(sim._cars[self.slot].get_state(), car, gap)):
             self.closed = True
             return 0., False
         if self.approach:

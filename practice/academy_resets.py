@@ -48,9 +48,11 @@ def demonstrate(frame, variant):
                        for wait in times for roll in (-.14, -.08)))
 
 
-def single(frame, variant):
-    """Correct pitch and bank against the projected first wheel contact."""
-    def plan(pitch, bank, brake, pedal):
+class SinglePlan(list):
+    """Apply a wheel approach to the current pass and control the exit spin."""
+    def __init__(self, frame, pitch, bank, brake, pedal):
+        self.params = pitch, bank, brake, pedal
+
         def drive(f):
             if f.flip_available and hypot(*f.me.angular) >= 3.6:
                 # A moving pass can transfer spin on every axis. Counter the
@@ -66,7 +68,13 @@ def single(frame, variant):
             cmd = wheel_aim(f, trim=pitch, bank_trim=bank+brake*_roll_rate(f.me))
             return Controls(roll=_axis(cmd.roll), pitch=_axis(cmd.pitch), yaw=_axis(cmd.yaw),
                             throttle=pedal if f.time-frame.time < .4 and not f.flip_available else 0.)
-        return [drive]*22
+        super().__init__([drive]*22)
+
+
+def single(frame, variant):
+    """Correct pitch and bank against the projected first wheel contact."""
+    def plan(*params):
+        return SinglePlan(frame, *params)
 
     trims = (-.06, 0., -.12)
     pitch, bank, brake, pedal = trims[variant % 3], 0., 0., 0.

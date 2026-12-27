@@ -19,6 +19,15 @@ from simulation import Simulation
 
 
 class EntryTests(TestCase):
+    def test_difficult_crossings_support_both_wall_and_air_takeoffs(self):
+        for key, level, minimum in (("wall", 6, 9), ("wall", 7, 8), ("aerial", 7, 9)):
+            with self.subTest(skill=key, level=level):
+                skill = curriculum(key)
+                stage = dict(level=level, practiceRadius=skill.levels[level-1].radius)
+                guide = Instruction(level, stage["practiceRadius"], 3)
+                rows = [guide.demonstrate(a) for _, a in starts(key, level, 2026122901, 9)]
+                self.assertGreaterEqual(measures(skill, stage, rows)[0]["passed"], minimum)
+
     def test_run_up_and_wall_entry_produce_precise_upfield_hits(self):
         for key, level, minimum in (("aerial", 5, 6), ("aerial", 7, 8), ("wall", 7, 6)):
             with self.subTest(skill=key, level=level):

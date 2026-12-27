@@ -34,7 +34,26 @@ def _read(check, task, before, after, other_touch):
           "The ball rebounded cleanly, but the car was off line or had not turned enough at the bounce.")
 
 
-def _flight(check, skill, task, before, after, success, other_touch):
+def _rebound_contact(skill, task, before, after, other_touch, separated, sim):
+    if other_touch:
+        return "Another car touched the returning ball."
+    if not after.touched:
+        return "No finishing touch followed the rebound."
+    gap = dist(after.me.pos, after.ball)
+    if not separated or gap >= 520:
+        return "The hit lacked a separate approach or ended at least 520 uu from the ball."
+    if after.me.demolished:
+        return "The car was demolished before the finishing touch."
+    if after.me.pos[2] < 160 or after.ball[2] < 200:
+        return "The car or ball dropped below the finish height."
+    if after.me.grounded and not (
+            skill in neural_air._TOUCHES and not before.me.grounded
+            and neural_air._airborne_contact(sim._cars[task.slot].get_state(), after.me, gap)):
+        return "The simulator reported grounding without a verified airborne wheel contact on the ball."
+    return ""
+
+
+def _flight(check, skill, task, before, after, success, other_touch, separated, sim):
     if skill == "flip_reset":
         check("Rotate wheels up · reduce the vertical up-axis component by at least 0.18",
               task.inverted >= .18, "The car did not actively rotate far enough toward the ball.")
@@ -74,9 +93,9 @@ def _flight(check, skill, task, before, after, success, other_touch):
     if setup:
         touches = "touch" if setup == 1 else "touches"
         check(f"Make exactly {setup} separate setup {touches} before the rebound · each at ≥ 350 uu/s upfield",
-              _when(task.approach.aligned or after.touched, task.count == setup and task.rebound),
+              _when(task.approach.aligned or after.touched,
+                    task.count == setup and not task.extra_setup and (task.rebound or task.closed)),
               "An extra setup touch occurred before the rebound." if task.extra_setup else
-              "The required setup touches were not followed by a clean rebound." if task.count == setup else
               "Too few setup touches met the separation, flight and forward-speed rules.")
         check("Read a clean backboard reversal · 740–1,760 uu high, within 2,850 uu of center",
               _when(task.count >= setup, task.rebound),
@@ -85,15 +104,16 @@ def _flight(check, skill, task, before, after, success, other_touch):
         # The last setup touch can leave the car on the rebound line.
         # The scorer allows coasting from that touch into the finish.
         check("Spend at least 3 boost between each pair of setup touches",
-              _when(task.count >= setup, task.follow >= 3),
+              _when(task.count >= setup-1 or (task.count and task.closed and task.follow < 3), task.follow >= 3),
               "Powered pursuit fell short of 3 boost between setup touches.")
     else:
         check("Spend at least 3 boost pursuing the finish between contacts",
               _when(task.count >= setup, task.follow >= 3),
               "Powered pursuit fell short of 3 boost before the finishing touch.")
-    check("Finish the rebound on goal · score or reach the net in under 2 s at ≥ 500 uu/s upfield",
-          _when(task.rebound, success),
-          "The shot failed to clear the goal opening in time.")
+    reason = _rebound_contact(skill, task, before, after, other_touch, separated, sim) if task.rebound else ""
+    check("Finish the rebound with a distinct airborne hit · separate by >185 uu, car ≥160 uu and ball ≥200 uu high",
+          _when(task.rebound, not reason), reason)
+    return task.rebound and not reason
 
 
 def _movement(check, skill, task, after):
@@ -270,10 +290,10 @@ def _shot(check, skill, t, before, after, success):
           "The shot did not score in time without another touch.")
 
 
-def observe(check, skill, task, before, after, command, success, *, other_touch=False):
+def observe(check, skill, task, before, after, command, success, *, other_touch=False, separated=False, sim=None):
     """Report each milestone independently. Only the native judge decides completion."""
     if skill in neural_air.SKILLS:
-        _flight(check, skill, task, before, after, success, other_touch)
+        return _flight(check, skill, task, before, after, success, other_touch, separated, sim)
     elif skill in neural_movement.SKILLS:
         _movement(check, skill, task, after)
     elif skill in ("diagonal_flip", "dodge"):

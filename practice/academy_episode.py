@@ -395,7 +395,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         # wheel impulse on the curved ramp or the ball on the hood. Keep the first observation at
         # sensor precision until the route is planned. Replay and training
         # rows always retain the usual float32 shape and values.
-        planning = tick == 0 and not teacher and skill in ("wall", "squishy_save", "backboard_clear", "air_bump")
+        planning = tick == 0 and not teacher and (skill in academy_flick.FLICKS or skill in (
+            "wall", "squishy_save", "backboard_clear", "air_bump", "double_touch", "triple_touch", "quad_touch", "flip_reset"))
         for row, slot in enumerate(slots):
             memory = histories[row]
             observed = memory.observe(before[slot], controls[slot], dtype=np.float64 if planning else np.float32)
@@ -507,6 +508,10 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
                 **({"pin": teacher.plan.pin} if teacher and skill == "pancake" else {}),
                 **({"redirectAim": teacher.plan.aim}
                    if teacher and skill == "redirect" and hasattr(teacher.plan, "aim") else {}),
+                **({"singleReset": teacher.plan.params} if teacher and skill == "flip_reset"
+                   and hasattr(teacher.plan, "params") else {}),
+                **({"flickBalance": teacher.plan.balance} if teacher and skill in academy_flick.FLICKS
+                   and hasattr(teacher.plan, "balance") else {}),
                 **({"flightAim": teacher.plan.aim} if teacher and skill in academy_flight.FLIGHTS else {}),
                 **({"boardAim": teacher.plan.aim} if teacher and skill == "backboard"
                    and hasattr(teacher.plan, "aim") else {}),

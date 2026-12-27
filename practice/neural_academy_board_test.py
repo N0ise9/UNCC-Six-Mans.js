@@ -5,6 +5,7 @@ from unittest import TestCase
 
 import numpy as np
 
+from academy_ball import Outcome
 from academy_episode import _start, episodes_batch
 from academy_execution import Execution
 from arena import Controls
@@ -14,6 +15,55 @@ from simulation import Simulation
 
 
 class BoardTests(TestCase):
+    def test_pursuit_can_fail_before_the_last_setup_touch(self):
+        for setup, skill in ((2, "triple_touch"), (3, "quad_touch")):
+            sim, drill, _ = _start(skill, 1, 5, .5)
+            task, frame = drill.task, sim.frame(0)
+            task.approach.aligned, task.closed = True, True
+            for count, boost, expected in ((1, 2.5, (1, 0, 1)), (setup, 3., (2, 1, 2))):
+                with self.subTest(skill=skill, count=count):
+                    task.count, task.follow = count, boost
+                    evidence = Execution(skill)
+                    evidence.observe(sim, drill, None, None, [frame], [frame], Controls(), False)
+                    for label, state in zip(("Make exactly", "Read a clean", "Spend at least"),
+                                            expected, strict=True):
+                        self.assertEqual(next(v[0] for k, v in evidence.rows.items() if k.startswith(label)), state)
+
+    def test_rebound_contact_speed_and_unopposed_flight_are_separate_checks(self):
+        # These balls all score within the 6 s replay preview. A late shot,
+        # a slow finish and a non-airborne contact are different misses.
+        for setup, skill in enumerate(("double_touch", "triple_touch", "quad_touch"), 1):
+            sim, drill, _ = _start(skill, 1, 5, .5)
+            task = drill.task
+            task.count, task.follow, task.rebound = setup, 5., True
+            task.approach.aligned = True
+            drill.inputs = drill.required_inputs
+            for y, speed, grounded, expected in (
+                    (4800., 500., False, (2, 2, 2)),
+                    (4800., 499., False, (2, 1, 2)),
+                    (3300., 750., False, (2, 2, 1)),
+                    (4800., 500., True, (1, 0, 0))):
+                with self.subTest(skill=skill, y=y, speed=speed, grounded=grounded):
+                    initial = sim.frame(0)
+                    car = replace(initial.me, pos=(0., y-110., 370.), vel=(0., 1000., 0.), grounded=False)
+                    before = replace(initial, me=car, ball=(0., y+100., 410.), velocity=(0., -700., 0.))
+                    after = replace(before, me=replace(car, grounded=grounded), ball=(0., y, 400.),
+                                    velocity=(0., speed, 0.), time=1/15, touched=True)
+                    task.separated, task.closed = True, False
+                    evidence = Execution(skill)
+                    evidence.observe(sim, drill, None, None, [initial], [before], Controls(), False)
+                    _, success = task.step(sim, before, after, Controls(), False)
+                    self.assertEqual(success, expected == (2, 2, 2))
+                    outcome = Outcome(skill)
+                    outcome.observe(before, after, 1, success, None, None, terminal_hit=True)
+                    self.assertTrue(outcome.flight.direct)
+                    evidence.observe(sim, drill, None, None, [before], [after], Controls(), success)
+                    outcome.explain(evidence, success)
+                    for label, state in zip(("Finish the rebound", "Send the rebound", "Score directly"),
+                                            expected, strict=True):
+                        value = next(v[0] for k, v in evidence.rows.items() if k.startswith(label))
+                        self.assertEqual(value, state, label)
+
     def test_unaligned_read_reports_the_bounce_separately_without_credit(self):
         args = [("backboard", 1, 5, .99)]
 

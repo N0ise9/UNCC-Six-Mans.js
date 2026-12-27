@@ -102,8 +102,26 @@ def refine(frame, skill, pilot):
     Only propose inputs. Other players, contact attribution and the actual
     post-touch path still have to pass the independent full-field simulation.
     """
+    if skill == "wall":
+        from academy_wall_entry import ramp_pose, refine_wall
+        frame = ramp_pose(frame)
     path, hit, error = _preview(frame, skill, pilot)
-    return adjust(frame, skill, path, hit, error)
+    choice = adjust(frame, skill, path, hit, error)
+    if choice:
+        path, hit, error = _preview(frame, skill, None, choice)
+    best = abs(error) if error is not None else float("inf")
+    if best < 1.35:
+        return path
+    # Aiming pulses alone cannot repair a missed crossing. Reuse the
+    # trajectory search with this instructor attempt as the only input.
+    if skill == "wall":
+        return refine_wall(frame, [(path, hit, error)], choice, best)
+    if skill == "aerial" and frame.me.grounded and frame.ball[2] >= 260.:
+        from academy_entry_aim import _retime
+        launch = next((t for t, cmd in enumerate(path) if cmd.jump), None)
+        if launch is not None:
+            return _retime(frame, {launch: path}, choice, best)
+    return choice
 
 
 def adjust(frame, skill, path, hit, error):

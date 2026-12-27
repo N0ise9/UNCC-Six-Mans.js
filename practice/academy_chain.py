@@ -1,9 +1,16 @@
 """Instructor inputs for separated airborne contacts and a board finish."""
-from math import atan2
+from dataclasses import replace
+from itertools import product
+from math import atan2, dist
 
+import numpy as np
 import RocketSim as rs
 
+from academy_entry import _launch
 from arena import Controls
+from academy_metrics import _goal
+from neural_air import _TOUCHES, _airborne_contact, _on_target, _rebounded
+from simulation import _observe
 
 
 def ceiling_return(frame, variant):
@@ -67,6 +74,57 @@ def _turn(error):
     return [max(-1., min(1., sign*u)) for u in [start] + [1.]*n + [-1.]*n + [-stop]]
 
 
+def _project(frame, path, required):
+    """Predict distinct contacts and a clean finish in an isolated physics field.
+
+    Return the predicted aim error and the number of inputs to the shot.
+    The real attempt still has to execute the sequence in the full arena.
+    """
+    arena, car = _launch(frame)
+    d = frame.me.direction
+    count = 0
+    rebound = separated = False
+    previous = frame
+    for tick, cmd in enumerate(path):
+        car.set_controls(rs.CarControls(yaw=cmd.yaw, pitch=cmd.pitch, boost=cmd.boost))
+        arena.step(8)
+        state, ball = car.get_state(), arena.ball.get_state()
+        if state.pos.z < 160 or ball.pos.z < 200:
+            break
+        hit = state.ball_hit_info
+        touched = hit.is_valid and hit.tick_count_when_hit >= arena.tick_count-8
+        gap = dist(state.pos.as_tuple(), ball.pos.as_tuple())
+        if state.is_on_ground and not (touched and separated and rebound
+                and _airborne_contact(state, _observe(car, state), gap)):
+            break
+        current = replace(frame, time=frame.time+(tick+1)/15, ball=ball.pos.as_tuple(),
+                          velocity=ball.vel.as_tuple())
+        if touched:
+            if separated:
+                if rebound:
+                    finish = replace(current, spin=ball.ang_vel.as_tuple())
+                    if _on_target(finish):
+                        return _goal(finish, previous, rebound=True), tick+1
+                    break
+                count += 1
+                if count >= required or ball.vel.y*d < 350:
+                    break
+            separated = False
+        else:
+            if _rebounded(previous, current):
+                if count != required-1:
+                    break
+                rebound = True
+            separated |= gap > 185
+        previous = current
+    return float("inf"), 0
+
+
+def _analog(value):
+    # Match the student's offset, float32 action encoding in the preview.
+    return float(np.float32(1.+value))-1.
+
+
 def chase(name, frame, variant):
     """Infer the chase window from the observed gap, speeds and ball drag."""
     m, d = frame.me, frame.me.direction
@@ -84,34 +142,41 @@ def chase(name, frame, variant):
 
     start = min(range(1, 31), key=miss) + (1 if double else 4)
     rot = rs.Angle(yaw=m.yaw, pitch=m.pitch, roll=m.roll).as_rot_mat()
-    yaw = _turn(atan2(d*rot.forward.x, -d*rot.right.x))
+    yaw = [_analog(v) for v in _turn(atan2(d*rot.forward.x, -d*rot.right.x))]
     triple = name == "triple_touch"
-    # A steeper second hit can carry the rebound over the car. Give
-    # slower approaches a flatter option on the last attempt.
-    if triple:
-        fallback = .75 if start >= 17 else .78
-        tilt = (.83, .815, fallback if d * m.vel[1] < 1210 else .85)[variant % 3]
+    # Correct pitch before the last setup touch on longer chains. A
+    # late adjustment cannot raise a hit arriving below the backboard.
+    # The third setup can also require a shorter or longer pursuit.
+    trims, burns, lifts = {
+        "double_touch": ((6,), (7,), (0.,)),
+        "triple_touch": ((7,), (10,), (.83, .815, .78, .75, .85)),
+        "quad_touch": ((10, 11, 12, 9), (15, 16, 13, 14), (0.,)),
+    }[name]
+    angles = (0., -.1, -.2, -.4, .2, .4, -.8, .8, -.6, .6, .1, -1., 1.)
+    # Prefer the same simple inputs on similar feeds, but try a different
+    # release if the candidate failed in the independent full-field run.
+    offset = variant % 3
+    fallback = None
+    for offset_tick, burn, lift, angle in product(
+            trims, burns, lifts[offset:] + lifts[:offset], angles[offset:] + angles[:offset]):
+        trim = start+offset_tick
+        stop = start+burn
+        plan = [Controls(yaw=yaw[i] if i < len(yaw) else 0., boost=start <= i < stop)
+                for i in range(stop + 23)]
+        if triple:
+            plan[start] = Controls(pitch=_analog(lift), boost=True)
+        plan[trim] = Controls(pitch=_analog(angle), boost=True)
+        if fallback is None:
+            fallback = plan, trim
+        if _project(frame, plan, _TOUCHES[name])[0] <= 1.:
+            break
     else:
-        tilt = (0., .08, -.12)[variant % 3]
-    stop = start + {"double_touch": 7, "triple_touch": 10, "quad_touch": 15}[name]
-    plan = [Controls(yaw=yaw[i] if i < len(yaw) else 0., boost=start <= i < stop)
-            for i in range(stop + 23)]
-    if double:
-        if variant:
-            # Change the angle only once the first hit has sent the
-            # ball upfield. A slight dip or lift changes the finish.
-            def trim(now):
-                pitch = (-.12 if variant == 1 else .12) if now.velocity[1]*d > 800 else 0.
-                return Controls(pitch=pitch, boost=True)
-            plan[stop-1] = trim
-        return plan
-    if triple:
-        plan[start] = Controls(pitch=tilt, boost=True)
-    if variant:
-        # Check the last approach. Coast if we have already caught up
-        # with the ball to leave space for its return from the board.
-        def adjust(now):
-            closing = d * (now.me.vel[1] - now.velocity[1])
-            return Controls(pitch=0. if triple else tilt, boost=closing < -500)
-        plan[stop] = adjust
+        plan, trim = fallback
+    correction = plan[trim]
+
+    def adjust(now):
+        # Only follow through if the first hit sent the ball upfield.
+        return correction if d*now.velocity[1] > 800 else Controls()
+
+    plan[trim] = adjust
     return plan

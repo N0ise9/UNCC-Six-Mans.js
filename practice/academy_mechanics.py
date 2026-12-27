@@ -29,6 +29,9 @@ from academy_outlet_aim import MODELS as OUTLET_MODELS, OutletAim
 from academy_pressure_aim import PRESSURE, PressureAim
 from academy_trick_aim import TRICKS, MUSTYS, TrickAim, MustyAim, ResetAim
 from academy_bump_aim import BumpAim
+from academy_chain_aim import CHAINS, ChainAim
+from academy_single_reset_aim import SingleResetAim
+from academy_flick_aim import FLICKS, FlickAim
 from academy_carry_aim import CARRIES, CarryAim
 from academy_passing import PassAim
 from academy_ceiling_aim import CeilingAim
@@ -148,6 +151,9 @@ class Player(nn.Module):
         self.reset_aim = ResetAim()
         self.carry_aim = CarryAim()
         self.bump_aim = BumpAim()
+        self.chain_aim = ChainAim()
+        self.single_reset_aim = SingleResetAim()
+        self.flick_aim = FlickAim()
         self.direction_aim = Shooting("direction")
         self.placement_aim = Shooting("placement")
         self.catch = Catch()
@@ -190,6 +196,8 @@ def _upgrade(weights):
                          ("shooting.", Shooting), ("direction_aim.", Shooting), ("placement_aim.", Shooting),
                          ("strikers.", Strikers), ("chip.", Chip), ("rebound.", ReboundAim),
                          ("pressure.", PressureAim), ("flight_aim.", FlightAim),
+                         ("single_reset_aim.", SingleResetAim),
+                         ("chain_aim.", ChainAim), ("flick_aim.", FlickAim),
                          ("bump_aim.", BumpAim), ("board_aim.", BoardAim), ("wall_save_aim.", SaveAim),
                          ("pinch.", PinchAim), ("trick_aim.", TrickAim), ("carry_aim.", CarryAim),
                          ("musty_aim.", MustyAim), ("reset_aim.", ResetAim), ("pass_aim.", PassAim),
@@ -1187,10 +1195,16 @@ class Mechanics:
             self.model.trick_aim.fit(self.key, demos, self.skill, stage)
         if self.key in MUSTYS and steps:
             self.model.musty_aim.fit(self.key, demos, self.skill, stage)
+        if self.key == "flip_reset" and steps:
+            self.model.single_reset_aim.fit(demos, self.skill, stage)
         if self.key == "chain_reset" and steps:
             self.model.reset_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "air_bump" and steps:
             self.model.bump_aim.fit(demos, self.skill, stage)
+        if self.key in FLICKS and steps:
+            self.model.flick_aim.fit(self.key, demos, self.skill, stage)
+        if self.key in CHAINS and steps:
+            self.model.chain_aim.fit(self.key, demos, self.skill, stage)
         if self.key in CARRIES and steps:
             self.model.carry_aim.fit(self.key, demos, self.skill, stage)
         if self.key == "pass_play" and steps:

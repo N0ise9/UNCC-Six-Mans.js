@@ -22,6 +22,9 @@ from academy_save_aim import SKILLS as SAVES, plan_saves
 from academy_pressure_aim import PRESSURE, plan_pressure
 from academy_trick_aim import TRICKS, MUSTYS, plan_mustys, plan_resets, plan_tricks
 from academy_bump_aim import plan_bumps
+from academy_chain_aim import CHAINS, plan_chains
+from academy_single_reset_aim import plan_single_reset
+from academy_flick_aim import FLICKS, plan_flicks
 from academy_carry_aim import CARRIES, plan_carries
 from academy_passing import plan_passes
 from academy_ceiling_aim import plan_ceiling
@@ -39,8 +42,8 @@ from academy_steering import analog_axes
 PLANNERS = ((OUTLETS, plan_outlets), (PRESSURE, plan_pressure), (FLIGHTS, plan_flights),
             (BOARDS, plan_boards), (SAVES, plan_saves),
             (TRICKS, plan_tricks), (MUSTYS, plan_mustys), (CARRIES, plan_carries), (PINCHES, plan_pinches),
-            (("chain_reset",), plan_resets), (("pass_play",), plan_passes),
-            (("air_bump",), plan_bumps),
+            (("flip_reset",), plan_single_reset), (("chain_reset",), plan_resets), (("pass_play",), plan_passes),
+            (FLICKS, plan_flicks), (CHAINS, plan_chains), (("air_bump",), plan_bumps),
             (("redirect",), plan_redirects),
             (("air_control",), plan_air_control),
             (("pancake",), plan_pancake),

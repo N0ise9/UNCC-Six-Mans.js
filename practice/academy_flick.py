@@ -8,18 +8,26 @@ from arena import Controls
 from neural_ground import FLICKS, _flick
 
 
-def _preview(frame, skill, steer, balance, burn, side, hold):
+class FlickPath(list):
+    """Keep the pedal target paired with the applied inputs during practice."""
+    def __init__(self, balance):
+        self.balance = balance
+        super().__init__()
+
+
+def _preview(frame, skill, steer, balance, burn, side, hold, dodge=None):
     """Project one proposal. The actual drill still checks every player and touch."""
     arena, car = _reset(frame)
     d = frame.me.direction
     ninety = skill == "flick_90"
-    dodge = {"flick": 4, "delayed_flick": 7, "flick_45": 7, "flick_90": 10}[skill]
+    if dodge is None:
+        dodge = {"flick": 4, "delayed_flick": 7, "flick_45": 7, "flick_90": 10}[skill]
     turn = 0 if skill in ("flick", "delayed_flick") else side
     angle = pi/2 if ninety else pi/4
     # Quantize analog labels the same way the Academy stores demonstrations.
     steer = float(np.float32(1. + min(1., max(-1., steer)))) - 1.
     catch = lift = None
-    path = []
+    path = FlickPath(balance)
     c, b = car.get_state(), arena.ball.get_state()
     for tick in range(28):
         if catch is not None and tick == catch+hold:
@@ -69,11 +77,34 @@ def _preview(frame, skill, steer, balance, burn, side, hold):
                 return None
 
 
-def demonstrate(skill, frame, variant):
-    """Choose a line from the drift, then correct against the projected exit."""
-    best = None
+def lead(frame):
     drift = frame.ball[0]-frame.me.pos[0]+frame.velocity[0]*.7
-    center = -frame.me.direction*drift/107.
+    return -frame.me.direction*drift/107.
+
+
+def aim(skill, frame, profiles):
+    """Test supplied release profiles from the observed pose and ball drift."""
+    best = None
+    center = lead(frame)
+    for correction, balance, burn, side, hold, dodge in profiles:
+        steer = center + correction
+        for _ in range(4):
+            result = _preview(frame, skill, steer, balance, burn, side, hold, dodge)
+            if result is None:
+                break
+            if best is None or abs(result[0]) < abs(best[0]):
+                best = result
+                if abs(result[0]) < 1.6:
+                    return best[1]
+            if skill in ("flick_45", "flick_90"):
+                break
+            # A small analog steering edit changes the launch by about two
+            # degrees per hundredth. Re-simulate instead of assuming a hit.
+            steer += result[0]/210.
+    return best[1] if best is not None else None
+
+
+def _proposals(skill, frame, variant):
     # At carry speeds a steering pulse over two decisions shifts the launch
     # by roughly 107 units per full input. Vary the catch depth and how long
     # to settle on the hood, especially for the delayed release.
@@ -81,24 +112,16 @@ def demonstrate(skill, frame, variant):
     tucked = frame.me.direction*(frame.ball[1]-frame.me.pos[1]) < 48.
     for i in range(20):
         j = i+variant*20
-        steer = center + (.38 if angled else .29)*((j*.618034+.5)%1-.5)
+        correction = (.38 if angled else .29)*((j*.618034+.5)%1-.5)
         balance = (54, 46, 59, 65 if angled else 72)[j%4]
         burn = 2 if j%3 == 1 else 3
         side = 1 if j%2 else -1
         # A ball tucked behind the nose can need an extra settling decision
         # before turning under it. Keep the shorter release available too.
         hold = 4 if (angled and tucked and j%2 == 0) or (not angled and j%5 in (1, 3)) else 3
-        for _ in range(4):
-            result = _preview(frame, skill, steer, balance, burn, side, hold)
-            if result is None:
-                break
-            if best is None or abs(result[0]) < abs(best[0]):
-                best = result
-                if abs(result[0]) < 1.6:
-                    return best[1]
-            if angled:
-                break
-            # A small analog steering edit changes the launch by about two
-            # degrees per hundredth. Re-simulate instead of assuming a hit.
-            steer += result[0]/210.
-    return best[1] if best is not None else _flick(skill, variant)
+        yield correction, balance, burn, side, hold, None
+
+
+def demonstrate(skill, frame, variant):
+    """Choose a line from the drift, then correct against the projected exit."""
+    return aim(skill, frame, _proposals(skill, frame, variant)) or _flick(skill, variant)

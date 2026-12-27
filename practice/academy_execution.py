@@ -22,6 +22,8 @@ class Execution:
         self.rows = {}
         self.touched = False
         self.collision = None
+        self.separated = False
+        self.rebound_contact = False
 
     def bump(self, arena, bumper, victim, is_demo, data):
         # RocketSim can report the same contact from both directions.
@@ -73,8 +75,13 @@ class Execution:
                                                        and not any(f.touched for f in after[1:])))
                 _ground(check, skill, task, old, frame, command, measured, success)
         elif skill in academy_air_checks.SKILLS:
-            academy_air_checks.observe(check, skill, task, old, frame, command, success,
-                                       other_touch=skill == "backboard" and any(c.touched for c in after[1:]))
+            contact = academy_air_checks.observe(check, skill, task, old, frame, command, success,
+                                                other_touch=any(c.touched for c in after[1:]),
+                                                separated=self.separated, sim=sim)
+            # The scorer clears separation on the hit. Keep the value it
+            # saw at the beginning of the next decision for diagnostics.
+            self.separated = getattr(task, "separated", False)
+            self.rebound_contact |= bool(contact)
         elif skill in academy_trick_checks.SKILLS:
             academy_trick_checks.observe(check, skill, task, old, frame, command, success, sim=sim)
         else:

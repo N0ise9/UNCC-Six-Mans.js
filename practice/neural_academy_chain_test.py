@@ -1,4 +1,5 @@
 """The instructor must still hit each ball in native physics, on both teams."""
+from math import dist
 from random import Random
 from unittest import TestCase
 
@@ -39,7 +40,17 @@ class AcademyChains(TestCase):
             _, ok = drill.step(sim, before, after, c, done)
             if ok:
                 self.assertIsNone(remove, "A missing input still completed the drill")
-                self.assertTrue(after.touched and not after.me.grounded)
+                self.assertTrue(after.touched)
+                if after.me.grounded:
+                    # A native wheel reset can briefly set is_on_ground in
+                    # free flight. Independently check it was only the ball.
+                    self.assertFalse(musty or before.me.grounded)
+                    native = sim._cars[slot].get_state()
+                    self.assertFalse(native.has_world_contact)
+                    self.assertTrue(all(native.wheels_with_contact) and native.has_flip_or_jump())
+                    self.assertLessEqual(dist(after.me.pos, after.ball), 155.)
+                    self.assertLess(abs(after.me.pos[1]), 4920.)
+                    self.assertTrue(300. < after.me.pos[2] < 1750.)
                 if musty:
                     self.assertTrue(drill.departed and drill.rolled and drill.chain and drill.bounced)
                     self.assertGreater(drill.burn, 3.)
@@ -96,3 +107,19 @@ class AcademyChains(TestCase):
                 result = episode(*args, variant=2)
                 self.assertTrue(result["success"])
                 self.assertLessEqual(result["error"], 2.)
+
+    def test_trim_preserves_the_rebound_and_direct_finish(self):
+        # A landing on the back wall, low rebounds and finishes clipping
+        # the bar all produced misses despite accurate horizontal aim.
+        cases = (("double_touch", 3, 2026122901, 0), ("triple_touch", 2, 2026122901, 7),
+                 ("triple_touch", 7, 2026122901, 4), ("quad_touch", 7, 2026122901, 3),
+                 ("quad_touch", 7, 2026122902, 0))
+        for skill, level, seed, index in cases:
+            with self.subTest(skill=skill, level=level, seed=seed):
+                args = list(starts(skill, level, seed, 9))[index][1]
+                result = episode(*args)
+                self.assertTrue(result["success"])
+                self.assertLessEqual(result["error"], 2.)
+                # Each setup is observed at the next decision. The actual
+                # scoring hit ends the episode and has no next decision.
+                self.assertEqual(int(result["states"][:, 8].sum()), neural_air._TOUCHES[skill]-1)
