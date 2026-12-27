@@ -99,7 +99,11 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         vy = round(u(160-24*level, 192+24*level))
         vz = round(u(1306-8*level, 1314+10*level))
         turn = side*d
-        learner = _car(side*4081, d*round(y), round(u(287-2*level, 292+3*level)),
+        # The launch assumes the rear wheels still straddle the bend.
+        # Above 293 uu the same pose starts past the suspension impulse
+        # and the wall catch slides free. Vary the entry continuously
+        # within the transition, widening both speed ranges with level.
+        learner = _car(side*4081, d*round(y), u(287-level, 292+level),
                        d*pi/2+turn*.0492, 0, 80, pitch=1.43, roll=turn*1.62)
         learner.vel = rs.Vec(side*32, d*vy, vz)
         learner.ang_vel = rs.Vec(-d*.05, -side*1.23, turn*.35)
