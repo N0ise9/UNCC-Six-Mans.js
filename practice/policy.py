@@ -159,14 +159,17 @@ class Model:
 
 def publish_checkpoint(temp: Path, path: Path):
     """Keep the last complete file in place while a Windows reader closes it."""
-    for delay in (.002, .005, .01, .02, None):
+    # A reader inspecting a model can keep a handle open across multiple
+    # scheduler slices. Back off for about eight seconds, keeping the
+    # flushed candidate intact and the old file readable throughout.
+    for attempt in range(40):
         try:
             os.replace(temp, path)
             return
         except PermissionError as error:
-            if delay is None or getattr(error, "winerror", None) not in (5, 32, 33):
+            if attempt == 39 or getattr(error, "winerror", None) not in (5, 32, 33):
                 raise
-            sleep(delay)
+            sleep(min(.25, .002 * 2**attempt))
 
 
 def save_snapshot(path: Path, payload: dict):

@@ -75,6 +75,48 @@ class LearningTests(unittest.TestCase):
             self.assertEqual(Model.load(path), model)
             self.assertEqual(list(Path(folder).iterdir()), [path])
 
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing semantics")
+    def test_model_reader_can_hold_previous_checkpoint_past_the_old_retry_window(self):
+        from time import sleep
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            Model().save(path)
+            replacement = Model({"state": (1.25, 5)})
+            with path.open("rb") as reader:
+                elapsed = 0.
+
+                def wait(delay):
+                    nonlocal elapsed
+                    sleep(delay)
+                    elapsed += delay
+                    if elapsed >= .2:
+                        self.assertEqual(Model.load(path), Model())
+                        reader.close()
+
+                with patch("policy.sleep", side_effect=wait):
+                    replacement.save(path)
+            self.assertGreaterEqual(elapsed, .2)
+            self.assertEqual(Model.load(path), replacement)
+            self.assertEqual(list(Path(folder).iterdir()), [path])
+
+    def test_persistent_lock_fails_safely_and_unrelated_errors_are_not_retried(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            Model().save(path)
+            for code in (5, 32, 33, 123):
+                busy = PermissionError()
+                busy.winerror = code
+                with patch("policy.os.replace", side_effect=busy), patch("policy.sleep") as wait:
+                    with self.assertRaises(PermissionError):
+                        Model({"state": (1.25, 5)}).save(path)
+                delay = sum(c.args[0] for c in wait.call_args_list)
+                if code == 123:
+                    self.assertEqual(delay, 0.)
+                else:
+                    self.assertTrue(2. < delay < 10.)
+                self.assertEqual(Model.load(path), Model())
+                self.assertEqual(list(Path(folder).iterdir()), [path])
+
     def test_checkpoint_retries_short_windows_lock_without_removing_last_good_file(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "state.json"
