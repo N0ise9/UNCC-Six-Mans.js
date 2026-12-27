@@ -7,6 +7,7 @@ from arena import Controls
 from neural_trials import _car
 
 FLICKS = ("flick", "flick_45", "flick_90", "delayed_flick")
+FLICK_LAUNCH = (240, 1150, 400)  # Upward speed, upfield speed, total change, in uu/s.
 SLIDE_HOLD = .12
 SLIDE_SPEED = 600.
 SLIDE_YAW = .6
@@ -481,6 +482,7 @@ class _Ground:
         self.boosting, self.burn_until = False, start.time
         self.burning = self.accelerated = False
         self.released = self.angle = None
+        self.flick_impact = None
         self.goal_line_x = None
         self.hold_start = self.safe_since = self.last_touch = self.strike_at = None
         self.initial = max(1., dist(start.me.pos, start.ball))
@@ -660,7 +662,9 @@ class _Ground:
                             return 0., False
                         turn = before.me.yaw - self.release_heading
                         self.angle = abs(atan2(sin(turn), cos(turn)))
-                        self.delay = frame.time - self.released
+                        # Six 15 Hz decisions are exactly 0.4 s, even if
+                        # subtracting the two game clocks loses a final bit.
+                        self.delay = round(frame.time - self.released, 12)
                     if frame.time - self.released - self.delay > .25:
                         self.closed = True
                         return 0., False
@@ -668,8 +672,9 @@ class _Ground:
                                or skill == "flick_90" and 1.31 <= self.angle <= 1.83
                                or skill == "delayed_flick" and self.delay >= .4)
                     if frame.touched:
-                        launched = (frame.velocity[2] > 240 and frame.velocity[1] * car.direction > 1150
-                                    and dist(frame.velocity, before.velocity) > 400)
+                        self.flick_impact = (frame.velocity[2], frame.velocity[1] * car.direction,
+                                             dist(frame.velocity, before.velocity))
+                        launched = all(v > limit for v, limit in zip(self.flick_impact, FLICK_LAUNCH))
                         return self._credit(.65 if variant else .48, launched and variant)
                     return self._credit(.55 if variant else .48)
                 elif gap < 100 and 80 < frame.ball[2] - car.pos[2] < 180:

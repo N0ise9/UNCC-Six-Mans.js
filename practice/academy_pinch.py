@@ -76,18 +76,18 @@ def _preview(frame, skill, heading, path):
                 # A legal squeeze that misses the posts can still tell us how
                 # to adjust pitch and roll. Never use it as a finished shot.
                 if abs(error) > 7.:
-                    return abs(error)+12., False
+                    return abs(error)+12., False, 0
                 car.set_controls(rs.CarControls())
                 initial = a.blue_score if m.team == 0 else a.orange_score
-                for _ in range(j+1, 90):
+                for tick in range(j+1, 90):
                     a.step(8)
                     shot = a.ball.get_state()
                     if shot.vel.y*m.direction < 0 or (abs(shot.pos.x)>2600 and abs(shot.pos.y)>3900):
                         break
                     if (a.blue_score if m.team == 0 else a.orange_score) > initial:
-                        return abs(error), True
-                return abs(error)+8.+max(0., shot.pos.z-500.)/150., False
-            return abs(error), True
+                        return abs(error), True, tick+1
+                return abs(error)+8.+max(0., shot.pos.z-500.)/150., False, 0
+            return abs(error), True, 0
         if after.is_on_ground:
             return None
         line.observe(j == 0, before.rot_mat.as_angle().yaw, after.rot_mat.as_angle().yaw, cmd.yaw)
@@ -129,11 +129,11 @@ def _candidates(duration, variant, skill):
                    (j//2) % 8, 1.8*((j*.424458) % 1.-.5), 1.9*((j*.618033) % 1.-.5))
 
 
-def aim(skill, frame, candidates):
+def aim(skill, frame, candidates, *, goal_ticks=90, alternatives=None):
     """Test an approach in isolation and adjust analog inputs near a close strike."""
     heading = atan2(frame.me.vel[1], frame.me.vel[0])
     sign = copysign(1., remainder(heading-frame.me.yaw, tau))
-    best, path, line = float("inf"), None, None
+    best, path, line = (True, 0, float("inf")), None, None
     tried = {}
 
     def evaluate(candidate):
@@ -148,23 +148,37 @@ def aim(skill, frame, candidates):
         commands = [Controls(yaw=turn if i < k else brake if i < k+2 else 0.,
                              pitch=tilt if i < 3 else 0., roll=bank if i < 3 else 0.,
                              boost=i >= delay) for i in range(12)]
-        miss = _preview(frame, skill, heading, commands)
-        if miss is not None and miss[0] < best:
-            best, line = miss[0], candidate
-            if miss[1]:
+        preview = _preview(frame, skill, heading, commands)
+        if preview is None:
+            return False
+        error, valid, ticks = preview
+        # Among shots inside the final two-degree tolerance, avoid giving
+        # recovering defenders extra time. Keep a slow goal as a fallback.
+        rank = error > 2., max(0, ticks-goal_ticks) if error <= 2. else 0, error
+        if rank < best:
+            best, line = rank, candidate
+            if valid:
                 path = commands
-        return best < 1.35
+        return not best[1] and best[2] < 1.35
 
-    for j, candidate in enumerate(candidates):
-        if len(candidate) == 5:
-            candidate = (*candidate, 0.)
-        if evaluate(candidate):
-            return path
-        if skill in ("kuxir", "ground_pinch") and j % 2 == 0:
-            k, u, brake, delay, pitch, roll = candidate
-            if evaluate((k, u, brake, delay, pitch, roll+1.8*((j*.618033)%1.-.5))):
+    # Refine the best transferred line before broadening the search.
+    # A nearer miss on the opposite edge can lose a viable local finish.
+    j = 0
+    for group in (candidates, alternatives):
+        if group is None:
+            continue
+        for candidate in group:
+            if len(candidate) == 5:
+                candidate = (*candidate, 0.)
+            if evaluate(candidate):
                 return path
-    if line:
+            if skill in ("kuxir", "ground_pinch") and j % 2 == 0:
+                k, u, brake, delay, pitch, roll = candidate
+                if evaluate((k, u, brake, delay, pitch, roll+1.8*((j*.618033)%1.-.5))):
+                    return path
+            j += 1
+        if not line:
+            continue
         for step in (.22, .11, .06, .025, .01, .004, .001):
             for i in (1, 2, 4, 5):
                 for delta in (step, -step):

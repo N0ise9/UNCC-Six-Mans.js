@@ -42,6 +42,15 @@ def _profiles(key, frame, bank):
         if params not in seen:
             seen.add(params)
             yield params
+    # If the learned entries all miss, try softer versions of their
+    # pedal inputs. Even a short reverse pulse can change which wheels
+    # meet a crossing pass first, and how much spin the impact adds.
+    for i in nearest[:36]:
+        pitch, bank_trim, brake, pedal = bank[i, 8:12]
+        params = pitch, bank_trim, brake, pedal*.5
+        if pedal and params not in seen:
+            seen.add(params)
+            yield params
 
 
 def _choose(frame, profiles):

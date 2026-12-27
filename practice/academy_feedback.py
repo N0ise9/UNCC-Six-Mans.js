@@ -84,6 +84,11 @@ def _measure(skill, state, trials):
     inactive = ~success & np.array([row["progress"] <= 0 for row in trials])
     for values in rewards.components.values():
         values[inactive] = 0.
+    # A finite placeholder error must not buy precision points for a setup
+    # touch or neutral jump. Keep real turn measurements and carry progress.
+    for i, row in enumerate(trials):
+        if row.get("precisionObserved") is False:
+            rewards.components["precision"][i] = 0.
     n = len(passed)
     groups = {k: [int(passed[i::3].sum()), len(passed[i::3])] for i, k in enumerate(skill.groups)}
     result = dict(passed=int(passed.sum()), total=n, groups=groups, proficiency=counts, timeBudget=skill.deadline,

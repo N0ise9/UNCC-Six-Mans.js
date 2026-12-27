@@ -7,6 +7,7 @@ from torch import nn
 
 from academy_feedback import direct_instructor, requirements
 from academy_flick import FLICKS, aim, lead
+from academy_pressure_aim import _frame as _pressure_frame
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
 
@@ -109,7 +110,7 @@ def plan_flicks(actor, states):
         for j, x in enumerate(states):
             if not (x[family] and x[task] and x[35]) or x[8] or x[36]:
                 continue
-            frame = _pose(x)
+            frame = _pressure_frame(x)
             path = aim(key, frame, _candidates(frame, bank))
             if path:
                 plans[j] = family, task, path

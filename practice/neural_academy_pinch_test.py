@@ -102,7 +102,7 @@ class PinchTests(TestCase):
 
     def test_retimed_kuxir_variants_produce_direct_goals_from_new_angles(self):
         from academy_pinch import aim
-        from academy_pinch_aim import _candidates, _sample
+        from academy_pinch_aim import _candidates, _retimed, _sample
         source = next(iter(starts("kuxir", 7, 2026122526, 54)))[1]
         demo = Instruction(7, 2., 3, True).demonstrate(source)
         self.assertTrue(demo["success"])
@@ -116,7 +116,8 @@ class PinchTests(TestCase):
                 args = fields[i]
                 frame = _start(*args)[0].neural_frame(0)
                 self.assertIsNone(aim("kuxir", frame, _candidates(frame, bank)))
-                path = aim("kuxir", frame, _candidates(frame, bank, "kuxir"))
+                path = aim("kuxir", frame, _candidates(frame, bank, "kuxir"),
+                           alternatives=_retimed(frame, bank))
                 self.assertTrue(path)
                 commands = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, 0., c.boost, 0.] for c in path)
                 neutral = [1., 1., 1., 1., 1., 0., 0., 0.]
@@ -131,6 +132,46 @@ class PinchTests(TestCase):
                 demo = episode(*fields[i])
                 self.assertTrue(demo["success"])
                 self.assertLessEqual(demo["error"], 2.)
+
+    def test_faster_kuxir_keeps_precision_and_still_scores_with_cars_on_the_field(self):
+        from academy_pinch import aim
+        from academy_pinch_aim import _candidates, _retimed, _sample
+        source = next(iter(starts("kuxir", 7, 824652, 99)))[1]
+        guide = Instruction(7, 2., 3)
+        bank = np.asarray([_sample("kuxir", guide.demonstrate(source))])
+        args = list(starts("kuxir", 7, 824917, 36))[1][1]
+        frame = _start(*args)[0].neural_frame(0)
+
+        def play(ticks):
+            path = aim("kuxir", frame, _candidates(frame, bank, "kuxir"), goal_ticks=ticks,
+                       alternatives=_retimed(frame, bank))
+            self.assertTrue(path)
+            inputs = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, 0., c.boost, 0.] for c in path)
+            return episode(*args, lambda _: np.array([next(inputs, [1., 1., 1., 1., 1., 0., 0., 0.])]))
+
+        with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
+            original, fast = play(90), play(72)
+        self.assertTrue(fast["success"])
+        self.assertLessEqual(fast["error"], 2.)
+        self.assertLess(fast["seconds"], original["seconds"])
+
+    def test_ground_pinch_corrects_a_wide_learned_line_in_the_real_arena(self):
+        from academy_pinch import aim
+        from academy_pinch_aim import _candidates, _sample, _trim
+        from neural_features import History
+        key = "ground_pinch"
+        source = next(iter(starts(key, 7, 824652, 99)))[1]
+        bank = np.asarray([_sample(key, Instruction(7, 2., 3).demonstrate(source))])
+        args = next(iter(starts(key, 7, 824917, 36)))[1]
+        frame = _frame(History(key).observe(_start(*args)[0].neural_frame(0)))
+        path = aim(key, frame, _candidates(frame, bank, key))
+        results = []
+        with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
+            for plan in (path, _trim(key, frame, path)):
+                inputs = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, 0., c.boost, 0.] for c in plan)
+                results.append(episode(*args, lambda _: np.array([next(inputs)])))
+        self.assertTrue(all(t["success"] for t in results))
+        self.assertLess(results[1]["error"], results[0]["error"])
 
     def test_high_pressure_proposals_require_real_physics(self):
         for skill in SKILLS:

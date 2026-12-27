@@ -14,11 +14,27 @@ from academy_suite import curriculum
 from academy_trick import TRICKS
 from arena import Controls
 from neural_academy_approach_test import untrained
-from neural_freestyle import reset
+from neural_freestyle import demonstration, reset
 from simulation import Simulation
 
 
 class TrickTests(TestCase):
+    def test_stall_axes_are_consistent_for_the_same_bank_and_mirror_with_tilt(self):
+        sim = Simulation(42, 1)
+        directions = set()
+        for seed in range(8):
+            sim.fresh_cars()
+            reset(sim, 1, 0, "stall", Random(seed), .95, academy=True)
+            frame = sim.neural_frame(0)
+            commands = [demonstration("stall", frame, Random(i))[0] for i in range(6)]
+            first = commands[0]
+            self.assertTrue(all(command == first for command in commands))
+            self.assertTrue(first.jump)
+            self.assertEqual(first.yaw * first.roll, -1)
+            self.assertLess(first.roll * frame.me.roll, 0)
+            directions.add(first.roll)
+        self.assertEqual(directions, {-1, 1})
+
     def test_only_academy_wall_launch_warms_the_pitch_before_the_clock(self):
         for skill, academy in (("lix_jump", False), ("turtle", True)):
             sim = Simulation(7, 1)

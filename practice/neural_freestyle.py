@@ -286,7 +286,9 @@ def demonstration(name, frame0, rng, *, variant=0):
         trim = (.10, 0., -.10)[variant]
         return [lambda frame: wheel_aim(frame, wall=True, trim=trim)] * 18
     if name == "stall":
-        side = rng.choice((-1, 1))
+        # Both mirror inputs cancel torque. Pick one from the visible
+        # bank so identical attitudes never teach contradictory axes.
+        side = -1 if frame0.me.roll > 0 else 1
         return [Controls(jump=True, roll=side, yaw=-side)] + [Controls()] * 5
     raise ValueError("Unknown freestyle demonstration")
 

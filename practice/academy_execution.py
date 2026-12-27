@@ -74,6 +74,13 @@ class Execution:
                 measured = first and (task.contact or (skill in ("pacing", "control")
                                                        and not any(f.touched for f in after[1:])))
                 _ground(check, skill, task, old, frame, command, measured, success)
+                if skill in neural_ground.FLICKS:
+                    other = any(f.touched for f in after[1:])
+                    check("Keep the ball uncontested through the flick",
+                          not other if task.contact and (other or task.closed) else None,
+                          "A teammate touched the ball during the carry or release" if any(
+                              f.touched for f in after[2::2]) else
+                          "An opponent touched the ball during the carry or release")
         elif skill in academy_air_checks.SKILLS:
             contact = academy_air_checks.observe(check, skill, task, old, frame, command, success,
                                                 other_touch=any(c.touched for c in after[1:]),
@@ -299,8 +306,18 @@ def _possession(check, skill, task, before, after, first, success):
             check("Turn 0.51 to under 1.05 rad before the dodge" if diagonal else "Turn 1.31 to 1.83 rad before the dodge",
                   (.51 <= task.angle < 1.05 if diagonal else 1.31 <= task.angle <= 1.83) if task.angle is not None else None,
                   "The car turned outside the required range")
-        check("Hit within 0.25 s of the dodge above 240 uu/s upward and 1,150 uu/s upfield",
-              success if task.angle is not None else None, "The full flick missed the timing, turn or launch conditions")
+        check("Hit the ball within 0.25 s of the dodge",
+              task.flick_impact is not None if task.angle is not None else None,
+              "No uncontested launch touch before the window closed")
+        # A dodge can produce multiple contacts. Only compare the same
+        # final impact on all three axes, never the best of separate hits.
+        impact = task.flick_impact if task.closed else None
+        targets = (("Lift the ball", "The launch was too low"),
+                   ("Send the ball upfield", "The ball lacked upfield speed"),
+                   ("Change ball velocity", "The touch changed ball velocity too little"))
+        for i, ((label, reason), limit) in enumerate(zip(targets, neural_ground.FLICK_LAUNCH)):
+            check(f"{label} by > {limit:,} uu/s" if i == 2 else f"{label} at > {limit:,} uu/s",
+                  impact[i] > limit if impact is not None else None, reason)
         return
     if skill == "pacing":
         check(f"Match horizontal velocity within {neural_ground.PACE_SLIP:g} uu/s for 2 consecutive decisions",

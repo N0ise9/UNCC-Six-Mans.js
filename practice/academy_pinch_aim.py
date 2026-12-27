@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from academy_feedback import direct_instructor, requirements
-from academy_pinch import SKILLS, aim
+from academy_pinch import SKILLS, _axis, _preview, aim
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
 
@@ -132,6 +132,53 @@ def _candidates(frame, bank, skill=None):
                    (n//2) % 8 if n % 3 else delay,
                    max(-1., min(1., pitch + ((n*.424458) % 1.-.5)*1.2)),
                    max(-1., min(1., roll + ((n*.618033) % 1.-.5)*1.8)))
+    elif skill == "wall_pinch":
+        # Any qualifying wall squeeze can seed the local refinement.
+        yield from _retimed(frame, bank)
+
+
+def _retimed(frame, bank):
+    # At a difficult angle, vary both turn lengths at each boost
+    # onset. Keep each trial centered on a verified release.
+    neighbors = np.argsort(np.sum((bank[:, :8]-_design(frame))**2, axis=1))[:35]
+    for n in range(384):
+        k, turn, brake, delay, pitch, roll = bank[neighbors[n % len(neighbors)], 8:]
+        yield (k if n % 5 == 0 else 2 + n % 2,
+               max(.70, min(1., turn + ((n*.29311) % 1.-.5)*.46)),
+               max(.01, min(1., brake + ((n*.754877) % 1.-.5)*1.6)),
+               delay if n % 3 == 1 else (n//2) % 8,
+               max(-1., min(1., pitch + ((n*.424458) % 1.-.5)*1.5)),
+               max(-1., min(1., roll + ((n*.618033) % 1.-.5)*1.85)))
+
+
+def _trim(skill, frame, path):
+    """Correct one control interval at a time on an otherwise legal squeeze."""
+    if not path or skill not in ("wall_pinch", "ground_pinch"):
+        return path
+    heading = atan2(frame.me.vel[1], frame.me.vel[0])
+    initial = _preview(frame, skill, heading, path)
+    if not initial or initial[0] <= 2.:
+        return path
+    error = initial[0]
+    # Shifting a whole yaw or pitch pulse can lose the squeeze. Keep the
+    # learned run-up and only retain changes verified by the same physics.
+    for step in (1., .5, .22, .08, .035, .012, .004, .001):
+        axes = ("boost", "roll", "pitch", "yaw") if step == 1. else ("roll", "pitch", "yaw")
+        for axis in axes:
+            for i in range(8):
+                base = getattr(path[i], axis)
+                changes = (not base,) if axis == "boost" else (_axis(base+step), _axis(base-step))
+                for value in changes:
+                    if value == base:
+                        continue
+                    trial = path.copy()
+                    trial[i] = replace(path[i], **{axis: value})
+                    forecast = _preview(frame, skill, heading, trial)
+                    if forecast and forecast[1] and forecast[0] < error:
+                        path, error = trial, forecast[0]
+                        if error <= 1.75:
+                            return path
+    return path
 
 
 def plan_pinches(actor, states):
@@ -148,9 +195,14 @@ def plan_pinches(actor, states):
             if not (x[family] and x[task]) or x[8] or x[35] or x[36]:
                 continue
             frame = _frame(x)
-            path = aim(skill, frame, _candidates(frame, bank, skill))
+            # A Kuxir needs an actual goal. Refine the closest shot before
+            # trying a different edge and favor goals by 4.8 s to give
+            # recovering defenders less time to intercept.
+            path = aim(skill, frame, _candidates(frame, bank, skill),
+                       goal_ticks=72 if skill == "kuxir" else 90,
+                       alternatives=_retimed(frame, bank) if skill == "kuxir" else None)
             if path:
-                plans[index] = family, task, path
+                plans[index] = family, task, _trim(skill, frame, path)
     if not plans:
         return None
 

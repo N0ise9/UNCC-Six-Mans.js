@@ -54,7 +54,11 @@ class SinglePlan(list):
         self.params = pitch, bank, brake, pedal
 
         def drive(f):
-            if f.flip_available and hypot(*f.me.angular) >= 3.6:
+            if f.flip_available:
+                # Once stable, release the stick. Continuing to chase a
+                # small residual roll can reverse the spin on separation.
+                if hypot(*f.me.angular) < 3.6:
+                    return Controls()
                 # A moving pass can transfer spin on every axis. Counter the
                 # wheel impulse in the car's own frame without using the flip.
                 m = f.me
@@ -104,16 +108,18 @@ def single(frame, variant):
     return plan(pitch, bank, brake, pedal)
 
 
-def _forecast(frame, path, *, single=False):
-    """Estimate wheel alignment at native contacts on an isolated field."""
+def _forecast(frame, path, *, single=False, returning=False):
+    """Rank wheel alignment and exit control on an isolated field."""
     arena, car = _reset(frame)
     state = car.get_state()
     state.is_on_ground = False
     state.wheels_with_contact = (False,)*4
-    state.has_jumped = state.has_double_jumped = True
+    # A second approach starts after a measured reset, with its dodge
+    # still available. The first approach always starts with both spent.
+    state.has_jumped = state.has_double_jumped = not returning
     car.set_state(state)
     error = 0.
-    hits = 0
+    hits = int(returning)
     spent = False
     if single:
         settled = False
@@ -161,7 +167,11 @@ def _forecast(frame, path, *, single=False):
                 return 180.
             if (contact is not None and state.got_flip_reset() and not state.is_on_ground
                     and controlled_exit(_observe(car, state), cmd)):
-                return error
+                # The wheel impulse varies slightly between arenas. Prefer
+                # exits with room below the 3.6 rad/s limit, without ever
+                # ranking a miss above a shot inside the two-degree target.
+                spin = max(0., hypot(*state.ang_vel.as_tuple())-2.9)
+                return error + min(max(0., 2.-error), 6.*spin**2)
             if i >= acquired+2:
                 break
         if cmd.jump:
@@ -177,10 +187,43 @@ def _forecast(frame, path, *, single=False):
     return 180.
 
 
+def _retime(frame, side, wait, pitch, roll):
+    """Adapt the stall to the actual wheel impulse and the returning ball."""
+    best, choice = 180., (wait, pitch, roll)
+    for dt in (0, -1, 1, -2, 2):
+        if wait+dt < 1:
+            continue
+        for dp in (0., .04, -.04, .08, -.08):
+            for dr in (0., -.04, .04):
+                trial = wait+dt, pitch+dp, roll+dr
+                error = _forecast(frame, [_balance(side, *trial)]*39, returning=True)
+                if error < best:
+                    best, choice = error, trial
+                    if best < 1.:
+                        return choice
+    return choice
+
+
 class Return(list):
     def __init__(self, side, strength, params):
         self.params = params
-        super().__init__(plan(side, strength, *params))
+        first = None
+        balance = _balance(side, *params)
+
+        def follow(frame):
+            nonlocal first, balance
+            if first is None and frame.flip_available:
+                first = frame.time
+            # Let the wheels separate and the initial spin settle. A
+            # small change in the impulse now moves the second contact
+            # several units, even on a perfectly centered first reset.
+            if first is not None and frame.flip_available and round((frame.time-first)*15) == 5:
+                wait, pitch, roll = params
+                updated = _retime(frame, side, wait-5, pitch, roll)
+                balance = _balance(side, *updated)
+            return balance(frame)
+
+        super().__init__(_launch(side, strength) + [follow]*47)
 
 
 def aim(frame, profiles):
@@ -207,7 +250,16 @@ def aim(frame, profiles):
     return Return(side, strength, choice)
 
 
+def _launch(side, strength):
+    return ([Controls(roll=_axis(side*strength))]*3 +
+            [Controls(roll=_axis(-side*strength))]*2)
+
+
 def plan(side, strength, wait, pitch_bias, roll_bias):
+    return _launch(side, strength) + [_balance(side, wait, pitch_bias, roll_bias)]*47
+
+
+def _balance(side, wait, pitch_bias, roll_bias):
     first = None
 
     def balance(f):
@@ -235,5 +287,4 @@ def plan(side, strength, wait, pitch_bias, roll_bias):
         roll_input = 0. if height < 121. else _axis(3.6*bank)
         return Controls(roll=roll_input, pitch=_axis(4.*nose))
 
-    return ([Controls(roll=_axis(side*strength))]*3 +
-            [Controls(roll=_axis(-side*strength))]*2 + [balance]*47)
+    return balance

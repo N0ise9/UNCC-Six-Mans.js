@@ -64,3 +64,16 @@ class SingleResetTests(TestCase):
             self.assertFalse(episode(*args, lambda _: next(stream, idle)[None])["success"])
         for name, value in player.single_reset_aim.state_dict().items():
             self.assertTrue(torch.equal(value, frozen.single_reset_aim.state_dict()[name]))
+
+    def test_fast_passes_leave_a_controlled_reset(self):
+        guide = Instruction(7, 2., 3)
+        demos = [guide.demonstrate(a) for _, a in starts("flip_reset", 7, 2026122990, 36)]
+        player = untrained()
+        player.single_reset_aim.fit(demos, self.skill, FINAL)
+        fields = [a for _, a in starts("flip_reset", 7, 2026122993, 54)]
+        # These pressure starts include accurate wheel hits that used
+        # to spin beyond the allowed exit rate before separation.
+        cases = fields[2::3]
+        with patch("academy_resets.single", side_effect=AssertionError("Teacher in assessment")):
+            rows = episodes_batch(cases, Decisions(player, cases))
+        self.assertEqual(measures(self.skill, FINAL, rows)[0]["passed"], len(cases))

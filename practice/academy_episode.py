@@ -396,7 +396,8 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         # sensor precision until the route is planned. Replay and training
         # rows always retain the usual float32 shape and values.
         planning = tick == 0 and not teacher and (skill in academy_flick.FLICKS or skill in (
-            "wall", "squishy_save", "backboard_clear", "air_bump", "double_touch", "triple_touch", "quad_touch", "flip_reset"))
+            "wall", "squishy_save", "backboard_clear", "air_bump", "double_touch", "triple_touch", "quad_touch",
+            "flip_reset", "chain_reset", "musty_wall"))
         for row, slot in enumerate(slots):
             memory = histories[row]
             observed = memory.observe(before[slot], controls[slot], dtype=np.float64 if planning else np.float32)
@@ -445,6 +446,11 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
             m.observe(before[slot], after[slot], controls[slot])
         if drill:
             change, success = drill.step(sim, before[0], after[0], controls[0], done)
+            # Only a verified launch supplies aim. An angled turn needs
+            # a native dodge but can earn partial credit on a missed hit.
+            if skill in academy_flick.FLICKS:
+                if drill.task.angle is None or (skill in ("flick", "delayed_flick") and not success):
+                    precision.value = None
             if recording is not None and skill == "air_bump":
                 recording.observe_air_bump(drill.task, after[0])
             credit += change
@@ -503,6 +509,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
     efficiency, stability = np.min([m.quality() for m in motion], axis=0)
     progress = 1. if success else min(.95, progress)
     return dict(success=bool(success), seconds=after[0].time, progress=progress, error=error,
+                **({"precisionObserved": False} if skill in academy_flick.FLICKS and precision.value is None else {}),
                 **({"joint": teacher.release_line.params}
                    if teacher and passing and hasattr(teacher.release_line, "params") else {}),
                 **({"pin": teacher.plan.pin} if teacher and skill == "pancake" else {}),

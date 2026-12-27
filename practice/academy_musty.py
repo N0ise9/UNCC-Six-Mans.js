@@ -70,11 +70,31 @@ class Shot(list):
         super().__init__(_move(wall, turn, params, i) for i in range(int(params[0])+9))
 
 
+def _timings(wall, profiles):
+    # Keep the practiced launch first. A faster cross can require an
+    # extra tick of boost or an earlier release from the wall, even if
+    # that timing never occurred in the nearest successful examples.
+    known = {}
+    for dodge, burn, hold, trim in profiles:
+        known[dodge, burn, hold] = trim
+        yield dodge, burn, hold, trim
+    if not wall:
+        return
+    seen = set(known)
+    for dt, fuel, jump in ((0, 1, 0), (0, -1, 0), (0, 2, 0), (0, -2, 0),
+                           (0, 0, -1), (0, 0, 1), (1, 0, 0), (-1, 0, 0)):
+        for (dodge, burn, hold), trim in known.items():
+            timing = dodge+dt, burn+fuel, hold+jump
+            if timing not in seen and 0 < timing[1] <= timing[0] and 0 < timing[2] < timing[0]:
+                seen.add(timing)
+                yield *timing, trim
+
+
 def aim(key, frame, profiles):
     wall = key == "musty_wall"
     turn = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
     best, choice = float("inf"), None
-    for dodge, burn, hold, initial in profiles:
+    for dodge, burn, hold, initial in _timings(wall, profiles):
         # Roll on the surface changes which local axis moves the nose
         # across the goal. Sweep a small interval then refine each hit.
         for offset in (0., -.04, .04, -.08, .08, -.12, .12, -.16, .16):
