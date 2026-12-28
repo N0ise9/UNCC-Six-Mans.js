@@ -174,7 +174,7 @@ class History:
         self.jump = 0.
         self.fresh = True
 
-    def observe(self, frame, command=None, *, dtype=np.float32):
+    def observe(self, frame, command=None, *, dtype=np.float32, encode=True):
         frames, now = self.frames, frame.time
         if frames:
             last = frames[-1]
@@ -189,7 +189,8 @@ class History:
         self.fresh = not frames
         if self.fresh:
             self.jump = 0.
-            result = observe(frame, dtype=dtype)
+            if encode:
+                result = observe(frame, dtype=dtype)
         else:
             while now - frames[0].time > _HORIZON + 1e-6:
                 frames.popleft()
@@ -199,12 +200,15 @@ class History:
             held = inputs[5]
             elapsed = abs(self.jump) if self.jump * held > 0 else 0.
             self.jump = held * min(_HORIZON, elapsed + (now - last.time))
-            result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON), dtype=dtype)
-        for index in self.objective:
-            result[index] = 1.
-        result[V5_WIDTH:V6_WIDTH] = self.match.observe(frame)
+            if encode:
+                result = observe(frame, past=frames[0], controls=(*inputs, self.jump / _HORIZON), dtype=dtype)
+        memory = self.match.observe(frame)
         frames.append(frame)
-        return result
+        if encode:
+            for index in self.objective:
+                result[index] = 1.
+            result[V5_WIDTH:V6_WIDTH] = memory
+            return result
 
 
 def observe(frame: Frame, *, past=None, controls=None, dtype=np.float32):

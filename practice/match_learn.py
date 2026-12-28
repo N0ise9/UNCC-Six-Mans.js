@@ -6,17 +6,48 @@ import numpy as np
 import torch
 from torch import nn
 
-from match_policy import INDEX, N, WIDTH, HIDDEN, read
+from match_policy import INDEX, N, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE, read
+
+
+class Selector(nn.Sequential):
+    """Preserve the original six parameters and their Adam history in order."""
+
+    def __init__(self):
+        super().__init__(nn.Linear(BASE_WIDTH, HIDDEN), nn.Tanh(), nn.Linear(HIDDEN, HIDDEN),
+                         nn.Tanh(), nn.Linear(HIDDEN, N+1))
+        # A separate projection starts with no influence or stale momentum.
+        # The smaller scale keeps a wide field from overwhelming the original
+        # state on the first few updates. Both actor and critic train it.
+        self.field = nn.Linear(CONTEXT_WIDTH, HIDDEN, bias=False)
+        with torch.no_grad():
+            self[4].weight.mul_(.05)
+            self[4].bias.zero_()
+            self.field.weight.zero_()
+
+    def forward(self, x):
+        base = self[0](x[..., :BASE_WIDTH])
+        hidden = self[1](base + CONTEXT_SCALE * self.field(x[..., BASE_WIDTH:]))
+        return self[4](self[3](self[2](hidden)))
 
 
 def network():
-    net = nn.Sequential(nn.Linear(WIDTH, HIDDEN), nn.Tanh(), nn.Linear(HIDDEN, HIDDEN),
-                        nn.Tanh(), nn.Linear(HIDDEN, N+1))
-    with torch.no_grad():
-        # Start from feasible tactical priors with near-tied residuals.
-        net[-1].weight.mul_(.05)
-        net[-1].bias.zero_()
-    return net
+    return Selector()
+
+
+def restore(model, opt, data):
+    """Read the original checkpoint without modifying any stored tensors."""
+    weights, optimizer = data["model"], data["optimizer"]
+    if data["format"] == 1:
+        if "field.weight" in weights:
+            raise ValueError("Unexpected field weights in legacy checkpoint")
+        weights = dict(weights, **{"field.weight": torch.zeros_like(model.field.weight)})
+        group, = optimizer["param_groups"]
+        indices = opt.state_dict()["param_groups"][0]["params"]
+        if group["params"] != indices[:-1]:
+            raise ValueError("Unrecognized legacy optimizer layout")
+        optimizer = dict(optimizer, param_groups=[dict(group, params=indices)])
+    model.load_state_dict(weights)
+    opt.load_state_dict(optimizer)
 
 
 def frozen(model):
@@ -24,8 +55,11 @@ def frozen(model):
 
 
 def export(state):
-    return tuple(state[f"{i}.{name}"].detach().cpu().numpy().copy()
-                 for i in (0, 2, 4) for name in ("weight", "bias"))
+    names = [f"{i}.{name}" for i in (0, 2, 4) for name in ("weight", "bias")]
+    # Old frozen opponents continue to use precisely their original inputs.
+    if "field.weight" in state:
+        names.append("field.weight")
+    return tuple(state[k].detach().cpu().numpy().copy() for k in names)
 
 
 def advantages(paths, gamma=.992, lam=.993):
@@ -48,10 +82,15 @@ def teaching_examples(examples):
     # Human decisions are weak labels. Do not learn impossible choices
     # or use the outcome/future frames as selector inputs.
     x, y, weights = [], [], []
-    for f, key, weight in examples:
+    for example in examples:
+        if len(example) == 3:
+            f, key, weight = example
+            context = None
+        else:
+            f, key, weight, context = example
         if key not in INDEX or not np.isfinite(weight) or weight <= 0 or f.me.demolished:
             continue
-        obs = read(f)
+        obs = read(f, context=context)
         if obs.bias[INDEX[key]] < -100 or not np.isfinite(obs.state).all():
             continue
         x.append(obs.state)

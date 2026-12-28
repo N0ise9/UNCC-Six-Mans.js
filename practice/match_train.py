@@ -24,7 +24,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 1
+FORMAT = 2
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -233,7 +233,7 @@ class Training:
     def open(self):
         import torch
         from academy_workers import require_capacity
-        from match_learn import network, frozen
+        from match_learn import network, frozen, restore
         from match_replays import ReplayLessons
         from match_skills import Skills
         from neural_sparring import available
@@ -249,10 +249,13 @@ class Training:
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] != FORMAT or data["report"]["academy"] != academy:
+            if data["format"] not in (1, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
-            self.model.load_state_dict(data["model"])
-            self.opt.load_state_dict(data["optimizer"])
+            restore(self.model, self.opt, data)
+            if data["format"] == 1:
+                # Reconstruct the original six-parameter G0 for verification
+                # of the earliest checkpoints which predate a stored origin.
+                self.origin = {k:v for k,v in self.origin.items() if k != "field.weight"}
             self.champion, self.league = data["champion"], data["league"]
             self.report, self.recent, state = data["report"], data["recent"], data["replays"]
             if "origin" in data:
@@ -305,10 +308,10 @@ class Training:
         if learned["replayUsed"] != len(examples):
             raise ValueError("Inconsistent replay lesson count")
         stats = summarize(games)
-        # Start the rolling control statistics at the new sampling rate.
+        # Start the rolling sample with the first expanded observation.
         # Preserve the model, cumulative totals, stage progress and history.
         if (not r["stageUpdates"] or r["stage"] == 7 and r["stageUpdates"] % EVERY == 0
-                or self.recent and "controlTicks" not in self.recent[0]["counts"]):
+                or self.recent and "fieldDecisions" not in self.recent[0]["counts"]):
             self.recent.clear()
         self.recent = (self.recent+games)[-20*self.workers:]
         r["generation"] += 1

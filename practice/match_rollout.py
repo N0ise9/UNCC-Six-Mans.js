@@ -9,7 +9,8 @@ import numpy as np
 from academy_suite import ORDER
 from arena import Controls
 from controller import Controller
-from match_policy import choose, goal_lane, read
+from match_context import measure
+from match_policy import WIDTH, choose, goal_lane, read
 from neural_kickoff import kickoff_role
 from simulation import Simulation
 
@@ -45,7 +46,7 @@ class Seat:
         self.clear()
 
     def clear(self):
-        self.motor.reset()
+        self.motor.reset(same_game=True)
         self.previous = self.key = self.opening = None
         self.left = 0
         self.danger = self.was_kickoff = False
@@ -54,16 +55,21 @@ class Seat:
         if f.me.demolished:
             self.clear()
             return Controls()
+        # Keep the observation stream running even while a tactic is held.
+        context = self.motor.observe(f)
+        if self.motor.history.fresh:
+            self.play_start = f.time
         if f.kickoff and self.opening is None:
             self.opening = kickoff_role(f)
         danger = goal_lane(f, 1-f.me.team)
         locked = self.motor.leap and 0 <= f.time-self.motor.leap[0] < .28
         if not locked and (self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
                            or f.touched or (self.previous and dist(f.velocity, self.previous.velocity) > 1250)):
-            obs = read(f, self.key, self.opening, self.previous)
+            obs = read(f, self.key, self.opening, self.previous, context=context)
             i, lp, v = choose(self.weights, obs, self.rng)
             if self.rng is not None:
                 self.rows.append([obs.state, obs.bias, i, lp, v, 0., 0])
+                measure(counts, context, f.time-self.play_start)
             self.key = ORDER[i]
             self.left = 3 if danger or f.touched else 5
             self.previous = f
@@ -71,7 +77,7 @@ class Seat:
             skills[self.key] += 1
         self.left -= 1
         self.was_kickoff, self.danger = f.kickoff, danger
-        return self.motor.act(f, self.key)
+        return self.motor.act(f, self.key, observed=context)
 
     def credit(self, value):
         if self.rows:
@@ -262,11 +268,19 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
 
 def summarize(results):
     counts, skills = Counter(), Counter()
+    longest = 0.
     for result in results:
+        longest = max(longest, result["counts"].get("historySeconds", 0.))
         counts.update(result["counts"])
         skills.update(result["skills"])
-    return dict(**{k: int(counts[k]) for k in COUNTS},
+    stats = dict(**{k: int(counts[k]) for k in COUNTS},
                 controlHz=CONTROL_HZ, motorHz=MOTOR_HZ,
                 decisionMs=round(1000*counts["inference"]/max(1, counts["actions"]), 3),
                 reward=round(counts["reward"]/max(1, counts["games"]), 5),
                 skills=dict(skills.most_common()))
+    if counts["fieldDecisions"]:
+        stats["observations"] = dict(inputs=WIDTH, decisions=counts["fieldDecisions"],
+                                     allPads=counts["allPads"], projected=counts["projected"],
+                                     playerHistory=counts["playerHistory"],
+                                     longestHistorySeconds=round(longest, 3))
+    return stats

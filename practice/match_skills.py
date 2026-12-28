@@ -17,7 +17,8 @@ import numpy as np
 
 from academy_suite import ORDER
 from arena import Controls
-from neural_features import History, INPUTS, OBJECTIVES, V3_WIDTH, commands
+from match_context import Context
+from neural_features import INPUTS, OBJECTIVES, V3_WIDTH, commands
 from neural_intercept import intercepts
 from neural_kickoff import kickoff_role
 from neural_position import position_role
@@ -436,8 +437,11 @@ class Skills:
         self.rows = _catalogue(self.root, None if export is None else Path(export), generation)
         self.reset()
 
-    def reset(self):
-        self.history = History()
+    def reset(self, *, same_game=False):
+        if same_game:
+            self.history.new_play()
+        else:
+            self.history = Context()
         self.base = self.previous = Controls()
         self.tracking = self.second_jump = None
         self.lag = deque(maxlen=3)
@@ -445,13 +449,18 @@ class Skills:
         self.leap = None
         self.key = None
 
-    def act(self, frame, key, target=None):
+    def observe(self, frame):
+        # The selector reads the same unlabelled row as the motor, before
+        # the motor applies its task flags. Advance exactly once per 15 Hz step.
+        return self.history.observe(frame, self.previous)
+
+    def act(self, frame, key, target=None, *, observed=None):
         if key not in _INDEX:
             raise ValueError(f"Unknown Academy motor {key}")
         if frame.me.demolished:
-            self.reset()
+            self.reset(same_game=True)
             return Controls()
-        x = self.history.observe(frame, self.previous)
+        x = self.observe(frame) if observed is None else observed.copy()
         if self.history.fresh:
             self.kickoff = self.leap = None
             self.lag.clear()
@@ -481,7 +490,7 @@ class Skills:
     def refine(self, frame):
         """Close the control loop without consuming another Academy observation."""
         if frame.me.demolished:
-            self.reset()
+            self.reset(same_game=True)
             return self.previous
         if self.tracking is None:
             # A calibrated kickoff response has its own fixed button timing.

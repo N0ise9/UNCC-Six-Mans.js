@@ -1,7 +1,7 @@
 """Weak tactical demonstrations from anonymous high-level replay windows.
 
-Only the first observation is an input. Subsequent movement, possession and
-ball flight provide evidence for a label, never an observation or exam result.
+Inputs include the current observation and that car's history within the clip.
+Subsequent movement, possession and ball flight provide evidence for a label.
 The optional archive stream is demand-driven and cannot hold up simulation.
 """
 from dataclasses import replace
@@ -16,6 +16,7 @@ from threading import Thread
 from time import monotonic
 
 from arena import Frame
+from match_context import Context
 from match_policy import INDEX, goal_lane, read
 from neural_data import REPLAY_WEIGHTS, _car, _scenes, _snapshot
 from neural_kickoff import kickoff_role
@@ -134,11 +135,16 @@ def _skill(frame, window, follow=()):
 
 
 def _lessons(clips):
+    """Sample every sixth frame, retaining all preceding observations at 8 Hz."""
     for clip in clips:
         scenes = _scenes(clip)
         if not scenes:
             continue
-        for i in range(0, len(scenes) - 5, 6):
+        # Replay clips have no identities or continuous clock across boundaries.
+        # Keep each car's view isolated and never interpolate across a gap.
+        contexts = [Context() for _ in scenes[0]["cars"]]
+        last = (len(scenes) - 6) // 6 * 6
+        for i in range(last + 1):
             scene = scenes[i]
             cars = tuple(_car(j, row) for j, row in enumerate(scene["cars"]))
             ball, velocity = tuple(scene["ball"]), tuple(scene["ballVelocity"])
@@ -147,11 +153,17 @@ def _lessons(clips):
             for j, car in enumerate(cars):
                 frame = Frame(i / 8, car, cars[:j] + cars[j + 1:], ball, velocity,
                               kickoff=kickoff, spin=tuple(scene["ballSpin"]))
+                if i % 6:
+                    contexts[j].prime(frame)
+                    continue
+                # Encode before examining the outcome. Even an unlabeled
+                # decision must update this car's memory in exactly the same way.
+                features = contexts[j].observe(frame)
                 label = _skill(frame, scenes[i:i + 8], scenes[i + 8:i + 20])
                 # Apply the same legal-choice mask as the PPO update before
                 # counting a lesson. Never credit a discarded candidate.
-                if label and read(frame).bias[INDEX[label]] > -100:
-                    yield frame, label, scene["source"]
+                if label and read(frame, context=features).bias[INDEX[label]] > -100:
+                    yield frame, label, scene["source"], features
 
 
 class ReplayLessons:
@@ -244,16 +256,18 @@ class ReplayLessons:
                 self._cooldown = monotonic() + 60
             self.close()
             return []
-        lessons = list(_lessons(row.get("clips", [])))
+        held = bool(row.get("held"))
+        lessons = [] if held else list(_lessons(row.get("clips", [])))
         self._request()
         self._status = "streaming"
         self.state["cursor"] = row["cursor"]
         self.state["scanned"] += 1
-        self.state["held"] += int(bool(row.get("held")))
+        self.state["held"] += int(held)
         self.state["accepted"] += int(bool(lessons))
         return lessons
 
     def batch(self, generation, limit=128):
+        """Return weighted tactical examples with their causal observations."""
         if limit <= 0:
             return []
         try:
@@ -271,6 +285,8 @@ class ReplayLessons:
             rows.extend(self.cache[(start + i) % len(self.cache)] for i in range(n))
             self.state["offset"] = (start + n) % len(self.cache)
         self.state["used"] += len(rows)
-        for _, _, source in rows:
+        examples = []
+        for frame, skill, source, *context in rows:
             self.state[source] += 1
-        return [(frame, skill, REPLAY_WEIGHTS[source]) for frame, skill, source in rows]
+            examples.append((frame, skill, REPLAY_WEIGHTS[source], *context))
+        return examples

@@ -54,6 +54,13 @@ export function matchSnapshot(row) {
         brakeTicks <= brakeRequests && brakeRequests <= controlTicks) {
       Object.assign(m.training, { controlHz, motorHz, controlTicks, brakeRequests, brakeTicks });
     }
+    const { inputs, decisions, allPads, playerHistory, projected, longestHistorySeconds } =
+      row.training.observations ?? {};
+    if (count(inputs) && inputs > 0 && count(decisions) && decisions > 0 && decisions <= metrics.decisions &&
+        [allPads, playerHistory, projected].every(n => count(n) && n <= decisions) &&
+        bounded(longestHistorySeconds) && longestHistorySeconds >= 0 && longestHistorySeconds <= 15) {
+      m.training.observations = { inputs, decisions, allPads, playerHistory, projected, longestHistorySeconds };
+    }
   }
   if (row.replays) m.replays = { ...counts(row.replays, ["available", "used", "scanned", "accepted",
     "held", "archiveUsed", "passes", "pro", "ssl", "elite"]), source: text(row.replays.source) };

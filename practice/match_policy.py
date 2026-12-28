@@ -5,13 +5,16 @@ from math import cos, dist, hypot, sin
 import numpy as np
 
 from academy_suite import ORDER
+from match_context import CONTEXT_WIDTH, encode
 from neural_intercept import intercepts
 from neural_kickoff import kickoff_role
 
 INDEX = {key: i for i, key in enumerate(ORDER)}
 N = len(ORDER)
 # 5 other seats, a short observation history, scores, role, race and pad state.
-WIDTH = 32 + 5*13 + 4*4 + N
+BASE_WIDTH = 32 + 5*13 + 4*4 + N
+WIDTH = BASE_WIDTH + CONTEXT_WIDTH
+CONTEXT_SCALE = .25
 HIDDEN = 128
 
 
@@ -48,7 +51,7 @@ class Read:
     race: float
 
 
-def read(f, previous=None, opening=None, last=None):
+def read(f, previous=None, opening=None, last=None, *, context=None):
     """Team-relative observations. Rank cars by intercept, not by team slot."""
     me = f.me
     d = me.direction
@@ -98,9 +101,10 @@ def read(f, previous=None, opening=None, last=None):
             data.extend((1., (px-x)*d/8200, (py-y)*d/10400, wait/10.))
         data.extend([0.]*(4*(2-len(pads))))
     state = np.zeros(WIDTH, np.float32)
-    state[:WIDTH-N] = data
+    state[:BASE_WIDTH-N] = data
     if previous in INDEX:
-        state[WIDTH-N+INDEX[previous]] = 1.
+        state[BASE_WIDTH-N+INDEX[previous]] = 1.
+    state[BASE_WIDTH:] = encode(f, mates, rivals, context)
     bias = np.full(N, -1e4, np.float32)
 
     def offer(weight, *keys):
@@ -269,7 +273,10 @@ def read(f, previous=None, opening=None, last=None):
 
 def predict(weights, obs):
     """CPU inference equivalent of the trainable two-layer actor and critic."""
-    x = np.tanh(weights[0] @ obs.state + weights[1])
+    x = weights[0] @ obs.state[:BASE_WIDTH] + weights[1]
+    if len(weights) == 7:
+        x += CONTEXT_SCALE * (weights[6] @ obs.state[BASE_WIDTH:])
+    x = np.tanh(x)
     x = np.tanh(weights[2] @ x + weights[3])
     out = weights[4] @ x + weights[5]
     return out[:N]+obs.bias, float(out[N])

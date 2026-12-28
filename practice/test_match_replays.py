@@ -1,3 +1,5 @@
+from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -7,7 +9,10 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import numpy as np
+
 from arena import Frame
+from match_context import Context
 from match_replays import ReplayLessons, _car, _lessons, _scenes, _skill
 
 
@@ -29,6 +34,17 @@ def perspective(rows):
                  spin=tuple(row["ballSpin"]))
 
 
+def approach_with_history(ticks=6):
+    example = clip()
+    first = example["frames"][0]
+    # A preceding drive ending at the exact same decision as the short clip.
+    seed = [deepcopy(first) for _ in range(ticks)]
+    for i, row in enumerate(seed):
+        row["cars"][0] = car(0, -1100 - min(12, ticks-i) * 160, 1280)
+    example["frames"] = seed + example["frames"]
+    return example
+
+
 class ReplayLessonsTests(unittest.TestCase):
     def test_evidence_is_not_an_input(self):
         approach = clip()
@@ -42,10 +58,48 @@ class ReplayLessonsTests(unittest.TestCase):
         revised = list(_lessons([approach]))
         # Depending on policy feasibility this pickup may be excluded.
         self.assertEqual(_skill(frame, rows), "small_pads")
-        self.assertTrue(all(f.me.boost == 52 for f, _, _ in revised))
+        self.assertTrue(all(f.me.boost == 52 for f, *_ in revised))
         self.assertEqual(original[0][0], perspective(rows))
         self.assertEqual(original[0][0].ball, (0, 200, 93))
         self.assertFalse(original[0][0].touched)
+
+    def test_context_uses_each_prior_tick_and_never_the_next_tick(self):
+        example = approach_with_history()
+        rows = example["frames"]
+        def sample():
+            return next(row for row in _lessons([example]) if row[0].me.id == 0 and row[0].time == .75)
+        original = sample()
+        expected = Context()
+        for i in range(7):
+            current = expected.observe(replace(perspective(rows[i:]), time=i / 8))
+        np.testing.assert_allclose(original[3], current, atol=1e-6)
+        # The prior observations may include movement, never controller labels.
+        for i, row in enumerate(rows):
+            row["cars"][0]["controls"] = {"steer": -1}
+            if i > 6:
+                row["ballSpin"] = [1., 2., 3.]
+                row["cars"][1]["boost"] = 37
+        np.testing.assert_array_equal(original[3], sample()[3])
+        for row in rows[:6]:
+            row["cars"][1]["v"][1] = -1800
+        changed = sample()
+        self.assertEqual(original[:3], changed[:3])
+        self.assertFalse(np.array_equal(original[3], changed[3]))
+
+    def test_context_ends_at_each_clip_and_reaches_fifteen_seconds(self):
+        example = approach_with_history(120)
+        # Only movement more than ten seconds earlier is different.
+        original = list(_lessons([example]))
+        last = next(row for row in original if row[0].time == 15 and row[0].me.id == 0)
+        for row in example["frames"][1:32]:
+            row["ballVelocity"] = [0., 900., 0.]
+        revised = next(row for row in _lessons([example]) if row[0].time == 15 and row[0].me.id == 0)
+        self.assertEqual(last[:3], revised[:3])
+        self.assertFalse(np.array_equal(last[3], revised[3]))
+        alone = list(_lessons([clip()]))[0]
+        after = list(_lessons([example, clip()]))[-1]
+        self.assertEqual(alone[:3], after[:3])
+        np.testing.assert_array_equal(alone[3], after[3])
 
     def test_contest_requires_both_cars(self):
         rows = _scenes(clip(challenge=True))
@@ -102,7 +156,9 @@ class ReplayLessonsTests(unittest.TestCase):
             saved = json.loads(json.dumps(replay.state))
             rest = replay.batch(2, limit=2)
             again = ReplayLessons(folder, saved)
-            self.assertEqual(rest, again.batch(2, limit=2))
+            for a, b in zip(rest, again.batch(2, limit=2), strict=True):
+                self.assertEqual(a[:3], b[:3])
+                np.testing.assert_array_equal(a[3], b[3])
             self.assertEqual(sorted(v[2] for v in first + rest), [.65, .95, 1.])
             self.assertEqual(replay.metrics()["available"], 3)
             self.assertEqual(again.metrics()["used"], 3)
@@ -120,7 +176,7 @@ class ReplayLessonsTests(unittest.TestCase):
             self.assertIsNone(replay.state["cursor"])
             with patch.object(replay, "_request"):
                 self.assertEqual(len(replay.batch(1)), 1)
-                replay._reply.put({"cursor": {"entry": 2}, "held": True})
+                replay._reply.put({"cursor": {"entry": 2}, "held": True, "clips": [clip()]})
                 self.assertEqual(replay.batch(2), [])
             self.assertEqual(replay.state["cursor"], {"entry": 2})
             self.assertEqual(replay.metrics()["scanned"], 2)

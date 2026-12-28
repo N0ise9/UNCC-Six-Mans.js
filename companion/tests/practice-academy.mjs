@@ -975,6 +975,21 @@ test("match control rates and partial braking require a complete, consistent sam
   }
 });
 
+test("match observation coverage reports only measured, bounded decisions", () => {
+  const sample = { inputs: 805, decisions: 50, allPads: 50, playerHistory: 23, projected: 42, longestHistorySeconds: 14.5 };
+  const read = observations => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    training: { games: 1, wins: 1, draws: 0, losses: 0, decisions: 60, observations } }).metrics.training;
+  assert.deepEqual(read({ ...sample, privateData: "never included" }).observations, sample);
+  assert.equal(read({ ...sample, playerHistory: 0, longestHistorySeconds: 0 }).observations.playerHistory, 0);
+  for (const invalid of [{ decisions: 61 }, { decisions: 0 }, { allPads: 51 }, { projected: -1 },
+    { playerHistory: 1.5 }, { longestHistorySeconds: 15.1 }, { inputs: 0 }, { longestHistorySeconds: undefined }]) {
+    const metrics = read({ ...sample, ...invalid });
+    assert.equal(metrics.decisions, 60);
+    assert.equal(metrics.observations, undefined);
+  }
+  assert.equal(read(null).observations, undefined);
+});
+
 test("completed Academy unlocks match control without changing the Academy or resuming the old trainer", async t => {
   const { folder, academy, read, save, live } = setup(t);
   const match = path.join(folder, "match");

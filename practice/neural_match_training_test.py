@@ -160,6 +160,8 @@ class Benchmarks(unittest.TestCase):
             (home/"match").mkdir()
             fake.validate.return_value = dict(generation=99, count=84, run=50)
             fake.return_value.leap = None
+            from match_context import Context
+            fake.return_value.observe.side_effect = lambda f: Context().observe(f)
             fake.return_value.act.return_value = Controls(throttle=1.)
             fake.return_value.refine.return_value = Controls(throttle=1.)
             one = Training(home, 1, True)

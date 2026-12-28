@@ -4630,6 +4630,16 @@ footer{margin:20px 3px;max-width:1030px}
             r.brakeRequests?'Brake on for '+fmt(r.brakeTicks)+' of '+fmt(r.brakeRequests)+' ticks':null));
       }
       form.append(grid,el('p','Shots and saves are estimated from the ball’s path.','sub block'));
+      const o=r.observations;
+      if(o?.decisions>0){
+        const coverage=el('dl',null,'pair');
+        const signal=(name,n)=>desc(name,pc(n,o.decisions),fmt(n)+' of '+fmt(o.decisions)+' decisions');
+        coverage.append(signal('All 34 boost pads',o.allPads),signal('Player tendencies',o.playerHistory),
+          signal('Predicted ball path',o.projected));
+        form.append(el('h3','What Norm could see','separate'),
+          el('p',fmt(o.inputs)+' model inputs · Longest play history observed '+num(o.longestHistorySeconds,' s',2),'sub'),
+          coverage);
+      }
     }
     matchTrend(m);
   }
