@@ -1546,6 +1546,29 @@ async function verify(firstVisit, skills) {
       byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");
     byId("matchView").click();
     check(visible("matchHeading") && !visible("academyHeading") && visible("matchPanel"), "Could not return to match training");
+    const candidate = { ...scrimmages, games: 8, wins: 2, draws: 3, losses: 3, kickoffShots: 1,
+      createdShots: 2, opponent: "Nexto", generation: 96 };
+    Object.assign(window.matchLesson, { stage: 7, generation: 97, mode: 3, attackBaseline: 70,
+      training: { ...scrimmages, openTouches: 11, kickoffShots: 2, createdShots: 3,
+        finishingStarts: 4, finishingTouches: 3, finishingShots: 2, finishingGoals: 0 },
+      history: [69, 70, 71, 72].map(generation => ({ ...scrimmages, stage: 7, generation, mode: 3 })),
+      benchmarks: [{ ...candidate, mode: 2, generation: 64 }, ...[1, 2, 3].map(mode => ({ ...candidate, mode }))],
+      pairedReferences: [2, 3, 1].map(mode => ({ ...candidate, mode, generation: 65, testedAt: 96, goalsFor: mode })) });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => form.textContent.includes("Finishing chances"), "Missing finishing chances");
+    check(form.textContent.includes("Touched the ball75%3 of 4") && form.textContent.includes("Shot on target50%2 of 4") &&
+      form.textContent.includes("Scored0%0 of 4") && !form.textContent.includes("Those games account for") &&
+      form.textContent.includes("Shots from buildup3") && byId("matchTrend").querySelectorAll(".bars i").length === 2,
+      "Chance conversion mixed entire scrimmages with opening chances or carried over the old baseline");
+    const opposed = byId("matchTests");
+    check(opposed.textContent.includes("G96 · 6 / 9 / 9 W/D/L · 27 – 15 goals") &&
+      opposed.textContent.includes("Frozen G65 · 6 / 9 / 9 W/D/L · 6 – 15 goals") &&
+      opposed.textContent.includes("Shots from buildup · 2 of 5") && byId("matchStage").textContent.includes("8 tests per mode") &&
+      [1, 2, 3].every(mode => Array.from(opposed.children).some(card => card.textContent.includes(mode+"v"+mode+" · G96") &&
+        card.textContent.includes("Frozen G65 on the same Nexto starts") && card.textContent.includes(mode+" – 5 goals."))) &&
+      !byId("olderBenchmarks").textContent.includes("same Nexto starts"), "Mixed-mode approval linked the wrong Nexto results");
+    layout();
   }
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");

@@ -1022,6 +1022,51 @@ test("match telemetry keeps Nexto practice separate and drops private or inconsi
   assert.equal(read({ training: zero }).training.plannedDecisions, 0);
 });
 
+test("finishing chances require consistent first-touch, shot and goal counts", () => {
+  const training = { games: 24, wins: 11, draws: 7, losses: 6, goalsFor: 12, openTouches: 71, shots: 7,
+    createdShots: 4, finishingStarts: 6, finishingTouches: 5, finishingShots: 3, finishingGoals: 1 };
+  const read = overrides => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    mode: 3, generation: 97, attackBaseline: 64, training, benchmarks: [
+      { ...training, mode: 3, generation: 96, opponent: "Nexto" }], ...overrides }).metrics;
+  const current = read({});
+  assert.deepEqual(current.training, { ...training, skills: {} });
+  assert.equal(current.attackBaseline, 64);
+  assert.equal(current.benchmarks[0].createdShots, 4);
+  assert.equal(current.benchmarks[0].finishingShots, undefined);
+  assert.equal(read({ attackBaseline: 98 }).attackBaseline, undefined);
+  for (const invalid of [{ finishingStarts: 25 }, { finishingGoals: 1.5 }, { finishingGoals: -1 },
+    { finishingGoals: 4 }, { goalsFor: 0 }, { openTouches: 4 }, { finishingShots: 6 }, { finishingTouches: 7 },
+    { finishingTouches: undefined, finishingGoals: undefined }, { finishingShots: undefined }]) {
+    assert.equal(read({ training: { ...training, ...invalid } }).training.finishingStarts, undefined);
+  }
+  assert.equal(read({ training: { ...training, createdShots: 8 } }).training.createdShots, undefined);
+  const zero = { ...training, finishingGoals: 0, finishingShots: 0, finishingTouches: 0, createdShots: 0 };
+  assert.deepEqual(read({ training: zero, attackBaseline: undefined }).training, { ...zero, skills: {} });
+});
+
+test("matched Nexto comparisons require all three modes at the same generation", () => {
+  const games = { games: 8, wins: 2, draws: 2, losses: 4, goalsFor: 4, goalsAgainst: 7 };
+  const refs = [3, 1, 2].map(mode => ({ ...games, generation: 64, testedAt: 96, mode }));
+  const tests = [1, 2, 3].map(mode => ({ ...games, generation: 96, opponent: "Nexto", mode }));
+  const read = overrides => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    stage: 7, mode: 3, generation: 97, benchmarks: tests, pairedReference: refs[0], pairedReferences: refs, ...overrides }).metrics;
+  const valid = read({ pairedReferences: refs.map(ref => ({ ...ref, path: "private" })) });
+  assert.deepEqual(valid.pairedReferences, refs);
+  assert.equal(valid.pairedReference, undefined);
+  for (const override of [{ pairedReferences: refs.slice(1) }, { pairedReferences: [refs[0]] },
+    { pairedReferences: [refs[1], refs[0], refs[0]] }, { pairedReferences: [refs[0], null, refs[2]] },
+    { pairedReferences: [{ ...refs[0], generation: 65 }, ...refs.slice(1)] },
+    { pairedReferences: [{ ...refs[0], goalsFor: -1 }, ...refs.slice(1)] },
+    { benchmarks: [{ ...tests[0], goalsAgainst: NaN }, ...tests.slice(1)] },
+    { benchmarks: [{ ...tests[0], generation: 97 }, ...tests.slice(1)] },
+    { benchmarks: [{ ...tests[0], opponent: "Patient" }, ...tests.slice(1)] },
+    { benchmarks: tests.slice(1) }, { benchmarks: [...tests, tests[0]] }]) {
+    const invalid = read(override);
+    assert.equal(invalid.pairedReferences, undefined);
+    assert.equal(invalid.pairedReference, undefined);
+  }
+});
+
 test("team rotation telemetry keeps proximity and active challenges distinct across rule changes", () => {
   const games = { games: 12, wins: 5, draws: 5, losses: 2, decisions: 3700 };
   const training = { ...games, rotationSamples: 5000, crowdedTicks: 400, doubleCommits: 35,

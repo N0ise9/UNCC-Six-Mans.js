@@ -7,15 +7,49 @@ import torch
 
 from arena import Controls
 from match_execution import AXES, SIGMA, STEER, PACE, PITCH, ROLL, TIMING, axes, draw, adjust
-from match_learn import network, export, frozen, restore, update
+from match_learn import network, export, frozen, restore, update, teaching_examples
 from match_plans import plan
 from match_policy import decide, INDEX, read
 from neural_match_training_test import frame
 
 
 class Execution(unittest.TestCase):
+    def test_lanes_migrate_and_train_from_visible_replay_inputs(self):
+        from match_rotation import SIGNALS
+        old = network()
+        del old.lanes
+        optimizer = torch.optim.AdamW(old.parameters())
+        f = frame()
+        obs = read(f)
+        state = np.concatenate((obs.state, np.zeros(SIGNALS, np.float32)))
+        old(torch.from_numpy(state)).sum().backward()
+        optimizer.step()
+        saved = dict(model=frozen(old), optimizer=optimizer.state_dict(), format=4)
+        model = network()
+        opt = torch.optim.AdamW(model.parameters())
+        restore(model, opt, saved)
+        self.assertEqual(len(export(saved["model"])), 10)
+        self.assertNotIn(model.lanes.weight, opt.state)
+        self.assertTrue(torch.equal(optimizer.state[old.rotation.weight]["exp_avg"],
+                                    opt.state[model.rotation.weight]["exp_avg"]))
+        x, ids, _ = teaching_examples([(f, "ground", 1.)])
+        row = replace(obs, state=x[0])
+        np.testing.assert_array_equal(x[0][:len(state)], state)
+        np.testing.assert_array_equal(x[0][len(state):], plan(f, obs).features)
+        before = decide(export(saved["model"]), replace(obs, state=state))
+        self.assertEqual(before[:3], decide(export(frozen(model)), row)[:3])
+        opt.zero_grad(set_to_none=True)
+        model(torch.from_numpy(x[0]))[ids[0]].backward()
+        opt.step()
+        self.assertGreater(model.lanes.weight.count_nonzero().item(), 0)
+        action, _, value, _ = decide(export(frozen(model)), row)
+        output = model(torch.from_numpy(x[0])).detach().numpy()
+        self.assertAlmostEqual(value, output[-1], places=5)
+        self.assertEqual(action, int(np.argmax(output[:-1]+row.bias)))
+
     def test_legacy_field_optimizer_migration(self):
         m = network()
+        del m.lanes
         del m.rotation
         del m.execution
         opt = torch.optim.AdamW(m.parameters(), lr=.00045)
@@ -27,7 +61,7 @@ class Execution(unittest.TestCase):
         optimizer = torch.optim.AdamW(new.parameters())
         restore(new, optimizer, saved)
         self.assertEqual(len(export(saved["model"])), 7)
-        self.assertEqual(len(export(frozen(new))), 10)
+        self.assertEqual(len(export(frozen(new))), 11)
         self.assertTrue(torch.equal(new.field.weight, m.field.weight))
         self.assertTrue(torch.equal(opt.state[m.field.weight]["exp_avg"],
                                     optimizer.state[new.field.weight]["exp_avg"]))
@@ -39,6 +73,7 @@ class Execution(unittest.TestCase):
     def test_previous_actor_migrates_without_changing_frozen_choices(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.lanes
         del old.rotation
         optimizer = torch.optim.AdamW(old.parameters())
         f = frame()

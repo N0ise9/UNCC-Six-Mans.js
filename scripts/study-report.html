@@ -920,6 +920,7 @@ footer{margin:20px 3px;max-width:1030px}
           <summary>How Norm advances</summary>
           <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. At most 1% of motor updates can include a control calculation over 8.33 ms. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
           <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face full-strength Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
+          <p>In Stage 7, confirmation and the paired Nexto comparison each include 8 tests per mode. The overall targets still apply. Within each mode, goal difference and net wins can each fall at most one below even in confirmation or one below frozen Norm’s result against Nexto. Net wins are wins minus losses.</p>
         </details>
         <div id="matchPath" aria-hidden="true"></div>
         <div class="row"><small id="matchProgress"></small><small id="matchDevice"></small></div>
@@ -4633,7 +4634,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
@@ -4696,6 +4697,19 @@ footer{margin:20px 3px;max-width:1030px}
       el('p',fmt(r.rotationSamples)+' open-play samples from team scrimmages. Proximity means two or more teammates within 730 units of the ball.'),
       grid,el('p','Norm estimates a double commit when two teammates challenge for the same ball. Only extra challengers take the penalty. Goals and concessions affect the whole team.','sub'));
   }
+  function matchFinishing(form,r){
+    if(!r.finishingStarts)return;
+    if(!number(r.finishingTouches)||!number(r.finishingGoals)){
+      form.append(el('p','Earlier scoring · '+fmt(r.finishingStarts)+' scrimmages began with a cross or cutback. Those games account for '+
+        fmt(r.finishingShots)+' of '+fmt(r.shots)+' open-play shots over the full games.','sub'));
+      return;
+    }
+    const grid=el('dl',null,'pair'),rate=(label,n)=>desc(label,pc(n,r.finishingStarts),fmt(n)+' of '+fmt(r.finishingStarts)+' chances');
+    grid.append(rate('Touched the ball',r.finishingTouches),rate('Shot on target',r.finishingShots),rate('Scored',r.finishingGoals));
+    form.append(el('h3','Finishing chances','separate'),
+      el('p','First five seconds after a cross or cutback. A touch must redirect the ball toward goal or produce a verified shot. Counting stops on opponent contact, a goal or a restart.'),
+      grid,el('p','Each chance counts once per result. Goals require a shot on target. Benchmarks exclude these starts.','sub'));
+  }
   function matchForm(m){
     const form=list('matchForm'),r=m.training;
     $('matchWindow').textContent=r?fmt(r.games)+' scrimmages across up to 20 recent batches. Most last 12–45 seconds. '+
@@ -4710,6 +4724,7 @@ footer{margin:20px 3px;max-width:1030px}
         desc('Decisions',fmt(r.decisions)),desc('Motor inference',num(r.decisionMs,' ms',2),'Average per update'),
         desc('Reward',fmt(r.reward,4),'Per scrimmage'));
       if(number(r.openTouches))grid.append(desc('Open play',fmt(r.openTouches),'Touches outside kickoff'));
+      if(number(r.createdShots))grid.append(desc('Shots from buildup',fmt(r.createdShots),'After a setup touch, pass or carry'));
       if(number(r.chains))grid.append(desc('Linked touches',fmt(r.chains),'Skill or player changed'));
       if(number(r.teamPlays))grid.append(desc('Team plays',fmt(r.teamPlays),'Linked by teammates'));
       for(const [key,label] of [['kickoffShots','Kickoff shots'],['retained','Kept possession'],['giveaways','Giveaways'],
@@ -4725,8 +4740,7 @@ footer{margin:20px 3px;max-width:1030px}
       form.append(grid,el('p',number(r.kickoffShots)?
         'Open-play shots and saves require follow-through in the ball’s path. Possession counts a controlled carry or a useful next touch.':
         'Earlier shot counts may include kickoffs.','sub block'));
-      if(r.finishingStarts)form.append(el('p',fmt(r.finishingStarts)+' scrimmages began with a cross or cutback. Those games account for '+
-        fmt(r.finishingShots)+' of '+fmt(r.shots)+' open-play shots. Benchmarks exclude these starts.','sub'));
+      matchFinishing(form,r);
       matchRotations(form,r);
       const o=r.observations;
       if(o?.decisions>0){
@@ -4747,6 +4761,16 @@ footer{margin:20px 3px;max-width:1030px}
     $('matchNexto').hidden=m.nexto!==false;
     const panel=list('matchTests'),recent=[...(m.benchmarks??[])].reverse();
     if(!recent.length)empty(panel,'Waiting for the first completed benchmark.');
+    const paired=m.pairedReferences,latest=recent[0]?.generation;
+    if(paired?.length===3&&paired.every(ref=>ref.testedAt===latest)){
+      const current=recent.filter(t=>t.generation===latest&&t.opponent==='Nexto');
+      const summary=rows=>['wins','draws','losses'].map(key=>fmt(sum(rows,t=>t[key]))).join(' / ')+
+        ' W/D/L · '+fmt(sum(rows,r=>r.goalsFor))+' – '+fmt(sum(rows,r=>r.goalsAgainst))+' goals';
+      panel.append(el('h3','Paired Nexto comparison · 24 starts','separate'),
+        el('p','Each mode has 8 identical 16-second starts for both versions.','sub'),
+        el('p','G'+fmt(latest)+' · '+summary(current)),
+        el('p','Frozen G'+fmt(paired[0].generation)+' · '+summary(paired)));
+    }
     const archive=el('details');
     archive.id='olderBenchmarks';
     archive.append(el('summary','Earlier results'));
@@ -4763,10 +4787,12 @@ footer{margin:20px 3px;max-width:1030px}
       card.append(line);
       if(row.rotationSamples>0)card.append(el('p','Open play · Double commits '+rotationRate(row.doubleCommits,row.rotationSamples)+
         ' · Two or more nearby '+rotationRate(row.crowdedTicks,row.rotationSamples),'sub'));
-      const ref=m.pairedReference;
-      if(row.opponent==='Nexto'&&ref?.testedAt===row.generation&&ref.mode===row.mode){
+      if(number(row.createdShots))card.append(el('p','Shots from buildup · '+fmt(row.createdShots)+' of '+fmt(row.shots)+' open-play shots.','sub'));
+      const ref=m.pairedReferences?.find(r=>r.mode===row.mode)??m.pairedReference;
+      if(row.opponent==='Nexto'&&ref?.testedAt===row.generation&&ref.mode===row.mode&&ref.games===row.games){
         card.append(el('p','Frozen G'+fmt(ref.generation)+' on the same Nexto starts · '+
-          [ref.wins,ref.draws,ref.losses].map(n=>fmt(n)).join(' / ')+' W/D/L · '+fmt(ref.goalsFor)+' – '+fmt(ref.goalsAgainst)+' goals.','sub'));
+          [ref.wins,ref.draws,ref.losses].map(n=>fmt(n)).join(' / ')+' W/D/L · '+fmt(ref.goalsFor)+' – '+fmt(ref.goalsAgainst)+' goals.'+
+          (number(ref.createdShots)?' Shots from buildup · '+fmt(ref.createdShots)+' of '+fmt(ref.shots)+' open-play shots.':''),'sub'));
       }
       (row.generation===recent[0].generation?panel:archive).append(card);
     }

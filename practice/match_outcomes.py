@@ -4,7 +4,19 @@ from math import dist, hypot
 
 from match_policy import goal_lane
 
-EXTRA_COUNTS = ("kickoffShots", "contestedTouches", "retained", "giveaways", "completedPasses")
+EXTRA_COUNTS = ("kickoffShots", "contestedTouches", "retained", "giveaways", "completedPasses",
+                "createdShots")
+
+
+@dataclass(slots=True)
+class Setup:
+    """One preceding touch, never an unbounded list of possession history."""
+    slot: int
+    release: int
+    retained: bool
+    linked: bool
+    directed: bool
+    paid: bool = False
 
 
 @dataclass(slots=True)
@@ -20,6 +32,12 @@ class Contact:
     save: bool
     resolved: bool = False
     retained: bool = False
+    setup: Setup | None = None
+    last_point: tuple | None = None
+
+    @property
+    def release_point(self):
+        return self.last_point or self.point
 
 
 def controlled(frame):
@@ -28,9 +46,10 @@ def controlled(frame):
 
 
 def directed(prev, point):
-    """At least 500 units of separation along the original pass direction."""
+    """At least 500 units of separation along the release direction."""
     vx, vy, _ = prev.velocity
-    x, y = point[0]-prev.point[0], point[1]-prev.point[1]
+    px, py, _ = prev.release_point
+    x, y = point[0]-px, point[1]-py
     return vx*x + vy*y >= max(500., .8*hypot(x, y)) * max(400., hypot(vx, vy))
 
 
@@ -97,11 +116,47 @@ class Outcomes:
         if not (ours or prev):
             return rewards
 
-        def pay(value, when=None):
-            if original is None:
-                rewards[prev.slot] += value
+        def pay(slot, when, value):
+            # The action at this tick is stored by the rollout after step().
+            # The oldest stored action is 42 motor ticks back, including
+            # any time between a pass, a strike and its confirmation.
+            if tick-when > 42:
+                return
+            if when == tick or original is None:
+                rewards[slot] += value
             else:
-                original(prev.slot, prev.tick if when is None else when, value)
+                original(slot, when, value)
+
+        def link(hit):
+            setup = hit.setup
+            if not setup or setup.paid or tick-setup.release > 42:
+                return
+            setup.paid = True
+            if not setup.retained:
+                counts["retained"] += 1
+                pay(setup.slot, setup.release, .055)
+            if setup.linked:
+                counts["chains"] += 1
+                pay(hit.slot, hit.tick, .045)
+            if setup.slot != hit.slot:
+                counts["teamPlays"] += 1
+                if setup.directed:
+                    counts["completedPasses"] += 1
+                    pay(setup.slot, setup.release, .065)
+                    if receive is not None:
+                        receive(hit.slot, setup.release)
+
+        def confirm_shot(hit):
+            counts["shots"] += 1
+            hit.resolved = True
+            pay(hit.slot, hit.tick, .24)
+            link(hit)
+            setup = hit.setup
+            if setup and setup.directed and tick-setup.release <= 42:
+                # Reward the pass or setup touch, not the shooter's current
+                # action. A wide rebound or a contested touch cannot earn it.
+                counts["createdShots"] += 1
+                pay(setup.slot, setup.release, .12)
 
         # Check the result *before* a subsequent hit changes the flight.
         # No credit for a predicted shot which immediately goes wide, or
@@ -114,9 +169,7 @@ class Outcomes:
                 scored = net > 0 and not theirs and (not ours or on_target(f, us))
                 headed_in = on_target(end, us)
                 if scored or (progress >= 300 and headed_in):
-                    counts["shots"] += 1
-                    prev.resolved = True
-                    pay(.24)
+                    confirm_shot(prev)
                 elif not headed_in:
                     prev.shot = False
             elif prev.save:
@@ -126,15 +179,18 @@ class Outcomes:
                                                or controlled(observation[2*prev.slot+us])):
                     counts["saves"] += 1
                     prev.resolved = True
-                    pay(.32)
+                    pay(prev.slot, prev.tick, .32)
+                    link(prev)
 
         # Collision order inside a single control interval is unknown.
         if theirs or len(ours) > 1:
-            if (prev and not ours and len(theirs) == 1 and not prev.resolved
-                    and 3 <= tick-prev.last <= 23 and dist(prev.point, f.ball) >= 280
-                    and (controlled(theirs[0]) or goal_lane(a, them) or net < 0)):
-                counts["giveaways"] += 1
-                pay(-.12, prev.last)
+            if (prev and not ours and len(theirs) == 1 and prev.launched
+                    and not (prev.resolved or prev.shot or prev.save)
+                    and 3 <= tick-prev.last <= 32 and dist(prev.release_point, f.ball) >= 280):
+                counter = net < 0 or (on_target(a, them) and not on_target(f, them))
+                if controlled(theirs[0]) or counter:
+                    counts["giveaways"] += 1
+                    pay(prev.slot, prev.last, -.18 if counter else -.12)
             self.prev = None
             return rewards
 
@@ -146,49 +202,47 @@ class Outcomes:
                 not (prev and prev.shot) and d*(a.velocity[1]-f.velocity[1]) >= 300))
             shot = launched and (net > 0 or on_target(a, us))
             save = impact and on_target(f, them) and not on_target(a, them)
-            if prev and prev.slot == i and tick-prev.last < 3 and not (shot or save):
-                # Keep the original anchor through repeated dribble contacts.
-                prev.last = tick
+            repeat = prev and prev.slot == i and tick-prev.last < 3
+            if repeat and not (shot or save) and (prev.launched or not launched):
+                # Keep the carry anchor, but measure a pass or turnover
+                # from where the ball actually left, including a final cut.
+                prev.last, prev.last_point, prev.velocity = tick, a.ball, a.velocity
             else:
-                if prev and 3 <= tick-prev.last <= 42 and dist(prev.point, f.ball) >= 350:
-                    teammate = i != prev.slot
-                    useful = (controlled(after[us+2*i]) or shot or save
-                              or (impact and d*a.velocity[1] >= 600 and d*(a.ball[1]-prev.point[1]) > 200))
-                    if useful:
-                        if not prev.retained:
-                            counts["retained"] += 1
-                            pay(.055, prev.last)
-                        if teammate or prev.key != keys[i]:
-                            counts["chains"] += 1
-                            rewards[i] += .045
-                        if teammate:
-                            counts["teamPlays"] += 1
-                            if prev.launched and directed(prev, f.ball):
-                                counts["completedPasses"] += 1
-                                pay(.065, prev.last)
-                                if receive is not None:
-                                    receive(i, prev.last)
                 self.prev = Contact(i, keys[i], tick, a.ball, a.velocity, tick, launched, shot, save)
+                if repeat and prev.setup and prev.setup.paid and not prev.resolved and tick-prev.tick <= 2:
+                    # A receiver may take a settling touch before the strike.
+                    self.prev.setup = prev.setup
+                elif prev and prev.launched and not prev.resolved:
+                    if (prev.slot == i and prev.retained and tick-prev.tick <= 42
+                            and controlled(before[us+2*i])):
+                        # An established carry can end in a flick immediately
+                        # after a dribble contact. Pay the start of the carry.
+                        self.prev.setup = Setup(i, prev.tick, True, False, True, paid=True)
+                    elif 3 <= tick-prev.last <= 42 and dist(prev.release_point, f.ball) >= 350:
+                        self.prev.setup = Setup(prev.slot, prev.last, prev.retained,
+                                                i != prev.slot or prev.key != keys[i],
+                                                directed(prev, f.ball))
+                    # A receiver has to control the ball or produce an
+                    # observed shot/save. A hard loose touch proves neither.
+                    if controlled(after[us+2*i]):
+                        link(self.prev)
             if net > 0 and shot:
-                counts["shots"] += 1
-                rewards[i] += .24
+                confirm_shot(self.prev)
         if net:
             if net > 0:
                 counts["driveGoals"] += 1
                 if not ours and prev.launched and not prev.resolved:
                     # Direct long goals may exceed the goal_lane horizon.
-                    counts["shots"] += 1
-                    if tick-prev.tick <= 42:
-                        pay(.24)
+                    confirm_shot(prev)
             self.prev = None
             return rewards
 
         # A sustained carry requires matched speed, proximity and real
         # attacking progress, even if RocketSim keeps reporting touches.
-        if (prev and self.prev is prev and not prev.retained
+        if (prev and self.prev is prev and prev.launched and not prev.retained
                 and 6 <= tick-prev.tick <= 42 and d*(a.ball[1]-prev.point[1]) >= 250
                 and controlled(after[2*prev.slot+us])):
             prev.retained = True
             counts["retained"] += 1
-            pay(.055)
+            pay(prev.slot, prev.tick, .055)
         return rewards

@@ -4,7 +4,7 @@ import torch
 from torch import nn
 
 from match_execution import AXES, HIDDEN_GAIN, PLAN_GAIN, SIGMA
-from match_plans import PLAN_WIDTH
+from match_plans import PLAN_WIDTH, plan
 from match_policy import INDEX, N, WIDTH, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE, read
 from match_rotation import SIGNALS
 
@@ -21,6 +21,9 @@ class Selector(nn.Sequential):
         self.field = nn.Linear(CONTEXT_WIDTH, HIDDEN, bias=False)
         self.execution = nn.Linear(HIDDEN+N+PLAN_WIDTH, AXES)
         self.rotation = nn.Linear(SIGNALS, HIDDEN, bias=False)
+        # The selector can learn which lane is safe before it picks a skill.
+        # The existing motor already receives these forecasts after selection.
+        self.lanes = nn.Linear(PLAN_WIDTH, HIDDEN, bias=False)
         with torch.no_grad():
             self[4].weight.mul_(.05)
             self[4].bias.zero_()
@@ -28,12 +31,15 @@ class Selector(nn.Sequential):
             self.execution.weight.zero_()
             self.execution.bias.zero_()
             self.rotation.weight.zero_()
+            self.lanes.weight.zero_()
 
     def forward(self, x, ids=None, plans=None):
         base = self[0](x[..., :BASE_WIDTH])
         base = base + CONTEXT_SCALE * self.field(x[..., BASE_WIDTH:WIDTH])
         if x.shape[-1] > WIDTH:
-            base = base + CONTEXT_SCALE * self.rotation(x[..., WIDTH:])
+            base = base + CONTEXT_SCALE * self.rotation(x[..., WIDTH:WIDTH+SIGNALS])
+        if x.shape[-1] > WIDTH+SIGNALS:
+            base = base + CONTEXT_SCALE * self.lanes(x[..., WIDTH+SIGNALS:])
         hidden = self[1](base)
         hidden = self[3](self[2](hidden))
         output = self[4](hidden)
@@ -51,8 +57,8 @@ def network():
 def restore(model, opt, data):
     """Read the original checkpoint without modifying any stored tensors."""
     weights, optimizer = data["model"], data["optimizer"]
-    if data["format"] in (1, 2, 3):
-        missing = {1: 4, 2: 3, 3: 1}[data["format"]]
+    if data["format"] in (1, 2, 3, 4):
+        missing = {1: 5, 2: 4, 3: 2, 4: 1}[data["format"]]
         expected = model.state_dict()
         if list(weights) != list(expected)[:-missing]:
             raise ValueError("Unexpected legacy model layout")
@@ -79,6 +85,8 @@ def export(state):
         names.extend(("execution.weight", "execution.bias"))
     if "rotation.weight" in state:
         names.append("rotation.weight")
+    if "lanes.weight" in state:
+        names.append("lanes.weight")
     return tuple(state[k].detach().cpu().numpy().copy() for k in names)
 
 
@@ -114,7 +122,10 @@ def teaching_examples(examples):
         obs = read(f, context=context)
         if obs.bias[INDEX[key]] < -100 or not np.isfinite(obs.state).all():
             continue
-        x.append(obs.state)
+        # Labels may use a later outcome. Lane estimates must come from the
+        # original observation. Replays do not have live handoff state.
+        lanes = plan(f, obs).features
+        x.append(np.concatenate((obs.state, np.zeros(SIGNALS, np.float32), lanes)))
         y.append(INDEX[key])
         weights.append(min(float(weight), 3.))
     return x, y, weights

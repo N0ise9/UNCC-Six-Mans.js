@@ -26,6 +26,7 @@ function record(row, size) {
     "kickoffShots", "retained", "giveaways", "completedPasses", "contestedTouches"];
   const stats = counts(row, fields);
   if (!stats.games || stats.wins + stats.losses + stats.draws !== stats.games) return null;
+  if (count(row.createdShots) && row.createdShots <= stats.shots) stats.createdShots = row.createdShots;
   if (bounded(row.decisionMs) && row.decisionMs >= 0) stats.decisionMs = row.decisionMs;
   // Older reports used doubleCommits for proximity alone. A shared team
   // sample count identifies the new open-play measurement.
@@ -41,6 +42,30 @@ function record(row, size) {
     }
   }
   return stats;
+}
+
+function pairedResults(m, row) {
+  // Mixed-mode comparisons are one inseparable set. Do not turn a partial
+  // set into a single-mode result through the old pairedReference alias.
+  const refs = row.pairedReferences ?? [row.pairedReference];
+  if (!Array.isArray(refs) || ![1, 3].includes(refs.length)) return;
+  const { testedAt, generation } = refs[0] ?? {};
+  if (!count(testedAt) || !count(generation) || generation > testedAt) return;
+  const tests = m.benchmarks.filter(t => t.opponent === "Nexto" && t.generation === testedAt);
+  if (tests.length !== refs.length) return;
+  const split = refs.length === 3;
+  const complete = r => r.games === 8 && count(r.goalsFor) && count(r.goalsAgainst);
+  if (split && !tests.every(complete)) return;
+  const paired = [];
+  for (const ref of refs) {
+    const result = record(ref, ref?.mode);
+    if (!result || !mode(ref.mode) || ref.testedAt !== testedAt || ref.generation !== generation ||
+        paired.some(r => r.mode === ref.mode) || (split ? !complete(result) : result.games === 8) ||
+        !tests.some(t => t.mode === ref.mode && t.games === result.games)) return;
+    paired.push({ ...result, generation, testedAt, mode: ref.mode });
+  }
+  if (split) m.pairedReferences = paired;
+  else m.pairedReference = paired[0];
 }
 
 function ladderMetrics(row) {
@@ -70,6 +95,8 @@ export function matchSnapshot(row) {
     m.executionBaseline = row.executionBaseline;
   if (count(row.rotationBaseline) && row.rotationBaseline <= m.generation)
     m.rotationBaseline = row.rotationBaseline;
+  if (count(row.attackBaseline) && row.attackBaseline <= m.generation)
+    m.attackBaseline = row.attackBaseline;
   if (count(row.stage) && row.stage >= 1 && row.stage <= 7) m.stage = row.stage;
   if (mode(row.mode)) m.mode = row.mode;
   if (typeof row.nexto === "boolean") m.nexto = row.nexto;
@@ -90,9 +117,16 @@ export function matchSnapshot(row) {
         count(plansConsidered) && plansConsidered >= plannedDecisions && !!plansConsidered === !!plannedDecisions) {
       Object.assign(m.training, { plansConsidered, plannedDecisions, executionDecisions });
     }
-    const { finishingStarts, finishingShots } = row.training;
+    const { finishingStarts, finishingShots, finishingGoals, finishingTouches } = row.training;
     if (count(finishingStarts) && finishingStarts <= metrics.games && count(finishingShots) && finishingShots <= metrics.shots) {
-      Object.assign(m.training, { finishingStarts, finishingShots });
+      if (count(finishingTouches) && finishingShots <= finishingTouches && finishingTouches <= finishingStarts &&
+          finishingTouches <= metrics.openTouches && count(finishingGoals) && finishingGoals <= finishingShots &&
+          finishingGoals <= metrics.goalsFor) {
+        Object.assign(m.training, { finishingStarts, finishingShots, finishingGoals, finishingTouches });
+      } else if (row.attackBaseline === undefined && finishingTouches === undefined && finishingGoals === undefined) {
+        // Legacy reports counted every shot over a scrimmage, even after a goal.
+        Object.assign(m.training, { finishingStarts, finishingShots });
+      }
     }
     if (bounded(row.training.reward)) m.training.reward = row.training.reward;
     const { controlHz, motorHz, controlTicks, brakeRequests, brakeTicks } = row.training;
@@ -125,13 +159,7 @@ export function matchSnapshot(row) {
   if (verdict && !m.benchmarks.some(b => b.generation === Number(verdict[1]) && b.mode === 3 && b.rotationSamples)) {
     m.lastEvaluation = m.lastEvaluation.replace(/ Double commits \d+(?:\.\d+)?%\./, "");
   }
-  const ref = row.pairedReference;
-  const reference = record(ref, ref?.mode);
-  if (reference && mode(ref.mode) && count(ref.testedAt) && count(ref.generation) &&
-      ref.generation <= ref.testedAt && m.benchmarks.some(test => test.generation === ref.testedAt &&
-        test.opponent === "Nexto" && test.mode === ref.mode && test.games === ref.games)) {
-    m.pairedReference = { ...reference, generation: ref.generation, testedAt: ref.testedAt, mode: ref.mode };
-  }
+  pairedResults(m, row);
   if (Array.isArray(row.history)) for (const item of row.history.slice(-100)) {
     if (count(item?.generation) && item.generation <= m.generation && mode(item.mode) &&
         count(item.stage) && item.stage >= 1 && item.stage <= 7 && count(item.goalsFor) &&

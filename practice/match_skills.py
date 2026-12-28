@@ -18,6 +18,7 @@ import numpy as np
 from academy_suite import ORDER
 from arena import Controls
 from match_context import Context
+from match_attack import STRIKE, diagonal, dodge_time
 from match_execution import _AIR, _FLIP, _HOLD, _PAD, _SAVE, _STOP, TIMING, BOOST, adjust, approach
 from neural_features import INPUTS, OBJECTIVES, V3_WIDTH, commands
 from neural_intercept import intercepts
@@ -447,6 +448,7 @@ class Skills:
         self.lag = deque(maxlen=3)
         self.kickoff = None
         self.leap = None
+        self.diagonal = 0.
         self.key = None
 
     def observe(self, frame):
@@ -455,7 +457,7 @@ class Skills:
         return self.history.observe(frame, self.previous)
 
     def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None,
-            support=False, yielding=False):
+            support=False, yielding=False, attack=False):
         if key not in _INDEX:
             raise ValueError(f"Unknown Academy motor {key}")
         if frame.me.demolished:
@@ -475,6 +477,7 @@ class Skills:
         race = intercepts(frame)
         role = position_role(frame, race)
         self.support, self.yielding = support, yielding
+        self.attack = attack
         objective = key
         if key == "joint_pass":
             objective = "receive_pass" if support else {"last": "support_pass", "second": "receive_pass"}.get(role, key)
@@ -586,7 +589,7 @@ class Skills:
             if self.second_jump is None:
                 self.second_jump = frame.flip_available is not False
             if self.second_jump:
-                return Controls(1., pitch=0. if lift else -1., jump=True)
+                return Controls(1., pitch=0. if lift else -1., yaw=self.diagonal, jump=True)
         return Controls(1.)
 
     def _act(self, frame, key, target, x, w, hit, role, destination=None):
@@ -648,16 +651,32 @@ class Skills:
                  and (not stopping or gap > 1800)
                  and (gap > (950 if key in _HOLD else 480)-290*burn or a.boost and gap > 230-95*burn))
         slide = abs(turn) > 1.36 and speed > 690 and (a.handbrake or abs(turn) > 1.84)
+        if not self.kickoff and self.attack and key == "diagonal_flip":
+            other = min((h.time for h in intercepts(frame).values() if h.car.team != me.team), default=3.)
+            self.diagonal = diagonal(frame, hit, other-hit.time)
+            if self.diagonal:
+                self.leap, self.second_jump = (frame.time, False), None
+                return Controls(1., jump=True)
         if not self.kickoff and nose:
             lift = key in _AIR and dz > 200 and (dz < 510 or me.boost > 5) and hit.time < 1.15+.22*timing
             flip = (key in _FLIP and 130 < gap < 225+max(0., forward)*.13+110*timing and dz < 175
                     and abs(side) < 57 and abs(spin) < 1.7)
+            if self.attack and key in STRIKE:
+                # When there is room, stay on the wheels through the first
+                # touch. Preserve the dodge for the rebound or next defender.
+                # A deliberate flip shot can still commit to the strike.
+                contested = any(h.time <= hit.time+.24 for h in intercepts(frame).values()
+                                if h.car.team != me.team)
+                flip = (key in _FLIP and (contested or key == "flip_shot")
+                        and abs(side) < 65 and abs(spin) < 1.7 and dz < 175 and dodge_time(frame, timing))
             if lift or flip:
+                self.diagonal = 0.
                 self.leap = frame.time, lift
                 self.second_jump = None
                 return Controls(1., steer, pitch=1. if lift else 0., jump=True, boost=boost and not lift)
         if key in ("car_control", "powerslide") and not slide and not a.jump and not a.handbrake:
             steer = _calibrate(w, x, steer)
         jump = (a.jump and not self.support and not self.kickoff and key not in _STOP | _PAD | _HOLD
+                and not (self.attack and key == "diagonal_flip")
                 and key not in _AIR | _FLIP and (tight or key in ("speed_flip", "wave_dash", "half_flip")))
         return Controls(throttle, steer, a.pitch, a.yaw, a.roll, jump, boost, slide)

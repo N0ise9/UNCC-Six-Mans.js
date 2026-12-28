@@ -25,7 +25,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 4
+FORMAT = 5
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -55,16 +55,23 @@ def practice_jobs(home, r, pool, workers, nexto):
     rand = Random(seed(g, 999))
     jobs = []
     rivals = match_opponents.rivals(g, stage, workers, nexto, r.get("ladder"), mode)
+    # Sometimes swap an opening with the single Nexto field. Use a separate
+    # stream so other matchups and their seeds are unaffected by the swap.
+    swap = 0
+    if stage == 7 and workers >= 6 and 0 in rivals:
+        opening = Random(seed(g, 989))
+        if opening.random() < .30:
+            swap = opening.randint(1, workers//6)
     for i in range(workers):
         size = mode
         if mode > 1 and i and i % 7 == 0 and stage < 7:
             size = rand.randrange(1, mode)
         rival = rand.choice(pool) if rand.random() < min(.7, .2+stage*.1) else rand.choice(SCRIPT)
         rival = rivals.get(i, rival)
-        start = STARTS[(i+g) % len(STARTS)]
-        # Extra open-play chances without changing ladder or benchmark starts.
-        if stage >= 2 and 1 <= i <= workers//6:
-            start = FINISHES[(i+g) % len(FINISHES)]
+        field = swap if i == 0 else (0 if i == swap else i)
+        start = STARTS[(field+g) % len(STARTS)]
+        if stage >= 2 and 1 <= field <= workers//6:
+            start = FINISHES[(field+g) % len(FINISHES)]
         # Include whole regulation clocks, real score changes and kickoff
         # resets. The other workers continue to sample short tactical plays.
         full = stage >= 4 and g % 16 == 0 and i == workers-1
@@ -85,10 +92,27 @@ def batch(executor, jobs):
     return [f.result() if f is not None else result[i] for i, f in enumerate(work)]
 
 
-def trial(home, w, opponent, mode, generation, seconds, n, offset):
-    return [(home, w, opponent, mode, side, STARTS[(i+generation) % len(STARTS)],
+def trial(home, w, opponent, mode, generation, seconds, n, offset, start_index=None):
+    start_index = generation if start_index is None else start_index
+    return [(home, w, opponent, mode, side, STARTS[(i+start_index) % len(STARTS)],
              seed(generation, offset+i, True), seconds, False)
             for i in range(n) for side in (0, 1)]
+
+
+def approval_trials(home, w, opponent, r, seconds, offset, counter):
+    """Use the same 12 mirrored starts, split equally across modes in Stage 7."""
+    g = r["generation"]
+    if r["stage"] != len(STAGES):
+        return trial(home, w, opponent, r["mode"], g, seconds, 12, offset)
+    # Sparse finalists may qualify in the same mode repeatedly. Rotate by
+    # completed sets, independent of the mode or generation that qualified.
+    # Each start appears twice per set and twice per mode over three sets.
+    turn = r.get(counter, 0)
+    r[counter] = turn+1
+    jobs = []
+    for i in range(3):
+        jobs.extend(trial(home, w, opponent, i+1, g, seconds, 4, offset+4*i, 2*(turn+i)))
+    return jobs
 
 
 def stage_test(stage, games):
@@ -149,11 +173,34 @@ def progression(r, passed):
     r["stageProgress"] = 1. if r["stage"] == len(STAGES) else r["streak"]*.5
 
 
-def record(r, name, games):
+def record(r, name, games, mode=None):
     stats = summarize(games)
-    row = dict(stats, generation=r["generation"], opponent=name, mode=r["mode"])
+    row = dict(stats, generation=r["generation"], opponent=name, mode=mode or r["mode"])
     r["benchmarks"] = (r["benchmarks"] + [row])[-48:]
     return stats
+
+
+def mode_results(r, name, jobs, games):
+    groups = {}
+    for job, game in zip(jobs, games, strict=True):
+        groups.setdefault(job[3], []).append(game)
+    return {mode: record(r, name, rows, mode) if name else summarize(rows)
+            for mode, rows in groups.items()}
+
+
+def regressions(results, references=None):
+    """A one-goal or one-net-win swing is allowed in each small eight-game sample."""
+    failed = []
+    for mode in (1, 2, 3):
+        candidate = results[mode]
+        reference = references[mode] if references else None
+        goal_delta = margin(candidate) - (margin(reference) if reference else 0)
+        win_delta = candidate["wins"]-candidate["losses"]
+        if reference:
+            win_delta -= reference["wins"]-reference["losses"]
+        if candidate["games"] != 8 or (reference and reference["games"] != 8) or min(goal_delta, win_delta) < -1:
+            failed.append(f"{mode}v{mode}")
+    return ", ".join(failed)
 
 
 def evaluate(home, executor, r, w, champion, nexto, baseline=False, heartbeat=None):
@@ -161,11 +208,17 @@ def evaluate(home, executor, r, w, champion, nexto, baseline=False, heartbeat=No
     mode, g = r["mode"], r["generation"]
     sec = STAGES[r["stage"]-1][1]
     frozen = trial(home, w, champion, mode, g, sec, 6, 0)
-    standard = trial(home, w, SCRIPT[r["evaluations"] % len(SCRIPT)], mode, g, sec, 6, 16)
+    # Stage 7 advances mode at exactly the same rate as the old script
+    # rotation. Advance a given mode's opponent after a full 1v1–3v3 cycle.
+    continuous = r["stage"] == len(STAGES)
+    cycle = max(0, r["stageUpdates"]-1) // (3*EVERY)
+    style = cycle+mode-1 if continuous else r["evaluations"]
+    standard = trial(home, w, SCRIPT[style % len(SCRIPT)], mode, g, sec, 6, 16)
     tests = batch(executor, frozen+standard)
     head = record(r, f"Frozen G{r['approvedGeneration']}", tests[:len(frozen)])
     record(r, standard[0][2].title(), tests[len(frozen):])
     confirmation = challenge = reference = None
+    weak_confirmation = weak_nexto = ""
     r["retention"] = check = retention(home/"academy", g, r["evaluations"])
     r["evaluations"] += 1
     retained = check["passed"] >= .98*check["checked"]
@@ -177,28 +230,40 @@ def evaluate(home, executor, r, w, champion, nexto, baseline=False, heartbeat=No
     screening = (not baseline and retained and nexto and margin(head) > 0
                  and head["wins"] >= head["losses"]+2)
     if screening:
-        extra = trial(home, w, champion, mode, g, sec, 12, 64)
-        confirmation = record(r, f"Confirm G{r['approvedGeneration']}", batch(executor, extra))
-    finalist = confirmation is not None and clear_win(confirmation)
+        extra = approval_trials(home, w, champion, r, sec, 64, "confirmationSets")
+        results = batch(executor, extra)
+        confirmation = summarize(results)
+        groups = mode_results(r, f"Confirm G{r['approvedGeneration']}", extra, results)
+        if continuous:
+            weak_confirmation = regressions(groups)
+    finalist = confirmation is not None and clear_win(confirmation) and not weak_confirmation
     if nexto:
-        count = 12 if finalist else 2
         candidate_games, reference_games = [], []
-        # Use a common 16-second horizon for independent comparisons.
-        duration = 16 if finalist else sec
-        for i in range(count):
-            if heartbeat and (i == 0 or i % 3 == 0):
+        # Reuse the exact same held-out jobs, replacing only the weights.
+        if finalist:
+            jobs = approval_trials(home, w, "Nexto", r, 16, 32, "pairedSets")
+        else:
+            start = 2*(cycle+mode-1) if continuous else g
+            jobs = trial(home, w, "Nexto", mode, g, sec, 2, 32, start)
+        for i in range(0, len(jobs), 2):
+            if heartbeat and i % 6 == 0:
                 heartbeat()
-            for model, output in ((w, candidate_games), (champion, reference_games)):
-                if output is reference_games and not finalist:
-                    break
-                games = [(home, model, "Nexto", mode, side, STARTS[(g+i) % len(STARTS)],
-                          seed(g, 32+i, True), duration, False) for side in (0, 1)]
-                output.extend(batch(executor, games))
-        challenge = record(r, "Nexto", candidate_games)
+            pair = jobs[i:i+2]
+            candidate_games.extend(batch(executor, pair))
+            if finalist:
+                reference_games.extend(batch(executor, [(home, champion, *job[2:]) for job in pair]))
+        candidates = mode_results(r, "Nexto", jobs, candidate_games)
         if reference_games:
+            challenge = summarize(candidate_games)
             reference = summarize(reference_games)
-            r["pairedReference"] = dict(reference, generation=r["approvedGeneration"], testedAt=g, mode=mode)
-    promoted = finalist and beats(confirmation, challenge, reference)
+            references = mode_results(r, None, jobs, reference_games)
+            if continuous:
+                weak_nexto = regressions(candidates, references)
+            refs = {size: dict(stats, generation=r["approvedGeneration"], testedAt=g, mode=size)
+                    for size, stats in references.items()}
+            r["pairedReferences"] = list(refs.values())
+            r["pairedReference"] = refs[mode]
+    promoted = finalist and not weak_nexto and beats(confirmation, challenge, reference)
     status = "Baseline recorded" if baseline else ("Stage check passed" if passed else "Continuing practice")
     if not baseline and not even:
         status += ". Behind frozen Norm"
@@ -206,9 +271,13 @@ def evaluate(home, executor, r, w, champion, nexto, baseline=False, heartbeat=No
         status += ". Academy recheck below 98%"
     if not nexto:
         status += ". Nexto unavailable, approval on hold"
-    if screening and not finalist:
+    if weak_confirmation:
+        status += f". Confirmation slipped in {weak_confirmation}"
+    elif screening and not finalist:
         status += ". Confirmation missed"
-    if finalist and not promoted:
+    if weak_nexto:
+        status += f". Matched Nexto slipped in {weak_nexto}"
+    elif finalist and not promoted:
         status += ". Behind on matched Nexto tests"
     if promoted:
         r["approvedGeneration"] = g
@@ -253,11 +322,11 @@ class Training:
         self.opt = torch.optim.AdamW(self.model.parameters(), lr=.00045)
         self.origin = self.champion = frozen(self.model)
         self.recent, self.league = [], []
-        self.pre_execution = self.pre_rotation = None
+        self.pre_execution = self.pre_rotation = self.pre_attack = None
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] not in (1, 2, 3, FORMAT) or data["report"]["academy"] != academy:
+            if data["format"] not in (1, 2, 3, 4, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
             restore(self.model, self.opt, data)
             if data["format"] == 1:
@@ -283,7 +352,7 @@ class Training:
                 self.pre_execution = data["model"]
                 self.report["executionBaseline"] = self.report["generation"]
             self.pre_rotation = data.get("pre_rotation")
-            if data["format"] < FORMAT:
+            if data["format"] < 4:
                 # Never mix a proximity-only result with physical challenges.
                 self.pre_rotation = data["model"]
                 self.recent = []
@@ -292,6 +361,13 @@ class Training:
                 if self.report["stage"] == 6:
                     self.report.update(streak=0, stageProgress=0.,
                                        lastEvaluation="Awaiting the first team challenge check.")
+            self.pre_attack = data.get("pre_attack")
+            if data["format"] < FORMAT:
+                self.pre_attack = data["model"]
+                self.recent = []
+                self.report.pop("training", None)
+                self.report["attackBaseline"] = self.report["generation"]
+        self.report.setdefault("attackBaseline", 0)
         self.nexto = available(self.home/"sparring"/"nexto")
         self.lessons = ReplayLessons(self.home, state)
         self.report.update(academy=academy, workers=self.workers, nexto=self.nexto,
@@ -304,7 +380,8 @@ class Training:
         save(self.path, dict(format=FORMAT, model=frozen(self.model), optimizer=self.opt.state_dict(),
                              report=self.report, recent=self.recent, replays=self.lessons.state,
                              champion=self.champion, league=self.league, origin=self.origin,
-                             pre_execution=self.pre_execution, pre_rotation=self.pre_rotation))
+                             pre_execution=self.pre_execution, pre_rotation=self.pre_rotation,
+                             pre_attack=self.pre_attack))
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen

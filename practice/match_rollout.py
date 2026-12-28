@@ -10,10 +10,12 @@ from academy_suite import ORDER
 from arena import Controls
 from controller import Controller
 from match_context import measure
-from match_execution import AIM, LEAD, _PAD, axes, draw
+from match_execution import AIM, LEAD, _PAD, axes, draw, approach
+import match_attack
+from match_finishing import FinishWindow
 import match_opponents
 from match_outcomes import EXTRA_COUNTS, Outcomes
-from match_plans import plan
+from match_plans import PLAN_WIDTH, plan
 from match_policy import INDEX, WIDTH, decide, goal_lane, read
 from match_rotation import CONFLICT_COST, SIGNALS, Rotation
 from match_support import support_target
@@ -26,7 +28,8 @@ COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touch
           "shots", "saves", "boostPickups", "decisions", "actions", "chains", "openTouches",
           "teamPlays", "doubleCommits", "driveGoals", "longDecisions",
           "controlTicks", "brakeRequests", "brakeTicks", "plansConsidered", "plannedDecisions",
-          "executionDecisions", "finishingStarts", "finishingShots", "rotationSamples",
+          "executionDecisions", "finishingStarts", "finishingTouches", "finishingShots",
+          "finishingGoals", "rotationSamples",
           "crowdedTicks", "extraChallengers", "yields", "supportDecisions", "preparedReceives", *EXTRA_COUNTS)
 
 
@@ -141,6 +144,7 @@ class Seat:
         from match_skills import Skills
         self.motor = Skills(root/"academy", export=root/"match"/"skills")
         self.weights, self.rng = weights, rng
+        self.lanes = len(weights) >= 11
         self.rows = []
         self.clear()
 
@@ -169,6 +173,7 @@ class Seat:
         if f.kickoff and self.opening is None:
             self.opening = kickoff_role(f)
         danger = goal_lane(f, 1-f.me.team)
+        initiative = self.lanes and match_attack.initiative(f)
         locked = self.motor.leap and 0 <= f.time-self.motor.leap[0] < .28
         last = self.assignment
         handoff = assignment is not None and (last is None or last.rank != assignment.rank
@@ -182,6 +187,12 @@ class Seat:
                 obs = replace(obs, state=np.concatenate((obs.state, signal)))
                 counts["rotationInputs"] += 1
             choice = plan(f, obs, assignment) if len(self.weights) >= 9 else None
+            interval = 5
+            if self.lanes:
+                if initiative:
+                    interval = match_attack.prepare(f, obs, choice)
+                obs = replace(obs, state=np.concatenate((obs.state, choice.features)))
+                counts["laneInputs"] += 1
             supporting = assignment is not None and assignment.rank > 0
             if supporting:
                 counts["supportDecisions"] += 1
@@ -213,7 +224,7 @@ class Seat:
                     row.append(move)
                 self.rows.append(row)
                 measure(counts, context, f.time-self.play_start)
-            self.left = 3 if danger or f.touched else 5
+            self.left = min(3, interval) if danger or f.touched else interval
             self.previous = f
             counts["decisions"] += 1
             skills[self.key] += 1
@@ -225,8 +236,13 @@ class Seat:
             target = support_target(f, assignment.rank, assignment.leader, assignment.point,
                                     yielding=assignment.yielding, danger=assignment.danger,
                                     receiving=assignment.advantage > .15 and self.key in ("positioning", "joint_pass"))
+        elif initiative and not off_ball and not locked and not danger:
+            target = match_attack.route(f, self.key, self.destination)
+            if target is not None and self.adjustment is not None:
+                target = approach(f, target, self.adjustment)
         return self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
                               destination=self.destination, support=off_ball,
+                              attack=initiative,
                               yielding=off_ball and assignment.yielding)
 
     def credit(self, value):
@@ -377,6 +393,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
             counts["preparedReceives"] += 1
 
     score = [0, 0]
+    chance = FinishWindow(side) if start in FINISHES else None
     ticks = seconds*MOTOR_HZ
     for tick in range(ticks):
         if fresh:
@@ -410,6 +427,8 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         score[1] += end.scores[1]
         bonus = outcomes.step(frames, after, [seat.key for seat in team.seats], tick,
                               counts, original=original, receive=receive)
+        if chance and not chance.closed:
+            chance.step(tick, frames, after, counts)
         release = size > 1 and any(a.touched for a in after[side::2])
         shared = net*4. + (_potential(end) if not goal else 0.) - _potential(first)
         if tick == ticks-1:
@@ -440,8 +459,6 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         fresh = goal
     ours, theirs = score[side], score[1-side]
     counts["goalsFor"], counts["goalsAgainst"] = ours, theirs
-    if counts["finishingStarts"]:
-        counts["finishingShots"] = counts["shots"]
     counts["games"] = 1
     counts["wins" if ours > theirs else "losses" if ours < theirs else "draws"] = 1
     return dict(counts=dict(counts), skills=dict(team.skills),
@@ -461,7 +478,8 @@ def summarize(results):
                 reward=round(counts["reward"]/max(1, counts["games"]), 5),
                 skills=dict(skills.most_common()))
     if counts["fieldDecisions"]:
-        stats["observations"] = dict(inputs=WIDTH+(SIGNALS if counts["rotationInputs"] else 0),
+        inputs = WIDTH+(SIGNALS if counts["rotationInputs"] else 0)+(PLAN_WIDTH if counts["laneInputs"] else 0)
+        stats["observations"] = dict(inputs=inputs,
                                      decisions=counts["fieldDecisions"],
                                      allPads=counts["allPads"], projected=counts["projected"],
                                      playerHistory=counts["playerHistory"],

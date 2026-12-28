@@ -187,6 +187,24 @@ class Motors(unittest.TestCase):
         self.assertLess(first.roll, self.slot.previous.roll)
         self.assertEqual(len(self.slot.history.frames), 1)
 
+    def test_attack_takes_real_diagonal_dodge_only_with_runway(self):
+        for sign in (-1, 1):
+            self.slot.reset()
+            f = frame()
+            f = replace(f, me=replace(f.me, vel=(0., 1250., 0.)), ball=(sign*540., 1450., 93.))
+            self.assertFalse(self.slot.act(f, "diagonal_flip").jump)
+            self.slot.reset()
+            self.assertTrue(self.slot.act(f, "diagonal_flip", attack=True).jump)
+            air = replace(f, me=replace(f.me, grounded=False))
+            self.assertFalse(self.slot.refine(replace(air, time=16/120.)).jump)
+            dodge = self.slot.refine(replace(air, time=22/120.))
+            self.assertTrue(dodge.jump)
+            self.assertLess(dodge.pitch, 0)
+            self.assertLess(sign*dodge.yaw, 0)
+            self.slot.reset()
+            short = replace(f, ball=(sign*95., -800., 93.))
+            self.assertFalse(self.slot.act(short, "diagonal_flip", attack=True).jump)
+
     def test_jump_edges_are_timed_in_physics_ticks(self):
         f = frame()
         f = replace(f, me=replace(f.me, pos=(0., -240., 17.), vel=(0., 1000., 0.)))

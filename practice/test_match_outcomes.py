@@ -164,10 +164,95 @@ class TouchOutcomes(TestCase):
         self.play(field(5100, 0, x=-1000), field(5100, 0, x=-920, vx=1400, touched=(0,)))
         goal = field(5220, 2250, touched=(4,), scores=(1, 0))
         r = self.play(field(5100, 0, x=-100, vx=1370), goal, 9, delay=True)
-        self.assertEqual(self.credit, [(0, 0, .055), (0, 0, .065)])
+        self.assertEqual(self.credit, [(0, 0, .055), (0, 0, .065), (0, 0, .12)])
         self.assertAlmostEqual(r[2], .24+.045)
         self.assertEqual(self.counts["shots"], 1)
+        self.assertEqual(self.counts["createdShots"], 1)
         self.assertEqual(self.counts["driveGoals"], 1)
+
+    def test_established_carry_and_flick_credit_two_different_actions(self):
+        first = field(1810, 850, touched=(0,), close=(0,))
+        self.play(field(1800, 100), first, 3)
+        for n in (5, 7):
+            hold = field(1810+(n-3)*57, 850, touched=(0,), close=(0,))
+            self.play(first, hold, n, delay=True)
+            first = hold
+        carry = field(2150, 850, touched=(0,), close=(0,))
+        self.play(first, carry, 9, delay=True)
+        hit = field(2300, 2300, touched=(0,))
+        self.play(carry, hit, 10, delay=True)
+        self.assertEqual(self.credit, [(0, 3, .055)])
+        self.play(hit, field(2690, 2200), 13, delay=True)
+        self.assertEqual(self.credit, [(0, 3, .055), (0, 10, .24), (0, 3, .12)])
+        self.assertEqual(self.counts["createdShots"], 1)
+        self.assertEqual(self.counts["completedPasses"], 0)
+
+    def test_directed_self_setup_counts_only_after_a_confirmed_shot(self):
+        self.out = Outcomes(1)
+        self.play(field(-2250, 0, x=-980), field(-2250, 0, x=-900, vx=1200, touched=(3,)), 5)
+        hit = field(-2350, -1900, touched=(3,))
+        self.play(field(-2250, 0, x=-40, vx=1100), hit, 16, delay=True)
+        self.assertFalse(self.credit)
+        self.play(hit, field(-2800, -1870), 20, delay=True)
+        self.play(hit, field(-5220, -1790, scores=(0, 1)), 40, delay=True)
+        self.assertEqual(self.credit, [(1, 16, .24), (1, 5, .055), (1, 5, .12)])
+        self.assertEqual(self.counts["createdShots"], 1)
+        self.assertEqual(self.counts["shots"], 1)
+
+    def test_settling_a_pass_then_shooting_pays_the_passer_only_once_per_outcome(self):
+        self.play(field(2600, 0, x=-1000), field(2600, 0, x=-920, vx=1400, touched=(0,)), 2)
+        settle = field(2600, 60, x=-50, vx=1230, touched=(4,), close=(4,))
+        self.play(field(2600, 0, x=-100, vx=1320), settle, 11, delay=True)
+        shot = field(2730, 2100, touched=(4,))
+        self.play(settle, shot, 12, delay=True)
+        self.play(shot, field(3150, 2090), 15, delay=True)
+        self.assertEqual(self.credit, [(0, 2, .055), (0, 2, .065), (2, 12, .24), (0, 2, .12)])
+        self.assertEqual(self.counts["createdShots"], 1)
+        self.assertEqual(self.counts["completedPasses"], 1)
+
+    def test_direction_and_release_credit_follow_the_final_cut(self):
+        dribble = field(2000, 1100, x=900, touched=(2,), close=(2,))
+        self.play(field(1900, 0, x=900), dribble)
+        self.play(dribble, field(2100, 0, x=800, vx=-1700, touched=(2,)), 1)
+        hit = field(2250, 2000, touched=(4,))
+        self.play(field(2100, 0, x=80, vx=-1660), hit, 8, delay=True)
+        self.play(hit, field(2640, 1960), 11, delay=True)
+        self.assertEqual(self.counts["completedPasses"], 1)
+        self.assertEqual(self.counts["createdShots"], 1)
+        self.assertIn((1, 1, .12), self.credit)
+        self.assertNotIn((1, 0, .12), self.credit)
+
+    def test_wide_redirect_does_not_pay_for_an_uncontrolled_loose_ball(self):
+        self.play(field(1700, 0), field(1780, 1000, touched=(4,)), 9)
+        loose = field(2650, 2100, touched=(0,))
+        self.play(field(2550, 970), loose, 21, delay=True)
+        self.play(loose, field(2800, 2040, vx=1700), 22, delay=True)
+        self.play(field(3300, 1800, vx=1700), field(3350, 1650, vx=1700), 25, delay=True)
+        self.assertFalse(self.credit)
+        self.assertEqual(self.counts, Counter(touches=2, openTouches=2))
+
+    def test_expired_pass_cannot_pay_or_access_removed_contact(self):
+        self.play(field(2500, 0, x=-1500), field(2500, 0, x=-1450, vx=570, touched=(4,)), 3)
+        shot = field(2600, 1700, touched=(2,))
+        self.play(field(2500, 0, x=-30, vx=510), shot, 43, delay=True)
+        self.play(shot, field(3000, 1670), 47, delay=True)
+        self.assertEqual(self.credit, [(1, 43, .24)])
+        self.assertEqual(self.counts["createdShots"], 0)
+
+    def test_long_giveaway_that_creates_countershot_costs_more_than_an_interception(self):
+        self.play(field(-2200, 0), field(-2100, 1100, touched=(4,)), 5)
+        lost = field(-460, -2700, touched=(1,))
+        self.play(field(-360, 890), lost, 31, delay=True)
+        self.play(lost, field(-830, -2660), 33, delay=True)
+        self.assertEqual(self.credit, [(2, 5, -.18)])
+        self.assertEqual(self.counts["giveaways"], 1)
+
+    def test_grazing_an_inherited_ball_neither_creates_nor_loses_possession(self):
+        self.play(field(1500, 850), field(1550, 860, touched=(0,), close=(0,)))
+        self.play(field(1950, 845), field(2000, 840, close=(0,)), 8, delay=True)
+        self.play(field(2100, 830), field(2150, 820, touched=(3,), close=(3,)), 11, delay=True)
+        self.assertFalse(self.credit)
+        self.assertEqual(self.counts, Counter(touches=1, openTouches=1))
 
     def test_long_direct_goal_does_not_reach_back_to_expired_credit(self):
         self.play(field(-1000, 0), field(-930, 1500, touched=(2,)), 1)
@@ -184,7 +269,8 @@ class TouchOutcomes(TestCase):
             if n <= 10:
                 self.assertFalse(self.credit)
             prev = hit
-        self.assertEqual(self.credit, [(0, 0, .055)])
+        # The first real impulse is at tick 11, after repeated idle contacts.
+        self.assertEqual(self.credit, [(0, 11, .055)])
         self.assertEqual(self.counts, Counter(touches=35, openTouches=35, retained=1))
 
     def test_no_rewards_for_harmless_contacts_or_ambiguous_teammate_pile(self):

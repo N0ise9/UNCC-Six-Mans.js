@@ -86,7 +86,9 @@ def update(ladder, jobs, games):
         row["games"] += 1
         row["fullGames"] += int(name == "Nexto")
         tier = row["tier"]
-        if name != NAMES[tier-1]:
+        # An opening chance is a useful lesson, but it gives the learner
+        # possession in attack. Never use these scores to set difficulty.
+        if name != NAMES[tier-1] or game["counts"].get("finishingStarts"):
             continue  # Separate the full-strength practice samples from this tier.
         counts = game["counts"]
         score = [int(counts.get(k, 0)) for k in ("goalsFor", "goalsAgainst")]
