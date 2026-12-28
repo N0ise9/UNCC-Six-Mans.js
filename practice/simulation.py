@@ -13,17 +13,21 @@ from arena import Car, Controls, Frame
 from scenes import valid_scene
 
 
-def brake_ticks(pedal, forward, remainder=0.):
+def _fractional_brake(pedal, forward):
+    return abs(forward) > 25 and pedal*forward < 0 and abs(pedal) < 1
+
+
+def brake_ticks(pedal, forward, remainder=0., *, window=8):
     """Opposing throttle is a full brake in RocketSim. Pulse it at 120 Hz.
 
     Carry sub-tick requests across consecutive braking decisions. At or
     below 25 uu/s RocketSim already applies proportional thrust, even if
     the pedal still opposes the last little bit of forward motion.
     """
-    if abs(forward) <= 25 or pedal*forward >= 0 or abs(pedal) >= 1:
-        return 8, 0.
-    requested = 8*abs(pedal) + remainder
-    ticks = min(8, max(0, int(requested + .5)))
+    if not _fractional_brake(pedal, forward):
+        return window, 0.
+    requested = window*abs(pedal) + remainder
+    ticks = min(window, max(0, int(requested + .5)))
     return ticks, requested-ticks
 
 
@@ -256,6 +260,8 @@ class Simulation:
     def _begin(self, kickoff):
         self.brake_slots = ()
         self._brake_remainder = {}
+        self.brake_requests = [0] * len(self._cars)
+        self.brake_ticks = [0] * len(self._cars)
         self._pad_tick = None
         self._pad_layout = None
         self._arena.reset_kickoff(self._random.randrange(2**31))
@@ -337,17 +343,20 @@ class Simulation:
                                       rot_mat=rs.Angle(yaw=yaw).as_rot_mat(),
                                       boost=uniform(10, 90)))
 
-    def _observe(self, touches=None, *, contacts_only=False):
+    def _observe(self, touches=None, *, contacts_only=False, with_flips=False):
         arena = self._arena
         tick = arena.tick_count
         if touches is None:
             touches = [False] * len(self._cars)
         observed = []
+        flips = [] if with_flips else None
         for i, car in enumerate(self._cars):
             state = car.get_state()
             if not contacts_only:
                 # Native IDs of the selected bodies vary between arenas.
                 observed.append(_observe(car, state, i + 1 if self.stable_pickups else None))
+                if with_flips:
+                    flips.append(state.has_flip_or_jump())
             # A single impact can register on consecutive physics ticks,
             # including either side of a decision boundary. Reward it once.
             hit = state.ball_hit_info
@@ -371,7 +380,8 @@ class Simulation:
         cars = tuple(observed)
         pos, vel = ball.pos.as_tuple(), ball.vel.as_tuple()
         self._frames = [Frame(elapsed, car, cars[:i] + cars[i + 1:], pos, vel,
-                              scores, touches[i], self._kickoff) for i, car in enumerate(cars)]
+                              scores, touches[i], self._kickoff, flip_available=flips[i] if with_flips else None)
+                        for i, car in enumerate(cars)]
 
     def frame(self, slot: int) -> Frame:
         if self._frames is None:
@@ -413,35 +423,68 @@ class Simulation:
         self._observe()
         return any(self._frames[0].scores)
 
-    def step_neural(self, *controls: Controls, recovery=None, reset_contact=None) -> bool:
-        """Hold one decision for four 60 Hz steps, or through the first goal.
-
-        Academy can inspect slot zero's landing or wheel contact at 120 Hz
-        without changing when controls, ball contacts or observations update.
-        """
-        self._apply(controls)
-        arena = self._arena
-        touches = [False] * len(self._cars)
+    def _brake_releases(self, controls, window):
+        """Accumulate fractional requests independently for each opted-in car."""
         releases = {}
         for slot in self.brake_slots:
             car, action = self.frame(slot).me, controls[slot]
-            if not car.grounded or action.boost or action.jump or action.handbrake:
+            if not car.grounded or car.demolished or action.boost or action.jump or action.handbrake:
+                self._brake_remainder.pop(slot, None)
+                continue
+            pedal = action.throttle
+            if not 0 < abs(pedal) < 1:
                 self._brake_remainder.pop(slot, None)
                 continue
             forward = ((car.vel[0]*cos(car.yaw) + car.vel[1]*sin(car.yaw))*cos(car.pitch)
                        + car.vel[2]*sin(car.pitch))
-            ticks, carry = brake_ticks(action.throttle, forward, self._brake_remainder.get(slot, 0.))
+            if not _fractional_brake(pedal, forward):
+                self._brake_remainder.pop(slot, None)
+                continue
+            ticks, carry = brake_ticks(pedal, forward, self._brake_remainder.get(slot, 0.),
+                                       window=window)
             self._brake_remainder[slot] = carry
-            if ticks < 8:
+            if window == 1:
+                self.brake_requests[slot] += 1
+                self.brake_ticks[slot] += ticks
+                # Select either a full brake or coast. A tiny pedal value
+                # alone could fall inside the engine's throttle dead zone.
+                inputs = self._inputs[slot]
+                inputs.throttle = (1. if pedal > 0 else -1.) if ticks else 0.
+                self._cars[slot].set_controls(inputs)
+            elif ticks < window:
                 releases.setdefault(ticks, []).append(slot)
+        return releases
+
+    def step_neural(self, *controls: Controls, recovery=None, reset_contact=None, refine=None) -> bool:
+        """Advance one 15 Hz window, stopping at the first goal.
+
+        By default hold the inputs for four 60 Hz steps. With feedback,
+        tick zero uses the supplied commands. Before ticks 1 through 7,
+        refine(tick, frames) returns all cars' commands from fresh physics.
+        Touches accumulate for the whole window in either case.
+        """
+        self._apply(controls)
+        arena = self._arena
+        touches = [False] * len(self._cars)
+        self.brake_requests = [0] * len(self._cars)
+        self.brake_ticks = [0] * len(self._cars)
+        stride = 2 if refine is None else 1
+        releases = self._brake_releases(controls, 8) if refine is None else {}
         if reset_contact is not None:
             prior = self._cars[0].get_state()
             ball_pos = arena.ball.get_state().pos.as_tuple()
-        for step in range(4):
+        for start in range(0, 8, stride):
+            if refine is not None:
+                if start:
+                    controls = refine(start, self._frames)
+                    self._apply(controls)
+                # A new pedal request can arrive on any tick. Use the
+                # latest direction of travel even after crossing zero.
+                releases = self._brake_releases(controls, 1)
             if recovery is None and reset_contact is None and not releases:
-                arena.step(2)
+                arena.step(stride)
             else:
-                for tick in (step*2, step*2 + 1):
+                for tick in range(start, start + stride):
                     for slot in releases.get(tick, ()):
                         # If we already stopped, the pedal now requests
                         # proportional reverse or forward acceleration.
@@ -460,10 +503,8 @@ class Simulation:
                         learner = self._cars[0]
                         state = learner.get_state()
                         recovery.recovery_tick(_observe(learner, state), controls[0], any(state.wheels_with_contact))
-            if step == 3 or arena.blue_score != self._scores[0] or arena.orange_score != self._scores[1]:
+            if start + stride == 8 or arena.blue_score != self._scores[0] or arena.orange_score != self._scores[1]:
                 break
-            # Keep the same contact boundaries as step(). An early hit can
-            # otherwise disappear or be masked by a later one before tick 8.
-            self._observe(touches, contacts_only=True)
+            self._observe(touches, contacts_only=refine is None, with_flips=refine is not None)
         self._observe(touches)
         return any(self._frames[0].scores)

@@ -161,6 +161,7 @@ class Benchmarks(unittest.TestCase):
             fake.validate.return_value = dict(generation=99, count=84, run=50)
             fake.return_value.leap = None
             fake.return_value.act.return_value = Controls(throttle=1.)
+            fake.return_value.refine.return_value = Controls(throttle=1.)
             one = Training(home, 1, True)
             self.assertTrue(one.stopped())
             one.open()
@@ -168,6 +169,9 @@ class Benchmarks(unittest.TestCase):
             game = play(home, w, "rush", 2, 1, "midfield", 7, 3, True)
             stats = summarize([game])
             self.assertEqual(stats["actions"], 90)
+            self.assertEqual(stats["controlTicks"], 720)
+            self.assertEqual((stats["controlHz"], stats["motorHz"]), (120, 15))
+            self.assertEqual(fake.return_value.refine.call_count, 630)
             self.assertEqual(stats["decisions"], sum(map(len, game["trajectories"])))
             self.assertEqual(stats["games"], stats["wins"]+stats["draws"]+stats["losses"])
             update(one.model, one.opt, game["trajectories"], [])

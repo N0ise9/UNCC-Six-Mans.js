@@ -305,7 +305,10 @@ class Training:
         if learned["replayUsed"] != len(examples):
             raise ValueError("Inconsistent replay lesson count")
         stats = summarize(games)
-        if not r["stageUpdates"] or r["stage"] == 7 and r["stageUpdates"] % EVERY == 0:
+        # Start the rolling control statistics at the new sampling rate.
+        # Preserve the model, cumulative totals, stage progress and history.
+        if (not r["stageUpdates"] or r["stage"] == 7 and r["stageUpdates"] % EVERY == 0
+                or self.recent and "controlTicks" not in self.recent[0]["counts"]):
             self.recent.clear()
         self.recent = (self.recent+games)[-20*self.workers:]
         r["generation"] += 1

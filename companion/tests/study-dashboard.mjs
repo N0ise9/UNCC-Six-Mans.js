@@ -1443,7 +1443,8 @@ async function verify(firstVisit, skills) {
     window.matchLesson = { phase: "evaluating", active: true, stage: 1, stageName: "First touches", mode: 1,
       stageGoal: "Take possession quickly and finish the play.", stageProgress: .3, stageUpdates: 4,
       generation: 5, approvedGeneration: 0, workers: 12, device: "NVIDIA GeForce RTX 5070 Ti", updatedAt: new Date().toISOString(),
-      training: { ...scrimmages, skills: { driving: 200, powerslide: 120 }, reward: .045 },
+      training: { ...scrimmages, skills: { driving: 200, powerslide: 120 }, reward: .045,
+        controlHz: 120, motorHz: 15, controlTicks: 28800, brakeRequests: 120, brakeTicks: 30 },
       totals: { games: 240, decisions: 100200 }, retention: { skill: "driving", checked: 5, passed: 4 },
       replays: { available: 1435, used: 640, archiveUsed: 500, ssl: 120, elite: 380, pro: 0 },
       benchmarks: ["Frozen G0", "Balanced", "Nexto"].map(opponent => ({ ...scrimmages, generation: 4, opponent, mode: 1 })),
@@ -1460,6 +1461,19 @@ async function verify(firstVisit, skills) {
       byId("matchSkills").textContent.includes("120") && byId("matchRetention").textContent.includes("4 of 5") &&
       byId("matchReplays").textContent.includes("500"), "Match evidence missing");
     layout();
+    const form = byId("matchForm");
+    check(form.textContent.includes("120 Hz") && form.textContent.includes("15 Hz") &&
+      form.textContent.includes("Motor inference") && form.textContent.includes("25% active") &&
+      form.textContent.includes("Brake on for 30 of 120 ticks"), "Missing motor and partial braking measurements");
+    Object.assign(window.matchLesson.training, { brakeRequests: 0, brakeTicks: 0 });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => form.textContent.includes("No requests"), "Missing zero braking state");
+    window.matchLesson.training = { ...scrimmages };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !form.textContent.includes("Partial braking"), "Legacy match invented braking data");
+    check(!form.textContent.includes("120 Hz"), "Legacy match retained a stale control rate");
     byId("academyView").click();
     check(!visible("matchPanel") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&
       byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");

@@ -916,7 +916,7 @@ footer{margin:20px 3px;max-width:1030px}
         <p id="matchGoal"></p>
         <details>
           <summary>How Norm advances</summary>
-          <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, limit slow controls to 1%, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
+          <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. At most 1% of motor updates can include a control calculation over 8.33 ms. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
           <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
         </details>
         <div id="matchPath" aria-hidden="true"></div>
@@ -4618,11 +4618,17 @@ footer{margin:20px 3px;max-width:1030px}
       grid.append(desc('Goals',fmt(r.goalsFor)+' – '+fmt(r.goalsAgainst),'Scored – conceded'),
         desc('Win rate',pc(r.wins,r.games)),desc('Touches',fmt(r.touches)),
         desc('Shots',fmt(r.shots)),desc('Saves',fmt(r.saves)),desc('Boost pickups',fmt(r.boostPickups)),
-        desc('Decisions',fmt(r.decisions)),desc('Decision time',num(r.decisionMs,' ms',2),'Average'),
+        desc('Decisions',fmt(r.decisions)),desc('Motor inference',num(r.decisionMs,' ms',2),'Average per update'),
         desc('Reward',fmt(r.reward,4),'Per scrimmage'));
       if(number(r.openTouches))grid.append(desc('Open play',fmt(r.openTouches),'Touches outside kickoff'));
       if(number(r.chains))grid.append(desc('Linked touches',fmt(r.chains),'Skill or player changed'));
       if(number(r.teamPlays))grid.append(desc('Team plays',fmt(r.teamPlays),'Linked by teammates'));
+      if(r.controlHz&&r.motorHz&&r.controlTicks&&number(r.brakeRequests)&&number(r.brakeTicks)){
+        grid.append(desc('Car controls',num(r.controlHz,' Hz'),fmt(r.controlTicks)+' ticks across cars'),
+          desc('Motor model',num(r.motorHz,' Hz'),'Base inputs'),
+          desc('Partial braking',r.brakeRequests?pc(r.brakeTicks,r.brakeRequests)+' active':'No requests',
+            r.brakeRequests?'Brake on for '+fmt(r.brakeTicks)+' of '+fmt(r.brakeRequests)+' ticks':null));
+      }
       form.append(grid,el('p','Shots and saves are estimated from the ball’s path.','sub block'));
     }
     matchTrend(m);
@@ -4644,7 +4650,7 @@ footer{margin:20px 3px;max-width:1030px}
       const line=el('dl',null,'pair');
       line.append(desc('Goals',fmt(row.goalsFor)+' – '+fmt(row.goalsAgainst),'Scored – conceded'),
         desc('Shots',fmt(row.shots),fmt(row.touches)+' touches'),
-        desc('Saves',fmt(row.saves),num(row.decisionMs,' ms',2)+' per decision'));
+        desc('Saves',fmt(row.saves),num(row.decisionMs,' ms',2)+' per motor update'));
       card.append(line);
       const ref=m.pairedReference;
       if(row.opponent==='Nexto'&&ref?.testedAt===row.generation&&ref.mode===row.mode){

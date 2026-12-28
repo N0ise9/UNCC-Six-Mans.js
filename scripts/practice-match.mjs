@@ -48,6 +48,12 @@ export function matchSnapshot(row) {
   if (metrics) {
     m.training = { ...metrics, skills: counts(row.training.skills, [...skillIds]) };
     if (bounded(row.training.reward)) m.training.reward = row.training.reward;
+    const { controlHz, motorHz, controlTicks, brakeRequests, brakeTicks } = row.training;
+    if ([controlHz, motorHz, controlTicks, brakeRequests, brakeTicks].every(count) &&
+        motorHz > 0 && motorHz <= controlHz && controlHz <= 120 && controlTicks > 0 &&
+        brakeTicks <= brakeRequests && brakeRequests <= controlTicks) {
+      Object.assign(m.training, { controlHz, motorHz, controlTicks, brakeRequests, brakeTicks });
+    }
   }
   if (row.replays) m.replays = { ...counts(row.replays, ["available", "used", "scanned", "accepted",
     "held", "archiveUsed", "passes", "pro", "ssl", "elite"]), source: text(row.replays.source) };

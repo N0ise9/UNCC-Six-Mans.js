@@ -13,10 +13,12 @@ from match_policy import choose, goal_lane, read
 from neural_kickoff import kickoff_role
 from simulation import Simulation
 
+MOTOR_HZ, CONTROL_HZ = 15, 120
 STARTS = ("kickoff", "attack", "defend", "midfield", "loft", "transition")
 COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
           "shots", "saves", "boostPickups", "decisions", "actions", "chains", "openTouches",
-          "teamPlays", "doubleCommits", "driveGoals", "longDecisions")
+          "teamPlays", "doubleCommits", "driveGoals", "longDecisions",
+          "controlTicks", "brakeRequests", "brakeTicks")
 
 
 def reset(sim, start):
@@ -98,8 +100,18 @@ class MatchTeam:
             elapsed = perf_counter()-start
             self.counts["actions"] += 1
             self.counts["inference"] += elapsed
-            self.counts["longDecisions"] += int(elapsed > 1/15)
+            seat.slow = elapsed > 1/CONTROL_HZ
+            self.counts["longDecisions"] += int(seat.slow)
         return commands
+
+    def correct(self, frames, side, commands):
+        for i, seat in enumerate(self.seats):
+            slot = 2*i+side
+            start = perf_counter()
+            commands[slot] = seat.motor.refine(frames[slot])
+            if not seat.slow and perf_counter()-start > 1/CONTROL_HZ:
+                self.counts["longDecisions"] += 1
+                seat.slow = True
 
 
 class Opponent:
@@ -156,25 +168,42 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
             them = Opponent(opponent)
     else:
         them = MatchTeam(home, opponent)
+    # Every Norm, including a frozen opponent, gets identical physics and
+    # control timing. Non-Norm opponents keep their native inputs.
+    frozen = isinstance(them, MatchTeam)
+    slots = range(side, size*2, 2)
+    controlled = tuple(range(2*size)) if frozen else tuple(slots)
+    commands = [None]*(2*size)
+
+    def refine(tick, frames):
+        team.correct(frames, side, commands)
+        if frozen:
+            them.correct(frames, 1-side, commands)
+        return commands
+
     counts = team.counts
     picked = Counter()
     sim._arena.set_boost_pickup_callback(_pickup, picked)
     fresh, last_team_touch = True, None
     score = [0, 0]
-    ticks = seconds*15
+    ticks = seconds*MOTOR_HZ
     for tick in range(ticks):
         if fresh:
             reset(sim, start if tick == 0 else "kickoff")
+            sim.brake_slots = controlled
             last_team_touch = None
-        frames = [replace(sim.neural_frame(i, seconds-tick/15), scores=tuple(score))
+        frames = [replace(sim.neural_frame(i, seconds-tick/MOTOR_HZ), scores=tuple(score))
                   for i in range(size*2)]
         ours = frames[side::2]
         first = ours[0]
-        commands = [None]*(2*size)
         commands[side::2] = team(ours, fresh)
         commands[1-side::2] = them(frames[1-side::2], fresh)
         picked.clear()
-        goal = sim.step_neural(*commands)
+        before = sim._arena.tick_count
+        goal = sim.step_neural(*commands, refine=refine)
+        counts["controlTicks"] += size*(sim._arena.tick_count-before)
+        counts["brakeRequests"] += sum(sim.brake_requests[i] for i in slots)
+        counts["brakeTicks"] += sum(sim.brake_ticks[i] for i in slots)
         after = [sim.frame(i) for i in range(size*2)]
         end = after[side]
         net = end.scores[side]-end.scores[1-side]
@@ -237,6 +266,7 @@ def summarize(results):
         counts.update(result["counts"])
         skills.update(result["skills"])
     return dict(**{k: int(counts[k]) for k in COUNTS},
+                controlHz=CONTROL_HZ, motorHz=MOTOR_HZ,
                 decisionMs=round(1000*counts["inference"]/max(1, counts["actions"]), 3),
                 reward=round(counts["reward"]/max(1, counts["games"]), 5),
                 skills=dict(skills.most_common()))

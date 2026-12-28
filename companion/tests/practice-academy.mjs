@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { drivingLevels } from "../../scripts/practice-academy.mjs";
+import { matchSnapshot } from "../../scripts/practice-match.mjs";
 import { practiceReader, watchSkills } from "../../scripts/practice-summary.mjs";
 import { trainingCommands } from "../../scripts/study-controls.mjs";
 
@@ -956,6 +957,22 @@ test("resume waits for a safe stop, keeps old workers paused and never restarts 
   assert.deepEqual(read().academy.suite, suite);
   assert.equal(await command("start"), "stopped");
   assert.equal(launches, 1);
+});
+
+test("match control rates and partial braking require a complete, consistent sample", () => {
+  const sample = { controlHz: 120, motorHz: 15, controlTicks: 1200, brakeRequests: 120, brakeTicks: 30 };
+  const read = controls => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    training: { games: 1, wins: 1, draws: 0, losses: 0, ...controls } }).metrics.training;
+  for (const [key, value] of Object.entries(sample)) assert.equal(read(sample)[key], value);
+  assert.equal(read({ ...sample, brakeRequests: 0, brakeTicks: 0 }).brakeRequests, 0);
+  for (const invalid of [{ controlHz: 121 }, { motorHz: 0 }, { motorHz: 61, controlHz: 60 },
+    { controlTicks: 0 }, { brakeRequests: 1201 }, { brakeTicks: 121 }, { brakeTicks: -1 },
+    { brakeRequests: 30.5 }, { brakeTicks: undefined }]) {
+    const metrics = read({ ...sample, ...invalid });
+    assert.equal(metrics.games, 1);
+    assert.equal(metrics.controlHz, undefined);
+    assert.equal(metrics.brakeTicks, undefined);
+  }
 });
 
 test("completed Academy unlocks match control without changing the Academy or resuming the old trainer", async t => {

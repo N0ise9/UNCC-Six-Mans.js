@@ -119,6 +119,61 @@ class Motors(unittest.TestCase):
         falling = replace(f, me=replace(f.me, pos=(10., -200., 350.), roll=1., grounded=False))
         self.assertAlmostEqual(self.slot.act(falling, "recovery").roll, -.5, places=5)
 
+    def test_feedback_corrects_steering_without_advancing_history(self):
+        f = frame()
+        original = self.slot.act(f, "ground")
+        result = self.slot.refine(replace(f, time=1/120, me=replace(f.me, yaw=f.me.yaw+.05)))
+        self.assertLess(result.steer, original.steer)
+        self.assertAlmostEqual(self.slot.refine(replace(f, time=2/120)).steer, original.steer)
+        self.assertFalse(self.slot.refine(replace(f, time=3/120, touched=True)).boost)
+        self.assertEqual((len(self.slot.lag), len(self.slot.history.frames)), (1, 1))
+        self.assertEqual(self.slot.refine(replace(f, me=replace(f.me, demolished=True))), Controls())
+        self.assertFalse(self.slot.lag)
+        self.assertIsNone(self.slot.tracking)
+
+    def test_air_axes_follow_roll_and_recovery_updates_between_observations(self):
+        f = frame()
+        car = replace(f.me, pos=(0., 0., 500.), grounded=False, yaw=0., roll=pi/2, vel=(0., 0., 0.))
+        target = (2000., 0., 800.)
+        upright = skills._flight(replace(car, roll=0.), target, .5, Controls())
+        rolled = skills._flight(car, target, .5, Controls())
+        self.assertGreater(upright.pitch, 0.)
+        self.assertAlmostEqual(upright.yaw, 0.)
+        self.assertAlmostEqual(rolled.pitch, 0.)
+        self.assertLess(rolled.yaw, 0.)
+        first = self.slot.act(replace(f, me=car), "recovery")
+        moved = replace(f, time=1/120, me=replace(car, roll=.4))
+        self.assertAlmostEqual(self.slot.refine(moved).roll, -.2)
+        self.assertLess(first.roll, self.slot.previous.roll)
+        self.assertEqual(len(self.slot.history.frames), 1)
+
+    def test_jump_edges_are_timed_in_physics_ticks(self):
+        f = frame()
+        f = replace(f, me=replace(f.me, pos=(0., -240., 17.), vel=(0., 1000., 0.)))
+        for blocked in (None, "flip", "landing"):
+            self.slot.reset()
+            jumps = []
+            for i in range(32):
+                car = replace(f.me, grounded=i == 0 or blocked == "landing" and i == 22)
+                current = replace(f, time=i/120, me=car, flip_available=not (i == 22 and blocked == "flip"))
+                command = self.slot.act(current, "power_shot") if i % 8 == 0 else self.slot.refine(current)
+                if command.jump:
+                    jumps.append(i)
+                    if i >= 22:
+                        self.assertEqual(command.pitch, -1.)
+            self.assertEqual(jumps, list(range(14)) + ([] if blocked else list(range(22, 29))))
+            self.assertEqual(len(self.slot.history.frames), 4)
+
+    def test_hold_responds_to_velocity_before_next_motor_frame(self):
+        f = frame()
+        f = replace(f, me=replace(f.me, pos=(0., -200., 17.), vel=(0., 400., 0.)))
+        base = self.slot.act(f, "control", target=f.ball)
+        fast = replace(f, time=1/120, me=replace(f.me, vel=(0., 500., 0.)))
+        adjusted = self.slot.refine(fast)
+        self.assertLess(adjusted.throttle, base.throttle)
+        self.assertTrue(-1 < adjusted.throttle < 0)
+        self.assertFalse(adjusted.boost)
+
     def test_opposite_leads_and_airborne_commitment(self):
         f = frame()
         self.assertTrue(self.slot.act(f, "ground").boost)

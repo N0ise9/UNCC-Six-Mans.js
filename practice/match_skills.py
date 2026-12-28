@@ -17,7 +17,7 @@ import numpy as np
 
 from academy_suite import ORDER
 from arena import Controls
-from neural_features import History, INPUTS, LEGACY_WIDTH, OBJECTIVES, V3_WIDTH, commands
+from neural_features import History, INPUTS, OBJECTIVES, V3_WIDTH, commands
 from neural_intercept import intercepts
 from neural_kickoff import kickoff_role
 from neural_position import position_role
@@ -266,10 +266,25 @@ def _calibrate(w, x, steering):
     return _clip(np.concatenate((base, base*((speed-1750.)/500.), base*(300./remaining-1.))) @ weights)
 
 
-def _recover(w, x, action):
-    a = x[LEGACY_WIDTH:]
-    angles = (a[13]*pi/2, a[12]*pi, a[14]*pi)
-    rates = (a[15]*6, x[33]*6, a[16]*6)
+def _local(car, x, y, z):
+    """Forward, right and up components, including wall and inverted play."""
+    cy, sy = cos(car.yaw), sin(car.yaw)
+    cp, sp = cos(car.pitch), sin(car.pitch)
+    cr, sr = cos(car.roll), sin(car.roll)
+    ahead, side = cy*x+sy*y, cy*y-sy*x
+    up = cp*z-sp*ahead
+    return cp*ahead+sp*z, cr*side-sr*up, sr*side+cr*up
+
+
+def _recover(w, car, action):
+    # Match the attitude and angular rates used to fit the landing gains.
+    vx, vy, _ = car.vel
+    wx, wy, wz = car.angular
+    c, s = cos(car.yaw), sin(car.yaw)
+    slip = vy*c-vx*s
+    yaw = 0. if hypot(vx, vy) < 1. else atan2(0. if abs(slip) < 1e-4 else slip, vx*c+vy*s)
+    angles = (car.pitch, yaw, car.roll)
+    rates = (wx*s-wy*c, wz, -((wx*c+wy*s)*cos(car.pitch)+wz*sin(car.pitch)))
     pitch, yaw, roll = [
         _clip(angle*g[0] + rate*g[1]) if g[0] or g[1] else fallback
         for g, angle, rate, fallback in zip(w["landing.gains"], angles, rates,
@@ -277,6 +292,35 @@ def _recover(w, x, action):
     if abs(angles[2]) < .03 and abs(rates[2]) < .45:
         roll = 0.
     return Controls(throttle=1., pitch=pitch, yaw=yaw, roll=roll)
+
+
+def _flight(car, target, seconds, a):
+    # Aim the thrust vector at the velocity change needed by intercept.
+    t = max(.12, min(1.2, seconds))
+    x, y, z = car.pos
+    vx, vy, vz = car.vel
+    f, r, u = _local(car, (target[0]-x)/t-vx, (target[1]-y)/t-vy, (target[2]-z)/t-vz+325*t)
+    spin, pitch_rate, yaw_rate = _local(car, *car.angular)
+    yaw, pitch = atan2(r, f), atan2(u, hypot(f, r))
+    # Positive pitch and roll rotate about the negative right and forward axes.
+    return Controls(1., pitch=_clip(3.*pitch+.13*pitch_rate+.3*a.pitch),
+                    yaw=_clip(3.*yaw-.18*yaw_rate+.3*a.yaw),
+                    roll=_clip(a.roll+.055*spin*(1.-abs(a.roll))),
+                    boost=car.boost > 0 and hypot(yaw, pitch) < .56 and hypot(f, r, u) > 130)
+
+
+def _aim(car, target):
+    x, y, z = car.pos
+    dx, dy = target[0]-x, target[1]-y
+    if abs(car.pitch)+abs(car.roll) < .08:
+        c, s = cos(car.yaw), sin(car.yaw)
+        return dx*c+dy*s, dy*c-dx*s, car.angular[2]
+    forward, right, _ = _local(car, dx, dy, target[2]-z)
+    return forward, right, _local(car, *car.angular)[2]
+
+
+def _heading(turn, spin):
+    return _clip(4.*turn-.31*spin)
 
 
 _HOLD = {"catch", "control", "ground_dribble", "bounce_dribble", "pacing"}
@@ -394,7 +438,8 @@ class Skills:
 
     def reset(self):
         self.history = History()
-        self.previous = Controls()
+        self.base = self.previous = Controls()
+        self.tracking = self.second_jump = None
         self.lag = deque(maxlen=3)
         self.kickoff = None
         self.leap = None
@@ -429,8 +474,90 @@ class Skills:
         self.key = objective
         self.lag.append(x)
         w = self.rows[_INDEX[key]] if self.rows is not None else _certificate(self.root, key)
-        self.previous = self._act(frame, key, target, x, w, race[frame.me.id], role)
+        self.tracking = None
+        self.base = self.previous = self._act(frame, key, target, x, w, race[frame.me.id], role)
         return self.previous
+
+    def refine(self, frame):
+        """Close the control loop without consuming another Academy observation."""
+        if frame.me.demolished:
+            self.reset()
+            return self.previous
+        if self.tracking is None:
+            # A calibrated kickoff response has its own fixed button timing.
+            return self.previous
+        source, key, target, eta, a, w = self.tracking
+        base = self.base
+        me = frame.me
+        if self.leap is not None:
+            action = self._jump(frame, base)
+        elif me.grounded and not source.me.grounded:
+            # Don't turn a held airborne button into a new jump on landing.
+            action = Controls(base.throttle, base.steer)
+        elif not me.grounded and source.me.grounded and base.jump:
+            # A learned takeoff must not lose its jump hold after the first tick.
+            action = base
+        elif me.grounded:
+            action = self._ground(frame, key, target, w, a)
+        elif key == "recovery":
+            action = _recover(w, me, a)
+        elif key in _AIR and target[2]-me.pos[2] > -200:
+            action = _flight(me, target, eta-(frame.time-source.time), a)
+        else:
+            # Preserve deliberate dodge direction. Free flight can damp new
+            # rotations caused by a bump between motor observations.
+            spin, pitch, yaw = _local(me, *(x-y for x, y in zip(me.angular, source.me.angular)))
+            gain = 0. if base.jump else .08
+            action = Controls(base.throttle, base.steer, _clip(base.pitch+gain*pitch),
+                              _clip(base.yaw-gain*yaw), _clip(base.roll+gain*spin),
+                              base.jump, base.boost and me.boost > 0, base.handbrake)
+        if frame.touched and action.boost:
+            action = Controls(action.throttle, action.steer, action.pitch, action.yaw, action.roll,
+                              action.jump, False, action.handbrake)
+        self.previous = action
+        return action
+
+    def _ground(self, frame, key, target, w, a):
+        me, base = frame.me, self.base
+        ahead, side, spin = _aim(me, target)
+        turn = atan2(side, ahead)
+        gap = hypot(ahead, side)
+        forward, lateral, _ = _local(me, *me.vel)
+        throttle = base.throttle
+        # Recompute short stops directly with the frozen analog pedal model.
+        # Otherwise correct the original request, never the last correction.
+        if key in _STOP and (gap < 550 or 0 < abs(throttle) < 1):
+            throttle, steer = _drive(w, ahead, side, forward, lateral, spin)
+            if key != "driving":
+                steer = _clip(.54*steer + .18*a.steer + .55*_heading(turn, spin))
+        else:
+            steer = _clip(base.steer+.55*(_heading(turn, spin)-self.initial_heading))
+        if key in _HOLD and gap < 500:
+            desired = hypot(*frame.velocity[:2]) + min(400., gap)
+            throttle = _clip(.5*a.throttle+(desired-forward)/450.)
+        boost = (base.boost and me.boost > 0 and throttle > .55 and abs(turn) < .32
+                 and hypot(*me.vel[:2]) < 2220)
+        slide = base.handbrake and abs(turn) > 1.2
+        return Controls(throttle, steer, base.pitch, base.yaw, base.roll, base.jump, boost, slide)
+
+    def _jump(self, frame, base):
+        # One press, one release and at most one dodge. Check availability
+        # on the rising edge only, even if the car lands during the sequence.
+        start, lift = self.leap
+        tick = round((frame.time-start)*120)
+        if tick < 14:
+            return Controls(1., base.steer, pitch=1. if lift else 0., jump=True,
+                            boost=base.boost and not lift and frame.me.boost > 0)
+        if tick < 22:
+            return Controls(1., pitch=.75 if lift else 0.)
+        if tick < 29:
+            if frame.me.grounded:
+                self.second_jump = False
+            if self.second_jump is None:
+                self.second_jump = frame.flip_available is not False
+            if self.second_jump:
+                return Controls(1., pitch=0. if lift else -1., jump=True)
+        return Controls(1.)
 
     def _act(self, frame, key, target, x, w, hit, role):
         me = frame.me
@@ -441,58 +568,39 @@ class Skills:
         a = _decode(_logits(w, np.concatenate((x, self.lag[0])))) if key != "driving" else Controls()
         if target is None:
             target = _target(frame, key, hit, role)
-        dx, dy, dz = (target[i]-me.pos[i] for i in range(3))
-        c, s = cos(me.yaw), sin(me.yaw)
-        ahead, side = dx*c+dy*s, dy*c-dx*s
-        vx, vy, vz = me.vel
-        speed = hypot(vx, vy)
-        forward = vx*c + vy*s
+        self.tracking = frame, key, target, hit.time, a, w
+        dz = target[2]-me.pos[2]
+        ahead, side, spin = _aim(me, target)
+        forward, lateral, _ = _local(me, *me.vel)
+        speed = hypot(*me.vel[:2])
         turn = atan2(side, ahead)
         gap = hypot(ahead, side)
         nose = abs(turn) < .26
-        spin = me.angular[2]
+        self.initial_heading = _heading(turn, spin)
 
         # A new tactical choice cannot interrupt the jump/release/dodge
         # sequence. A score, respawn or discontinuous clock can.
         if self.leap is not None:
-            start, vertical = self.leap
-            t = frame.time - start
-            if t < .28:
-                if t < .115:
-                    return Controls(1., pitch=1. if vertical else 0., jump=True,
-                                    boost=me.boost > 0 and nose and not vertical)
-                if t < .18:
-                    return Controls(1., pitch=.75 if vertical else 0.)
-                if t < .24 and frame.flip_available is not False:
-                    return Controls(1., pitch=0. if vertical else -1., jump=True)
-                return Controls(1.)
+            if frame.time-self.leap[0] < .28:
+                return self._jump(frame, Controls(1., boost=me.boost > 0 and nose))
             self.leap = None
 
         if not me.grounded:
             if key == "recovery":
-                return _recover(w, x, a)
+                return _recover(w, me, a)
             if key in _AIR and dz > -200:
-                # Aim the boost vector along the required velocity change.
-                t = max(.12, min(1.2, hit.time))
-                ax, ay, az = dx/t-vx, dy/t-vy, dz/t-vz+325*t
-                yaw = atan2(ay*c-ax*s, ax*c+ay*s)
-                pitch = atan2(az, hypot(ax, ay))-me.pitch
-                lateral = yaw*cos(me.roll)-pitch*sin(me.roll)
-                vertical = pitch*cos(me.roll)+yaw*sin(me.roll)
-                return Controls(1., pitch=_clip(3.*vertical-.8*x[LEGACY_WIDTH+15]+.3*a.pitch),
-                                yaw=_clip(3.*lateral-.18*spin+.3*a.yaw), roll=a.roll,
-                                boost=me.boost > 0 and hypot(yaw, pitch) < .56 and hypot(ax, ay, az) > 130)
+                return _flight(me, target, hit.time, a)
             return Controls(a.throttle, a.steer, a.pitch, a.yaw, a.roll,
                             a.jump and frame.flip_available is not False,
                             a.boost and me.boost > 0 and nose and speed < 2200, a.handbrake)
 
-        pedal, steer = _drive(w, ahead, side, forward, vy*c-vx*s, spin)
+        pedal, steer = _drive(w, ahead, side, forward, lateral, spin)
         if key == "driving":
             return Controls(pedal, steer)
         # Academy driving was learned with a *stop* at the destination.
         # In play we generally want to drive THROUGH the contact instead.
         tight = gap < 500
-        steer = _clip(.54*steer + .18*a.steer + .55*_clip(4.*turn-.31*spin))
+        steer = _clip(.54*steer + .18*a.steer + .55*self.initial_heading)
         if abs(turn) > .75:
             steer = 1. if turn > 0 else -1.
         stopping = key in _STOP
@@ -512,6 +620,7 @@ class Skills:
                     and abs(side) < 57 and abs(spin) < 1.7)
             if lift or flip:
                 self.leap = frame.time, lift
+                self.second_jump = None
                 return Controls(1., steer, pitch=1. if lift else 0., jump=True, boost=boost and not lift)
         if key in ("car_control", "powerslide") and not slide and not a.jump and not a.handbrake:
             steer = _calibrate(w, x, steer)
