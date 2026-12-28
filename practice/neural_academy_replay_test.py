@@ -19,6 +19,44 @@ from simulation import Simulation
 
 
 class ReplayTests(unittest.TestCase):
+    def test_pinch_replay_measures_ball_velocity_after_contact(self):
+        for key in training.PINCHES:
+            with self.subTest(key=key):
+                group, args = next(iter(starts(key, 1, 906842, 9)))
+                reference = training.Instruction(1, 30., 3).demonstrate(args)
+                inputs = iter(reference["actions"])
+                rec = Recording(args[1], pinch=key)
+                velocities = []
+                goals = []
+                add = rec.add
+
+                def sample(poses, command):
+                    velocities.append(poses[0].velocity)
+                    goals.append(bool(poses[0].scores[poses[0].me.team]))
+                    add(poses, command)
+
+                with patch.object(rec, "add", side_effect=sample):
+                    row, = episodes_batch([args], lambda *_: [next(inputs)], recordings={0: rec})
+                guide = training.Instruction(1, 30., 1, capture=(args[2] >> training.CASE_BITS, 0))
+                training._clips([(group, args)], [row], {0: rec}, guide)
+                clip = row["_replay"][1]
+                poses = frames(clip["frames"])
+                hit = next(i for i, pose in enumerate(poses) if pose[1][8])
+                speeds = clip["pinch"]["speeds"]
+                self.assertEqual(len(speeds), len(poses))
+                if key == "kuxir":
+                    self.assertTrue(clip["pinch"]["horizontal"])
+                    self.assertTrue(any(v[2] for v in velocities))
+                    self.assertTrue(goals[-1])
+                    self.assertFalse(any(goals[:-1]))
+                    self.assertEqual(clip["pinch"]["scored"], goals[-1])
+                    velocities = [v[:2] for v in velocities]
+                else:
+                    self.assertNotIn("scored", clip["pinch"])
+                np.testing.assert_allclose(speeds, np.linalg.norm(velocities, axis=1))
+                self.assertGreater(speeds[hit], poses[hit][1][6])
+                self.assertEqual(clip["pinch"]["seconds"], (len(poses)-1)/15 if key != "kuxir" else row["seconds"])
+
     def test_ground_rush_does_not_invent_carry_or_keeper_clearance(self):
         recording = Recording(2)
         args = ("air_bump", 2, 77913, .5)
@@ -81,8 +119,8 @@ class ReplayTests(unittest.TestCase):
         expected = training._simulate(actor, retired + fresh, guide)
         created = []
 
-        def record(size):
-            created.append(Recording(size))
+        def record(size, **kwargs):
+            created.append(Recording(size, **kwargs))
             return created[-1]
 
         with patch("academy_replay.Recording", side_effect=record):

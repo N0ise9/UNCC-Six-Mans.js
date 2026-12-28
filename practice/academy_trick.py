@@ -71,7 +71,7 @@ def _lix(frame, params):
     return None, path
 
 
-def _turtle(frame, params):
+def _turtle(frame, params, *, verify=True):
     switch, pitch, yaw, roll, guide, bank = params[:6]
     side = frame.me.direction * (1 if frame.me.pos[0] > 0 else -1)
     carry = Controls(throttle=1., boost=True, pitch=_axis(-pitch), yaw=_axis(side*yaw), roll=_axis(side*roll))
@@ -100,6 +100,7 @@ def _turtle(frame, params):
     first = climbing = last = False
     burn = 0.
     contact = -100
+    last_hit = -100
     for i in range(23):
         cmd = carry if abs(m.pos.x) < switch else follow
         if trim and i >= params[6]:
@@ -107,14 +108,23 @@ def _turtle(frame, params):
         fuel = m.boost
         path.append(cmd)
         car.set_controls(_inputs(cmd))
-        arena.step(8)
-        m = car.get_state()
+        # The field reports contacts at 60 Hz. A roof scrape can span
+        # the end of one decision and the start of the next without
+        # producing the distinct wall touch required for a carry.
+        touch = False
+        interval = 2 if verify and climbing else 8
+        for _ in range(8 // interval):
+            arena.step(interval)
+            m = car.get_state()
+            hit = m.ball_hit_info
+            if hit.is_valid:
+                tick = hit.tick_count_when_hit
+                touch |= tick >= arena.tick_count-interval and tick > last_hit+2
+                last_hit = tick
         x, y, z = m.pos.as_tuple()
         angles = m.rot_mat.as_angle()
         if abs(x) < 3750 and abs(angles.roll) < 1.95:
             break
-        hit = m.ball_hit_info
-        touch = hit.is_valid and hit.tick_count_when_hit >= arena.tick_count-8
         if touch:
             contact = i
         wheels = any(m.wheels_with_contact)
@@ -133,7 +143,7 @@ def _turtle(frame, params):
         if inverted and not wheels and burn > 5 and abs(x)-initial > 200:
             if m.vel.z > 100:
                 last |= climbing and touch and z > 155
-                climbing |= cmd.pitch >= 0
+                climbing |= cmd.pitch >= 0 and fuel > m.boost
             if last and abs(x) > 3800 and z > 355 and pos[2] > 410 and i-contact <= 5:
                 return y-pos[1], path
     return None, path
@@ -164,10 +174,18 @@ def aim(key, frame, candidates):
     preview = _lix if key == "lix_jump" else _turtle
     best, path, solution = float("inf"), None, None
     carries = []
+    approaches = []
 
     def evaluate(params):
         nonlocal best, path, solution
-        error, commands = preview(frame, params)
+        if key == "turtle":
+            # Check individual contacts only for a potentially useful
+            # carry. The coarse pass alone can never select the line.
+            error, commands = preview(frame, params, verify=False)
+            if error is not None and abs(error) < best:
+                error, commands = preview(frame, params)
+        else:
+            error, commands = preview(frame, params)
         if key == "turtle" and error is not None:
             carries.append((abs(error), len(commands), tuple(params[:6])))
         if path is None:
@@ -177,6 +195,8 @@ def aim(key, frame, candidates):
         return best < 1.4
 
     for params in candidates:
+        if key == "turtle" and len(approaches) < 80:
+            approaches.append(params)
         if evaluate(params):
             return path
     if solution is not None:
@@ -198,6 +218,20 @@ def aim(key, frame, candidates):
                     for roll in (-1., 0., 1.):
                         if evaluate((*launch, tick, yaw, roll)) or best <= 1.9:
                             return path
+        # A given first touch may suit a different release at the ramp.
+        # Recombine the approach, initial alignment and wall controls of
+        # nearby lines. Keep the launch and the second hit in one trial.
+        for shift in range(1, min(19, len(approaches))):
+            for i, launch in enumerate(approaches):
+                other = approaches[(i+shift) % len(approaches)]
+                if shift % 3 == 1:
+                    trial = (*launch[:4], *other[4:])
+                elif shift % 3 == 2:
+                    trial = (*other[:2], *launch[2:])
+                else:
+                    trial = (*launch[:2], *other[2:4], *launch[4:6], 0, 0., 0.)
+                if evaluate(trial) or best <= 1.9:
+                    return path
     return path
 
 

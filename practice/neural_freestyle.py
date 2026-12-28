@@ -1,10 +1,10 @@
 """Optional trick practice. Partial movements pay once and never count as completions."""
-from math import atan2, cos, dist, hypot, pi, remainder, sin, tau
+from math import atan2, ceil, cos, dist, hypot, pi, remainder, sin, tau
 
 import RocketSim as rs
 
 from arena import Controls
-from neural_air import _on_target, _rebounded, controlled_exit, wheel_aim
+from neural_air import _on_target, _rebounded, _run_up, controlled_exit, wheel_aim
 from neural_trials import _car
 
 
@@ -165,7 +165,17 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
         learner = _car(x, d * y, 17, d * pi / 2 + u(-.2, .2) * spread, 1380 - 260 * spread, 0)
         # Keep the approach clear of the parked ball during the second takeoff.
         ball, motion = (side * 2200, -d * 2000, 93), (0, 0, 0)
-    sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(*ball), vel=rs.Vec(*motion)))
+    feed = rs.BallState(pos=rs.Vec(*ball), vel=rs.Vec(*motion))
+    if academy and skill == "pancake":
+        # Short pins left just four control decisions to roll and brake.
+        # Start earlier on the same flight. The wall pass, slip and
+        # intercept must all survive this change of starting time.
+        gap = abs(feed.pos.x - learner.pos.x)
+        extra = ceil(6 - 15*(gap - 112.) / abs(learner.vel.x))
+        if extra > 0:
+            _run_up(learner, ticks=extra)
+            _run_up(feed, ball=True, ticks=extra)
+    sim._arena.ball.set_state(feed)
     for i, car in enumerate(sim._cars):
         if i == slot:
             car.set_state(learner)

@@ -397,7 +397,7 @@ def _attempt(skill, size, seed, difficulty, *, scripted, variant=0, recording=No
         # rows always retain the usual float32 shape and values.
         planning = tick == 0 and not teacher and (skill in academy_flick.FLICKS or skill in (
             "wall", "squishy_save", "backboard_clear", "air_bump", "double_touch", "triple_touch", "quad_touch",
-            "flip_reset", "chain_reset", "musty_wall"))
+            "flip_reset", "chain_reset", "musty_wall", "kuxir"))
         for row, slot in enumerate(slots):
             memory = histories[row]
             observed = memory.observe(before[slot], controls[slot], dtype=np.float64 if planning else np.float32)

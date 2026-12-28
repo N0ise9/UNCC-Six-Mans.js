@@ -7,11 +7,11 @@ import numpy as np
 
 from academy_audit import starts
 from academy_decisions import Decisions
-from academy_episode import episode, episodes_batch
+from academy_episode import _start, episode, episodes_batch
 from academy_feedback import measures
 from academy_mechanics import Instruction
 from academy_suite import curriculum
-from academy_trick import TRICKS
+from academy_trick import TRICKS, _turtle
 from arena import Controls
 from neural_academy_approach_test import untrained
 from neural_freestyle import demonstration, reset
@@ -19,6 +19,39 @@ from simulation import Simulation
 
 
 class TrickTests(TestCase):
+    def test_continuous_roof_scrape_does_not_predict_a_second_touch(self):
+        # This approach appeared aligned within 0.01 uu when two adjacent
+        # samples from a single roof scrape were counted as two contacts.
+        case = list(starts("turtle", 4, 2027010811, 54))[7][1]
+        frame = _start(*case)[0].neural_frame(0)
+        line = (3803.566235671925, .7361399629904339, .019063745505334295,
+                .23838814493120475, -.5252998697881908, -.8859962104568911, 7, -1., 1.)
+        self.assertIsNone(_turtle(frame, line)[0])
+
+    def test_turtle_bank_transfers_crossing_passes_and_requires_pitch_release(self):
+        key = "turtle"
+        skill = curriculum(key)
+        final = dict(level=7, practiceRadius=2.)
+        guide = Instruction(7, 2., 3)
+        learner = untrained()
+        demos = [guide.demonstrate(case) for _, case in starts(key, 7, 2027010810, 36)]
+        learner.trick_aim.fit(key, demos, skill, final)
+        entries = ((1, 21), (1, 44), (4, 7), (4, 27), (7, 10), (7, 35))
+        cases = [list(starts(key, level, 2027010811, 54))[i][1] for level, i in entries]
+        with patch("academy_episode._Proposal", side_effect=AssertionError("Teacher in assessment")), \
+             patch("academy_trick.demonstrate", side_effect=AssertionError("Teacher in assessment")):
+            trials = episodes_batch(cases, Decisions(learner, cases), diagnose=True)
+        for case, row in zip(cases, trials, strict=True):
+            with self.subTest(seed=case[2]):
+                self.assertTrue(row["success"])
+                self.assertLessEqual(row["error"], 2.)
+                actions = row["actions"].copy()
+                # Replay the whole maneuver with pitch held nose-down.
+                actions[:, 2] = 0.
+                stream = iter(actions)
+                idle = np.array([1., 1., 1., 1., 1., 0., 0., 0.])
+                self.assertFalse(episode(*case, act=lambda _: next(stream, idle)[None])["success"])
+
     def test_stall_axes_are_consistent_for_the_same_bank_and_mirror_with_tilt(self):
         sim = Simulation(42, 1)
         directions = set()

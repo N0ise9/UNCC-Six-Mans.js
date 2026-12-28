@@ -82,9 +82,19 @@ def _pinch(check, skill, task, before, after, success, sim):
     check("Launch along the surface at >1,700 uu/s and add >850 uu/s to ball speed",
           pinch, "The launch missed a speed target or failed to exceed 108% of the car’s incoming speed")
     if skill == "kuxir":
-        check("Send the pinch upfield at ≥1,700 uu/s", _when(pinch, task.first is not None),
+        if task.power_pinch:
+            check("Dodge into the pinch within 0.20 s of contact", _when(pinch, task.pinched_with_dodge),
+                  "The car reached the wall without a timed airborne dodge")
+            check(f"Launch at ≥{neural_specials.KUXIR_LAUNCH} km/h horizontally",
+                  _when(pinch, task.launch_speed is not None and task.launch_speed >= neural_specials.KUXIR_LAUNCH),
+                  "The pinch did not generate enough horizontal speed")
+            check(f"Keep ≥{neural_specials.KUXIR_FINISH} km/h horizontally at the goal",
+                  _when(task.finish_speed is not None, success), "The shot lost too much speed before scoring")
+        check("Send the pinch upfield at ≥1,700 uu/s",
+              _when(pinch, after.me.direction * after.velocity[1] >= 1700),
               "No qualifying pinch with enough speed toward goal")
-        check("Score directly from the pinch without touching again", _when(task.first is not None, success),
+        check("Score directly from the pinch without touching again",
+              _when(task.first is not None, task.finish_speed is not None),
               "The shot did not score cleanly before a touch, reversal, corner or timeout")
     else:
         check("Send the pinch upfield at ≥1,200 uu/s", _when(pinch, after.velocity[1] * after.me.direction >= 1200),

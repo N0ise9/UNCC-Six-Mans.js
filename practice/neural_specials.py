@@ -12,6 +12,15 @@ from arena import Controls
 
 _GROUND = ("bounce_dribble", "chip_shoot", "ground_air")
 _MUSTY = ("musty_wall", "musty_ceiling")
+# Horizontal ball speed in km/h. Vertical speed cannot rescue a weak shot.
+KUXIR_LAUNCH = 120
+KUXIR_FINISH = 100
+
+
+def pace(velocity):
+    return hypot(velocity[0], velocity[1]) * .036
+
+
 SKILLS = (*_GROUND, "redirect", "wall_pinch", *_MUSTY, "ceiling_pinch",
           "ground_pinch", "chain_reset", "kuxir")
 _PINCH = ("wall_pinch", "ground_pinch", "ceiling_pinch", "kuxir")
@@ -422,6 +431,7 @@ def reset(sim, size, slot, skill, rng, level, *, academy=False):
     grounded = skill in _GROUND or skill in _MUSTY
     sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(x, d * y, z), vel=rs.Vec(vx, d * vy, vz)))
     drill = _Special(skill, slot)
+    drill.power_pinch = academy and skill == "kuxir"
     aligned = skill == "musty_wall" or (academy and skill in ("ground_air", "musty_ceiling"))
     heading = yaw if aligned else yaw + level * u(-.25, .25)
     rotation = rs.Angle(yaw=heading, pitch=pitch, roll=roll).as_rot_mat()
@@ -513,6 +523,9 @@ class _Special:
         self.jumped = self.follow = self.lifted = False
         self.paid = 0.
         self.count = 0
+        self.power_pinch = False
+        self.pinched_with_dodge = False
+        self.launch_speed = self.finish_speed = None
         self.track_reorientation = False
         self.rebound_up = None
         self.return_turn = 0.
@@ -550,6 +563,10 @@ class _Special:
             self.separated = False
         elif gap > 185:
             self.separated = True
+        if self.power_pinch and self.first is None and command.jump and before.flip_available:
+            native = sim._cars[self.slot].get_state()
+            if native.has_flipped and not after.flip_available:
+                self.dodge = after.time
         if self.approach and self.first is None:
             credit = self.approach.correct(before, after, command)
             if not after.touched:
@@ -583,7 +600,8 @@ class _Special:
                     or (abs(after.ball[0]) > 2600 and abs(after.ball[1]) > 3900)):
                 return self._end()
             if after.scores[after.me.team] > before.scores[after.me.team]:
-                return self._end(True)
+                self.finish_speed = pace(after.velocity)
+                return self._end(not self.power_pinch or self.finish_speed >= KUXIR_FINISH)
             return 0., False
         if not fresh:
             if after.me.grounded:
@@ -603,6 +621,13 @@ class _Special:
             self.closed = True
             return self._credit(.18)
         if self.skill == "kuxir":
+            if self.power_pinch:
+                self.pinched_with_dodge = (self.dodge is not None and state.has_flipped
+                                           and 0. <= after.time-self.dodge <= .201)
+                self.launch_speed = pace(after.velocity)
+                if not self.pinched_with_dodge or self.launch_speed < KUXIR_LAUNCH:
+                    self.closed = True
+                    return self._credit(.32)
             if d * after.velocity[1] < 1700:
                 self.closed = True
                 return self._credit(.38)

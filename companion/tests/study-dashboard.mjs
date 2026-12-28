@@ -865,6 +865,8 @@ async function verify(firstVisit, skills) {
       byId("driveProgress").getBoundingClientRect().left, "Replay is missing from the right pane");
     byId("clipMiss").click();
     const slider = byId("clipSeek"), canvas = byId("mechanicField");
+    check(byId("clipSpeed").value === "1" && !visible("clipPinch") &&
+      byId("clipReadout").textContent.includes("Car speed"), "Replay default must show real time and identify the car");
     check(visible("clipContact") && byId("clipContact").textContent.includes("0.20 s"),
       "Missing first contact timestamp");
     byId("clipContact").click();
@@ -1153,6 +1155,42 @@ async function verify(firstVisit, skills) {
       }
       layout();
     }
+    const pinch = { ...replay(true, 20), skill: "kuxir",
+      pinch: { speeds: [400, 300, 200, 4000, 3500], seconds: 30/120, horizontal: true, scored: true } };
+    const goal = structuredClone(pinch.frames.at(-1));
+    goal[0][1] = 5230;
+    goal[1][8] = 0;
+    pinch.frames.push(goal);
+    suite.active = pinch.skill;
+    Object.assign(window.lesson, { skill: lessons.find(l => l.id === pinch.skill).name,
+      replays: [pinch, { ...replay(false, 19), skill: pinch.skill }] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("clipPinch"), "Pinch replay has no measured ball speed");
+    byId("clipContact").click();
+    check(byId("clipBallLabel").textContent === "Horizontal ball speed" &&
+      byId("clipBallSpeed").textContent === "144 km/h · 89 mph" &&
+      visible("clipAtGoal") && byId("clipGoalSpeed").textContent === "126 km/h · 78 mph" &&
+      byId("clipLaunchSpeed").textContent === byId("clipBallSpeed").textContent &&
+      byId("clipSpeed").value === ".25", "Missing measured launch speed or lost slow motion");
+    slider.value = slider.max;
+    slider.dispatchEvent(new Event("input"));
+    check(byId("clipBallSpeed").textContent === "126 km/h · 78 mph" &&
+      byId("clipGoalSpeed").textContent === byId("clipBallSpeed").textContent &&
+      byId("clipLaunchSpeed").textContent === "144 km/h · 89 mph" &&
+      byId("clipClock").textContent === "0.25 / 0.25 s", "Lost post-contact speed or precise shot duration");
+    layout();
+    byId("clipMiss").click();
+    check(!visible("clipPinch") && byId("clipSpeed").value === ".25", "Old clip inherited a speed or reset playback");
+    window.lesson.replays = [{ ...replay(false, 20), skill: pinch.skill, success: false, failed: ["completion"],
+      pinch: { speeds: [400, 300, 200, 3333.32], horizontal: true, scored: false } }];
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !byId("clipLatest").hidden, "Missing failed pinch");
+    byId("clipLatest").click();
+    byId("clipContact").click();
+    check(!visible("clipAtGoal") && byId("clipLaunchSpeed").textContent.startsWith((119.99).toLocaleString()+" km/h"),
+      "The failed pinch invented a goal or rounded a miss up to passing speed");
     const carry = { ...replay(true, 20), skill: "air_bump",
       airBump: { keeperSlot: 3, touches: [1, 3], release: 4, bump: 5, scored: true, seconds: 44/120 } };
     const failedCarry = { ...replay(false, 19), skill: "air_bump", success: false, failed: ["completion"],

@@ -610,6 +610,40 @@ test("Academy keeps two bounded mechanics replays with their actual actor genera
   assert.deepEqual(read().academy.trace, trace);
 });
 
+test("pinch telemetry stays aligned to measured frames and can end on a partial decision", t => {
+  const { save, read } = setup(t);
+  const { report, pass } = replayFixture(1, 3);
+  const samples = { speeds: [100, 123.4, 4000], seconds: 14/120 };
+  save({ ...report, replays: [{ ...pass, pinch: samples }] });
+  assert.deepEqual(read().academy.replays, [pass]);
+  for (const skill of ["ground_pinch", "ceiling_pinch", "wall_pinch", "kuxir"]) {
+    const suite = roadmap(1 + watchSkills.indexOf(skill));
+    const base = { ...report, suite, skill: suite.lessons[suite.completed.length].name };
+    const run = { ...pass, skill };
+    const pinch = skill === "kuxir" ? { ...samples, horizontal: true, scored: false } : samples;
+    if (skill === "kuxir") {
+      save({ ...base, replays: [{ ...run, pinch: samples }] });
+      assert.deepEqual(read().academy.replays, [run]);
+      save({ ...base, replays: [{ ...run, pinch: { ...pinch, scored: true } }] });
+      assert.deepEqual(read().academy.replays, [{ ...run, pinch }]);
+      const goal = structuredClone(run);
+      goal.frames.at(-1)[0][1] = 5235;
+      goal.pinch = { ...pinch, scored: true };
+      save({ ...base, replays: [goal] });
+      assert.deepEqual(read().academy.replays, [goal]);
+    }
+    save({ ...base, replays: [{ ...run, pinch: { ...pinch, seed: 42 } }] });
+    assert.deepEqual(read().academy.replays, [{ ...run, pinch }]);
+    for (const speeds of [null, [100, 123.4], [0, -10, 20], [0, 9000, 20], ["100", 123.4, 4000]]) {
+      save({ ...base, replays: [{ ...run, pinch: { ...pinch, speeds } }] });
+      assert.deepEqual(read().academy.replays, [run]);
+    }
+    save({ ...base, replays: [{ ...run, pinch: { ...pinch, seconds: .3 } }] });
+    const { seconds, ...withoutClock } = pinch;
+    assert.deepEqual(read().academy.replays, [{ ...run, pinch: withoutClock }]);
+  }
+});
+
 test("air bump clips validate carrier contacts, keeper identity and live elapsed time", t => {
   const { save, read } = setup(t);
   const { report, pass } = replayFixture(2, 8);

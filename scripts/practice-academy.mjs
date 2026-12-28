@@ -489,6 +489,21 @@ function practiceReplays(rows, active, course, current) {
     // must never invalidate the actual approach or add fabricated car data.
     const shot = replayFlight(skill, row.shot, success, frames);
     if (shot) clip.shot = shot;
+    if (["kuxir", "ground_pinch", "wall_pinch", "ceiling_pinch"].includes(skill) && row.pinch) {
+      const { speeds, seconds, horizontal, scored } = row.pinch;
+      if ((skill !== "kuxir" || horizontal === true) && Array.isArray(speeds) && speeds.length === frames.length &&
+          speeds.every(n => measurement(n) && n <= 6000.1)) {
+        clip.pinch = { speeds };
+        if (skill === "kuxir") {
+          // A slow goal may fail the drill. A final frame alone is never evidence of a score.
+          clip.pinch.horizontal = true;
+          clip.pinch.scored = scored === true && frames.at(-1)[0][1] > 5120;
+        }
+        // A score can end the last decision early, before all eight ticks.
+        if (Number.isFinite(seconds) && seconds > (frames.length - 2) / 15 &&
+            seconds <= (frames.length - 1) / 15) clip.pinch.seconds = seconds;
+      }
+    }
     if (skill === "air_bump") {
       const events = airBumpEvents(row.airBump, clip);
       if (events) clip.airBump = events;

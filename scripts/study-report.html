@@ -959,6 +959,11 @@ footer{margin:20px 3px;max-width:1030px}
           <small class="inline" id="clipShot" hidden>
             <b id="clipTarget" class="amber"></b><span id="clipFlight"></span>
           </small>
+          <small class="inline" id="clipPinch" hidden>
+            <span><span id="clipBallLabel">Ball speed</span> <b id="clipBallSpeed"></b></span>
+            <span>After Norm’s hit <b id="clipLaunchSpeed" class="amber"></b></span>
+            <span id="clipAtGoal" hidden>At goal <b id="clipGoalSpeed" class="mint"></b></span>
+          </small>
           <small class="inline" id="clipDirections" hidden>
             <span class="mint">Facing</span><span class="travel">Travel (estimated)</span><b id="clipSeparation"></b>
           </small>
@@ -975,7 +980,7 @@ footer{margin:20px 3px;max-width:1030px}
             <input id="clipSeek" type="range" min="0" max="1" step="1" aria-label="Practice replay frame">
             <small id="clipClock"></small>
             <select id="clipSpeed" aria-label="Playback speed">
-              <option value=".25">0.25×</option><option value=".5" selected>0.5×</option><option value="1">1×</option>
+              <option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option>
             </select>
           </div>
           <dl class="driveReadout" id="clipReadout"></dl>
@@ -985,7 +990,7 @@ footer{margin:20px 3px;max-width:1030px}
           </div>
           <div id="clipPace">
             <div class="row">
-              <div class="inline"><small class="mint">Speed (uu/s)</small><small class="amber">Boost held</small><small class="blue" id="clipHandbrake" hidden>Handbrake held</small></div>
+              <div class="inline"><small class="mint">Car speed (uu/s)</small><small class="amber">Boost held</small><small class="blue" id="clipHandbrake" hidden>Handbrake held</small></div>
               <div class="inline">
                 <button id="clipContact" hidden></button>
                 <button id="clipRelease" hidden></button>
@@ -3306,7 +3311,13 @@ footer{margin:20px 3px;max-width:1030px}
     const bumpEvents=$('clipBumpEvents');
     const actions=[...$('clipActions').querySelectorAll('span')];
     const readout=list('clipReadout');
-    for(const title of ['Speed','Boost','To ball'])readout.append(desc(title,''));
+    for(const title of ['Car speed','Boost','To ball'])readout.append(desc(title,''));
+    function ballSpeed(id,value){
+      const item=$(id);
+      // Keep a narrow miss below a whole km/h threshold in the readout.
+      item.textContent=number(value)?num(Math.floor(value*3.6+1e-9)/100,' km/h',2)+' · '+num(value*.036/1.609344,' mph'):'—';
+      item.title=number(value)?num(value,' uu/s',1):'No measured speed';
+    }
     const axes=[['Throttle','Rev','Fwd'],['Steer','L','R'],['Pitch','Down','Up'],
       ['Yaw','L','R'],['Roll','L','R']];
     for(const [name] of axes){
@@ -3341,6 +3352,7 @@ footer{margin:20px 3px;max-width:1030px}
       const last=run.frames.length-1,flight=i>last;
       $('clipCursor').style.left=100*Math.min(i,last)/last+'%';
       $('clipClock').textContent=Math.min(duration,i/fps).toFixed(2)+' / '+duration.toFixed(2)+' s';
+      if(run.pinch)ballSpeed('clipBallSpeed',run.pinch.speeds[i]);
       if(run.airBump){
         const {touches,release,bump,scored,failure}=run.airBump;
         const count=touches.filter(at=>at<=i).length;
@@ -3426,6 +3438,16 @@ footer{margin:20px 3px;max-width:1030px}
       $('clipMate').hidden=run.size===1;
       const target=replayTarget(run);
       firstTouch=run.frames.findIndex(row=>row.slice(1,-1).some(car=>car[8]));
+      $('clipPinch').hidden=!run.pinch;
+      if(run.pinch){
+        $('clipBallLabel').textContent=run.pinch.horizontal?'Horizontal ball speed':'Ball speed';
+        $('clipAtGoal').hidden=!run.pinch.scored;
+        ballSpeed('clipGoalSpeed',run.pinch.scored?run.pinch.speeds.at(-1):undefined);
+        // Do not credit Norm for an opponent's or simultaneous contact.
+        const hit=run.frames[firstTouch];
+        const solo=hit?.[1][8]&&!hit.slice(2,-1).some(car=>car[8]);
+        ballSpeed('clipLaunchSpeed',solo?run.pinch.speeds[firstTouch]:undefined);
+      }
       passLine=passSequence(run,firstTouch,fps);
       $('clipPassPath').hidden=!passLine||passLine.release<0||passLine.end===passLine.release;
       $('clipShot').hidden=!target;
@@ -3491,7 +3513,8 @@ footer{margin:20px 3px;max-width:1030px}
       $('clipMetric').textContent=run.success?
         metric+' · '+num(run.error,unit,3)+' / '+num(run.radius,unit,3):run.shot?.reason||summary;
       seek.max=String(run.frames.length-1+(run.shot?.points.length??0));
-      duration=air?.seconds??((run.frames.length-1)/fps+(run.shot?.seconds??(run.shot?.points.length??0)/fps));
+      duration=(air?.seconds??run.pinch?.seconds??(run.frames.length-1)/fps)+
+        (run.shot?.seconds??(run.shot?.points.length??0)/fps);
       frame=animate?0:Number(seek.max);camera(view);draw(frame);
       if(animate)start();else pause();
     }

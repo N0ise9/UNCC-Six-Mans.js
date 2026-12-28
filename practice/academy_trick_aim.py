@@ -68,13 +68,26 @@ def _candidates(key, frame, bank):
     # A turtle launch can include a timed correction on the wall. Earlier
     # banks have zero padding here, which leaves the original inputs intact.
     stop = 18 if key == "lix_jump" else 17
-    for i in order[:80]:
-        yield tuple(bank[i, 8:stop])
+    profiles = [tuple(bank[i, 8:stop]) for i in order[:80]]
+    yield from profiles
     for i in order[:20]:
         for amount in (-.08, .08):
             candidate = list(bank[i, 8:stop])
             candidate[4 if key == "lix_jump" else 3] += amount
             yield candidate
+    if key == "turtle":
+        # A crossing ball can require the opposite lateral correction,
+        # even when the car reaches the curve at a familiar speed. Keep
+        # the learned pitch release and try mirroring the whole turn,
+        # then just the yaw or bank. A quieter approach can also keep
+        # the ball centered until the wall adjustment takes effect.
+        for switch, pitch, yaw, roll, guide, trim, tick, turn, lean in profiles:
+            yield switch, pitch, -yaw, -roll, -guide, -trim, tick, -turn, -lean
+            yield switch, pitch, -yaw, roll, -guide, trim, 0, 0., 0.
+            yield switch, pitch, yaw, -roll, guide, -trim, 0, 0., 0.
+            yield switch, pitch, yaw*.5, roll*.5, guide, trim, 0, 0., 0.
+            yield 3760., pitch, yaw*.15, roll*.15, guide, trim, 0, 0., 0.
+            yield 3800., pitch, -yaw*.15, -roll*.15, guide, trim, 0, 0., 0.
 
 
 class MustyAim(TrickAim):

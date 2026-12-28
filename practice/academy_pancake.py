@@ -18,10 +18,17 @@ class Pin(list):
         self.pin = trim, lead
 
         def drive(frame):
+            # Once all four wheels grip, rolling harder can reverse
+            # the bank. Brake out of the pin to unload the suspension.
+            # A fast rebound needs the brake and counter-roll together.
+            if frame.flip_available and hypot(*frame.me.angular) < 3.6:
+                return Controls(throttle=-1.)
             x, y, z = frame.ball
             target = replace(frame, ball=(x, y+frame.me.direction*lead, z))
             cmd = wheel_aim(target, wall=True, trim=trim)
-            return Controls(pitch=_axis(cmd.pitch), yaw=_axis(cmd.yaw), roll=_axis(cmd.roll))
+            brake = frame.flip_available and abs(frame.velocity[0]) > 420.
+            return Controls(throttle=-1. if brake else 0., pitch=_axis(cmd.pitch),
+                            yaw=_axis(cmd.yaw), roll=_axis(cmd.roll))
 
         super().__init__([drive]*18)
 
@@ -67,10 +74,12 @@ def _preview(frame, line):
         if touch < 0 and not wheels:
             if abs(cmd.roll) > .5:
                 turn += max(0., abs(cos(old.roll))-abs(cos(me.roll)))
-            aligned |= (turn > .3 and gap < 210 and state.rot_mat.up.x*state.pos.x < -.85*abs(state.pos.x)
+            aligned |= (turn > .3 and abs(state.pos.x-ball.pos.x) < 210
+                        and state.rot_mat.up.x*state.pos.x < -.85*abs(state.pos.x)
                         and hypot(*me.angular) < 4)
-        pinned |= aligned and wheels >= 2 and gap < 150
-        if (pinned and i-touch <= 2 and gap < 220 and abs(state.pos.x) < 3970 and abs(ball.pos.x) > 3950
+        wall = abs(state.pos.x) < 3970 and abs(ball.pos.x) > 3950 and 350 < state.pos.z < 1690
+        pinned |= aligned and wall and wheels >= 2 and gap < 150
+        if (pinned and i-touch <= 2 and gap < 220 and wall
                 and state.got_flip_reset() and not state.is_on_ground
                 and abs(ball.vel.x) < 420 and controlled_exit(me, cmd)):
             return error
@@ -81,6 +90,8 @@ def _preview(frame, line):
 
 def aim(key, frame, profiles):
     best, tried = float("inf"), set()
+    x, y, z = frame.me.pos
+    nearby = tuple(replace(frame, me=replace(frame.me, pos=(x+delta, y, z))) for delta in (-.15, .15))
 
     def try_line(trim, lead):
         nonlocal best, choice
@@ -89,20 +100,24 @@ def aim(key, frame, profiles):
         tried.add((trim, lead))
         line = Pin(trim, lead)
         error = _preview(frame, line)
+        if error <= 2. and error < best:
+            # A fraction of a unit of runway can move wheel acquisition
+            # across a physics tick. Favor pins that still work either
+            # side of the predicted contact over one lucky wheel impulse.
+            margins = [_preview(other, line) for other in nearby]
+            misses = sum(e > 2. for e in margins)
+            error = max(error, *margins) if not misses else 2.*misses + error
+        elif error > 2.:
+            # Keep the best nominally valid line when no contact has
+            # margin on both sides. A failed pin cannot displace it.
+            error += 6.
         if error < best:
             best, choice = error, line
 
     choice = None
-    # On short approaches there is little time to brake the first roll.
-    # Start counter-rolling sooner and lead the axle slightly up the wall.
-    # This avoids relying on a last-tick release of the suspension.
-    if abs(frame.ball[0]-frame.me.pos[0]) < 325.:
-        try_line(-.1, 3.)
-        if best < 1.5:
-            return choice
     for params in profiles:
         try_line(*params)
-        if best < 1.25:
+        if best < 1.55:
             return choice
     # Continue the search around the nearest successful banks. A reset
     # can disappear completely between adjacent suspension contacts.
@@ -111,7 +126,7 @@ def aim(key, frame, profiles):
             for lead in (-4., 0., 4., 8., -8.)]
     for trim, lead in sorted(grid, key=lambda pair: abs(pair[0]-pivot)+abs(pair[1]-base)/110.):
         try_line(trim, lead)
-        if best < 1.3:
+        if best < 1.55:
             return choice
     for step in (.04, .02, .01):
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):

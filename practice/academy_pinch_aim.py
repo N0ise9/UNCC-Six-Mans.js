@@ -8,7 +8,8 @@ import torch
 from torch import nn
 
 from academy_feedback import direct_instructor, requirements
-from academy_pinch import KUXIR_TARGET, SKILLS, _trim, aim
+import academy_kuxir
+from academy_pinch import SKILLS, _trim, aim
 from academy_strikers import _pose
 from neural_features import OBJECTIVES
 
@@ -57,8 +58,16 @@ def _sample(skill, row):
     boosts = np.flatnonzero(actions[:, 6])
     delay = int(boosts[0]) if len(boosts) else 20
     roll = np.sign(turn[0])*(actions[0, 4]-1.)
-    return (*_design(_frame(start)), int(pivot[0]), abs(turn[0]), abs(turn[pivot[0]]),
-            delay, actions[0, 2]-1., roll)
+    frame = _frame(start)
+    lead = angle = 0.
+    if skill == "kuxir":
+        if len(jumps) != 1 or not len(hits):
+            return None
+        dodge = int(jumps[0])
+        lead = dodge-academy_kuxir.contact(frame)
+        angle = atan2(np.sign(frame.me.pos[0])*(actions[dodge, 3]-1.), 1.-actions[dodge, 2])
+    return (*_design(frame), int(pivot[0]), abs(turn[0]), abs(turn[pivot[0]]),
+            delay, actions[0, 2]-1., roll, lead, angle)
 
 
 class PinchAim(nn.Module):
@@ -68,15 +77,15 @@ class PinchAim(nn.Module):
         super().__init__()
         self.register_buffer("examples", torch.zeros(len(SKILLS), dtype=torch.long))
         self.register_buffer("recent", torch.full((len(SKILLS), CAPACITY), -1, dtype=torch.long))
-        self.register_buffer("profiles", torch.zeros(len(SKILLS), CAPACITY, 14, dtype=torch.float64))
+        self.register_buffer("profiles", torch.zeros(len(SKILLS), CAPACITY, 16, dtype=torch.float64))
 
     @staticmethod
     def upgrade(weights, prefix):
-        """Profiles recorded before roll control used a neutral roll axis."""
+        """Keep old turns. New columns hold roll, dodge lead and dodge angle."""
         key = prefix+"profiles"
         profiles = weights.get(key)
-        if profiles is not None and profiles.shape[-1] == 13:
-            weights[key] = torch.nn.functional.pad(profiles, (0, 1))
+        if profiles is not None and profiles.shape[-1] in (13, 14):
+            weights[key] = torch.nn.functional.pad(profiles, (0, 16-profiles.shape[-1]))
 
     def fit(self, key, demos, skill, stage):
         i = SKILLS.index(key)
@@ -106,13 +115,16 @@ def _candidates(frame, bank, skill=None):
     target = _design(frame)
     distances = np.sum((bank[:, :8]-target)**2, axis=1)
     nearest = np.argsort(distances)
+    if skill == "kuxir":
+        yield from academy_kuxir.transfer(frame, bank, nearest)
+        return
     for i in nearest[:96]:
-        yield tuple(bank[i, 8:])
+        yield tuple(bank[i, 8:14])
     # A harder entry can require a longer turn than any in the bank.
     # Keep the learned pitch, yaw and boost together while checking a
     # neighboring brake time or a slightly stronger counter-rotation.
     for i in nearest[:48]:
-        k, turn, brake, delay, tilt, roll = bank[i, 8:]
+        k, turn, brake, delay, tilt, roll = bank[i, 8:14]
         delta = abs(target[0])-abs(bank[i, 0])
         if abs(delta) > .20:
             yield max(2., min(4., k+1 if delta > 0 else k-1)), turn, brake, delay, tilt, roll
@@ -121,24 +133,7 @@ def _candidates(frame, bank, skill=None):
         if roll:
             yield k, turn, brake, delay, tilt, -roll
 
-    # A Kuxir squeeze has to score on the initial strike. A one-tick
-    # difference to the wall can change both the depth and elevation of
-    # that strike. Keep a verified yaw profile as the starting point and
-    # vary the edge of contact, boost onset and counter-turn together.
-    # Only reached when the cheaper transferred profiles fall short.
-    if skill == "kuxir":
-        neighbors = nearest[:36]
-        for n in range(540):
-            k, turn, brake, delay, pitch, roll = bank[neighbors[n % len(neighbors)], 8:]
-            if n % 2:
-                k = 2 if abs(target[0]) < 1.08 else 3
-            # Different cycles keep the axes from moving in lockstep.
-            yield (k, max(.73, min(1., turn + ((n*.29311) % 1.-.5)*.32)),
-                   max(.01, min(1., brake + ((n*.754877) % 1.-.5)*1.5)),
-                   (n//2) % 8 if n % 3 else delay,
-                   max(-1., min(1., pitch + ((n*.424458) % 1.-.5)*1.2)),
-                   max(-1., min(1., roll + ((n*.618033) % 1.-.5)*1.8)))
-    elif skill == "wall_pinch":
+    if skill == "wall_pinch":
         # Any qualifying wall squeeze can seed the local refinement.
         yield from _retimed(frame, bank)
 
@@ -148,7 +143,7 @@ def _retimed(frame, bank):
     # onset. Keep each trial centered on a verified release.
     neighbors = np.argsort(np.sum((bank[:, :8]-_design(frame))**2, axis=1))[:35]
     for n in range(384):
-        k, turn, brake, delay, pitch, roll = bank[neighbors[n % len(neighbors)], 8:]
+        k, turn, brake, delay, pitch, roll = bank[neighbors[n % len(neighbors)], 8:14]
         yield (k if n % 5 == 0 else 2 + n % 2,
                max(.70, min(1., turn + ((n*.29311) % 1.-.5)*.46)),
                max(.01, min(1., brake + ((n*.754877) % 1.-.5)*1.6)),
@@ -171,12 +166,7 @@ def plan_pinches(actor, states):
             if not (x[family] and x[task]) or x[8] or x[35] or x[36]:
                 continue
             frame = _frame(x)
-            # A Kuxir needs an actual goal. Refine the closest shot before
-            # trying a different edge and favor goals by 4.8 s to give
-            # recovering defenders less time to intercept.
-            path = aim(skill, frame, _candidates(frame, bank, skill),
-                       goal_ticks=KUXIR_TARGET if skill == "kuxir" else 90,
-                       alternatives=_retimed(frame, bank) if skill == "kuxir" else None)
+            path = aim(skill, frame, _candidates(frame, bank, skill))
             if path:
                 plans[index] = family, task, _trim(skill, frame, path)
     if not plans:

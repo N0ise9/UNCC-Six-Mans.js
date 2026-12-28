@@ -84,6 +84,7 @@ COURSE_REVISIONS = {"speed": ("speedCourse", SPEED_COURSE), "pathing": ("pathing
                     "hook_shot": ("hookShotCourse", 2), "defense": ("defenseCourse", 2),
                     "save": ("saveCourse", 2), "low_boost_save": ("lowBoostSaveCourse", 2),
                     **{name: ("approachCourse", 2) for name in (*PRESSURE, *FLIGHTS, *PINCHES)},
+                    "kuxir": ("approachCourse", 3),
                     "pass_play": ("approachCourse", 3),
                     "joint_pass": ("coordinatedCourse", 2),
                     "fake_challenge": ("approachCourse", 3),
@@ -649,6 +650,8 @@ def _clips(batch, trials, recordings, practice):
                                             size=size, passed=passed, success=row["success"], error=row["error"],
                                             radius=practice.radius, failed=failed, frames=data)
     for rank, i, clip in selected.values():
+        if clip["skill"] in PINCHES and recordings[i].pinch is not None:
+            clip["pinch"] = recordings[i].pinch
         if recordings[i].shot is not None:
             clip["shot"] = recordings[i].shot
         if recordings[i].air_bump is not None:
@@ -667,7 +670,8 @@ def _simulate(actor, batch, practice, *, diagnose=False):
     decisions = Decisions(actor, starts)
     # Exclude even the retired random exam starts occasionally reused for practice.
     if capture:
-        recordings = {i: academy_replay.Recording(size) for i, (_, size, case, _) in enumerate(starts)
+        recordings = {i: academy_replay.Recording(size, pinch=key if key in PINCHES else None)
+                      for i, (key, size, case, _) in enumerate(starts)
                       if case >> CASE_BITS == capture[0]}
         trials = episodes_batch(starts, decisions, recordings=recordings)
     else:
@@ -950,11 +954,11 @@ class Mechanics:
                         aim.examples[1].zero_()
                         aim.entries[1].zero_()
                         aim.recent[1].fill_(-1)
-                    if self.key in ("pacing", "pass_play", "joint_pass") or self.key in SHOOTING:
+                    if self.key in ("pacing", "pass_play", "joint_pass", "kuxir") or self.key in SHOOTING:
                         # Earlier passes, holds and shots may lack outcome evidence.
                         # Keep weights and certificates. Re-earn this level,
                         # then retest earlier levels under the current rules.
-                        field = {"pacing": "priorHoldSuccesses", "pass_play": "priorPassSuccesses",
+                        field = {"kuxir": "priorPinchSuccesses", "pacing": "priorHoldSuccesses", "pass_play": "priorPassSuccesses",
                                  "joint_pass": "priorCoordinatedSuccesses",
                                  "direction": "priorDirectionSuccesses",
                                  "placement": "priorPlacementSuccesses"}.get(self.key, "priorShotSuccesses")

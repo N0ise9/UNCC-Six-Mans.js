@@ -108,30 +108,48 @@ class PinchTests(TestCase):
         for key, v in player.pinch.state_dict().items():
             self.assertTrue(torch.equal(v, initial[key]))
 
-    def test_retimed_kuxir_variants_produce_direct_goals_from_new_angles(self):
-        from academy_pinch import aim
-        from academy_pinch_aim import _candidates, _retimed, _sample
-        source = next(iter(starts("kuxir", 7, 2026122526, 54)))[1]
-        demo = Instruction(7, 2., 3, True).demonstrate(source)
-        self.assertTrue(demo["success"])
-        self.assertLessEqual(demo["error"], 2.)
-        # Isolate the new candidate search using a single demonstrated
-        # profile. The production policy still needs its full sample quota.
-        bank = np.asarray([_sample("kuxir", demo)])
+    def test_kuxir_needs_a_real_dodge_and_a_powered_goal_on_both_walls(self):
+        from neural_specials import KUXIR_LAUNCH, KUXIR_FINISH
+        guide = Instruction(7, 2., 3)
         fields = [a for _, a in starts("kuxir", 7, 2026122600, 54)]
-        with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
-            for i in (23, 46, 50):
-                args = fields[i]
-                frame = _start(*args)[0].neural_frame(0)
-                self.assertIsNone(aim("kuxir", frame, _candidates(frame, bank)))
-                path = aim("kuxir", frame, _candidates(frame, bank, "kuxir"),
-                           alternatives=_retimed(frame, bank))
-                self.assertTrue(path)
-                commands = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, 0., c.boost, 0.] for c in path)
-                neutral = [1., 1., 1., 1., 1., 0., 0., 0.]
-                result = episode(*args, lambda x: np.array([next(commands, neutral)]))
-                self.assertTrue(result["success"])
-                self.assertLessEqual(result["error"], 2.)
+        walls = set()
+        for i in (23, 46, 50, 0, 1, 2):
+            case = fields[i]
+            with self.subTest(i=i):
+                row = guide.demonstrate(case)
+                self.assertTrue(row["success"])
+                self.assertLessEqual(row["error"], 2.)
+                x = row["states"]
+                walls.add(np.sign(x[0, 19]))
+                hit = np.flatnonzero(x[:, 8])[0]
+                jumps = np.flatnonzero(row["actions"][:, 5])
+                self.assertEqual(len(jumps), 1)
+                self.assertTrue(1 <= hit - jumps[0] <= 4)
+                self.assertGreaterEqual(np.linalg.norm(x[hit, 12:14])*216., KUXIR_LAUNCH)
+                # Replay the controls with just the dodge removed.
+                actions = row["actions"].copy()
+                actions[:, 5] = 0.
+                stream = iter(actions)
+                idle = np.array([1., 1., 1., 1., 1., 0., 0., 0.])
+                self.assertFalse(episode(*case, lambda _: next(stream, idle)[None])["success"])
+                # The last observation precedes the goal. Measure speed
+                # on the actual scoring step, including a shortened step.
+                from academy_replay import Recording
+                rec = Recording(case[1])
+                frames = []
+                add = rec.add
+
+                def track(poses, cmd):
+                    frames.append(poses[0])
+                    add(poses, cmd)
+
+                stream = iter(row["actions"])
+                with patch.object(rec, "add", side_effect=track):
+                    replay, = episodes_batch([case], lambda *_: [next(stream)], recordings={0: rec})
+                self.assertTrue(replay["success"])
+                self.assertGreater(frames[-1].scores[0], frames[0].scores[0])
+                self.assertGreaterEqual(np.linalg.norm(frames[-1].velocity[:2])*.036, KUXIR_FINISH)
+        self.assertEqual(walls, {-1., 1.})
 
     def test_kuxir_instructor_can_retime_both_turn_and_contact_for_direct_goals(self):
         fields = [a for _, a in starts("kuxir", 7, 2026122680, 9)]
@@ -142,8 +160,6 @@ class PinchTests(TestCase):
                 self.assertLessEqual(demo["error"], 2.)
 
     def test_instructor_beats_recovering_defenders_on_long_kuxir_feeds(self):
-        # These unopposed previews scored within six seconds, but the
-        # recovering cars intercepted all three attempts on the real field.
         fields = [a for _, a in starts("kuxir", 1, 2027010101, 9)]
         guide = Instruction(1, 2., 3)
         for index in (0, 6, 8):
@@ -152,27 +168,24 @@ class PinchTests(TestCase):
                 self.assertTrue(demo["success"])
                 self.assertLessEqual(demo["error"], 2.)
 
-    def test_faster_kuxir_keeps_precision_and_still_scores_with_cars_on_the_field(self):
-        from academy_pinch import aim
-        from academy_pinch_aim import _candidates, _retimed, _sample
-        source = next(iter(starts("kuxir", 7, 824652, 99)))[1]
+    def test_kuxir_transfer_requires_the_shot_to_stay_fast(self):
+        from neural_specials import pace
+        self.assertEqual(pace((0., 2500., 5000.)), 90.)
         guide = Instruction(7, 2., 3)
-        bank = np.asarray([_sample("kuxir", guide.demonstrate(source))])
-        args = list(starts("kuxir", 7, 824917, 36))[1][1]
-        frame = _start(*args)[0].neural_frame(0)
-
-        def play(ticks):
-            path = aim("kuxir", frame, _candidates(frame, bank, "kuxir"), goal_ticks=ticks,
-                       alternatives=_retimed(frame, bank))
-            self.assertTrue(path)
-            inputs = iter([1., 1., 1+c.pitch, 1+c.yaw, 1+c.roll, 0., c.boost, 0.] for c in path)
-            return episode(*args, lambda _: np.array([next(inputs, [1., 1., 1., 1., 1., 0., 0., 0.])]))
-
-        with patch("academy_pinch.demonstrate", side_effect=AssertionError("Used instructor")):
-            original, fast = play(90), play(72)
-        self.assertTrue(fast["success"])
-        self.assertLessEqual(fast["error"], 2.)
-        self.assertLess(fast["seconds"], original["seconds"])
+        demos = [guide.demonstrate(a) for _, a in starts("kuxir", 7, 824652, 36)]
+        player = untrained()
+        player.pinch.fit("kuxir", demos, curriculum("kuxir"), dict(level=7, practiceRadius=2.))
+        self.assertGreaterEqual(int(player.pinch.examples[-1]), 24)
+        self.assertTrue(player.pinch.profiles[-1, :, 15].any())
+        args = [a for _, a in starts("kuxir", 7, 824917, 9)]
+        with patch("academy_kuxir.proposals", side_effect=AssertionError("Used instructor")):
+            rows = episodes_batch(args, Decisions(player, args))
+            self.assertTrue(all(r["success"] and r["error"] <= 2. for r in rows))
+            for threshold in ("KUXIR_LAUNCH", "KUXIR_FINISH"):
+                # Same replay, with just the respective speed gate out of reach.
+                stream = iter(rows[1]["actions"])
+                with patch("neural_specials."+threshold, 217.):
+                    self.assertFalse(episode(*args[1], lambda _: next(stream)[None])["success"])
 
     def test_ground_pinch_corrects_a_wide_learned_line_in_the_real_arena(self):
         from dataclasses import replace

@@ -9,9 +9,12 @@ from academy_feedback import requirements
 class Recording:
     """One existing 15 Hz simulation, up to nine seconds plus the initial pose."""
 
-    def __init__(self, size):
+    def __init__(self, size, *, pinch=None):
         self.data = np.empty((136, 3 + 2*size*10 + 8), dtype=np.float32)
         self.count = 0
+        self.pinch = dict(speeds=[]) if pinch else None
+        if pinch == "kuxir":
+            self.pinch.update(horizontal=True, scored=False)
         self.shot = None
         self.air_bump = None
         self.pass_failure = ""
@@ -53,6 +56,17 @@ class Recording:
 
     def add(self, frames, command):
         if self.count < len(self.data):
+            if self.pinch is not None:
+                # Use the same post-step ball velocity as the drill.
+                # Differencing positions would average across the collision.
+                f = frames[0]
+                velocity = f.velocity
+                if self.pinch.get("horizontal"):
+                    # Height cannot help a Kuxir hit meet either speed gate.
+                    velocity = velocity[:2]
+                    self.pinch["scored"] = bool(f.scores[f.me.team])
+                self.pinch["speeds"].append(hypot(*velocity))
+                self.pinch["seconds"] = f.time
             row = list(frames[0].ball)
             for frame in frames:
                 car = frame.me
