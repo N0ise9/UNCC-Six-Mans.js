@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { lanCommands, listenForTraining, parseLanRoute, playCommands } from "../../scripts/study-controls.mjs";
+import { lanCommands, listenForTraining, matchLanCommands, parseLanRoute, playCommands } from "../../scripts/study-controls.mjs";
 
 const bot = "b-4be0aa2c1bbc0061";
 const save = "/lan/save/norm-230012/" + bot;
@@ -48,6 +48,36 @@ test("LAN control uses authenticated empty POSTs and fixed Python arguments", as
     assert.equal(options.windowsHide, true);
     assert.equal(options.shell, false);
   }
+});
+
+test("Phase 2 allows spectator lineups only after Academy and rejects archived generations", async t => {
+  let current = { academy: {} };
+  const calls = [];
+  const lan = matchLanCommands(() => current, async (_, args) => {
+    calls.push(args);
+    return { stdout: JSON.stringify({ blue: bot, orange: "norm", generations: [], normAvailable: true }) };
+  });
+  const server = await listenForTraining(assert.fail, null, lan, assert.fail);
+  t.after(() => server.close());
+  const { port, token } = server.config;
+  const post = (route, credential = token) => fetch("http://127.0.0.1:" + port + route, {
+    method: "POST", headers: { Origin: "null", "X-Norm-Token": credential },
+  });
+  const choose = "/lan/save/" + bot + "/norm";
+  for (const route of ["/lan/list", choose]) assert.equal((await post(route)).status, 403);
+  current = { match: { phase: "paused" } };
+  assert.equal((await post(choose, "old")).status, 403);
+  assert.equal((await post(save)).status, 403);
+  assert.equal((await post(choose + "-123")).status, 403);
+  assert.equal((await post("/watch/status")).status, 403);
+  assert.equal(calls.length, 0);
+  assert.equal((await post("/lan/list")).status, 200);
+  assert.equal((await (await post(choose)).json()).blue, bot);
+  assert.equal((await post("/lan/save/" + bot + "/" + bot)).status, 200);
+  current = { academy: {} };
+  assert.equal((await post(choose)).status, 403);
+  assert.deepEqual(calls, [["-B", "lan_lineup.py", "list"], ["-B", "lan_lineup.py", "save", bot, "norm"],
+    ["-B", "lan_lineup.py", "save", bot, bot]]);
 });
 
 test("Phase 2 LAN play has independent authenticated controls and fixed arguments", { timeout: 5000 }, async t => {

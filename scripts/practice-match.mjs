@@ -131,6 +131,10 @@ export function matchSnapshot(row) {
     stageName: text(row.stageName), stageGoal: text(row.stageGoal, 300),
     lastEvaluation: text(row.lastEvaluation, 250), history: [], benchmarks: [],
     totals: counts(row.totals, ["games", "decisions", "fullGames", "contactExamples"]) };
+  if (count(row.memoryWorkerLimit) && row.memoryWorkerLimit > 0 && row.memoryWorkerLimit <= m.workers)
+    m.memoryWorkerLimit = row.memoryWorkerLimit;
+  if (count(row.simulationWorkerLimit) && row.simulationWorkerLimit > 0 && row.simulationWorkerLimit <= m.workers)
+    m.simulationWorkerLimit = row.simulationWorkerLimit;
   if (count(row.approvedGeneration) && row.approvedGeneration <= m.generation)
     m.approvedGeneration = row.approvedGeneration;
   if (count(row.executionBaseline) && row.executionBaseline <= m.generation)

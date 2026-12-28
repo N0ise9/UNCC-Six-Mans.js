@@ -182,6 +182,7 @@ class LanSession:
             self.requested, self.sent_at = True, now
             print(f"Adding Norm to {TEAMS[lineup.slot]} in a free slot.", flush=True)
             manager.start_match(config, wait_for_start=False, ensure_server_started=False)
+            return config
 
 
 class Change(NamedTuple):
@@ -455,13 +456,15 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
             if current != room:
                 if observer:
                     observer.stop()
+                if teams:
+                    teams.observe(None, None, False, monotonic())
                 room, session = current, LanSession() if current else None
                 guid = None
                 observer = StatsObserver(game, log.webport).start() if room else None
                 practice = SelfPlay(log, teams) if room else None
                 print("LAN map detected." if room else "Waiting for LAN.", flush=True)
-            if teams:
-                teams.heartbeat("playing" if room else "connected")
+            if teams and not room:
+                teams.heartbeat("connected")
             if session:
                 cfg_now = configuration()
                 now, packet, frame = monotonic(), manager.packet, observer.current()
@@ -475,6 +478,7 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                 if teams:
                     teams.observe(cfg_now, packet, practice.active and frame is not None
                                   and now - practice.packet_at <= .35, now)
+                    teams.heartbeat("playing")
                 if change and not (session.requested and len(change.teams) == 1
                                    and not (practice.active or practice.pending)):
                     filling = len(change.teams) > 1
@@ -500,21 +504,26 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                         elif change.teams:
                             print(f"Setting one Norm on {TEAMS[change.teams[0]]}.", flush=True)
                         else:
-                            print("Clearing Norm's slots for players.", flush=True)
+                            print("Clearing spectator bots for players.", flush=True)
                         manager.start_match(cfg, wait_for_start=False, ensure_server_started=False)
                         if teams:
                             teams.sent(cfg, filling)
                 elif not (practice.active or practice.pending or practice.shrinking or practice.awaiting_side):
                     if (same_roster(frame, packet, log.arena)
                             and (session.requested or hosting(game, log.port))):
-                        session.update(manager, packet, now, team_size=log.team_size,
-                                       host_name=log.host_name, confirm=confirm)
+                        sent = session.update(manager, packet, now, team_size=log.team_size,
+                                              host_name=log.host_name, confirm=confirm)
+                        if teams and sent is not None:
+                            # A human match replaces any previous spectator lineup.
+                            teams.sent(sent, False)
                     else:
                         session.last = session.ready_since = session.lineup = None
             sleep(0.12 if room else 0.5)
     finally:
         if observer:
             observer.stop()
+        if teams:
+            teams.observe(None, None, False, monotonic())
 
 
 def follow_lan():

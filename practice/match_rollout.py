@@ -147,7 +147,7 @@ class Seat:
 
     def clear(self):
         self.motor.reset(same_game=True)
-        self.proposal = None
+        self.proposal = self.opportunity = None
         self.previous = self.key = self.opening = None
         self.adjustment = self.destination = self.assignment = None
         self.left = 0
@@ -187,9 +187,14 @@ class Seat:
                          any((px, py) == self.destination[:2] and
                              wait > hypot(px-f.me.pos[0], py-f.me.pos[1])/2300.
                              for px, py, _, wait in f.pads)))
-        if not locked and (handoff or pad_done or self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
+        # Reopen a held travel or strike when the contact changes before
+        # the next scheduled decision. Never interrupt a committed motor.
+        opportunity = match_attack.opportunity(f, assignment) if self.preview and not locked and not danger else None
+        changed = opportunity is not None and opportunity != self.opportunity
+        if not locked and (handoff or pad_done or changed or self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
                            or f.touched or (self.previous and dist(f.velocity, self.previous.velocity) > 1250)):
             self.assignment = assignment
+            self.opportunity = opportunity
             obs, choice, interval = choices(f, context=context, previous=self.key, opening=self.opening,
                                             last=self.previous, assignment=assignment, layout=len(self.weights))
             if len(self.weights) >= 10:

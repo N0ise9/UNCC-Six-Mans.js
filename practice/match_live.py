@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from io import BytesIO
-from math import cos, sin
+from math import copysign, cos, sin
 import os
 from pathlib import Path
 import tempfile
@@ -21,7 +21,7 @@ from match_rotation import Rotation, SIGNALS
 from match_routes import ROUTE_WIDTH
 from match_touch import WIDTH as TOUCH_WIDTH
 from policy import publish_checkpoint, save_snapshot
-from simulation import brake_ticks
+from simulation import _fractional_brake, brake_ticks
 
 
 SHAPES = ((HIDDEN, BASE_WIDTH), (HIDDEN,), (HIDDEN, HIDDEN), (HIDDEN,),
@@ -91,10 +91,34 @@ def available(home):
         return None
 
 
+class TeamPlan:
+    """Coalesce per-seat packets into the same 15 Hz role decision as in practice."""
+    def __init__(self):
+        self.rotation = Rotation()
+        self.boundary = self.window = None
+        self.roles = {}
+
+    def assign(self, frame, window, roster, counts):
+        # A demolition can land between two clients in the same window.
+        # A removed leader is absent from the next car's intercept table.
+        out = tuple(sorted(c.id for c in frame.others if c.team == frame.me.team and c.demolished))
+        boundary = roster, frame.scores, frame.kickoff, out
+        if boundary != self.boundary or self.window is None or not -1 <= window-self.window <= 7:
+            self.rotation.clear()
+            self.boundary, self.window = boundary, None
+        if self.window is None or window > self.window:
+            self.roles, _ = self.rotation.observe(frame, goal_lane(frame, 1-frame.me.team), counts)
+            self.window = window
+        return self.roles.get(frame.me.id)
+
+
 class Session:
     """A single immutable player snapshot shared by all seats for one match."""
-    def __init__(self, home):
+    def __init__(self, home, writer=None):
         self.home = home
+        self.writer = writer
+        self.receipt = None
+        self.plans = (TeamPlan(), TeamPlan())
         self.generation, self.weights = load(home)
         self.lock = Lock()
         self.next_report = 0.
@@ -112,17 +136,25 @@ class Session:
             if available(self.home) is not None:
                 self.generation, self.weights = load(self.home)
             self.ended = False
+            self.plans = (TeamPlan(), TeamPlan())
             self.next_report = 0.
         self.latest = now
         clock = monotonic()
         if clock >= self.next_report:
             self.next_report = clock+3
-            try:
-                save_snapshot(self.home/"match/playing.json",
-                              dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(),
-                                   generation=self.generation))
-            except OSError:
-                pass  # The local status display must never interrupt control.
+            payload = dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(),
+                           generation=self.generation)
+            if self.writer is None:
+                self.report(payload)
+            elif self.receipt is None or self.receipt.done():
+                # A disk flush cannot hold up all six RLBot clients.
+                self.receipt = self.writer.submit(self.report, payload)
+
+    def report(self, payload):
+        try:
+            save_snapshot(self.home/"match/playing.json", payload)
+        except OSError:
+            pass  # The local status display must never interrupt control.
 
 
 class Driver:
@@ -130,7 +162,7 @@ class Driver:
     def __init__(self, session):
         from match_rollout import Seat
         self.seat = Seat(session.home, session.weights, None)
-        self.roles = Rotation()
+        self.session = session
         self.counts, self.skills = Counter(), Counter()
         self.reset()
 
@@ -138,40 +170,38 @@ class Driver:
         self.seat.clear()
         if not same_game:
             self.seat.motor.reset()
-        self.roles.clear()
-        self.next_tick = self.last_tick = None
+        self.window = self.last_tick = None
         self.touch = False
         self.remainder = 0.
         self.last = None
 
-    def step(self, f):
+    def step(self, f, roster=()):
         me = f.me
         tick = round(120*f.time)
         self.touch |= f.touched
         if self.last_tick == tick:
             return self.last
         self.last_tick = tick
-        if self.next_tick is None or tick >= self.next_tick or self.seat.was_kickoff != f.kickoff:
-            if self.next_tick is None or self.seat.was_kickoff != f.kickoff:
-                self.next_tick = tick+8
-            else:
-                self.next_tick += 8*((tick-self.next_tick)//8+1)
+        window = tick//8
+        if self.window != window or self.seat.was_kickoff != f.kickoff:
+            self.window = window
             frame = replace(f, touched=self.touch)
             self.touch = False
             assignment = None
             if any(c.team == me.team for c in frame.others):
-                roles, _ = self.roles.observe(frame, goal_lane(frame, 1-me.team), self.counts)
-                assignment = roles.get(me.id)
+                assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
             action = self.seat.drive(frame, self.counts, self.skills, assignment)
         else:
-            action = self.seat.motor.refine(replace(f, touched=self.touch))
+            frame = replace(f, touched=self.touch)
+            action = self.seat.motor.refine(frame)
 
         if me.grounded and not (action.boost or action.jump or action.handbrake):
             forward = ((me.vel[0]*cos(me.yaw)+me.vel[1]*sin(me.yaw))*cos(me.pitch)
                        + me.vel[2]*sin(me.pitch))
             ticks, self.remainder = brake_ticks(action.throttle, forward, self.remainder, window=1)
-            if not ticks:
-                action = replace(action, throttle=0.)
+            if _fractional_brake(action.throttle, forward):
+                # Same brake/coast pulses as Simulation._brake_releases.
+                action = replace(action, throttle=copysign(1., action.throttle) if ticks else 0.)
         else:
             self.remainder = 0.
         self.last = action

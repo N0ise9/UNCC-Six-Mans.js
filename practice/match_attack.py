@@ -31,7 +31,7 @@ def diagonal(frame, hit, lead):
     return 0.
 
 
-def prepare(f, obs, plan):
+def prepare(f, obs, plan, *, triples=False):
     """Filter unreachable attacks before sampling. Return the next decision interval."""
     if f.kickoff or obs.role or obs.danger or not f.me.grounded:
         return 5
@@ -39,7 +39,7 @@ def prepare(f, obs, plan):
     hit = intercepts(f)[me.id]
     x, y, z = hit.point
     race = obs.race
-    if not diagonal(f, hit, race):
+    if not triples and not diagonal(f, hit, race):
         obs.bias[INDEX["diagonal_flip"]] = -1e4
     # A shot at the unattended projection is impossible if the ball will
     # already have been played. Keep a short margin for contested touches.
@@ -54,20 +54,42 @@ def prepare(f, obs, plan):
     if (z < 180 and hit.time < 1.45 and abs(x) < 3500 and y*me.direction > -1450
             and (y-me.pos[1])*me.direction > -.10*gap and race >= -.08):
         aim = plan.target("ground")
-        if aim is not None:
+        if aim is not None and (not triples or plan.features[1] > 0):
             for key in STRIKE:
                 i = INDEX[key]
                 if obs.bias[i] < -100:
                     obs.bias[i] = 1. if key in ("ground", "power_shot") else .2
+                    plan.bias[i] = .7*max(-1., min(1., plan.features[0]+.3*plan.features[26]))
             # A threatening open shot is different from a defender
             # already sitting in the lane. Keep possession or pass then.
-            if plan.features[1] < -.55 and race > .45 and gap < 1650:
+            if not triples and plan.features[1] < -.55 and race > .45 and gap < 1650:
                 for key in STRIKE:
                     obs.bias[INDEX[key]] -= .7
                 obs.bias[INDEX["control"]] = max(2., obs.bias[INDEX["control"]])
                 if plan.target("pass_play") is not None:
                     obs.bias[INDEX["pass_play"]] = max(2., obs.bias[INDEX["pass_play"]])
     return 2 if min(hit.time, hit.time+race) < .65 else 4
+
+
+def opportunity(f, assignment):
+    """Recognize a change in a first car's reachable play between decisions."""
+    if (f.kickoff or not f.me.grounded or f.me.pos[2] > 55 or f.me.demolished
+            or assignment is not None and assignment.rank):
+        return None
+    hits = intercepts(f)
+    hit = hits[f.me.id]
+    if hit.time > 1.45:
+        return None
+    rival = min((h.time for h in hits.values() if h.car.team != f.me.team), default=HORIZON)
+    lead = rival-hit.time
+    if lead < -.24 and hit.time > .32:
+        return "beaten"
+    x, y, z = hit.point
+    if 295 < z < 1500 and hit.time < 1.15 and f.me.boost > 14:
+        return "lift"
+    if z < 180 and lead >= -.08 and y*f.me.direction > -1450 and abs(x) < 3500:
+        return "low"
+    return None
 
 
 def _block(f, rival):

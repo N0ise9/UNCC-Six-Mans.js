@@ -1,16 +1,19 @@
 """Local RLBot packet and policy boundaries without starting Rocket League."""
+from collections import Counter
+from dataclasses import replace
 import json
+import os
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from rlbot import config, flat
 
-from arena import Controls
-from bot import AGENT_ID, MatchBot, Phase
+from arena import Car, Controls, Frame
+from bot import AGENT_ID, MatchBot, Phase, main
 from match_live import FILE, SHAPES, Session, available, load, publish
 from test_bot import packet
 
@@ -89,11 +92,75 @@ class MatchPlayer(TestCase):
             self.assertEqual([call.args[0].touched for call in drive.call_args_list], [False, True, False])
             self.assertEqual(self.motor.refine.call_count, 14)
 
+    def test_first_man_is_shared_even_when_clients_receive_different_ticks(self):
+        me = Car(0, 0, (0, -425, 17), (0, 930, 0), math.pi/2, 40.)
+        mate = Car(1, 0, (485, 0, 17), (-1280, 0, 0), math.pi, 40.)
+        f = Frame(1., me, (mate,), (0, 0, 93), (0, 0, 0))
+        later = replace(f, time=1.05, me=replace(mate, pos=(385, 0, 17)), others=(me,))
+        plan, counts = self.session.plans[0], Counter()
+        a = plan.assign(f, 15, (2, 3), counts)
+        b = plan.assign(later, 15, (2, 3), counts)
+        self.assertEqual({a.rank, b.rank}, {0, 1})
+        self.assertEqual(a.leader, b.leader)
+        self.assertEqual(counts["rotationSamples"], 1)
+        plan.assign(later, 15, (2, 4), counts)
+        plan.assign(later, 16, (2, 4), counts)
+        self.assertEqual(counts["rotationSamples"], 3)
+        surviving = replace(later, others=(replace(me, demolished=True),))
+        self.assertEqual(plan.assign(surviving, 16, (2, 4), counts).leader, mate.id)
+        self.assertEqual(counts["rotationSamples"], 4)
+        self.assertIsNone(plan.assign(replace(f, kickoff=True), 16, (2, 4), counts))
+
+    def test_status_writes_do_not_block_control_or_create_a_backlog(self):
+        writer = self.session.writer = Mock()
+        writer.submit.return_value.done.return_value = False
+        with patch("match_live.monotonic", side_effect=(1., 5., 9.)):
+            self.session.observe(1.)
+            self.session.observe(5.)
+            self.assertEqual(writer.submit.call_count, 1)
+            writer.submit.return_value.done.return_value = True
+            self.session.observe(9.)
+        self.assertEqual(writer.submit.call_count, 2)
+        self.assertEqual(writer.submit.call_args.args[1]["generation"], 8123)
+
+    def test_all_phase_two_cars_share_session_and_local_forecasts(self):
+        env = dict(NORM_CARS="6", RLBOT_SERVER_IP="127.0.0.1", RLBOT_SERVER_PORT="23234",
+                   RLBOT_AGENT_ID=AGENT_ID)
+        with patch.dict(os.environ, env), patch("bot.driving_lock"), patch("match_live.enabled", return_value=True), \
+                patch("match_live.Session", return_value=self.session), patch.object(MatchBot, "run", autospec=True) as run:
+            main()
+        self.assertEqual(run.call_count, 6)
+        for call in run.call_args_list:
+            self.assertIs(call.args[0].session, self.session)
+            self.assertFalse(call.kwargs["wants_ball_predictions"])
+
+    def test_new_opportunity_reopens_a_held_decision_once_but_never_cancels_a_motor(self):
+        from test_match_opportunities import incoming
+        client = self.create()
+        seat = client.driver.seat
+        self.motor.leap = self.motor.sequence = None
+        self.motor.observe.return_value = None
+        self.motor.act.return_value = Controls()
+        f = incoming(1, 1)
+        high = replace(f, time=1.+1/15, ball=(0, 1800, 850), velocity=(0, 0, 0))
+        counts, skills = Counter(), Counter()
+        seat.drive(f, counts, skills)
+        self.assertGreater(seat.left, 1)
+        seat.drive(high, counts, skills)
+        self.assertEqual(seat.opportunity, "lift")
+        self.assertEqual(counts["decisions"], 2)
+        seat.drive(replace(high, time=1.+2/15), counts, skills)
+        self.assertEqual(counts["decisions"], 2)
+        self.motor.sequence = Mock()
+        self.motor.sequence.active.return_value = True
+        seat.drive(replace(f, time=1.+3/15), counts, skills)
+        self.assertEqual(counts["decisions"], 2)
+
     def test_independent_fractional_braking(self):
         client = self.create()
         self.motor.refine.return_value = Controls(-.25)
         with patch.object(client.driver.seat, "drive", return_value=Controls(-.25)):
             physics = flat.Physics(velocity=flat.Vector3(600, 0, 0))
             pedals = [client.get_output(packet(1+i/120, physics=physics)).throttle for i in range(8)]
-            self.assertEqual(pedals.count(-.25), 2)
+            self.assertEqual(pedals.count(-1.), 2)
             self.assertEqual(pedals.count(0.), 6)

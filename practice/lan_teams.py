@@ -5,11 +5,10 @@ import json
 import os
 import time
 
-import psutil
 from rlbot import config, flat
 
 from lan_lineup import (DEFAULT, HOME, ROOT, SIDES, LineupError, catalog, generation,
-                        resolve, selection)
+                        playing_generation, resolve, selection)
 from match_live import available, enabled
 from neural_live import ready as legacy_ready
 from policy import save_snapshot
@@ -21,20 +20,6 @@ def ready(home, teams, self_play=False):
         return legacy_ready(home / "neural", teams, self_play)
     return (set(teams) == {0, 1} and all(teams.count(side) <= 3 for side in (0, 1))
             and available(home) is not None)
-
-
-def _playing_generation(folder, now):
-    """Only accept a fresh report from a running driver."""
-    try:
-        data = json.loads((folder / "playing.json").read_bytes())
-        pid, gen = data["pid"], data["generation"]
-        age = (now - datetime.fromisoformat(data["updatedAt"])).total_seconds()
-        if (type(data["version"]) is int and data["version"] == 1 and type(pid) is int and pid > 0
-                and type(gen) is int and gen >= 0 and 0 <= age < 10 and psutil.pid_exists(pid)):
-            return gen
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, psutil.Error):
-        pass
-    return None
 
 
 def seats(teams, choices=DEFAULT, bots=None):
@@ -92,20 +77,23 @@ class Teams:
         self.home = home
         self.match = enabled(home)
         self.last_phase, self.refresh = None, 0
-        self.path = home / "lan-active.json"
+        self.path = (home / "match" if self.match else home) / "lan-active.json"
+        self.sent_at = 0
         self.last = self.next_try = 0
         self.labels = self.choices = self.warning = None
         self.managed = []
         self.active = None
         self.ids = None
-        if self.match:
-            # Never claim a pack roster dispatched by the previous controller.
-            return
         try:
             data = json.loads(self.path.read_bytes())
+            if not isinstance(data, dict) or (self.match and not data.get("ids")):
+                # A previous watcher must have confirmed the exact player IDs.
+                return
             self.managed = data["managed"]
             self.ids = data["ids"]
-            self.labels = data.get("active")
+            self.labels = data.get("labels") or data.get("active")
+            self.choices = tuple(data["choices"]) if data.get("choices") else None
+            self.sent_at = data.get("sent", 0)
         except (OSError, KeyError, ValueError, TypeError):
             pass
 
@@ -118,8 +106,15 @@ class Teams:
         self.last_phase, self.refresh = phase, tick + 3
         folder = self.home / "match"
         now = datetime.now(timezone.utc)
-        # An active LAN room alone does not mean a car is driving.
-        generation = _playing_generation(folder, now) if phase == "playing" else None
+        generation = None
+        if phase == "playing":
+            if self.managed and self.choices and "norm" not in self.choices:
+                # A pack-only roster has no local Norm driver. Require the
+                # matching live cars, and ignore any previous driver's report.
+                if self.active:
+                    generation = 0
+            else:
+                generation = playing_generation(folder, now, self.sent_at)
         if generation is None:
             if phase == "playing":
                 phase = "connected"
@@ -141,18 +136,19 @@ class Teams:
         self.next_try = now + 2
         size = len(teams) // 2
         try:
-            if self.match:
-                if not enabled(self.home) or not ready(self.home, teams, self_play=True):
-                    return
-                # Old lineup choices can reference retired generations or unrelated agents.
-                return seats(teams)
+            if self.match != enabled(self.home):
+                return
+            if size not in (1, 2, 3) or any(teams.count(t) != size for t in (0, 1)) or len(teams) != 2*size:
+                raise LineupError("Spectator teams must have one, two or three cars on each side.")
             choices = self.choices = selection(self.home)
             bots = catalog(self.home) if any(k.startswith("b-") for k in choices) else {}
             models = {}
-            for code in choices:
+            for code in dict.fromkeys(choices):
                 if code == "norm" and not ready(self.home, teams, self_play=True):
                     raise LineupError("No compatible Neural Norm model is ready for this match.")
                 if gen := generation(code):
+                    if self.match:
+                        raise LineupError("Choose the latest Phase 2 Norm or a local bot.")
                     import lan_models
                     if not lan_models.ready(self.home / "neural", gen, size):
                         raise LineupError(f"Gen {gen:,} is unavailable for {size}v{size}.")
@@ -172,41 +168,42 @@ class Teams:
             self.publish(now)
 
     def unchanged(self):
-        if self.match:
-            return enabled(self.home) and available(self.home) is not None
         try:
-            return self.choices == selection(self.home)
+            return (self.match == enabled(self.home) and self.choices == selection(self.home)
+                    and (not self.match or "norm" not in self.choices or available(self.home) is not None))
         except LineupError:
             return False
 
     def sent(self, cfg, filling):
         self.active = self.ids = None
         self.managed = signature(cfg) if filling else []
+        self.sent_at = time.time()
+        self.refresh = 0
         self.warning = None
         self.publish(time.monotonic(), force=True)
 
     def observe(self, cfg, packet, active, now):
-        if not active or not self.owns(cfg):
+        expected = sorted([p.team, p.player_id] for p in cfg.player_configurations) if active and self.owns(cfg) else []
+        if (not expected or not packet or any(not p.is_bot for p in packet.players)
+                or sorted([p.team, p.player_id] for p in packet.players) != expected):
             if self.active:
                 self.active = None
+                self.refresh = 0
                 self.publish(now, force=True)
-            return
-        expected = sorted([p.team, p.player_id] for p in cfg.player_configurations)
-        if (not packet or any(not p.is_bot for p in packet.players)
-                or sorted([p.team, p.player_id] for p in packet.players) != expected):
             return
         self.ids = expected
         changed = self.active != self.labels
         self.active = self.labels
+        if changed:
+            self.refresh = 0
         self.publish(now, force=changed)
 
     def publish(self, now, force=False):
-        if self.match:
-            return
         if force or now >= self.last + 4:
             self.last = now
             try:
                 save_snapshot(self.path, dict(time=time.time(), pid=os.getpid(), managed=self.managed,
-                              ids=self.ids, active=self.active, warning=self.warning, choices=self.choices))
+                              ids=self.ids, active=self.active, warning=self.warning, choices=self.choices,
+                              labels=self.labels, sent=self.sent_at))
             except OSError:
                 pass  # Display status must never block releasing seats for a player.

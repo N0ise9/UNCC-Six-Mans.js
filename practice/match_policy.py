@@ -188,7 +188,11 @@ def read(f, previous=None, opening=None, last=None, *, context=None, assignment=
         if own_half and (by*d < -3200 or vy*d < -600):
             offer(2., "corner_clear" if abs(bx)>1950 else "save")
         if high and me.boost > 14 and race > -.35:
-            offer(2.9, "fast_aerial" if point[2] > 600 else "aerial")
+            # A high contact can still be a normal aerial. Keep both
+            # takeoffs learnable across the overlap, including replay shots.
+            offer(2.9, "aerial")
+            if point[2] > 480:
+                offer(2.9 if point[2] > 600 else 1.6, "fast_aerial")
             if by*d > 2300:
                 offer(.8, "air_roll_shot")
         if me.boost < 28 and not close and race > .2:

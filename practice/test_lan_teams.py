@@ -25,9 +25,120 @@ class PhaseTwoTeamsTests(TestCase):
             folder.mkdir()
             (folder / "enabled").touch()
         self.available = self.enterContext(patch("lan_teams.available", return_value=123))
+        self.enterContext(patch("lan_lineup.match_available", self.available))
         self.enterContext(patch("lan_teams.legacy_ready", side_effect=AssertionError))
-        self.enterContext(patch("lan_teams.selection", side_effect=AssertionError))
+        (self.home / "lan-teams.json").write_text('{"blue":"norm-99","orange":"norm-22"}')
+        self.pack = self.home / "fixtures"
+        for name, tags in (("Example", '"teamplay","1v1"'), ("Duel", '"1v1"'), ("Trio", '"3v3"')):
+            bot = self.pack / name
+            bot.mkdir(parents=True)
+            (bot / "runner.exe").touch()
+            (bot / "bot.toml").write_text(
+                f'[settings]\nname="{name}"\nagent_id="test/{name}"\nrun_command="runner.exe"\n'
+                f'[details]\ntags=[{tags}]\n')
+        bots = catalog(self.home, self.pack)
+        self.codes = {b.name: code for code, b in bots.items()}
+        self.enterContext(patch("lan_teams.catalog", return_value=bots))
         self.teams = Teams(self.home)
+
+    def request(self, *values):
+        def no_archive(_):
+            self.fail("Phase 2 must not read or pin legacy models")
+        return dashboard(values or None, home=self.home, pack=self.pack, archive=no_archive, host=True)
+
+    def test_settings_and_legacy_pins_stay_separate_and_sizes_are_enforced(self):
+        initial = self.request()
+        self.assertEqual((initial["blue"], initial["orange"]), ("norm", "norm"))
+        self.assertTrue(initial["normAvailable"])
+        self.assertEqual(initial["generations"], [])
+        duel, trio = self.codes["Duel"], self.codes["Trio"]
+        self.request("norm", duel)
+        for choices in (("norm-99", "norm"), (duel, trio), ("norm", "b-0000000000000000")):
+            with self.assertRaises(LineupError):
+                self.request(*choices)
+        self.assertEqual(selection(self.home), ("norm", duel))
+        self.assertEqual(json.loads((self.home / "lan-teams.json").read_bytes())["blue"], "norm-99")
+        self.assertIsNone(self.teams.prepare((0, 1) * 2, 100))
+        self.assertIn("2v2", self.request()["warning"])
+        self.assertIsNotNone(self.teams.prepare((1, 0), 103))
+        self.request(duel, "norm")
+        self.assertFalse(self.teams.unchanged())
+        (self.folder / "lan-teams.json").write_text('{"blue":"norm-99","orange":"norm"}')
+        self.assertIsNone(self.teams.prepare((0, 1), 106))
+        self.assertIn("warning", self.request())
+
+    def dispatch(self, pairing, size=3):
+        self.request(*pairing)
+        teams = Teams(self.home)
+        sides = (1, 0) * size
+        players = teams.prepare(sides, 100)
+        self.assertIsNotNone(players)
+        self.assertTrue(teams.unchanged())
+        cfg = lan_match(sides, players=players)
+        teams.sent(cfg, True)
+        cfg = flat.MatchConfiguration.unpack(cfg.pack())
+        for i, p in enumerate(cfg.player_configurations):
+            p.player_id = i + 1
+        packet = flat.GamePacket(
+            players=[flat.PlayerInfo(player_id=p.player_id, team=p.team, name=p.variety.name, is_bot=True)
+                     for p in cfg.player_configurations],
+            match_info=flat.MatchInfo(match_phase=flat.MatchPhase.Active))
+        return teams, cfg, packet
+
+    def report_driver(self):
+        (self.folder / "playing.json").write_text(json.dumps(
+            dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(), generation=77)))
+
+    def test_external_bots_can_fill_either_or_both_sides_without_norm(self):
+        self.available.return_value = None
+        pack, stock = self.codes["Example"], self.codes["All-Star (built-in)"]
+        for pairing in ((pack, stock), (stock, pack), (pack, pack), (stock, stock)):
+            teams, cfg, packet = self.dispatch(pairing)
+            self.report_driver()  # Even a recent unrelated driver must be ignored.
+            teams.heartbeat("playing")
+            self.assertEqual(json.loads((self.folder / "play-status.json").read_bytes())["phase"], "connected")
+            self.assertIsNone(self.request()["active"])
+            teams.observe(cfg, packet, True, 101)
+            teams.heartbeat("playing")
+            status = json.loads((self.folder / "play-status.json").read_bytes())
+            self.assertEqual((status["phase"], status["generation"]), ("playing", 0))
+            state = self.request()
+            self.assertFalse(state["normAvailable"])
+            labels = [self.codes[state["active"][side]] for side in ("blue", "orange")]
+            self.assertEqual(tuple(labels), pairing)
+            self.assertEqual(state["active"]["size"], 3)
+            for p in cfg.player_configurations:
+                self.assertEqual(isinstance(p.variety, flat.PsyonixBot), pairing[p.team] == stock)
+            teams.observe(cfg, None, False, 102)
+            self.assertIsNone(self.request()["active"])
+
+    def test_mixed_lineups_report_pinned_generation_and_relinquish_seats_to_people(self):
+        pack = self.codes["Example"]
+        for pairing in ((pack, "norm"), ("norm", pack)):
+            teams, cfg, packet = self.dispatch(pairing)
+            log = SimpleNamespace(guest_joins=0, host_name="Local", team_size=3, arena="arena_p", bots_off=True)
+            plan = SelfPlay(log, teams)
+            self.assertIsNone(plan.plan(log, frame([(p.name, p.team) for p in packet.players]), packet, cfg, 101))
+            self.assertTrue(plan.active)
+            teams.observe(cfg, packet, True, 101)
+            self.report_driver()
+            teams.heartbeat("playing")
+            active = self.request()["active"]
+            self.assertEqual([active[side] for side in ("blue", "orange")],
+                             ["Norm · Gen 77" if side == "norm" else "Example" for side in pairing])
+            self.assertTrue(Teams(self.home).owns(cfg))
+            self.request(pack, pack)
+            self.assertEqual(self.request()["active"], active)
+            with patch("exhibition.HOME", self.home):
+                joined = roster(cfg, ("Local", 0), skip=(1,))
+                current = frame([(p.name, p.team) for p in joined.players])
+                change = plan.plan(log, current, joined, cfg, 102)
+            self.assertEqual(change, Change((1,), 0))
+            norm, host = lan_match(change.teams, change.host).player_configurations
+            self.assertEqual(norm.variety.agent_id, "norm/practice")
+            self.assertIsInstance(host.variety, flat.Human)
+            teams.observe(cfg, joined, True, 102)
+            self.assertIsNone(self.request()["active"])
 
     def test_open_seats_can_be_uneven_but_must_have_two_supported_teams(self):
         for blue in range(5):

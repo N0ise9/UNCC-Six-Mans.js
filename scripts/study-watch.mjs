@@ -14,7 +14,7 @@ import { compareReplay } from "./compare-replay.mjs";
 import { practiceReader } from "./practice-summary.mjs";
 import { loadHistory } from "./study-history.mjs";
 import { readLive } from "./study-live.mjs";
-import { lanCommands, listenForTraining, playCommands, trainingCommands } from "./study-controls.mjs";
+import { lanCommands, listenForTraining, matchLanCommands, playCommands, trainingCommands } from "./study-controls.mjs";
 import { watchCommands } from "./study-drills.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
@@ -467,7 +467,7 @@ async function main() {
     if (v.watch) {
       try {
         controls = await listenForTraining(trainingCommands(folder, scan.readPractice),
-          academy ? null : watchCommands(), academy ? null : lanCommands(),
+          academy ? null : watchCommands(), academy ? matchLanCommands(scan.readPractice) : lanCommands(),
           academy ? playCommands(scan.readPractice) : null);
       } catch {
         console.warn("Training controls unavailable. The study will continue.");

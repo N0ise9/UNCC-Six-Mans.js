@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
 import play_match as play
+from lan_lineup import Opponent, key
 from start import owns_report
 
 
@@ -39,7 +40,7 @@ class Launcher(TestCase):
         self.game = Mock(create_time=lambda: 0, is_running=lambda: True)
         self.running = {"steam.exe": Mock()}
         self.enterContext(patch.object(play.watch_game, "process", side_effect=self.running.get))
-        self.enterContext(patch("builtins.print"))
+        self.printed = self.enterContext(patch("builtins.print"))
 
     def heartbeat(self, phase="waiting", pid=5412):
         (self.home/"match/play-status.json").write_text(json.dumps(
@@ -63,6 +64,45 @@ class Launcher(TestCase):
         self.launch.assert_not_called()
         self.ready.assert_not_called()
         self.assertEqual(list(self.home.rglob("*")), [self.home/"match"])
+
+    def spectator_setup(self):
+        self.available.return_value = None
+        (self.home/"academy").mkdir()
+        for folder in ("match", "academy"):
+            (self.home/folder/"enabled").touch()
+        bots = play.catalog(self.home, self.home/"empty")
+        for name, size in (("Duel", 1), ("Trio", 3)):
+            bots[key(name)] = Opponent(key(name), name, (size,))
+        self.enterContext(patch.object(play, "catalog", return_value=bots))
+        return self.home/"match/lan-teams.json"
+
+    def test_verified_external_spectator_lineup_can_run_without_a_norm_snapshot(self):
+        selection = self.spectator_setup()
+        selection.write_text(json.dumps(dict(blue=key("psy/All-Star"), orange=key("Duel"))))
+        self.offline_game()
+        with patch("sys.argv", ["play_match.py", "check"]):
+            play.main()
+        self.assertIn("Spectator lineup", self.printed.call_args.args[0])
+        self.start.start_lan.assert_not_called()
+        self.heartbeat("connected")
+        play.begin()
+        self.start.start_lan.assert_called_once_with()
+        self.launch.assert_not_called()
+        message = self.printed.call_args.args[0]
+        self.assertIn("spectate", message)
+        self.assertNotIn("join either team", message)
+        self.assertNotIn("Phase 2 G", message)
+
+    def test_missing_snapshot_never_bypasses_missing_or_incompatible_bot_requirements(self):
+        selection = self.spectator_setup()
+        for blue, orange in (("norm", key("Trio")), (key("Duel"), "norm"),
+                             (key("Duel"), key("Trio")), (key("missing"), key("Trio")),
+                             ("norm-99", key("Duel"))):
+            selection.write_text(json.dumps(dict(blue=blue, orange=orange)))
+            with self.subTest(blue=blue, orange=orange), self.assertRaises(RuntimeError):
+                play.begin()
+        self.start.start_lan.assert_not_called()
+        self.launch.assert_not_called()
 
     def test_fail_before_watcher_if_any_prerequisite_is_missing(self):
         self.start.match_enabled.return_value = False

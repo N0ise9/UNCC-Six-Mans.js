@@ -8,7 +8,7 @@ import numpy as np
 import match_attack
 from match_execution import _PAD
 from match_plans import plan
-from match_policy import INDEX, goal_lane, read
+from match_policy import BASE_WIDTH, INDEX, N, goal_lane, read
 from match_rotation import SIGNALS, Rotation
 from match_routes import options, safe_detour
 
@@ -44,6 +44,26 @@ def _attacking_options(f, obs, decision):
         offer("pass_play", .9, outlet[0]+.12*room)
 
 
+def _continue_control(f, obs, decision, previous):
+    """Keep a viable controlled touch in contention when the shot is covered."""
+    if (previous not in ("catch", "control", "ground_dribble", "bounce_dribble")
+            or obs.role or obs.danger or f.kickoff or not f.me.grounded or f.me.demolished
+            or f.ball[1]*f.me.direction < -1000 or f.ball[2] > 245 or obs.race <= .35
+            or dist(f.ball, f.me.pos) > 420 or dist(f.velocity, f.me.vel) > 650):
+        return
+    shot, carry = decision.features[:12].reshape(2, 6)
+    if not shot[5] or shot[1] >= 0 or not carry[5] or carry[1] <= 0:
+        return
+    i = INDEX[previous]
+    if obs.bias[i] > -100:
+        # Human and sparring examples have no previous skill token. In
+        # possession, fall back toward that read as coverage increases.
+        # Keep the physical history, alternatives and normal continuity prior.
+        confidence = min(1., -2.*shot[1], 5.*carry[1], (obs.race-.35)*3.)
+        obs.state[BASE_WIDTH-N+i] *= 1.-confidence
+        obs.bias[i] += .75*confidence
+
+
 def choices(frame, *, context=None, previous=None, opening=None, last=None,
             assignment=None, layout=14):
     obs = read(frame, previous, opening, last, context=context, assignment=assignment)
@@ -56,8 +76,13 @@ def choices(frame, *, context=None, previous=None, opening=None, last=None,
     if layout >= 11:
         if match_attack.initiative(frame):
             interval = match_attack.prepare(frame, obs, decision)
+        elif layout >= 14:
+            # Triples retain their conservative approach. Evaluate the
+            # projected contact here too, including a cross still in the air.
+            match_attack.prepare(frame, obs, decision, triples=True)
         if layout >= 14:
             _attacking_options(frame, obs, decision)
+            _continue_control(frame, obs, decision, previous)
         parts.append(decision.features)
     if layout >= 12:
         parts.append(options(frame, obs, decision, assignment))

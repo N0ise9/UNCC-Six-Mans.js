@@ -181,7 +181,7 @@ class MatchBot(Bot):
             self.stamp = stamp
         f = observation(self, packet, scores, touched)
         self.previous, self.roster = f, roster
-        return output(self.driver.step(f))
+        return output(self.driver.step(f, roster))
 
 
 class NormBot(Bot):
@@ -344,11 +344,12 @@ def main():
     if len(requested) != 1 or requested not in "123456":
         raise SystemExit("NORM_CARS must be between 1 and 6.")
     count = int(requested)
-    with driving_lock():
+    with driving_lock(), ThreadPoolExecutor(max_workers=1, thread_name_prefix="Status") as writer:
         from policy import HOME
         from match_live import Session, enabled
-        if enabled(HOME):
-            session = Session(HOME)
+        phase_two = enabled(HOME)
+        if phase_two:
+            session = Session(HOME, writer)
             fleet = None
             bots = [MatchBot(AGENT_ID, session) for _ in range(count)]
         else:
@@ -357,12 +358,14 @@ def main():
         try:
             # RLBot assigns each connection its own index, team and player ID.
             # Never infer those assignments from the thread order.
+            # Phase 2 shares one cached field forecast, exactly as in the
+            # simulator. Avoid decoding a 720-slice stream for every seat.
             if count == 1:
-                bots[0].run(wants_match_communications=False, wants_ball_predictions=True)
+                bots[0].run(wants_match_communications=False, wants_ball_predictions=not phase_two)
             else:
                 with ThreadPoolExecutor(max_workers=count, thread_name_prefix="Norm") as pool:
                     futures = [pool.submit(bot.run, wants_match_communications=False,
-                                           wants_ball_predictions=True) for bot in bots]
+                                           wants_ball_predictions=not phase_two) for bot in bots]
                     for future in futures:
                         future.result()
         finally:

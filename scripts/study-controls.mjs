@@ -67,8 +67,18 @@ export function lanCommands(run = promisify(execFile)) {
   };
 }
 
+// The same dashboard may stay open while the Academy finishes. Check the
+// active phase for each authenticated request before consulting the catalog.
+export function matchLanCommands(status, run) {
+  const teams = lanCommands(run);
+  return args => {
+    if (!status()?.match || args.some(id => id.startsWith("norm-"))) return null;
+    return teams(args);
+  };
+}
+
 // Phase 2 uses its own watcher. Starting or stopping it must never write a
-// trainer pause marker, switch models or invoke the legacy LAN catalog.
+// trainer pause marker or switch models.
 export function playCommands(status, run = promisify(execFile)) {
   return async action => {
     if (!["start", "stop"].includes(action) || (action === "start" && !status()?.match))
@@ -110,6 +120,7 @@ export async function listenForTraining(command, watch = null, lan = null, play 
     try {
       const result = playing ? await play(req.url.slice("/play/".length)) :
         lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
+      if (lineup && result === null) return end(403);
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
     } catch {
       end(503);

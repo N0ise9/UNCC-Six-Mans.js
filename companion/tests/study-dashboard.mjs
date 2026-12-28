@@ -1657,6 +1657,60 @@ async function verify(firstVisit, skills) {
     check(!choices.textContent.includes("First touches"), "Stale first touches survived refresh");
     check(!visible("matchPressure") && !pressure.textContent, "Stale pressure practice survived refresh");
     await playControls();
+    await spectatorTeams();
+  }
+  async function spectatorTeams() {
+    const teams = byId("matchTeams"), scan = byId("lanScan"), save = byId("lanSave");
+    const blue = byId("lanBlueBot"), orange = byId("lanOrangeBot");
+    const nexto = "b-1111111111111111", other = "b-2222222222222222", solo = "b-3333333333333333";
+    const replies = { blue: "norm", orange: "norm", host: false, normAvailable: true, active: null,
+      bots: [{ id: nexto, name: "Nexto", sizes: [1, 2, 3] }, { id: other, name: "Doubles bot", sizes: [2] },
+        { id: solo, name: "Solo bot", sizes: [1] }], generations: [{ generation: 123, sizes: [2] }] };
+    const calls = [];
+    window.fetch = async (url, options) => {
+      const route = new URL(url).pathname;
+      calls.push(route);
+      if (route.startsWith("/lan/save/")) [, , , replies.blue, replies.orange] = route.split("/");
+      return { ok: true, json: () => structuredClone(replies) };
+    };
+    check(!teams.open && !visible("lan") && visible("matchPlayStart"), "Spectator controls displaced play");
+    teams.querySelector("summary").click();
+    await until(() => visible("lan") && !blue.disabled, "Missing embedded team picker");
+    check(calls.join() === "/lan/list" && !visible("studyTabs") && !visible("watch") && !visible("lanBlueModel") &&
+      byId("lanOrangeModel").options.length === 1 && blue.value === "norm" && orange.value === "norm" &&
+      byId("lanBlueInfo").textContent.includes("latest saved Phase 2") && byId("lanHost").textContent.includes("Play Rocket League"),
+      "Legacy models, controls or setup leaked into Phase 2");
+    byId("lanNexto").click();
+    byId("lanSwap").click();
+    check(blue.value === nexto && orange.value === "norm" && !save.disabled, "Nexto preset or swap failed");
+    change("lanOrangeBot", other);
+    change("lanBlueBot", solo);
+    check(save.disabled && byId("lanMessage").textContent.includes("no match size"), "Incompatible teams permitted");
+    change("lanBlueBot", nexto);
+    replies.host = true;
+    replies.active = { size: 2, blue: "Norm · Gen 92", orange: "Nexto" };
+    scan.click();
+    await until(() => !scan.disabled, "Could not refresh the Phase 2 lineup");
+    check(blue.value === nexto && orange.value === other && byId("lanActive").textContent.includes("Norm · Gen 92") &&
+      !save.disabled && !calls.some(route => route.startsWith("/lan/save/")), "Refresh changed the active lineup or lost edits");
+    save.click();
+    await until(() => !scan.disabled, "Could not save two external bots");
+    check(calls.at(-1) === "/lan/save/" + nexto + "/" + other && save.disabled &&
+      byId("lanSaved").textContent.includes("Blue Nexto / Orange Doubles bot"), "Saved the wrong spectator teams");
+    replies.active = { size: 2, blue: "Nexto", orange: "Doubles bot" };
+    replies.normAvailable = false;
+    replies.generations = [];
+    window.matchLesson = { ...window.matchLesson, play: { phase: "playing", generation: 0 } };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("matchPlayState").textContent === "Bots playing" && !scan.disabled &&
+      byId("lanActive").textContent.includes("Doubles bot"), "External-only roster showed a Norm generation");
+    byId("lanReset").click();
+    check(blue.value === "norm" && orange.value === "norm" && byId("lanBlueInfo").textContent.includes("Waiting for a Phase 2 model") &&
+      !byId("aiStop").disabled && !byId("matchPlayStop").disabled, "Missing readiness warning or independent controls");
+    layout();
+    teams.querySelector("summary").click();
+    await until(() => !visible("lan"), "LAN picker never closed");
   }
   async function playControls() {
     const start = byId("matchPlayStart"), stop = byId("matchPlayStop"), state = byId("matchPlayState");

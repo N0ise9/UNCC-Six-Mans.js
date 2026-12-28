@@ -229,6 +229,77 @@ class Motors(unittest.TestCase):
             self.assertEqual(jumps, list(range(14)) + ([] if blocked else list(range(22, 29))))
             self.assertEqual(len(self.slot.history.frames), 4)
 
+    def test_high_intercept_survives_takeoff_and_makes_a_real_powered_touch(self):
+        from match_flight import Climb
+        from simulation import Simulation, rs
+        for slot, height, drift in ((0, 900., 0.), (1, 850., 90.), (0, 935., -75.)):
+            self.slot.reset()
+            sim = Simulation(42)
+            sim.reset("midfield")
+            d = 1-2*slot
+            sim._cars[slot].set_state(rs.CarState(pos=rs.Vec(0, -d*1150, 17),
+                vel=rs.Vec(0, d*1300, 0), rot_mat=rs.Angle(yaw=d*pi/2).as_rot_mat(), boost=80))
+            sim._cars[1-slot].set_state(rs.CarState(pos=rs.Vec(2350, d*3500, 17), boost=0))
+            sim._arena.ball.set_state(rs.BallState(pos=rs.Vec(0, 0, height), vel=rs.Vec(drift, 0, 30)))
+            sim._observe()
+            controls = [Controls(), Controls()]
+            requests = []
+
+            def refine(_, frames):
+                controls[slot] = self.slot.refine(frames[slot])
+                requests.append(controls[slot])
+                return controls
+
+            for step in range(19):
+                f = sim.neural_frame(slot)
+                if f.touched:
+                    break
+                key = "fast_aerial" if not step else "air_control"
+                controls[slot] = self.slot.act(f, key, precise=True, possession=True)
+                if not step:
+                    self.assertIsInstance(self.slot.sequence, Climb)
+                requests.append(controls[slot])
+                sim.step_neural(*controls, refine=refine)
+            self.assertTrue(f.touched)
+            self.assertGreater(f.ball[2], 500.)
+            self.assertGreater(f.velocity[1]*d, 500.)
+            self.assertTrue(any(c.boost for c in requests))
+            self.assertTrue(all(c.jump for c in requests[:24]))
+            self.assertFalse(any(c.jump for c in requests[24:27]))
+            self.assertTrue(requests[27].jump)
+            self.assertEqual((requests[27].pitch, requests[27].yaw, requests[27].roll), (0., 0., 0.))
+            self.assertFalse(self.slot.refine(f).boost)
+            self.assertIsNone(self.slot.sequence)
+
+    def test_climb_rejects_unreachable_launches_and_cancels_when_play_changes(self):
+        from match_flight import launch
+        from neural_intercept import intercepts
+        f = frame()
+        f = replace(f, me=replace(f.me, pos=(0., -1150., 17.), vel=(0., 1300., 0.)),
+                    ball=(0., 0., 900.), velocity=(0., 0., 30.))
+        hit = intercepts(f)[f.me.id]
+        for car in (replace(f.me, boost=0.), replace(f.me, vel=(0., 2250., 0.)),
+                    replace(f.me, vel=(0., -600., 0.)), replace(f.me, grounded=False)):
+            self.assertIsNone(launch(replace(f, me=car), hit, hit.point, None))
+        self.assertIsNone(launch(f, hit, hit.point, replace(hit, time=.35)))
+        self.assertIsNone(launch(replace(f, flip_available=False), hit, hit.point, None))
+        for precise, possession in ((False, True), (True, False)):
+            self.slot.reset()
+            self.slot.act(f, "aerial", precise=precise, possession=possession)
+            self.assertIsNone(self.slot.sequence)
+        climb = launch(f, hit, hit.point, None)
+        self.assertTrue(climb.active(f))
+        for changed in (replace(f, touched=True), replace(f, kickoff=True),
+                        replace(f, velocity=(800., 0., 30.)), replace(f, ball=(300., 0., 900.)),
+                        replace(f, time=2.), replace(f, me=replace(f.me, demolished=True))):
+            self.assertFalse(climb.active(changed))
+        # A delayed client missed the planned release. Emit one before
+        # pressing again, and never re-arm if the flip was lost.
+        air = replace(f, time=27/120, me=replace(f.me, grounded=False))
+        self.assertFalse(climb.command(air).jump)
+        self.assertFalse(climb.command(replace(air, time=28/120, flip_available=False)).jump)
+        self.assertFalse(climb.command(replace(air, time=29/120)).jump)
+
     def test_hold_responds_to_velocity_before_next_motor_frame(self):
         f = frame()
         f = replace(f, me=replace(f.me, pos=(0., -200., 17.), vel=(0., 400., 0.)))

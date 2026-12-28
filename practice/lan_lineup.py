@@ -1,5 +1,6 @@
 """Local spectator team choices. Only names and opaque IDs cross the dashboard API."""
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -9,8 +10,10 @@ import sys
 import time
 import tomllib
 
+import psutil
 from rlbot import config, flat
 
+from match_live import available as match_available, enabled
 from policy import HOME, save_snapshot
 
 
@@ -123,16 +126,20 @@ def catalog(home=HOME, pack=PACK):
     return result
 
 
-def _choices(choices):
+def _choices(choices, *, match=False):
     if len(choices) != 2 or any(not isinstance(k, str) or not CHOICE.fullmatch(k) for k in choices):
         raise LineupError("Select a bot for each side.")
+    if match and any(generation(code) for code in choices):
+        raise LineupError("Choose the latest Phase 2 Norm or a local bot.")
     return tuple(choices)
 
 
 def selection(home):
+    match = enabled(home)
+    folder = home / "match" if match else home
     try:
-        data = json.loads((home / "lan-teams.json").read_bytes())
-        return _choices([data[k] for k in SIDES])
+        data = json.loads((folder / "lan-teams.json").read_bytes())
+        return _choices([data[k] for k in SIDES], match=match)
     except FileNotFoundError:
         return DEFAULT
     except (OSError, ValueError, KeyError, TypeError):
@@ -174,10 +181,32 @@ def _archive(numbers):
         raise LineupError("Could not load that generation. Refresh the saved models and try again.") from None
 
 
-def _active(home, status):
+def playing_generation(folder, now, since=0):
+    """Only accept a fresh report from a running driver for this dispatch."""
+    try:
+        data = json.loads((folder / "playing.json").read_bytes())
+        pid, gen = data["pid"], data["generation"]
+        stamp = datetime.fromisoformat(data["updatedAt"])
+        age = (now - stamp).total_seconds()
+        if (type(data["version"]) is int and data["version"] == 1 and type(pid) is int and pid > 0
+                and type(gen) is int and gen >= 0 and 0 <= age < 10 and stamp.timestamp() >= since
+                and psutil.pid_exists(pid)):
+            return gen
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, psutil.Error):
+        pass
+    return None
+
+
+def _active(home, status, match):
     active = status.get("active")
     if not active:
         return None
+    if match:
+        gen = playing_generation(home / "match", datetime.now(timezone.utc), status.get("sent", 0))
+        for side in SIDES:
+            if active[side] == "Norm · Latest" and gen is not None:
+                active[side] = f"Norm · Gen {gen:,}"
+        return active
     try:
         live = json.loads((home / "neural" / "live.json").read_bytes())
         if 0 <= time.time() - live["updated"] / 1000 < 5:
@@ -192,6 +221,8 @@ def _active(home, status):
 
 
 def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=False):
+    match = enabled(home)
+    folder = home / "match" if match else home
     (home / "LAN Bots").mkdir(parents=True, exist_ok=True)
     bots = catalog(home, pack)
     result = dict(host=host, bots=[dict(id=b.id, name=b.name, sizes=b.sizes)
@@ -204,20 +235,23 @@ def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=Fals
         if request is None:
             result["warning"] = str(error)
     if request is not None:
-        request = _choices(request)
-    try:
-        pins = sorted({generation(code) for code in request or () if generation(code)})
-        if pins:
-            archive(pins)
-        result["generations"] = archive([])
-    except LineupError as error:
-        if pins:
-            raise
-        result["warning"] = str(error)
+        request = _choices(request, match=match)
+    if match:
+        result["normAvailable"] = match_available(home) is not None
+    else:
+        try:
+            pins = sorted({generation(code) for code in request or () if generation(code)})
+            if pins:
+                archive(pins)
+            result["generations"] = archive([])
+        except LineupError as error:
+            if pins:
+                raise
+            result["warning"] = str(error)
     available = {row["generation"]: row["sizes"] for row in result["generations"]}
     if request is not None:
         resolve(request, bots, available)
-        save_snapshot(home / "lan-teams.json", dict(zip(SIDES, request)))
+        save_snapshot(folder / "lan-teams.json", dict(zip(SIDES, request)))
         current = request
     else:
         try:
@@ -226,12 +260,13 @@ def dashboard(request=None, *, home=HOME, pack=PACK, archive=_archive, host=Fals
             result["warning"] = str(error)
     result.update(zip(SIDES, current))
     try:
-        status = json.loads((home / "lan-active.json").read_bytes())
-        if host and 0 <= time.time() - status["time"] <= 12:
-            result["active"] = _active(home, status)
+        status = json.loads((folder / "lan-active.json").read_bytes())
+        if (host and 0 <= time.time() - status["time"] <= 12
+                and (not match or psutil.pid_exists(status["pid"]))):
+            result["active"] = _active(home, status, match)
             if status.get("warning") and list(current) == status.get("choices"):
                 result["warning"] = status["warning"]
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, psutil.Error):
         pass
     return result
 

@@ -703,6 +703,9 @@ footer{margin:20px 3px;max-width:1030px}
 #matchPlay button{min-height:42px}
 #matchPlayStart:enabled{background:#17314b;border-color:#33618a;color:var(--blue)}
 #matchPlayStop:enabled{background:#322a26;border-color:#75553b;color:var(--amber)}
+#matchPlay #matchTeams{flex:1 0 100%;min-width:0;margin-top:0}
+#matchTeams summary{color:var(--blue)}
+#matchTeams #lan{border:0;padding:0;margin-top:12px}
 #matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
 #matchPractice:has(>section[hidden])>section,#matchLearning:has(>section[hidden])>section{grid-column:1/-1}
 #matchScreens table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
@@ -817,7 +820,7 @@ footer{margin:20px 3px;max-width:1030px}
       <button id="lanSave" disabled>Save for next match</button>
     </div>
     <p id="lanNotice" class="amber" role="alert"></p>
-    <div class="separate">Only saved, compatible generations appear here. To add a trusted RLBot v5 bot, put its folder in <strong>LAN Bots</strong> in Norm’s AI data folder. Its <code>bot.toml</code> must point to a Windows <code>.exe</code> inside that folder. Install any requirements, then choose <strong>Refresh bots</strong>.</div>
+    <div class="separate"><span id="lanArchiveHint">Only saved, compatible generations appear here. </span>To add a trusted RLBot v5 bot, put its folder in <strong>LAN Bots</strong> in Norm’s AI data folder. Its <code>bot.toml</code> must point to a Windows <code>.exe</code> inside that folder. Install any requirements, then choose <strong>Refresh bots</strong>.</div>
   </section>
   <div id="watch" hidden>
     <section id="watchLibrary">
@@ -922,7 +925,7 @@ footer{margin:20px 3px;max-width:1030px}
             <h2 id="matchPlayTitle">Play with Norm</h2>
             <span id="matchPlayState" class="tag" role="status"></span>
           </div>
-          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Pick a team to play, or spectate with both teams empty for 30 seconds to watch Norm fill the field.</p>
+          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Pick a team to play with Norm, or spectate with both teams empty for 30 seconds to watch your selected bots play.</p>
           <p>Play opens the game in offline RLBot mode if needed. Stopping the watcher prevents future joins. Your game and training stay open.</p>
           <p id="matchPlayError" class="amber" role="alert"></p>
         </div>
@@ -930,6 +933,9 @@ footer{margin:20px 3px;max-width:1030px}
           <button id="matchPlayStart" type="button" disabled>Play Rocket League</button>
           <button id="matchPlayStop" type="button" disabled>Stop watcher</button>
         </div>
+        <details id="matchTeams">
+          <summary>LAN teams · Choose Blue and Orange bots for spectator matches</summary>
+        </details>
       </section>
       <section id="matchStage" aria-labelledby="matchStageName">
         <div class="row">
@@ -4601,17 +4607,20 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('aiStart').onclick=()=>changeTraining('start');
   $('aiStop').onclick=()=>changeTraining('stop');
-  let playRequest=null;
+  let playRequest=null,lastPlayPhase;
   function showPlay(m){
     const play=m?.play,state=$('matchPlayState');
     const labels={waiting:'Waiting for Rocket League',connected:'Connected to RLBot',playing:'Playing'};
     const active=!!labels[play?.phase];
     state.textContent=playRequest?(playRequest==='start'?'Starting offline play…':'Stopping watcher…'):
+      play?.phase==='playing'&&play.generation===0?'Bots playing':
       active?labels[play.phase]+' · G'+fmt(play.generation):'Watcher off';
     state.className='tag '+(playRequest?'amber':active?'mint':'');
     // The watcher can outlive the game. Let Play reopen the game while waiting.
     $('matchPlayStart').disabled=!!playRequest||(active&&play.phase!=='waiting');
     $('matchPlayStop').disabled=!!playRequest||!active;
+    if(lastPlayPhase!==play?.phase&&$('matchTeams').open)$('lanScan').click();
+    lastPlayPhase=play?.phase;
   }
   async function changePlay(action){
     if(playRequest||!practiceSnapshot?.practice?.match)return;
@@ -5025,7 +5034,11 @@ footer{margin:20px 3px;max-width:1030px}
     }
     $('matchProgress').textContent=[m.stage===7?'Ongoing practice':number(m.streak)?fmt(m.streak)+' of 2 consecutive checks passed':number(m.stageProgress)&&pc(m.stageProgress,1)+' through this stage',
       number(m.stageUpdates)&&fmt(m.stageUpdates)+' updates',number(m.evaluations)&&fmt(m.evaluations)+' evaluations'].filter(Boolean).join(' · ');
-    $('matchDevice').textContent=[m.device,m.workers&&fmt(m.workers)+' workers'].filter(Boolean).join(' · ');
+    const workerLabel=m.simulationWorkerLimit<m.workers
+      ? fmt(m.simulationWorkerLimit)+' of '+fmt(m.workers)+' workers · '+
+        (m.simulationWorkerLimit===m.memoryWorkerLimit?'Memory reserve':'CPU reserved for LAN')
+      : m.workers&&fmt(m.workers)+' workers';
+    $('matchDevice').textContent=[m.device,workerLabel].filter(Boolean).join(' · ');
     list('matchTotals').append(desc('Generation',fmt(m.generation),'Match training','mint'),
       desc('Frozen Norm',fmt(m.approvedGeneration),m.approvedGeneration===0?'Original baseline':'Approved generation','blue'),
       desc('Scrimmages',fmt(m.totals?.games),'All training stages'),desc('Decisions',fmt(m.totals?.decisions),'All training stages'));
@@ -5457,15 +5470,18 @@ footer{margin:20px 3px;max-width:1030px}
   }
   const showWatch=configureWatch();
   function configureLan(){
+    const panel=$('lan'),picker=$('matchTeams');
     const sides=['Blue','Orange'].map(side=>({
       bot:$('lan'+side+'Bot'),model:$('lan'+side+'Model'),info:$('lan'+side+'Info')
     }));
     const message=$('lanMessage'),scan=$('lanScan'),save=$('lanSave'),nexto=$('lanNexto');
-    const automatic={id:'norm',name:'Neural Norm',sizes:[1,2,3],
+    const legacy={id:'norm',name:'Neural Norm',sizes:[1,2,3],
       detail:'Uses the latest candidate at match start, or an approved model if previews are off or unavailable.'};
+    const latest={id:'norm',name:'Norm · latest',sizes:[1,2,3],
+      detail:'Uses the latest saved Phase 2 generation at match start.'};
     const names=sizes=>sizes.map(format).join(' · ');
     const read=()=>sides.map(s=>s.bot.value==='norm'?s.model.value:s.bot.value);
-    let options=new Map(),saved=null,opponent,busy=false,available=false,warning='';
+    let options=new Map(),saved=null,opponent,busy=false,available=false,warning='',phase2=false;
     const changed=()=>saved&&read().some((id,i)=>id!==saved[i]);
     function status(text,color=''){
       message.textContent=text;
@@ -5481,7 +5497,7 @@ footer{margin:20px 3px;max-width:1030px}
       save.disabled=locked||!shared.length||(!changed()&&!warning);
       for(const s of sides){
         s.bot.disabled=s.model.disabled=locked;
-        s.model.parentElement.hidden=s.bot.value!=='norm';
+        s.model.parentElement.hidden=phase2||s.bot.value!=='norm';
         const option=options.get(s.bot.value==='norm'?s.model.value:s.bot.value);
         s.info.textContent=option?[names(option.sizes),option.detail].filter(Boolean).join(' · '):
           saved?'Unavailable on this PC. Choose another option.':'';
@@ -5509,11 +5525,14 @@ footer{margin:20px 3px;max-width:1030px}
     }
     function load(result,draft){
       const {bots,generations,blue,orange,active,host}=result;
+      const automatic=!phase2?legacy:result.normAvailable===false?
+        {...latest,detail:'Waiting for a Phase 2 model. A lineup with Norm needs a saved model to play.'}:latest;
       const sizes=xs=>Array.isArray(xs)&&xs.length&&xs.every(x=>automatic.sizes.includes(x));
       if(!Array.isArray(bots)||!Array.isArray(generations)||typeof host!=='boolean'||
-         ![blue,orange].every(id=>typeof id==='string'&&/^(?:norm(?:-\d+)?|b-[a-f0-9]{16})$/.test(id)))throw Error();
+         ![blue,orange].every(id=>typeof id==='string'&&/^(?:norm(?:-\d+)?|b-[a-f0-9]{16})$/.test(id)&&
+           !(phase2&&id.startsWith('norm-'))))throw Error();
       const pack=bots.filter(b=>b&&typeof b.name==='string'&&/^b-[a-f0-9]{16}$/.test(b.id)&&sizes(b.sizes));
-      const models=generations.filter(g=>Number.isSafeInteger(g?.generation)&&g.generation>0&&sizes(g.sizes))
+      const models=(phase2?[]:generations).filter(g=>Number.isSafeInteger(g?.generation)&&g.generation>0&&sizes(g.sizes))
         .sort((a,b)=>b.generation-a.generation).map(g=>({
           id:'norm-'+g.generation,name:'Gen '+fmt(g.generation),generation:g.generation,sizes:g.sizes,
           detail:Array.isArray(g.sources)?g.sources.join(' · '):''
@@ -5525,7 +5544,7 @@ footer{margin:20px 3px;max-width:1030px}
       $('lanHost').hidden=false;
       $('lanHost').className='tag '+(host?'mint':'amber');
       $('lanHost').textContent=host?'LAN watcher running · Checked '+new Date().toLocaleTimeString():
-        'LAN watcher offline · Run Start Norm Practice';
+        phase2?'Watcher off · Choose Play Rocket League to start':'LAN watcher offline · Run Start Norm Practice';
       const live=list('lanActive');
       live.hidden=!active;
       if(active)live.append(el('b','Current '+format(active.size)),el('span','Blue · '+active.blue,'blue'),
@@ -5541,16 +5560,17 @@ footer{margin:20px 3px;max-width:1030px}
     }
     async function request(write=false){
       if(busy||write&&save.disabled)return;
-      const draft=changed()?read():null;
+      const draft=changed()?read():null,forMatch=phase2;
       const route=write?'save/'+read().join('/'):'list';
       busy=true;
       controls();
-      status(write?'Saving teams…':'Checking bots and saved generations…');
+      status(write?'Saving teams…':phase2?'Checking available bots…':'Checking bots and saved generations…');
       $('lanNotice').textContent='';
       let error;
       try{
         const response=await localPost('lan/'+route,120000);
         const result=await response.json();
+        if(forMatch!==phase2)return;
         if(result?.error&&typeof result.error==='string'){error=result.error;throw Error();}
         if(!response.ok)throw Error();
         load(result,write?null:draft);
@@ -5568,6 +5588,7 @@ footer{margin:20px 3px;max-width:1030px}
         busy=false;
         controls();
         if(error)status(error,'amber');
+        if(forMatch!==phase2&&!panel.hidden)request();
       }
     }
     for(const {bot,model} of sides){
@@ -5579,9 +5600,27 @@ footer{margin:20px 3px;max-width:1030px}
     nexto.onclick=()=>choose(['norm',opponent.id]);
     save.onclick=()=>request(true);
     scan.onclick=()=>request();
-    return visible=>{
-      if(visible&&$('lan').hidden)request();
-      $('lan').hidden=!visible;
+    function reveal(visible){
+      if(visible&&panel.hidden)request();
+      panel.hidden=!visible;
+    }
+    picker.ontoggle=()=>{if(phase2)reveal(picker.open);};
+    return (visible,embedded)=>{
+      if(embedded!==phase2){
+        phase2=embedded;
+        // Share the picker and its validation, never the saved selections.
+        if(phase2)picker.append(panel);
+        else $('watch').before(panel);
+        panel.hidden=$('lanHost').hidden=$('lanActive').hidden=true;
+        $('lanArchiveHint').hidden=phase2;
+        $('lanTitle').textContent=phase2?'Next spectator match':'Next LAN match';
+        $('lanSaved').textContent='';
+        saved=null;
+        available=false;
+        options.clear();
+        for(const {bot,model} of sides){bot.replaceChildren();model.replaceChildren();}
+      }
+      reveal(phase2?picker.open:visible);
     };
   }
   const showLan=configureLan();
@@ -5607,7 +5646,7 @@ footer{margin:20px 3px;max-width:1030px}
     showSavedTime();
     $('practice').hidden=!practice;
     showWatch(watch);
-    showLan(lan);
+    showLan(lan,!!ai?.match);
     $('studyNav').hidden=practice||watch||lan;
     $('readiness').hidden=!ready;
     $('overview').hidden=ready||practice||watch||lan;
@@ -5761,7 +5800,7 @@ footer{margin:20px 3px;max-width:1030px}
     schedule();
   };
   $('refresh').onclick=()=>{
-    if(location.hash==='#lan')$('lanScan').click();
+    if(location.hash==='#lan'||(!$('matchPanel').hidden&&$('matchTeams').open))$('lanScan').click();
     refresh();
   };
   $('situation').onchange=()=>{pages.decision=0;showPatterns();};

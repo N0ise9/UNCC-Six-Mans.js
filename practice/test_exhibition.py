@@ -186,6 +186,7 @@ class LauncherTests(TestCase):
 
     def test_watcher_joins_once_per_verified_map_even_if_the_clock_keeps_advancing(self):
         manager = Mock()
+        teams = Mock(match=True)
         # An exhibition, a stale log after leaving the room, two hosted maps.
         maps = [None] * 10 + [1] * 20 + [2] * 10
         log = Mock(port=7777, team_size=2, host_name="Player", guest_joins=0, arena="arena_p")
@@ -197,7 +198,8 @@ class LauncherTests(TestCase):
             manager.packet = packet(i, bot=i in (10, 11, 30, 31))
             return i >= len(maps)
 
-        with patch("exhibition.STOP") as stop, patch("exhibition.hosting") as active, \
+        with patch("exhibition.enabled", return_value=True), \
+                patch("exhibition.STOP") as stop, patch("exhibition.hosting") as active, \
                 patch("exhibition.connected_to_game", return_value=True), patch("exhibition.StatsObserver") as stats, \
                 patch("exhibition.sleep"), patch("builtins.print"), patch("exhibition.monotonic") as now:
             stats.return_value.start.return_value.current.return_value = StatsFrame(
@@ -209,9 +211,12 @@ class LauncherTests(TestCase):
             exhibition.sleep.side_effect = lambda _: poll(next(indexes))
             active.side_effect = lambda game, port: port == 7777 and manager.packet.match_info.frame_num >= 20
             now.side_effect = lambda: manager.packet.match_info.frame_num * 0.2
-            exhibition.watch_room(manager, Mock(), log)
+            exhibition.watch_room(manager, Mock(), log, teams=teams)
         self.assertEqual(len(requests), 2)
         self.assertTrue(20 <= requests[0] < 30 <= requests[1] < 40)
+        self.assertEqual([call.args for call in teams.sent.call_args_list],
+                         [(call.args[0], False) for call in manager.start_match.call_args_list])
+        teams.prepare.assert_not_called()
 
 
 class LanLogTests(TestCase):

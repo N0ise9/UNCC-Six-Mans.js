@@ -8,6 +8,7 @@ import psutil
 
 from exhibition import STOP, connected_to_game, verify_server
 from lan import LanLog, game_log
+from lan_lineup import LineupError, catalog, resolve, selection
 import local_server
 from match_live import available
 from policy import HOME
@@ -32,7 +33,15 @@ def check():
         raise RuntimeError("Norm needs a completed Academy and Phase 2 enabled.")
     generation = available(HOME)
     if generation is None:
-        raise RuntimeError("No compatible Phase 2 player snapshot is available yet.")
+        # A spectator lineup without Norm needs no player snapshot. Require
+        # two available local choices with at least one shared team size.
+        try:
+            choices = selection(HOME)
+            if not all(code.startswith("b-") for code in choices):
+                raise RuntimeError("No compatible Phase 2 player snapshot is available yet.")
+            resolve(choices, catalog(HOME), {})
+        except LineupError as error:
+            raise RuntimeError(str(error)) from None
     verify_server()
     game = watch_game.process("rocketleague.exe")
     if game:
@@ -96,8 +105,12 @@ def begin():
             log.current()
             if (log.practice_mode(game, local_server.GAME_PORT) and connected_to_game(server, game)
                     and _watching(child, connected=True)):
-                print(f"Phase 2 G{generation:,} ready. Host LAN Soccar with bots off and join either team, "
-                      "or spectate with both teams empty for 30 seconds.")
+                if generation is None:
+                    print("Spectator lineup ready. Host LAN Soccar with bots off and spectate "
+                          "with both teams empty for 30 seconds. Norm is unavailable for player matches.")
+                else:
+                    print(f"Phase 2 G{generation:,} ready. Host LAN Soccar with bots off and join either team, "
+                          "or spectate with both teams empty for 30 seconds.")
                 return
         sleep(.35)
     raise RuntimeError("Could not confirm the offline RLBot connection. Check Rocket League and host.log.")
@@ -124,7 +137,8 @@ def main():
     command = parser.parse_args().command
     if command == "check":
         generation, _ = check()
-        print(f"Phase 2 G{generation:,}, Rocket League and RLBot verified.")
+        controller = "Spectator lineup" if generation is None else f"Phase 2 G{generation:,}"
+        print(f"{controller}, Rocket League and RLBot verified.")
     elif command == "stop":
         stop()
     else:

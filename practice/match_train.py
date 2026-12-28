@@ -7,8 +7,11 @@ import argparse
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
+import json
 import multiprocessing
 from random import Random
+
+import psutil
 
 import match_opponents
 import match_rehearsal
@@ -82,10 +85,57 @@ def practice_jobs(home, r, pool, workers, nexto):
     return jobs
 
 
+LAN_WORKERS = 9
+_slots = None
+
+
+def _lan_playing(home):
+    """Only a fresh, live LAN watcher can request CPU time, including pack-only games."""
+    try:
+        status = json.loads((home/"match/play-status.json").read_bytes())
+        pid, gen = status["pid"], status["generation"]
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(status["updatedAt"])).total_seconds()
+        return (type(status["version"]) is int and status["version"] == 1 and status["phase"] == "playing"
+                and type(gen) is int and gen >= 0 and type(pid) is int and 0 < pid < 2**31
+                and 0 <= age < 10 and psutil.pid_exists(pid))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, psutil.Error):
+        return False
+
+
+def _pool_capacity(requested):
+    """Check the same startup reserve for each smaller pool. Never shrink a batch."""
+    from academy_workers import MemoryPressure, require_capacity
+    for n in range(requested, 0, -1):
+        try:
+            require_capacity(n)
+            return n
+        except MemoryPressure:
+            if n == 1:
+                raise
+
+
+def _init_worker(slots):
+    global _slots
+    _slots = slots
+
+
+def _simulate(home, *args):
+    # The first nine fields incur no status I/O. Additional fields wait
+    # between games only, never pausing the simulation or its control clock.
+    acquired = _slots is not None and _slots.acquire(False)
+    try:
+        while _slots is not None and not acquired and _lan_playing(home):
+            acquired = _slots.acquire(timeout=.5)
+        return play(home, *args)
+    finally:
+        if acquired:
+            _slots.release()
+
+
 def batch(executor, jobs):
     # Only the parent loads Nexto and Torch. Workers map immutable NumPy
     # motors and run bounded RocketSim windows without creating CUDA contexts.
-    work = [executor.submit(play, *j) if not match_opponents.is_nexto(j[2]) else None
+    work = [executor.submit(_simulate, *j) if not match_opponents.is_nexto(j[2]) else None
             for j in jobs]
     result = {}
     for i, future in enumerate(work):
@@ -295,7 +345,7 @@ class Training:
         self.home = home
         self.folder = home/"match"
         self.path = self.folder/"training.pt"
-        self.workers = workers
+        self.workers = self.pool_limit = workers
         self.cpu = cpu
         self.report = initial()
         self.lessons = None
@@ -305,7 +355,9 @@ class Training:
                 or not (self.home/"academy"/"enabled").is_file())
 
     def publish(self, phase, **extra):
+        limit = min(self.pool_limit, LAN_WORKERS) if _lan_playing(self.home) else self.pool_limit
         save_snapshot(self.folder/"status.json", dict(self.report, pid=os.getpid(), phase=phase,
+                      workers=self.workers, memoryWorkerLimit=self.pool_limit, simulationWorkerLimit=limit,
                       updatedAt=datetime.now(timezone.utc).isoformat(), **extra))
 
     def open(self):
@@ -318,7 +370,8 @@ class Training:
         from neural_sparring import available
         torch.set_num_threads(1)
         torch.manual_seed(1729)
-        require_capacity(self.workers)
+        # Recheck the full pool after restoring the model and optimizer.
+        require_capacity(1)
         academy = Skills.validate(self.home/"academy", export=self.folder/"skills")
         use_gpu = not self.cpu and torch.cuda.is_available()
         self.model = network().to("cuda" if use_gpu else "cpu")
@@ -398,6 +451,12 @@ class Training:
             if data is not None:
                 self.pre_pressure = data["model"]
             self.report["pressureBaseline"] = self.report["generation"]
+            self.recent.clear()
+            self.report.pop("training", None)
+        # Keep all weights and learning history. Start the short rolling
+        # sample anew so stale eligibility rules cannot skew its results.
+        if "skillWindowBaseline" not in self.report:
+            self.report["skillWindowBaseline"] = self.report["generation"]
             self.recent.clear()
             self.report.pop("training", None)
         self.report.setdefault("pressurePractice", match_rehearsal.pressure_stats())
@@ -516,18 +575,30 @@ class Training:
         try:
             self.open()
             from academy_workers import require_capacity
-            with ProcessPoolExecutor(self.workers, mp_context=multiprocessing.get_context("spawn")) as executor:
-                while not self.stopped():
-                    require_capacity()
-                    r = self.report
-                    # Evaluations can be resumed after a stop at a complete update.
-                    if r["evaluations"] <= r["generation"] // EVERY:
-                        self.check(executor, baseline=r["generation"] == 0)
-                    if self.stopped():
-                        break
-                    self.step(executor)
-                    if not watch:
-                        break
+            context = multiprocessing.get_context("spawn")
+            while not self.stopped():
+                self.pool_limit = _pool_capacity(self.workers)
+                slots = context.BoundedSemaphore(LAN_WORKERS) if self.pool_limit > LAN_WORKERS else None
+                with ProcessPoolExecutor(self.pool_limit, mp_context=context,
+                                         initializer=_init_worker, initargs=(slots,)) as executor:
+                    while not self.stopped():
+                        require_capacity()
+                        r = self.report
+                        # Evaluations can be resumed after a stop at a complete update.
+                        if r["evaluations"] <= r["generation"] // EVERY:
+                            self.check(executor, baseline=r["generation"] == 0)
+                        if self.stopped():
+                            break
+                        self.step(executor)
+                        if not watch:
+                            break
+                        # Release the old pool before allocating a larger one.
+                        # Never repeat or omit a field to change concurrency.
+                        if self.pool_limit < self.workers and not _lan_playing(self.home):
+                            if _pool_capacity(self.workers) == self.workers:
+                                break
+                if not watch:
+                    break
             self.publish("paused")
         except Exception as exc:
             (self.folder/"paused").touch()

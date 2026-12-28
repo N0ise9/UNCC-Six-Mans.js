@@ -19,6 +19,8 @@ from academy_suite import ORDER
 from arena import Controls
 from match_context import Context
 import match_contact
+import match_flight
+from match_flight import local as _local
 from match_travel import travel
 from match_attack import STRIKE, diagonal, dodge_time
 from match_execution import _AIR, _FLIP, _HOLD, _PAD, _SAVE, _STOP, TIMING, BOOST, adjust, approach
@@ -269,16 +271,6 @@ def _calibrate(w, x, steering):
     turn = (side*15. + drift*(1.+extra) - slip) / remaining
     base = np.array((turn, x[33]*6, slip/100.))
     return _clip(np.concatenate((base, base*((speed-1750.)/500.), base*(300./remaining-1.))) @ weights)
-
-
-def _local(car, x, y, z):
-    """Forward, right and up components, including wall and inverted play."""
-    cy, sy = cos(car.yaw), sin(car.yaw)
-    cp, sp = cos(car.pitch), sin(car.pitch)
-    cr, sr = cos(car.roll), sin(car.roll)
-    ahead, side = cy*x+sy*y, cy*y-sy*x
-    up = cp*z-sp*ahead
-    return cp*ahead+sp*z, cr*side-sr*up, sr*side+cr*up
 
 
 def _recover(w, car, action):
@@ -634,6 +626,7 @@ class Skills:
                 return action
         a = _decode(_logits(w, np.concatenate((x, self.lag[0])))) if key != "driving" else Controls()
         timing = self.adjustment[TIMING] if self.adjustment is not None else 0.
+        rival = None
         if (self.precise and not self.support and not frame.kickoff and me.grounded
                 and self.leap is None and key not in _PAD):
             rival = min((h for h in intercepts(frame).values() if h.car.team != me.team),
@@ -703,6 +696,14 @@ class Skills:
                 return Controls(1., jump=True)
         if not self.kickoff and nose:
             lift = key in _AIR and dz > 200 and (dz < 510 or me.boost > 5) and hit.time < 1.15+.22*timing
+            if lift and self.possession and self.precise and hit.point[2] >= 385.:
+                # The generic airborne race no longer sees the pending
+                # jump impulses. Keep the selected contact until it changes.
+                lift = False
+                if not self.support and not frame.kickoff:
+                    self.sequence = match_flight.launch(frame, hit, target, rival)
+                    if self.sequence is not None:
+                        return self.sequence.command(frame)
             flip = (key in _FLIP and 130 < gap < 225+max(0., forward)*.13+110*timing and dz < 175
                     and abs(side) < 57 and abs(spin) < 1.7)
             if (self.attack or self.possession) and key in STRIKE:

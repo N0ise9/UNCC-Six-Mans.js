@@ -959,6 +959,19 @@ test("resume waits for a safe stop, keeps old workers paused and never restarts 
   assert.equal(launches, 1);
 });
 
+test("match dashboard accepts a live simulation cap only within the configured pool", () => {
+  const read = simulationWorkerLimit => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), workers: 12, simulationWorkerLimit }).metrics;
+  assert.equal(read(9).workers, 12);
+  assert.equal(read(9).simulationWorkerLimit, 9);
+  const reserve = memoryWorkerLimit => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), workers: 12, memoryWorkerLimit }).metrics;
+  assert.equal(reserve(11).memoryWorkerLimit, 11);
+  assert.equal(reserve(13).memoryWorkerLimit, undefined);
+  for (const invalid of [0, 13, -1, 2.5, "9", undefined])
+    assert.equal(read(invalid).simulationWorkerLimit, undefined);
+});
+
 test("match control rates and partial braking require a complete, consistent sample", () => {
   const sample = { controlHz: 120, motorHz: 15, controlTicks: 1200, brakeRequests: 120, brakeTicks: 30 };
   const read = controls => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
