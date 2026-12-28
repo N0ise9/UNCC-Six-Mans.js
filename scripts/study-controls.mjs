@@ -67,9 +67,21 @@ export function lanCommands(run = promisify(execFile)) {
   };
 }
 
+// Phase 2 uses its own watcher. Starting or stopping it must never write a
+// trainer pause marker, switch models or invoke the legacy LAN catalog.
+export function playCommands(status, run = promisify(execFile)) {
+  return async action => {
+    if (!["start", "stop"].includes(action) || (action === "start" && !status()?.match))
+      throw Error("Match play unavailable.");
+    await run(python, ["-B", "play_match.py", action],
+      { cwd: practice, windowsHide: true, shell: false, timeout: 105000 });
+    return { state: action === "start" ? "starting" : "stopping" };
+  };
+}
+
 // The local file dashboard gets a new capability each time the watcher
 // starts. LAN catalog scans and saves serialize independently of training.
-export async function listenForTraining(command, watch = null, lan = null) {
+export async function listenForTraining(command, watch = null, lan = null, play = null) {
   const token = randomUUID();
   const busy = new Set();
   let port;
@@ -78,8 +90,9 @@ export async function listenForTraining(command, watch = null, lan = null) {
     res.setHeader("Cache-Control", "no-store");
     const drill = watch && parseWatchRoute(req.url);
     const lineup = lan && parseLanRoute(req.url);
+    const playing = play && ["/play/start", "/play/stop"].includes(req.url);
     if (req.headers.host !== "127.0.0.1:" + port || req.headers.origin !== "null" ||
-        (!lineup && !drill && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
+        (!lineup && !drill && !playing && !["/start", "/stop"].includes(req.url)) || req.headers["transfer-encoding"] ||
         Number(req.headers["content-length"] ?? 0) !== 0) return end(403);
     res.setHeader("Access-Control-Allow-Origin", "null");
     if (req.method === "OPTIONS") {
@@ -91,11 +104,12 @@ export async function listenForTraining(command, watch = null, lan = null) {
       return end(204);
     }
     if (req.method !== "POST" || req.headers["x-norm-token"] !== token) return end(403);
-    const group = drill ? null : lineup ? "lan" : "training";
+    const group = playing ? "play" : drill ? null : lineup ? "lan" : "training";
     if (busy.has(group)) return end(409);
     if (group) busy.add(group);
     try {
-      const result = lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
+      const result = playing ? await play(req.url.slice("/play/".length)) :
+        lineup ? await lan(lineup) : drill ? await watch(drill) : { state: await command(req.url.slice(1)) };
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
     } catch {
       end(503);

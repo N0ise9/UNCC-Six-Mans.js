@@ -353,8 +353,11 @@ def _potential(f):
 def play(home, weights, opponent, size, side, start, seed, seconds, training):
     """One regulation window. Both policies see the same clock, score and cars."""
     rehearsal = isinstance(start, match_rehearsal.Situation)
-    if rehearsal and (not training or side != start.side or match_opponents.is_nexto(opponent)):
-        raise ValueError("Invalid rehearsal outside ordinary practice")
+    if rehearsal:
+        paired = isinstance(opponent, str) and opponent == "Nexto"
+        if (not training or len(start.cars) != size*2 or seconds != 4 or side not in (0, 1)
+                or not paired and (side != start.side or match_opponents.is_nexto(opponent))):
+            raise ValueError("Invalid rehearsal outside ordinary practice")
     sim = Simulation(seed, size, reference=not training, stable_pickups=not training)
     if not training and not sim.stable_pickups:
         raise RuntimeError("Cannot verify boost pickup order for the matched benchmark")
@@ -408,7 +411,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
 
     # Delayed commands no longer correspond to the decision frame.
     # Never use benchmarks, older policies or scripted teams as teachers.
-    observer = Demonstrations(1-side) if training and opponent == "Nexto" else None
+    observer = Demonstrations(1-side) if training and not rehearsal and opponent == "Nexto" else None
     if observer is not None:
         observer.capture = match_rehearsal.Capture(1-side)
     score = [0, 0]

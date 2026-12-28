@@ -1,5 +1,8 @@
 """Run a neural controller for each car assigned by the local RLBot v5 server."""
 import os
+# Each RLBot connection performs small matrix-vector products on CPU.
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["OMP_NUM_THREADS"] = "1"
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -95,6 +98,90 @@ def exhibition_roster(configuration, players):
             or any(not p.is_bot or (p.player_id, p.team) not in expected for p in players)):
         return None, {}
     return tuple(sorted(norm)), {team: gen for team, gen in selected.items() if gen}
+
+
+def observation(bot, packet, scores, touched):
+    info = packet.match_info
+    now = info.seconds_elapsed
+    player = packet.players[bot.index]
+    ball = packet.balls[0].physics
+    remaining = None if info.is_unlimited_time else 0. if info.is_overtime else info.game_time_remaining
+    return Frame(now, car(bot.index, player),
+                 tuple(car(i, p) for i, p in enumerate(packet.players) if i != bot.index),
+                 vector(ball.location), vector(ball.velocity), scores, touched,
+                 info.match_phase == Phase.Kickoff, prediction(bot.ball_prediction, now),
+                 spin=vector(ball.angular_velocity), flip_available=flip(player),
+                 pads=pads(bot.field_info, packet), remaining=remaining)
+
+
+class MatchBot(Bot):
+    """Phase 2 in a dedicated RLBot slot. No legacy trainer, fallback or game commands."""
+    def __init__(self, agent_id, session):
+        super().__init__(agent_id)
+        self.session = session
+        self.driver = None
+
+    def initialize(self):
+        from match_live import Driver
+        with self.session.lock:
+            self.driver = Driver(self.session)
+            self.previous = self.roster = self.stamp = None
+
+    def _idle(self, same_game=False):
+        if self.previous is not None:
+            self.driver.reset(same_game)
+        self.previous = self.roster = self.stamp = None
+        return flat.ControllerState()
+
+    def get_output(self, packet):
+        if self.driver is None:
+            return flat.ControllerState()
+        with self.session.lock:
+            return self._drive(packet)
+
+    def _drive(self, packet):
+        session = self.session
+        info, players = packet.match_info, packet.players
+        phase, now = info.match_phase, info.seconds_elapsed
+        if not isfinite(now) or now < 0 or self.match_config.game_mode != flat.GameMode.Soccar:
+            return self._idle()
+        if phase == Phase.Ended:
+            session.observe(now, ended=True)
+            return self._idle()
+        if phase not in (Phase.Active, Phase.Kickoff) or len(packet.balls) != 1:
+            return self._idle(same_game=True)
+        if not 0 <= self.index < len(players) or not 2 <= len(players) <= 6:
+            return self._idle()
+        player = players[self.index]
+        roster = tuple((p.player_id, p.team) for p in players)
+        teams = {team.team_index: team.score for team in packet.teams}
+        if (not player.is_bot or player.player_id != self.player_id or player.team != self.team
+                or len(teams) != len(packet.teams) or set(teams) != {0, 1}
+                or len({pid for pid, _ in roster}) != len(players)
+                or any(p.team not in (0, 1) for p in players)
+                or any(not 1 <= sum(p.team == t for p in players) <= 3 for t in (0, 1))):
+            return self._idle()
+        if player.demolished_timeout > 0:
+            return self._idle(same_game=True)
+        session.observe(now)
+        if self.driver.seat.weights is not session.weights:
+            self._idle()
+            self.driver.seat.weights = session.weights
+        scores = teams[0], teams[1]
+        prev = self.previous
+        if prev and (roster != self.roster or now < prev.time or now-prev.time > .5
+                     or scores != prev.scores or phase == Phase.Kickoff and not prev.kickoff):
+            self._idle(same_game=roster == self.roster and now >= prev.time)
+        touched = False
+        touch = player.latest_touch
+        if touch is not None and touch.ball_index == 0:
+            stamp = touch.game_seconds
+            touched = (self.previous is not None and self.previous.time-.01 <= stamp <= now+.01
+                       and (self.stamp is None or stamp > self.stamp))
+            self.stamp = stamp
+        f = observation(self, packet, scores, touched)
+        self.previous, self.roster = f, roster
+        return output(self.driver.step(f))
 
 
 class NormBot(Bot):
@@ -209,14 +296,7 @@ class NormBot(Bot):
                        and (self.last_touch is None or stamp > self.last_touch))
             self.last_touch = stamp
 
-        ball = packet.balls[0].physics
-        remaining = None if info.is_unlimited_time else 0. if info.is_overtime else info.game_time_remaining
-        frame = Frame(now, car(self.index, player),
-                      tuple(car(i, p) for i, p in enumerate(players) if i != self.index),
-                      vector(ball.location), vector(ball.velocity), scores, touched,
-                      phase == Phase.Kickoff, prediction(self.ball_prediction, now),
-                      spin=vector(ball.angular_velocity), flip_available=flip(player),
-                      pads=pads(self.field_info, packet), remaining=remaining)
+        frame = observation(self, packet, scores, touched)
         if self.fleet or os.getenv("NORM_LAN_LATEST") == "1":
             trial = self.neural.approved.exhibition
             roster, pins = exhibition_roster(self.match_config, players)
@@ -265,8 +345,15 @@ def main():
         raise SystemExit("NORM_CARS must be between 1 and 6.")
     count = int(requested)
     with driving_lock():
-        fleet = Fleet() if count > 1 else None
-        bots = [NormBot(AGENT_ID, fleet) for _ in range(count)]
+        from policy import HOME
+        from match_live import Session, enabled
+        if enabled(HOME):
+            session = Session(HOME)
+            fleet = None
+            bots = [MatchBot(AGENT_ID, session) for _ in range(count)]
+        else:
+            fleet = Fleet() if count > 1 else None
+            bots = [NormBot(AGENT_ID, fleet) for _ in range(count)]
         try:
             # RLBot assigns each connection its own index, team and player ID.
             # Never infer those assignments from the thread order.

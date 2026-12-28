@@ -134,6 +134,7 @@ class FleetTests(TestCase):
         self.assertEqual(Model.load(self.matches).counts["self_play_goals"], 2)
         self.assertEqual(Model.load(self.matches).counts["updates"], 0)
 
+    @patch("match_live.enabled", new=lambda _: False)
     def test_default_invocation_runs_one_regular_client(self):
         with patch.dict(os.environ, LOCAL), patch.object(NormBot, "run", autospec=True) as run, \
                 patch("bot.Fleet") as fleet, patch("bot.driving_lock", side_effect=lambda: driving_lock(self.home)):
@@ -143,6 +144,7 @@ class FleetTests(TestCase):
         run.assert_called_once()
         self.assertIsNone(run.call_args.args[0].fleet)
 
+    @patch("match_live.enabled", new=lambda _: False)
     def test_one_worker_per_assignment_and_one_owner(self):
         workers = set()
         slots, gate = count(), Barrier(3, timeout=4)

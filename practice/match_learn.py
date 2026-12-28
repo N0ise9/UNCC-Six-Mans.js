@@ -148,18 +148,41 @@ def teaching_examples(examples, *, include_bias=False):
     return (x, y, weights, bias) if include_bias else (x, y, weights)
 
 
-def actor_targets(advantages, bias, valid=None):
+def _pressure_mask(paths, pressure_paths):
+    # A seat's whole trajectory belongs to the same opponent. Reversing its
+    # decisions in advantages() therefore leaves this mask in the same order.
+    selected = {id(path) for path in pressure_paths}
+    lengths = [len(path) for path in paths]
+    flags = [id(path) in selected for path in paths]
+    if (len(selected) != len(pressure_paths) or sum(flags) != len(selected)
+            or not selected.issubset(map(id, paths))):
+        raise ValueError("Pressure paths must occur exactly once in this rollout")
+    return np.repeat(flags, lengths)
+
+
+def actor_targets(advantages, bias, valid=None, *, pressure=None, full_speed=False):
     """Keep forced commands in the value targets but outside the actor statistics."""
     possible = (bias > -100.).sum(1) > 1
     if valid is not None:
         possible = possible | valid.bool().any(1)
-    weight = possible.float()/possible.sum().clamp_min(1)
+    weight = possible.float()
+    if pressure is not None:
+        # Group Nexto's main field with any paired replays. Target a share of the
+        # policy loss, without magnifying tiny samples or reducing a larger
+        # natural share. A forced command never earns policy weight.
+        target = .20 if full_speed else .13
+        count = (possible & pressure).sum()
+        others = possible.sum() - count
+        gain = (target/(1-target)*others/count.clamp_min(1)).clamp(1., 4.)
+        weight = weight * torch.where(pressure & (count >= 24), gain, 1.)
+    weight = weight/weight.sum().clamp_min(1)
     centered = advantages-(advantages*weight).sum()
     scale = (centered.square()*weight).sum().sqrt().clamp_min(.03)
     return centered/scale, weight
 
 
-def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contacts=()):
+def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contacts=(),
+           pressure_paths=(), full_speed=False):
     from match_coach import demonstration_loss
     device = next(model.parameters()).device
 
@@ -180,7 +203,8 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contac
         samples, valid, motor_old, plans = map(tensor, zip(*moves))
         active = int(valid.any(1).sum().item())
         old = old + motor_old
-    adv, actor_weight = actor_targets(adv, bias, valid)
+    pressure = tensor(_pressure_mask(paths, pressure_paths), torch.bool) if pressure_paths else None
+    adv, actor_weight = actor_targets(adv, bias, valid, pressure=pressure, full_speed=full_speed)
     replay, labels, weight, priors = teaching_examples(examples, include_bias=True)
     if replay:
         replay_x, replay_y, replay_w = tensor(replay), tensor(labels, torch.long), tensor(weight)
@@ -228,8 +252,12 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contac
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), .75, error_if_nonfinite=True)
         opt.step()
+    pressure_weight = actor_weight*pressure if pressure is not None else None
     return dict(loss=round(loss.item(), 6), entropy=round(entropy.item(), 6),
                 valueLoss=round(critic.item(), 6), examples=len(ids), replayUsed=len(replay),
+                pressureDecisions=int((pressure_weight > 0).sum().item()) if pressure is not None else 0,
+                pressureShare=round(pressure_weight.sum().item(), 6) if pressure is not None else 0.,
+                pressureNative=bool(pressure_paths and full_speed),
                 executionSamples=active, executionRms=round(float(
                     ((means.detach().square()*valid).sum()/valid.sum().clamp_min(1)).sqrt().item()), 6)
                 if moves else 0., clippedFraction=round(float(

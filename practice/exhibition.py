@@ -14,8 +14,8 @@ from rlbot.managers import MatchManager
 
 from lan import LanLog, game_log, hosting
 from lan_stats import StatsObserver
-from lan_teams import Teams, seats
-from neural_live import ready
+from lan_teams import Teams, ready, seats
+from match_live import enabled
 from policy import HOME
 
 ROOT = Path(__file__).resolve().parent
@@ -171,7 +171,7 @@ class LanSession:
             self.ready_since = now
         elif now - self.ready_since >= 0.4:
             teams = tuple(team for _, _, team in lineup.players) + (lineup.slot,)
-            if not ready(HOME / "neural", teams):
+            if not ready(HOME, teams):
                 return
             config = match(spawn=True, host_team=lineup.host, bot_team=lineup.slot)
             # Check again after reading the match configuration. A new guest,
@@ -308,7 +308,7 @@ class SelfPlay:
                 return
             side = 0 if counts[0] <= counts[1] else 1
             def can_join():
-                return ready(HOME / "neural", tuple(team for _, team in people) + (side,))
+                return ready(HOME, tuple(team for _, team in people) + (side,))
 
             if self.active or self.pending:
                 # Until a connecting peer picks a side either team must be
@@ -331,7 +331,7 @@ class SelfPlay:
         # In a larger room leave spare seats open. The neural controller
         # observes at most two teammates and three opponents per car.
         teams = (first, 1 - first) * min(size, 3)
-        if self.teams or ready(HOME / "neural", teams, self_play=True):
+        if self.teams or ready(HOME, teams, self_play=True):
             return Change(teams, None)
 
     def sent(self, change):
@@ -450,7 +450,7 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                 print("RLBot server exited. Waiting to reconnect.", flush=True)
                 return
             current = log.current()
-            if not log.practice_mode(game, GAME_PORT):
+            if not log.practice_mode(game, GAME_PORT) or (teams and teams.match != enabled(HOME)):
                 return
             if current != room:
                 if observer:
@@ -460,6 +460,8 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
                 observer = StatsObserver(game, log.webport).start() if room else None
                 practice = SelfPlay(log, teams) if room else None
                 print("LAN map detected." if room else "Waiting for LAN.", flush=True)
+            if teams:
+                teams.heartbeat("playing" if room else "connected")
             if session:
                 cfg_now = configuration()
                 now, packet, frame = monotonic(), manager.packet, observer.current()
@@ -517,19 +519,28 @@ def watch_room(manager, game, log, configuration=lambda: None, server=None, team
 
 def follow_lan():
     """Recover the local server for an offline session. Never launch a game."""
+    STOP.unlink(missing_ok=True)
+    teams = Teams(HOME)
+    try:
+        _follow_lan(teams)
+    finally:
+        teams.heartbeat("stopped")
+
+
+def _follow_lan(teams):
     from local_server import GAME_PORT, ensure_server_process
     from run import exclusive
-    STOP.unlink(missing_ok=True)
     log = LanLog(game_log())
-    teams = Teams()
+    poll = 1 if teams.match else 2
     blocked = None
     retry_at, delay = 0., 2
     print("Waiting for Rocket League and its local RLBot server.", flush=True)
-    while not STOP.exists():
+    while not STOP.exists() and teams.match == enabled(HOME):
+        teams.heartbeat("waiting")
         game = next((p for p in psutil.process_iter(["name"])
                      if (p.info["name"] or "").lower() == "rocketleague.exe"), None)
         if not game or monotonic() < retry_at:
-            sleep(2)
+            sleep(poll)
             continue
         # RLBot can silently turn ContinueAndSpawn into Restart if it cannot
         # verify the running game. A controller connection alone is insufficient.
@@ -539,7 +550,7 @@ def follow_lan():
                 print("Waiting for Rocket League in offline RLBot mode. "
                       "Use Play Rocket League with Norm after closing the game.", flush=True)
                 blocked = game.pid
-            sleep(2)
+            sleep(poll)
             continue
         blocked = None
         manager = None
@@ -584,7 +595,7 @@ def launch(*, host, epic):
     if any((p.info["name"] or "").lower() in ("rocketleague.exe", "rlbotserver.exe")
            for p in psutil.process_iter(["name"])):
         raise RuntimeError("Rocket League or RLBot is already open. Left the running session alone.")
-    if not ready(HOME / "neural", (0, 1)):
+    if not ready(HOME, (0, 1)):
         raise RuntimeError("No usable 1v1 neural controller is available yet.")
     verify_server()
     manager = MatchManager(SERVER)

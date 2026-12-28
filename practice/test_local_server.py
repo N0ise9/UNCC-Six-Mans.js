@@ -1,4 +1,7 @@
 from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
@@ -7,6 +10,7 @@ import psutil
 
 import local_server as server
 import exhibition
+from policy import save_snapshot
 
 
 def endpoint(port, peer=None):
@@ -100,6 +104,8 @@ class LocalServerTests(TestCase):
 
 class WatcherRecoveryTests(TestCase):
     def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("exhibition.HOME", self.home))
         self.clock = 0
         self.stopped = False
         self.game = Mock(info={"name": "RocketLeague.exe"})
@@ -154,6 +160,32 @@ class WatcherRecoveryTests(TestCase):
     def test_unconfirmed_mode_cannot_start_or_connect_a_server(self):
         self.log.practice_mode.return_value = False
         exhibition.follow_lan()
+        self.ensure.assert_not_called()
+        self.subscribe.assert_not_called()
+
+    def test_match_mode_publishes_idle_status_and_stops_without_a_game(self):
+        for name in ("match", "academy"):
+            (self.home / name).mkdir()
+            (self.home / name / "enabled").touch()
+        status = self.home / "match/play-status.json"
+        stop = self.home / "stop-host"
+        stop.touch()  # A previous stop should not prevent explicit startup.
+        samples = []
+
+        def wait(seconds):
+            samples.append(json.loads(status.read_bytes()))
+            self.wait(seconds)
+            if self.clock >= 5:
+                stop.touch()
+
+        with patch("exhibition.STOP", stop), patch("exhibition.psutil.process_iter", return_value=[]), \
+                patch("lan_teams.available", return_value=154), patch("exhibition.sleep", side_effect=wait), \
+                patch("lan_teams.time.monotonic", side_effect=lambda: self.clock), \
+                patch("lan_teams.save_snapshot", wraps=save_snapshot) as save:
+            exhibition.follow_lan()
+        self.assertEqual(save.call_count, 3)
+        self.assertTrue(all(s["phase"] == "waiting" and s["generation"] == 154 for s in samples))
+        self.assertEqual(json.loads(status.read_bytes())["phase"], "stopped")
         self.ensure.assert_not_called()
         self.subscribe.assert_not_called()
 

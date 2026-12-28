@@ -106,7 +106,7 @@ class Outcomes:
         self.d = 1 if side == 0 else -1
         self.prev = None
         self.opening = None
-        self.kickoff_flight = False
+        self.kickoff_flight = None
         self.recovery = None
 
     def step(self, before, after, keys, tick, counts, original=None, receive=None, *, feedback=None, seats=None):
@@ -133,19 +133,29 @@ class Outcomes:
             counts["openTouches"] += len(ours) * (not kickoff)
             if theirs:
                 counts["contestedTouches"] += len(ours)
-        if self.kickoff_flight and (ours or theirs or net):
-            # A slow untouched kickoff goal can exceed the prediction horizon.
-            if net > 0 and not (ours or theirs):
+        # The first bumper can briefly send the ball straight at the net
+        # before the other kickoff car blocks it. Wait three clean 15 Hz
+        # intervals and require the ball to clear the midfield challenge.
+        if self.kickoff_flight is not None:
+            release, y, aimed = self.kickoff_flight
+            if ours or theirs or f.kickoff or net < 0:
+                self.kickoff_flight = None
+            elif net > 0 or (aimed and tick-release >= 3 and
+                             d*(a.ball[1]-y) >= 1000 and on_target(a, us)):
+                # A slow direct goal can exceed the initial forecast horizon.
                 counts["kickoffShots"] += 1
-            self.kickoff_flight = False
+                self.kickoff_flight = None
+            elif aimed and not on_target(a, us):
+                # A rebound can still yield a goal, but no projected shot.
+                self.kickoff_flight = (release, y, False)
         if kickoff:
             self.prev = None
             self.recovery = None
-            if ours and not theirs:
-                if net > 0 or goal_lane(a, us):
+            if len(ours) == 1 and not theirs:
+                if net > 0:
                     counts["kickoffShots"] += 1
-                else:
-                    self.kickoff_flight = not net
+                elif not net:
+                    self.kickoff_flight = (tick, a.ball[1], on_target(a, us))
             return rewards
 
         self.opening = None

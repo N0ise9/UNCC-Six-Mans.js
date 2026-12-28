@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { lanCommands, listenForTraining, parseLanRoute } from "../../scripts/study-controls.mjs";
+import { lanCommands, listenForTraining, parseLanRoute, playCommands } from "../../scripts/study-controls.mjs";
 
 const bot = "b-4be0aa2c1bbc0061";
 const save = "/lan/save/norm-230012/" + bot;
@@ -34,6 +34,7 @@ test("LAN control uses authenticated empty POSTs and fixed Python arguments", as
     { headers: { ...headers, Origin: "http://localhost" } }, { headers: { ...headers, "X-Norm-Token": "stale" } }])
     assert.equal((await post(save, bad)).status, 403);
   assert.equal((await post("/lan/save/norm/invalid")).status, 403);
+  assert.equal((await post("/play/start")).status, 403);
   assert.equal((await post(save, { method: "OPTIONS", headers: { Origin: "null",
     "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-norm-token" } })).status, 204);
   assert.equal(calls.length, 0);
@@ -44,6 +45,50 @@ test("LAN control uses authenticated empty POSTs and fixed Python arguments", as
     assert.equal(python, path.join(options.cwd, ".local", "test311", "Scripts", "python.exe"));
     assert.equal(path.basename(options.cwd), "practice");
     assert.equal(options.timeout, 105000);
+    assert.equal(options.windowsHide, true);
+    assert.equal(options.shell, false);
+  }
+});
+
+test("Phase 2 LAN play has independent authenticated controls and fixed arguments", { timeout: 5000 }, async t => {
+  const calls = [], training = [], started = Promise.withResolvers(), wait = Promise.withResolvers();
+  let current = { academy: {} };
+  const play = playCommands(() => current, async (python, args, options) => {
+    calls.push({ python, args, options });
+    if (args[2] === "start") {
+      started.resolve();
+      await wait.promise;
+    }
+    return { stdout: "private logs" };
+  });
+  const server = await listenForTraining(async action => { training.push(action); return "running"; }, null, null, play);
+  t.after(() => { wait.resolve(); server.close(); });
+  const { port, token } = server.config;
+  const headers = { Origin: "null", "X-Norm-Token": token };
+  const post = (route, options = {}) => fetch("http://127.0.0.1:" + port + route, { method: "POST", headers, ...options });
+  for (const route of ["/lan/list", "/watch/status", "/play", "/play/status", "/play/start/", "/play/stop?now", "/play/%73tart"])
+    assert.equal((await post(route)).status, 403);
+  for (const opts of [{ headers: { Origin: "null" } }, { method: "GET" }, { body: "{}" },
+    { headers: { ...headers, Origin: "http://localhost" } }, { headers: { ...headers, "X-Norm-Token": "old" } }])
+    assert.equal((await post("/play/start", opts)).status, 403);
+  assert.equal((await post("/play/start")).status, 503);
+  assert.equal(calls.length, 0);
+  current = { match: { phase: "paused" } };
+  const pending = post("/play/start");
+  await started.promise;
+  assert.equal((await post("/play/start")).status, 409);
+  assert.equal((await post("/play/stop")).status, 409);
+  assert.deepEqual(await (await post("/start")).json(), { state: "running" });
+  wait.resolve();
+  assert.deepEqual(await (await pending).json(), { state: "starting" });
+  // A transient trainer read failure cannot strand the separate watcher.
+  current = {};
+  assert.deepEqual(await (await post("/play/stop")).json(), { state: "stopping" });
+  assert.deepEqual(training, ["start"]);
+  assert.deepEqual(calls.map(c => c.args), [["-B", "play_match.py", "start"], ["-B", "play_match.py", "stop"]]);
+  for (const { python, options } of calls) {
+    assert.equal(path.basename(options.cwd), "practice");
+    assert.equal(python, path.join(options.cwd, ".local", "test311", "Scripts", "python.exe"));
     assert.equal(options.windowsHide, true);
     assert.equal(options.shell, false);
   }

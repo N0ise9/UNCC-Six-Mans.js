@@ -328,7 +328,7 @@ class Training:
         self.pre_execution = self.pre_rotation = self.pre_attack = None
         self.pre_coach = self.coach_motor = coach_state = self.pre_motion = None
         self.pre_touch = None
-        state = None
+        state = data = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
             if data["format"] not in (1, 2, 3, 4, 5, 6, 7, FORMAT) or data["report"]["academy"] != academy:
@@ -391,6 +391,17 @@ class Training:
                 self.report["touchBaseline"] = self.report["generation"]
                 self.recent.clear()
                 self.report.pop("training", None)
+        # The policy architecture is unchanged. Preserve the last pre-update
+        # model and separate windows using the previous kickoff measurement.
+        self.pre_pressure = data.get("pre_pressure") if data is not None else None
+        if "pressureBaseline" not in self.report:
+            if data is not None:
+                self.pre_pressure = data["model"]
+            self.report["pressureBaseline"] = self.report["generation"]
+            self.recent.clear()
+            self.report.pop("training", None)
+        self.report.setdefault("pressurePractice", match_rehearsal.pressure_stats())
+        self.pressure_scenes = {mode: deque(maxlen=8) for mode in (1, 2, 3)}
         self.report.setdefault("touchBaseline", 0)
         self.report.setdefault("motionBaseline", 0)
         self.report.setdefault("rehearsal", match_rehearsal.empty())
@@ -408,13 +419,21 @@ class Training:
 
     def save(self):
         from academy_train import save
-        from match_learn import frozen
-        save(self.path, dict(format=FORMAT, model=frozen(self.model), optimizer=self.opt.state_dict(),
+        from match_learn import export, frozen
+        from match_live import publish
+        snapshot = frozen(self.model)
+        save(self.path, dict(format=FORMAT, model=snapshot, optimizer=self.opt.state_dict(),
                              report=self.report, recent=self.recent, replays=self.lessons.state,
                              champion=self.champion, league=self.league, origin=self.origin,
                              pre_execution=self.pre_execution, pre_rotation=self.pre_rotation,
                              pre_attack=self.pre_attack, pre_coach=self.pre_coach,
-                             pre_motion=self.pre_motion, pre_touch=self.pre_touch, coaching=self.coach.state()))
+                             pre_motion=self.pre_motion, pre_touch=self.pre_touch, pre_pressure=self.pre_pressure,
+                             coaching=self.coach.state()))
+        try:
+            publish(self.folder, self.report, export(snapshot))
+        except OSError as error:
+            # Optional local play must not take down the match training loop.
+            print(f"Could not refresh the LAN player. Retrying after the next checkpoint. {error}", flush=True)
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen
@@ -436,18 +455,36 @@ class Training:
         jobs = practice_jobs(self.home, r, players, self.workers, self.nexto)
         extra = match_rehearsal.attempts(self.home, players, r["mode"], r["generation"]+1,
                                          self.situations[r["mode"]], min(3, self.workers))
-        played = batch(executor, jobs+extra)
+        # Keep the same scheduled opponents, difficulty and approval games.
+        # Add at most eight seconds of full-speed play to a native field.
+        full_speed = any(job[2] == "Nexto" for job in jobs)
+        pair = []
+        if full_speed and r["stage"] == len(STAGES):
+            pair = match_rehearsal.pressure_pair(self.home, players[-1], r["mode"], r["generation"]+1,
+                                                 self.pressure_scenes[r["mode"]])
+        scheduled = jobs+extra+pair
+        played = batch(executor, scheduled)
+        pressure_paths = [p for job, game in zip(scheduled, played, strict=True)
+                          if match_opponents.is_nexto(job[2]) for p in game["trajectories"]]
         paths = [p for game in played for p in game.pop("trajectories")]
         contacts = [row for game in played for row in game.pop("contactRows", ())]
         games = played[:len(jobs)]
-        match_rehearsal.record(r["rehearsal"], played[len(jobs):])
+        split = len(jobs)+len(extra)
+        match_rehearsal.record(r["rehearsal"], played[len(jobs):split])
+        match_rehearsal.record_pair(r["pressurePractice"], played[split:])
         examples = self.lessons.batch(r["generation"]+1)
         for job, game in zip(jobs, games, strict=True):
             if job[2] == "Nexto" and job[8]:
                 self.coach.collect(game.pop("demonstrations"), self.coach_motor)
-                self.situations[job[3]].extend(game.pop("situations"))
+                scenes = game.pop("situations")
+                self.situations[job[3]].extend(scenes)
+                if scenes and r["stage"] == len(STAGES):
+                    # Vary the play selected even when every game starts the same way.
+                    duel = match_rehearsal.select_duel(scenes, Random(job[6]))
+                    self.pressure_scenes[job[3]].append(duel)
         sample = self.coach.sample(r["generation"]+1)
-        learned = update(self.model, self.opt, paths, examples, demonstrations=sample, contacts=contacts)
+        learned = update(self.model, self.opt, paths, examples, demonstrations=sample, contacts=contacts,
+                         pressure_paths=pressure_paths, full_speed=full_speed)
         r["totals"]["contactExamples"] = r["totals"].get("contactExamples", 0)+len(contacts)
         r["demonstrations"] = self.coach.metrics()
         if learned["replayUsed"] != len(examples):

@@ -1068,6 +1068,10 @@ test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstra
   assert.equal(updated.previous.last, 384);
   assert.equal(updated.current.first, 416);
   assert.equal(read(rounds, { motionBaseline: 416, touchBaseline: 384 }).current, undefined);
+  const pressure = read(rounds, { demonstrations, motionBaseline: 360, touchBaseline: 368, pressureBaseline: 384 });
+  assert.equal(pressure.previous.last, 384);
+  assert.equal(pressure.current.first, 416);
+  assert.equal(read(rounds, { pressureBaseline: 416 }).current, undefined);
   assert.equal(read([row], { demonstrations: { ...demonstrations, startedAt: 416 } }).current, undefined);
   for (const change of [{ stage: 6 }, { stageUpdates: 33 }, { stageUpdates: 450 }, { stageUpdates: undefined }])
     assert.equal(read([row], change), undefined);
@@ -1075,6 +1079,33 @@ test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstra
     { shots: undefined }, { kickoffShots: undefined }, { goalsAgainst: 2 }, { goalsFor: -1 },
     { games: 8, losses: 7 }, { games: 24, draws: 21 }]) assert.equal(read([{ ...row, ...change }]), undefined);
   assert.equal(read([row, { ...row, mode: 1 }]), undefined);
+});
+
+test("pressure practice validates paired windows separately from the latest policy update", () => {
+  const pressurePractice = { pairs: 10, attackTouches: 8, attackShots: 3, attackGoals: 1,
+    defenseTouches: 4, defenseSaves: 2, conceded: 3 };
+  const base = { executionSamples: 12, examples: 18, clippedFraction: .11, executionRms: .14 };
+  const optimizer = { ...base, pressureDecisions: 5, pressureShare: .45, pressureNative: true };
+  const read = overrides => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 92, pressureBaseline: 91, pressurePractice,
+    optimizer, ...overrides }).metrics;
+  const current = read({ pressurePractice: { ...pressurePractice, raw: "private" }, optimizer: { ...optimizer, path: "private" } });
+  assert.equal(current.pressureBaseline, 91);
+  assert.deepEqual(current.pressurePractice, pressurePractice);
+  assert.deepEqual(current.optimizer, optimizer);
+  assert.equal(read({ pressureBaseline: 93 }).pressureBaseline, undefined);
+  assert.equal(read({ pressurePractice: undefined }).pressurePractice, undefined);
+  for (const key of Object.keys(pressurePractice)) {
+    for (const value of [undefined, -1, 2.5, key === "pairs" ? 7 : 11])
+      assert.equal(read({ pressurePractice: { ...pressurePractice, [key]: value } }).pressurePractice, undefined);
+  }
+  for (const change of [{ pressureDecisions: 19 }, { pressureDecisions: 0 }, { pressureDecisions: 1.5 },
+    { pressureShare: -1 }, { pressureShare: 1.01 }, { pressureShare: NaN }, { pressureNative: 1 }])
+    assert.deepEqual(read({ optimizer: { ...optimizer, ...change } }).optimizer, base);
+  const none = { ...base, pressureDecisions: 0, pressureShare: 0, pressureNative: false };
+  assert.deepEqual(read({ optimizer: none }).optimizer, none);
+  const empty = Object.fromEntries(Object.keys(pressurePractice).map(k => [k, 0]));
+  assert.deepEqual(read({ pressurePractice: empty }).pressurePractice, empty);
 });
 
 test("first touches separate simulated trials, evaluated contacts and all open-play outcomes", () => {
@@ -1242,6 +1273,42 @@ test("completed Academy unlocks match control without changing the Academy or re
   assert.equal(await command("stop"), "stopped");
   assert.deepEqual(read().academy, initial);
   for (const file of ["training.paused", "replays.stop"]) assert.ok(fs.existsSync(path.join(folder, file)));
+});
+
+test("Phase 2 reports only fresh LAN watcher status and keeps paused training separate", t => {
+  const { folder, read, save, live } = setup(t);
+  const match = path.join(folder, "match");
+  fs.mkdirSync(match);
+  for (const name of ["enabled", "paused"]) fs.writeFileSync(path.join(match, name), "");
+  const write = (changes = {}) => {
+    const next = path.join(match, "next.json");
+    fs.writeFileSync(next, JSON.stringify({ version: 1, pid: 99, phase: "waiting", generation: 42,
+      updatedAt: new Date().toISOString(), private: "secret", ...changes }));
+    fs.renameSync(next, path.join(match, "play-status.json"));
+  };
+  live.add(99);
+  write();
+  save();
+  assert.equal(read().match, undefined);
+  const suite = roadmap(watchSkills.length, true);
+  save({ phase: "mastered", curriculum: course(drivingLevels), suite, skill: suite.lessons.at(-1).name });
+  for (const phase of ["waiting", "connected", "playing"]) {
+    write({ phase });
+    const ai = read();
+    assert.deepEqual(ai.match.play, { phase, generation: 42 });
+    assert.equal(ai.watching, false);
+    assert.equal(ai.paused, true);
+  }
+  live.delete(99);
+  assert.equal(read().match.play, undefined);
+  live.add(99);
+  assert.equal(read().match.play.phase, "playing");
+  for (const invalid of [{ phase: "stopped" }, { phase: "secret" }, { pid: -1 }, { generation: 1.2 },
+    { generation: -1 }, { version: 2 }, { updatedAt: "bad" }, { updatedAt: new Date(Date.now() - 18_000).toISOString() },
+    { updatedAt: new Date(Date.now() + 18_000).toISOString() }]) {
+    write(invalid);
+    assert.equal(read().match.play, undefined);
+  }
 });
 
 test("legacy replay command cannot clear the pause while Academy owns training", t => {

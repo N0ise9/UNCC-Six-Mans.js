@@ -1542,7 +1542,7 @@ async function verify(firstVisit, skills) {
     check(!visible("matchRotationCheck") && !form.textContent.includes("Team rotations"), "Incomplete tests inherited a stale rotation rate");
     check(!visible("matchPractice") && !form.textContent.includes("Open-play shots"), "Legacy match invented plans or new shot scoring");
     byId("academyView").click();
-    check(!visible("matchPanel") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&
+    check(!visible("matchPanel") && !visible("matchPlay") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&
       byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");
     byId("matchView").click();
     check(visible("matchHeading") && !visible("academyHeading") && visible("matchPanel"), "Could not return to match training");
@@ -1619,6 +1619,31 @@ async function verify(firstVisit, skills) {
       screens.textContent.includes("Before first-touch update") && byId("matchTrend").querySelectorAll(".bars i").length === 2,
       "First-touch baseline lost or changed the rehearsal period");
     layout();
+    check(!visible("matchPressure"), "Legacy match invented pressure practice");
+    Object.assign(window.matchLesson, { pressureBaseline: 95,
+      pressurePractice: { pairs: 31, attackTouches: 15, attackShots: 7, attackGoals: 3,
+        defenseTouches: 13, defenseSaves: 5, conceded: 6 },
+      optimizer: { executionSamples: 12, examples: 200, executionRms: .01, clippedFraction: .13,
+        pressureDecisions: 20, pressureShare: .375, pressureNative: true } });
+    window.matchLesson.history = [93, 95, 96, 97].map(generation => ({ ...scrimmages, stage: 7, generation, mode: 3 }));
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("matchPressure"), "Missing pressure practice");
+    const pressure = byId("matchPressure");
+    check(["Pressure practice", "Since G95 · 31 pairs", "AttackWith a touch15With a shot7Scored3",
+      "DefenseWith a touch13With a save5Conceded6", "Of 200 decisions, 20 came from practice against full-speed Nexto",
+      "37.5% of the weight"].every(s => pressure.textContent.includes(s)), "Wrong sides, window counts or policy weighting");
+    check(observed.textContent.includes("Since G90") && screens.textContent.includes("Since pressure update") &&
+      screens.textContent.includes("Before pressure update") && byId("matchTrend").querySelectorAll(".bars i").length === 2,
+      "Pressure baseline lost or changed rehearsal period");
+    layout();
+    window.matchLesson.optimizer.pressureNative = false;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => pressure.textContent.includes("against delayed Nexto"), "Delayed policy share marked full-speed");
+    delete window.matchLesson.optimizer;
+    delete window.matchLesson.pressureBaseline;
+    delete window.matchLesson.pressurePractice;
     delete window.matchLesson.touchBaseline;
     delete window.matchLesson.totals.contactExamples;
     window.matchLesson.training = { ...scrimmages };
@@ -1630,6 +1655,51 @@ async function verify(firstVisit, skills) {
     byId("refresh").click();
     await until(() => !visible("matchLearning"), "Stale Nexto learning metrics survived refresh");
     check(!choices.textContent.includes("First touches"), "Stale first touches survived refresh");
+    check(!visible("matchPressure") && !pressure.textContent, "Stale pressure practice survived refresh");
+    await playControls();
+  }
+  async function playControls() {
+    const start = byId("matchPlayStart"), stop = byId("matchPlayStop"), state = byId("matchPlayState");
+    const error = byId("matchPlayError"), calls = [];
+    check(!auto.checked && visible("matchPlay") && !visible("studyTabs") && !visible("lan") &&
+      !start.disabled && stop.disabled && start.textContent === "Play Rocket League" &&
+      byId("matchPlayGuide").textContent.includes("Host a LAN Soccar match on this PC with bots off") &&
+      byId("matchPlayGuide").textContent.includes("both teams empty for 30 seconds"),
+      "LAN play restored old tabs, omitted hosting steps or started automatically");
+    window.endpoint = { port: 45670, token: "aa111111-2222-4333-8444-555555555555" };
+    window.fetch = async (url, options) => {
+      calls.push({ url, options });
+      if (calls.length > 2) return { ok: false, json: () => ({ error: "private text" }) };
+      window.matchLesson = { ...window.matchLesson, play: calls.length === 1 ? { phase: "waiting", generation: 92 } : undefined };
+      window.fastRevision++;
+      return { ok: true, json: () => ({ state: calls.length === 1 ? "starting" : "stopping" }) };
+    };
+    start.click();
+    start.click();
+    check(start.disabled && stop.disabled && !byId("aiStop").disabled && state.textContent.includes("Starting"),
+      "Play command blocked independent training controls or allowed duplicates");
+    await until(() => !stop.disabled && state.textContent.includes("Waiting for Rocket League"), "Missing play confirmation");
+    check(!start.disabled, "Could not reopen Rocket League while the watcher was waiting");
+    for (const [phase, label] of [["connected", "Connected to RLBot"], ["playing", "Playing"]]) {
+      window.matchLesson = { ...window.matchLesson, play: { phase, generation: 92 } };
+      window.fastRevision++;
+      byId("refresh").click();
+      await until(() => state.textContent === label + " · G92", "LAN state or generation confused with training");
+      check(start.disabled && byId("matchTotals").textContent.includes("Generation97") && !byId("aiStop").disabled,
+        "LAN play changed active match training");
+    }
+    layout();
+    stop.click();
+    await until(() => !start.disabled && state.textContent.includes("Watcher off"), "LAN watcher did not stop");
+    check(calls.length === 2 && !byId("aiStop").disabled && !auto.checked, "LAN actions changed training or preferences");
+    for (const [i, { url, options }] of calls.entries()) {
+      check(url === "http://127.0.0.1:45670/play/" + (i ? "stop" : "start") && options.method === "POST" &&
+        options.headers["X-Norm-Token"] === window.endpoint.token && !options.body &&
+        options.redirect === "error" && options.credentials === "omit", "Unsafe LAN play command");
+    }
+    start.click();
+    await until(() => error.textContent.includes("Steam"), "No LAN startup help");
+    check(!error.textContent.includes("private") && !start.disabled && stop.disabled, "Unsafe LAN play failure");
   }
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");

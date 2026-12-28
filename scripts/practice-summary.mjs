@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { builds, runtimeReceipt } from "./practice-versions.mjs";
 import { academyPractice, academySnapshot } from "./practice-academy.mjs";
-import { completedAcademy, matchTraining, matchSnapshot } from "./practice-match.mjs";
+import { completedAcademy, matchPlaySnapshot, matchTraining, matchSnapshot } from "./practice-match.mjs";
 import { neuralDrills, neuralSkills } from "./practice-skills.mjs";
 export { watchSkills } from "./practice-skills.mjs";
 
@@ -1014,7 +1014,7 @@ export function practiceReader(studyRoot, alive) {
         fs.existsSync(path.join(folder, "academy", "paused")), alive);
       if (completedAcademy(archive.academy) && fs.existsSync(path.join(folder, "match", "enabled"))) {
         return matchTraining(archive, read("match/status", matchSnapshot),
-          fs.existsSync(path.join(folder, "match", "paused")), alive);
+          fs.existsSync(path.join(folder, "match", "paused")), alive, read("match/play-status", matchPlaySnapshot));
       }
       return archive;
     }

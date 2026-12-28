@@ -697,6 +697,12 @@ footer{margin:20px 3px;max-width:1030px}
 }
 #trainingViews{margin-top:16px}
 #matchPanel{overflow-wrap:anywhere}
+#matchPlay{padding-block:13px;margin-bottom:16px}
+#matchPlay>div:first-child{flex:1 1 440px}
+#matchPlayGuide{margin-block:6px 3px;color:var(--text)}
+#matchPlay button{min-height:42px}
+#matchPlayStart:enabled{background:#17314b;border-color:#33618a;color:var(--blue)}
+#matchPlayStop:enabled{background:#322a26;border-color:#75553b;color:var(--amber)}
 #matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
 #matchPractice:has(>section[hidden])>section,#matchLearning:has(>section[hidden])>section{grid-column:1/-1}
 #matchScreens table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
@@ -910,6 +916,21 @@ footer{margin:20px 3px;max-width:1030px}
       </div>
     </section>
     <div id="matchPanel" class="block" hidden>
+      <section id="matchPlay" class="row" aria-labelledby="matchPlayTitle">
+        <div>
+          <div class="inline">
+            <h2 id="matchPlayTitle">Play with Norm</h2>
+            <span id="matchPlayState" class="tag" role="status"></span>
+          </div>
+          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Pick a team to play, or spectate with both teams empty for 30 seconds to watch Norm fill the field.</p>
+          <p>Play opens the game in offline RLBot mode if needed. Stopping the watcher prevents future joins. Your game and training stay open.</p>
+          <p id="matchPlayError" class="amber" role="alert"></p>
+        </div>
+        <div class="inline" role="group" aria-label="Offline LAN play" aria-describedby="matchPlayGuide">
+          <button id="matchPlayStart" type="button" disabled>Play Rocket League</button>
+          <button id="matchPlayStop" type="button" disabled>Stop watcher</button>
+        </div>
+      </section>
       <section id="matchStage" aria-labelledby="matchStageName">
         <div class="row">
           <div>
@@ -938,6 +959,7 @@ footer{margin:20px 3px;max-width:1030px}
         <section id="matchDemonstrations" aria-label="Learning from Nexto" hidden></section>
         <section id="matchScreens" aria-label="Full-speed Nexto tests" hidden></section>
       </div>
+      <section id="matchPressure" class="block" aria-label="Pressure practice" hidden></section>
       <div class="matchGrid block">
         <section aria-labelledby="matchRecentHeading">
           <div class="row"><h2 id="matchRecentHeading">Recent scrimmages</h2><span class="tag mint">Training</span></div>
@@ -4579,6 +4601,50 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('aiStart').onclick=()=>changeTraining('start');
   $('aiStop').onclick=()=>changeTraining('stop');
+  let playRequest=null;
+  function showPlay(m){
+    const play=m?.play,state=$('matchPlayState');
+    const labels={waiting:'Waiting for Rocket League',connected:'Connected to RLBot',playing:'Playing'};
+    const active=!!labels[play?.phase];
+    state.textContent=playRequest?(playRequest==='start'?'Starting offline play…':'Stopping watcher…'):
+      active?labels[play.phase]+' · G'+fmt(play.generation):'Watcher off';
+    state.className='tag '+(playRequest?'amber':active?'mint':'');
+    // The watcher can outlive the game. Let Play reopen the game while waiting.
+    $('matchPlayStart').disabled=!!playRequest||(active&&play.phase!=='waiting');
+    $('matchPlayStop').disabled=!!playRequest||!active;
+  }
+  async function changePlay(action){
+    if(playRequest||!practiceSnapshot?.practice?.match)return;
+    const start=action==='start',error=$('matchPlayError'),match=()=>practiceSnapshot?.practice?.match;
+    playRequest=action;
+    error.textContent='';
+    showPlay(match());
+    let failure='LAN controls unavailable. Run Start Norm Practice on this PC, then try again.';
+    try{
+      const response=await localPost('play/'+action,120000);
+      failure=start?'Could not start LAN play. Make sure Steam is running and signed in. Close Rocket League if it was opened outside offline RLBot mode, then try again.':
+        'Could not stop the LAN watcher. Refresh and try again.';
+      if(!response.ok||(await response.json()).state!==(start?'starting':'stopping'))throw Error();
+      refreshPractice(true);
+      // A command only acknowledges the request. Confirm the watcher itself,
+      // including when the user has turned off automatic dashboard refreshes.
+      for(let i=0;i<15;i++){
+        if(!!match()?.play===start)return;
+        if(i&&!auto.checked)refreshPractice(true);
+        await new Promise(resolve=>setTimeout(resolve,1000));
+      }
+      if(!!match()?.play!==start)error.textContent='LAN watcher status unconfirmed. Refresh to check again.';
+    }catch{
+      error.textContent=failure;
+      // Startup can fail after the watcher has already begun listening.
+      refreshPractice(true);
+    }finally{
+      playRequest=null;
+      showPlay(match());
+    }
+  }
+  $('matchPlayStart').onclick=()=>changePlay('start');
+  $('matchPlayStop').onclick=()=>changePlay('stop');
   let archiveSelected=false;
   function trainingView(archive){
     archiveSelected=archive;
@@ -4657,6 +4723,34 @@ footer{margin:20px 3px;max-width:1030px}
       }
     }
   }
+  function matchPressure(m){
+    const panel=list('matchPressure'),p=m.pressurePractice,o=m.optimizer;
+    panel.hidden=!p&&!number(o?.pressureShare);
+    if(panel.hidden)return;
+    const head=el('div',null,'row');
+    head.append(el('h2','Pressure practice'),el('span','Training','tag mint'));
+    panel.append(head);
+    if(p){
+      panel.append(el('p','Since G'+fmt(m.pressureBaseline)+' · '+fmt(p.pairs)+' pairs. Norm replays the moment before a successful Nexto touch twice against full-speed Nexto. He attacks from Nexto’s position, then defends the same play.'));
+      const grid=el('div',null,'matchGrid');
+      for(const [side,touches,action,count,result,goals] of [
+        ['Attack',p.attackTouches,'With a shot',p.attackShots,'Scored',p.attackGoals],
+        ['Defense',p.defenseTouches,'With a save',p.defenseSaves,'Conceded',p.conceded]]){
+        const group=el('div'),stats=el('dl',null,'pair');
+        stats.append(desc('With a touch',fmt(touches)),desc(action,fmt(count)),desc(result,fmt(goals)));
+        group.append(el('h3',side),stats);
+        grid.append(group);
+      }
+      panel.append(grid,el('p','Each outcome counts once per four-second attempt. Practice stays out of benchmark results.','sub'));
+    }
+    if(number(o?.pressureShare)){
+      const source=o.pressureNative?'full-speed':'delayed';
+      panel.append(el('h3','Latest policy update','separate'),
+        el('p',o.pressureDecisions?'Of '+fmt(o.examples)+' decisions, '+fmt(o.pressureDecisions)+' came from practice against '+source+
+          ' Nexto. They carried '+pc(o.pressureShare,1)+' of the weight for learning which actions to take.':
+          'No pressure decisions contributed to this update.'));
+    }
+  }
   function matchLearning(m){
     const lessons=list('matchDemonstrations'),tests=list('matchScreens'),d=m.demonstrations,t=m.nextoTrend;
     lessons.hidden=!d;
@@ -4702,8 +4796,9 @@ footer{margin:20px 3px;max-width:1030px}
       aiTable(box,['Mode','Tests','W / D / L','Goals','Shots'],[
         ...modes.map(r=>row(format(r.mode),[r])),row('Total',modes)]);
     }
-    const baseline=Math.max(m.touchBaseline??0,m.motionBaseline??0,d?.startedAt??0);
-    const update=baseline>0&&(baseline===m.touchBaseline?'first-touch update':baseline===m.motionBaseline?'movement update':null);
+    const baseline=Math.max(m.pressureBaseline??0,m.touchBaseline??0,m.motionBaseline??0,d?.startedAt??0);
+    const update=baseline>0&&(baseline===m.pressureBaseline?'pressure update':
+      baseline===m.touchBaseline?'first-touch update':baseline===m.motionBaseline?'movement update':null);
     if(t.current)results(tests,t.current,update?'Since '+update:d?'Since collection began':'Recent results');
     else tests.append(el('p','Waiting for the first four-game check after G'+fmt(baseline)+'.','blue'));
     if(t.previous){
@@ -4719,7 +4814,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1,m.touchBaseline??-1)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1,m.touchBaseline??-1,m.pressureBaseline??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
@@ -4915,6 +5010,7 @@ footer{margin:20px 3px;max-width:1030px}
     for(const [key,label] of entries)if(number(r[key]))panel.append(desc(label,fmt(r[key])));
   }
   function showMatch(m,lessons){
+    showPlay(m);
     $('matchStageIndex').textContent=m.stage?'Stage '+m.stage+' of 7':'Phase 2';
     $('matchStageName').textContent=m.stageName||'Preparing match training';
     $('matchGoal').textContent=m.stageGoal||'The first report will show the current objective.';
@@ -4936,6 +5032,7 @@ footer{margin:20px 3px;max-width:1030px}
     matchRotationCheck(m);
     matchPractice(m);
     matchLearning(m);
+    matchPressure(m);
     matchForm(m);
     matchTests(m);
     matchSkills(m,lessons);

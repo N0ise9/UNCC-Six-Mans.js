@@ -97,8 +97,62 @@ class TouchOutcomes(TestCase):
         self.play(field(0, 0, kickoff=True), first)
         clash = field(40, 2800, touched=(0,))
         self.play(first, clash, 1)
-        self.play(clash, field(500, 2750), 4)
+        self.play(clash, field(1100, 2750), 7)
         self.assertEqual(self.counts, Counter(touches=1, kickoffShots=1))
+
+    def test_kickoff_shot_requires_three_clear_intervals_and_confirmed_travel(self):
+        for side in (0, 1):
+            d = 1-2*side
+            self.out, self.counts = Outcomes(side), Counter()
+            start = field(0, 0, kickoff=True)
+            hit = field(100*d, 2600*d, touched=(side,))
+            self.play(start, hit)
+            self.assertFalse(self.counts["kickoffShots"])
+            for tick, y in enumerate((230, 395, 580, 740, 900, 1099, 1100, 1300), 1):
+                end = field(y*d, 2530*d)
+                self.assertEqual(self.play(hit, end, tick), [0., 0., 0.])
+                self.assertEqual(self.counts["kickoffShots"], int(tick >= 7))
+                hit = end
+            self.play(hit, field(5220*d, 2300*d, scores=(1-side, side)), 32)
+            self.assertEqual(self.counts, Counter(touches=1, kickoffShots=1))
+
+    def test_blocked_kickoff_shot_never_counts_on_the_first_touch(self):
+        for delay in (1, 2, 3, 4, 5, 6):
+            self.out, self.counts = Outcomes(0), Counter()
+            hit = field(100, 2900, touched=(0,))
+            self.play(field(0, 0, kickoff=True), hit)
+            for tick in range(1, delay):
+                end = field(100+190*tick, 2850)
+                self.play(hit, end, tick)
+                hit = end
+            block = field(90, -2200, touched=(1,))
+            self.play(hit, block, delay)
+            self.play(block, field(-660, -2100), 9)
+            self.assertEqual(self.counts, Counter(touches=1))
+
+    def test_short_wide_and_slow_kickoff_balls(self):
+        for y, vx in ((365, 0), (1240, 1300)):
+            self.out, self.counts = Outcomes(0), Counter()
+            hit = field(100, 2500, touched=(0,))
+            self.play(field(0, 0, kickoff=True), hit)
+            self.play(hit, field(y, 2450, vx=vx), 3)
+            self.assertFalse(self.counts["kickoffShots"])
+        self.out, self.counts = Outcomes(0), Counter()
+        slow = field(70, 1300, touched=(0,))
+        self.play(field(0, 0, kickoff=True), slow)
+        self.play(slow, field(450, 1280), 5)
+        self.assertFalse(self.counts["kickoffShots"])
+        self.play(field(5190, 1100), field(5225, 1100, scores=(1, 0)), 68)
+        self.assertEqual(self.counts, Counter(touches=1, kickoffShots=1))
+
+    def test_followup_after_kickoff_is_a_single_open_play_shot(self):
+        hit = field(60, 1300, touched=(0,))
+        self.play(field(0, 0, kickoff=True), hit)
+        strike = field(1710, 2800, touched=(2,))
+        self.play(field(1610, 1260), strike, 19)
+        self.play(strike, field(2100, 2760), 22)
+        self.play(field(5150, 2510), field(5220, 2500, scores=(1, 0)), 40)
+        self.assertEqual(self.counts, Counter(touches=2, openTouches=1, shots=1, driveGoals=1))
 
     def test_rocketsim_scores_real_shots_once_and_separates_kickoff_goals(self):
         import RocketSim as rs

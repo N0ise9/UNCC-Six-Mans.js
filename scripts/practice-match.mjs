@@ -117,7 +117,8 @@ function nextoTrend(m) {
     }
     return { first: tests[0].generation, last: tests.at(-1).generation, modes };
   }
-  const baseline = Math.max(m.demonstrations?.startedAt ?? entry, m.motionBaseline ?? 0, m.touchBaseline ?? 0);
+  const baseline = Math.max(m.demonstrations?.startedAt ?? entry, m.motionBaseline ?? 0,
+    m.touchBaseline ?? 0, m.pressureBaseline ?? 0);
   return { current: window(screens.filter(t => t.generation > baseline)),
     previous: window(screens.filter(t => t.generation <= baseline)) };
 }
@@ -140,6 +141,12 @@ export function matchSnapshot(row) {
     m.attackBaseline = row.attackBaseline;
   if (count(row.touchBaseline) && row.touchBaseline <= m.generation)
     m.touchBaseline = row.touchBaseline;
+  if (count(row.pressureBaseline) && row.pressureBaseline <= m.generation) {
+    m.pressureBaseline = row.pressureBaseline;
+    const keys = ["pairs", "attackTouches", "attackShots", "attackGoals", "defenseTouches", "defenseSaves", "conceded"];
+    const practice = counts(row.pressurePractice, keys);
+    if (keys.every(key => practice[key] <= practice.pairs)) m.pressurePractice = practice;
+  }
   if (count(row.motionBaseline) && row.motionBaseline <= m.generation) {
     m.motionBaseline = row.motionBaseline;
     const keys = ["attempts", "touches", "pressureWins", "shots", "retained", "saves"];
@@ -160,6 +167,12 @@ export function matchSnapshot(row) {
   if (count(examples) && examples > 0 && count(executionSamples) && executionSamples <= examples &&
       [executionRms, clippedFraction].every(n => bounded(n) && n >= 0 && n <= 1)) {
     m.optimizer = { executionSamples, examples, executionRms, clippedFraction };
+    const { pressureDecisions, pressureShare, pressureNative } = row.optimizer;
+    if (count(pressureDecisions) && pressureDecisions <= examples && bounded(pressureShare) &&
+        pressureShare >= 0 && pressureShare <= 1 && (pressureDecisions || !pressureShare) &&
+        typeof pressureNative === "boolean") {
+      Object.assign(m.optimizer, { pressureDecisions, pressureShare, pressureNative });
+    }
   }
   const metrics = record(row.training, m.mode);
   if (metrics) {
@@ -232,11 +245,25 @@ export function matchSnapshot(row) {
   return { pid: row.pid, metrics: m };
 }
 
-export function matchTraining(archive, snapshot, paused, alive) {
+export function matchPlaySnapshot(row) {
+  if (row?.version !== 1 || !count(row.pid) || !row.pid || !count(row.generation) ||
+      !["waiting", "connected", "playing", "stopped"].includes(row.phase) ||
+      typeof row.updatedAt !== "string" || !Number.isFinite(Date.parse(row.updatedAt))) return null;
+  return { pid: row.pid, updated: Date.parse(row.updatedAt), phase: row.phase, generation: row.generation };
+}
+
+export function matchTraining(archive, snapshot, paused, alive, play = null) {
   const m = snapshot?.metrics ?? { phase: "idle", benchmarks: [], history: [], totals: {} };
   const age = Date.now() - Date.parse(m.updatedAt);
   const watching = ["starting", "learning", "evaluating"].includes(m.phase) &&
     age >= -1_000 && age < 120_000 && alive(snapshot.pid);
-  return { ...archive, match: { ...m, active: watching }, watching, continuous: watching,
+  // The LAN watcher sends a heartbeat every three seconds, even if the trainer
+  // is paused. Recheck its age and owner on every read of the cached snapshot.
+  const match = { ...m, active: watching };
+  if (play && play.phase !== "stopped" && alive(play.pid)) {
+    const elapsed = Date.now() - play.updated;
+    if (elapsed >= -1_000 && elapsed < 15_000) match.play = { phase: play.phase, generation: play.generation };
+  }
+  return { ...archive, match, watching, continuous: watching,
     stopping: watching && paused, paused: paused || m.phase === "paused" };
 }
