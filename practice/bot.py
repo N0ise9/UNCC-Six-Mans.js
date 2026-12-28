@@ -164,9 +164,9 @@ class MatchBot(Bot):
         if player.demolished_timeout > 0:
             return self._idle(same_game=True)
         session.observe(now)
-        if self.driver.seat.weights is not session.weights:
-            self._idle()
-            self.driver.seat.weights = session.weights
+        if self.driver.changed:
+            self.driver.reset()
+            self.previous = self.roster = self.stamp = None
         scores = teams[0], teams[1]
         prev = self.previous
         if prev and (roster != self.roster or now < prev.time or now-prev.time > .5

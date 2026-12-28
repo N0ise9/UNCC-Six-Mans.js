@@ -1696,11 +1696,31 @@ async function verify(firstVisit, skills) {
       freedom.textContent.includes("45 example uses") && freedom.textContent.includes("3 verified tactical labels"),
       "Missing learner details");
     layout();
+    const autonomous = { updates: 24, initialExamples: 6144, initialTarget: 6144, ready: true,
+      selected: false, totals: { ...result, decisions: 1300 }, coachingUpdates: 256,
+      selection: { generation: 96, starts: 8, screen: -1 } };
+    const fullGame = { goalsFor: 3, goalsAgainst: 2, overtimeTicks: 15, kickoffs: 6, decisions: 4670, capped: false };
+    const regulation = { generation: 94, games: 1, mode: 1, side: 0, rival: "protected", seconds: 300,
+      interval: 16, assisted: fullGame, autonomous: { ...fullGame, overtimeTicks: 0 } };
+    Object.assign(window.matchLesson.freedom, { autonomous, regulation, benchmark: { ...trial, direct: result } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => scores.querySelectorAll("tbody tr").length === 5, "Missing third driver on matching starts");
+    check(byId("matchPulse").textContent.includes("Autonomous updates24") &&
+      byId("matchPulse").textContent.includes("Next learnerAssisted") &&
+      byId("matchDriverHint").textContent.includes("232 updates") && freedom.textContent.includes("Assisted ahead") &&
+      scores.textContent.includes("Autonomous"), "Wrong autonomous driver or training stage");
+    layout();
+    check(shown("matchRegulation") && byId("matchRegulation").textContent.includes("OT 0:01") &&
+      freedom.textContent.includes("Five-minute practice"), "Missing regulation or overtime results");
+    delete window.matchLesson.freedom.regulation;
+    delete window.matchLesson.freedom.autonomous;
+    delete window.matchLesson.freedom.benchmark.direct;
     delete window.matchLesson.freedom.nexto;
     window.fastRevision++;
     byId("refresh").click();
     await until(() => scores.querySelectorAll("table").length === 1, "Stale Nexto score");
-    check(shown("matchFreedom") && shown("matchForm") && !byId("matchTeams").open,
+    check(shown("matchFreedom") && shown("matchForm") && !shown("matchRegulation") && !byId("matchTeams").open,
       "Auto-refresh changed the user's disclosures");
     delete window.matchLesson.freedom;
     window.fastRevision++;

@@ -15,6 +15,7 @@ from time import sleep
 from match_attack_probe import Attacks, METRICS, OPEN, scenarios
 from match_speed_probe import CarStats, _pickup, summary
 from arena import Controls
+import match_freedom
 from match_controls import lineup
 from match_free_play import Adapter, _values
 from match_live import load
@@ -59,7 +60,8 @@ def play(case, weights, actor=None, *, home=HOME):
     reset(sim, case.start)
     slots = range(side, n, 2)
     sim.brake_slots = tuple(slots)
-    reference = MatchTeam(home, weights)
+    absolute = isinstance(actor, match_freedom.Direct)
+    reference = None if absolute else MatchTeam(home, weights)
     opponent = NextoTeam(home/"sparring"/"nexto", sim, range(1-side, n, 2))
     direct = [Adapter(actor, None) for _ in slots] if actor is not None else []
     rotation = Rotation()
@@ -75,17 +77,19 @@ def play(case, weights, actor=None, *, home=HOME):
 
     def refine(_, frames):
         observe(frames[0].ball)
-        reference.correct(frames, side, commands)
-        for slot, driver in zip(slots, direct):
-            commands[slot] = driver.refine(frames[slot], commands[slot])
+        if reference is not None:
+            reference.correct(frames, side, commands)
+            for slot, driver in zip(slots, direct):
+                commands[slot] = driver.refine(frames[slot], commands[slot])
         return commands
 
     for tick in range(case.seconds*MOTOR_HZ):
         frames = [sim.neural_frame(i, case.seconds-tick/MOTOR_HZ) for i in range(n)]
         ours = frames[side::2]
-        commands[side::2] = reference(ours, tick == 0)
+        if reference is not None:
+            commands[side::2] = reference(ours, tick == 0)
         commands[1-side::2] = opponent(frames[1-side::2], tick == 0)
-        keys = [s.key for s in reference.seats]
+        keys = [s.key for s in reference.seats] if reference is not None else [None]*case.size
         # The reference may hold a tactic across motor steps. The direct
         # driver sees current assignments on every step, just as in training.
         if direct:
@@ -93,9 +97,10 @@ def play(case, weights, actor=None, *, home=HOME):
             if case.size > 1:
                 roles, _ = rotation.observe(ours[0], goal_lane(ours[0], 1-side), Counter())
             for i, slot in enumerate(slots):
-                f, proposal = frames[slot], commands[slot]
+                f, proposal = frames[slot], None if absolute else commands[slot]
                 commands[slot], _ = direct[i].step(f, roles.get(f.me.id), proposal, key=keys[i])
-                _changes(pace[side], proposal, commands[slot])
+                if proposal is not None:
+                    _changes(pace[side], proposal, commands[slot])
         goal = sim.step_neural(*commands, refine=refine)
         # Feed the actual last command to the next observation, including
         # fractional braking pulses and windows shortened by an early goal.

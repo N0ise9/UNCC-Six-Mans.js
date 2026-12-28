@@ -1016,12 +1016,15 @@ export function practiceReader(studyRoot, alive) {
         let play = read("match/play-status", matchPlaySnapshot);
         // An already running LAN watcher may only relay the generation.
         // Keep its ownership checks. Add metadata from the matching live driver.
-        if (play?.phase === "playing" && play.generation > 0 && !play.controlMode) {
+        if (play?.phase === "playing" && play.generation > 0 &&
+            (!play.controlMode || (play.controlMode === "learner" && !play.autonomous))) {
           const driver = read("match/playing", row => matchPlaySnapshot({ ...row, phase: "playing" }));
           if (driver?.controlMode && driver.generation === play.generation && alive(driver.pid) &&
+              (!play.controlMode || (driver.controlMode === play.controlMode && driver.autonomous &&
+                driver.controlUpdates === play.controlUpdates && driver.foundationGeneration === play.foundationGeneration)) &&
               Math.abs(driver.updated - play.updated) < 10000 && Math.abs(Date.now() - driver.updated) < 10000)
             play = { ...play, controlMode: driver.controlMode, controlUpdates: driver.controlUpdates,
-              foundationGeneration: driver.foundationGeneration };
+              foundationGeneration: driver.foundationGeneration, autonomous: driver.autonomous };
         }
         return matchTraining(archive, read("match/status", matchSnapshot),
           fs.existsSync(path.join(folder, "match", "paused")), alive, play);

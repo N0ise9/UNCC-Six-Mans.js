@@ -509,7 +509,7 @@ class Training:
             if self.independent:
                 from match_controls import publish_controls
                 publish_controls(self.folder, self.report, self.independent.reference,
-                                 self.independent.learner.export())
+                                 self.independent.published())
         except OSError as error:
             # Optional local play must not take down the match training loop.
             print(f"Could not refresh the LAN player. Retrying after the next checkpoint. {error}", flush=True)
@@ -542,7 +542,7 @@ class Training:
             pair = match_rehearsal.pressure_pair(self.home, players[-1], r["mode"], r["generation"]+1,
                                                  self.pressure_scenes[r["mode"]])
         scheduled = jobs+extra+pair
-        pending = None
+        pending = regulation = None
         examples = self.lessons.batch(r["generation"]+1)
         if executor is not None and r["stage"] == len(STAGES):
             if self.independent is None:
@@ -556,8 +556,14 @@ class Training:
                     ready.set_result(direct(self.home, *args))
                     return ready
                 return executor.submit(_simulate, self.home, *args, independent=True)
+            import match_full_games
+            regulation = match_full_games.schedule(self.independent, submit, players[-1], r["generation"]+1)
+            if regulation:
+                self.publish("learning", regulationMode=regulation.mode)
             pending = self.independent.practice(submit, r["generation"]+1, home=self.home,
                                                 standard=players[-1], examples=examples, nexto=self.nexto)
+            autonomous = self.independent.autonomy.practice(submit, self.independent.reference,
+                                                             players[-1], r["generation"]+1, self.nexto)
         played = batch(executor, scheduled)
         pressure_paths = [p for job, game in zip(scheduled, played, strict=True)
                           if match_opponents.is_nexto(job[2]) for p in game["trajectories"]]
@@ -577,7 +583,17 @@ class Training:
                     duel = match_rehearsal.select_duel(scenes, Random(job[6]))
                     self.pressure_scenes[job[3]].append(duel)
         sample = self.coach.sample(r["generation"]+1)
-        discoveries = self.independent.learn(pending) if pending else []
+        if regulation:
+            results = regulation.wait_for_results(lambda mode: self.publish("learning", regulationMode=mode))
+            pending.append(regulation.assisted)
+            autonomous.append(regulation.autonomous)
+        discoveries = self.independent.learn(pending, autonomous) if pending else []
+        if regulation:
+            regulation.record(self.independent.report, results)
+            # Discard both large worker payloads before scheduling evaluations.
+            pending.pop()
+            autonomous.pop()
+            regulation = None
         learned = update(self.model, self.opt, paths, examples, demonstrations=sample, contacts=contacts,
                          discoveries=discoveries,
                          pressure_paths=pressure_paths, full_speed=full_speed)
@@ -605,10 +621,13 @@ class Training:
         if pending:
             self.independent.report["exchange"]["returnedTactics"] += learned["discoverySamples"]
             if (self.independent.learner.steps % EVERY == 0 or
+                    self.independent.autonomy.report["updates"] == 1 or
                     "buttons" not in (self.independent.report.get("benchmark") or {})):
                 self.independent.compare(submit, r["generation"])
                 if self.nexto and not self.stopped():
                     self.independent.compare_nexto(self.home, r["generation"])
+                if not self.stopped():
+                    self.independent.select_driver(submit, r["generation"])
         self.save()
         self.publish("learning")
 

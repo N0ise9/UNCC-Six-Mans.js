@@ -34,11 +34,16 @@ class FreedomTests(unittest.TestCase):
     def test_numpy_only_worker(self):
         script = """
 import sys, numpy as np
-from match_freedom import sample, INPUTS, SHAPES
+from match_freedom import sample, Direct, INPUTS, SHAPES
+import pickle
 weights = tuple(np.zeros(s, np.float32) for s in SHAPES)
 x = np.zeros(INPUTS, np.float32)
 sample(weights, x, None)
 sample(weights, x, np.random.default_rng(1))
+direct = pickle.loads(pickle.dumps(Direct(weights)))
+sample(direct, x, None)
+_, record = sample(direct, x, np.random.default_rng(2))
+assert type(pickle.loads(pickle.dumps(record))) is type(record)
 assert "torch" not in sys.modules
 """
         subprocess.run([sys.executable, "-B", "-c", script], cwd=Path(__file__).parent, check=True)
@@ -244,3 +249,121 @@ assert "torch" not in sys.modules
                 checkpoint["optimizer"]["state"][0]["exp_avg"][0, 0] = float("inf")
             with self.assertRaises(ValueError):
                 freedom.Learner("cpu", checkpoint)
+
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.learner = freedom.DirectLearner("cpu")
+        self.x = np.zeros(freedom.INPUTS, np.float32)
+        self.x[10:12] = 1.
+        self.x[-12:-9] = 1.  # held buttons must not invert the next decisions
+
+    def paths(self, n=128):
+        weights, rng = self.learner.export(), np.random.default_rng(149)
+        path = []
+        for _ in range(n):
+            command, record = freedom.sample(weights, self.x, rng)
+            path.append((record, command.steer-command.throttle, True))
+        return [path]
+
+    def test_absolute_channels_exploration_and_worker_distribution(self):
+        weights = self.learner.export()
+        self.assertIsInstance(weights, freedom.Direct)
+        command, record = freedom.sample(weights, self.x, None)
+        self.assertIsNone(record)
+        self.assertGreater(command.throttle, .7)
+        self.assertEqual(astuple(command)[1:], (0., 0., 0., 0., False, False, False))
+        rng = np.random.default_rng(53)
+        rows = [freedom.sample(weights, self.x, rng) for _ in range(1024)]
+        actions = np.stack([r.action for _, r in rows])
+        observed = np.array([astuple(c) for c, _ in rows])
+        np.testing.assert_array_equal(observed[:, :5], np.clip(actions[:, :5], -1., 1.))
+        np.testing.assert_array_equal(observed[:, 5:], actions[:, 5:])
+        np.testing.assert_allclose(actions[:, 5:].mean(0), (.045, .35, .08), atol=.04)
+        # The collector and PPO must agree after the network has moved too.
+        before = self.learner._distribution(self.learner.model(torch.from_numpy(self.x)).detach())
+        self.learner.update(self.paths())
+        _, (x, _, raw) = freedom.sample(self.learner.export(), self.x, rng)
+        out = self.learner.model(torch.from_numpy(x)).detach()
+        np.testing.assert_allclose(raw, out.numpy(), atol=1e-6)
+        after = self.learner._distribution(out)
+        self.assertGreater(after[0].mean[1].item(), 0.)
+        kl = sum(torch.distributions.kl_divergence(a, b).sum() for a, b in zip(before, after))
+        self.assertLessEqual(kl.item(), freedom.MAX_KL+1e-6)
+        mean, log_std, shift = freedom._parameters(raw, np.tanh)
+        np.testing.assert_allclose(mean, after[0].mean.numpy(), atol=1e-6)
+        np.testing.assert_allclose(np.exp(log_std), after[0].stddev.numpy(), atol=1e-6)
+        np.testing.assert_allclose(shift+freedom.PRESSES, after[1].logits.numpy(), atol=1e-6)
+
+    def test_reject_reference_controls_and_cross_driver_updates(self):
+        model, residual = self.learner, freedom.Learner("cpu")
+        original = model.state()
+        with self.assertRaises(ValueError):
+            freedom.sample(model.export(), observation(), None)
+        for state, constructor in ((original, freedom.Learner), (residual.state(), freedom.DirectLearner)):
+            with self.assertRaises(ValueError):
+                constructor("cpu", state)
+        _, old = freedom.sample(residual.export(), self.x, np.random.default_rng(4))
+        with self.assertRaisesRegex(ValueError, "trajectory"):
+            model.update([[(old, 0., True)]])
+        paths = self.paths(4)
+        with self.assertRaisesRegex(ValueError, "trajectory"):
+            residual.update(paths)
+        bad = [(observation(), Controls(), 1.)]
+        with self.assertRaises(ValueError):
+            model.prime(bad)
+        with self.assertRaises(ValueError):
+            model.update(paths, lessons=bad)
+        for strength in (-1., np.inf, np.nan):
+            with self.assertRaises(ValueError):
+                model.update(paths, imitation=strength)
+        paths[0][0][0].x[-1] = 1.
+        with self.assertRaisesRegex(ValueError, "reference"):
+            model.update(paths)
+        torch.testing.assert_close(original, model.state(), rtol=0., atol=0.)
+
+    def test_zero_imitation_preserves_ppo_and_positive_weight_teaches_absolute_labels(self):
+        model = self.learner
+        ppo, guided = freedom.DirectLearner("cpu"), freedom.DirectLearner("cpu")
+        lessons = [(self.x, Controls(-1., -1., jump=True), 1.)]*16
+        paths = [[(record, 0., True) for record, _, _ in self.paths(32)[0]]]
+        self.assertEqual(ppo.update(paths), model.update(paths, lessons=lessons, imitation=0.))
+        torch.testing.assert_close(ppo.state(), model.state(), rtol=0., atol=0.)
+        stats = guided.update(paths, lessons=lessons, imitation=2.)
+        self.assertEqual((stats["decisions"], stats["lessonSamples"]), (32, 16))
+        self.assertEqual((stats["policyLoss"], stats["valueLoss"]), (0., 0.))
+        command, _ = freedom.sample(guided.export(), self.x, None)
+        self.assertLess(command.steer, 0.)
+        self.assertLess(command.throttle, freedom.sample(ppo.export(), self.x, None)[0].throttle)
+
+    def test_prime_distills_entire_batch_once_without_polluting_ppo_or_resume(self):
+        model = self.learner
+        lessons = []
+        for i in range(600):
+            d = 1. if i % 2 else -1.
+            x = self.x.copy()
+            x[40:102] = d
+            lessons.append((x, Controls(d, d, pitch=-d, roll=d, jump=d>0., handbrake=d<0.), 1.))
+        rng = torch.random.get_rng_state()
+        metrics = model.prime(lessons)
+        self.assertEqual(metrics["lessonSamples"], 600)
+        self.assertLess(metrics["lessonLoss"], metrics["initialLoss"]*.4)
+        self.assertEqual(model.steps, 0)
+        self.assertFalse(model.optimizer.state)
+        self.assertTrue(torch.equal(torch.random.get_rng_state(), rng))
+        for x, target, _ in lessons[:2]:
+            action, _ = freedom.sample(model.export(), x, None)
+            self.assertGreater(action.steer*target.steer, .75)
+            self.assertEqual((action.jump, action.handbrake), (target.jump, target.handbrake))
+        for policy in (model, freedom.DirectLearner("cpu", model.state())):
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                policy.prime(lessons)
+        model.update(self.paths())
+        saved = model.state()
+        self.assertEqual(saved["version"], 2)
+        restored = freedom.DirectLearner("cpu", saved)
+        with self.assertRaisesRegex(ValueError, "fresh"):
+            restored.prime(lessons)
+        paths = self.paths()
+        self.assertEqual(model.update(paths), restored.update(paths))
+        torch.testing.assert_close(model.state(), restored.state(), rtol=0., atol=0.)

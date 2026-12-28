@@ -196,6 +196,8 @@ def playing_generation(folder, now, since=0, controls=None):
                 mode, n, base = data.get("controlMode"), data.get("controlUpdates"), data.get("foundationGeneration")
                 if mode in MODES and type(n) is int and type(base) is int and 0 <= base <= gen and 0 <= n <= gen-base:
                     controls.update(controlMode=mode, controlUpdates=n, foundationGeneration=base)
+                    if mode == "learner" and data.get("autonomous") is True:
+                        controls["autonomous"] = True
             return gen
     except (OSError, ValueError, KeyError, TypeError, OverflowError, psutil.Error):
         pass

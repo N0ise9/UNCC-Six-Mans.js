@@ -16,7 +16,8 @@ class Exercise:
     start: object
     source: str
     rival: str
-    weights: tuple | None = None
+    weights: object = None
+    bootstrap: bool = False
 
 
 def values(cmd):

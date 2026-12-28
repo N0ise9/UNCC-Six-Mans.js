@@ -1106,6 +1106,35 @@ test("control exchanges, deterministic button choices and paired Nexto tests sta
     benchmark: { ...benchmark, buttons: { ...buttons, raw: "private" } },
     nexto: { ...nexto, extra: "private", reference: { ...short, raw: "private" } } }), data);
   assert.deepEqual(read({ benchmark: null }).nexto, nexto);
+  const autonomous = { started: 180, updates: 7, initialExamples: 6144, initialTarget: 6144, ready: true,
+    selected: true, coachingUpdates: 256, totals: { ...record, decisions: 2160, jumps: 61, boosts: 300, handbrakes: 12 },
+    rivals: { standard: 1, self: 2, protected: 2, Nexto: 1 }, sources: { varied: 3, retry: 1, lan: 1, replay: 1 },
+    selection: { generation: 192, screen: 1, starts: 8, confirmation: 1 } };
+  const trial = a => read({ autonomous: { version: 1, ...autonomous, ...a },
+    nexto: { ...nexto, direct: { ...short, extra: "private" } },
+    benchmark: { ...benchmark, direct: { ...record, extra: "private" } } });
+  const active = trial({ private: "hidden", optimizer: { error: "private" } });
+  assert.deepEqual(active.autonomous, autonomous);
+  assert.deepEqual(active.benchmark.direct, record);
+  assert.deepEqual(active.nexto.direct, short);
+  const score = { goalsFor: 2, goalsAgainst: 1, kickoffs: 4, decisions: 13950, capped: false,
+    touches: 37, overtimeTicks: 45 };
+  const regulation = { games: 1, generation: 194, mode: 3, side: 1, rival: "standard", seconds: 300,
+    interval: 16, autonomous: score, assisted: { ...score, overtimeTicks: 0 } };
+  const withFull = changes => read({ autonomous: { version: 1, ...autonomous,
+    sources: { ...autonomous.sources, varied: 2, regulation: 1 } }, regulation: { ...regulation, ...changes } });
+  assert.deepEqual(withFull({ autonomous: { ...score, inputs: "private" } }).regulation, regulation);
+  for (const invalid of [{ mode: 4 }, { seconds: 12 }, { games: 2 }, { side: 3 }, { generation: 197 },
+    { assisted: { ...score, decisions: 300 } }, { autonomous: { ...score, decisions: 13500 } }]) {
+    assert.equal(withFull(invalid).regulation, undefined);
+  }
+  for (const bad of [{ ready: false }, { started: 197 }, { updates: 0 }, { updates: 20 },
+    { totals: { ...autonomous.totals, wins: 5 } }, { selected: 2 }]) {
+    assert.equal(trial(bad).autonomous, undefined);
+    assert.equal(trial(bad).benchmark.direct, undefined);
+  }
+  assert.equal(read({ autonomous: { ...autonomous, version: 1 }, benchmark: { ...benchmark, direct: short } })
+    .benchmark.direct, undefined);
   const full = { ...nexto, candidate: record, reference: record, modes: [3, 1, 2] };
   assert.deepEqual(read({ nexto: full }).nexto, full);
   for (const bad of [undefined, null, { ...exchange, lanGames: -1 }, { ...exchange, retryGames: 1.5 },
@@ -1429,6 +1458,16 @@ test("Phase 2 reports only fresh LAN watcher status and keeps paused training se
     updatedAt: new Date().toISOString(), generation: 42, ...controls }));
   live.add(199);
   assert.deepEqual(read().match.play, { phase: "playing", generation: 42, ...controls });
+  write({ phase: "playing", ...controls, autonomous: true });
+  assert.equal(read().match.play.autonomous, true);
+  write({ phase: "playing", ...controls, controlMode: "protected", autonomous: true });
+  assert.equal(read().match.play.autonomous, undefined);
+  fs.writeFileSync(path.join(match, "playing.json"), JSON.stringify({ version: 1, pid: 199,
+    updatedAt: new Date().toISOString(), generation: 42, ...controls, autonomous: true }));
+  write({ phase: "playing", ...controls });
+  assert.equal(read().match.play.autonomous, true);
+  write({ phase: "playing" });
+  assert.equal(read().match.play.autonomous, true);
   write({ phase: "playing", generation: 43 });
   assert.deepEqual(read().match.play, { phase: "playing", generation: 43 });
   live.delete(199);

@@ -108,6 +108,51 @@ function controlExchange(row, games) {
   return e;
 }
 
+function regulationPair(r, generation) {
+  if (!count(r?.games) || !r.games || !mode(r.mode) || !count(r.generation) || r.generation > generation ||
+      r.seconds !== 300 || ![0, 1].includes(r.side) || !["protected", "standard"].includes(r.rival) ||
+      !count(r.interval) || !r.interval) return;
+  const pair = { generation: r.generation, games: r.games, mode: r.mode, side: r.side, rival: r.rival,
+    interval: r.interval, seconds: r.seconds };
+  for (const k of ["assisted", "autonomous"]) {
+    const game = r[k];
+    const keys = ["goalsFor", "goalsAgainst", "touches", "decisions", "kickoffs", "overtimeTicks"];
+    const stats = counts(game, keys);
+    if (Object.keys(stats).length !== keys.length || !stats.kickoffs || typeof game.capped !== "boolean" ||
+        stats.decisions % r.mode || stats.overtimeTicks > 4500 ||
+        stats.decisions < r.mode * (4500 + stats.overtimeTicks)) return;
+    pair[k] = { ...stats, capped: game.capped };
+  }
+  return pair;
+}
+
+function autonomousTraining(a, generation) {
+  if (a?.version !== 1 || !count(a.started) || !count(a.updates) || a.started + a.updates > generation ||
+      !count(a.initialTarget) || !a.initialTarget || !count(a.initialExamples) || a.initialExamples > a.initialTarget ||
+      a.ready !== (a.initialTarget === a.initialExamples) || typeof a.selected !== "boolean" ||
+      (!a.ready && a.updates) || (a.selected && !a.updates) || !count(a.coachingUpdates)) return;
+  const keys = ["games", "decisions", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
+    "shots", "saves", "ownGoalTouches", "jumps", "boosts", "handbrakes"];
+  const totals = counts(a.totals, keys);
+  if (Object.keys(totals).length !== keys.length || totals.games !== totals.wins + totals.draws + totals.losses ||
+      ["jumps", "boosts", "handbrakes"].some(k => totals[k] > totals.decisions) ||
+      !!totals.games !== !!a.updates) return;
+  const result = { started: a.started, updates: a.updates, ready: a.ready, selected: a.selected,
+    initialTarget: a.initialTarget, initialExamples: a.initialExamples, coachingUpdates: a.coachingUpdates, totals };
+  for (const [key, names] of [["sources", ["varied", "replay", "retry", "lan", ...(a.sources?.regulation === undefined ? [] : ["regulation"])]],
+    ["rivals", ["protected", "standard", "Nexto", "self"]]]) {
+    const values = counts(a[key], names);
+    if (names.reduce((n, k) => n + values[k], 0) === totals.games) result[key] = values;
+  }
+  const s = a.selection;
+  if (count(s?.generation) && s.generation > a.started && s.generation <= generation &&
+      [6, 8].includes(s.starts) && [-1, 0, 1].includes(s.screen)) {
+    result.selection = { generation: s.generation, starts: s.starts, screen: s.screen };
+    if ([-1, 0, 1].includes(s.confirmation)) result.selection.confirmation = s.confirmation;
+  }
+  return result;
+}
+
 function independentControls(row, generation) {
   if (row?.version !== 1 || !count(generation)) return;
   const { foundationGeneration, updates, benchmark } = row;
@@ -127,6 +172,13 @@ function independentControls(row, generation) {
   const result = { version: 1, foundationGeneration, updates, totals, benchmark: null };
   const exchange = controlExchange(row.exchange, totals.games);
   if (exchange) result.exchange = exchange;
+  const autonomous = autonomousTraining(row.autonomous, generation);
+  if (autonomous) {
+    result.autonomous = autonomous;
+    const regulation = regulationPair(row.regulation, generation);
+    if (regulation && regulation.games === autonomous.sources?.regulation && regulation.games <= totals.games)
+      result.regulation = regulation;
+  }
 
   function matched(test, minimum) {
     const { generation: tested, seconds } = test ?? {};
@@ -140,7 +192,13 @@ function independentControls(row, generation) {
           stats.wins > stats.goalsFor || stats.losses > stats.goalsAgainst) return;
     }
     if (reference.games !== candidate.games) return;
-    return { generation: tested, seconds, reference, candidate };
+    const comparison = { generation: tested, seconds, reference, candidate };
+    if (test.direct && autonomous?.updates && tested > autonomous.started) {
+      const direct = outcomes(test.direct, scores);
+      if (direct?.games === reference.games && direct.wins + direct.draws + direct.losses === direct.games &&
+          direct.wins <= direct.goalsFor && direct.losses <= direct.goalsAgainst) comparison.direct = direct;
+    }
+    return comparison;
   }
   if (benchmark !== null) {
     result.benchmark = matched(benchmark, 6);
@@ -196,6 +254,7 @@ export function matchSnapshot(row) {
     stageName: text(row.stageName), stageGoal: text(row.stageGoal, 300),
     lastEvaluation: text(row.lastEvaluation, 250), history: [], benchmarks: [],
     totals: counts(row.totals, ["games", "decisions", "fullGames", "contactExamples"]) };
+  if (mode(row.regulationMode) && row.phase === "learning") m.regulationMode = row.regulationMode;
   if (count(row.memoryWorkerLimit) && row.memoryWorkerLimit > 0 && row.memoryWorkerLimit <= m.workers)
     m.memoryWorkerLimit = row.memoryWorkerLimit;
   if (count(row.simulationWorkerLimit) && row.simulationWorkerLimit > 0 && row.simulationWorkerLimit <= m.workers)
@@ -345,6 +404,7 @@ export function matchPlaySnapshot(row) {
     if (["learner", "protected"].includes(controlMode) && count(controlUpdates) &&
         count(foundationGeneration) && controlUpdates <= row.generation - foundationGeneration)
       Object.assign(state, { controlMode, controlUpdates, foundationGeneration });
+    if (state.controlMode === "learner" && row.autonomous === true && controlUpdates > 0) state.autonomous = true;
   }
   return state;
 }
@@ -363,6 +423,7 @@ export function matchTraining(archive, snapshot, paused, alive, play = null) {
       match.play = { phase: play.phase, generation: play.generation };
       if (play.controlMode) Object.assign(match.play, { controlMode: play.controlMode },
         counts(play, ["controlUpdates", "foundationGeneration"]));
+      if (play.autonomous) match.play.autonomous = true;
     }
   }
   return { ...archive, match, watching, continuous: watching,

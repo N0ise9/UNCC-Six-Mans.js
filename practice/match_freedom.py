@@ -4,8 +4,10 @@ Workers use only NumPy and a per-match Generator. The learner owns its Torch
 model and optimizer. It never updates the motor that proposed the reference.
 """
 from copy import deepcopy
+from dataclasses import dataclass
 from math import isfinite, log
 from numbers import Real
+from typing import NamedTuple
 
 import numpy as np
 
@@ -24,8 +26,23 @@ SHAPES = ((HIDDEN, INPUTS), (HIDDEN,), (HIDDEN, HIDDEN), (HIDDEN,),
           (OUTPUTS, HIDDEN), (OUTPUTS,))
 LOG_SCALE = log(.14)
 TOGGLES = np.array([log(p/(1.-p)) for p in (.01, .05, .02)], np.float32)
+PRESSES = np.array([log(p/(1.-p)) for p in (.045, .35, .08)], np.float32)
 MAX_KL = .025
 MAX_LESSONS = 256
+MAX_PRIME = 8192
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class Direct:
+    """An absolute-control actor. A plain tuple still denotes a residual actor."""
+    weights: tuple[np.ndarray, ...]
+
+
+class _DirectRecord(NamedTuple):
+    """Keep action semantics through worker serialization and seat rollouts."""
+    x: np.ndarray
+    action: np.ndarray
+    output: np.ndarray
 
 
 def _parameters(output, tanh):
@@ -44,40 +61,50 @@ def _controls(reference, action):
     return Controls(*map(float, moved), *map(bool, reference[5:] != action[5:]))
 
 
-def _validate_observation(x):
+def _validate_observation(x, direct=False):
     if (not isinstance(x, np.ndarray) or x.shape != (INPUTS,)
             or x.dtype != np.float32 or not np.isfinite(x).all()
             or np.any(np.abs(x[-8:-3]) > 1.) or not np.all((x[-3:] == 0.) | (x[-3:] == 1.))):
         raise ValueError("Invalid raw control observation or reference")
+    if direct and x[-8:].any():
+        raise ValueError("Direct observations cannot contain reference controls")
 
 
 def sample(weights, x, rng):
     """Sample once per motor interval. None selects deterministic inference."""
-    _validate_observation(x)
-    w1, b1, w2, b2, w3, b3 = weights
+    direct = isinstance(weights, Direct)
+    _validate_observation(x, direct)
+    w1, b1, w2, b2, w3, b3 = weights.weights if direct else weights
     hidden = np.tanh(w1 @ x + b1)
     output = w3 @ np.tanh(w2 @ hidden + b2) + b3
     if output.shape != (OUTPUTS,) or not np.isfinite(output).all():
         raise ValueError("Invalid raw policy output")
     mean, log_std, shift = _parameters(output, np.tanh)
-    logits = TOGGLES + shift
+    logits = (PRESSES if direct else TOGGLES) + shift
     if rng is None:
         action = np.concatenate((mean, logits >= 0.))
-        return _controls(x[-8:], action), None
-    analog = mean + np.exp(log_std)*rng.standard_normal(5, dtype=np.float32)
-    toggled = rng.random(3) < 1./(1.+np.exp(-logits))
-    action = np.concatenate((analog, toggled))
-    # Keep the exact latent sample and behavior distribution for PPO.
-    # Clipping at the car's input limits is part of the environment.
-    return _controls(x[-8:], action), (x.copy(), action, output)
+        record = None
+    else:
+        analog = mean + np.exp(log_std)*rng.standard_normal(5, dtype=np.float32)
+        buttons = rng.random(3) < 1./(1.+np.exp(-logits))
+        action = np.concatenate((analog, buttons))
+        # Keep the exact latent sample and behavior distribution for PPO.
+        # Clipping at the car's input limits is part of the environment.
+        record = _DirectRecord(x.copy(), action, output) if direct else (x.copy(), action, output)
+    if direct:
+        return Controls(*map(float, np.clip(action[:5], -1., 1.)), *map(bool, action[5:])), record
+    return _controls(x[-8:], action), record
 
 
-def _batch(paths, gamma=.992, lam=.993):
+def _batch(paths, gamma=.992, lam=.993, *, direct=None):
     """Per-seat generalized advantage estimates, cut at every terminal."""
     rows = []
     for path in paths:
         following = trace = 0.
-        for (x, action, output), reward, done in reversed(path):
+        for record, reward, done in reversed(path):
+            if direct is not None and isinstance(record, _DirectRecord) != direct:
+                raise ValueError("Incompatible raw control trajectory")
+            x, action, output = record
             if done:
                 following = trace = 0.
             value = float(output[-1])
@@ -93,18 +120,20 @@ def _batch(paths, gamma=.992, lam=.993):
     buttons = arrays[1][:, 5:]
     if not np.all((buttons == 0.) | (buttons == 1.)):
         raise ValueError("Invalid button sample")
+    if direct and arrays[0][:, -8:].any():
+        raise ValueError("Direct paths cannot contain reference controls")
     return arrays
 
 
-def _lesson_batch(lessons):
-    """Encode examples in the residual actor's coordinates, separate from returns."""
+def _lesson_batch(lessons, *, direct=False, limit=MAX_LESSONS):
+    """Encode examples in the actor's coordinates, separate from returns."""
     if not lessons:
         return None
     rows = []
     # Keep examples from across the match and bound memory on the learner.
-    for i in np.linspace(0, len(lessons)-1, min(len(lessons), MAX_LESSONS), dtype=int):
+    for i in np.linspace(0, len(lessons)-1, min(len(lessons), limit), dtype=int):
         x, target, weight = lessons[i]
-        _validate_observation(x)
+        _validate_observation(x, direct)
         if (not isinstance(target, Controls) or not isinstance(weight, Real)
                 or isinstance(weight, bool) or not isfinite(weight) or weight <= 0.):
             raise ValueError("Invalid control lesson target or weight")
@@ -120,7 +149,6 @@ def _lesson_batch(lessons):
     y = np.asarray(commands, np.float32)
     w = np.asarray(weights, np.float64)
     w /= w.sum()
-    reference = x[:, -8:]
     # match_policy.read encodes boost and wheel contact in slots 10 and 11.
     fuel, ground = x[:, 10] > 0., x[:, 11] > .5
     air = ~ground | (y[:, 5] == 1.)  # include the launch interval
@@ -131,6 +159,13 @@ def _lesson_batch(lessons):
     buttons = np.column_stack((jump, fuel, ground))
     scale = np.empty_like(y)
     scale[:, :5] = axes / axes.sum(1, keepdims=True)
+    if direct:
+        # Both pressing and releasing are absolute decisions. Preserve their
+        # frequencies rather than applying the residual actor's toggle prior.
+        scale[:, 5:] = .20 * buttons
+        scale *= w[:, None]
+        return x, y, scale
+    reference = x[:, -8:]
     # Keep the rare jump, boost and slide labels equally weighted. Repeated
     # idle frames provide little evidence for suppressing a button.
     active = (y[:, 5:] == 1.) | (reference[:, 5:] == 1.)
@@ -141,8 +176,20 @@ def _lesson_batch(lessons):
     return x, y, scale
 
 
+def _imitation(output, bias, labels, scale):
+    import torch
+    from torch.nn import functional as F
+    mean, _, shift = _parameters(output, torch.tanh)
+    axes = F.smooth_l1_loss(mean, labels[:, :5], beta=.2, reduction="none")
+    buttons = F.binary_cross_entropy_with_logits(shift+bias, labels[:, 5:], reduction="none")
+    return (axes*scale[:, :5]).sum() + (buttons*scale[:, 5:]).sum()
+
+
 class Learner:
     """One separate optimizer, network and update counter per trainer."""
+    _version = 1
+    _direct = False
+
     def __init__(self, device, state=None):
         import torch
         from torch import nn
@@ -157,9 +204,9 @@ class Learner:
         self.model.to(device)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=2.5e-4)
         self.steps = 0
-        self.bias = torch.as_tensor(TOGGLES, device=device)
+        self.bias = torch.as_tensor(PRESSES if self._direct else TOGGLES, device=device)
         if state is not None:
-            if (state.get("version") != 1 or type(state.get("steps")) is not int or state["steps"] < 0):
+            if (state.get("version") != self._version or type(state.get("steps")) is not int or state["steps"] < 0):
                 raise ValueError("Invalid raw policy checkpoint")
             self.model.load_state_dict(state["model"])
             self.optimizer.load_state_dict(deepcopy(state["optimizer"]))
@@ -190,7 +237,7 @@ class Learner:
             raise ValueError("Non-finite raw policy checkpoint")
 
     def state(self):
-        return dict(version=1, steps=self.steps, model=deepcopy(self.model.state_dict()),
+        return dict(version=self._version, steps=self.steps, model=deepcopy(self.model.state_dict()),
                     optimizer=deepcopy(self.optimizer.state_dict()))
 
     def export(self):
@@ -207,16 +254,20 @@ class Learner:
                 Bernoulli(logits=shift+self.bias, validate_args=False))
 
     def update(self, paths, *, lessons=()):
+        return self._update(paths, lessons, 1.)
+
+    def _update(self, paths, lessons, strength):
         import torch
         from torch.nn import functional as F
         from torch.distributions import kl_divergence
 
-        x, action, old, adv, targets = (torch.as_tensor(a, device=self.bias.device) for a in _batch(paths))
+        rows = _batch(paths, direct=self._direct)
+        x, action, old, adv, targets = (torch.as_tensor(a, device=self.bias.device) for a in rows)
         adv = (adv-adv.mean())/adv.std(unbiased=False).clamp_min(.03)
         previous = self._distribution(old)
-        examples = _lesson_batch(lessons)
+        examples = _lesson_batch(lessons, direct=self._direct)
         batch = x
-        if examples is not None:
+        if strength and examples is not None:
             states, labels, scale = (torch.as_tensor(a, device=self.bias.device) for a in examples)
             batch = torch.cat((x, states))
         n = len(x)
@@ -239,10 +290,7 @@ class Learner:
         def imitation(output):
             if not lesson_count:
                 return output.new_zeros(())
-            mean, _, shift = _parameters(output[n:], torch.tanh)
-            axes = F.smooth_l1_loss(mean, labels[:, :5], beta=.2, reduction="none")
-            buttons = F.binary_cross_entropy_with_logits(shift+self.bias, labels[:, 5:], reduction="none")
-            return (axes*scale[:, :5]).sum() + (buttons*scale[:, 5:]).sum()
+            return _imitation(output[n:], self.bias, labels, scale)
 
         def objectives(output):
             dist = self._distribution(output)
@@ -267,7 +315,7 @@ class Learner:
             if lesson_count:
                 # Clipped means/logits bound this term even for opposing
                 # commands. Ramp it in when evidence is sparse.
-                loss = loss + .05*min(1., lesson_count/8.)*imitation(output)
+                loss = loss + strength*.05*min(1., lesson_count/8.)*imitation(output)
             self.optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, .75, error_if_nonfinite=True)
@@ -300,3 +348,62 @@ class Learner:
             raise ValueError("Non-finite raw policy statistics")
         self.steps += 1
         return metrics
+
+
+class DirectLearner(Learner):
+    """Drive all eight controls without a reference motor or a proposal."""
+    _version = 2
+    _direct = True
+
+    def __init__(self, device, state=None):
+        super().__init__(device, state)
+        self._fresh = state is None
+        if self._fresh:
+            import torch
+            with torch.no_grad():
+                self.model[-1].bias[0] = .9  # initial throttle ~.79
+
+    def export(self):
+        return Direct(super().export())
+
+    def update(self, paths, *, lessons=(), imitation=1.):
+        if (not isinstance(imitation, Real) or isinstance(imitation, bool)
+                or not isfinite(imitation) or imitation < 0.):
+            raise ValueError("Invalid imitation multiplier")
+        return self._update(paths, lessons, float(imitation))
+
+    def prime(self, lessons, epochs=16):
+        """One-time distillation. Preserve PPO's optimizer, counter and RNG."""
+        import torch
+        if not self._fresh or self.steps:
+            raise ValueError("Only a fresh direct policy can be primed")
+        if type(epochs) is not int or epochs < 1 or not lessons:
+            raise ValueError("Priming requires examples and positive epochs")
+        rows = _lesson_batch(lessons, direct=True, limit=MAX_PRIME)
+        device = self.bias.device
+        x, labels, scale = (torch.as_tensor(a, device=device) for a in rows)
+        # Train a copy. A failed fit cannot leave a partially initialized
+        # driver, and the first PPO step starts with clean Adam moments.
+        model = deepcopy(self.model)
+        optimizer = torch.optim.Adam(model.parameters(), lr=.0025)
+        rng = torch.Generator(device=device).manual_seed(57121)
+        with torch.no_grad():
+            initial = _imitation(model(x), self.bias, labels, scale).item()
+        for _ in range(epochs):
+            order = torch.randperm(len(x), device=device, generator=rng)
+            for indices in order.chunk((len(x)+255)//256):
+                # The example weights sum to one across the entire corpus.
+                output = model(x[indices])
+                loss = _imitation(output, self.bias, labels[indices], scale[indices]) * (len(x)/len(indices))
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), .75, error_if_nonfinite=True)
+                optimizer.step()
+        with torch.no_grad():
+            final = _imitation(model(x), self.bias, labels, scale).item()
+        if not isfinite(initial) or not isfinite(final):
+            raise ValueError("Non-finite direct policy calibration")
+        if final < initial:
+            self.model.load_state_dict(model.state_dict())
+        self._fresh = False
+        return dict(lessonSamples=len(x), initialLoss=initial, lessonLoss=min(initial, final), epochs=epochs)

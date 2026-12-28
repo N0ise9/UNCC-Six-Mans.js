@@ -15,6 +15,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from match_execution import AXES, MOTION
+from match_freedom import Direct
 from match_lan_experience import Recorder
 from match_plans import PLAN_WIDTH
 from match_policy import BASE_WIDTH, CONTEXT_WIDTH, HIDDEN, N, goal_lane
@@ -152,6 +153,8 @@ class Session:
             payload = dict(version=1, pid=os.getpid(), updatedAt=datetime.now(timezone.utc).isoformat(),
                            generation=self.generation, controlMode=self.control_mode,
                            controlUpdates=self.updates, foundationGeneration=self.foundation)
+            if isinstance(self.actor, Direct):
+                payload["autonomous"] = True
             if self.writer is None:
                 self.report(payload)
             elif self.receipt is None or self.receipt.done():
@@ -168,32 +171,43 @@ class Session:
 class Driver:
     """One independent history and controller. Packet order need not alternate teams."""
     def __init__(self, session):
-        from match_rollout import Seat
-        self.seat = Seat(session.home, session.weights, None)
+        self.seat = None
         self.session = session
         self.counts, self.skills = Counter(), Counter()
         self.reset()
 
+    @property
+    def changed(self):
+        # Only Session selects a new lineup, and only on match boundaries.
+        return self.weights is not self.session.weights or self.actor is not getattr(self.session, "actor", None)
+
     def reset(self, same_game=False):
-        self.seat.clear()
-        if not same_game:
-            self.seat.motor.reset()
+        self.weights = self.session.weights
+        self.actor = getattr(self.session, "actor", None)
+        self.autonomous = isinstance(self.actor, Direct)
+        if self.autonomous:
+            self.seat = None
+        elif self.seat is None:
+            from match_rollout import Seat
+            self.seat = Seat(self.session.home, self.weights, None)
+        else:
+            self.seat.weights = self.weights
+            self.seat.clear()
+            if not same_game:
+                self.seat.motor.reset()
         self.window = self.last_tick = None
+        self.was_kickoff = None
         self.touch = False
         self.remainder = 0.
         self.last = None
-        self._adapter()
-
-    def _adapter(self):
-        self.actor = getattr(self.session, "actor", None)
         self.direct = None
         if self.actor is not None:
             from match_free_play import Adapter
             self.direct = Adapter(self.actor, None)
 
     def step(self, f, roster=(), *, bots_only=False):
-        if self.actor is not getattr(self.session, "actor", None):
-            self._adapter()
+        if self.changed:
+            self.reset()
         me = f.me
         tick = round(120*f.time)
         self.touch |= f.touched
@@ -201,21 +215,26 @@ class Driver:
             return self.last
         self.last_tick = tick
         window = tick//8
-        if self.window != window or self.seat.was_kickoff != f.kickoff:
+        if self.window != window or (not self.autonomous and self.was_kickoff != f.kickoff):
             self.window = window
+            self.was_kickoff = f.kickoff
             frame = replace(f, touched=self.touch)
             self.touch = False
             assignment = None
             if any(c.team == me.team for c in frame.others):
                 assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
-            action = self.seat.drive(frame, self.counts, self.skills, assignment)
-            if self.direct is not None:
-                action, _ = self.direct.step(frame, assignment, action, key=self.seat.key)
-                if bots_only and self.session.control_mode == "learner" and self.session.experience is not None:
-                    self.session.experience.offer(frame)
+            if self.autonomous:
+                action, _ = self.direct.step(frame, assignment, None)
+            else:
+                action = self.seat.drive(frame, self.counts, self.skills, assignment)
+                if self.direct is not None:
+                    action, _ = self.direct.step(frame, assignment, action, key=self.seat.key)
+            if (self.direct is not None and bots_only and self.session.control_mode == "learner"
+                    and self.session.experience is not None):
+                self.session.experience.offer(frame)
         else:
             frame = replace(f, touched=self.touch)
-            action = self.seat.motor.refine(frame)
+            action = None if self.autonomous else self.seat.motor.refine(frame)
             if self.direct is not None:
                 action = self.direct.refine(frame, action)
 

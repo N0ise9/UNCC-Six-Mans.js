@@ -48,10 +48,13 @@ class Independent:
             w.flags.writeable = False
         self.learner = Learner(next(model.parameters()).device, state and state["learner"])
         self.matches = deque(state.get("nextoTests", ()) if state else (), maxlen=9)
+        from match_autonomy import Autonomy
+        self.autonomy = Autonomy(next(model.parameters()).device, self.report, report["generation"],
+                                 state and state.get("autonomous"))
 
     def state(self):
         return dict(generation=self.report["foundationGeneration"], foundation=self.foundation,
-                    learner=self.learner.state(), nextoTests=list(self.matches))
+                    learner=self.learner.state(), nextoTests=list(self.matches), autonomous=self.autonomy.state())
 
     def practice(self, submit, generation, *, home=None, standard=None, examples=(), nexto=False):
         # The first two fields preserve the original rotation of fresh situations.
@@ -62,10 +65,14 @@ class Independent:
         base = (1 << 112)+8*generation
         rng = Random(base)
         games = []
+        self.autonomy.positions.clear()
 
         def field(mode, side, opening, source, rival, seconds):
             start = (opening if standard is None else
-                     Exercise(opening, source, rival, standard if rival == "standard" else None))
+                     Exercise(opening, source, rival, standard if rival == "standard" else None,
+                              bootstrap=self.autonomy.learner is None))
+            if source != "varied":
+                self.autonomy.positions.append((source, opening))
             games.append(submit(self.reference, weights, mode, side, start,
                                 base+len(games), seconds, True))
 
@@ -113,7 +120,7 @@ class Independent:
             field(mode, rng.randrange(2), rng.choice(STARTS), "varied", "Nexto", 8)
         return games
 
-    def learn(self, futures):
+    def learn(self, futures, autonomous=()):
         from match_coach import encode
         games = [work.result() for work in futures]
         paths = [path for game in games for path in game["paths"] if path]
@@ -121,7 +128,7 @@ class Independent:
         exchange = self.report["exchange"]
         discoveries = []
         for game in games:
-            if "source" not in game:
+            if "source" not in game or game["source"] == "regulation":
                 continue
             exchange[game["source"]+"Games"] += 1
             if game["source"] != "retry":
@@ -149,21 +156,34 @@ class Independent:
         for k in TOTALS:
             self.report["totals"][k] += stats[k]
         exchange["lessonUses"] += len(batch)
+        self.autonomy.learn(games, autonomous, batch)
         # The selector can learn verified tactics. Exploratory control
         # samples belong only to this learner's on-policy update.
         return rng.sample(discoveries, min(8, len(discoveries)))
 
+    def _actors(self):
+        actors = dict(candidate=self.learner.export(), reference=None)
+        direct = self.autonomy.challenger()
+        if direct is not None:
+            actors["direct"] = direct
+        return actors
+
+    def published(self):
+        if self.autonomy.report["selected"]:
+            return self.autonomy.learner.export()
+        return self.learner.export()
+
     def compare(self, submit, generation):
         # A matched pair on both colors, in every mode. Neither controller
         # nor opponent gets to update until the complete set finishes.
-        weights = self.learner.export()
-        work = {"candidate": [], "reference": []}
+        actors = self._actors()
+        work = {name: [] for name in actors}
         rng = Random((1 << 110)+generation)
         for mode in (1, 2, 3):
             start = rng.choice(STARTS)
             seed = (1 << 110)+4*generation+mode
             for side in (0, 1):
-                for name, actor in (("candidate", weights), ("reference", None)):
+                for name, actor in actors.items():
                     work[name].append(submit(self.reference, actor, mode, side, start, seed, SECONDS, False))
         rows = {name: _sum([w.result() for w in jobs], TEST) for name, jobs in work.items()}
         if any(r["games"] != 6 or r["wins"]+r["draws"]+r["losses"] != 6 for r in rows.values()):
@@ -180,10 +200,10 @@ class Independent:
         mode = previous % 3 + 1
         seed = (1 << 118)+generation
         start = Random(seed).choice(OPEN)
-        weights = self.learner.export()
+        actors = self._actors()
         seconds = 8
         row = dict(mode=mode, generation=generation)
-        for name, actor in (("reference", None), ("candidate", weights)):
+        for name, actor in actors.items():
             scores = Counter()
             for side in (0, 1):
                 case = Case(mode, side, seed, start, seconds)
@@ -194,7 +214,45 @@ class Independent:
             scores["games"] = 2
             row[name] = {k: int(scores[k]) for k in TEST}
         self.matches.append(row)
-        totals = {name: {k: sum(r[name][k] for r in self.matches) for k in TEST}
-                  for name in ("candidate", "reference")}
+        # Only compare results from starts played by every displayed driver.
+        paired = [r for r in self.matches if actors.keys() <= r.keys()]
+        totals = {name: {k: sum(r[name][k] for r in paired) for k in TEST} for name in actors}
         self.report["nexto"] = dict(generation=generation, seconds=seconds,
-                                    modes=sorted({r["mode"] for r in self.matches}), **totals)
+                                    modes=sorted({r["mode"] for r in paired}), **totals)
+
+    def select_driver(self, submit, generation):
+        """Only affects the next LAN snapshot. All learners keep training."""
+        from match_autonomy import advantage
+        trial = self.report["benchmark"]
+        if trial["generation"] != generation or "direct" not in trial:
+            return
+        r = self.autonomy.report
+        score = {k: Counter(trial[k]) for k in ("candidate", "direct")}
+        if self.matches and self.matches[-1]["generation"] == generation:
+            for k in score:
+                score[k].update(self.matches[-1][k])
+        screen = advantage(score["direct"], score["candidate"])
+        result = dict(generation=generation, screen=screen, starts=score["direct"]["games"])
+        r["selection"] = result
+        if not screen or (screen > 0) == r["selected"]:
+            return
+
+        # Recheck the same two frozen policies on twelve new starts. Six
+        # different seeds, both colors, no lessons or parameter updates here.
+        actors = {"candidate": self.learner.export(), "direct": self.autonomy.challenger()}
+        jobs = {name: [] for name in actors}
+        base = (1 << 122)+generation*8
+        rng = Random(base)
+        for i in range(6):
+            start = rng.choice(STARTS)
+            for side in (0, 1):
+                for name, actor in actors.items():
+                    jobs[name].append(submit(self.reference, actor, 1+i%3, side,
+                                             start, base+i, SECONDS, False))
+        confirmation = {name: _sum([j.result() for j in work], TEST) for name, work in jobs.items()}
+        if any(row["games"] != 12 or row["wins"]+row["draws"]+row["losses"] != 12
+               for row in confirmation.values()):
+            raise ValueError("Incomplete learner comparison")
+        result["confirmation"] = advantage(confirmation["direct"], confirmation["candidate"])
+        if result["confirmation"] == screen:
+            r.update(selected=screen > 0, switchedAt=generation)

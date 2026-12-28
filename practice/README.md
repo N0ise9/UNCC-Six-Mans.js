@@ -21,7 +21,7 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 
 The player loads the newest completed training generation, which may be ahead of the approved champion. Each save atomically publishes the small CPU policy in `match/player.npz` alongside the existing certified motor export. A shared snapshot keeps all copies on the same version for the match. Next match they can load a newer one. Each bot observes teammates including humans and controls only its own assigned RLBot car. Training can run or pause independently. The LAN player never updates weights during play.
 
-**LAN teams & driver settings** selects how each Norm seat drives. **Standard** uses the latest tactical model, **Protected** uses the fixed foundation, and **Learner** uses the independent control policy with that same foundation. The learner is the default when available. The match starts with a consistent pair of exports from `match/player.npz` and `match/controls.npz`. Missing or unusable control exports fall back to Standard.
+**LAN teams & driver settings** selects how each Norm seat drives. **Standard** uses the latest tactical model, **Protected** uses the fixed foundation, and **Learner** uses the latest version of the winner between Assisted and Autonomous. The learner is the default when available. The match starts with a consistent pair of exports from `match/player.npz` and `match/controls.npz`. Missing or unusable control exports fall back to Standard.
 
 When the learner is playing in a balanced bot-only LAN match, it can keep up to 24 local starting positions for later practice in `match/lan-experience.json`. It skips free play, human players, kickoffs and positions that cannot be reconstructed reliably. These are anonymous field states with car and ball motion and pad timers. No names, inputs or results are saved there. The simulator plays both sides afresh. LAN results never count toward approval.
 
@@ -29,19 +29,37 @@ Norm teammates share one role decision per team every eight physics ticks, even 
 
 ### Reading the Match training tab
 
-The top row shows the current LAN player separately from the trainer's newest generation. In Stage 7, **Learner results** compares two drivers on identical unseen starts, each played on both colors with exploration off. The right table shows six 12-second tests against the protected driver. The Nexto table combines up to nine recent pairs of eight-second tests, rotating modes and generations. A tied score counts as a draw even if neither car touched the ball. Check the touches and sample size alongside the goal difference. These short checks never train either model or decide approval.
+The top row shows the current LAN player separately from the trainer's newest generation. In Stage 7, **Learner results** compares Assisted, Autonomous and Protected on identical unseen starts, each played on both colors with exploration off. The right table shows six 12-second tests against the protected driver. The Nexto table combines up to nine recent pairs of eight-second tests, rotating modes and generations. A tied score counts as a draw even if neither car touched the ball. Check the touches and sample size alongside the goal difference. The short checks never supply training examples. Standard has its own approval process.
 
-Expand **Learner controls** for sources, example uses, shots, saves and button differences. Button counts compare the learner to its protected proposal on the very same frame. They exclude analog adjustments. **Standard performance** holds the separate approval tests. The remaining sections cover recent games, planning, full-speed opponents, skill selection and replay samples.
+For the LAN learner slot, compare net wins and then goal difference across the six fresh starts against Protected and, when available, two fresh starts against Nexto. Older results in the rolling Nexto table do not count. A change of driver requires winning this comparison and then a second comparison against Protected on 12 new starts. Ties keep the current driver. Either learner can take the slot. The switch applies to a future match and has no effect on training.
 
-For a read-only, same-generation comparison of all three drivers, run `python match_learner_probe.py --sizes 1 2 3 --seconds 10` in the neural environment from the practice directory. Use the same seed and openings for repeat comparisons and fresh seeds for confirmation.
+Expand **Learner controls** for sources, example uses, shots, saves and button differences. Button differences compare Assisted to its protected proposal on the very same frame. They exclude analog adjustments. **Standard performance** holds the separate approval tests. The remaining sections cover recent games, planning, full-speed opponents, skill selection and replay samples.
+
+For a read-only comparison of the published learner, Protected and Standard, run `python match_learner_probe.py --sizes 1 2 3 --seconds 10` in the neural environment from the practice directory. Use the same seed and openings for repeat comparisons and fresh seeds for confirmation.
 
 ### Stage 7 control learning
 
-- The learner can change every analog axis and all three buttons. The protected driver supplies a proposed command and remains frozen. Only fresh simulation trajectories update the learner through reinforcement learning.
+#### Assisted
+
+- Assisted can change every analog axis and all three buttons. The protected driver supplies a proposed command and remains frozen. Only fresh simulation trajectories update the learner through reinforcement learning.
 - Each update keeps two generated games and can add a restart from the current training replay batch. A separate slot alternates between eligible LAN positions and retries from shortly before a giveaway or concession. A retry cannot queue itself. Every other update adds a full-speed Nexto game when available.
 - Successful plays against the learner can supply additional examples. The learner sees the field, control history and protected proposal as they were at decision time. Later outcomes qualify the example. Unavailable inputs are masked for imitation. Each update can reuse up to 32 examples from Nexto and 16 from Standard.
-- Standard can receive up to eight tactical labels per update from successful learner plays that took a different action. It never copies exploratory steering or treats the learner's trajectory as its own. Several decisions can come from one play. A count of examples measures practice volume, not improvement.
+- Standard can receive up to eight tactical labels per update from successful learner plays that took a different action. It never copies exploratory steering or treats the learner's trajectory as its own. Several decisions can come from one play. A count of examples measures practice volume. Use the paired scores to assess improvement.
 - The independent weights, optimizer, protected foundation, counters and recent Nexto test history resume with the match checkpoint. Its two banks of 192 examples and queue of 12 mistakes stay in memory and refill after a restart.
+
+#### Autonomous
+
+The autonomous network starts with 6,144 examples of the protected driver's decisions. Training collects these from ordinary assisted simulations and removes the proposal and previous tactic from the input. If practice stops during this initial collection, the examples are collected again. The first fit runs once. Subsequent saves retain the separate weights, optimizer and progress.
+
+Autonomous chooses throttle including reverse and braking, steering, pitch, yaw, roll, jump, boost and powerslide directly at 15 Hz. It holds the decision over eight physics ticks with fractional braking. The network can observe predictions, roles, other cars, the clock and score. The scripted motor supplies no controls or forced sequences. Training uses stochastic actions. Tests and LAN play use deterministic actions.
+
+There are three initial autonomous fields per update, including self-play against a fixed copy of that update's model. Extra games against full-speed Nexto run every fourth update when available. Another self-play field starts after 128 updates and another practice field after 256. A small auxiliary loss from verified examples fades to zero over the first 256 updates. Further control learning uses the results of simulation, including match score, ball outcomes, field progress and resources. Real and replay positions can still set up situations. Only the autonomous learner's own actions enter its reinforcement update.
+
+#### Full matches
+
+Once Autonomous starts playing, both learners play one full training game each every 16 generations. They get the same kickoff seed and opposing policy, rotating through 1v1, 2v2 and 3v3, both colors, and Protected or Standard opponents. The entire game contributes decisions, with separate returns per car and resets at goals, overtime kickoff or demolition. Full training scores stay outside the tests that select the LAN driver.
+
+The 5:00 clock waits for kickoff contact. Goals update the score and lead to new kickoffs. At zero the ball stays live until a goal or ground contact. A tie starts sudden-death overtime. To bound simulation time, the clock unfreezes after 15 seconds on an untouched kickoff or 120 seconds of combined kickoff waits. The final airborne play can extend regulation by up to 60 seconds, and overtime ends in a draw after five minutes without a goal. The dashboard flags a clock limit when one is reached.
 
 ### How Norm learns
 
