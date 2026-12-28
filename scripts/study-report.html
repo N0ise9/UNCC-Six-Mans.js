@@ -4917,6 +4917,16 @@ footer{margin:20px 3px;max-width:1030px}
       ...['self','protected','standard','Nexto'].map(rival=>metric('Games vs '+opponentName({rival}),r=>fmt(r.opponents[rival]))),
       metric('Recent goals vs Nexto',r=>r.nexto?.games?goals(r.nexto):'—')]);
     box.append(el('p','Recent Nexto results cover up to 20 completed training matches per learner. Scores show goals for and against. The short tests below use separate starts.','sub'));
+    if(p.priorities){
+      const r=p.priorities;
+      box.append(el('h3','Autonomous priorities since G'+fmt(r.started),'separate'),
+        el('p',fmt(r.decisions)+' decisions in full matches, including games in progress. Retries and tests are excluded.','sub'));
+      aiTable(box,['Priority','Team results'],[
+        ['Protect the net','Conceded '+fmt(r.goalsAgainst)+' · Saves '+fmt(r.saves)],
+        ['Deny possession','Denials '+fmt(r.denials)+' · Possessions '+fmt(r.ourPossessions)+' vs '+fmt(r.theirPossessions)],
+        ['Create goals','Goals '+fmt(r.goalsFor)+' · Assists '+fmt(r.assists)+' · Shots '+fmt(r.shots)]]);
+      box.append(el('p','Possessions count stretches of uncontested touches, Norm’s team first. A denial means winning the ball under pressure or taking it back from an opponent.','sub'));
+    }
     if(p.review){
       const r=p.review;
       box.append(el('h3','Autonomous review','separate'),

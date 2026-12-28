@@ -177,6 +177,15 @@ function matchPractice(p, generation) {
       review.lastKind = p.review.lastKind;
     result.review = review;
   }
+  // These events can start later than match training and include unfinished games.
+  if (p.priorities?.version === 1) {
+    const events = ["goalsFor", "goalsAgainst", "saves", "assists",
+      "ourPossessions", "theirPossessions", "denials", "shots"];
+    const r = counts(p.priorities, ["started", "decisions", ...events]);
+    if (r.started >= p.started && r.started <= generation && r.decisions <= result.autonomous.fullDecisions &&
+        r.assists <= r.goalsFor && r.denials <= r.ourPossessions && events.every(k => r[k] <= r.decisions))
+      result.priorities = { version: 1, ...r };
+  }
   return result;
 }
 

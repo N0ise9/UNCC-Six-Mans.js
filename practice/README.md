@@ -57,6 +57,19 @@ A small auxiliary loss from verified examples fades to zero over the first 256 u
 
 Both learners have continuous signed throttle, steering, pitch, yaw and roll. Negative throttle brakes while moving forward and can reverse the car. The physics controller pulses partial braking over 120 Hz ticks. Jump, boost and powerslide are independent on/off controls. Fine input resolution and the ability to choose good inputs in a game are measured separately.
 
+#### Autonomous match priorities
+
+Autonomous learns to protect its goal, deny opponents the ball and score or set up goals. These incentives apply to both live training fields and retries. All seats receive -5 for a concession and +4.5 for a team goal. The final match result adds +2 for a win or -2 for a loss. An eight-second retry never awards a match win. Team credit continues through a demolition. Autonomous has no standalone payment for a boost pickup, landing or raw touch.
+
+- When a ball is on course for the net, the team sees the time to goal and the best available intercept through the reward for changing danger. Holding the same position pays nothing repeatedly. A confirmed save earns the blocking decision +0.65. Steering the ball onto one's own net cannot set up this bonus.
+- A new opponent possession costs the team 0.18 once. A simultaneous contest or a block within two more decisions does not concede possession. A pressure win or verified recovery can earn +0.12 once per possession. A recovery requires control for three decisions or a verified shot, save or pass.
+- The first confirmed shot and completed pass per possession pay +0.24 and +0.09. When a verified shot scores, the shooter and the teammate who supplied the final directed pass can each earn +0.55 at the original decisions. A solo setup or interrupted pass cannot claim an assist. Individual credit reaches back up to 42 decisions (2.8 seconds).
+- **Learner controls** shows these team results for Autonomous from the generation where tracking began, including games in progress. This excludes tests, retries and older games.
+
+#### Ball prediction
+
+Every Assisted and Autonomous decision in simulation and LAN play uses a fresh three-second RocketSim prediction from observed ball position, velocity and spin. The path includes floor, wall and backboard collisions. Cars on the same field share up to 90 positions at 30 Hz, stopping on a goal. A changed ball state replaces the trajectory at the next decision (15 Hz). The network gets four time samples and per-car intercepts. Pressure estimates and possible post-contact paths stay separate because the future controls of the other cars are unknown.
+
 #### Learner kickoffs
 
 Both learners see their rank by spawn distance, with team-relative left breaking ties. Autonomous decides how to act on it. Assisted uses fine analog corrections around the Academy run-up for the first car. The full range and all three buttons remain available. The optimizer separately checks how much the policy changes on those opening decisions so open-play samples cannot dilute the check.
@@ -71,7 +84,7 @@ Once Autonomous starts playing, each learner spends at least 85% of its training
 
 Each learner runs two games at once with six or more available workers, otherwise one. Games rotate through 1v1, 2v2 and 3v3 on both colors against a frozen copy of the learner, Protected, Standard and full-speed Nexto when available. An opponent keeps the same weights until the final whistle. The learner updates during the game. Training scores, including the rolling record of up to 20 completed games against Nexto, stay separate from the tests that select the LAN driver.
 
-Updates normally collect about 18 simulated seconds at a time, waiting for unresolved contacts and kickoffs. The arena, score, clock, car histories and opponents continue across updates. The value estimate for the next state carries future credit across a boundary. A goal, overtime restart, demolition or final whistle ends the affected trajectory. A checkpoint retains learned weights, optimizer state, decision counts and finished scores. Unfinished arenas and retry queues live in memory and start fresh after a trainer restart.
+Updates normally collect about 18 simulated seconds at a time, waiting for unresolved contacts and kickoffs. The arena, score, clock, car histories and opponents continue across updates. The value estimate for the next state carries future credit across a boundary. A goal, overtime restart or final whistle ends the trajectory. A demolition also ends the affected Assisted trajectory. A checkpoint retains learned weights, optimizer state, decision counts and finished scores. Unfinished arenas and retry queues live in memory and start fresh after a trainer restart.
 
 Each learner can retry at most one of its own problems per update, for up to eight seconds, within the remaining 15% budget. A lost kickoff restores the spawn. A giveaway, own goal or concession can rewind one to three seconds before the relevant play. A rare, fast change of ball direction near a learner can also trigger review even without a goal. Rarity uses recent ball position, height, direction, speed and team size. Both sides choose new actions from the original physical situation, score and clock against the same type of opponent. Retries cannot generate more retries.
 

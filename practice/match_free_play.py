@@ -10,11 +10,13 @@ from arena import Controls
 import match_creation
 import match_freedom
 from match_exchange import Exercise, Exchange, values as _values
+from match_forecast import forecast
 from match_choices import choices
 from match_context import Context
 from match_outcomes import Outcomes
 from match_openings import Challenger, Opening
 from match_policy import BASE_WIDTH, N, goal_lane, read
+from match_priorities import Objectives
 from match_regulation import BallDown, FLOOR, MAX_SECONDS, Regulation, SECONDS as REGULATION_SECONDS
 from match_rollout import (FINISHES, MOTOR_HZ, STARTS, MatchTeam, _pickup, _potential,
                            finishing_start, reset)
@@ -25,6 +27,7 @@ from simulation import Simulation
 
 def _observation(f, context, role, last, key, opening, previous, reference):
     """Use the direct driver's executed controls for history, never the teacher's."""
+    f = forecast(f)
     raw = context.observe(f, previous)
     x = np.zeros(match_freedom.INPUTS, np.float32)
     if f.me.demolished:
@@ -275,7 +278,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             else:
                 reset(sim, "kickoff" if tick else start)
             sim.brake_slots = slots if native else tuple(range(2*size))
-            outcomes, outlets = Outcomes(side), set()
+            outcomes = Objectives(side) if direct else Outcomes(side)
+            outlets = set()
             last_touch = tick-43
             rotation.clear()
             drivers = [Adapter(weights, rng) for _ in slots]
@@ -302,7 +306,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         if self_play:
             assignments = {}
             if size > 1:
-                assignments, _ = rival_rotation.observe(theirs[0], goal_lane(theirs[0], side), Counter())
+                view = forecast(theirs[0]) if direct else theirs[0]
+                assignments, _ = rival_rotation.observe(view, goal_lane(view, side), Counter())
             proposals = [None]*size if direct else opponent(theirs, fresh)
             tactics = [None]*size if direct else [s.key for s in opponent.seats]
             commands[1-side::2] = [r.step(f, assignments.get(f.me.id), p, key=k)[0]
@@ -313,7 +318,8 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         # current roles every time and charge the approach *before* this tick.
         roles = {}
         if size > 1:
-            roles, extra = rotation.observe(first, goal_lane(first, 1-side), counts)
+            view = forecast(first) if direct else first
+            roles, extra = rotation.observe(view, goal_lane(view, 1-side), counts)
             if not fresh and not direct:
                 for i, f in enumerate(ours):
                     if f.me.id in extra:
@@ -376,8 +382,23 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             paused_ticks += 1
         finished = clock.done if clock else tick == ticks-1 or bool(retry and goal)
         restart = clock.restart if clock else goal
-        bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit,
-                                receive=None if direct else receive)
+        if direct:
+            # A short rehearsal is never a match win. Every real goal counts,
+            # including the last goal of regulation and the overtime winner.
+            result = 0
+            if clock and finished:
+                result = int(score[side] > score[1-side]) - int(score[side] < score[1-side])
+            after[side] = sim.neural_frame(side)
+            bonuses = outcomes.step(frames, after, tick, counts, credit,
+                                    terminal=bool(clock and (restart or finished)), result=result)
+            shared = 0.
+        else:
+            bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit, receive=receive)
+            shared = 4.*(end.scores[side]-end.scores[1-side]) - _potential(first)
+            if not goal and not (clock and (restart or finished)):
+                shared += _potential(end)
+            if finished:
+                shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
         if self_play:
             for i, rival in enumerate(rivals):
                 rival.executed(Controls(*_values(sim._cars[2*i+1-side].get_controls())))
@@ -388,13 +409,6 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         if any(f.touched for f in after[side::2]):
             last_touch = tick
         release = size > 1 and last_touch == tick
-        # Mirror match_rollout.play's physical reward. There is no bonus
-        # for agreeing with the teacher or for changing an input.
-        shared = 4.*(end.scores[side]-end.scores[1-side]) - _potential(first)
-        if not goal and not (clock and (restart or finished)):
-            shared += _potential(end)
-        if finished:
-            shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
         for i, slot in enumerate(slots):
             f, a = ours[i], after[slot]
             seat = teacher.seats[i] if teacher is not None else None
@@ -410,11 +424,11 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             counts["largeBoostPickups"] += large
             # A low-boost detour, landing or empty boost press must not
             # outweigh the result of the challenge on the opening approach.
-            if (not f.kickoff and f.me.boost < 30. and a.me.boost > f.me.boost
-                    and not (seat.danger if seat is not None else goal_lane(f, 1-side))):
+            if (seat is not None and not f.kickoff and f.me.boost < 30.
+                    and a.me.boost > f.me.boost and not seat.danger):
                 reward += .015*pickups + .04*large
             demo = a.me.demolished and not f.me.demolished
-            if demo:
+            if demo and not direct:
                 reward -= .14
             if (not direct and not f.kickoff and a.me.grounded and not f.me.grounded
                     and f.me.pos[2] > 20 and hypot(*a.me.vel) > 850):
@@ -422,7 +436,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
             if not direct and not f.kickoff and a.me.boost < 1. and commands[slot].boost:
                 reward -= .001
             if paths:
-                paths[i].append((records[i], reward, restart or demo or finished))
+                paths[i].append((records[i], reward, restart or (demo and not direct) or finished))
             counts["reward"] += reward/size
             # Fractional braking can have changed the last physical input.
             drivers[i].executed(executed[slot] if exchange else Controls(*_values(car.get_controls())))

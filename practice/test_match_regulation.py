@@ -154,7 +154,9 @@ class RegulationPlay(TestCase):
             self.assertEqual((c["games"], c["decisions"], c["wins"], c["losses"]), (1, 16, side, 1-side))
             self.assertEqual((c["goalsFor"], c["goalsAgainst"]), (1+side, 2-side))
             self.assertAlmostEqual(c["reward"], sum(r for p in result["paths"] for _, r, _ in p)/2)
-            self.assertAlmostEqual(c["reward"], 5.25*(2*side-1), places=4)
+            # Autonomous scored once, conceded twice and lost at full time.
+            expected = 4.5-2*5.-2. if direct else 5.25
+            self.assertAlmostEqual(c["reward"], expected, places=4)
             for path in result["paths"]:
                 self.assertEqual([i for i, (_, _, done) in enumerate(path) if done], [1, 3, 5, 7])
                 states = np.stack([record[0] for record, _, _ in path])

@@ -146,7 +146,7 @@ class Outcomes:
         self.recovery = None
         self.attack_paid = False
 
-    def step(self, before, after, keys, tick, counts, original=None, receive=None, *, feedback=None, seats=None):
+    def step(self, before, after, keys, tick, counts, original=None, receive=None, *, feedback=None, seats=None, verified=None):
         """Return rewards in learner order. With original(slot, tick, bonus),
         delayed rewards go directly to the initiating action instead.
         receive(slot, release_tick) identifies the off-ball decision leading to a verified reception.
@@ -273,6 +273,8 @@ class Outcomes:
                 counts["teamPlays"] += 1
                 if setup.directed:
                     counts["completedPasses"] += 1
+                    if verified is not None:
+                        verified.passed = setup.slot, setup.release, hit.slot
                     pay(setup.slot, setup.release, .065)
                     if receive is not None:
                         receive(hit.slot, setup.release)
@@ -304,6 +306,8 @@ class Outcomes:
 
         def confirm_shot(hit, frames):
             counts["shots"] += 1
+            if verified is not None:
+                verified.shot = hit.slot, hit.tick
             hit.resolved = True
             if feedback is not None:
                 feedback.confirm(hit.tick, shot=True)
@@ -345,6 +349,8 @@ class Outcomes:
                 elif tick-prev.tick >= 4 and (dist(end.ball, prev.point) >= 200
                                                or controlled(observation[2*prev.slot+us])):
                     counts["saves"] += 1
+                    if verified is not None:
+                        verified.save = prev.slot, prev.tick
                     prev.resolved = True
                     pay(prev.slot, prev.tick, .32)
                     link(prev)
@@ -470,6 +476,8 @@ class Outcomes:
                 and not after[2*prev.slot+us].me.demolished
                 and d*(a.ball[1]-prev.point[1]) > 250 and d*a.velocity[1] > 500):
             counts["pressureWins"] += 1
+            if verified is not None:
+                verified.pressure = prev.slot, prev.tick
             if prev.advance < PRESSURE_BONUS:
                 pay(prev.slot, prev.tick, PRESSURE_BONUS-prev.advance)
                 prev.advance = PRESSURE_BONUS

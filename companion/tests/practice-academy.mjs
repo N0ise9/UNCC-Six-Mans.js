@@ -1118,6 +1118,12 @@ test("full-game practice keeps current scores separate from completed matches an
   assert.equal(altered({ nexto: { ...nexto, games: 2, draws: 1 } }).nexto, undefined);
   assert.equal(read({ review: { ...review, lastKind: "private" } }).matchPlay.review.lastKind, undefined);
   assert.equal(read({ review: { ...review, improved: 6 } }).matchPlay.review, undefined);
+  const priorities = { version: 1, started: 195, decisions: 8000, goalsFor: 4, goalsAgainst: 2,
+    saves: 7, assists: 2, ourPossessions: 31, theirPossessions: 19, denials: 10, shots: 5 };
+  assert.deepEqual(read({ priorities: { ...priorities, frames: ["private"] } }).matchPlay.priorities, priorities);
+  for (const bad of [{ version: 2 }, { started: 194 }, { started: 197 }, { decisions: 15301 }, { assists: 5 },
+    { denials: 32 }, { saves: -1 }, { ourPossessions: .5 }, { theirPossessions: 8001 }, { shots: undefined }])
+    assert.deepEqual(read({ priorities: { ...priorities, ...bad } }).matchPlay, matchPlay);
   for (const bad of [{ version: 2 }, { started: 197 }, { target: 101 }]) assert.equal(read(bad).matchPlay, undefined);
 
   // The first optimizer step can complete before the first game does.

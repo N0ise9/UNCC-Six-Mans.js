@@ -2,6 +2,7 @@
 from concurrent.futures import wait
 
 from match_exchange import Exercise
+from match_priorities import METRICS
 from match_rollout import MOTOR_HZ
 from match_self_review import Bank
 
@@ -73,6 +74,7 @@ class Competition:
             review=dict(pending=0, found=0, tried=0, improved=0)))
         if self.report["version"] != 1:
             raise ValueError("Incompatible match training history")
+        self.report.setdefault("priorities", dict(version=1, started=generation, **dict.fromkeys(METRICS, 0)))
         self.clear()
 
     def clear(self):
@@ -130,6 +132,9 @@ class Competition:
                 spec = self.running[slot]
                 _check(game, spec)
                 _record_game(row, game)
+                if name == "autonomous":
+                    for key in METRICS:
+                        self.report["priorities"][key] += int(game["counts"].get(key, 0))
                 row["decisions"] += game["counts"]["decisions"]
                 if game["complete"]:
                     del self.running[slot]

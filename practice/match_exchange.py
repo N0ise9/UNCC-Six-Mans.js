@@ -5,6 +5,7 @@ import numpy as np
 from arena import Controls
 from match_choices import choices
 from match_demonstrations import Demonstrations
+from match_forecast import forecast
 from match_rehearsal import Capture
 
 # Pressure and refills are useful but less decisive than a verified shot or save.
@@ -53,7 +54,11 @@ class Exchange:
             rivals = frames[1-self.side::2]
             predicted = self.shadow(rivals, fresh)
             self.scratch = [None]*len(frames)
-            for f, action, seat in zip(rivals, predicted, self.shadow.seats):
+            # Store the same pre-action trajectory the learner sees. Keep
+            # the reference driver and the tactical examples unchanged.
+            self.observed = list(frames)
+            self.observed[1-self.side::2] = map(forecast, rivals)
+            for f, action, seat in zip(self.observed[1-self.side::2], predicted, self.shadow.seats):
                 self.guidance[id(f)] = (*self.prior.get(f.me.id, (Controls(), None)), action)
                 self.prior[f.me.id] = (Controls(), seat.key)
 
@@ -64,7 +69,7 @@ class Exchange:
     def step(self, tick, frames, after, issued, missed, executed=None):
         self.learner.step(tick, frames, after, issued, executed)
         if self.rival is not None:
-            self.rival.step(tick, frames, after, issued, executed)
+            self.rival.step(tick, self.observed, after, issued, executed)
             for i in range(1-self.side, len(frames), 2):
                 car = frames[i].me
                 if car.demolished or after[i].me.demolished:

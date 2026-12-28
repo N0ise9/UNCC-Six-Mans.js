@@ -16,6 +16,7 @@ import numpy as np
 
 from match_execution import AXES, MOTION
 from match_freedom import Direct
+from match_forecast import forecast
 from match_lan_experience import Recorder
 from match_plans import PLAN_WIDTH
 from match_policy import BASE_WIDTH, CONTEXT_WIDTH, HIDDEN, N, goal_lane
@@ -221,6 +222,8 @@ class Driver:
             frame = replace(f, touched=self.touch)
             self.touch = False
             assignment = None
+            if self.autonomous:
+                frame = forecast(frame)
             if any(c.team == me.team for c in frame.others):
                 assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
             if self.autonomous:

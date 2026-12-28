@@ -1730,6 +1730,8 @@ async function verify(firstVisit, skills) {
       decisions: 60000, fullDecisions: 51000, opponents: { self: 2, protected: 1, standard: 1, Nexto: 1 },
       liveGames: [regulationLive], nexto: nextoFull, last: { ...fullGame, mode: 1, side: 1, rival: "standard" } };
     window.matchLesson.freedom.matchPlay = { version: 1, started: 92, target: 85, assisted: games,
+      priorities: { version: 1, started: 94, decisions: 12000, goalsFor: 4, goalsAgainst: 3,
+        saves: 6, assists: 1, ourPossessions: 38, theirPossessions: 27, denials: 12, shots: 7 },
       autonomous: { ...games, fullDecisions: 54000, liveGames: [regulationLive,
         { ...regulationLive, mode: 2, side: 1, goalsAgainst: 2, rival: "self", remaining: 0, overtime: true }] },
       review: { pending: 2, found: 3, tried: 4, improved: 1, lastKind: "giveaway" } };
@@ -1742,12 +1744,18 @@ async function verify(firstVisit, skills) {
       ["90% in full games", "85% in full games", "3v3 vs Nexto", "2:12", "OT", "lost possession",
         "0 W / 0 D / 1 L"].every(s => board.textContent.includes(s)) && freedom.textContent.includes("Full matches since G92"),
       "Training mix, opponent results or review detail missing");
+    check(!board.textContent.includes("Autonomous priorities") && ["Autonomous priorities since G94",
+      "12,000 decisions in full matches, including games in progress", "Conceded 3 · Saves 6",
+      "Denials 12 · Possessions 38 vs 27", "Goals 4 · Assists 1 · Shots 7"].every(s => freedom.textContent.includes(s)),
+      "Autonomous full-match results missing or mixed into the live scoreboard");
     layout();
+    delete window.matchLesson.freedom.matchPlay.priorities;
     window.matchLesson.phase = "paused";
     window.fastRevision++;
     byId("refresh").click();
     await until(() => !board.querySelector(".scoreline") && board.textContent.includes("Last 1v1 vs Standard"),
       "Stale game clocks shown while paused");
+    check(!freedom.textContent.includes("Autonomous priorities"), "Stale priorities shown without measurements");
     window.matchLesson.phase = previousPhase;
     delete window.matchLesson.freedom.matchPlay;
     delete window.matchLesson.freedom.kickoffs;
