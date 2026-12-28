@@ -762,8 +762,13 @@ footer{margin:20px 3px;max-width:1030px}
 #matchPulse>div{padding-left:16%;border-left:1px solid #365052}
 #matchPulse dd{font-weight:680;font-size:clamp(18px,1.9vw,25px);letter-spacing:-.02em}
 #matchPulse dt{letter-spacing:.055em}
-#matchResults,#matchBreakdown{margin-top:22px}
-#matchResults>.row{margin-bottom:10px;gap:4px}
+#matchFull,#matchResults,#matchBreakdown{margin-top:22px}
+:is(#matchFull,#matchResults)>.row{margin-bottom:10px;gap:4px}
+#matchFull section{padding:13px 18px}
+#matchFull section .row{gap:4px 12px}
+#matchFull .scoreline{border-top:1px solid var(--line);margin-top:7px;padding-top:6px;display:grid;align-items:baseline;grid-template-columns:minmax(0,1fr) auto 4em;gap:6px;font-size:14px;font-variant-numeric:tabular-nums}
+#matchFull .scoreline small{text-align:right}
+#matchFull section p,#matchFull>p{margin:8px 0 0;font-size:13px}
 #matchRegulation{padding:10px 4px 0;gap:3px 12px;font-size:14px}
 #matchRegulation small{font-weight:400}
 #matchScores section{padding:15px 18px}
@@ -1042,9 +1047,10 @@ footer{margin:20px 3px;max-width:1030px}
           <p>In Stage 7, confirmation and the paired Nexto comparison each include 8 tests per mode. The overall targets still apply. Within each mode, goal difference and net wins can each fall at most one below even in confirmation or one below frozen Norm’s result against Nexto. Net wins are wins minus losses.</p>
         </details>
       </section>
+      <div id="matchFull" class="block" hidden></div>
       <div id="matchResults" class="block" hidden>
         <div class="row">
-          <h2>Learner results</h2>
+          <h2 id="matchResultsTitle">Learner results</h2>
           <small id="matchResultNote"></small>
         </div>
         <div id="matchScores" class="matchGrid"></div>
@@ -4860,8 +4866,68 @@ footer{margin:20px 3px;max-width:1030px}
     const time=ot?' · OT '+elapsed(Math.ceil(ot/15)*1000):'';
     return fmt(row.goalsFor)+'–'+fmt(row.goalsAgainst)+time+(row.capped?' · Clock limit':'');
   }
+  function opponentName(row){
+    return {protected:'Protected',standard:'Standard',self:'Frozen self',Nexto:'Nexto'}[row.rival];
+  }
+  function matchScoreboard(m,p){
+    const box=list('matchFull');
+    box.hidden=!p;
+    if(!p)return;
+    const heading=el('div',null,'row'),grid=el('div',null,'matchGrid');
+    heading.append(el('h2','Full matches'),el('small','Target · '+fmt(p.target)+'% of training decisions in full games'));
+    box.append(heading,grid);
+    for(const [key,name] of [['autonomous','Autonomous'],['assisted','Assisted']]){
+      const r=p[key],card=el('section'),title=el('div',null,'row');
+      title.append(el('h3',name),el('b',r.decisions?pc(r.fullDecisions,r.decisions)+' in full games':'Awaiting first update','mint'));
+      card.append(title);
+      const active=m.active&&m.phase==='learning'?r.liveGames:null;
+      if(active?.length){
+        for(const g of active){
+          const line=el('div',null,'scoreline');
+          line.append(el('span',format(g.mode)+' vs '+opponentName(g)+' · '+(g.side?'Orange':'Blue')),
+            el('b',fmt(g.goalsFor)+'–'+fmt(g.goalsAgainst)),
+            el('small',g.overtime?'OT':elapsed(1000*Math.ceil(g.remaining))));
+          card.append(line);
+        }
+      }else if(r.last){
+        card.append(el('p','Last '+format(r.last.mode)+' vs '+opponentName(r.last)+' · '+regulationScore(r,'last')));
+      }
+      const n=r.nexto;
+      card.append(el('p',fmt(r.games)+' finished'+(n?.games?' · Nexto ('+fmt(n.games)+') · '+
+        fmt(n.wins)+' W / '+fmt(n.draws)+' D / '+fmt(n.losses)+' L':''),'sub'));
+      grid.append(card);
+    }
+    if(p.review){
+      const r=p.review,reason={kickoff:'kickoff',conceded:'goal conceded',giveaway:'lost possession',ownGoal:'own goal',unfamiliar:'unfamiliar deflection'}[r.lastKind];
+      box.append(el('p','Autonomous review · '+fmt(r.pending)+' queued · '+fmt(r.tried)+(r.tried===1?' retry':' retries')+
+        ' · '+fmt(r.improved)+' improved'+(reason?' · Latest focus · '+reason:''),'sub'));
+    }
+  }
+  function fullMatchDetails(box,p){
+    const metric=(name,read)=>[name,read(p.autonomous),read(p.assisted)];
+    const record=r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ');
+    const goals=r=>fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst);
+    box.append(el('h3','Full matches since G'+fmt(p.started)),
+      el('p','The five-minute games continue across network updates. Each car’s decisions count toward the training mix as it plays. Scores count when games finish.','sub'));
+    aiTable(box,['Training','Autonomous','Assisted'],[
+      metric('Full-game decisions',r=>fmt(r.fullDecisions)),
+      metric('Other decisions',r=>fmt(r.decisions-r.fullDecisions)),
+      metric('Wins / draws / losses',record),
+      metric('Scored / conceded',goals),
+      ...['self','protected','standard','Nexto'].map(rival=>metric('Games vs '+opponentName({rival}),r=>fmt(r.opponents[rival]))),
+      metric('Recent goals vs Nexto',r=>r.nexto?.games?goals(r.nexto):'—')]);
+    box.append(el('p','Recent Nexto results cover up to 20 completed training matches per learner. Scores show goals for and against. The short tests below use separate starts.','sub'));
+    if(p.review){
+      const r=p.review;
+      box.append(el('h3','Autonomous review','separate'),
+        el('p',fmt(r.found)+' situations found · '+fmt(r.pending)+' queued · '+fmt(r.tried)+' retries · '+fmt(r.improved)+' improved'),
+        el('p','Norm revisits situations from his own games. A better retry is a practice result. Look for the improvement to carry over into new matches.','sub'));
+    }
+  }
   function regulationSummary(m){
     const box=list('matchRegulation'),r=m.freedom?.regulation,live=m.active&&m.regulationMode;
+    matchScoreboard(m,m.freedom?.matchPlay);
+    if(m.freedom?.matchPlay){box.hidden=true;return;}
     box.hidden=!live&&!r;
     if(live)box.append(el('b','Playing full '+format(live)+' matches · 5:00 regulation','mint'));
     if(!r)return;
@@ -4913,13 +4979,13 @@ footer{margin:20px 3px;max-width:1030px}
     panel.append(head,el('p',f.autonomous?'Protected stays frozen. Standard keeps learning tactics. Assisted and Autonomous learn to control the car in separate games.':'The learner practices steering, braking, acceleration, aerial control and button timing in simulations. LAN play uses saved controls. The protected driver stays fixed.'));
     const practice=el('div'),stats=el('dl',null,'pair'),t=f.totals,e=f.exchange,b=f.benchmark;
     stats.append(desc('Updates',fmt(f.updates),null,'mint'),desc('Games',fmt(t.games)),desc('Decisions',fmt(t.decisions)));
-    if(f.autonomous)autonomyDetails(practice,f.autonomous,f.regulation);
+    if(f.autonomous)autonomyDetails(practice,f.autonomous,f.matchPlay?null:f.regulation);
     practice.append(el('h3',f.autonomous?'Assisted practice':'Simulation totals',f.autonomous?'separate':''),stats,
       el('p',fmt(t.goalsFor)+' scored · '+fmt(t.goalsAgainst)+' conceded · '+fmt(t.ownGoalTouches)+' own goals · '+
         fmt(t.touches)+' touches · '+fmt(t.shots)+' shots · '+fmt(t.saves)+' saves','sub'));
     if(e){
       const starts=e.variedGames+e.replayGames+e.lanGames+e.retryGames;
-      practice.append(el('h3','Where practice comes from','separate'),
+      practice.append(el('h3',f.matchPlay?'Assisted short practice':'Where practice comes from','separate'),
         el('p',fmt(starts)+' tracked starts · '+fmt(e.variedGames)+' generated · '+fmt(e.replayGames)+' replay · '+
           fmt(e.lanGames)+' LAN · '+fmt(e.retryGames)+' retries'),
         el('p','LAN starts recreate anonymous positions from bot-only matches. Opponents in these simulations · '+
@@ -4936,11 +5002,12 @@ footer{margin:20px 3px;max-width:1030px}
         el('p','G'+fmt(b.generation)+' · '+fmt(c.decisions)+' test decisions with exploration off. Each count compares Assisted and Protected at the same instant.','sub'));
     }
     const tests=el('div');
+    if(f.matchPlay)fullMatchDetails(tests,f.matchPlay);
     function comparison(title,trial,modes){
       const when=trial===f.nexto?'Recent tests through G':'Tested at G';
       tests.append(el('h3',title,tests.childElementCount?'separate':''),
         el('p',when+fmt(trial.generation)+' · '+fmt(trial.reference.games)+' starts each · '+
-          fmt(trial.seconds)+' seconds per game · '+modes.map(format).join(' · '),'sub'));
+          fmt(trial.seconds)+' seconds per test · '+modes.map(format).join(' · '),'sub'));
       const metric=(label,value)=>[label,value(trial.reference),value(trial.candidate),...(trial.direct?[value(trial.direct)]:[])];
       aiTable(tests,['Result','Protected',f.autonomous?'Assisted':'Learner',...(trial.direct?['Autonomous']:[])],[
         metric('Wins / draws / losses',r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ')),
@@ -5294,7 +5361,8 @@ footer{margin:20px 3px;max-width:1030px}
     if(a){
       pulse.append(desc('Generation',fmt(m.generation),null,'mint'),
         a.ready?desc('Autonomous updates',fmt(a.updates)):desc('Initial examples',fmt(a.initialExamples)+' / '+fmt(a.initialTarget)),
-        desc('Autonomous games',fmt(a.totals.games)),desc('Next learner',a.selected?'Autonomous':'Assisted',null,'blue'));
+        f.matchPlay?desc('Autonomous full games',fmt(f.matchPlay.autonomous.games)):desc('Autonomous games',fmt(a.totals.games)),
+        desc('Next learner',a.selected?'Autonomous':'Assisted',null,'blue'));
     }else pulse.append(desc('Generation',fmt(m.generation),null,'mint'),desc('Learner updates',fmt(f.updates)),
       desc('Learner games',fmt(f.totals.games)),desc('Protected base','G'+fmt(f.foundationGeneration),null,'blue'));
     const x=f.exchange;
@@ -5302,6 +5370,7 @@ footer{margin:20px 3px;max-width:1030px}
       fmt(x.returnedTactics)+' tactics sent to Standard':'Button timing and practice sources';
     if(a)$('matchDriverHint').textContent=!a.ready?'Preparing the autonomous driver':
       a.updates<a.coachingUpdates?'Example weight fading · '+fmt(a.coachingUpdates-a.updates)+' updates left':'Autonomous learns from outcomes alone';
+    $('matchResultsTitle').textContent=f.matchPlay?'Short tests':'Learner results';
     $('matchResultNote').textContent='Same starts for each driver. Short tests can swing on one goal.';
     function card(title,test,rolling){
       const section=el('section'),row=el('div',null,'row');
@@ -5331,7 +5400,7 @@ footer{margin:20px 3px;max-width:1030px}
     $('matchStageIndex').textContent=m.stage?'Stage '+m.stage+' of 7':'Phase 2';
     $('matchStageName').textContent=m.stageName||'Preparing match training';
     $('matchGoal').textContent=m.stageGoal||'The first report will show the current objective.';
-    $('matchMode').hidden=!m.mode;
+    $('matchMode').hidden=!m.mode||!!m.freedom?.matchPlay;
     $('matchMode').textContent=format(m.mode);
     const path=list('matchPath');
     path.hidden=!m.stage;

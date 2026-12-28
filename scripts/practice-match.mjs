@@ -126,6 +126,60 @@ function regulationPair(r, generation) {
   return pair;
 }
 
+const rivals = ["protected", "standard", "Nexto", "self"];
+
+function matchRecord(row) {
+  const r = counts(row, ["games", "wins", "draws", "losses", "goalsFor", "goalsAgainst"]);
+  if (Object.keys(r).length !== 6 || r.wins + r.draws + r.losses !== r.games ||
+      r.wins > r.goalsFor || r.losses > r.goalsAgainst ||
+      (!r.games && (r.goalsFor || r.goalsAgainst))) return;
+  return r;
+}
+
+function fullGame(row, live) {
+  if (!mode(row?.mode) || ![0, 1].includes(row.side) || !rivals.includes(row.rival) ||
+      !count(row.goalsFor) || !count(row.goalsAgainst)) return;
+  const game = { mode: row.mode, side: row.side, rival: row.rival, goalsFor: row.goalsFor,
+    goalsAgainst: row.goalsAgainst };
+  if (live) {
+    if (!bounded(row.remaining) || row.remaining < 0 || row.remaining > 300 ||
+        typeof row.overtime !== "boolean" || (row.overtime && row.remaining > 0)) return;
+    return { ...game, remaining: row.remaining, overtime: row.overtime };
+  }
+  const stats = counts(row, ["decisions", "touches", "overtimeTicks", "kickoffs"]);
+  if (Object.keys(stats).length !== 4 || !stats.kickoffs || typeof row.capped !== "boolean" ||
+      stats.overtimeTicks > 4500 || stats.decisions % row.mode ||
+      stats.decisions < row.mode * (4500 + stats.overtimeTicks)) return;
+  return { ...game, ...stats, capped: row.capped };
+}
+
+function matchPractice(p, generation) {
+  if (p?.version !== 1 || !count(p.started) || p.started > generation || p.target !== 85) return;
+  const result = { version: 1, started: p.started, target: p.target };
+  for (const key of ["assisted", "autonomous"]) {
+    const row = p[key], games = matchRecord(row), opponents = counts(row?.opponents, rivals);
+    // An update may cover just part of a match. Its decisions count toward
+    // the training mix immediately. Its result waits for the final whistle.
+    if (!games || !count(row.decisions) || !count(row.fullDecisions) ||
+        row.fullDecisions > row.decisions || row.fullDecisions < games.games * 4500 ||
+        rivals.reduce((total, name) => total + opponents[name], 0) !== games.games) return;
+    const record = { ...games, decisions: row.decisions, fullDecisions: row.fullDecisions, opponents };
+    const last = fullGame(row.last, false), nexto = matchRecord(row.nexto);
+    if (Array.isArray(row.liveGames) && row.liveGames.length <= 2)
+      record.liveGames = row.liveGames.map(game => fullGame(game, true)).filter(Boolean);
+    if (last && opponents[last.rival] && last.decisions <= row.fullDecisions) record.last = last;
+    if (nexto && nexto.games === Math.min(20, opponents.Nexto)) record.nexto = nexto;
+    result[key] = record;
+  }
+  const review = counts(p.review, ["pending", "found", "tried", "improved"]);
+  if (Object.keys(review).length === 4 && review.pending <= review.found && review.improved <= review.tried) {
+    if (["kickoff", "conceded", "giveaway", "ownGoal", "unfamiliar"].includes(p.review.lastKind))
+      review.lastKind = p.review.lastKind;
+    result.review = review;
+  }
+  return result;
+}
+
 function kickoffTests(test, foundation, generation, autonomous) {
   const tested = test?.generation;
   if (!count(tested) || tested < foundation || tested > generation) return;
@@ -146,7 +200,7 @@ function kickoffTests(test, foundation, generation, autonomous) {
   return result;
 }
 
-function autonomousTraining(a, generation) {
+function autonomousTraining(a, generation, continuous) {
   if (a?.version !== 1 || !count(a.started) || !count(a.updates) || a.started + a.updates > generation ||
       !count(a.initialTarget) || !a.initialTarget || !count(a.initialExamples) || a.initialExamples > a.initialTarget ||
       a.ready !== (a.initialTarget === a.initialExamples) || typeof a.selected !== "boolean" ||
@@ -156,11 +210,11 @@ function autonomousTraining(a, generation) {
   const totals = counts(a.totals, keys);
   if (Object.keys(totals).length !== keys.length || totals.games !== totals.wins + totals.draws + totals.losses ||
       ["jumps", "boosts", "handbrakes"].some(k => totals[k] > totals.decisions) ||
-      !!totals.games !== !!a.updates) return;
+      !!(continuous ? totals.decisions : totals.games) !== !!a.updates) return;
   const result = { started: a.started, updates: a.updates, ready: a.ready, selected: a.selected,
     initialTarget: a.initialTarget, initialExamples: a.initialExamples, coachingUpdates: a.coachingUpdates, totals };
   for (const [key, names] of [["sources", ["varied", "replay", "retry", "lan", ...(a.sources?.regulation === undefined ? [] : ["regulation"])]],
-    ["rivals", ["protected", "standard", "Nexto", "self"]]]) {
+    ["rivals", rivals]]) {
     const values = counts(a[key], names);
     if (names.reduce((n, k) => n + values[k], 0) === totals.games) result[key] = values;
   }
@@ -188,18 +242,20 @@ function independentControls(row, generation) {
     return stats;
   }
   const totals = outcomes(row.totals, ["decisions", ...commands]);
+  const practice = matchPractice(row.matchPlay, generation);
   if (!totals || commands.some(k => totals[k] > totals.decisions) ||
-      (!totals.games && Object.values(totals).some(Boolean))) return;
+      (!totals.games && !practice && Object.values(totals).some(Boolean))) return;
   const result = { version: 1, foundationGeneration, updates, totals, benchmark: null };
   const exchange = controlExchange(row.exchange, totals.games);
   if (exchange) result.exchange = exchange;
-  const autonomous = autonomousTraining(row.autonomous, generation);
+  const autonomous = autonomousTraining(row.autonomous, generation, practice);
   const kickoffs = kickoffTests(row.kickoffs, foundationGeneration, generation, autonomous);
   if (kickoffs) result.kickoffs = kickoffs;
   if (autonomous) {
     result.autonomous = autonomous;
     const regulation = regulationPair(row.regulation, generation);
-    if (regulation && regulation.games === autonomous.sources?.regulation && regulation.games <= totals.games)
+    if (practice) result.matchPlay = practice;
+    else if (!row.matchPlay && regulation && regulation.games === autonomous.sources?.regulation && regulation.games <= totals.games)
       result.regulation = regulation;
   }
 

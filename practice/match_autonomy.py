@@ -108,7 +108,8 @@ class Autonomy:
         for game in games:
             stats.update(game["counts"])
         paths = [p for game in games for p in game["paths"] if p]
-        if sum(map(len, paths)) != stats["decisions"] or stats["games"] != len(games):
+        if (sum(map(len, paths)) != stats["decisions"] or any(
+                game["counts"]["games"] != int(game.get("complete", True)) for game in games)):
             raise ValueError("Incomplete autonomous batch")
         strength = max(0., 1.-self.learner.steps/FADE)
         rows = []
@@ -123,6 +124,8 @@ class Autonomy:
         for key in METRICS:
             r["totals"][key] += int(stats[key])
         for game in games:
+            if not game.get("complete", True):
+                continue
             source = game["source"]
             r["sources"][source] = r["sources"].get(source, 0)+1
             r["rivals"][game["rival"]] += 1

@@ -1088,6 +1088,46 @@ test("independent control trials require a protected generation and complete mat
     assert.equal(read({ benchmark: { ...benchmark, ...change } }), undefined);
 });
 
+test("full-game practice keeps current scores separate from completed matches and rejects private details", () => {
+  const game = { mode: 3, side: 0, rival: "Nexto", goalsFor: 2, goalsAgainst: 1 };
+  const live = { ...game, remaining: 98.5, overtime: false };
+  const last = { ...game, touches: 33, decisions: 13950, kickoffs: 4, overtimeTicks: 15, capped: false };
+  const nexto = { games: 1, wins: 1, draws: 0, losses: 0, goalsFor: 2, goalsAgainst: 1 };
+  const driver = { ...nexto, decisions: 18000, fullDecisions: 15300, last, liveGames: [live], nexto,
+    opponents: { Nexto: 1, self: 0, protected: 0, standard: 0 } };
+  const review = { pending: 1, found: 3, tried: 5, improved: 2, lastKind: "kickoff" };
+  const matchPlay = { version: 1, started: 195, target: 85, review, assisted: driver, autonomous: driver };
+  const totals = { ...nexto, decisions: 18000, changed: 17000, jumps: 2, boosts: 300, handbrakes: 0,
+    shots: 3, saves: 1, touches: 20, ownGoalTouches: 0 };
+  const autonomous = { version: 1, started: 193, updates: 3, ready: true, selected: false, coachingUpdates: 256,
+    initialExamples: 6144, initialTarget: 6144, totals };
+  const read = (patch, changes) => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 196, freedom: { version: 1, foundationGeneration: 140,
+      updates: 56, benchmark: null, totals, autonomous, matchPlay: { ...matchPlay, ...patch }, ...changes } }).metrics.freedom;
+  const projected = read({ secret: true, assisted: { ...driver, queue: ["private"],
+    nexto: { ...nexto, raw: "private" }, liveGames: [{ ...live, replay: "private" }] },
+    review: { ...review, key: "private" } });
+  assert.deepEqual(projected.matchPlay, matchPlay);
+  const altered = patch => read({ autonomous: { ...driver, ...patch } }).matchPlay?.autonomous;
+  for (const bad of [{ fullDecisions: 19000 }, { wins: 2 }, { opponents: { ...driver.opponents, self: 1 } }])
+    assert.equal(altered(bad), undefined);
+  for (const bad of [{ side: 2 }, { mode: 0 }, { rival: "private" }, { remaining: 301 }, { overtime: true }])
+    assert.deepEqual(altered({ liveGames: [live, { ...live, ...bad }] }).liveGames, [live]);
+  assert.equal(altered({ last: { ...last, decisions: 120 } }).last, undefined);
+  assert.equal(altered({ liveGames: [live,live,live] }).liveGames, undefined);
+  assert.equal(altered({ nexto: { ...nexto, games: 2, draws: 1 } }).nexto, undefined);
+  assert.equal(read({ review: { ...review, lastKind: "private" } }).matchPlay.review.lastKind, undefined);
+  assert.equal(read({ review: { ...review, improved: 6 } }).matchPlay.review, undefined);
+  for (const bad of [{ version: 2 }, { started: 197 }, { target: 101 }]) assert.equal(read(bad).matchPlay, undefined);
+
+  // The first optimizer step can complete before the first game does.
+  const zero = { games: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0 };
+  const partial = { ...zero, decisions: 400, fullDecisions: 400, opponents: { ...driver.opponents, Nexto: 0 }, liveGames: [live] };
+  const ongoing = { ...totals, ...zero, decisions: 400, changed: 385 };
+  assert.deepEqual(read({ autonomous: partial, assisted: partial },
+    { totals: ongoing, autonomous: { ...autonomous, totals: ongoing } }).matchPlay.autonomous, partial);
+});
+
 test("control exchanges, deterministic button choices and paired Nexto tests stay distinct", () => {
   const totals = { games: 23, decisions: 9600, changed: 9600, jumps: 17, boosts: 129, handbrakes: 22,
     goalsFor: 4, goalsAgainst: 3, shots: 4, saves: 2, touches: 32, ownGoalTouches: 1 };

@@ -1721,6 +1721,35 @@ async function verify(firstVisit, skills) {
       openings.textContent.includes("First touch420") && freedom.textContent.includes("G95") &&
       freedom.textContent.includes("150 ms") && scores.textContent.includes("Open play against Nexto"),
       "Kickoff outcomes mixed with open play or first touches");
+    const previousPhase = window.matchLesson.phase;
+    window.matchLesson.phase = "learning";
+    const regulationLive = { mode: 3, side: 0, rival: "Nexto", goalsFor: 2, goalsAgainst: 1,
+      remaining: 131.6, overtime: false };
+    const nextoFull = { wins: 0, draws: 0, losses: 1, goalsFor: 1, goalsAgainst: 3, games: 1 };
+    const games = { games: 5, wins: 2, draws: 1, losses: 2, goalsFor: 8, goalsAgainst: 7,
+      decisions: 60000, fullDecisions: 51000, opponents: { self: 2, protected: 1, standard: 1, Nexto: 1 },
+      liveGames: [regulationLive], nexto: nextoFull, last: { ...fullGame, mode: 1, side: 1, rival: "standard" } };
+    window.matchLesson.freedom.matchPlay = { version: 1, started: 92, target: 85, assisted: games,
+      autonomous: { ...games, fullDecisions: 54000, liveGames: [regulationLive,
+        { ...regulationLive, mode: 2, side: 1, goalsAgainst: 2, rival: "self", remaining: 0, overtime: true }] },
+      review: { pending: 2, found: 3, tried: 4, improved: 1, lastKind: "giveaway" } };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => shown("matchFull"), "Full matches did not replace the old schedule");
+    const board = byId("matchFull");
+    check(!shown("matchRegulation") && !freedom.textContent.includes("Every 16 generations") &&
+      byId("matchResultsTitle").textContent === "Short tests" && board.querySelectorAll(".scoreline").length === 3 &&
+      ["90% in full games", "85% in full games", "3v3 vs Nexto", "2:12", "OT", "lost possession",
+        "0 W / 0 D / 1 L"].every(s => board.textContent.includes(s)) && freedom.textContent.includes("Full matches since G92"),
+      "Training mix, opponent results or review detail missing");
+    layout();
+    window.matchLesson.phase = "paused";
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !board.querySelector(".scoreline") && board.textContent.includes("Last 1v1 vs Standard"),
+      "Stale game clocks shown while paused");
+    window.matchLesson.phase = previousPhase;
+    delete window.matchLesson.freedom.matchPlay;
     delete window.matchLesson.freedom.kickoffs;
     delete window.matchLesson.freedom.regulation;
     delete window.matchLesson.freedom.autonomous;
@@ -1729,7 +1758,8 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => scores.querySelectorAll("table").length === 1, "Stale Nexto score");
-    check(!freedom.textContent.includes("Kickoffs against simulated Nexto"), "Stale kickoffs after refresh");
+    check(!shown("matchFull") && !board.childElementCount && !freedom.textContent.includes("Kickoffs against simulated Nexto"),
+      "Stale full matches or kickoffs after refresh");
     check(shown("matchFreedom") && shown("matchForm") && !shown("matchRegulation") && !byId("matchTeams").open,
       "Auto-refresh changed the user's disclosures");
     delete window.matchLesson.freedom;

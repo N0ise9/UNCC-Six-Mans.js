@@ -5,6 +5,7 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import argparse
 from collections import deque
+from contextlib import ExitStack
 from concurrent.futures import Future, ProcessPoolExecutor
 from datetime import datetime, timezone
 import json
@@ -359,7 +360,7 @@ class Training:
         self.workers = self.pool_limit = workers
         self.cpu = cpu
         self.report = initial()
-        self.lessons = self.independent = None
+        self.lessons = self.independent = self.competition = None
 
     def stopped(self):
         return ((self.folder/"paused").exists() or not (self.folder/"enabled").is_file()
@@ -542,7 +543,7 @@ class Training:
             pair = match_rehearsal.pressure_pair(self.home, players[-1], r["mode"], r["generation"]+1,
                                                  self.pressure_scenes[r["mode"]])
         scheduled = jobs+extra+pair
-        pending = regulation = None
+        pending = None
         examples = self.lessons.batch(r["generation"]+1)
         if executor is not None and r["stage"] == len(STAGES):
             if self.independent is None:
@@ -556,14 +557,17 @@ class Training:
                     ready.set_result(direct(self.home, *args))
                     return ready
                 return executor.submit(_simulate, self.home, *args, independent=True)
-            import match_full_games
-            regulation = match_full_games.schedule(self.independent, submit, players[-1], r["generation"]+1)
-            if regulation:
-                self.publish("learning", regulationMode=regulation.mode)
-            pending = self.independent.practice(submit, r["generation"]+1, home=self.home,
-                                                standard=players[-1], examples=examples, nexto=self.nexto)
-            autonomous = self.independent.autonomy.practice(submit, self.independent.reference,
-                                                             players[-1], r["generation"]+1, self.nexto)
+            if self.competition is not None:
+                def heartbeat():
+                    self.publish("learning")
+                heartbeat()
+                self.competition.start(self.home, players[-1], r["generation"]+1, self.nexto, heartbeat)
+            else:
+                # Collect the one-time bootstrap before full games are possible.
+                pending = self.independent.practice(submit, r["generation"]+1, home=self.home,
+                                                    standard=players[-1], examples=examples, nexto=self.nexto)
+                autonomous = self.independent.autonomy.practice(submit, self.independent.reference,
+                                                                 players[-1], r["generation"]+1, self.nexto)
         played = batch(executor, scheduled)
         pressure_paths = [p for job, game in zip(scheduled, played, strict=True)
                           if match_opponents.is_nexto(job[2]) for p in game["trajectories"]]
@@ -583,17 +587,13 @@ class Training:
                     duel = match_rehearsal.select_duel(scenes, Random(job[6]))
                     self.pressure_scenes[job[3]].append(duel)
         sample = self.coach.sample(r["generation"]+1)
-        if regulation:
-            results = regulation.wait_for_results(lambda mode: self.publish("learning", regulationMode=mode))
-            pending.append(regulation.assisted)
-            autonomous.append(regulation.autonomous)
+        if self.competition is not None:
+            pending, autonomous = self.competition.finish(submit, heartbeat)
         discoveries = self.independent.learn(pending, autonomous) if pending else []
-        if regulation:
-            regulation.record(self.independent.report, results)
-            # Discard both large worker payloads before scheduling evaluations.
-            pending.pop()
-            autonomous.pop()
-            regulation = None
+        learned_controls = bool(pending)
+        if learned_controls:
+            # Drop worker payloads before the Standard update and evaluations.
+            del pending, autonomous
         learned = update(self.model, self.opt, paths, examples, demonstrations=sample, contacts=contacts,
                          discoveries=discoveries,
                          pressure_paths=pressure_paths, full_speed=full_speed)
@@ -618,7 +618,7 @@ class Training:
         sample = {k: stats[k] for k in ("reward", "goalsFor", "goalsAgainst", "games")}
         sample.update({k: r[k] for k in ("generation", "stage", "mode")})
         r["history"] = (r["history"] + [sample])[-100:]
-        if pending:
+        if learned_controls:
             self.independent.report["exchange"]["returnedTactics"] += learned["discoverySamples"]
             if (self.independent.learner.steps % EVERY == 0 or
                     (self.nexto and "kickoffs" not in self.independent.report) or
@@ -645,8 +645,17 @@ class Training:
             while not self.stopped():
                 self.pool_limit = _pool_capacity(self.workers)
                 slots = context.BoundedSemaphore(LAN_WORKERS) if self.pool_limit > LAN_WORKERS else None
-                with ProcessPoolExecutor(self.pool_limit, mp_context=context,
-                                         initializer=_init_worker, initargs=(slots,)) as executor:
+                with ExitStack() as stack:
+                    count = self.pool_limit
+                    if self.independent is not None and self.independent.autonomy.learner is not None:
+                        from match_competition import Competition
+                        from match_stream_pool import StreamPool
+                        lanes = stack.enter_context(StreamPool(count, context, slots))
+                        count -= lanes.reserved
+                        self.competition = Competition(self.independent, lanes, self.report["generation"])
+                        stack.callback(self.competition.clear)
+                    executor = stack.enter_context(ProcessPoolExecutor(
+                        count, mp_context=context, initializer=_init_worker, initargs=(slots,)))
                     while not self.stopped():
                         require_capacity()
                         r = self.report
@@ -658,8 +667,12 @@ class Training:
                         self.step(executor)
                         if not watch:
                             break
-                        # Release the old pool before allocating a larger one.
-                        # Never repeat or omit a field to change concurrency.
+                        # Reserve persistent lanes immediately after bootstrap.
+                        # Resizing an active pool would discard regulation matches.
+                        if self.competition is not None:
+                            continue
+                        if self.independent is not None and self.independent.autonomy.learner is not None:
+                            break
                         if self.pool_limit < self.workers and not _lan_playing(self.home):
                             if _pool_capacity(self.workers) == self.workers:
                                 break

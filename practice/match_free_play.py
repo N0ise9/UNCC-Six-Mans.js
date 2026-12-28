@@ -77,23 +77,24 @@ class Adapter:
         self.held = self.previous = Controls()
         self.last = self.key = self.opening = self.delta = None
 
-    def step(self, frame, assignment, proposal, *, key=None):
-        if self.weights is None:
-            return proposal, None
+    def prepare(self, frame, assignment, proposal):
         # The rank describes spawn geometry only. Keep it fixed through
         # the approach, including a team-relative left tie on either color.
         if not frame.kickoff:
             self.opening = None
         elif self.opening is None:
             self.opening = spawn_role(frame)
+        return _observation(frame, self.context, assignment, self.last, self.key,
+                            self.opening, self.previous, None if self.direct else proposal)
+
+    def step(self, frame, assignment, proposal, *, key=None, prepared=None):
+        if self.weights is None:
+            return proposal, None
+        obs = self.prepare(frame, assignment, proposal) if prepared is None else prepared
         if self.direct:
-            obs = _observation(frame, self.context, assignment, self.last, None,
-                               self.opening, self.previous, None)
             self.held, record = match_freedom.sample(self.weights, obs, self.rng)
             self.last, self.previous = frame, self.held
             return self.held, record
-        obs = _observation(frame, self.context, assignment, self.last, self.key,
-                           self.opening, self.previous, proposal)
         action, record = match_freedom.sample(self.weights, obs, self.rng)
         self.delta = _difference(proposal, action)
         self.last, self.key = frame, key
@@ -118,6 +119,19 @@ class Adapter:
 
 def play(home, foundation, weights, size, side, start, seed, seconds, training, *, kickoff_test=False):
     """Return per-seat training paths or a deterministic, record-free comparison."""
+    return next(_rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, 0))
+
+
+def stream(home, foundation, weights, size, side, exercise, seed, window_ticks):
+    """Suspend real regulation games only between decisions, keeping the arena alive."""
+    if (not isinstance(exercise, Exercise) or exercise.source != "regulation"
+            or type(window_ticks) is not int or window_ticks < 1):
+        raise ValueError("Expected a regulation game and a positive window")
+    return _rollout(home, foundation, weights, size, side, exercise, seed,
+                    REGULATION_SECONDS, True, False, window_ticks)
+
+
+def _rollout(home, foundation, weights, size, side, start, seed, seconds, training, kickoff_test, window):
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
@@ -131,13 +145,15 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
     if exercise:
         if exercise.source == "regulation":
             if (exercise.start != "kickoff" or seconds != REGULATION_SECONDS
-                    or exercise.rival not in ("protected", "standard") or exercise.bootstrap
-                    or (exercise.rival == "standard") != (exercise.weights is not None)):
+                    or (not window and exercise.rival not in ("protected", "standard")) or exercise.bootstrap
+                    or (exercise.rival in ("standard", "self")) != (exercise.weights is not None)):
                 raise ValueError("Invalid regulation match")
             clock = Regulation(MOTOR_HZ)
         if (not training or weights is None or (clock is None and seconds > 12)
                 or exercise.rival not in ("protected", "standard", "Nexto", "self")
-                or self_play and not (direct and isinstance(exercise.weights, match_freedom.Direct))):
+                or self_play and not (direct and isinstance(exercise.weights, match_freedom.Direct)
+                                     or (window or exercise.source == "retry") and not direct
+                                     and isinstance(exercise.weights, tuple))):
             raise ValueError("Invalid independent training field")
         start = exercise.start
         restored = not isinstance(start, str)
@@ -151,6 +167,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
     shadow = None
     if self_play:
         rival_rotation = Rotation()
+        if not direct:
+            opponent = MatchTeam(home, foundation)
     elif native:
         import match_opponents
         opponent = match_opponents.opponent("Nexto", home, sim, range(1-side, 2*size, 2))
@@ -168,7 +186,7 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
     commands = [Controls()]*(2*size)
     rotation = Rotation()
     rng = np.random.default_rng(seed) if training and weights is not None else None
-    paths = [[] for _ in slots] if rng is not None else []
+    paths = [match_freedom.Path() for _ in slots] if rng is not None else []
     counts = Counter(dict.fromkeys(("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst",
                                     "touches", "shots", "saves", "ownGoalTouches", "decisions",
                                     "changed", "jumps", "boosts", "handbrakes"), 0))
@@ -176,14 +194,35 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
     sim._arena.set_boost_pickup_callback(_pickup, picked)
     score = [0, 0]
     kickoffs = Counter()
+    review = None
+    if window:
+        from match_self_review import Review
+        review = Review(side, exercise.rival)
+    previous = Counter()
+    first_tick = 0
+    retry = exercise and exercise.source == "retry" and hasattr(start, "remaining")
+    prior = tuple(start.scores) if retry else (0, 0)
     # A training window's duration isn't the scoreboard. Include both full
     # starts and later kickoffs. Keep time frozen until the first collision.
-    window_clock = seconds
+    window_clock = start.remaining if retry else seconds
     paused_ticks = 0
     if not clock and start == "kickoff":
         timer = Random(seed ^ (1 << 127))
         window_clock = (timer.randrange(12, REGULATION_SECONDS)
                         if training and timer.randrange(2) else REGULATION_SECONDS)
+
+    def chunk(complete):
+        # Counters used by delayed attribution stay cumulative in the arena.
+        # Send just this update's new experience and a separate game summary.
+        counts["goalsFor"], counts["goalsAgainst"] = score[side], score[1-side]
+        delta = counts.copy()
+        delta.subtract(previous)
+        previous.update(delta)
+        return dict(paths=paths, counts=delta, complete=complete, source="regulation",
+                    mode=size, side=side, rival=exercise.rival, firstTick=first_tick,
+                    regulation=clock.report(), remaining=clock.remaining, overtime=clock.overtime,
+                    score=tuple(score), touches=counts["touches"],
+                    reviews=review.finish() if review is not None else [])
 
     def refine(_, frames):
         # A fast bounce can leave the ground again before the next 15 Hz
@@ -194,8 +233,11 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
         # trajectory. Nothing filters the learner's final eight channels.
         if teacher is not None:
             teacher.correct(frames, side, commands)
-        if not (native or self_play):
+        if not native and (not self_play or not direct):
             opponent.correct(frames, 1-side, commands)
+            if self_play:
+                for slot, rival in zip(range(1-side, 2*size, 2), rivals):
+                    commands[slot] = rival.refine(frames[slot], commands[slot])
             if challenger:
                 challenger.apply(frames, commands)
         if exchange:
@@ -210,8 +252,10 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
         # Outcomes attributes delayed passes, shots and own goals to the
         # exact 15 Hz decision that made the contact, never a later command.
         if paths:
-            record, reward, done = paths[i][when]
-            paths[i][when] = record, reward+amount, done
+            if when < first_tick:
+                raise RuntimeError("Late credit crossed a completed policy update")
+            record, reward, done = paths[i][when-first_tick]
+            paths[i][when-first_tick] = record, reward+amount, done
         counts["reward"] += amount/size
 
     def receive(i, when):
@@ -232,21 +276,23 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
                 reset(sim, "kickoff" if tick else start)
             sim.brake_slots = slots if native else tuple(range(2*size))
             outcomes, outlets = Outcomes(side), set()
+            last_touch = tick-43
             rotation.clear()
             drivers = [Adapter(weights, rng) for _ in slots]
             if self_play:
                 rival_rotation.clear()
                 rivals = [Adapter(exercise.weights, None) for _ in slots]
 
-        remaining = clock.remaining if clock else window_clock-(tick-paused_ticks)/MOTOR_HZ
-        frames = [replace(sim.neural_frame(i, remaining), scores=tuple(score))
+        remaining = clock.remaining if clock else max(0., window_clock-(tick-paused_ticks)/MOTOR_HZ)
+        scoreboard = (prior[0]+score[0], prior[1]+score[1])
+        frames = [replace(sim.neural_frame(i, remaining), scores=scoreboard)
                   for i in range(2*size)]
         ours = frames[side::2]
         first = ours[0]
         if fresh:
             opening = Opening(frames, side, tick) if first.kickoff else None
             challenger = None
-            if (opening and exercise and exercise.source == "varied"
+            if (opening and exercise and (exercise.source == "varied" or retry)
                     and exercise.rival in ("standard", "protected")):
                 challenger = Challenger(frames, 1-side, seed+tick)
         references = teacher(ours, fresh) if teacher is not None else [None]*size
@@ -257,8 +303,10 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
             assignments = {}
             if size > 1:
                 assignments, _ = rival_rotation.observe(theirs[0], goal_lane(theirs[0], side), Counter())
-            commands[1-side::2] = [r.step(f, assignments.get(f.me.id), None)[0]
-                                   for f, r in zip(theirs, rivals, strict=True)]
+            proposals = [None]*size if direct else opponent(theirs, fresh)
+            tactics = [None]*size if direct else [s.key for s in opponent.seats]
+            commands[1-side::2] = [r.step(f, assignments.get(f.me.id), p, key=k)[0]
+                                   for f, r, p, k in zip(theirs, rivals, proposals, tactics, strict=True)]
         else:
             commands[1-side::2] = opponent(theirs, fresh)
         # The teacher can hold a tactic across several decisions. Read
@@ -270,11 +318,30 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
                 for i, f in enumerate(ours):
                     if f.me.id in extra:
                         credit(i, tick-1, -CONFLICT_COST)
+        prepared = [None]*size
+        # Never split a delayed reward. Outcomes' oldest possible payer is
+        # 42 decisions before confirmation. A reset closes every old play.
+        if (window and tick-first_tick >= window
+                and (fresh or opening is None and tick-last_touch > 42)):
+            for i, (driver, f) in enumerate(zip(drivers, ours)):
+                if not paths[i][-1][2]:
+                    obs = driver.prepare(f, roles.get(f.me.id), references[i])
+                    prepared[i] = obs
+                    paths[i].next_value = float(match_freedom.output_for(weights, obs)[-1])
+            weights = yield chunk(False)
+            if weights is None or isinstance(weights, match_freedom.Direct) != direct:
+                raise ValueError("Cannot switch driver type during a match")
+            for driver in drivers:
+                driver.weights = weights
+            paths = [match_freedom.Path() for _ in slots]
+            first_tick = tick
+        if review is not None:
+            review.observe(sim, frames, tick, fresh)
         records = []
         keys = [s.key for s in teacher.seats] if teacher is not None else [None]*size
         for i, slot in enumerate(slots):
             f, ref = ours[i], references[i]
-            action, record = drivers[i].step(f, roles.get(f.me.id), ref, key=keys[i])
+            action, record = drivers[i].step(f, roles.get(f.me.id), ref, key=keys[i], prepared=prepared[i])
             commands[slot] = action
             records.append(record)
             counts["decisions"] += 1
@@ -307,7 +374,7 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
             clock.advance(end, score)
         elif end.kickoff:
             paused_ticks += 1
-        finished = clock.done if clock else tick == ticks-1
+        finished = clock.done if clock else tick == ticks-1 or bool(retry and goal)
         restart = clock.restart if clock else goal
         bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit,
                                 receive=None if direct else receive)
@@ -318,7 +385,9 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
             executed = tuple(Controls(*_values(car.get_controls())) for car in sim._cars)
             exchange.step(tick, frames, after, issued, end.scores[1-side] or counts["giveaways"] > lost,
                           executed=executed)
-        release = size > 1 and any(f.touched for f in after[side::2])
+        if any(f.touched for f in after[side::2]):
+            last_touch = tick
+        release = size > 1 and last_touch == tick
         # Mirror match_rollout.play's physical reward. There is no bonus
         # for agreeing with the teacher or for changing an input.
         shared = 4.*(end.scores[side]-end.scores[1-side]) - _potential(first)
@@ -361,6 +430,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
             opening = None
             if kickoff_test:
                 break
+        if review is not None:
+            review.step(tick, after, counts, kickoffs)
         if finished:
             break
         fresh = restart
@@ -382,4 +453,4 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training, 
         result.update(exchange.finish())
     if labels is not None:
         result["bootstrap"] = labels
-    return result
+    yield chunk(True) if window else result

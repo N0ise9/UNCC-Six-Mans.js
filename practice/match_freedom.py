@@ -87,8 +87,8 @@ def _validate_observation(x, direct=False):
         raise ValueError("Direct observations cannot contain reference controls")
 
 
-def sample(weights, x, rng):
-    """Sample once per motor interval. None selects deterministic inference."""
+def output_for(weights, x):
+    """Policy distribution and state value, without consuming a random draw."""
     direct = isinstance(weights, Direct)
     _validate_observation(x, direct)
     w1, b1, w2, b2, w3, b3 = weights.weights if direct else weights
@@ -96,6 +96,13 @@ def sample(weights, x, rng):
     output = w3 @ np.tanh(w2 @ hidden + b2) + b3
     if output.shape != (OUTPUTS,) or not np.isfinite(output).all():
         raise ValueError("Invalid raw policy output")
+    return output
+
+
+def sample(weights, x, rng):
+    """Sample once per motor interval. None selects deterministic inference."""
+    direct = isinstance(weights, Direct)
+    output = output_for(weights, x)
     mean, log_std, shift = _parameters(output, np.tanh)
     logits = (PRESSES if direct else TOGGLES) + shift
     if rng is None:
@@ -118,11 +125,17 @@ def sample(weights, x, rng):
     return _controls(x[-8:], action), record
 
 
+class Path(list):
+    """A live window can end without the play ending. Bootstrap only the critic."""
+    next_value = 0.
+
+
 def _batch(paths, gamma=.992, lam=.993, *, direct=None):
     """Per-seat generalized advantage estimates, cut at every terminal."""
     rows = []
     for path in paths:
-        following = trace = 0.
+        following = getattr(path, "next_value", 0.)
+        trace = 0.
         for record, reward, done in reversed(path):
             if direct is not None and isinstance(record, _DirectRecord) != direct:
                 raise ValueError("Incompatible raw control trajectory")
