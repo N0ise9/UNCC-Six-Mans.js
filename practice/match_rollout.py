@@ -15,8 +15,11 @@ import match_attack
 from match_finishing import FinishWindow
 import match_opponents
 from match_outcomes import EXTRA_COUNTS, Outcomes
-from match_plans import PLAN_WIDTH, plan
-from match_policy import INDEX, WIDTH, decide, goal_lane, read
+from match_choices import choices
+from match_demonstrations import Demonstrations
+from match_plans import PLAN_WIDTH
+from match_routes import ROUTE_WIDTH, safe_detour
+from match_policy import WIDTH, decide, goal_lane
 from match_rotation import CONFLICT_COST, SIGNALS, Rotation
 from match_support import support_target
 from neural_kickoff import kickoff_role
@@ -127,24 +130,13 @@ def reset(sim, start):
         sim._observe()
 
 
-def safe_detour(f, pad, assignment):
-    """A supporting boost route must not cut through the first player's lane."""
-    x, y, _ = f.me.pos
-    vx, vy = pad[0]-x, pad[1]-y
-    length2 = max(1., vx*vx+vy*vy)
-    for bx, by, _ in (f.ball, assignment.point):
-        t = max(0., min(1., ((bx-x)*vx+(by-y)*vy)/length2))
-        if hypot(x+t*vx-bx, y+t*vy-by) < 800.:
-            return False
-    return (pad[1]-assignment.point[1])*f.me.direction < -300.
-
-
 class Seat:
     def __init__(self, root, weights, rng):
         from match_skills import Skills
         self.motor = Skills(root/"academy", export=root/"match"/"skills")
         self.weights, self.rng = weights, rng
         self.lanes = len(weights) >= 11
+        self.routing = len(weights) >= 12
         self.rows = []
         self.clear()
 
@@ -178,34 +170,29 @@ class Seat:
         last = self.assignment
         handoff = assignment is not None and (last is None or last.rank != assignment.rank
                    or last.leader != assignment.leader or assignment.yielding and not last.yielding)
-        if not locked and (handoff or self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
+        # End a pad run on collection or when another car takes the pad.
+        pad_done = (self.routing and self.key in _PAD and self.destination is not None
+                    and (f.me.boost > self.previous.me.boost+4 or
+                         any((px, py) == self.destination[:2] and
+                             wait > hypot(px-f.me.pos[0], py-f.me.pos[1])/2300.
+                             for px, py, _, wait in f.pads)))
+        if not locked and (handoff or pad_done or self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
                            or f.touched or (self.previous and dist(f.velocity, self.previous.velocity) > 1250)):
             self.assignment = assignment
-            obs = read(f, self.key, self.opening, self.previous, context=context, assignment=assignment)
+            obs, choice, interval = choices(f, context=context, previous=self.key, opening=self.opening,
+                                            last=self.previous, assignment=assignment, layout=len(self.weights))
             if len(self.weights) >= 10:
-                signal = np.asarray(assignment.features, np.float32) if assignment else np.zeros(SIGNALS, np.float32)
-                obs = replace(obs, state=np.concatenate((obs.state, signal)))
                 counts["rotationInputs"] += 1
-            choice = plan(f, obs, assignment) if len(self.weights) >= 9 else None
-            interval = 5
             if self.lanes:
-                if initiative:
-                    interval = match_attack.prepare(f, obs, choice)
-                obs = replace(obs, state=np.concatenate((obs.state, choice.features)))
                 counts["laneInputs"] += 1
+            if len(self.weights) >= 12:
+                counts["routeInputs"] += 1
             supporting = assignment is not None and assignment.rank > 0
             if supporting:
                 counts["supportDecisions"] += 1
                 if (last and (not last.rank or assignment.yielding and not last.yielding)):
                     counts["yields"] += 1
-                # Only detour via a pad if the route also clears the play.
-                for key in _PAD:
-                    pad = choice.target(key)
-                    if pad is None or not safe_detour(f, pad, assignment):
-                        obs.bias[INDEX[key]] = -1e4
             if choice is not None:
-                available = obs.bias > -100
-                obs.bias[available] += choice.bias[available]
                 counts["plansConsidered"] += choice.count
                 counts["plannedDecisions"] += int(choice.count > 0)
             i, lp, v, hidden = decide(self.weights, obs, self.rng)
@@ -242,7 +229,7 @@ class Seat:
                 target = approach(f, target, self.adjustment)
         return self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
                               destination=self.destination, support=off_ball,
-                              attack=initiative,
+                              attack=initiative, routing=self.routing,
                               yielding=off_ball and assignment.yielding)
 
     def credit(self, value):
@@ -392,6 +379,9 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
             counts["reward"] += .04/size
             counts["preparedReceives"] += 1
 
+    # Delayed commands no longer correspond to the decision frame.
+    # Never use benchmarks, older policies or scripted teams as teachers.
+    observer = Demonstrations(1-side) if training and opponent == "Nexto" else None
     score = [0, 0]
     chance = FinishWindow(side) if start in FINISHES else None
     ticks = seconds*MOTOR_HZ
@@ -421,6 +411,8 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         counts["brakeRequests"] += sum(sim.brake_requests[i] for i in slots)
         counts["brakeTicks"] += sum(sim.brake_ticks[i] for i in slots)
         after = [sim.frame(i) for i in range(size*2)]
+        if observer is not None:
+            observer.step(tick, frames, after, commands)
         end = after[side]
         net = end.scores[side]-end.scores[1-side]
         score[0] += end.scores[0]
@@ -461,8 +453,11 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
     counts["goalsFor"], counts["goalsAgainst"] = ours, theirs
     counts["games"] = 1
     counts["wins" if ours > theirs else "losses" if ours < theirs else "draws"] = 1
-    return dict(counts=dict(counts), skills=dict(team.skills),
-                trajectories=[s.rows for s in team.seats if s.rows])
+    result = dict(counts=dict(counts), skills=dict(team.skills),
+                  trajectories=[s.rows for s in team.seats if s.rows])
+    if observer is not None:
+        result["demonstrations"] = observer.finish()
+    return result
 
 
 def summarize(results):
@@ -479,6 +474,8 @@ def summarize(results):
                 skills=dict(skills.most_common()))
     if counts["fieldDecisions"]:
         inputs = WIDTH+(SIGNALS if counts["rotationInputs"] else 0)+(PLAN_WIDTH if counts["laneInputs"] else 0)
+        if counts["routeInputs"]:
+            inputs += ROUTE_WIDTH
         stats["observations"] = dict(inputs=inputs,
                                      decisions=counts["fieldDecisions"],
                                      allPads=counts["allPads"], projected=counts["projected"],

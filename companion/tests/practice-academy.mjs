@@ -1022,6 +1022,51 @@ test("match telemetry keeps Nexto practice separate and drops private or inconsi
   assert.equal(read({ training: zero }).training.plannedDecisions, 0);
 });
 
+test("Nexto learning reports separate new examples and training use without exposing gameplay", () => {
+  const kinds = { pressure: 4, control: 1, shot: 2, pass: 3, boost: 1, save: 0 };
+  const lessons = { startedAt: 67, games: 5, accepted: 11, used: 25, buffered: 11,
+    capacity: 4096, batch: 6, kinds };
+  const read = demonstrations => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 92, demonstrations }).metrics.demonstrations;
+  assert.deepEqual(read({ ...lessons, kinds: { ...kinds, path: "secret" }, data: "private" }), lessons);
+  const empty = { ...lessons, games: 0, accepted: 0, used: 0, buffered: 0, batch: 0,
+    kinds: Object.fromEntries(Object.keys(kinds).map(k => [k, 0])) };
+  assert.deepEqual(read(empty), empty);
+  assert.equal(read(undefined), undefined);
+  for (const change of [{ startedAt: 93 }, { accepted: 10 }, { used: 5 }, { games: 0 },
+    { games: -1 }, { capacity: 4097 }, { buffered: 12 }, { batch: 1.5 }, { kinds: null },
+    { kinds: { ...kinds, save: undefined } }, { kinds: { ...kinds, shot: 3, save: -1 } }])
+    assert.equal(read({ ...lessons, ...change }), undefined);
+  assert.equal(read({ ...empty, used: 1 }), undefined);
+});
+
+test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstration history", () => {
+  const row = { opponent: "Nexto", games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 0,
+    goalsAgainst: 7, shots: 1, kickoffShots: 12, mode: 2, generation: 416 };
+  const rounds = Array.from({ length: 13 }, (_, i) => ({ ...row, generation: 32*(i+1), mode: i%3+1 }));
+  const read = (benchmarks, overrides) => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 449, stage: 7, stageUpdates: 449, benchmarks,
+    ...overrides }).metrics.nextoTrend;
+  const all = read([...rounds].reverse());
+  assert.equal(all.previous, undefined);
+  assert.deepEqual(all.current, { first: 64, last: 416,
+    modes: [1, 2, 3].map(mode => ({ mode, games: 16, wins: 0, draws: 4, losses: 12,
+      goalsFor: 0, goalsAgainst: 28, shots: 4 })) });
+  const demonstrations = { startedAt: 352, games: 1, accepted: 0, used: 0, buffered: 0, capacity: 4096,
+    batch: 0, kinds: { pressure: 0, control: 0, shot: 0, pass: 0, boost: 0, save: 0 } };
+  const split = read(rounds, { stageUpdates: 129, demonstrations });
+  assert.deepEqual(split.current.modes.map(r => r.mode), [1, 3]);
+  assert.equal(split.previous.first, 352);
+  assert.equal(split.previous.last, 352);
+  assert.equal(read([row], { demonstrations: { ...demonstrations, startedAt: 416 } }).current, undefined);
+  for (const change of [{ stage: 6 }, { stageUpdates: 33 }, { stageUpdates: 450 }, { stageUpdates: undefined }])
+    assert.equal(read([row], change), undefined);
+  for (const change of [{ generation: 450 }, { opponent: "Nexto delay 1" }, { opponent: "Frozen G64" },
+    { shots: undefined }, { kickoffShots: undefined }, { goalsAgainst: 2 }, { goalsFor: -1 },
+    { games: 8, losses: 7 }, { games: 24, draws: 21 }]) assert.equal(read([{ ...row, ...change }]), undefined);
+  assert.equal(read([row, { ...row, mode: 1 }]), undefined);
+});
+
 test("finishing chances require consistent first-touch, shot and goal counts", () => {
   const training = { games: 24, wins: 11, draws: 7, losses: 6, goalsFor: 12, openTouches: 71, shots: 7,
     createdShots: 4, finishingStarts: 6, finishingTouches: 5, finishingShots: 3, finishingGoals: 1 };

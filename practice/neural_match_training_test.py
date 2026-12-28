@@ -190,7 +190,7 @@ class Benchmarks(unittest.TestCase):
             self.assertGreater(stats["executionDecisions"], 0)
             self.assertGreater(stats["supportDecisions"], 0)
             self.assertEqual(stats["rotationSamples"], 45)
-            self.assertEqual(stats["observations"]["inputs"], WIDTH+16+32)
+            self.assertEqual(stats["observations"]["inputs"], WIDTH+16+32+12)
             self.assertTrue(any(row[0][WIDTH+1] for path in game["trajectories"] for row in path))
             learned = update(one.model, one.opt, game["trajectories"], [])
             self.assertEqual(learned["executionSamples"], stats["executionDecisions"])

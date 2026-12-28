@@ -17,7 +17,8 @@ from time import monotonic
 
 from arena import Frame
 from match_context import Context
-from match_policy import INDEX, goal_lane, read
+from match_choices import recorded_choice
+from match_policy import goal_lane
 from neural_data import REPLAY_WEIGHTS, _car, _scenes, _snapshot
 from neural_kickoff import kickoff_role
 
@@ -162,7 +163,7 @@ def _lessons(clips):
                 label = _skill(frame, scenes[i:i + 8], scenes[i + 8:i + 20])
                 # Apply the same legal-choice mask as the PPO update before
                 # counting a lesson. Never credit a discarded candidate.
-                if label and read(frame, context=features).bias[INDEX[label]] > -100:
+                if label and recorded_choice(frame, features, label) is not None:
                     yield frame, label, scene["source"], features
 
 

@@ -7,6 +7,7 @@ import numpy as np
 from academy_suite import ORDER
 from match_context import CONTEXT_WIDTH, encode
 from match_rotation import SIGNALS
+from match_plans import PLAN_WIDTH
 from neural_intercept import intercepts
 from neural_kickoff import kickoff_role
 
@@ -299,7 +300,9 @@ def infer(weights, obs):
     if len(weights) >= 10 and len(obs.state) > WIDTH:
         x += CONTEXT_SCALE * (weights[9] @ obs.state[WIDTH:WIDTH+SIGNALS])
     if len(weights) >= 11 and len(obs.state) > WIDTH+SIGNALS:
-        x += CONTEXT_SCALE * (weights[10] @ obs.state[WIDTH+SIGNALS:])
+        x += CONTEXT_SCALE * (weights[10] @ obs.state[WIDTH+SIGNALS:WIDTH+SIGNALS+PLAN_WIDTH])
+    if len(weights) >= 12 and len(obs.state) > WIDTH+SIGNALS+PLAN_WIDTH:
+        x += CONTEXT_SCALE * (weights[11] @ obs.state[WIDTH+SIGNALS+PLAN_WIDTH:])
     x = np.tanh(x)
     x = np.tanh(weights[2] @ x + weights[3])
     out = weights[4] @ x + weights[5]

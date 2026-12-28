@@ -4,8 +4,10 @@ import torch
 from torch import nn
 
 from match_execution import AXES, HIDDEN_GAIN, PLAN_GAIN, SIGMA
-from match_plans import PLAN_WIDTH, plan
-from match_policy import INDEX, N, WIDTH, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE, read
+from match_plans import PLAN_WIDTH
+from match_choices import recorded_choice
+from match_routes import ROUTE_WIDTH
+from match_policy import INDEX, N, WIDTH, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE
 from match_rotation import SIGNALS
 
 
@@ -24,6 +26,7 @@ class Selector(nn.Sequential):
         # The selector can learn which lane is safe before it picks a skill.
         # The existing motor already receives these forecasts after selection.
         self.lanes = nn.Linear(PLAN_WIDTH, HIDDEN, bias=False)
+        self.routes = nn.Linear(ROUTE_WIDTH, HIDDEN, bias=False)
         with torch.no_grad():
             self[4].weight.mul_(.05)
             self[4].bias.zero_()
@@ -32,6 +35,7 @@ class Selector(nn.Sequential):
             self.execution.bias.zero_()
             self.rotation.weight.zero_()
             self.lanes.weight.zero_()
+            self.routes.weight.zero_()
 
     def forward(self, x, ids=None, plans=None):
         base = self[0](x[..., :BASE_WIDTH])
@@ -39,7 +43,9 @@ class Selector(nn.Sequential):
         if x.shape[-1] > WIDTH:
             base = base + CONTEXT_SCALE * self.rotation(x[..., WIDTH:WIDTH+SIGNALS])
         if x.shape[-1] > WIDTH+SIGNALS:
-            base = base + CONTEXT_SCALE * self.lanes(x[..., WIDTH+SIGNALS:])
+            base = base + CONTEXT_SCALE * self.lanes(x[..., WIDTH+SIGNALS:WIDTH+SIGNALS+PLAN_WIDTH])
+        if x.shape[-1] > WIDTH+SIGNALS+PLAN_WIDTH:
+            base = base + CONTEXT_SCALE * self.routes(x[..., WIDTH+SIGNALS+PLAN_WIDTH:])
         hidden = self[1](base)
         hidden = self[3](self[2](hidden))
         output = self[4](hidden)
@@ -57,8 +63,8 @@ def network():
 def restore(model, opt, data):
     """Read the original checkpoint without modifying any stored tensors."""
     weights, optimizer = data["model"], data["optimizer"]
-    if data["format"] in (1, 2, 3, 4):
-        missing = {1: 5, 2: 4, 3: 2, 4: 1}[data["format"]]
+    if data["format"] in (1, 2, 3, 4, 5):
+        missing = {1: 6, 2: 5, 3: 3, 4: 2, 5: 1}[data["format"]]
         expected = model.state_dict()
         if list(weights) != list(expected)[:-missing]:
             raise ValueError("Unexpected legacy model layout")
@@ -87,6 +93,8 @@ def export(state):
         names.append("rotation.weight")
     if "lanes.weight" in state:
         names.append("lanes.weight")
+    if "routes.weight" in state:
+        names.append("routes.weight")
     return tuple(state[k].detach().cpu().numpy().copy() for k in names)
 
 
@@ -107,10 +115,10 @@ def advantages(paths, gamma=.992, lam=.993):
     return tuple(np.asarray(c) for c in zip(*samples))
 
 
-def teaching_examples(examples):
+def teaching_examples(examples, *, include_bias=False):
     # Human decisions are weak labels. Do not learn impossible choices
     # or use the outcome/future frames as selector inputs.
-    x, y, weights = [], [], []
+    x, y, weights, bias = [], [], [], []
     for example in examples:
         if len(example) == 3:
             f, key, weight = example
@@ -119,19 +127,29 @@ def teaching_examples(examples):
             f, key, weight, context = example
         if key not in INDEX or not np.isfinite(weight) or weight <= 0 or f.me.demolished:
             continue
-        obs = read(f, context=context)
-        if obs.bias[INDEX[key]] < -100 or not np.isfinite(obs.state).all():
+        obs = recorded_choice(f, context, key)
+        if obs is None or not np.isfinite(obs.state).all():
             continue
-        # Labels may use a later outcome. Lane estimates must come from the
-        # original observation. Replays do not have live handoff state.
-        lanes = plan(f, obs).features
-        x.append(np.concatenate((obs.state, np.zeros(SIGNALS, np.float32), lanes)))
+        x.append(obs.state)
+        bias.append(obs.bias)
         y.append(INDEX[key])
         weights.append(min(float(weight), 3.))
-    return x, y, weights
+    return (x, y, weights, bias) if include_bias else (x, y, weights)
 
 
-def update(model, opt, paths, examples, epochs=4):
+def actor_targets(advantages, bias, valid=None):
+    """Keep forced commands in the value targets but outside the actor statistics."""
+    possible = (bias > -100.).sum(1) > 1
+    if valid is not None:
+        possible = possible | valid.bool().any(1)
+    weight = possible.float()/possible.sum().clamp_min(1)
+    centered = advantages-(advantages*weight).sum()
+    scale = (centered.square()*weight).sum().sqrt().clamp_min(.03)
+    return centered/scale, weight
+
+
+def update(model, opt, paths, examples, epochs=4, *, demonstrations=None):
+    from match_coach import demonstration_loss
     device = next(model.parameters()).device
 
     def tensor(a, kind=torch.float32):
@@ -140,20 +158,25 @@ def update(model, opt, paths, examples, epochs=4):
     x, bias, ids, old, adv, targets = advantages(paths)
     x, bias, ids = tensor(x), tensor(bias), tensor(ids, torch.long)
     old, adv, targets = tensor(old), tensor(adv), tensor(targets)
-    adv = (adv-adv.mean()) / adv.std(unbiased=False).clamp_min(.03)
     # Same reverse order as advantages. The sampled pre-tanh controls and
     # plan must be the ones used by the worker, never a replanned trajectory.
     moves = [row[7] for rows in paths for row in reversed(rows) if len(row) > 7]
     active = 0
+    valid = None
     if moves:
         if len(moves) != len(ids):
             raise ValueError("Incomplete motor rollout")
         samples, valid, motor_old, plans = map(tensor, zip(*moves))
         active = int(valid.any(1).sum().item())
         old = old + motor_old
-    replay, labels, weight = teaching_examples(examples)
+    adv, actor_weight = actor_targets(adv, bias, valid)
+    replay, labels, weight, priors = teaching_examples(examples, include_bias=True)
     if replay:
         replay_x, replay_y, replay_w = tensor(replay), tensor(labels, torch.long), tensor(weight)
+        replay_prior = tensor(priors)
+    demo = None
+    if demonstrations is not None and len(demonstrations):
+        demo = tensor(demonstrations)
     for _ in range(epochs):
         if moves:
             out, means = model(x, ids, plans)
@@ -167,16 +190,21 @@ def update(model, opt, paths, examples, epochs=4):
         logp = torch.log_softmax(logits, 1)
         log_ratio = logp.gather(1, ids[:, None]).squeeze(1) + motor_log - old
         ratio = torch.exp(log_ratio)
-        policy = -torch.min(ratio*adv, ratio.clamp(.82, 1.18)*adv).mean()
+        policy = -(torch.min(ratio*adv, ratio.clamp(.82, 1.18)*adv)*actor_weight).sum()
         critic = nn.functional.smooth_l1_loss(values, targets)
-        entropy = -(logp.exp()*logp).sum(1).mean()
+        entropy = -((logp.exp()*logp).sum(1)*actor_weight).sum()
         loss = policy + .6*critic - .012*entropy
         if moves:
             loss = loss + .002*(means.square()*valid).mean()
         if replay:
-            # Supervise raw preferences, not the role and feasibility constraints.
-            replay_loss = nn.functional.cross_entropy(model(replay_x)[:, :N], replay_y, reduction="none")
+            replay_loss = nn.functional.cross_entropy(model(replay_x)[:, :N]+replay_prior,
+                                                       replay_y, reduction="none")
             loss = loss + .035*(replay_loss*replay_w).mean()
+        if demo is not None:
+            # A small auxiliary loss. Match outcomes still drive PPO, even
+            # when the observed opponent's tactics differ from Norm's.
+            lesson_loss = demonstration_loss(model, demo)
+            loss = loss + .045*(len(demo)/64.)*lesson_loss
         opt.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), .75, error_if_nonfinite=True)
@@ -185,7 +213,10 @@ def update(model, opt, paths, examples, epochs=4):
                 valueLoss=round(critic.item(), 6), examples=len(ids), replayUsed=len(replay),
                 executionSamples=active, executionRms=round(float(
                     ((means.detach().square()*valid).sum()/valid.sum().clamp_min(1)).sqrt().item()), 6)
-                if moves else 0., clippedFraction=round(float(((ratio-1.).abs() > .18).float().mean().item()), 5))
+                if moves else 0., clippedFraction=round(float(
+                    (((ratio-1.).abs() > .18).float()*actor_weight).sum().item()), 5),
+                demonstrated=len(demo) if demo is not None else 0,
+                demonstrationLoss=round(lesson_loss.item(), 5) if demo is not None else None)
 
 
 def retention(root, generation, index):

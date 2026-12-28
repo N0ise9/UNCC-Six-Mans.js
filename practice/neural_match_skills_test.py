@@ -34,6 +34,13 @@ class Motors(unittest.TestCase):
         self.addCleanup(mock.stop)
         mock.start()
 
+    def test_support_car_keeps_driving_through_boost_pad(self):
+        f = frame()
+        for key in ("boost", "small_pads"):
+            first = self.slot.act(f, key, support=True, routing=True, destination=(0., -1000., 0.))
+            self.assertGreater(first.throttle, .5)
+            self.assertEqual(self.slot.refine(f).throttle, first.throttle)
+
     def test_incomplete_catalogue_blocks_activation(self):
         for key, value in (("finished", False), ("completed", skills.ORDER[1:])):
             bad = dict(self.status, suite=dict(self.status["suite"], **{key: value}))

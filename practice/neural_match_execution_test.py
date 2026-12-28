@@ -17,6 +17,7 @@ class Execution(unittest.TestCase):
     def test_lanes_migrate_and_train_from_visible_replay_inputs(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.routes
         del old.lanes
         optimizer = torch.optim.AdamW(old.parameters())
         f = frame()
@@ -35,7 +36,7 @@ class Execution(unittest.TestCase):
         x, ids, _ = teaching_examples([(f, "ground", 1.)])
         row = replace(obs, state=x[0])
         np.testing.assert_array_equal(x[0][:len(state)], state)
-        np.testing.assert_array_equal(x[0][len(state):], plan(f, obs).features)
+        np.testing.assert_array_equal(x[0][len(state):len(state)+32], plan(f, obs).features)
         before = decide(export(saved["model"]), replace(obs, state=state))
         self.assertEqual(before[:3], decide(export(frozen(model)), row)[:3])
         opt.zero_grad(set_to_none=True)
@@ -49,6 +50,7 @@ class Execution(unittest.TestCase):
 
     def test_legacy_field_optimizer_migration(self):
         m = network()
+        del m.routes
         del m.lanes
         del m.rotation
         del m.execution
@@ -61,7 +63,7 @@ class Execution(unittest.TestCase):
         optimizer = torch.optim.AdamW(new.parameters())
         restore(new, optimizer, saved)
         self.assertEqual(len(export(saved["model"])), 7)
-        self.assertEqual(len(export(frozen(new))), 11)
+        self.assertEqual(len(export(frozen(new))), 12)
         self.assertTrue(torch.equal(new.field.weight, m.field.weight))
         self.assertTrue(torch.equal(opt.state[m.field.weight]["exp_avg"],
                                     optimizer.state[new.field.weight]["exp_avg"]))
@@ -73,6 +75,7 @@ class Execution(unittest.TestCase):
     def test_previous_actor_migrates_without_changing_frozen_choices(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.routes
         del old.lanes
         del old.rotation
         optimizer = torch.optim.AdamW(old.parameters())

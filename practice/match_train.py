@@ -25,7 +25,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 5
+FORMAT = 6
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -311,6 +311,7 @@ class Training:
         from academy_workers import require_capacity
         from match_learn import network, frozen, restore
         from match_replays import ReplayLessons
+        from match_coach import Coaching
         from match_skills import Skills
         from neural_sparring import available
         torch.set_num_threads(1)
@@ -323,10 +324,11 @@ class Training:
         self.origin = self.champion = frozen(self.model)
         self.recent, self.league = [], []
         self.pre_execution = self.pre_rotation = self.pre_attack = None
+        self.pre_coach = self.coach_motor = coach_state = None
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] not in (1, 2, 3, 4, FORMAT) or data["report"]["academy"] != academy:
+            if data["format"] not in (1, 2, 3, 4, 5, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
             restore(self.model, self.opt, data)
             if data["format"] == 1:
@@ -362,13 +364,24 @@ class Training:
                     self.report.update(streak=0, stageProgress=0.,
                                        lastEvaluation="Awaiting the first team challenge check.")
             self.pre_attack = data.get("pre_attack")
-            if data["format"] < FORMAT:
+            if data["format"] < 5:
                 self.pre_attack = data["model"]
                 self.recent = []
                 self.report.pop("training", None)
                 self.report["attackBaseline"] = self.report["generation"]
+            self.pre_coach = data.get("pre_coach")
+            if data["format"] < FORMAT:
+                self.pre_coach = data["model"]
+                self.recent = []
+                self.report.pop("training", None)
+            else:
+                coach_state = data["coaching"]
         self.report.setdefault("attackBaseline", 0)
         self.nexto = available(self.home/"sparring"/"nexto")
+        self.coach = Coaching(self.report["generation"], coach_state)
+        self.report["demonstrations"] = self.coach.metrics()
+        if self.nexto:
+            self.coach_motor = Skills(self.home/"academy", export=self.folder/"skills")
         self.lessons = ReplayLessons(self.home, state)
         self.report.update(academy=academy, workers=self.workers, nexto=self.nexto,
                            device=torch.cuda.get_device_name(0) if use_gpu else "CPU",
@@ -381,7 +394,8 @@ class Training:
                              report=self.report, recent=self.recent, replays=self.lessons.state,
                              champion=self.champion, league=self.league, origin=self.origin,
                              pre_execution=self.pre_execution, pre_rotation=self.pre_rotation,
-                             pre_attack=self.pre_attack))
+                             pre_attack=self.pre_attack, pre_coach=self.pre_coach,
+                             coaching=self.coach.state()))
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen
@@ -404,7 +418,12 @@ class Training:
         games = batch(executor, jobs)
         paths = [p for game in games for p in game.pop("trajectories")]
         examples = self.lessons.batch(r["generation"]+1)
-        learned = update(self.model, self.opt, paths, examples)
+        for job, game in zip(jobs, games, strict=True):
+            if job[2] == "Nexto" and job[8]:
+                self.coach.collect(game.pop("demonstrations"), self.coach_motor)
+        sample = self.coach.sample(r["generation"]+1)
+        learned = update(self.model, self.opt, paths, examples, demonstrations=sample)
+        r["demonstrations"] = self.coach.metrics()
         if learned["replayUsed"] != len(examples):
             raise ValueError("Inconsistent replay lesson count")
         stats = summarize(games)

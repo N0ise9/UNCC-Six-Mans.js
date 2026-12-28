@@ -698,7 +698,11 @@ footer{margin:20px 3px;max-width:1030px}
 #trainingViews{margin-top:16px}
 #matchPanel{overflow-wrap:anywhere}
 #matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
-#matchPractice:has(>section[hidden])>section{grid-column:1/-1}
+#matchPractice:has(>section[hidden])>section,#matchLearning:has(>section[hidden])>section{grid-column:1/-1}
+#matchScreens table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+#matchScreens :is(th,td){padding:6px 3px;border-bottom:1px solid var(--line)}
+#matchScreens th:first-child{text-align:left}
+#matchScreens tbody tr:last-child{color:var(--blue);font-weight:650}
 #matchStage{background:linear-gradient(116deg,#153733,#122532 68%);border-color:#2c514f}
 #matchStage h2{font-size:24px;margin:4px 0}
 #matchGoal{color:var(--text);font-size:15px}
@@ -929,6 +933,10 @@ footer{margin:20px 3px;max-width:1030px}
       <div id="matchPractice" class="matchGrid block" hidden>
         <section id="matchLadder" aria-label="Nexto practice" hidden></section>
         <section id="matchChoices" aria-label="Planning and control" hidden></section>
+      </div>
+      <div id="matchLearning" class="matchGrid block" hidden>
+        <section id="matchDemonstrations" aria-label="Learning from Nexto" hidden></section>
+        <section id="matchScreens" aria-label="Full-speed Nexto tests" hidden></section>
       </div>
       <div class="matchGrid block">
         <section aria-labelledby="matchRecentHeading">
@@ -4608,7 +4616,8 @@ footer{margin:20px 3px;max-width:1030px}
       details.id='matchTierRules';
       details.append(el('summary','How difficulty changes'),
         el('p','Each mode has its own tier. Over the last 24 games at this tier, Norm needs at least 6 wins, 2 more wins than losses and a positive goal difference to move up. With 8 more losses than wins and a negative goal difference he moves down.'),
-        el('p','Every fifth scheduled encounter uses full strength. Those games count toward tier changes only at the top tier. Practice results never count toward approval.'));
+        el('p',(m.stage===7&&m.demonstrations?'Two in five scheduled encounters use full strength. ':'Every fifth scheduled encounter uses full strength. ')+
+          'Full-speed games count toward tier changes only at the top tier. Finishing starts stay outside the tier check. Practice results never count toward approval.'));
       ladder.append(el('small','Goals this window · '+fmt(w.goalsFor)+' scored, '+fmt(w.goalsAgainst)+' conceded'),
         el('p',fmt(l.fullGames)+' of '+fmt(l.games)+' Nexto practice games at full strength across all modes.','sub'),details);
     }
@@ -4632,9 +4641,57 @@ footer{margin:20px 3px;max-width:1030px}
       }
     }
   }
+  function matchLearning(m){
+    const lessons=list('matchDemonstrations'),tests=list('matchScreens'),d=m.demonstrations,t=m.nextoTrend;
+    lessons.hidden=!d;
+    tests.hidden=!t;
+    $('matchLearning').hidden=!d&&!t;
+    if(d){
+      const head=el('div',null,'row'),totals=el('dl',null,'pair'),kinds=el('dl',null,'pair');
+      head.append(el('h2','Learning from Nexto'),el('span','Practice','tag mint'));
+      totals.append(desc('Fresh examples',fmt(d.accepted),'Verified plays'),
+        desc('Samples used',fmt(d.used),'Includes repeats'),desc('Latest update',fmt(d.batch),'Samples used'));
+      for(const [key,label] of [['pressure','Pressure'],['control','Ball control'],['shot','Shots'],
+          ['pass','Passes'],['boost','Boost pickups'],['save','Saves']]){
+        kinds.append(desc(label,fmt(d.kinds[key])));
+      }
+      lessons.append(head,el('p','Since G'+fmt(d.startedAt)+' · '+fmt(d.games)+' full-speed practice games observed. '+
+        (d.accepted?'Norm learns from successful plays.':'Waiting for a verified example.')),totals,
+        el('h3','Fresh examples by skill','separate'),kinds,
+        el('p',fmt(d.buffered)+' of '+fmt(d.capacity)+' memory slots in use. Norm can reuse examples. Check test results to see whether his play improves.','sub'));
+    }
+    if(!t)return;
+    const head=el('div',null,'row');
+    head.append(el('h2','Against full-speed Nexto'),el('span','Evaluation','tag blue'));
+    tests.append(head,el('p','Up to 12 recent Stage 7 checks. Each has four 45-second tests. Practice and paired approval tests are excluded.'));
+    function results(box,period,title){
+      const {first,last,modes}=period;
+      const range='G'+fmt(first)+(first===last?'':' – G'+fmt(last));
+      const row=(name,list)=>{
+        const total=key=>fmt(sum(list,t=>t[key]));
+        return [name,total('games'),['wins','draws','losses'].map(total).join(' / '),
+          total('goalsFor')+' – '+total('goalsAgainst'),total('shots')];
+      };
+      box.append(el('h3',title+' · '+range));
+      aiTable(box,['Mode','Tests','W / D / L','Goals','Shots'],[
+        ...modes.map(r=>row(format(r.mode),[r])),row('Total',modes)]);
+    }
+    if(t.current)results(tests,t.current,d?'Since collection began':'Recent results');
+    else tests.append(el('p','Waiting for the first four-game check after G'+fmt(d.startedAt)+'.','blue'));
+    if(t.previous){
+      const older=t.current?el('details'):tests;
+      if(t.current){
+        older.id='matchPriorScreens';
+        older.append(el('summary','Before collecting examples'));
+        tests.append(older);
+      }
+      results(older,t.previous,'Earlier results');
+    }
+    tests.append(el('p','Wins / draws / losses · Goals scored – conceded · Open-play shots','sub'));
+  }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
@@ -4850,6 +4907,7 @@ footer{margin:20px 3px;max-width:1030px}
       desc('Scrimmages',fmt(m.totals?.games),'All training stages'),desc('Decisions',fmt(m.totals?.decisions),'All training stages'));
     matchRotationCheck(m);
     matchPractice(m);
+    matchLearning(m);
     matchForm(m);
     matchTests(m);
     matchSkills(m,lessons);

@@ -81,6 +81,46 @@ function ladderMetrics(row) {
   return { mode: row.mode, tier, tiers, delayMs, games, fullGames, windowSize, window };
 }
 
+function demonstrations(row, generation) {
+  if (!row || !count(generation)) return;
+  const { startedAt, games, accepted, used, buffered, capacity, batch } = row;
+  const keys = ["pressure", "control", "shot", "pass", "boost", "save"];
+  const kinds = counts(row.kinds, keys);
+  if (![startedAt, games, accepted, used, buffered, batch].every(count) || startedAt > generation ||
+      capacity !== 4096 || buffered > Math.min(accepted, capacity) || batch > used ||
+      (!games && accepted) || (!accepted && used) || Object.keys(kinds).length !== keys.length ||
+      keys.reduce((sum, key) => sum + kinds[key], 0) !== accepted) return;
+  return { startedAt, games, accepted, used, buffered, capacity, batch, kinds };
+}
+
+function nextoTrend(m) {
+  if (m.stage !== 7 || !count(m.stageUpdates) || !count(m.generation) || m.stageUpdates > m.generation) return;
+  // Only Stage 7 has 45-second screens. A finalist's shorter paired tests
+  // replace the screen and cannot be combined with it, even if incomplete.
+  const entry = m.generation - m.stageUpdates;
+  const rows = m.benchmarks.filter(t => t.opponent === "Nexto" && t.generation > entry);
+  const fields = ["games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "shots"];
+  const screens = rows.filter(t => t.games === 4 && count(t.kickoffShots) &&
+    fields.every(key => count(t[key]) && bounded(t[key])) &&
+    t.wins <= t.goalsFor && t.losses <= t.goalsAgainst &&
+    rows.filter(other => other.generation === t.generation).length === 1)
+    .sort((a, b) => a.generation - b.generation).slice(-12);
+  if (!screens.length) return;
+  function window(tests) {
+    if (!tests.length) return;
+    const modes = [];
+    for (const mode of [1, 2, 3]) {
+      const games = tests.filter(t => t.mode === mode);
+      if (games.length) modes.push({ mode, ...Object.fromEntries(fields.map(key =>
+        [key, games.reduce((total, t) => total + t[key], 0)])) });
+    }
+    return { first: tests[0].generation, last: tests.at(-1).generation, modes };
+  }
+  const baseline = m.demonstrations?.startedAt ?? entry;
+  return { current: window(screens.filter(t => t.generation > baseline)),
+    previous: window(screens.filter(t => t.generation <= baseline)) };
+}
+
 export function matchSnapshot(row) {
   if (row?.version !== 1 || !count(row.pid) || !row.pid || !Number.isFinite(Date.parse(row.updatedAt)) ||
       !["starting", "learning", "evaluating", "paused", "error"].includes(row.phase)) return null;
@@ -104,6 +144,8 @@ export function matchSnapshot(row) {
     m.stageProgress = row.stageProgress;
   const ladder = ladderMetrics(row.ladder);
   if (ladder) m.ladder = ladder;
+  const lessons = demonstrations(row.demonstrations, m.generation);
+  if (lessons) m.demonstrations = lessons;
   const { executionSamples, examples, executionRms, clippedFraction } = row.optimizer ?? {};
   if (count(examples) && examples > 0 && count(executionSamples) && executionSamples <= examples &&
       [executionRms, clippedFraction].every(n => bounded(n) && n >= 0 && n <= 1)) {
@@ -160,6 +202,8 @@ export function matchSnapshot(row) {
     m.lastEvaluation = m.lastEvaluation.replace(/ Double commits \d+(?:\.\d+)?%\./, "");
   }
   pairedResults(m, row);
+  const trend = nextoTrend(m);
+  if (trend) m.nextoTrend = trend;
   if (Array.isArray(row.history)) for (const item of row.history.slice(-100)) {
     if (count(item?.generation) && item.generation <= m.generation && mode(item.mode) &&
         count(item.stage) && item.stage >= 1 && item.stage <= 7 && count(item.goalsFor) &&

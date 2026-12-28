@@ -38,7 +38,7 @@ class PracticeLadder(unittest.TestCase):
         for stage, interval in ((1, 4), (2, 3), (4, 1), (7, 1)):
             jobs = [rivals(g, stage, 12, True, None) for g in range(1, 361)]
             self.assertEqual(sum(bool(j) for j in jobs), 360//interval)
-            self.assertEqual(sum(j.get(0) == "Nexto" for j in jobs), 72//interval)
+            self.assertEqual(sum(j.get(0) == "Nexto" for j in jobs), 144 if stage==7 else 72//interval)
             self.assertTrue(all(not j or (list(j) == [0] and is_nexto(j[0])) for j in jobs))
             for name in (NAMES[0], "Nexto"):
                 starts = {g % 6 for g, j in enumerate(jobs, 1) if j.get(0) == name}

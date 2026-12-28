@@ -58,8 +58,10 @@ def rivals(g, stage, workers, nexto, ladder, mode=None):
     if mode is None:
         mode = ladder.get("mode", 1) if stage == 7 else max(1, stage-3)
     tier = ladder.get("modes", {}).get(str(mode), {}).get("tier", 1)
-    # One in five regular encounters keeps the full opponent in the mix.
-    return {0: "Nexto" if block % 5 == 4 else NAMES[tier-1]}
+    # Keep the single existing inference field. In continuous competition
+    # double its full-speed share to collect properly timed demonstrations.
+    full = block % 5 == 4 or (stage == 7 and block % 5 == 1)
+    return {0: "Nexto" if full else NAMES[tier-1]}
 
 
 def _window(scores):

@@ -457,7 +457,7 @@ class Skills:
         return self.history.observe(frame, self.previous)
 
     def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None,
-            support=False, yielding=False, attack=False):
+            support=False, yielding=False, attack=False, routing=False):
         if key not in _INDEX:
             raise ValueError(f"Unknown Academy motor {key}")
         if frame.me.demolished:
@@ -478,6 +478,7 @@ class Skills:
         role = position_role(frame, race)
         self.support, self.yielding = support, yielding
         self.attack = attack
+        self.routing = routing
         objective = key
         if key == "joint_pass":
             objective = "receive_pass" if support else {"last": "support_pass", "second": "receive_pass"}.get(role, key)
@@ -559,7 +560,8 @@ class Skills:
         throttle = base.throttle
         # Recompute short stops directly with the frozen analog pedal model.
         # Otherwise correct the original request, never the last correction.
-        if (key in _STOP or self.support) and (gap < 550 or 0 < abs(throttle) < 1):
+        stop = key in _STOP or (self.support and not (self.routing and key in _PAD))
+        if stop and (gap < 550 or 0 < abs(throttle) < 1):
             throttle, steer = _drive(w, ahead, side, forward, lateral, spin)
             if key != "driving":
                 steer = _clip(.54*steer + .18*a.steer + .55*_heading(turn, spin))

@@ -1569,6 +1569,36 @@ async function verify(firstVisit, skills) {
         card.textContent.includes("Frozen G65 on the same Nexto starts") && card.textContent.includes(mode+" – 5 goals."))) &&
       !byId("olderBenchmarks").textContent.includes("same Nexto starts"), "Mixed-mode approval linked the wrong Nexto results");
     layout();
+    check(!visible("matchLearning"), "A paired approval test was shown as a regular check");
+    const screen = { mode: 1, games: 4, wins: 0, draws: 1, losses: 3, goalsFor: 1, goalsAgainst: 7, shots: 2 };
+    const previous = { first: 32, last: 64, modes: [screen, { ...screen, mode: 3 }] };
+    Object.assign(window.matchLesson, {
+      demonstrations: { startedAt: 70, games: 5, accepted: 11, used: 25, buffered: 11, capacity: 4096, batch: 6,
+        kinds: { pressure: 4, control: 1, shot: 2, pass: 3, boost: 1, save: 0 } },
+      nextoTrend: { previous }
+    });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("matchLearning"), "No learning panel for verified examples");
+    const observed = byId("matchDemonstrations"), screens = byId("matchScreens");
+    check(observed.textContent.includes("Fresh examples11") && observed.textContent.includes("Samples used25Includes repeats") &&
+      observed.textContent.includes("Latest update6") && observed.textContent.includes("Boost pickups1") &&
+      observed.textContent.includes("Saves0") && screens.textContent.includes("after G70") &&
+      screens.textContent.includes("Earlier results · G32 – G64"), "Practice volume or previous Nexto tests mislabeled");
+    Object.assign(window.matchLesson.nextoTrend, { current: { first: 96, last: 96, modes: [{ ...screen, mode: 2 }] } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !!byId("matchPriorScreens"), "Earlier Nexto results missing");
+    check(screens.textContent.includes("Since collection began · G96") &&
+      screens.querySelector("tbody").textContent.includes("2v240 / 1 / 31 – 72") &&
+      byId("matchPriorScreens").textContent.includes("Total80 / 2 / 62 – 144") &&
+      !screens.textContent.includes("after G70"), "Wrong score, mode or denominator in full-speed trend");
+    layout();
+    delete window.matchLesson.demonstrations;
+    delete window.matchLesson.nextoTrend;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !visible("matchLearning"), "Stale Nexto learning metrics survived refresh");
   }
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");
