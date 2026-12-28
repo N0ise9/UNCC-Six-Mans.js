@@ -6,7 +6,7 @@ import path from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import yauzl from "yauzl";
 import { trainingDirectoryAvailable } from "./training-import.mjs";
-import { checkArchive, content, maxEntries, maxReplay } from "./training-zip.mjs";
+import { checkArchive, content, maxEntries, maxReplay, zipReplays } from "./training-zip.mjs";
 
 const require = createRequire(import.meta.url);
 require("tsx/cjs");
@@ -202,7 +202,7 @@ async function* walkZip(file, info, key, after, stopped) {
 // A cursor belongs to the consumer. Commit it only after accepting the
 // corresponding recording or recording a known rejection. A changed file
 // always starts at its first entry. No paths or member names leave the walker.
-export async function* walkReplayFiles(home, cursor, stopped = () => false) {
+export async function* walkReplayFiles(home, cursor, stopped = () => false, withLabels = false) {
   if (stopped()) return;
   const hash = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
   if (cursor != null && (!hash(cursor.file) || !hash(cursor.version) || !Number.isSafeInteger(cursor.entry) ||
@@ -213,9 +213,24 @@ export async function* walkReplayFiles(home, cursor, stopped = () => false) {
       if (stopped()) return;
       const info = stat(file);
       if (!info.isFile()) throw new Error("Replay source changed.");
-      const key = { file: id, version: digest(fingerprint(info)) };
+      // The metadata reader groups members by folder, so its cursors must
+      // never be mistaken for the original central-directory positions.
+      const key = { file: id, version: digest((withLabels ? "labels/" : "") + fingerprint(info)) };
       const after = cursor?.file === id && cursor.version === key.version ? cursor.entry : 0;
-      if (/\.zip$/i.test(file)) {
+      if (withLabels && /\.zip$/i.test(file)) {
+        let entry = 0;
+        for await (const member of zipReplays(file, info, { stopped })) {
+          if (++entry <= after) continue;
+          const cursor = { ...key, entry };
+          let bytes;
+          try { bytes = await member.read(); }
+          catch (error) {
+            if (error.syscall || error.code?.startsWith("E")) throw error;
+          }
+          if (stopped()) return;
+          yield bytes ? { bytes, cursor, meta: member.meta } : { skipped: true, cursor };
+        }
+      } else if (/\.zip$/i.test(file)) {
         yield* walkZip(file, info, key, after, stopped);
       } else if (!after) {
         const bytes = readFile(file, maxReplay, false, info);

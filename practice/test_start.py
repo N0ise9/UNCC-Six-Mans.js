@@ -180,12 +180,72 @@ class PracticeStartTests(TestCase):
         self.assertIsNotNone(levels)
         self.assertEqual(int(levels[1]), len(start.DRIVING))
 
-    def test_mastered_suite_only_opens_dashboard(self):
+    def mastered_suite(self):
         academy = self.enable_academy()
         (academy / "status.json").write_text(json.dumps(
             dict(version=1, skill=start.title(start.ORDER[-1]), pid=20, phase="mastered",
                  suite=dict(active=start.ORDER[-1], completed=list(start.ORDER), finished=True),
                  curriculum=dict(level=len(start.DRIVING), levels=len(start.DRIVING)))))
+        return academy
+
+    def test_match_launcher_requires_a_finished_academy_and_its_own_live_worker(self):
+        match = self.home / "match"
+        match.mkdir()
+        (match / "enabled").touch()
+        (match / "paused").touch()
+        with self.assertRaisesRegex(RuntimeError, "completed Academy"):
+            start.start_match()
+        academy = self.mastered_suite()
+        (match / "status.json").write_text(json.dumps(dict(version=1, phase="learning", pid=79)))
+        self.popen.return_value = Mock(pid=80, poll=Mock(return_value=None))
+
+        def active(task):
+            return task == "match" and self.popen.called
+
+        with patch("start.running", side_effect=active), patch("start.sleep") as delay, patch.object(start.psutil, "Process") as process:
+            process.return_value.children.return_value = [Mock(pid=81)]
+            delay.side_effect = lambda _: (match / "status.json").write_text(json.dumps(
+                dict(version=1, phase="starting", pid=81)))
+            start.start(training_only=True)
+            delay.assert_called_once()
+            start.start(training_only=True)
+            self.popen.assert_called_once()
+            self.assertFalse((match / "paused").exists())
+            (match / "paused").touch()
+            with self.assertRaisesRegex(RuntimeError, "checkpoint"):
+                start.start(training_only=True)
+        self.assertEqual(self.popen.call_args.args[0], [
+            str(start.PRACTICE / ".local/neural311/Scripts/python.exe"), "-u", "-B", "match_train.py", "--watch"])
+        self.assertFalse(start.match_ready(Mock(pid=81)))
+        self.assertTrue((academy / "paused").exists())
+        self.assertTrue((self.home / "training.paused").exists())
+        self.assertTrue((self.home / "replays.stop").exists())
+        self.open.assert_not_called()
+        self.server.assert_not_called()
+        self.host.assert_not_called()
+
+    def test_complete_suite_switches_only_when_opted_in_and_never_starts_lan(self):
+        self.mastered_suite()
+        match = self.home / "match"
+        match.mkdir()
+        (match / "enabled").touch()
+        (match / "paused").touch()
+        with patch("start.running", side_effect=lambda task: task == "academy"), self.assertRaisesRegex(RuntimeError, "previous trainer"):
+            start.start(training_only=True)
+        self.assertTrue((match / "paused").exists())
+        self.popen.assert_not_called()
+        start.STUDY_LOCK.write_text('{"pid":21}')
+        self.publish()
+        with patch("start.start_match", return_value=None) as trainer, patch("start.start_watcher", return_value=None) as watcher:
+            start.start()
+            trainer.assert_called_once_with()
+            watcher.assert_called_once_with("study", start.STUDY_LOCK, "study-watch.mjs")
+        self.open.assert_called_once()
+        self.server.assert_not_called()
+        self.host.assert_not_called()
+
+    def test_mastered_suite_only_opens_dashboard(self):
+        self.mastered_suite()
         start.STUDY_LOCK.write_text('{"pid":21}')
         self.publish()
         with patch("start.start_watcher", return_value=None) as watcher:

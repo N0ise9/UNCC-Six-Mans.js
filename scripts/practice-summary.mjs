@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { builds, runtimeReceipt } from "./practice-versions.mjs";
 import { academyPractice, academySnapshot } from "./practice-academy.mjs";
+import { completedAcademy, matchTraining, matchSnapshot } from "./practice-match.mjs";
 import { neuralDrills, neuralSkills } from "./practice-skills.mjs";
 export { watchSkills } from "./practice-skills.mjs";
 
@@ -1009,8 +1010,13 @@ export function practiceReader(studyRoot, alive) {
   }
   return () => {
     if (fs.existsSync(path.join(folder, "academy", "enabled"))) {
-      return academyPractice(read("academy/status", academySnapshot),
+      const archive = academyPractice(read("academy/status", academySnapshot),
         fs.existsSync(path.join(folder, "academy", "paused")), alive);
+      if (completedAcademy(archive.academy) && fs.existsSync(path.join(folder, "match", "enabled"))) {
+        return matchTraining(archive, read("match/status", matchSnapshot),
+          fs.existsSync(path.join(folder, "match", "paused")), alive);
+      }
+      return archive;
     }
     // A promotion or a process exit can change status without another driver write.
     const challenger = read("neural/status", neural);

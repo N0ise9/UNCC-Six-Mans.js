@@ -1,0 +1,186 @@
+"""Read-only motor parity, transfer, retention and role continuity tests."""
+from dataclasses import astuple, replace
+import json
+from math import pi
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import match_skills as skills
+from arena import Car, Controls, Frame
+
+
+def frame():
+    car = Car(0, 0, (0., -1300., 17.), (0., 500., 0.), pi/2, 75.)
+    return Frame(0., car, (), (0., 0., 93.), (0., 0., 0.), flip_available=True)
+
+
+class Motors(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.status = dict(phase="mastered", generation=84,
+                           suite=dict(completed=skills.ORDER, active=skills.ORDER[-1], finished=True))
+        (self.root/"status.json").write_text(json.dumps(self.status))
+        self.weights = np.zeros(1, dtype=skills._LAYOUT)
+        self.weights["prior"][0, :5, 1] = 10.
+        self.weights["landing.gains"][0, 2, 0] = -.5
+        self.slot = skills.Skills(self.root)
+        mock = patch.object(skills, "_certificate", return_value=self.weights[0])
+        self.addCleanup(mock.stop)
+        mock.start()
+
+    def test_incomplete_catalogue_blocks_activation(self):
+        for key, value in (("finished", False), ("completed", skills.ORDER[1:])):
+            bad = dict(self.status, suite=dict(self.status["suite"], **{key: value}))
+            (self.root/"status.json").write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                skills.Skills.validate(self.root, self.root/"export")
+            self.assertFalse((self.root/"export").exists())
+
+    def test_mixed_runs_and_stale_weights_cannot_activate(self):
+        export = self.root/"export"
+        self.status["suite"].update(completed=("driving", "car_control"), active="car_control")
+        (self.root/"status.json").write_text(json.dumps(self.status))
+        sample = np.zeros(2, dtype=skills._LAYOUT)
+        sample["key"] = (b"driving", b"car_control")
+        sample["run"] = (3, 4)
+        sample["generation"] = (65, 84)
+        try:
+            with patch.object(skills, "ORDER", ("driving", "car_control")), \
+                    patch.object(skills, "_certificate", side_effect=lambda _, k: sample[int(k != "driving")]):
+                with self.assertRaises(ValueError):
+                    skills.Skills.validate(self.root, export)
+                self.assertFalse(export.exists())
+                sample["run"] = 3
+                self.assertEqual(skills.Skills.validate(self.root, export)["count"], 2)
+                rows = skills._catalogue(self.root, export, 84)
+                self.assertFalse(rows.flags.writeable)
+                del rows
+                sample["steering.weights"][1, 0] = 5
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    skills.Skills.validate(self.root, export)
+        finally:
+            skills._catalogue.cache_clear()
+            skills._mapped.cache_clear()
+
+    def test_all_skills_accept_unlabelled_frames(self):
+        for i, key in enumerate(self.slot.keys):
+            source = replace(frame(), time=i/15.)
+            action = self.slot.act(source, key)
+            self.assertIsInstance(action, Controls)
+            self.assertTrue(all(-1 <= a <= 1 for a in astuple(action)))
+            self.assertFalse(any(getattr(source, k, None) for k in ("seed", "objective")))
+        self.assertEqual(len(self.slot.keys), 84)
+        with self.assertRaises(ValueError):
+            self.slot.act(frame(), "missing")
+
+    def test_slot_isolation_and_fresh_context(self):
+        other = skills.Skills(self.root)
+        f = frame()
+        self.slot.act(f, "save")
+        self.slot.act(replace(f, time=1/15.), "save")
+        self.assertEqual(len(self.slot.lag), 2)
+        self.assertEqual(len(other.lag), 0)
+        self.slot.act(replace(f, time=2/15.), "challenge")
+        self.assertEqual(len(self.slot.lag), 1)
+        self.assertEqual(len(self.slot.history.frames), 3)
+        self.slot.act(f, "challenge")
+        self.assertTrue(self.slot.history.fresh)
+        self.slot.act(replace(f, me=replace(f.me, demolished=True)), "challenge")
+        self.assertFalse(self.slot.lag)
+        self.assertEqual(self.slot.previous, Controls())
+
+    def test_mirrored_left_goes_and_cover_does_not_chase(self):
+        for d in (1, -1):
+            start = frame()
+            left = replace(start.me, team=int(d < 0), pos=(2048*d, -2560*d, 17.),
+                           yaw=(.716*pi if d > 0 else -.284*pi))
+            right = replace(left, id=1, pos=(-2048*d, -2560*d, 17.))
+            f = replace(start, me=left, others=(right,), kickoff=True)
+            self.assertTrue(self.slot.act(f, "positioning").boost)
+            self.assertEqual(self.slot.kickoff, 0)
+            f = replace(f, me=right, others=(left,))
+            self.assertFalse(self.slot.act(f, "kickoff").boost)
+            self.assertEqual(self.slot.kickoff, 1)
+            f = replace(f, me=replace(right, pos=(0., -1200.*d, 17.)), time=1/15.)
+            self.slot.act(f, "kickoff")
+            self.assertEqual(self.slot.kickoff, 1)
+
+    def test_neural_control_and_calibration_change_controls(self):
+        f = frame()
+        neutral = self.slot.act(f, "challenge").steer
+        self.weights["prior"][0, 1, 2] = 20.
+        self.assertGreater(self.slot.act(f, "challenge").steer, neutral)
+        falling = replace(f, me=replace(f.me, pos=(10., -200., 350.), roll=1., grounded=False))
+        self.assertAlmostEqual(self.slot.act(falling, "recovery").roll, -.5, places=5)
+
+    def test_opposite_leads_and_airborne_commitment(self):
+        f = frame()
+        self.assertTrue(self.slot.act(f, "ground").boost)
+        for sign in (-1, 1):
+            moving = replace(f, velocity=(sign*800., 0., 0.))
+            self.assertLess(self.slot.act(moving, "ground").steer * sign, -.2)
+        f = replace(f, me=replace(f.me, pos=(0., -240., 17.), vel=(0., 1000., 0.)))
+        self.assertTrue(self.slot.act(f, "power_shot").jump)
+        flight = replace(f, me=replace(f.me, grounded=False))
+        self.assertFalse(self.slot.act(replace(flight, time=2/15.), "recovery").jump)
+        command = self.slot.act(replace(flight, time=3/15.), "speed")
+        self.assertTrue(command.jump)
+        self.assertEqual(command.pitch, -1.)
+        self.slot.reset()
+        self.assertIsNone(self.slot.leap)
+        self.assertFalse(self.slot.act(flight, "recovery").jump)
+
+
+class Retention(unittest.TestCase):
+    def test_driving_reuses_graduation_exam_and_independent_recheck(self):
+        from academy_model import Driver
+        from match_learn import retention
+
+        weights = Driver(precision=True).state_dict()
+        weights._metadata[""]["version"] = 1
+        with patch("academy_train.load", return_value={"model": weights}), \
+                patch("academy_train.examine_course",
+                      side_effect=[dict(passed=17), dict(passed=108)]) as exam:
+            result = retention(Path("dummy"), 27, 84)
+        self.assertEqual(result, dict(skill="driving", checked=108, passed=108))
+        first, second = exam.call_args_list
+        self.assertTrue(first.args[4].native_brake)
+        self.assertEqual(first.args[1:4], (18, 7, 3))
+        self.assertEqual(second.args[1:4], (108, 7, 3))
+        self.assertNotEqual(first.args[0], second.args[0])
+
+
+class MotorParity(unittest.TestCase):
+    def test_torch_and_numpy_agree(self):
+        import torch
+        from academy_model import Driver
+        from academy_mechanics import Player
+        from academy_steering import analog_axes
+
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(28)
+            model = Player(Driver(precision=True)).eval()
+        params = model.state_dict()
+        record = np.zeros(1, dtype=skills._LAYOUT)[0]
+        for k in skills._LAYOUT.names[3:]:
+            record[k] = params[k].numpy()
+        rng = np.random.default_rng(49)
+        x = rng.normal(0., .25, (32, skills.INPUTS)).astype("f")
+        x[:, 35] = np.arange(len(x)) % 2
+        with torch.no_grad():
+            logits = model(torch.from_numpy(x)).numpy()
+        calculated = np.stack([skills._logits(record, row) for row in x])
+        np.testing.assert_allclose(logits, calculated, rtol=2e-5, atol=1e-5)
+        for pred, row in zip(analog_axes(logits.argmax(axis=2), logits), calculated):
+            np.testing.assert_allclose(astuple(skills.commands(pred)), astuple(skills._decode(row)),
+                                       atol=2e-5)
+
+
+if __name__ == "__main__":
+    unittest.main()

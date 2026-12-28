@@ -695,6 +695,40 @@ footer{margin:20px 3px;max-width:1030px}
   nav{margin:16px 0 12px}
   .inline{gap:7px 10px}
 }
+#trainingViews{margin-top:16px}
+#matchPanel{overflow-wrap:anywhere}
+#matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+#matchStage{background:linear-gradient(116deg,#153733,#122532 68%);border-color:#2c514f}
+#matchStage h2{font-size:24px;margin:4px 0}
+#matchGoal{color:var(--text);font-size:15px}
+#matchPath{display:flex;gap:5px;margin:14px 0 8px}
+#matchPath i{height:8px;background:#355060;flex:1;border-radius:4px}
+#matchPath .passed{background:#499f88}
+#matchPath .active{background:linear-gradient(to right,var(--mint) var(--portion),#355060 var(--portion));outline:1px solid var(--mint)}
+#matchPanel .metrics>div:first-child{background:var(--panel);border-color:var(--line)}
+#matchPanel .metrics dd{font-size:clamp(19px,2.1vw,28px)}
+#matchPanel .formBar{display:flex;gap:2px;border-radius:5px;height:9px;margin:9px 0 16px;overflow:hidden}
+#matchPanel .formBar i{background:currentColor}
+#matchPanel .pair{grid-template-columns:repeat(3,minmax(0,1fr))}
+#matchPanel .pair dd{font-size:18px}
+#matchTrend .bars{display:flex;align-items:center;gap:3px;height:86px;background:linear-gradient(transparent 49%,var(--line) 49% 51%,transparent 51%)}
+#matchTrend .bars div{flex:1;height:100%;position:relative}
+#matchTrend i{position:absolute;left:0;right:0;bottom:50%;min-height:2px;background:currentColor;border-radius:3px}
+#matchTrend i.amber{top:50%;bottom:auto}
+#matchSkills progress{height:6px;margin:5px 0 10px;width:100%;display:block;accent-color:var(--blue)}
+#matchPanel .sub{font-size:12px}
+#matchPanel details{margin-top:10px}
+#matchPanel details summary{font-size:14px}
+@media(max-width:890px){
+  #matchPanel .matchGrid{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:480px){
+  #matchPanel .pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #matchPanel .metrics{gap:8px}
+  #matchPanel .metrics>div{padding:12px}
+  #trainingViews{gap:6px}
+  #trainingViews button{font-size:12px;padding:7px}
+}
 </style>
 </head>
 <body>
@@ -705,6 +739,10 @@ footer{margin:20px 3px;max-width:1030px}
     <div id="studyHeading">
       <h1>Gameplay study</h1>
       <p class="intro">Compare the car’s decisions with what followed and see which patterns held up in other matches.</p>
+    </div>
+    <div id="matchHeading" hidden>
+      <h1>Match training</h1>
+      <p class="intro">Norm learns when to use Academy skills in short simulated scrimmages.</p>
     </div>
     <div id="academyHeading" hidden>
       <div class="inline"><h1 id="academySkill">Ground driving</h1><span id="lessonLevel"></span></div>
@@ -840,6 +878,10 @@ footer{margin:20px 3px;max-width:1030px}
     </div>
   </div>
   <div id="practice" hidden>
+    <div id="trainingViews" class="inline" role="group" aria-label="Training phase" hidden>
+      <button id="matchView" type="button" aria-controls="matchPanel">Match training</button>
+      <button id="academyView" type="button" aria-controls="academy">Academy</button>
+    </div>
     <details id="roadmap" hidden>
       <summary>Training roadmap <span id="roadmapProgress" class="mint"></span><span class="sub" id="roadmapNext"></span></summary>
       <p>Each skill unlocks after Norm passes every level, retest and graduation batch of the previous skill.</p>
@@ -862,6 +904,53 @@ footer{margin:20px 3px;max-width:1030px}
         <button id="aiStop" type="button" disabled>Stop training</button>
       </div>
     </section>
+    <div id="matchPanel" class="block" hidden>
+      <section id="matchStage" aria-labelledby="matchStageName">
+        <div class="row">
+          <div>
+            <div id="matchStageIndex" class="label mint"></div>
+            <h2 id="matchStageName"></h2>
+          </div>
+          <span id="matchMode" class="tag blue"></span>
+        </div>
+        <p id="matchGoal"></p>
+        <details>
+          <summary>How Norm advances</summary>
+          <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, limit slow controls to 1%, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
+          <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
+        </details>
+        <div id="matchPath" aria-hidden="true"></div>
+        <div class="row"><small id="matchProgress"></small><small id="matchDevice"></small></div>
+      </section>
+      <dl id="matchTotals" class="metrics block"></dl>
+      <div class="matchGrid block">
+        <section aria-labelledby="matchRecentHeading">
+          <div class="row"><h2 id="matchRecentHeading">Recent scrimmages</h2><span class="tag mint">Training</span></div>
+          <p id="matchWindow"></p>
+          <div id="matchForm"></div>
+          <div id="matchTrend" class="separate"></div>
+        </section>
+        <section aria-labelledby="matchTestHeading">
+          <div class="row"><h2 id="matchTestHeading">Benchmarks</h2><span class="tag blue">Evaluation</span></div>
+          <p>Short tests against frozen Norm, a scripted rival and Nexto when available. These results stay separate from training scrimmages.</p>
+          <p id="matchNexto" class="amber" hidden>Nexto is unavailable. Model approval is on hold.</p>
+          <p id="matchVerdict" class="blue"></p>
+          <div id="matchTests"></div>
+        </section>
+        <section aria-labelledby="matchSkillHeading">
+          <h2 id="matchSkillHeading">Skill choices</h2>
+          <p>How often Norm chose each skill in recent scrimmages. A selection counts even if the play failed.</p>
+          <div id="matchSkills"></div>
+          <div id="matchRetention" class="separate"></div>
+        </section>
+        <section aria-labelledby="matchReplayHeading">
+          <h2 id="matchReplayHeading">Replay learning</h2>
+          <p id="matchSource"></p>
+          <dl id="matchReplays" class="pair"></dl>
+          <p id="matchUsage" class="separate"></p>
+        </section>
+      </div>
+    </div>
     <div id="academy" class="block" hidden>
       <section id="academyLesson" aria-labelledby="lessonRequirements">
         <div class="row">
@@ -4359,7 +4448,7 @@ footer{margin:20px 3px;max-width:1030px}
     pace.hidden=panel.hidden=false;
   }
   function showTrainingControls(ai=practiceSnapshot?.practice){
-    const a=ai?.academy,mastered=finishedLesson(a),passed=a?.phase==='mastered';
+    const m=ai?.match,a=m?null:ai?.academy,mastered=finishedLesson(a),passed=a?.phase==='mastered';
     const correction=a?.curriculum?.correction;
     const reported=passed?'stopped':ai?.stopping?'stopping':ai?.paused?'stopped':ai?.continuous?'running':ai?.watching?'replays':'idle';
     if(trainingRequest&&(trainingRequest.target===reported||mastered)){
@@ -4382,7 +4471,12 @@ footer{margin:20px 3px;max-width:1030px}
       else if(!trainingRequest&&a.phase==='error')label='Training interrupted';
       else if(memoryPause)label='Training paused to protect memory';
     }
-    $('aiTrainingScope').textContent=!a?'Start or pause practice, replay learning and local study together.':
+    if(m&&!trainingRequest){
+      label=state==='running'?m.phase==='evaluating'?'Benchmark in progress':m.phase==='starting'?'Starting match training…':'Match training running':
+        state==='stopping'?'Saving match checkpoint…':m.phase==='error'?'Match training interrupted':
+        state==='idle'?'Match training idle':'Match training paused';
+    }
+    $('aiTrainingScope').textContent=m?'These controls run offline matches only. Stopping saves a checkpoint. Academy progress stays intact.':!a?'Start or pause practice, replay learning and local study together.':
       memoryPause?'Free up system memory before starting training again.':
       passed?'The saved model keeps its progress. The previous Norm and replay learning remain paused.':
       correction?.active?'To restart qualification, Norm needs 294 of 300 fresh starts and at least 98 of 100 in each group. All final limits still apply.':
@@ -4392,17 +4486,19 @@ footer{margin:20px 3px;max-width:1030px}
       number(a.curriculum?.tail)?'Every batch has fresh starts. Successful stops tighten the next batch’s limits only when the batch meets both error targets.':
       a.curriculum?.needed?'Every batch has fresh starts. Each successful stop tightens the next batch’s limits until they match the exam.':
       'This network starts from scratch. The previous Norm and replay learning remain paused.';
-    $('aiStart').textContent=passed&&!mastered?'Continue training':'Start training';
+    $('aiStop').textContent=m?'Stop match training':'Stop training';
+    $('aiStart').textContent=m?'Start match training':passed&&!mastered?'Continue training':'Start training';
     if(status.textContent!==label){
       status.textContent=label;
       if(!trainingRequest)$('aiTrainingError').textContent='';
     }
+    if(!trainingRequest&&m?.phase==='error')$('aiTrainingError').textContent='Check the local match training log before restarting.';
     if(!trainingRequest&&a?.phase==='error')$('aiTrainingError').textContent=a.error||'Check the academy training log.';
     status.className=passed&&!trainingRequest||state==='running'?'mint':memoryPause||state==='stopping'||state==='starting'?'amber':'';
     showTrainingWorkload(state==='running'?a:null);
     $('aiStart').disabled=mastered||!!trainingRequest||!['idle','stopped'].includes(state);
-    $('aiStop').disabled=!!trainingRequest||state==='stopped'||state==='stopping'||(state==='idle'&&(!!a||!data?.enabled));
-    const collecting=!a&&data?.enabled&&!ai?.paused;
+    $('aiStop').disabled=!!trainingRequest||state==='stopped'||state==='stopping'||(state==='idle'&&(!!a||!!m||!data?.enabled));
+    const collecting=!a&&!m&&data?.enabled&&!ai?.paused;
     $('enabled').textContent=collecting?'Study enabled':'Study paused';
     $('enabled').className='tag '+(collecting?'mint':'amber');
   }
@@ -4446,6 +4542,7 @@ footer{margin:20px 3px;max-width:1030px}
       if(!['starting','running','stopping','stopped'].includes(state))throw Error();
       trainingRequest={state,target:['starting','running'].includes(state)?'running':'stopped'};
       // Also check a manual command when automatic updates are switched off.
+      const limit=practiceSnapshot?.practice?.match&&action==='stop'?120:15;
       const confirm=(remaining)=>{
         showTrainingControls();
         if(!trainingRequest)return;
@@ -4455,10 +4552,10 @@ footer{margin:20px 3px;max-width:1030px}
           $('aiTrainingError').textContent='Waiting for confirmation. Refresh to check the latest training status.';
           return;
         }
-        if(remaining===15||!auto.checked)refreshPractice(true);
+        if(remaining===limit||!auto.checked)refreshPractice(true);
         trainingRequest.timer=setTimeout(()=>confirm(remaining-1),1000);
       };
-      confirm(15);
+      confirm(limit);
     }catch{
       trainingRequest=null;
       showTrainingControls();
@@ -4467,12 +4564,171 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('aiStart').onclick=()=>changeTraining('start');
   $('aiStop').onclick=()=>changeTraining('stop');
+  let archiveSelected=false;
+  function trainingView(archive){
+    archiveSelected=archive;
+    switchView();
+    showPractice();
+  }
+  $('matchView').onclick=()=>trainingView(false);
+  $('academyView').onclick=()=>trainingView(true);
+
+  function matchRecord(container,row){
+    const labels=el('div',null,'row'),bar=el('div',null,'formBar');
+    bar.setAttribute('aria-hidden','true');
+    for(const [name,count,color] of [['win',row.wins,'mint'],['draw',row.draws,'blue'],['loss',row.losses,'amber']]){
+      labels.append(el('b',fmt(count)+' '+name+(count===1?'':name==='loss'?'es':'s'),'sub '+color));
+      if(count){
+        const part=el('i',null,color);
+        part.style.flexGrow=count;
+        bar.append(part);
+      }
+    }
+    container.append(labels,bar);
+  }
+  function matchTrend(m){
+    const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode).slice(-24);
+    panel.hidden=rows.length<2;
+    if(panel.hidden)return;
+    const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
+    const scale=Math.max(.01,...values.map(Math.abs));
+    const signed=n=>(n>0?'+':'')+fmt(n,2);
+    rows.forEach((row,i)=>{
+      const column=el('div'),v=values[i],stripe=el('i',null,v<0?'amber':v>0?'mint':'blue');
+      column.title='Generation '+fmt(row.generation)+' · '+signed(v)+' goals per game';
+      column.setAttribute('role','img');
+      column.setAttribute('aria-label',column.title);
+      stripe.style.height=48*Math.abs(v)/scale+'%';
+      column.append(stripe);
+      bars.append(column);
+    });
+    const axis=el('div',null,'row');
+    axis.append(el('small','G'+fmt(rows[0].generation)+' · '+signed(values[0])),
+      el('small','G'+fmt(rows.at(-1).generation)+' · '+signed(values.at(-1))));
+    panel.append(el('h3','Goal difference per game'),el('p','Each bar shows one generation in this stage. The middle line is even.'),bars,axis);
+  }
+  function matchForm(m){
+    const form=list('matchForm'),r=m.training;
+    $('matchWindow').textContent=r?fmt(r.games)+' scrimmages across up to 20 recent batches. Most last 12–45 seconds. '+
+      (m.stage>=4?'Five-minute games completed across all stages · '+fmt(m.totals?.fullGames??0):'Five-minute games begin in stage 4.'):
+      'Waiting for completed training scrimmages.';
+    if(r){
+      matchRecord(form,r);
+      const grid=el('dl',null,'pair');
+      grid.append(desc('Goals',fmt(r.goalsFor)+' – '+fmt(r.goalsAgainst),'Scored – conceded'),
+        desc('Win rate',pc(r.wins,r.games)),desc('Touches',fmt(r.touches)),
+        desc('Shots',fmt(r.shots)),desc('Saves',fmt(r.saves)),desc('Boost pickups',fmt(r.boostPickups)),
+        desc('Decisions',fmt(r.decisions)),desc('Decision time',num(r.decisionMs,' ms',2),'Average'),
+        desc('Reward',fmt(r.reward,4),'Per scrimmage'));
+      if(number(r.openTouches))grid.append(desc('Open play',fmt(r.openTouches),'Touches outside kickoff'));
+      if(number(r.chains))grid.append(desc('Linked touches',fmt(r.chains),'Skill or player changed'));
+      if(number(r.teamPlays))grid.append(desc('Team plays',fmt(r.teamPlays),'Linked by teammates'));
+      form.append(grid,el('p','Shots and saves are estimated from the ball’s path.','sub block'));
+    }
+    matchTrend(m);
+  }
+  function matchTests(m){
+    $('matchVerdict').textContent=m.lastEvaluation||'';
+    $('matchVerdict').hidden=!m.lastEvaluation;
+    $('matchNexto').hidden=m.nexto!==false;
+    const panel=list('matchTests'),recent=[...(m.benchmarks??[])].reverse();
+    if(!recent.length)empty(panel,'Waiting for the first completed benchmark.');
+    const archive=el('details');
+    archive.id='olderBenchmarks';
+    archive.append(el('summary','Earlier results'));
+    for(const row of recent){
+      const card=el('div',null,'separate'),head=el('div',null,'row');
+      head.append(el('h3',row.opponent),el('small',format(row.mode)+' · G'+fmt(row.generation)+' · '+fmt(row.games)+' tests'));
+      card.append(head);
+      matchRecord(card,row);
+      const line=el('dl',null,'pair');
+      line.append(desc('Goals',fmt(row.goalsFor)+' – '+fmt(row.goalsAgainst),'Scored – conceded'),
+        desc('Shots',fmt(row.shots),fmt(row.touches)+' touches'),
+        desc('Saves',fmt(row.saves),num(row.decisionMs,' ms',2)+' per decision'));
+      card.append(line);
+      const ref=m.pairedReference;
+      if(row.opponent==='Nexto'&&ref?.testedAt===row.generation&&ref.mode===row.mode){
+        card.append(el('p','Frozen G'+fmt(ref.generation)+' on the same Nexto starts · '+
+          [ref.wins,ref.draws,ref.losses].map(n=>fmt(n)).join(' / ')+' W/D/L · '+fmt(ref.goalsFor)+' – '+fmt(ref.goalsAgainst)+' goals.','sub'));
+      }
+      (row.generation===recent[0].generation?panel:archive).append(card);
+    }
+    if(archive.childElementCount>1)panel.append(archive);
+  }
+  function matchSkills(m,lessons){
+    const title=id=>lessons.find(lesson=>lesson.id===id)?.name??id.replaceAll('_',' ');
+    const panel=list('matchSkills'),skills=Object.entries(m.training?.skills??{}).filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]);
+    if(!skills.length)empty(panel,'Waiting for the first skill selection.');
+    const total=sum(skills,([,n])=>n),more=el('details');
+    more.id='otherMatchSkills';
+    more.append(el('summary','More skills'));
+    skills.forEach(([key,n],i)=>{
+      const label=el('div',null,'row'),bar=el('progress');
+      label.append(el('b',title(key)),el('small',fmt(n)+' · '+pc(n,total)));
+      bar.setAttribute('aria-label',title(key)+' share of selections');
+      bar.max=total;
+      bar.value=n;
+      (i<6?panel:more).append(label,bar);
+    });
+    if(skills.length>6)panel.append(more);
+    const check=list('matchRetention'),r=m.retention;
+    check.append(el('h3','Academy spot check'));
+    check.append(el('p',r?title(r.skill)+' · '+fmt(r.passed)+' of '+fmt(r.checked)+' fresh starts passed ('+pc(r.passed,r.checked)+').':
+      'Waiting for a fresh test of an Academy skill.'));
+  }
+  function matchReplays(r){
+    const panel=list('matchReplays');
+    $('matchSource').textContent=r?.source||'Tactical examples from replay data';
+    $('matchUsage').textContent=r?'Counts include repeat samples. Archive counts include each pass through the files.':'Waiting for the replay sampler.';
+    if(!r)return;
+    const entries=[['available','Cached examples'],['used','Samples used'],['archiveUsed','From archive'],
+      ['scanned','Replays scanned'],['accepted','Contributed'],['held','Held out'],['pro','Pro samples'],['ssl','SSL samples'],
+      ['elite','High-level samples'],['passes','Archive passes']];
+    for(const [key,label] of entries)if(number(r[key]))panel.append(desc(label,fmt(r[key])));
+  }
+  function showMatch(m,lessons){
+    $('matchStageIndex').textContent=m.stage?'Stage '+m.stage+' of 7':'Phase 2';
+    $('matchStageName').textContent=m.stageName||'Preparing match training';
+    $('matchGoal').textContent=m.stageGoal||'The first report will show the current objective.';
+    $('matchMode').hidden=!m.mode;
+    $('matchMode').textContent=format(m.mode);
+    const path=list('matchPath');
+    path.hidden=!m.stage;
+    for(let i=1;i<=7;i++){
+      const part=el('i',null,i<m.stage?'passed':i===m.stage?'active':'');
+      part.style.setProperty('--portion',(m.stageProgress??0)*100+'%');
+      path.append(part);
+    }
+    $('matchProgress').textContent=[m.stage===7?'Ongoing practice':number(m.streak)?fmt(m.streak)+' of 2 consecutive checks passed':number(m.stageProgress)&&pc(m.stageProgress,1)+' through this stage',
+      number(m.stageUpdates)&&fmt(m.stageUpdates)+' updates',number(m.evaluations)&&fmt(m.evaluations)+' evaluations'].filter(Boolean).join(' · ');
+    $('matchDevice').textContent=[m.device,m.workers&&fmt(m.workers)+' workers'].filter(Boolean).join(' · ');
+    list('matchTotals').append(desc('Generation',fmt(m.generation),'Match training','mint'),
+      desc('Frozen Norm',fmt(m.approvedGeneration),m.approvedGeneration===0?'Original baseline':'Approved generation','blue'),
+      desc('Scrimmages',fmt(m.totals?.games),'All training stages'),desc('Decisions',fmt(m.totals?.decisions),'All training stages'));
+    matchForm(m);
+    matchTests(m);
+    matchSkills(m,lessons);
+    matchReplays(m.replays);
+  }
   function showPractice(ai=practiceSnapshot?.practice,previous){
-    if(previous&&!!ai?.academy!==!!previous.academy)switchView(ai);
-    $('academy').hidden=!ai?.academy;
-    if(!ai?.academy)$('lessonPath').hidden=$('roadmap').hidden=true;
+    if(!ai?.match)archiveSelected=false;
+    if(previous&&(!!ai?.academy!==!!previous.academy||!!ai?.match!==!!previous.match))switchView(ai);
+    const match=!!ai?.match&&!archiveSelected;
+    $('trainingViews').hidden=!ai?.match;
+    $('matchPanel').hidden=!match;
+    $('academy').hidden=!ai?.academy||match;
+    if(!ai?.academy||match)$('lessonPath').hidden=$('roadmap').hidden=true;
+    if(ai?.match){
+      $('academyView').textContent='Academy · '+fmt(ai.academy.suite.completed.length)+'/'+fmt(ai.academy.suite.lessons.length);
+      $('matchView').setAttribute('aria-pressed',String(match));
+      $('academyView').setAttribute('aria-pressed',String(!match));
+    }
     $('aiArchive').hidden=!!ai?.academy;
     showTrainingControls(ai);
+    if(match){
+      showMatch(ai.match,ai.academy.suite.lessons);
+      return;
+    }
     if(ai?.academy){
       showAcademy(ai.academy);
       return;
@@ -5003,7 +5259,7 @@ footer{margin:20px 3px;max-width:1030px}
   const showLan=configureLan();
   function showSavedTime(){
     const ai=location.hash==='#practice'&&practiceSnapshot;
-    $('updated').textContent=ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
+    $('updated').textContent=ai?.practice?.match&&!archiveSelected?(ai.practice.match.updatedAt?'Match report '+date(ai.practice.match.updatedAt):'Waiting for first match report'):ai?'Practice saved '+date(ai.updated):'Data saved '+date(data?.updated);
   }
   function switchView(ai=practiceSnapshot?.practice){
     const academy=!!ai?.academy;
@@ -5012,11 +5268,13 @@ footer{margin:20px 3px;max-width:1030px}
       watch=!academy&&location.hash==='#watch',lan=!academy&&location.hash==='#lan';
     $('studyTabs').hidden=$('studyFooter').hidden=academy;
     $('brand').textContent=academy?'Norm  /  Training':'Norm  /  Match lab';
-    document.title=academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
+    const match=!!ai?.match&&!archiveSelected;
+    document.title=match?'Match training · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
     if(academy)$('notice').hidden=true;
-    $('academyHeading').hidden=!(practice&&academy);
+    $('matchHeading').hidden=!match;
+    $('academyHeading').hidden=match||!(practice&&academy);
     $('studyHeading').hidden=$('enabled').hidden=practice&&academy;
-    if(!practice||!academy){driveReplay.pause();mechanicReplay.pause();}
+    if(!practice||!academy||match){driveReplay.pause();mechanicReplay.pause();}
     $('refreshLabel').textContent=practice?'Auto-refresh every second':'Auto-refresh every 30 seconds';
     showSavedTime();
     $('practice').hidden=!practice;

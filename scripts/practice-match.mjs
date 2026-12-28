@@ -1,0 +1,87 @@
+// A bounded projection of the match trainer's telemetry. Keep identities,
+// replay contents, internal errors and filesystem paths off the local page.
+import { watchSkills } from "./practice-skills.mjs";
+import { drivingLevels } from "./practice-academy.mjs";
+
+const skillIds = new Set(["driving", ...watchSkills]);
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const bounded = v => Number.isFinite(v) && Math.abs(v) < 1e9;
+const mode = n => [1, 2, 3].includes(n);
+const text = (v, size = 80) => typeof v === "string" && v.length <= size &&
+  /^[\p{L}\p{N}][\p{L}\p{N}(),. %°'’+·×<>=≤≥:/&!?–—-]*$/u.test(v) && !v.replace(/(?<=\d)\/(?=\d)/g, "").includes("/") ? v : undefined;
+
+export function completedAcademy(lesson) {
+  const stage = lesson?.curriculum;
+  return lesson?.phase === "mastered" && lesson.suite?.finished === true &&
+    stage?.levels >= drivingLevels && stage.level === stage.levels;
+}
+
+function counts(row, keys) {
+  return Object.fromEntries(keys.filter(k => count(row?.[k])).map(k => [k, row[k]]));
+}
+
+function record(row) {
+  const fields = ["games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
+    "shots", "saves", "boostPickups", "decisions", "openTouches", "chains", "teamPlays", "longDecisions"];
+  const stats = counts(row, fields);
+  if (!stats.games || stats.wins + stats.losses + stats.draws !== stats.games) return null;
+  if (bounded(row.decisionMs) && row.decisionMs >= 0) stats.decisionMs = row.decisionMs;
+  return stats;
+}
+
+export function matchSnapshot(row) {
+  if (row?.version !== 1 || !count(row.pid) || !row.pid || !Number.isFinite(Date.parse(row.updatedAt)) ||
+      !["starting", "learning", "evaluating", "paused", "error"].includes(row.phase)) return null;
+  const m = { ...counts(row, ["generation", "workers", "stageUpdates", "evaluations", "streak"]), phase: row.phase,
+    updatedAt: new Date(row.updatedAt).toISOString(), device: text(row.device),
+    stageName: text(row.stageName), stageGoal: text(row.stageGoal, 300),
+    lastEvaluation: text(row.lastEvaluation, 250), history: [], benchmarks: [],
+    totals: counts(row.totals, ["games", "decisions", "fullGames"]) };
+  if (count(row.approvedGeneration) && row.approvedGeneration <= m.generation)
+    m.approvedGeneration = row.approvedGeneration;
+  if (count(row.stage) && row.stage >= 1 && row.stage <= 7) m.stage = row.stage;
+  if (mode(row.mode)) m.mode = row.mode;
+  if (typeof row.nexto === "boolean") m.nexto = row.nexto;
+  if (bounded(row.stageProgress) && row.stageProgress >= 0 && row.stageProgress <= 1)
+    m.stageProgress = row.stageProgress;
+  const metrics = record(row.training);
+  if (metrics) {
+    m.training = { ...metrics, skills: counts(row.training.skills, [...skillIds]) };
+    if (bounded(row.training.reward)) m.training.reward = row.training.reward;
+  }
+  if (row.replays) m.replays = { ...counts(row.replays, ["available", "used", "scanned", "accepted",
+    "held", "archiveUsed", "passes", "pro", "ssl", "elite"]), source: text(row.replays.source) };
+  const r = row.retention;
+  if (skillIds.has(r?.skill) && count(r.checked) && r.checked && count(r.passed) && r.passed <= r.checked)
+    m.retention = { skill: r.skill, passed: r.passed, checked: r.checked };
+  if (Array.isArray(row.benchmarks)) for (const item of row.benchmarks.slice(-48)) {
+    const stats = record(item);
+    if (stats && mode(item.mode) && count(item.generation) && item.generation <= m.generation &&
+        text(item.opponent)) m.benchmarks.push({ ...stats, generation: item.generation,
+          opponent: item.opponent, mode: item.mode });
+  }
+  const ref = row.pairedReference;
+  const reference = record(ref);
+  if (reference && mode(ref.mode) && count(ref.testedAt) && count(ref.generation) &&
+      ref.generation <= ref.testedAt && m.benchmarks.some(test => test.generation === ref.testedAt &&
+        test.opponent === "Nexto" && test.mode === ref.mode && test.games === ref.games)) {
+    m.pairedReference = { ...reference, generation: ref.generation, testedAt: ref.testedAt, mode: ref.mode };
+  }
+  if (Array.isArray(row.history)) for (const item of row.history.slice(-100)) {
+    if (count(item?.generation) && item.generation <= m.generation && mode(item.mode) &&
+        count(item.stage) && item.stage >= 1 && item.stage <= 7 && count(item.goalsFor) &&
+        count(item.goalsAgainst) && count(item.games) && item.games > 0 && bounded(item.reward))
+      m.history.push({ ...counts(item, ["generation", "stage", "mode", "games", "goalsFor", "goalsAgainst"]),
+        reward: item.reward });
+  }
+  return { pid: row.pid, metrics: m };
+}
+
+export function matchTraining(archive, snapshot, paused, alive) {
+  const m = snapshot?.metrics ?? { phase: "idle", benchmarks: [], history: [], totals: {} };
+  const age = Date.now() - Date.parse(m.updatedAt);
+  const watching = ["starting", "learning", "evaluating"].includes(m.phase) &&
+    age >= -1_000 && age < 120_000 && alive(snapshot.pid);
+  return { ...archive, match: { ...m, active: watching }, watching, continuous: watching,
+    stopping: watching && paused, paused: paused || m.phase === "paused" };
+}

@@ -23,6 +23,44 @@ def exclusive(task):
         yield
 
 
+def academy_complete(report):
+    from academy_curriculum import DRIVING
+    from academy_suite import ORDER, title
+
+    if not isinstance(report, dict) or report.get("version") != 1:
+        return False
+    # The original lesson and shorter curricula may have ended at an
+    # earlier checkpoint. Let the trainer carry them forward.
+    course = report.get("curriculum")
+    suite = report.get("suite")
+    return (report.get("phase") == "mastered" and isinstance(suite, dict)
+            and suite.get("finished") is True and suite.get("completed") == list(ORDER)
+            and suite.get("active") == ORDER[-1] and report.get("skill") == title(ORDER[-1])
+            and isinstance(course, dict)
+            and type(course.get("level")) is int
+            and len(DRIVING) <= course["level"] == course.get("levels"))
+
+
+def match_status():
+    folder = HOME / "match"
+    print(f"Match training | {folder}")
+    try:
+        report = json.loads((folder / "status.json").read_bytes())
+    except FileNotFoundError:
+        print("No match report yet.")
+        return
+    print(f"Last report {report.get('updatedAt', 'unknown')} | {report.get('phase', 'unknown')} | "
+          f"{report.get('device', 'unknown')} | generation {report.get('generation', 'pending')} | "
+          f"frozen generation {report.get('approvedGeneration', 'pending')}")
+    if stage := report.get("stage"):
+        print(f"Stage {stage} | {report.get('stageName', '')}")
+    totals = report.get("totals") or {}
+    if "games" in totals:
+        print(f"{totals['games']:,} training scrimmages | {totals.get('decisions', 0):,} decisions")
+    if result := report.get("lastEvaluation"):
+        print(result)
+
+
 def status():
     if (HOME / "academy/enabled").is_file():
         folder = HOME / "academy"
@@ -47,6 +85,8 @@ def status():
                 print(f"{field.capitalize()} {result['passed']:,}/{result['total']:,}")
         for index, exam in enumerate(report.get("exams") or [], 1):
             print(f"Exam {index} {exam['passed']:,}/{exam['total']:,}")
+        if (HOME / "match/enabled").is_file() and academy_complete(report):
+            match_status()
         return
     folder = HOME / "neural"
     print(f"Neural Norm | {folder}")
@@ -91,13 +131,29 @@ def main():
             parser.error("--episodes must be positive")
         root = Path(__file__).resolve().parent
         python = root / ".local" / "neural311" / "Scripts" / "python.exe"
-        if (HOME / "academy/enabled").is_file():
+        academy = (HOME / "academy/enabled").is_file()
+        match = False
+        if (HOME / "match/enabled").is_file():
+            if not academy:
+                parser.error("Match training requires Academy mode to remain enabled.")
+            try:
+                match = academy_complete(json.loads((HOME / "academy/status.json").read_bytes()))
+            except FileNotFoundError:
+                pass
+        if match:
+            if args.episodes:
+                parser.error("Match training runs one generation. --episodes is unavailable.")
+            if (HOME / "match/paused").exists():
+                parser.error("Match training is paused. Use Start Norm Practice to resume.")
+            command = [python, "-u", "-B", root / "match_train.py"]
+        elif academy:
             if args.episodes or args.workers or args.cpu:
                 parser.error("The Academy runs one GPU generation. Legacy training options are unavailable.")
             if (HOME / "academy/paused").exists():
                 parser.error("The Academy is paused. Use Start Norm Practice to resume.")
             raise SystemExit(subprocess.call([python, "-u", "-B", root / "academy_train.py"], cwd=root))
-        command = [python, "-u", root / "neural_train.py"]
+        else:
+            command = [python, "-u", root / "neural_train.py"]
         if args.episodes:
             command.extend(("--episodes", str(args.episodes)))
         if args.workers:

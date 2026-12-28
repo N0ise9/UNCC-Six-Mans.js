@@ -13,7 +13,7 @@ from academy_curriculum import DRIVING
 from academy_suite import ORDER, title
 from local_server import ensure_local_server
 from policy import LOCAL
-from run import HOME, exclusive
+from run import HOME, academy_complete, exclusive
 
 PRACTICE = Path(__file__).resolve().parent
 ROOT = PRACTICE.parent
@@ -119,12 +119,12 @@ def start_lan():
     return launch("host", [sys.executable, "-u", "run.py", "host"], PRACTICE)
 
 
-def academy_report():
+def trainer_report(name):
     # A reader can briefly lose access as the trainer replaces the report on
     # Windows. Keep checking readiness without hiding a persistent denial.
     for delay in (.005, .01, .025, None):
         try:
-            data = json.loads((HOME / "academy/status.json").read_bytes())
+            data = json.loads((HOME / name / "status.json").read_bytes())
             break
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
@@ -132,31 +132,51 @@ def academy_report():
             if delay is None:
                 raise
             sleep(delay)
-    if (isinstance(data, dict) and data.get("version") == 1
-            and data.get("skill") in {title(key) for key in ORDER}):
-        return data
-    return {}
+    return data if isinstance(data, dict) and data.get("version") == 1 else {}
 
 
-def academy_complete(report):
-    # The original lesson and shorter curricula may have ended at an
-    # earlier checkpoint. Let the trainer carry them forward.
-    course = report.get("curriculum")
-    suite = report.get("suite")
-    return (report.get("phase") == "mastered" and isinstance(suite, dict)
-            and suite.get("finished") is True and suite.get("completed") == list(ORDER)
-            and suite.get("active") == ORDER[-1] and report.get("skill") == title(ORDER[-1])
-            and isinstance(course, dict)
-            and type(course.get("level")) is int
-            and len(DRIVING) <= course["level"] == course.get("levels"))
+def academy_report():
+    data = trainer_report("academy")
+    return data if data.get("skill") in {title(key) for key in ORDER} else {}
 
 
-def start_academy():
-    # Keep every legacy consumer paused, including the replay scanner and any
-    # existing match. Only this separate marker controls the fresh trainer.
+def keep_legacy_paused():
     for name in ("training.paused", "replays.stop"):
         if not (HOME / name).exists():
             (HOME / name).touch()
+
+
+def match_enabled():
+    return ((HOME / "academy/enabled").is_file() and (HOME / "match/enabled").is_file()
+            and academy_complete(academy_report()))
+
+
+def start_match():
+    """Run only offline match training. Never resume LAN joins or the legacy learner."""
+    if not match_enabled():
+        raise RuntimeError("Match training needs the completed Academy and match mode enabled.")
+    keep_legacy_paused()
+    pause = HOME / "match/paused"
+    if running("match"):
+        if pause.exists():
+            raise RuntimeError("Norm is finishing a match checkpoint. Wait for it to stop before resuming.")
+        print("Match training already running.")
+        return None
+    if running("academy") or running("neural") or watcher(REPLAY_LOCK, "practice-replays.mjs"):
+        raise RuntimeError("The previous trainer is still stopping. Try again after it saves.")
+    python = PRACTICE / ".local/neural311/Scripts/python.exe"
+    pause.unlink(missing_ok=True)
+    return launch("match", [str(python), "-u", "-B", "match_train.py", "--watch"], PRACTICE)
+
+
+def match_ready(child):
+    report = trainer_report("match")
+    return (report.get("phase") in ("starting", "learning", "evaluating")
+            and running("match") and owns_report(child, report))
+
+
+def start_academy():
+    keep_legacy_paused()
     pause = HOME / "academy/paused"
     if running("academy"):
         if pause.exists():
@@ -179,6 +199,10 @@ def academy_ready(child):
         return True
     if report.get("phase") not in ("starting", "learning", "exam"):
         return False
+    return owns_report(child, report)
+
+
+def owns_report(child, report):
     # On Windows a venv's launcher can be the parent of the actual Python
     # interpreter. Never accept another session's saved PID as readiness.
     pid = report.get("pid")
@@ -232,8 +256,12 @@ def start(*, training_only=False):
     errors = []
     pending = {}
     study = ("study", lambda: start_watcher("study", STUDY_LOCK, "study-watch.mjs"))
-    if (HOME / "academy/enabled").is_file():
+    if match_enabled():
+        tasks = [("match", start_match), study]
+    elif (HOME / "academy/enabled").is_file():
         tasks = [("academy", start_academy), study]
+    elif (HOME / "match/enabled").is_file():
+        raise RuntimeError("Match training requires Academy mode to remain enabled.")
     else:
         tasks = [
             ("host", start_lan),
@@ -241,7 +269,7 @@ def start(*, training_only=False):
             ("training", lambda: start_watcher("training", REPLAY_LOCK, "practice-replays.mjs", train=True)),
         ]
     for name, task in tasks:
-        if training_only and name not in ("training", "academy"):
+        if training_only and name not in ("training", "academy", "match"):
             continue
         try:
             child = task()
@@ -253,11 +281,13 @@ def start(*, training_only=False):
     deadline = monotonic() + 180
     while pending and monotonic() < deadline:
         for name, child in list(pending.items()):
-            if name == "academy" and academy_ready(child):
+            if name == "match" and match_ready(child):
+                pass
+            elif name == "academy" and academy_ready(child):
                 pass
             elif child and child.poll() is not None:
                 errors.append(f"{name} exited during startup.")
-            elif name == "academy":
+            elif name in ("academy", "match"):
                 continue
             elif name == "study":
                 if not dashboard_ready(child):

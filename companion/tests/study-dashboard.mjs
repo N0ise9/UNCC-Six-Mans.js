@@ -370,10 +370,11 @@ function fixture(before, after, fastRevision) {
         })),
       };
   if (window.lesson) {
-    const watching = window.lesson.active;
+    const watching = window.matchLesson?.active ?? window.lesson.active;
     resultData.practice = {
       modes: [], library: 0, local: 0, training: null, matches: null, validated: null,
-      watching, continuous: watching, paused: window.lesson.phase === "paused", academy: window.lesson,
+      watching, continuous: watching, paused: (window.matchLesson ?? window.lesson).phase === "paused",
+      academy: window.lesson, match: window.matchLesson,
     };
   }
   if (fastRevision == null) window.STUDY = resultData;
@@ -1430,6 +1431,40 @@ async function verify(firstVisit, skills) {
       byId("roadmapProgress").textContent.includes("84 of 84") && !list.querySelector("[aria-current]") &&
       byId("lessonGate").textContent.includes("graduation tests passed"), "Finished suite retained pending skills");
     layout();
+    window.matchLesson = { phase: "idle", active: false };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("matchPanel"), "Missing Phase 2 training page");
+    check(!visible("academy") && !visible("roadmap") && !visible("lessonPath") && !visible("studyTabs") &&
+      !byId("aiStart").disabled && byId("aiStop").disabled && byId("matchTests").textContent.includes("Waiting") &&
+      byId("matchTotals").textContent.includes("—"), "Initial match training state invented results or resumed another trainer");
+    const scrimmages = { games: 12, wins: 6, draws: 3, losses: 3, goalsFor: 9, goalsAgainst: 5,
+      touches: 14, shots: 5, saves: 4, decisions: 3700, decisionMs: 1.2, boostPickups: 70 };
+    window.matchLesson = { phase: "evaluating", active: true, stage: 1, stageName: "First touches", mode: 1,
+      stageGoal: "Take possession quickly and finish the play.", stageProgress: .3, stageUpdates: 4,
+      generation: 5, approvedGeneration: 0, workers: 12, device: "NVIDIA GeForce RTX 5070 Ti", updatedAt: new Date().toISOString(),
+      training: { ...scrimmages, skills: { driving: 200, powerslide: 120 }, reward: .045 },
+      totals: { games: 240, decisions: 100200 }, retention: { skill: "driving", checked: 5, passed: 4 },
+      replays: { available: 1435, used: 640, archiveUsed: 500, ssl: 120, elite: 380, pro: 0 },
+      benchmarks: ["Frozen G0", "Balanced", "Nexto"].map(opponent => ({ ...scrimmages, generation: 4, opponent, mode: 1 })),
+      streak: 1, nexto: true, pairedReference: { ...scrimmages, generation: 0, testedAt: 4, mode: 1 },
+      history: [1, 2, 3, 4].map(generation => ({ ...scrimmages, stage: 1, generation, mode: 1, goalsFor: generation * 2 })) };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => byId("aiTrainingState").textContent === "Benchmark in progress", "Match training activity missing");
+    check(byId("aiStart").disabled && !byId("aiStop").disabled && byId("matchStageName").textContent === "First touches" &&
+      byId("matchMode").textContent === "1v1" && byId("matchTotals").textContent.includes("Original baseline") &&
+      byId("matchForm").textContent.includes("6 wins") && byId("matchTrend").querySelectorAll(".bars i").length === 4 &&
+      byId("matchTests").textContent.includes("Frozen G0") && byId("matchTests").textContent.includes("Nexto") &&
+      byId("matchTests").textContent.includes("same Nexto starts") && byId("matchProgress").textContent.includes("1 of 2") &&
+      byId("matchSkills").textContent.includes("120") && byId("matchRetention").textContent.includes("4 of 5") &&
+      byId("matchReplays").textContent.includes("500"), "Match evidence missing");
+    layout();
+    byId("academyView").click();
+    check(!visible("matchPanel") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&
+      byId("aiStop").textContent === "Stop match training" && !byId("aiStop").disabled, "Academy archive changed the active trainer");
+    byId("matchView").click();
+    check(visible("matchHeading") && !visible("academyHeading") && visible("matchPanel"), "Could not return to match training");
   }
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");

@@ -958,6 +958,76 @@ test("resume waits for a safe stop, keeps old workers paused and never restarts 
   assert.equal(launches, 1);
 });
 
+test("completed Academy unlocks match control without changing the Academy or resuming the old trainer", async t => {
+  const { folder, academy, read, save, live } = setup(t);
+  const match = path.join(folder, "match");
+  fs.mkdirSync(match);
+  fs.writeFileSync(path.join(match, "enabled"), "");
+  const paused = path.join(match, "paused");
+  fs.writeFileSync(paused, "");
+  save();
+  assert.equal(read().match, undefined);
+  const suite = roadmap(watchSkills.length, true);
+  save({ phase: "mastered", curriculum: course(drivingLevels), suite, skill: suite.lessons.at(-1).name });
+  assert.equal(read().match.phase, "idle");
+  assert.equal(read().match.generation, undefined);
+  const initial = read().academy;
+  const games = { games: 5, wins: 2, draws: 1, losses: 2, goalsFor: 3, goalsAgainst: 4, decisionMs: 1.25 };
+  const publish = (phase, now = Date.now()) => {
+    const row = { version: 1, pid: 72, updatedAt: new Date(now).toISOString(), phase, generation: 7, approvedGeneration: 0,
+      stage: 1, stageName: "Breakaways", stageGoal: "Win 3/5 starts", mode: 1, device: "cuda:0", error: "private",
+      training: { ...games, skills: { driving: 4, private: 3, save: -3 } }, retention: { skill: "driving", passed: 2, checked: 3 },
+      benchmarks: [{ ...games, generation: 6, opponent: "Frozen G0", mode: 1 }, { ...games, wins: 5, opponent: "Nexto", mode: 1, generation: 4 },
+        { ...games, generation: 6, opponent: "Nexto", mode: 1 }],
+      pairedReference: { ...games, generation: 0, testedAt: 6, mode: 1, private: "private" }, nexto: true, streak: 1,
+      history: [{ ...games, stage: 1, generation: 6, mode: 1, reward: -0.3 }, null],
+      replays: { source: "C:\\private", available: 25, used: 6, accepted: 2, archiveUsed: 4, pro: 2, elite: 2, ssl: 0 } };
+    fs.writeFileSync(path.join(match, "next.json"), JSON.stringify(row));
+    fs.renameSync(path.join(match, "next.json"), path.join(match, "status.json"));
+  };
+  let launches = 0;
+  const command = trainingCommands(folder, read, () => {
+    launches++;
+    assert.ok(fs.existsSync(paused));
+    fs.rmSync(paused);
+    live.add(72);
+    publish("learning");
+  });
+  assert.equal(await command("start"), "running");
+  assert.equal(await command("start"), "running");
+  assert.equal(launches, 1);
+  const m = read().match;
+  assert.equal(m.active, true);
+  assert.equal(m.stageGoal, "Win 3/5 starts");
+  assert.equal(m.approvedGeneration, 0);
+  assert.deepEqual(m.training.skills, { driving: 4 });
+  assert.equal(m.history.length, 1);
+  assert.equal(m.benchmarks.length, 2);
+  assert.equal(m.benchmarks[0].opponent, "Frozen G0");
+  assert.equal(m.pairedReference.generation, 0);
+  assert.equal(m.pairedReference.testedAt, 6);
+  assert.equal(m.streak, 1);
+  assert.equal(m.nexto, true);
+  assert.equal(m.replays.archiveUsed, 4);
+  assert.equal(m.retention.checked, 3);
+  assert.ok(!JSON.stringify(m).includes("private"));
+  live.delete(72);
+  assert.equal(read().watching, false);
+  live.add(72);
+  publish("learning", Date.now() - 180_000);
+  assert.equal(read().watching, false);
+  publish("evaluating");
+  assert.equal(await command("stop"), "stopping");
+  assert.ok(fs.existsSync(paused));
+  assert.ok(!fs.existsSync(path.join(academy, "paused")));
+  assert.ok(read().stopping);
+  await assert.rejects(command("start"));
+  publish("paused");
+  assert.equal(await command("stop"), "stopped");
+  assert.deepEqual(read().academy, initial);
+  for (const file of ["training.paused", "replays.stop"]) assert.ok(fs.existsSync(path.join(folder, file)));
+});
+
 test("legacy replay command cannot clear the pause while Academy owns training", t => {
   const { local, folder } = setup(t);
   const pause = path.join(folder, "training.paused");

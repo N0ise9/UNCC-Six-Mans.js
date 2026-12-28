@@ -8,11 +8,41 @@ From the repository root, run `npm run practice:setup` with 64-bit Python 3.11 a
 
 Run `npm run practice:setup-neural` once to install the neural trainer. The separate Python 3.11 environment contains the simulator and the CUDA 12.8 build of PyTorch. It uses CUDA when available and can train on CPU. Run `npm run test:neural` to check learning, checkpoints and qualification. The car only needs the regular practice environment to drive an approved model.
 
+## Match training after graduation
+
+**Start Norm Practice** runs the offline match trainer when both `academy/enabled` and `match/enabled` exist under the practice data directory and the entire Academy has graduated. Enabling match mode is a one-time opt-in. Use **Match training** on the Study dashboard to follow progress, pause or resume. **Academy** still shows the completed curriculum. The legacy trainer and LAN joiner stay off. The offline match model has no connection to the car in an existing LAN game.
+
+- On startup, Norm validates all 84 level-seven certificates and checks a shared read-only motor export against the source weights. Any mismatch stops the run. The export stays under `match/skills`. The trainer never rewrites Academy files.
+- Each car gets a separate history and motor controller. The selector sees car poses, teammates, opponents, predicted arrival times, ball motion, nearby pads, roles, score, clock and recent changes. It has no drill key or scripted solution. It normally chooses every five control frames and reconsiders sooner after touches or threats. At kickoff the closest teammate goes, with team-relative left breaking ties.
+- Each selected skill combines frozen motor weights with in-play steering, target selection and timing. Offline exercise searches do not run during scrimmages. A selection count measures tactical intent. Execution and the effect on the play must be assessed separately.
+- Twelve CPU workers simulate RocketSim games at 15 control steps per game second. PyTorch updates the selector and value estimate on CUDA when available. One generation means one batch of games and four optimizer steps. G0 is the original match baseline. Match generations start separately from Academy generations.
+- Rewards emphasize goals, concessions and final score. Smaller terms cover territorial progress, races, shot and save estimates, possession sequences, recovery, double commits and boost. Credit follows the actual duration of each decision, within each car and game. A shot or save estimate uses projected ball flight. Goal counts come from the simulator.
+- Anonymous replay windows provide additional inferred tactical examples. A small local cache is supplemented by on-demand reading of the configured replay archives. The first frame supplies the observation and later frames help label the play. Pro, SSL and other elite examples carry weights of 1, 0.95 and 0.65. Unknown ranks use the lower weight. Held-out recordings stay outside learning. Sample counts include repeats and the archive cursor counts entries, including repeated passes. No replay files are copied into the checkpoint or uploaded.
+- `match/training.pt` contains the online policy, optimizer, frozen champion, up to four earlier champions, replay cursor and bounded metrics. A completed generation or evaluation replaces it atomically. **Stop training** finishes the in-flight batch or evaluation. **Start training** restores the checkpoint. If the process fails, inspect `logs/match.log` and resume after fixing the cause.
+
+### What counts as progress
+
+Every 32 updates, a deterministic candidate faces the frozen champion and a rotating scripted opponent in 24 fresh short tests with side swaps. Norm needs two consecutive passes, at least an even win-loss record and goal difference against the champion, at most 1% of control times over 66.7 ms, and a successful rotating Academy spot check. That check uses 18 new starts and a fresh 108-start recheck after any miss, with a 98% threshold. Tests never enter training batches. Benchmark physics disables demolitions to keep respawns from changing the comparison. Training permits them.
+
+| Stage | Mode | Additional requirement |
+| --- | --- | --- |
+| 1. Reading the play | 1v1 | Touch the ball outside kickoff in at least 12 of 24 games |
+| 2. Deciding under pressure | 1v1 | Make a shot or save in at least 8 games |
+| 3. Linking skills | 1v1 | Link touches with a change of skill before an opposing touch in at least 4 games |
+| 4. Competitive play | 1v1 | Win at least 8 games and finish with a positive goal difference |
+| 5. Teamwork | 2v2 | Link touches between teammates in at least 4 games and finish at least even on goals |
+| 6. Rotations | 3v3 | Meet the team requirement and keep two cars within 730 units of the ball together for at most 1% of play |
+| 7. Continuous competition | All three | Change mode every 32 updates and keep evaluating |
+
+Short scrimmages last 12 to 45 seconds. From stage 4, every sixteenth update includes a five-minute game from kickoff with score and clock carried through restarts. The dashboard separates practice from held-out tests.
+
+A new champion also needs a positive goal difference and at least two more wins than losses in both 12 head-to-head tests and 24 fresh confirmation tests. Candidate and incumbent then face 24 identical Nexto starts of 16 seconds each, with no regression in goal difference or wins minus losses. The ordinary four-game Nexto screen is informational. The original G0 weights remain in the checkpoint. Approvals from the shorter screen stay available as sparring opponents until replaced. Approval stays on hold if the verified local Nexto opponent is unavailable. These small tests guide training and cannot establish competitive rank or guarantee improvement over stronger opponents.
+
 ## Norm Academy
 
 Academy mode starts with a randomly initialized driving network and uses its own `academy` folder inside the practice data directory. It never imports weights from the old match policy or replay library. The dashboard's **Training roadmap** lists all 84 skills, their measurements and the current position in the sequence. Ground driving comes first. The other 83 exercises unlock one at a time. These policies are for offline practice. Completing isolated exercises does not establish match performance.
 
-When `academy/enabled` exists, **Start Norm Practice** opens the dashboard and resumes an unfinished lesson. It leaves replay processing, the old trainer, match evaluation and automatic LAN joins paused. **Stop training** lets the current driving generation finish. During later skills it can discard a partial batch and resume the last complete checkpoint. **Start training** resumes the same run. After all skills pass, the launcher opens the dashboard and leaves the trainer idle. Earlier player reports, replays and model files stay on disk.
+When `academy/enabled` exists, **Start Norm Practice** opens the dashboard and resumes an unfinished lesson. It leaves replay processing, the old trainer, match evaluation and automatic LAN joins paused. **Stop training** lets the current driving generation finish. During later skills it can discard a partial batch and resume the last complete checkpoint. **Start training** resumes the same run. After all skills pass, the launcher opens the dashboard and leaves the trainer idle unless match training is enabled. Earlier player reports, replays and model files stay on disk.
 
 ### Practice rewards
 
