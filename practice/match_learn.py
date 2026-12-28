@@ -5,7 +5,8 @@ from torch import nn
 
 from match_execution import AXES, HIDDEN_GAIN, PLAN_GAIN, SIGMA
 from match_plans import PLAN_WIDTH
-from match_policy import INDEX, N, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE, read
+from match_policy import INDEX, N, WIDTH, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE, read
+from match_rotation import SIGNALS
 
 
 class Selector(nn.Sequential):
@@ -19,16 +20,21 @@ class Selector(nn.Sequential):
         # state on the first few updates. Both actor and critic train it.
         self.field = nn.Linear(CONTEXT_WIDTH, HIDDEN, bias=False)
         self.execution = nn.Linear(HIDDEN+N+PLAN_WIDTH, AXES)
+        self.rotation = nn.Linear(SIGNALS, HIDDEN, bias=False)
         with torch.no_grad():
             self[4].weight.mul_(.05)
             self[4].bias.zero_()
             self.field.weight.zero_()
             self.execution.weight.zero_()
             self.execution.bias.zero_()
+            self.rotation.weight.zero_()
 
     def forward(self, x, ids=None, plans=None):
         base = self[0](x[..., :BASE_WIDTH])
-        hidden = self[1](base + CONTEXT_SCALE * self.field(x[..., BASE_WIDTH:]))
+        base = base + CONTEXT_SCALE * self.field(x[..., BASE_WIDTH:WIDTH])
+        if x.shape[-1] > WIDTH:
+            base = base + CONTEXT_SCALE * self.rotation(x[..., WIDTH:])
+        hidden = self[1](base)
         hidden = self[3](self[2](hidden))
         output = self[4](hidden)
         if ids is None:
@@ -45,8 +51,8 @@ def network():
 def restore(model, opt, data):
     """Read the original checkpoint without modifying any stored tensors."""
     weights, optimizer = data["model"], data["optimizer"]
-    if data["format"] in (1, 2):
-        missing = 3 if data["format"] == 1 else 2
+    if data["format"] in (1, 2, 3):
+        missing = {1: 4, 2: 3, 3: 1}[data["format"]]
         expected = model.state_dict()
         if list(weights) != list(expected)[:-missing]:
             raise ValueError("Unexpected legacy model layout")
@@ -71,6 +77,8 @@ def export(state):
         names.append("field.weight")
     if "execution.weight" in state:
         names.extend(("execution.weight", "execution.bias"))
+    if "rotation.weight" in state:
+        names.append("rotation.weight")
     return tuple(state[k].detach().cpu().numpy().copy() for k in names)
 
 

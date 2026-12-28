@@ -52,9 +52,10 @@ class Outcomes:
         self.opening = None
         self.kickoff_flight = False
 
-    def step(self, before, after, keys, tick, counts, original=None):
+    def step(self, before, after, keys, tick, counts, original=None, receive=None):
         """Return rewards in learner order. With original(slot, tick, bonus),
         delayed rewards go directly to the initiating action instead.
+        receive(slot, release_tick) identifies the off-ball decision leading to a verified reception.
         """
         us, them, d = self.side, 1-self.side, self.d
         rewards = [0.] * len(keys)
@@ -165,6 +166,8 @@ class Outcomes:
                             if prev.launched and directed(prev, f.ball):
                                 counts["completedPasses"] += 1
                                 pay(.065, prev.last)
+                                if receive is not None:
+                                    receive(i, prev.last)
                 self.prev = Contact(i, keys[i], tick, a.ball, a.velocity, tick, launched, shot, save)
             if net > 0 and shot:
                 counts["shots"] += 1

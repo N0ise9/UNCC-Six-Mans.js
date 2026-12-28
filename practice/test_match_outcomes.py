@@ -147,6 +147,19 @@ class TouchOutcomes(TestCase):
         self.assertEqual(self.counts, Counter(touches=2, openTouches=2, chains=1,
                                              retained=1, teamPlays=1, completedPasses=1))
 
+    def test_only_a_completed_pass_credits_the_receiver_at_release(self):
+        setups = []
+        def step(before, after, tick):
+            self.out.step(before, after, ("drive", "drive", "drive"), tick, self.counts,
+                          receive=lambda slot, release: setups.append((slot, release)))
+        step(field(-1000, 0), field(-920, 1400, touched=(4,)), 8)
+        self.assertEqual(setups, [])
+        step(field(-140, 1380), field(-100, 850, touched=(2,), close=(2,)), 17)
+        self.assertEqual(setups, [(1, 8)])
+        step(field(0, 850), field(80, 1550, touched=(0,)), 19)
+        step(field(750, 1400), field(770, 600, touched=(2, 1), close=(2,)), 27)
+        self.assertEqual(setups, [(1, 8)])
+
     def test_redirect_scoring_on_contact_also_credits_passer(self):
         self.play(field(5100, 0, x=-1000), field(5100, 0, x=-920, vx=1400, touched=(0,)))
         goal = field(5220, 2250, touched=(4,), scores=(1, 0))

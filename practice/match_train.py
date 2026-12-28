@@ -25,7 +25,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 3
+FORMAT = 4
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -112,10 +112,13 @@ def stage_test(stage, games):
                 f"{stats['wins']} wins in {n} tests, goal difference {margin(stats)}.")
     if stage in (5, 6):
         plays = amount("teamPlays")
-        overlap = 100*stats["doubleCommits"]*STAGES[stage-1][0]/max(1, stats["actions"])
+        if stage == 6 and not stats["rotationSamples"]:
+            return False, "Missing open-play rotation measurements."
+        overlap = 100*stats["doubleCommits"]/max(1, stats["rotationSamples"])
         result = f"Team plays in {plays} of {n} tests, goal difference {margin(stats)}."
         if stage == 6:
-            result += f" Double commits {overlap:.2f}%."
+            detail = " (over limit)" if 1. < overlap < 1.005 else ""
+            result += f" Double commits {overlap:.2f}%{detail}."
         return plays*6 >= n and margin(stats) >= 0 and (stage == 5 or overlap <= 1.), result
     return False, "Continuous competition."
 
@@ -250,17 +253,17 @@ class Training:
         self.opt = torch.optim.AdamW(self.model.parameters(), lr=.00045)
         self.origin = self.champion = frozen(self.model)
         self.recent, self.league = [], []
-        self.pre_execution = None
+        self.pre_execution = self.pre_rotation = None
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] not in (1, 2, FORMAT) or data["report"]["academy"] != academy:
+            if data["format"] not in (1, 2, 3, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
             restore(self.model, self.opt, data)
             if data["format"] == 1:
                 # Reconstruct the original six-parameter G0 for verification
                 # of the earliest checkpoints which predate a stored origin.
-                self.origin = {k:v for k,v in self.origin.items() if k != "field.weight" and not k.startswith("execution.")}
+                self.origin = {k:v for k,v in self.origin.items() if k.split(".")[0].isdecimal()}
             self.champion, self.league = data["champion"], data["league"]
             self.report, self.recent, state = data["report"], data["recent"], data["replays"]
             if "origin" in data:
@@ -276,11 +279,19 @@ class Training:
                 self.report.update(approvedGeneration=0, streak=0, stageProgress=0.,
                                    lastEvaluation="Restored G0 for expanded confirmation tests.")
             self.pre_execution = data.get("pre_execution")
-            if data["format"] < FORMAT:
+            if data["format"] < 3:
                 self.pre_execution = data["model"]
+                self.report["executionBaseline"] = self.report["generation"]
+            self.pre_rotation = data.get("pre_rotation")
+            if data["format"] < FORMAT:
+                # Never mix a proximity-only result with physical challenges.
+                self.pre_rotation = data["model"]
                 self.recent = []
-                self.report.update(executionBaseline=self.report["generation"], streak=0,
-                                   stageProgress=float(self.report["stage"] == len(STAGES)))
+                self.report.pop("training", None)
+                self.report.update(rotationBaseline=self.report["generation"])
+                if self.report["stage"] == 6:
+                    self.report.update(streak=0, stageProgress=0.,
+                                       lastEvaluation="Awaiting the first team challenge check.")
         self.nexto = available(self.home/"sparring"/"nexto")
         self.lessons = ReplayLessons(self.home, state)
         self.report.update(academy=academy, workers=self.workers, nexto=self.nexto,
@@ -293,7 +304,7 @@ class Training:
         save(self.path, dict(format=FORMAT, model=frozen(self.model), optimizer=self.opt.state_dict(),
                              report=self.report, recent=self.recent, replays=self.lessons.state,
                              champion=self.champion, league=self.league, origin=self.origin,
-                             pre_execution=self.pre_execution))
+                             pre_execution=self.pre_execution, pre_rotation=self.pre_rotation))
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen

@@ -915,6 +915,7 @@ footer{margin:20px 3px;max-width:1030px}
           <span id="matchMode" class="tag blue"></span>
         </div>
         <p id="matchGoal"></p>
+        <div id="matchRotationCheck" class="separate" hidden></div>
         <details>
           <summary>How Norm advances</summary>
           <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. At most 1% of motor updates can include a control calculation over 8.33 ms. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
@@ -4632,7 +4633,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      (!number(m.executionBaseline)||row.generation>m.executionBaseline)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);
@@ -4651,6 +4652,49 @@ footer{margin:20px 3px;max-width:1030px}
     axis.append(el('small','G'+fmt(rows[0].generation)+' · '+signed(values[0])),
       el('small','G'+fmt(rows.at(-1).generation)+' · '+signed(values.at(-1))));
     panel.append(el('h3','Goal difference per game'),el('p','Each bar shows one generation in this stage. The middle line is even.'),bars,axis);
+  }
+  function rotationRate(n,total){
+    const value=100*n/total;
+    if(n>0&&value<.01)return '<'+fmt(.01,2)+'%';
+    // Rounding must not make an over-limit result look like a pass.
+    if(value>1&&value<1.005)return '>1%';
+    if(value<1&&value>=.995)return '<1%';
+    return fmt(value,2)+'%';
+  }
+  function matchRotationCheck(m){
+    const panel=list('matchRotationCheck');
+    panel.hidden=true;
+    if(m.stage!==6||m.mode!==3)return;
+    const generation=m.benchmarks?.at(-1)?.generation;
+    const tests=(m.benchmarks??[]).filter(t=>t.generation===generation&&t.mode===3);
+    const frozen=tests.filter(t=>/^Frozen G\d+$/.test(t.opponent));
+    const scripted=tests.filter(t=>['Rush','Balanced','Patient'].includes(t.opponent));
+    // Stage progress uses only the primary 12 + 12 games. Weight each by
+    // open-play duration so a long kickoff cannot skew the result.
+    if(frozen.length!==1||scripted.length!==1)return;
+    const rows=[frozen[0],scripted[0]];
+    if(!rows.every(t=>t.games===12&&t.rotationSamples>0))return;
+    const total=sum(rows,t=>t.rotationSamples),commits=sum(rows,t=>t.doubleCommits);
+    const within=100*commits<=total;
+    const head=el('div',null,'row');
+    head.append(el('b','3v3 double commits · G'+fmt(generation)+' · 24 tests'),
+      el('b',rotationRate(commits,total)+(within?' · Within 1% limit':' · Above 1% limit'),within?'mint':'amber'));
+    panel.append(head,el('small',fmt(commits)+' of '+fmt(total)+' open-play samples showed a shared challenge. '+
+      'Two or more teammates were near the ball in '+rotationRate(sum(rows,t=>t.crowdedTicks),total)+' of samples.'));
+    panel.hidden=false;
+  }
+  function matchRotations(form,r){
+    if(!(r.rotationSamples>0))return;
+    const grid=el('dl',null,'pair');
+    grid.append(desc('Double commits',rotationRate(r.doubleCommits,r.rotationSamples),fmt(r.doubleCommits)+' samples'),
+      desc('Two or more nearby',rotationRate(r.crowdedTicks,r.rotationSamples),fmt(r.crowdedTicks)+' samples'),
+      desc('Extra challengers',fmt(r.extraChallengers),'Counted each sample'));
+    if(number(r.supportDecisions)&&number(r.yields)){
+      grid.append(desc('Support choices',fmt(r.supportDecisions)),desc('Gave way',fmt(r.yields),'Handed off or backed out'));
+    }
+    form.append(el('h3','Team rotations','separate'),
+      el('p',fmt(r.rotationSamples)+' open-play samples from team scrimmages. Proximity means two or more teammates within 730 units of the ball.'),
+      grid,el('p','Norm estimates a double commit when two teammates challenge for the same ball. Only extra challengers take the penalty. Goals and concessions affect the whole team.','sub'));
   }
   function matchForm(m){
     const form=list('matchForm'),r=m.training;
@@ -4683,6 +4727,7 @@ footer{margin:20px 3px;max-width:1030px}
         'Earlier shot counts may include kickoffs.','sub block'));
       if(r.finishingStarts)form.append(el('p',fmt(r.finishingStarts)+' scrimmages began with a cross or cutback. Those games account for '+
         fmt(r.finishingShots)+' of '+fmt(r.shots)+' open-play shots. Benchmarks exclude these starts.','sub'));
+      matchRotations(form,r);
       const o=r.observations;
       if(o?.decisions>0){
         const coverage=el('dl',null,'pair');
@@ -4716,6 +4761,8 @@ footer{margin:20px 3px;max-width:1030px}
           desc('Touches',fmt(row.touches),'Earlier shots may include kickoffs'),
         desc('Saves',fmt(row.saves),num(row.decisionMs,' ms',2)+' per motor update'));
       card.append(line);
+      if(row.rotationSamples>0)card.append(el('p','Open play · Double commits '+rotationRate(row.doubleCommits,row.rotationSamples)+
+        ' · Two or more nearby '+rotationRate(row.crowdedTicks,row.rotationSamples),'sub'));
       const ref=m.pairedReference;
       if(row.opponent==='Nexto'&&ref?.testedAt===row.generation&&ref.mode===row.mode){
         card.append(el('p','Frozen G'+fmt(ref.generation)+' on the same Nexto starts · '+
@@ -4775,6 +4822,7 @@ footer{margin:20px 3px;max-width:1030px}
     list('matchTotals').append(desc('Generation',fmt(m.generation),'Match training','mint'),
       desc('Frozen Norm',fmt(m.approvedGeneration),m.approvedGeneration===0?'Original baseline':'Approved generation','blue'),
       desc('Scrimmages',fmt(m.totals?.games),'All training stages'),desc('Decisions',fmt(m.totals?.decisions),'All training stages'));
+    matchRotationCheck(m);
     matchPractice(m);
     matchForm(m);
     matchTests(m);

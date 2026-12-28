@@ -39,7 +39,7 @@ def axes(f, key):
 
 def draw(weights, hidden, features, index, valid, rng):
     """Keep the pre-squash sample for likelihood ratios. No noise at evaluation."""
-    w, b = weights[7:]
+    w, b = weights[7:9]
     output = (w[:, :HIDDEN] @ (hidden*HIDDEN_GAIN) + w[:, HIDDEN+index]
               + w[:, HIDDEN+N:] @ (features*PLAN_GAIN) + b)
     mean = np.tanh(output)

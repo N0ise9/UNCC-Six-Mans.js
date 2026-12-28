@@ -1022,6 +1022,36 @@ test("match telemetry keeps Nexto practice separate and drops private or inconsi
   assert.equal(read({ training: zero }).training.plannedDecisions, 0);
 });
 
+test("team rotation telemetry keeps proximity and active challenges distinct across rule changes", () => {
+  const games = { games: 12, wins: 5, draws: 5, losses: 2, decisions: 3700 };
+  const training = { ...games, rotationSamples: 5000, crowdedTicks: 400, doubleCommits: 35,
+    extraChallengers: 42, yields: 0, supportDecisions: 2350 };
+  const verdict = "G64 stage 6. Continuing practice. Double commits 0.70%. Against frozen Norm, 5 W, 5 D, 2 L.";
+  const read = overrides => matchSnapshot({ version: 1, phase: "learning", pid: 72, updatedAt: new Date().toISOString(),
+    mode: 3, stage: 6, generation: 65, rotationBaseline: 32, training, lastEvaluation: verdict,
+    benchmarks: [{ ...training, mode: 3, generation: 64, opponent: "Frozen G0" },
+      { ...games, doubleCommits: 380, mode: 3, generation: 32, opponent: "Balanced" }], ...overrides }).metrics;
+  const current = read({ training: { ...training, carIds: ["private"] } });
+  assert.deepEqual(current.training, { ...training, skills: {} });
+  assert.equal(current.benchmarks[0].doubleCommits, 35);
+  assert.equal(current.benchmarks[0].crowdedTicks, 400);
+  assert.equal(current.benchmarks[1].doubleCommits, undefined);
+  assert.equal(current.rotationBaseline, 32);
+  assert.equal(current.lastEvaluation, verdict);
+  const old = read({ training: { ...games, doubleCommits: 380 }, benchmarks: [], rotationBaseline: 67 });
+  assert.equal(old.rotationBaseline, undefined);
+  assert.equal(old.training.doubleCommits, undefined);
+  assert.equal(old.lastEvaluation, verdict.replace(" Double commits 0.70%.", ""));
+  assert.equal(read({ mode: 1 }).training.rotationSamples, undefined);
+  const doubles = { ...training, extraChallengers: 35 };
+  assert.equal(read({ mode: 2, training: doubles }).training.doubleCommits, 35);
+  for (const invalid of [{ rotationSamples: 0 }, { rotationSamples: 4.2 }, { crowdedTicks: 5001 },
+    { doubleCommits: 401 }, { doubleCommits: -1 }, { extraChallengers: 34 }, { extraChallengers: 71 }]) {
+    assert.equal(read({ training: { ...training, ...invalid } }).training.doubleCommits, undefined);
+  }
+  assert.equal(read({ training: { ...training, yields: 2351 } }).training.yields, undefined);
+});
+
 test("completed Academy unlocks match control without changing the Academy or resuming the old trainer", async t => {
   const { folder, academy, read, save, live } = setup(t);
   const match = path.join(folder, "match");

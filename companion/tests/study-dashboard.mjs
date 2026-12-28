@@ -1501,6 +1501,36 @@ async function verify(firstVisit, skills) {
     check(form.textContent.includes("Player tendencies0%"), "Zero player history coverage did not refresh");
     check(byId("matchOptimizer").open && ladder.textContent.includes("Nexto plays at full strength") &&
       !ladder.textContent.includes("333 ms"), "Practice details or full-strength tier failed to refresh");
+    check(!visible("matchRotationCheck") && !form.textContent.includes("Team rotations"), "1v1 invented rotation samples");
+    const rotations = { rotationSamples: 5000, crowdedTicks: 350, doubleCommits: 60, extraChallengers: 69,
+      supportDecisions: 2200, yields: 42 };
+    const rotationTest = { ...scrimmages, ...rotations, generation: 64, mode: 3 };
+    Object.assign(window.matchLesson.training, rotations, { observations: { ...window.matchLesson.training.observations, inputs: 821 } });
+    Object.assign(window.matchLesson, { stage: 6, mode: 3, generation: 65, rotationBaseline: 33,
+      benchmarks: [{ ...rotationTest, opponent: "Frozen G0", generation: 32 },
+        { ...rotationTest, opponent: "Frozen G0" },
+        { ...rotationTest, opponent: "Patient", rotationSamples: 3000, crowdedTicks: 250, doubleCommits: 25, extraChallengers: 25 },
+        { ...rotationTest, opponent: "Confirm G0" }, { ...rotationTest, opponent: "Nexto" }] });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("matchRotationCheck"), "3v3 stage check missing");
+    const rotationCheck = byId("matchRotationCheck");
+    check(rotationCheck.textContent.includes("1.06% · Above 1% limit") && rotationCheck.textContent.includes("7.5%") &&
+      rotationCheck.textContent.includes("G64 · 24 tests"), "Rotation rate mixed generations, averaged percentages or included the wrong opponents");
+    check(form.textContent.includes("Double commits1.2%") && form.textContent.includes("Two or more nearby7%") &&
+      form.textContent.includes("Extra challengers69") && form.textContent.includes("Gave way42") &&
+      form.textContent.includes("Only extra challengers") && form.textContent.includes("821 model inputs") &&
+      byId("matchTests").textContent.includes("Open play · Double commits 1.2%"), "Missing team rotation evidence");
+    layout();
+    Object.assign(window.matchLesson.benchmarks[2], { doubleCommits: 20, extraChallengers: 20 });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => rotationCheck.textContent.includes("1% · Within 1% limit"), "Exactly 1% failed the rotation check");
+    window.matchLesson.benchmarks[2].rotationSamples = 2999;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => rotationCheck.textContent.includes(">1% · Above 1% limit"), "Rounding hid a missed rotation limit");
+    window.matchLesson.benchmarks.push({ ...rotationTest, opponent: "Frozen G0", generation: 65 });
     window.matchLesson.training = { ...scrimmages };
     delete window.matchLesson.ladder;
     delete window.matchLesson.optimizer;
@@ -1509,6 +1539,7 @@ async function verify(firstVisit, skills) {
     await until(() => !form.textContent.includes("Partial braking"), "Legacy match invented braking data");
     check(!form.textContent.includes("120 Hz"), "Legacy match retained a stale control rate");
     check(!form.textContent.includes("What Norm could see"), "Legacy match retained stale observation coverage");
+    check(!visible("matchRotationCheck") && !form.textContent.includes("Team rotations"), "Incomplete tests inherited a stale rotation rate");
     check(!visible("matchPractice") && !form.textContent.includes("Open-play shots"), "Legacy match invented plans or new shot scoring");
     byId("academyView").click();
     check(!visible("matchPanel") && visible("roadmap") && visible("academy") && byId("roadmapProgress").textContent.includes("84 of 84") &&

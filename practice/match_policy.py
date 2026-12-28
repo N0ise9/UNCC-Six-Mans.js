@@ -51,7 +51,7 @@ class Read:
     race: float
 
 
-def read(f, previous=None, opening=None, last=None, *, context=None):
+def read(f, previous=None, opening=None, last=None, *, context=None, assignment=None):
     """Team-relative observations. Rank cars by intercept, not by team slot."""
     me = f.me
     d = me.direction
@@ -68,6 +68,8 @@ def read(f, previous=None, opening=None, last=None, *, context=None):
     mates.sort(key=order)
     rivals.sort(key=order)
     role = sum(order(c) < order(me) for c in mates)
+    if assignment is not None:
+        role = assignment.rank
     if f.kickoff:
         role = kickoff_role(f) if opening is None else opening
     opponent = order(rivals[0])[0] if rivals else 4.
@@ -121,6 +123,21 @@ def read(f, previous=None, opening=None, last=None, *, context=None):
         offer(0., ("kickoff", "positioning", "defense")[min(2, role)])
     elif me.demolished:
         offer(0., "recovery")
+    elif assignment is not None and not front:
+        # In a coordinated team, an emergency has one primary saver and
+        # the remaining cars cover the follow-up. Never add a second shot.
+        if not me.grounded and (z > 55 or abs(me.roll) > .7):
+            offer(2.6, "recovery")
+        else:
+            offer(2.5, "defense" if danger or own_half or role == 2 else "positioning")
+            offer(.8, "pathing")
+            if not danger and not assignment.yielding:
+                if me.boost < 35:
+                    offer(1.4, "small_pads")
+                    if not own_half:
+                        offer(1.1, "boost")
+                if not own_half and role == 1 and assignment.advantage > .15:
+                    offer(1.4, "joint_pass")
     elif danger and (front or y*d < by*d):
         offer(2.5, "low_boost_save" if me.boost < 18 else "save")
         offer(.5, "defense", "corner_clear" if wall else "challenge")
@@ -189,6 +206,8 @@ def read(f, previous=None, opening=None, last=None, *, context=None):
                 offer(.5, "bounce_dribble", "hook_shot")
                 if mates:
                     offer(.9, "pass_play")
+            if assignment is not None and mates and race > .15 and by*d > 1600 and abs(bx) > 1350:
+                offer(1.6, "pass_play")
             if close and 120 < bz < 260:
                 offer(1., "flick", "chip_shoot")
             if close and wall and bz < 160:
@@ -208,7 +227,7 @@ def read(f, previous=None, opening=None, last=None, *, context=None):
         facing = ahead / max(1., gap)
         room = race > .35
         near_ceiling = z > 1790
-        if danger and by*d < -3950 and (z > 220 or abs(y) > 4800):
+        if (assignment is None or front) and danger and by*d < -3950 and (z > 220 or abs(y) > 4800):
             offer(.8, "squishy_save")
         if not danger and front:
             if not me.grounded:
@@ -262,7 +281,7 @@ def read(f, previous=None, opening=None, last=None, *, context=None):
                     offer(-.35, "two_wheel_drift")
         if not danger and not front and speed < 450 and own_half:
             offer(.1, "driving")
-        if not danger and me.boost < 36 and by*d > 2000 and y*d > 1500 and not close:
+        if (assignment is None or front) and not danger and me.boost < 36 and by*d > 2000 and y*d > 1500 and not close:
             if any(big and wait <= 0 and py*d > 0 and hypot(px-x, py-y)<1600
                    for px, py, big, wait in f.pads):
                 offer(.6, "boost_steal")
@@ -275,7 +294,9 @@ def infer(weights, obs):
     """CPU inference equivalent of the trainable two-layer actor and critic."""
     x = weights[0] @ obs.state[:BASE_WIDTH] + weights[1]
     if len(weights) >= 7:
-        x += CONTEXT_SCALE * (weights[6] @ obs.state[BASE_WIDTH:])
+        x += CONTEXT_SCALE * (weights[6] @ obs.state[BASE_WIDTH:WIDTH])
+    if len(weights) >= 10 and len(obs.state) > WIDTH:
+        x += CONTEXT_SCALE * (weights[9] @ obs.state[WIDTH:])
     x = np.tanh(x)
     x = np.tanh(weights[2] @ x + weights[3])
     out = weights[4] @ x + weights[5]

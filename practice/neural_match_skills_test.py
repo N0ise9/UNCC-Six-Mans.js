@@ -119,6 +119,18 @@ class Motors(unittest.TestCase):
         falling = replace(f, me=replace(f.me, pos=(10., -200., 350.), roll=1., grounded=False))
         self.assertAlmostEqual(self.slot.act(falling, "recovery").roll, -.5, places=5)
 
+    def test_yielding_brakes_until_clear_and_never_dodges_at_ball(self):
+        f = frame()
+        f = replace(f, me=replace(f.me, pos=(0., -480., 17.), vel=(0., 1370., 0.)))
+        action = self.slot.act(f, "pathing", target=(1200., -1200., 0.), support=True, yielding=True)
+        for a in (action, self.slot.refine(replace(f, time=1/120))):
+            self.assertLess(a.throttle, 0.)
+            self.assertFalse(a.jump or a.boost)
+            self.assertGreater(abs(a.steer), .5)
+        self.slot.reset()
+        go = self.slot.act(f, "pathing")
+        self.assertGreater(go.throttle, 0.)
+
     def test_execution_axes_change_motor_and_do_not_accumulate(self):
         from match_execution import AXES, AIM, STEER, PACE, TIMING, PITCH, YAW, ROLL
         f = frame()

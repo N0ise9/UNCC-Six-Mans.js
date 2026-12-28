@@ -20,13 +20,26 @@ function counts(row, keys) {
   return Object.fromEntries(keys.filter(k => count(row?.[k])).map(k => [k, row[k]]));
 }
 
-function record(row) {
+function record(row, size) {
   const fields = ["games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touches",
     "shots", "saves", "boostPickups", "decisions", "openTouches", "chains", "teamPlays", "longDecisions",
     "kickoffShots", "retained", "giveaways", "completedPasses", "contestedTouches"];
   const stats = counts(row, fields);
   if (!stats.games || stats.wins + stats.losses + stats.draws !== stats.games) return null;
   if (bounded(row.decisionMs) && row.decisionMs >= 0) stats.decisionMs = row.decisionMs;
+  // Older reports used doubleCommits for proximity alone. A shared team
+  // sample count identifies the new open-play measurement.
+  const { rotationSamples, crowdedTicks, doubleCommits, extraChallengers, yields, supportDecisions } = row;
+  if (mode(size) && size > 1 && count(rotationSamples) && rotationSamples > 0 &&
+      count(crowdedTicks) && crowdedTicks <= rotationSamples &&
+      count(doubleCommits) && doubleCommits <= crowdedTicks &&
+      count(extraChallengers) && extraChallengers >= doubleCommits &&
+      extraChallengers <= (size - 1) * doubleCommits) {
+    Object.assign(stats, { rotationSamples, crowdedTicks, doubleCommits, extraChallengers });
+    if (count(supportDecisions) && supportDecisions <= stats.decisions && count(yields) && yields <= supportDecisions) {
+      Object.assign(stats, { supportDecisions, yields });
+    }
+  }
   return stats;
 }
 
@@ -55,6 +68,8 @@ export function matchSnapshot(row) {
     m.approvedGeneration = row.approvedGeneration;
   if (count(row.executionBaseline) && row.executionBaseline <= m.generation)
     m.executionBaseline = row.executionBaseline;
+  if (count(row.rotationBaseline) && row.rotationBaseline <= m.generation)
+    m.rotationBaseline = row.rotationBaseline;
   if (count(row.stage) && row.stage >= 1 && row.stage <= 7) m.stage = row.stage;
   if (mode(row.mode)) m.mode = row.mode;
   if (typeof row.nexto === "boolean") m.nexto = row.nexto;
@@ -67,7 +82,7 @@ export function matchSnapshot(row) {
       [executionRms, clippedFraction].every(n => bounded(n) && n >= 0 && n <= 1)) {
     m.optimizer = { executionSamples, examples, executionRms, clippedFraction };
   }
-  const metrics = record(row.training);
+  const metrics = record(row.training, m.mode);
   if (metrics) {
     m.training = { ...metrics, skills: counts(row.training.skills, [...skillIds]) };
     const { plansConsidered, plannedDecisions, executionDecisions } = row.training;
@@ -100,13 +115,18 @@ export function matchSnapshot(row) {
   if (skillIds.has(r?.skill) && count(r.checked) && r.checked && count(r.passed) && r.passed <= r.checked)
     m.retention = { skill: r.skill, passed: r.passed, checked: r.checked };
   if (Array.isArray(row.benchmarks)) for (const item of row.benchmarks.slice(-48)) {
-    const stats = record(item);
+    const stats = record(item, item?.mode);
     if (stats && mode(item.mode) && count(item.generation) && item.generation <= m.generation &&
         text(item.opponent)) m.benchmarks.push({ ...stats, generation: item.generation,
           opponent: item.opponent, mode: item.mode });
   }
+  // A resumed trainer can still carry its last verdict under the old rule.
+  const verdict = /^G(\d+) stage 6\./.exec(m.lastEvaluation);
+  if (verdict && !m.benchmarks.some(b => b.generation === Number(verdict[1]) && b.mode === 3 && b.rotationSamples)) {
+    m.lastEvaluation = m.lastEvaluation.replace(/ Double commits \d+(?:\.\d+)?%\./, "");
+  }
   const ref = row.pairedReference;
-  const reference = record(ref);
+  const reference = record(ref, ref?.mode);
   if (reference && mode(ref.mode) && count(ref.testedAt) && count(ref.generation) &&
       ref.generation <= ref.testedAt && m.benchmarks.some(test => test.generation === ref.testedAt &&
         test.opponent === "Nexto" && test.mode === ref.mode && test.games === ref.games)) {

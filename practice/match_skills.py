@@ -443,6 +443,7 @@ class Skills:
             self.history = Context()
         self.base = self.previous = Controls()
         self.tracking = self.second_jump = self.adjustment = None
+        self.support = self.yielding = False
         self.lag = deque(maxlen=3)
         self.kickoff = None
         self.leap = None
@@ -453,7 +454,8 @@ class Skills:
         # the motor applies its task flags. Advance exactly once per 15 Hz step.
         return self.history.observe(frame, self.previous)
 
-    def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None):
+    def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None,
+            support=False, yielding=False):
         if key not in _INDEX:
             raise ValueError(f"Unknown Academy motor {key}")
         if frame.me.demolished:
@@ -472,9 +474,10 @@ class Skills:
             self.kickoff = None
         race = intercepts(frame)
         role = position_role(frame, race)
+        self.support, self.yielding = support, yielding
         objective = key
         if key == "joint_pass":
-            objective = {"last": "support_pass", "second": "receive_pass"}.get(role, key)
+            objective = "receive_pass" if support else {"last": "support_pass", "second": "receive_pass"}.get(role, key)
         for i in OBJECTIVES.get(objective, ()):
             x[i] = 1.
         if self.key != objective:
@@ -491,7 +494,19 @@ class Skills:
     def _correct(self, frame, action):
         if self.leap is not None:
             return action
-        return adjust(frame, action, self.adjustment)
+        action = adjust(frame, action, self.adjustment)
+        if not self.support or not frame.me.grounded or action.jump:
+            return action
+        # A newly displaced challenger may still be travelling directly
+        # through the lane. Release boost and brake until the nose clears.
+        if self.yielding:
+            forward, _, _ = _local(frame.me, *frame.me.vel)
+            ahead, side, _ = _aim(frame.me, frame.ball)
+            pedal = action.throttle
+            if forward > 250. and 0. < ahead < 350.+.55*forward and abs(side) < 430.:
+                pedal = min(pedal, -min(1., forward/1200.))
+            return Controls(pedal, action.steer, handbrake=action.handbrake)
+        return action
 
     def refine(self, frame):
         """Close the control loop without consuming another Academy observation."""
@@ -541,7 +556,7 @@ class Skills:
         throttle = base.throttle
         # Recompute short stops directly with the frozen analog pedal model.
         # Otherwise correct the original request, never the last correction.
-        if key in _STOP and (gap < 550 or 0 < abs(throttle) < 1):
+        if (key in _STOP or self.support) and (gap < 550 or 0 < abs(throttle) < 1):
             throttle, steer = _drive(w, ahead, side, forward, lateral, spin)
             if key != "driving":
                 steer = _clip(.54*steer + .18*a.steer + .55*_heading(turn, spin))
@@ -622,7 +637,7 @@ class Skills:
         steer = _clip(.54*steer + .18*a.steer + .55*self.initial_heading)
         if abs(turn) > .75:
             steer = 1. if turn > 0 else -1.
-        stopping = key in _STOP
+        stopping = key in _STOP or self.support and key not in _PAD
         throttle = pedal if stopping else _clip(.78+.16*a.throttle+.18*pedal)
         if not stopping and nose and gap > 450:
             throttle = 1.
@@ -643,6 +658,6 @@ class Skills:
                 return Controls(1., steer, pitch=1. if lift else 0., jump=True, boost=boost and not lift)
         if key in ("car_control", "powerslide") and not slide and not a.jump and not a.handbrake:
             steer = _calibrate(w, x, steer)
-        jump = (a.jump and not self.kickoff and key not in _STOP | _PAD | _HOLD
+        jump = (a.jump and not self.support and not self.kickoff and key not in _STOP | _PAD | _HOLD
                 and key not in _AIR | _FLIP and (tight or key in ("speed_flip", "wave_dash", "half_flip")))
         return Controls(throttle, steer, a.pitch, a.yaw, a.roll, jump, boost, slide)

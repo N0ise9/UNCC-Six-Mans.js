@@ -16,6 +16,7 @@ from neural_match_training_test import frame
 class Execution(unittest.TestCase):
     def test_legacy_field_optimizer_migration(self):
         m = network()
+        del m.rotation
         del m.execution
         opt = torch.optim.AdamW(m.parameters(), lr=.00045)
         obs = read(frame())
@@ -26,7 +27,7 @@ class Execution(unittest.TestCase):
         optimizer = torch.optim.AdamW(new.parameters())
         restore(new, optimizer, saved)
         self.assertEqual(len(export(saved["model"])), 7)
-        self.assertEqual(len(export(frozen(new))), 9)
+        self.assertEqual(len(export(frozen(new))), 10)
         self.assertTrue(torch.equal(new.field.weight, m.field.weight))
         self.assertTrue(torch.equal(opt.state[m.field.weight]["exp_avg"],
                                     optimizer.state[new.field.weight]["exp_avg"]))
@@ -34,6 +35,38 @@ class Execution(unittest.TestCase):
         self.assertEqual(new.execution.weight.count_nonzero().item(), 0)
         self.assertEqual(new.execution.bias.count_nonzero().item(), 0)
         self.assertEqual(len(saved["optimizer"]["param_groups"][0]["params"]), 7)
+
+    def test_previous_actor_migrates_without_changing_frozen_choices(self):
+        from match_rotation import SIGNALS
+        old = network()
+        del old.rotation
+        optimizer = torch.optim.AdamW(old.parameters())
+        f = frame()
+        obs = read(f)
+        actor, command = old(torch.from_numpy(obs.state), torch.tensor(INDEX["ground"]),
+                             torch.from_numpy(plan(f, obs).features))
+        (actor.sum()+command.sum()).backward()
+        optimizer.step()
+        data = dict(model=frozen(old), optimizer=optimizer.state_dict(), format=3)
+        new = network()
+        opt = torch.optim.AdamW(new.parameters())
+        restore(new, opt, data)
+        self.assertEqual(len(export(data["model"])), 9)
+        self.assertTrue(torch.equal(optimizer.state[old.execution.weight]["exp_avg"],
+                                    opt.state[new.execution.weight]["exp_avg"]))
+        self.assertNotIn(new.rotation.weight, opt.state)
+        self.assertFalse(new.rotation.weight.count_nonzero())
+        row = replace(obs, state=np.concatenate((obs.state, np.ones(SIGNALS, np.float32))))
+        before = decide(export(data["model"]), obs)
+        after = decide(export(frozen(new)), row)
+        self.assertEqual(before[:3], after[:3])
+        np.testing.assert_array_equal(before[-1], after[-1])
+        with torch.no_grad():
+            new.rotation.weight.uniform_(-.1, .1)
+        result = decide(export(frozen(new)), row)
+        self.assertNotEqual(before[2], result[2])
+        self.assertAlmostEqual(result[2], float(new(torch.from_numpy(row.state)).detach()[-1]), places=5)
+        self.assertEqual(before[:3], decide(export(data["model"]), obs)[:3])
 
     def test_worker_actor_matches_trainer_and_sampling_log(self):
         m = network()
@@ -83,7 +116,7 @@ class Execution(unittest.TestCase):
         self.assertEqual(m.execution.weight[PACE].count_nonzero().item(), 0)
         command, _ = draw(export(frozen(m)), hidden, choices.features, i, mask, None)
         self.assertGreater(adjust(f, Controls(), command).steer, 0.)
-        self.assertEqual(float(w[-1][STEER]), 0.)
+        self.assertEqual(float(w[8][STEER]), 0.)
 
     def test_control_bounds_and_protected_buttons(self):
         f = frame()

@@ -10,11 +10,13 @@ from academy_suite import ORDER
 from arena import Controls
 from controller import Controller
 from match_context import measure
-from match_execution import axes, draw
+from match_execution import AIM, LEAD, _PAD, axes, draw
 import match_opponents
 from match_outcomes import EXTRA_COUNTS, Outcomes
 from match_plans import plan
-from match_policy import WIDTH, decide, goal_lane, read
+from match_policy import INDEX, WIDTH, decide, goal_lane, read
+from match_rotation import CONFLICT_COST, SIGNALS, Rotation
+from match_support import support_target
 from neural_kickoff import kickoff_role
 from simulation import Simulation
 
@@ -24,7 +26,8 @@ COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touch
           "shots", "saves", "boostPickups", "decisions", "actions", "chains", "openTouches",
           "teamPlays", "doubleCommits", "driveGoals", "longDecisions",
           "controlTicks", "brakeRequests", "brakeTicks", "plansConsidered", "plannedDecisions",
-          "executionDecisions", "finishingStarts", "finishingShots", *EXTRA_COUNTS)
+          "executionDecisions", "finishingStarts", "finishingShots", "rotationSamples",
+          "crowdedTicks", "extraChallengers", "yields", "supportDecisions", "preparedReceives", *EXTRA_COUNTS)
 
 
 FINISHES = ("cutback", "cross")
@@ -121,6 +124,18 @@ def reset(sim, start):
         sim._observe()
 
 
+def safe_detour(f, pad, assignment):
+    """A supporting boost route must not cut through the first player's lane."""
+    x, y, _ = f.me.pos
+    vx, vy = pad[0]-x, pad[1]-y
+    length2 = max(1., vx*vx+vy*vy)
+    for bx, by, _ in (f.ball, assignment.point):
+        t = max(0., min(1., ((bx-x)*vx+(by-y)*vy)/length2))
+        if hypot(x+t*vx-bx, y+t*vy-by) < 800.:
+            return False
+    return (pad[1]-assignment.point[1])*f.me.direction < -300.
+
+
 class Seat:
     def __init__(self, root, weights, rng):
         from match_skills import Skills
@@ -132,11 +147,18 @@ class Seat:
     def clear(self):
         self.motor.reset(same_game=True)
         self.previous = self.key = self.opening = None
-        self.adjustment = self.destination = None
+        self.adjustment = self.destination = self.assignment = None
         self.left = 0
         self.danger = self.was_kickoff = False
 
-    def drive(self, f, counts, skills):
+    def charge_approach(self):
+        # Geometry at this instant was produced by the PREVIOUS command.
+        # Do not charge an action that is about to redirect the car.
+        if self.rows and self.rows[-1][6]:
+            row = self.rows[-1]
+            row[5] -= CONFLICT_COST * .992**(row[6]-1)
+
+    def drive(self, f, counts, skills, assignment=None):
         if f.me.demolished:
             self.clear()
             return Controls()
@@ -148,10 +170,28 @@ class Seat:
             self.opening = kickoff_role(f)
         danger = goal_lane(f, 1-f.me.team)
         locked = self.motor.leap and 0 <= f.time-self.motor.leap[0] < .28
-        if not locked and (self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
+        last = self.assignment
+        handoff = assignment is not None and (last is None or last.rank != assignment.rank
+                   or last.leader != assignment.leader or assignment.yielding and not last.yielding)
+        if not locked and (handoff or self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
                            or f.touched or (self.previous and dist(f.velocity, self.previous.velocity) > 1250)):
-            obs = read(f, self.key, self.opening, self.previous, context=context)
-            choice = plan(f, obs) if len(self.weights) == 9 else None
+            self.assignment = assignment
+            obs = read(f, self.key, self.opening, self.previous, context=context, assignment=assignment)
+            if len(self.weights) >= 10:
+                signal = np.asarray(assignment.features, np.float32) if assignment else np.zeros(SIGNALS, np.float32)
+                obs = replace(obs, state=np.concatenate((obs.state, signal)))
+                counts["rotationInputs"] += 1
+            choice = plan(f, obs, assignment) if len(self.weights) >= 9 else None
+            supporting = assignment is not None and assignment.rank > 0
+            if supporting:
+                counts["supportDecisions"] += 1
+                if (last and (not last.rank or assignment.yielding and not last.yielding)):
+                    counts["yields"] += 1
+                # Only detour via a pad if the route also clears the play.
+                for key in _PAD:
+                    pad = choice.target(key)
+                    if pad is None or not safe_detour(f, pad, assignment):
+                        obs.bias[INDEX[key]] = -1e4
             if choice is not None:
                 available = obs.bias > -100
                 obs.bias[available] += choice.bias[available]
@@ -163,6 +203,8 @@ class Seat:
             if choice is not None:
                 self.destination = choice.target(self.key)
                 valid = axes(f, self.key)
+                if supporting:
+                    valid[AIM] = valid[LEAD] = 0.
                 self.adjustment, move = draw(self.weights, hidden, choice.features, i, valid, self.rng)
                 counts["executionDecisions"] += int(valid.any())
             if self.rng is not None:
@@ -177,8 +219,15 @@ class Seat:
             skills[self.key] += 1
         self.left -= 1
         self.was_kickoff, self.danger = f.kickoff, danger
-        return self.motor.act(f, self.key, observed=context, adjustment=self.adjustment,
-                              destination=self.destination)
+        off_ball = assignment is not None and assignment.rank > 0 and not locked
+        target = None
+        if off_ball and self.key not in _PAD and self.key not in ("recovery", "avoid_demo"):
+            target = support_target(f, assignment.rank, assignment.leader, assignment.point,
+                                    yielding=assignment.yielding, danger=assignment.danger,
+                                    receiving=assignment.advantage > .15 and self.key in ("positioning", "joint_pass"))
+        return self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
+                              destination=self.destination, support=off_ball,
+                              yielding=off_ball and assignment.yielding)
 
     def credit(self, value):
         if self.rows:
@@ -192,6 +241,7 @@ class MatchTeam:
     def __init__(self, home, weights, rng=None):
         self.home, self.weights, self.rng = home, weights, rng
         self.seats = []
+        self.rotation = Rotation()
         self.counts, self.skills = Counter(), Counter()
 
     def __call__(self, frames, reset):
@@ -201,14 +251,27 @@ class MatchTeam:
             for seat in self.seats:
                 seat.clear()
         commands = []
+        start = perf_counter()
+        assignments = {}
+        if len(frames) > 1:
+            if reset:
+                self.rotation.clear()
+            first = frames[0]
+            assignments, extra = self.rotation.observe(first, goal_lane(first, 1-first.me.team), self.counts)
+            if not reset:
+                for seat, f in zip(self.seats, frames, strict=True):
+                    if f.me.id in extra:
+                        seat.charge_approach()
+                        self.counts["reward"] -= CONFLICT_COST/len(frames)
         for seat, f in zip(self.seats, frames, strict=True):
-            start = perf_counter()
-            commands.append(seat.drive(f, self.counts, self.skills))
+            role = assignments.get(f.me.id) if len(self.weights) >= 10 else None
+            commands.append(seat.drive(f, self.counts, self.skills, role))
             elapsed = perf_counter()-start
             self.counts["actions"] += 1
             self.counts["inference"] += elapsed
             seat.slow = elapsed > 1/CONTROL_HZ
             self.counts["longDecisions"] += int(seat.slow)
+            start = perf_counter()
         return commands
 
     def correct(self, frames, side, commands):
@@ -293,7 +356,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
     picked = Counter()
     sim._arena.set_boost_pickup_callback(_pickup, picked)
     fresh = True
-    contacts = {}
+    contacts, outlets = {}, {}
 
     def original(slot, tick, bonus):
         # Assign delayed touch outcomes directly to the action at impact.
@@ -302,6 +365,16 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
             row, elapsed = contacts[slot, tick]
             row[5] += .992**elapsed * bonus
         counts["reward"] += bonus/size
+
+    def receive(slot, release):
+        # Credit the supporting lane at release only after a teammate's
+        # actual pass reaches this player and leads to a useful touch.
+        if (slot, release) in outlets:
+            if training:
+                row, elapsed = outlets[slot, release]
+                row[5] += .992**elapsed * .04
+            counts["reward"] += .04/size
+            counts["preparedReceives"] += 1
 
     score = [0, 0]
     ticks = seconds*MOTOR_HZ
@@ -317,6 +390,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
             sim.brake_slots = controlled
             outcomes = Outcomes(side)
             contacts.clear()
+            outlets.clear()
         frames = [replace(sim.neural_frame(i, seconds-tick/MOTOR_HZ), scores=tuple(score))
                   for i in range(size*2)]
         ours = frames[side::2]
@@ -335,15 +409,19 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         score[0] += end.scores[0]
         score[1] += end.scores[1]
         bonus = outcomes.step(frames, after, [seat.key for seat in team.seats], tick,
-                              counts, original=original)
+                              counts, original=original, receive=receive)
+        release = size > 1 and any(a.touched for a in after[side::2])
         shared = net*4. + (_potential(end) if not goal else 0.) - _potential(first)
         if tick == ticks-1:
             shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
-        commit = sum(dist(c.me.pos, first.ball)<730 and not c.me.demolished for c in ours) > 1
-        counts["doubleCommits"] += int(commit)
         for i, (seat, f, a) in enumerate(zip(team.seats, ours, after[side::2], strict=True)):
-            delta = shared - .008*commit + bonus[i]
+            delta = shared + bonus[i]
             contacts.pop((i, tick-42), None)
+            outlets.pop((i, tick-42), None)
+            if (release and not a.touched and seat.assignment and seat.assignment.rank
+                    and not seat.assignment.yielding and not f.me.demolished
+                    and seat.key in ("positioning", "joint_pass", "pathing", "defense")):
+                outlets[i, tick] = (seat.rows[-1], seat.rows[-1][6]) if training else None
             if training and a.touched and seat.rows:
                 row = seat.rows[-1]
                 contacts[i, tick] = (row, row[6])
@@ -383,7 +461,8 @@ def summarize(results):
                 reward=round(counts["reward"]/max(1, counts["games"]), 5),
                 skills=dict(skills.most_common()))
     if counts["fieldDecisions"]:
-        stats["observations"] = dict(inputs=WIDTH, decisions=counts["fieldDecisions"],
+        stats["observations"] = dict(inputs=WIDTH+(SIGNALS if counts["rotationInputs"] else 0),
+                                     decisions=counts["fieldDecisions"],
                                      allPads=counts["allPads"], projected=counts["projected"],
                                      playerHistory=counts["playerHistory"],
                                      longestHistorySeconds=round(longest, 3))

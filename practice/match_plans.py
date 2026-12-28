@@ -97,7 +97,7 @@ def _routes(frame, result, anchor, slack):
     return routes
 
 
-def plan(frame, obs):
+def plan(frame, obs, assignment=None):
     """Compare shot, carry, clear, outlet and rotation options without unmasking skills."""
     features = np.zeros(PLAN_WIDTH, np.float32)
     result = Plan(np.zeros(len(ORDER), np.float32), 0, features, {})
@@ -121,8 +121,11 @@ def plan(frame, obs):
               if c.team != me.team and not c.demolished]
     # A supporting car evaluates what its teammate can create. It still uses
     # its own support/cover motor, never an instruction to double-commit.
-    support = obs.role > 0 and bool(mates) and not obs.danger
-    striker = min(mates, key=lambda c: hits[c.id].time) if support else me
+    support = obs.role > 0 and bool(mates) and (assignment is not None or not obs.danger)
+    if assignment is not None:
+        striker = hits[assignment.leader].car
+    else:
+        striker = min(mates, key=lambda c: hits[c.id].time) if support else me
     outlets = [c for c in (me, *mates) if c.id != striker.id]
     hit = hits[striker.id]
     eta, origin = hit.time, hit.point
