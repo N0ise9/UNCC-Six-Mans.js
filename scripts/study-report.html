@@ -4628,6 +4628,8 @@ footer{margin:20px 3px;max-width:1030px}
         desc('Fine control',pc(r.executionDecisions,r.decisions),fmt(r.executionDecisions)+' decisions'));
       choices.append(el('h2','Planning and control'),
         el('p','Across '+fmt(r.decisions)+' recent decisions, how often did Norm weigh possible plays or adjust how he used a skill?'),grid);
+      if(Number.isFinite(r.pressureWins))choices.append(el('p',fmt(r.pressureWins)+
+        ' pressure wins in '+fmt(r.games)+' recent practice games. Norm beat a nearby opponent and advanced the ball for a third of a second without another touch.','sub'));
       if(o){
         const details=el('details'),stats=el('dl',null,'pair');
         details.id='matchOptimizer';
@@ -4659,6 +4661,16 @@ footer{margin:20px 3px;max-width:1030px}
         (d.accepted?'Norm learns from successful plays.':'Waiting for a verified example.')),totals,
         el('h3','Fresh examples by skill','separate'),kinds,
         el('p',fmt(d.buffered)+' of '+fmt(d.capacity)+' memory slots in use. Norm can reuse examples. Check test results to see whether his play improves.','sub'));
+      if(m.rehearsal){
+        const r=m.rehearsal, grid=el('dl',null,'pair');
+        for(const [key,label] of [['attempts','Attempts'],['touches','With a touch'],['pressureWins','Won pressure'],
+            ['shots','With a shot'],['retained','Kept possession'],['saves','With a save']]){
+          grid.append(desc(label,fmt(r[key])));
+        }
+        lessons.append(el('h3','Playing the same situation','separate'),
+          el('p','Since G'+fmt(m.motionBaseline)+', Norm has taken over about a second before a successful Nexto play. Each attempt lasts up to four seconds against a new opponent.'),grid,
+          el('p','Each count shows how many attempts had that outcome. One attempt can have several outcomes. These attempts train Norm and stay out of match results.','sub'));
+      }
     }
     if(!t)return;
     const head=el('div',null,'row');
@@ -4676,13 +4688,14 @@ footer{margin:20px 3px;max-width:1030px}
       aiTable(box,['Mode','Tests','W / D / L','Goals','Shots'],[
         ...modes.map(r=>row(format(r.mode),[r])),row('Total',modes)]);
     }
-    if(t.current)results(tests,t.current,d?'Since collection began':'Recent results');
-    else tests.append(el('p','Waiting for the first four-game check after G'+fmt(d.startedAt)+'.','blue'));
+    const motion=m.motionBaseline>0&&m.motionBaseline>=(d?.startedAt??0);
+    if(t.current)results(tests,t.current,motion?'Since movement update':d?'Since collection began':'Recent results');
+    else tests.append(el('p','Waiting for the first four-game check after G'+fmt(motion?m.motionBaseline:d.startedAt)+'.','blue'));
     if(t.previous){
       const older=t.current?el('details'):tests;
       if(t.current){
         older.id='matchPriorScreens';
-        older.append(el('summary','Before collecting examples'));
+        older.append(el('summary',motion?'Before movement update':'Before collecting examples'));
         tests.append(older);
       }
       results(older,t.previous,'Earlier results');
@@ -4691,7 +4704,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);

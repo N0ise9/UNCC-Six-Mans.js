@@ -65,7 +65,7 @@ class Coach(unittest.TestCase):
         with patch("match_skills.Skills") as skills:
             motor = skills.return_value
             motor.observe.side_effect = lambda scene: Context().observe(scene)
-            motor.leap = None
+            motor.leap = motor.sequence = None
             seat = rollout.Seat(Path(), learn.export(learn.frozen(learn.network())), None)
             for updated in (replace(f, me=replace(f.me, boost=95.)),
                             replace(f, pads=((0., -1370., True, 9.),))):
@@ -81,7 +81,7 @@ class Coach(unittest.TestCase):
         with patch("match_skills.Skills") as skills, patch("match_rollout.Demonstrations") as obs, \
                 patch("match_opponents.opponent", return_value=rollout.Opponent("rush")):
             m = skills.return_value
-            m.leap = None
+            m.leap = m.sequence = None
             m.observe.side_effect = lambda f: Context().observe(f)
             m.act.return_value = m.refine.return_value = Controls(throttle=1.)
             for name, training in (("Nexto", False), ("Nexto delay 6", True), ("rush", True),
@@ -133,6 +133,7 @@ class Coach(unittest.TestCase):
 
     def test_legacy_optimizer_and_route_gradients(self):
         old = learn.network()
+        del old.motion
         del old.routes
         opt = torch.optim.AdamW(old.parameters())
         obs = choices(approach())[0]

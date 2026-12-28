@@ -1,5 +1,6 @@
 """Touch outcome boundaries independent of the policy and RocketSim clock."""
 from collections import Counter
+from dataclasses import replace
 from math import pi
 from unittest import TestCase
 
@@ -25,6 +26,65 @@ class TouchOutcomes(TestCase):
         def record(*args):
             self.credit.append(args)
         return self.out.step(before, after, keys, tick, self.counts, original=record if delay else None)
+
+    def race(self, side=0, approach=1200, rival=-1100, demolished=False, vy=0, **options):
+        d = 1-2*side
+        frames = field(800*d, vy*d, x=1400., **options)
+        for i, y, speed in ((side+4, 570., approach), (1-side, 1610., rival)):
+            car = replace(frames[i].me, pos=(1400., y*d, 17.), vel=(0., speed*d, 0.),
+                          demolished=demolished and i == 1-side)
+            frames[i] = replace(frames[i], me=car)
+        return frames
+
+    def test_pressure_win_requires_five_clean_ticks_and_credits_original_action(self):
+        for side in (0, 1):
+            with self.subTest(side=side):
+                self.out = Outcomes(side)
+                self.credit.clear()
+                d = 1-2*side
+                hit = field(850*d, 1000*d, x=1400., touched=(4+side,))
+                self.assertEqual(self.play(self.race(side), hit, 10), [0., 0., 0.])
+                for t in range(1, 9):
+                    end = field((850+t*65)*d, 980*d, x=1400.)
+                    self.assertEqual(self.play(hit, end, 10+t, delay=True), [0., 0., 0.])
+                    self.assertEqual(self.credit, [] if t < 5 else [(2, 10, .04)])
+                    hit = end
+        self.assertEqual(self.counts["pressureWins"], 2)
+
+    def test_passive_contact_or_uncontested_play_is_not_a_pressure_win(self):
+        for opts in (dict(approach=0), dict(rival=800), dict(demolished=True),
+                     dict(vy=950), dict(kickoff=True)):
+            with self.subTest(opts=opts):
+                self.out = Outcomes(0)
+                hit = field(850, 1000, x=1400., touched=(4,))
+                self.play(self.race(**opts), hit, 3)
+                self.play(hit, field(1190, 1000, x=1400.), 8, delay=True)
+        self.assertFalse(self.credit)
+        self.assertEqual(self.counts["pressureWins"], 0)
+
+    def test_pressure_credit_voided_by_retouch_goal_or_dead_ball(self):
+        for opts in (dict(touched=(4,)), dict(touched=(2,)), dict(touched=(1,)),
+                     dict(touched=(1, 4)), dict(scores=(0, 1)), dict(vy=100), dict(y=960)):
+            with self.subTest(opts=opts):
+                self.out = Outcomes(0)
+                hit = field(850, 1000, x=1400., touched=(4,))
+                self.play(self.race(), hit, 3)
+                self.play(hit, field(**{"y":1190, "vy":1000, "x":1400., **opts}), 8, delay=True)
+        self.assertEqual(self.counts["pressureWins"], 0)
+
+    def test_pressure_and_later_possession_share_one_credit_budget(self):
+        for receiver in (4, 2):
+            with self.subTest(receiver=receiver):
+                self.out = Outcomes(0)
+                self.credit.clear()
+                hit = field(850, 1000, x=1400., touched=(4,))
+                self.play(self.race(), hit, 3)
+                path = field(1190, 1000, x=1400.)
+                self.play(hit, path, 8, delay=True)
+                end = field(1500, 730, x=1400., close=(receiver,), touched=() if receiver == 4 else (2,))
+                self.play(field(1450, 1000, x=1400.), end, 13, delay=True)
+                self.assertEqual(self.credit[0], (2, 3, .04))
+                self.assertAlmostEqual(sum(p for _, _, p in self.credit), .055+(.065 if receiver == 2 else 0.))
 
     def test_kickoff_goal_cannot_be_an_open_shot_or_drive(self):
         hit = field(80, 2700, touched=(0,))

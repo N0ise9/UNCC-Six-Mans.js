@@ -14,9 +14,33 @@ from neural_match_training_test import frame
 
 
 class Execution(unittest.TestCase):
+    def test_motion_migration_preserves_coached_motor_and_optimizer(self):
+        old = network()
+        del old.motion
+        opt = torch.optim.AdamW(old.parameters())
+        f = frame()
+        state = read(f)
+        inputs = (torch.from_numpy(state.state), torch.tensor(INDEX["ground"]),
+                  torch.from_numpy(plan(f, state).features))
+        old(*inputs)[1].sum().backward()
+        opt.step()
+        data = dict(format=6, model=frozen(old), optimizer=opt.state_dict())
+        m = network()
+        fresh = torch.optim.AdamW(m.parameters())
+        restore(m, fresh, data)
+        self.assertEqual(len(export(data["model"])), 12)
+        self.assertEqual(len(export(frozen(m))), 13)
+        self.assertTrue(torch.equal(old(*inputs)[1], m(*inputs)[1]))
+        torch.testing.assert_close(opt.state[old.execution.weight]["exp_avg"],
+                                   fresh.state[m.execution.weight]["exp_avg"])
+        m(*inputs)[1].sum().backward()
+        fresh.step()
+        self.assertGreater(m.motion.weight.count_nonzero(), 0)
+
     def test_lanes_migrate_and_train_from_visible_replay_inputs(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.motion
         del old.routes
         del old.lanes
         optimizer = torch.optim.AdamW(old.parameters())
@@ -50,6 +74,7 @@ class Execution(unittest.TestCase):
 
     def test_legacy_field_optimizer_migration(self):
         m = network()
+        del m.motion
         del m.routes
         del m.lanes
         del m.rotation
@@ -63,7 +88,7 @@ class Execution(unittest.TestCase):
         optimizer = torch.optim.AdamW(new.parameters())
         restore(new, optimizer, saved)
         self.assertEqual(len(export(saved["model"])), 7)
-        self.assertEqual(len(export(frozen(new))), 12)
+        self.assertEqual(len(export(frozen(new))), 13)
         self.assertTrue(torch.equal(new.field.weight, m.field.weight))
         self.assertTrue(torch.equal(opt.state[m.field.weight]["exp_avg"],
                                     optimizer.state[new.field.weight]["exp_avg"]))
@@ -75,6 +100,7 @@ class Execution(unittest.TestCase):
     def test_previous_actor_migrates_without_changing_frozen_choices(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.motion
         del old.routes
         del old.lanes
         del old.rotation
@@ -111,6 +137,7 @@ class Execution(unittest.TestCase):
         with torch.no_grad():
             m.execution.weight.uniform_(-.1, .1)
             m.execution.bias.uniform_(-.1, .1)
+            m.motion.weight.uniform_(-.1, .1)
         f = frame()
         state = read(f)
         options = plan(f, state)
@@ -121,11 +148,11 @@ class Execution(unittest.TestCase):
         _, predicted = m(torch.from_numpy(state.state), torch.tensor(i),
                          torch.from_numpy(options.features))
         mean = predicted.detach().numpy()
-        actual, record = draw(w, hidden, options.features, i, valid, None)
+        actual, record = draw(w, hidden, options.features, i, valid, None, state.state)
         self.assertIsNone(record)
         np.testing.assert_allclose(actual, np.tanh(mean)*valid, atol=1.e-6)
         rng = np.random.default_rng(527)
-        noisy, (sample, mask, lp, _) = draw(w, hidden, options.features, i, valid, rng)
+        noisy, (sample, mask, lp, _) = draw(w, hidden, options.features, i, valid, rng, state.state)
         self.assertNotEqual(noisy, actual)
         self.assertAlmostEqual(lp, -.5*((sample-mean)**2*mask).sum()/SIGMA**2, places=5)
         self.assertFalse(mask[PITCH])
@@ -152,7 +179,7 @@ class Execution(unittest.TestCase):
         self.assertEqual(stats["clippedFraction"], 0.)
         self.assertGreater(m.execution.bias[STEER], 0)
         self.assertEqual(m.execution.weight[PACE].count_nonzero().item(), 0)
-        command, _ = draw(export(frozen(m)), hidden, choices.features, i, mask, None)
+        command, _ = draw(export(frozen(m)), hidden, choices.features, i, mask, None, obs.state)
         self.assertGreater(adjust(f, Controls(), command).steer, 0.)
         self.assertEqual(float(w[8][STEER]), 0.)
 

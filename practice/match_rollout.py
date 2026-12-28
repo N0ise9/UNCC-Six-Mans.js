@@ -10,8 +10,9 @@ from academy_suite import ORDER
 from arena import Controls
 from controller import Controller
 from match_context import measure
-from match_execution import AIM, LEAD, _PAD, axes, draw, approach
+from match_execution import AIM, LEAD, TIMING, _PAD, axes, draw, approach
 import match_attack
+import match_rehearsal
 from match_finishing import FinishWindow
 import match_opponents
 from match_outcomes import EXTRA_COUNTS, Outcomes
@@ -137,6 +138,7 @@ class Seat:
         self.weights, self.rng = weights, rng
         self.lanes = len(weights) >= 11
         self.routing = len(weights) >= 12
+        self.precise = len(weights) >= 13
         self.rows = []
         self.clear()
 
@@ -167,6 +169,10 @@ class Seat:
         danger = goal_lane(f, 1-f.me.team)
         initiative = self.lanes and match_attack.initiative(f)
         locked = self.motor.leap and 0 <= f.time-self.motor.leap[0] < .28
+        if self.precise and self.motor.sequence is not None and self.key is not None:
+            locked = self.motor.sequence.active(f)
+            if not locked:
+                self.left = 0
         last = self.assignment
         handoff = assignment is not None and (last is None or last.rank != assignment.rank
                    or last.leader != assignment.leader or assignment.yielding and not last.yielding)
@@ -203,7 +209,10 @@ class Seat:
                 valid = axes(f, self.key)
                 if supporting:
                     valid[AIM] = valid[LEAD] = 0.
-                self.adjustment, move = draw(self.weights, hidden, choice.features, i, valid, self.rng)
+                if (self.precise and not supporting and f.me.grounded and not f.kickoff
+                        and self.key not in _PAD and not danger and dist(f.me.pos, f.ball) < 2400):
+                    valid[TIMING] = 1.
+                self.adjustment, move = draw(self.weights, hidden, choice.features, i, valid, self.rng, obs.state)
                 counts["executionDecisions"] += int(valid.any())
             if self.rng is not None:
                 row = [obs.state, obs.bias, i, lp, v, 0., 0]
@@ -227,10 +236,13 @@ class Seat:
             target = match_attack.route(f, self.key, self.destination)
             if target is not None and self.adjustment is not None:
                 target = approach(f, target, self.adjustment)
-        return self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
-                              destination=self.destination, support=off_ball,
-                              attack=initiative, routing=self.routing,
-                              yielding=off_ball and assignment.yielding)
+        action = self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
+                                destination=self.destination, support=off_ball,
+                                attack=initiative, routing=self.routing, precise=self.precise,
+                                yielding=off_ball and assignment.yielding)
+        if self.precise and self.motor.sequence is not None:
+            self.left = 0  # Replan on the first unlocked frame, even after an early exit.
+        return action
 
     def credit(self, value):
         if self.rows:
@@ -328,6 +340,9 @@ def _potential(f):
 
 def play(home, weights, opponent, size, side, start, seed, seconds, training):
     """One regulation window. Both policies see the same clock, score and cars."""
+    rehearsal = isinstance(start, match_rehearsal.Situation)
+    if rehearsal and (not training or side != start.side or match_opponents.is_nexto(opponent)):
+        raise ValueError("Invalid rehearsal outside ordinary practice")
     sim = Simulation(seed, size, reference=not training, stable_pickups=not training)
     if not training and not sim.stable_pickups:
         raise RuntimeError("Cannot verify boost pickup order for the matched benchmark")
@@ -382,12 +397,16 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
     # Delayed commands no longer correspond to the decision frame.
     # Never use benchmarks, older policies or scripted teams as teachers.
     observer = Demonstrations(1-side) if training and opponent == "Nexto" else None
+    if observer is not None:
+        observer.capture = match_rehearsal.Capture(1-side)
     score = [0, 0]
     chance = FinishWindow(side) if start in FINISHES else None
     ticks = seconds*MOTOR_HZ
     for tick in range(ticks):
         if fresh:
-            if tick == 0 and start in FINISHES:
+            if rehearsal:
+                start.restore(sim)
+            elif tick == 0 and start in FINISHES:
                 if not training:
                     raise ValueError("Finishing starts are for practice only")
                 finishing_start(sim, side, start)
@@ -402,6 +421,8 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
                   for i in range(size*2)]
         ours = frames[side::2]
         first = ours[0]
+        if observer is not None:
+            observer.capture.observe(sim, frames, tick)
         commands[side::2] = team(ours, fresh)
         commands[1-side::2] = them(frames[1-side::2], fresh)
         picked.clear()
@@ -423,7 +444,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
             chance.step(tick, frames, after, counts)
         release = size > 1 and any(a.touched for a in after[side::2])
         shared = net*4. + (_potential(end) if not goal else 0.) - _potential(first)
-        if tick == ticks-1:
+        if tick == ticks-1 and not rehearsal:
             shared += 1.25*((score[side] > score[1-side]) - (score[side] < score[1-side]))
         for i, (seat, f, a) in enumerate(zip(team.seats, ours, after[side::2], strict=True)):
             delta = shared + bonus[i]
@@ -448,6 +469,8 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
                 delta -= .001
             seat.credit(delta)
             counts["reward"] += delta/size
+        if rehearsal and goal:
+            break
         fresh = goal
     ours, theirs = score[side], score[1-side]
     counts["goalsFor"], counts["goalsAgainst"] = ours, theirs
@@ -457,6 +480,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
                   trajectories=[s.rows for s in team.seats if s.rows])
     if observer is not None:
         result["demonstrations"] = observer.finish()
+        result["situations"] = list(observer.capture.pending)
     return result
 
 

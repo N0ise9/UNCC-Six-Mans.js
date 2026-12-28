@@ -19,6 +19,22 @@ AIM, LEAD, PACE, STEER, TIMING, PITCH, YAW, ROLL, BOOST = range(9)
 AXES = 9
 SIGMA = .24
 HIDDEN_GAIN, PLAN_GAIN = .08, .5
+MOTION = 16
+
+
+def motion(x):
+    """Car-relative motion from pre-action data, shared by NumPy and PyTorch."""
+    c, s = x[..., 6], x[..., 7]
+    dx, dy = x[..., 15]*8200., x[..., 16]*10400.
+    vx, vy = x[..., 3]*2300., x[..., 4]*2300.
+    ux, uy = x[..., 18]*6000.-vx, x[..., 19]*6000.-vy
+    tx, ty = (x[..., 22]-x[..., 0])*4100., (x[..., 23]-x[..., 1])*5200.
+    # Resolve near misses at bumper scale alongside the full-field inputs.
+    side, drift = dy*c-dx*s, uy*c-ux*s
+    return ((c*vx+s*vy)/1800., (c*vy-s*vx)/400., (dx*c+dy*s)/1100., side/450.,
+            (c*ux+s*uy)/2500., drift/1400., x[..., 17]*5., x[..., 20]*4.,
+            (ty*c-tx*s)/500., (tx*c+ty*s)/1500., x[..., 21]*3.-.5, x[..., 24]*5.-.7,
+            (side+.18*drift)/200., (side+.36*drift)/300., x[..., 25]*6., x[..., 10])
 
 
 def axes(f, key):
@@ -37,11 +53,15 @@ def axes(f, key):
     return valid
 
 
-def draw(weights, hidden, features, index, valid, rng):
+def draw(weights, hidden, features, index, valid, rng, state=None):
     """Keep the pre-squash sample for likelihood ratios. No noise at evaluation."""
     w, b = weights[7:9]
     output = (w[:, :HIDDEN] @ (hidden*HIDDEN_GAIN) + w[:, HIDDEN+index]
               + w[:, HIDDEN+N:] @ (features*PLAN_GAIN) + b)
+    if len(weights) >= 13:
+        if state is None:
+            raise ValueError("Missing motion observation")
+        output += weights[12] @ np.asarray(motion(state), np.float32).clip(-1., 1.)
     mean = np.tanh(output)
     if rng is None:
         return tuple(map(float, np.tanh(mean)*valid)), None

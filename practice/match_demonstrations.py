@@ -20,6 +20,7 @@ LIMITS = {"boost": 12, "pressure": 24, "control": 16, "pass": 8, "save": 12, "sh
 class Demonstrations:
     def __init__(self, side):
         self.side = side
+        self.capture = None
         self.selected = {}
         self.counts = Counter()
         self.last_tick = None
@@ -60,6 +61,8 @@ class Demonstrations:
         """One focal action, plus a few earlier decisions on the same play."""
         if (slot, tick) not in self.rows:
             return
+        if self.capture is not None:
+            self.capture.select(slot, tick)
         for back in (0, 4, 9, 16):
             row = self.rows.get((slot, tick-back))
             if not row:

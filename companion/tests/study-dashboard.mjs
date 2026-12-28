@@ -1594,6 +1594,16 @@ async function verify(firstVisit, skills) {
       byId("matchPriorScreens").textContent.includes("Total80 / 2 / 62 – 144") &&
       !screens.textContent.includes("after G70"), "Wrong score, mode or denominator in full-speed trend");
     layout();
+    Object.assign(window.matchLesson, { motionBaseline: 90,
+      rehearsal: { attempts: 33, touches: 18, pressureWins: 5, shots: 2, retained: 3, saves: 0 } });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => observed.textContent.includes("Attempts33"), "Missing rehearsal counts");
+    check(observed.textContent.includes("With a touch18") && observed.textContent.includes("With a shot2") &&
+      screens.textContent.includes("Since movement update"), "Rehearsals confused with evaluation");
+    layout();
+    delete window.matchLesson.rehearsal;
+    delete window.matchLesson.motionBaseline;
     delete window.matchLesson.demonstrations;
     delete window.matchLesson.nextoTrend;
     window.fastRevision++;

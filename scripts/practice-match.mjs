@@ -26,6 +26,7 @@ function record(row, size) {
     "kickoffShots", "retained", "giveaways", "completedPasses", "contestedTouches"];
   const stats = counts(row, fields);
   if (!stats.games || stats.wins + stats.losses + stats.draws !== stats.games) return null;
+  if (count(row.pressureWins) && row.pressureWins <= stats.openTouches) stats.pressureWins = row.pressureWins;
   if (count(row.createdShots) && row.createdShots <= stats.shots) stats.createdShots = row.createdShots;
   if (bounded(row.decisionMs) && row.decisionMs >= 0) stats.decisionMs = row.decisionMs;
   // Older reports used doubleCommits for proximity alone. A shared team
@@ -116,7 +117,7 @@ function nextoTrend(m) {
     }
     return { first: tests[0].generation, last: tests.at(-1).generation, modes };
   }
-  const baseline = m.demonstrations?.startedAt ?? entry;
+  const baseline = Math.max(m.demonstrations?.startedAt ?? entry, m.motionBaseline ?? 0);
   return { current: window(screens.filter(t => t.generation > baseline)),
     previous: window(screens.filter(t => t.generation <= baseline)) };
 }
@@ -137,6 +138,13 @@ export function matchSnapshot(row) {
     m.rotationBaseline = row.rotationBaseline;
   if (count(row.attackBaseline) && row.attackBaseline <= m.generation)
     m.attackBaseline = row.attackBaseline;
+  if (count(row.motionBaseline) && row.motionBaseline <= m.generation) {
+    m.motionBaseline = row.motionBaseline;
+    const keys = ["attempts", "touches", "pressureWins", "shots", "retained", "saves"];
+    const a = counts(row.rehearsal, keys);
+    if (Object.keys(a).length === keys.length && a.touches <= a.attempts &&
+        keys.slice(2).every(key => a[key] <= a.touches)) m.rehearsal = a;
+  }
   if (count(row.stage) && row.stage >= 1 && row.stage <= 7) m.stage = row.stage;
   if (mode(row.mode)) m.mode = row.mode;
   if (typeof row.nexto === "boolean") m.nexto = row.nexto;

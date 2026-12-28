@@ -1026,6 +1026,12 @@ test("Nexto learning reports separate new examples and training use without expo
   const kinds = { pressure: 4, control: 1, shot: 2, pass: 3, boost: 1, save: 0 };
   const lessons = { startedAt: 67, games: 5, accepted: 11, used: 25, buffered: 11,
     capacity: 4096, batch: 6, kinds };
+  const rehearsal = { attempts: 8, touches: 4, pressureWins: 1, shots: 2, retained: 2, saves: 0 };
+  const motion = row => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 92, motionBaseline: 88, rehearsal: row }).metrics;
+  assert.deepEqual(motion({ ...rehearsal, raw: "private" }).rehearsal, rehearsal);
+  assert.equal(motion({ ...rehearsal, shots: 5 }).rehearsal, undefined);
+  assert.equal(motion({ ...rehearsal, touches: 9 }).rehearsal, undefined);
   const read = demonstrations => matchSnapshot({ version: 1, phase: "learning", pid: 72,
     updatedAt: new Date().toISOString(), generation: 92, demonstrations }).metrics.demonstrations;
   assert.deepEqual(read({ ...lessons, kinds: { ...kinds, path: "secret" }, data: "private" }), lessons);

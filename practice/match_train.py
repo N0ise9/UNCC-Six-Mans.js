@@ -4,12 +4,14 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ[_name] = "1"
 
 import argparse
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 import multiprocessing
 from random import Random
 
 import match_opponents
+import match_rehearsal
 from match_rollout import play, summarize, FINISHES, STARTS
 from policy import HOME, save_snapshot
 from run import exclusive
@@ -25,7 +27,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 6
+FORMAT = 7
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -324,11 +326,11 @@ class Training:
         self.origin = self.champion = frozen(self.model)
         self.recent, self.league = [], []
         self.pre_execution = self.pre_rotation = self.pre_attack = None
-        self.pre_coach = self.coach_motor = coach_state = None
+        self.pre_coach = self.coach_motor = coach_state = self.pre_motion = None
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] not in (1, 2, 3, 4, 5, FORMAT) or data["report"]["academy"] != academy:
+            if data["format"] not in (1, 2, 3, 4, 5, 6, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
             restore(self.model, self.opt, data)
             if data["format"] == 1:
@@ -370,12 +372,21 @@ class Training:
                 self.report.pop("training", None)
                 self.report["attackBaseline"] = self.report["generation"]
             self.pre_coach = data.get("pre_coach")
-            if data["format"] < FORMAT:
+            if data["format"] < 6:
                 self.pre_coach = data["model"]
                 self.recent = []
                 self.report.pop("training", None)
             else:
                 coach_state = data["coaching"]
+            self.pre_motion = data.get("pre_motion")
+            if data["format"] < FORMAT:
+                self.pre_motion = data["model"]
+                self.report["motionBaseline"] = self.report["generation"]
+                self.recent.clear()
+                self.report.pop("training", None)
+        self.report.setdefault("motionBaseline", 0)
+        self.report.setdefault("rehearsal", match_rehearsal.empty())
+        self.situations = {mode: deque(maxlen=12) for mode in (1, 2, 3)}
         self.report.setdefault("attackBaseline", 0)
         self.nexto = available(self.home/"sparring"/"nexto")
         self.coach = Coaching(self.report["generation"], coach_state)
@@ -395,7 +406,7 @@ class Training:
                              champion=self.champion, league=self.league, origin=self.origin,
                              pre_execution=self.pre_execution, pre_rotation=self.pre_rotation,
                              pre_attack=self.pre_attack, pre_coach=self.pre_coach,
-                             coaching=self.coach.state()))
+                             pre_motion=self.pre_motion, coaching=self.coach.state()))
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen
@@ -415,12 +426,17 @@ class Training:
         describe(r)
         players = [export(s) for s in self.league+[self.champion, frozen(self.model)]]
         jobs = practice_jobs(self.home, r, players, self.workers, self.nexto)
-        games = batch(executor, jobs)
-        paths = [p for game in games for p in game.pop("trajectories")]
+        extra = match_rehearsal.attempts(self.home, players, r["mode"], r["generation"]+1,
+                                         self.situations[r["mode"]], min(3, self.workers))
+        played = batch(executor, jobs+extra)
+        paths = [p for game in played for p in game.pop("trajectories")]
+        games = played[:len(jobs)]
+        match_rehearsal.record(r["rehearsal"], played[len(jobs):])
         examples = self.lessons.batch(r["generation"]+1)
         for job, game in zip(jobs, games, strict=True):
             if job[2] == "Nexto" and job[8]:
                 self.coach.collect(game.pop("demonstrations"), self.coach_motor)
+                self.situations[job[3]].extend(game.pop("situations"))
         sample = self.coach.sample(r["generation"]+1)
         learned = update(self.model, self.opt, paths, examples, demonstrations=sample)
         r["demonstrations"] = self.coach.metrics()

@@ -5,7 +5,9 @@ from math import dist, hypot
 from match_policy import goal_lane
 
 EXTRA_COUNTS = ("kickoffShots", "contestedTouches", "retained", "giveaways", "completedPasses",
-                "createdShots")
+                "createdShots", "pressureWins")
+
+PRESSURE_BONUS = .04
 
 
 @dataclass(slots=True)
@@ -17,6 +19,7 @@ class Setup:
     linked: bool
     directed: bool
     paid: bool = False
+    pressure_paid: bool = False
 
 
 @dataclass(slots=True)
@@ -34,6 +37,8 @@ class Contact:
     retained: bool = False
     setup: Setup | None = None
     last_point: tuple | None = None
+    pressured: bool = False
+    pressure_paid: bool = False
 
     @property
     def release_point(self):
@@ -43,6 +48,26 @@ class Contact:
 def controlled(frame):
     return (not frame.me.demolished and dist(frame.me.pos, frame.ball) <= 290
             and dist(frame.me.vel, frame.velocity) <= 750)
+
+
+def _racing(car, ball, speed):
+    """Use the car's own approach, not an incoming ball closing the gap."""
+    if car.demolished:
+        return False
+    dx, dy, dz = (b-p for b, p in zip(ball, car.pos))
+    vx, vy, vz = car.vel
+    return dx*vx+dy*vy+dz*vz > speed*hypot(dx, dy, dz)
+
+
+def _pressured(before, us, slot):
+    f = before[2*slot+us]
+    if not _racing(f.me, f.ball, 250.):
+        return False
+    for rival in before[1-us::2]:
+        gap = dist(rival.me.pos, f.ball)
+        if not rival.me.demolished and (gap < 350 or gap < 1350 and _racing(rival.me, f.ball, 250.)):
+            return True
+    return False
 
 
 def directed(prev, point):
@@ -134,7 +159,7 @@ class Outcomes:
             setup.paid = True
             if not setup.retained:
                 counts["retained"] += 1
-                pay(setup.slot, setup.release, .055)
+                pay(setup.slot, setup.release, .055-(PRESSURE_BONUS if setup.pressure_paid else 0.))
             if setup.linked:
                 counts["chains"] += 1
                 pay(hit.slot, hit.tick, .045)
@@ -209,6 +234,11 @@ class Outcomes:
                 prev.last, prev.last_point, prev.velocity = tick, a.ball, a.velocity
             else:
                 self.prev = Contact(i, keys[i], tick, a.ball, a.velocity, tick, launched, shot, save)
+                # Only an active challenge that added forward momentum can
+                # earn early credit. Shots and saves have their own checks.
+                if (launched and not (shot or save or net) and d*(a.velocity[1]-f.velocity[1]) >= 180
+                        and d*a.velocity[1] > 0 and not on_target(f, them)):
+                    self.prev.pressured = _pressured(before, us, i)
                 if repeat and prev.setup and prev.setup.paid and not prev.resolved and tick-prev.tick <= 2:
                     # A receiver may take a settling touch before the strike.
                     self.prev.setup = prev.setup
@@ -221,7 +251,7 @@ class Outcomes:
                     elif 3 <= tick-prev.last <= 42 and dist(prev.release_point, f.ball) >= 350:
                         self.prev.setup = Setup(prev.slot, prev.last, prev.retained,
                                                 i != prev.slot or prev.key != keys[i],
-                                                directed(prev, f.ball))
+                                                directed(prev, f.ball), pressure_paid=prev.pressure_paid)
                     # A receiver has to control the ball or produce an
                     # observed shot/save. A hard loose touch proves neither.
                     if controlled(after[us+2*i]):
@@ -237,6 +267,16 @@ class Outcomes:
             self.prev = None
             return rewards
 
+        # Five clear intervals must follow the impact. Another car touching,
+        # a repeated dribble contact or a goal invalidates this window.
+        if (prev and self.prev is prev and prev.pressured and prev.tick == prev.last
+                and tick-prev.tick == 5 and not prev.pressure_paid
+                and not after[2*prev.slot+us].me.demolished
+                and d*(a.ball[1]-prev.point[1]) > 250 and d*a.velocity[1] > 500):
+            prev.pressure_paid = True
+            counts["pressureWins"] += 1
+            pay(prev.slot, prev.tick, PRESSURE_BONUS)
+
         # A sustained carry requires matched speed, proximity and real
         # attacking progress, even if RocketSim keeps reporting touches.
         if (prev and self.prev is prev and prev.launched and not prev.retained
@@ -244,5 +284,7 @@ class Outcomes:
                 and controlled(after[2*prev.slot+us])):
             prev.retained = True
             counts["retained"] += 1
-            pay(prev.slot, prev.tick, .055)
+            # A pressure win is an advance on possession credit. A later
+            # carry or controlled reception only pays the remaining amount.
+            pay(prev.slot, prev.tick, .055-(PRESSURE_BONUS if prev.pressure_paid else 0.))
         return rewards
