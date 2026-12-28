@@ -13,6 +13,7 @@ from match_context import measure
 from match_execution import AIM, LEAD, TIMING, _PAD, axes, draw, approach
 import match_attack
 import match_rehearsal
+import match_touch
 from match_finishing import FinishWindow
 import match_opponents
 from match_outcomes import EXTRA_COUNTS, Outcomes
@@ -34,7 +35,8 @@ COUNTS = ("games", "wins", "draws", "losses", "goalsFor", "goalsAgainst", "touch
           "controlTicks", "brakeRequests", "brakeTicks", "plansConsidered", "plannedDecisions",
           "executionDecisions", "finishingStarts", "finishingTouches", "finishingShots",
           "finishingGoals", "rotationSamples",
-          "crowdedTicks", "extraChallengers", "yields", "supportDecisions", "preparedReceives", *EXTRA_COUNTS)
+          "crowdedTicks", "extraChallengers", "yields", "supportDecisions", "preparedReceives",
+          *match_touch.COUNTS, *EXTRA_COUNTS)
 
 
 FINISHES = ("cutback", "cross")
@@ -139,11 +141,13 @@ class Seat:
         self.lanes = len(weights) >= 11
         self.routing = len(weights) >= 12
         self.precise = len(weights) >= 13
+        self.preview = len(weights) >= 14
         self.rows = []
         self.clear()
 
     def clear(self):
         self.motor.reset(same_game=True)
+        self.proposal = None
         self.previous = self.key = self.opening = None
         self.adjustment = self.destination = self.assignment = None
         self.left = 0
@@ -157,6 +161,7 @@ class Seat:
             row[5] -= CONFLICT_COST * .992**(row[6]-1)
 
     def drive(self, f, counts, skills, assignment=None):
+        self.proposal = None
         if f.me.demolished:
             self.clear()
             return Controls()
@@ -230,7 +235,7 @@ class Seat:
         target = None
         if off_ball and self.key not in _PAD and self.key not in ("recovery", "avoid_demo"):
             target = support_target(f, assignment.rank, assignment.leader, assignment.point,
-                                    yielding=assignment.yielding, danger=assignment.danger,
+                                    yielding=assignment.yielding, danger=assignment.danger, outlet=self.preview,
                                     receiving=assignment.advantage > .15 and self.key in ("positioning", "joint_pass"))
         elif initiative and not off_ball and not locked and not danger:
             target = match_attack.route(f, self.key, self.destination)
@@ -238,8 +243,15 @@ class Seat:
                 target = approach(f, target, self.adjustment)
         action = self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
                                 destination=self.destination, support=off_ball,
-                                attack=initiative, routing=self.routing, precise=self.precise,
+                                attack=initiative, routing=self.routing, precise=self.precise, possession=self.preview,
                                 yielding=off_ball and assignment.yielding)
+        if (self.preview and not off_ball and not danger and not locked and
+                self.motor.sequence is None and self.motor.leap is None):
+            self.proposal = match_touch.choose(f, self.key, action, self.destination,
+                                               self.adjustment, self.weights[13], counts)
+            if self.proposal is not None:
+                action = self.proposal.command
+                self.motor.preview = self.motor.previous = action
         if self.precise and self.motor.sequence is not None:
             self.left = 0  # Replan on the first unlocked frame, even after an early exit.
         return action
@@ -401,6 +413,7 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         observer.capture = match_rehearsal.Capture(1-side)
     score = [0, 0]
     chance = FinishWindow(side) if start in FINISHES else None
+    feedback = match_touch.Feedback(counts) if len(weights) >= 14 else None
     ticks = seconds*MOTOR_HZ
     for tick in range(ticks):
         if fresh:
@@ -439,9 +452,11 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
         score[0] += end.scores[0]
         score[1] += end.scores[1]
         bonus = outcomes.step(frames, after, [seat.key for seat in team.seats], tick,
-                              counts, original=original, receive=receive)
+                              counts, original=original, receive=receive, feedback=feedback, seats=team.seats)
         if chance and not chance.closed:
             chance.step(tick, frames, after, counts)
+        if feedback is not None:
+            feedback.expire(tick, goal)
         release = size > 1 and any(a.touched for a in after[side::2])
         shared = net*4. + (_potential(end) if not goal else 0.) - _potential(first)
         if tick == ticks-1 and not rehearsal:
@@ -481,6 +496,8 @@ def play(home, weights, opponent, size, side, start, seed, seconds, training):
     if observer is not None:
         result["demonstrations"] = observer.finish()
         result["situations"] = list(observer.capture.pending)
+    if feedback is not None and training:
+        result["contactRows"] = feedback.rows
     return result
 
 

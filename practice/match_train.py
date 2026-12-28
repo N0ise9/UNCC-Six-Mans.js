@@ -27,7 +27,7 @@ STAGES = (
     (0, 45, "Continuous competition", "Rotate 1v1, 2v2 and 3v3. Keep testing against frozen opponents and Nexto."),
 )
 EVERY = 32
-FORMAT = 7
+FORMAT = 8
 SCRIPT = ("balanced", "patient", "rush")
 
 
@@ -327,10 +327,11 @@ class Training:
         self.recent, self.league = [], []
         self.pre_execution = self.pre_rotation = self.pre_attack = None
         self.pre_coach = self.coach_motor = coach_state = self.pre_motion = None
+        self.pre_touch = None
         state = None
         if self.path.is_file():
             data = torch.load(self.path, map_location="cpu", weights_only=True)
-            if data["format"] not in (1, 2, 3, 4, 5, 6, FORMAT) or data["report"]["academy"] != academy:
+            if data["format"] not in (1, 2, 3, 4, 5, 6, 7, FORMAT) or data["report"]["academy"] != academy:
                 raise ValueError("Match checkpoint and Academy do not match")
             restore(self.model, self.opt, data)
             if data["format"] == 1:
@@ -379,11 +380,18 @@ class Training:
             else:
                 coach_state = data["coaching"]
             self.pre_motion = data.get("pre_motion")
-            if data["format"] < FORMAT:
+            if data["format"] < 7:
                 self.pre_motion = data["model"]
                 self.report["motionBaseline"] = self.report["generation"]
                 self.recent.clear()
                 self.report.pop("training", None)
+            self.pre_touch = data.get("pre_touch")
+            if data["format"] < FORMAT:
+                self.pre_touch = data["model"]
+                self.report["touchBaseline"] = self.report["generation"]
+                self.recent.clear()
+                self.report.pop("training", None)
+        self.report.setdefault("touchBaseline", 0)
         self.report.setdefault("motionBaseline", 0)
         self.report.setdefault("rehearsal", match_rehearsal.empty())
         self.situations = {mode: deque(maxlen=12) for mode in (1, 2, 3)}
@@ -406,7 +414,7 @@ class Training:
                              champion=self.champion, league=self.league, origin=self.origin,
                              pre_execution=self.pre_execution, pre_rotation=self.pre_rotation,
                              pre_attack=self.pre_attack, pre_coach=self.pre_coach,
-                             pre_motion=self.pre_motion, coaching=self.coach.state()))
+                             pre_motion=self.pre_motion, pre_touch=self.pre_touch, coaching=self.coach.state()))
 
     def check(self, executor, baseline=False):
         from match_learn import export, frozen
@@ -430,6 +438,7 @@ class Training:
                                          self.situations[r["mode"]], min(3, self.workers))
         played = batch(executor, jobs+extra)
         paths = [p for game in played for p in game.pop("trajectories")]
+        contacts = [row for game in played for row in game.pop("contactRows", ())]
         games = played[:len(jobs)]
         match_rehearsal.record(r["rehearsal"], played[len(jobs):])
         examples = self.lessons.batch(r["generation"]+1)
@@ -438,7 +447,8 @@ class Training:
                 self.coach.collect(game.pop("demonstrations"), self.coach_motor)
                 self.situations[job[3]].extend(game.pop("situations"))
         sample = self.coach.sample(r["generation"]+1)
-        learned = update(self.model, self.opt, paths, examples, demonstrations=sample)
+        learned = update(self.model, self.opt, paths, examples, demonstrations=sample, contacts=contacts)
+        r["totals"]["contactExamples"] = r["totals"].get("contactExamples", 0)+len(contacts)
         r["demonstrations"] = self.coach.metrics()
         if learned["replayUsed"] != len(examples):
             raise ValueError("Inconsistent replay lesson count")

@@ -454,6 +454,8 @@ class Skills:
         self.lag = deque(maxlen=3)
         self.kickoff = None
         self.sequence = None
+        self.preview = None
+        self.possession = False
         self.precise = False
         self.leap = None
         self.diagonal = 0.
@@ -465,7 +467,9 @@ class Skills:
         return self.history.observe(frame, self.previous)
 
     def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None,
-            support=False, yielding=False, attack=False, routing=False, precise=False):
+            support=False, yielding=False, attack=False, routing=False, precise=False, possession=False):
+        self.preview = None
+        self.possession = possession
         if key not in _INDEX:
             raise ValueError(f"Unknown Academy motor {key}")
         if frame.me.demolished:
@@ -530,6 +534,13 @@ class Skills:
         """Close the control loop without consuming another Academy observation."""
         if frame.me.demolished:
             self.reset(same_game=True)
+            return self.previous
+        if self.preview is not None:
+            # The preview describes at most this motor interval. Release
+            # thrust at the actual contact, even between observations.
+            if frame.touched or not frame.me.grounded:
+                self.preview = Controls()
+            self.previous = self.preview
             return self.previous
         if self.sequence is not None:
             if self.sequence.active(frame):
@@ -694,7 +705,7 @@ class Skills:
             lift = key in _AIR and dz > 200 and (dz < 510 or me.boost > 5) and hit.time < 1.15+.22*timing
             flip = (key in _FLIP and 130 < gap < 225+max(0., forward)*.13+110*timing and dz < 175
                     and abs(side) < 57 and abs(spin) < 1.7)
-            if self.attack and key in STRIKE:
+            if (self.attack or self.possession) and key in STRIKE:
                 # When there is room, stay on the wheels through the first
                 # touch. Preserve the dodge for the rebound or next defender.
                 # A deliberate flip shot can still commit to the strike.

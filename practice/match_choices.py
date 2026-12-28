@@ -1,6 +1,7 @@
 """One decision space for scrimmages, recorded matches and sparring examples."""
 from collections import Counter
 from dataclasses import replace
+from math import dist
 
 import numpy as np
 
@@ -12,8 +13,39 @@ from match_rotation import SIGNALS, Rotation
 from match_routes import options, safe_detour
 
 
+def _attacking_options(f, obs, decision):
+    """Keep a viable second touch or outlet when the direct shot is covered."""
+    me = f.me
+    if (obs.role or obs.danger or f.kickoff or me.demolished or not me.grounded
+            or me.pos[2] > 55 or f.ball[1]*me.direction < 2800 or obs.race <= .35
+            or dist(me.pos, f.ball) >= 1900 or f.ball[2] >= 330 or obs.point[2] > 235):
+        return
+    # Each six-value lane includes quality, interception margin, follow-up,
+    # direction and travel time. Positive margins mean room to play.
+    shot, carry, _, outlet = decision.features[:24].reshape(4, 6)
+    if (shot[5] and shot[1] > 0) or decision.features[28]*3. > 1.45:
+        return
+
+    def offer(key, base, quality):
+        i = INDEX[key]
+        if obs.bias[i] < -100 and decision.target(key) is not None:
+            obs.bias[i] = base
+            # The planner already scored the lane, but only applied a bias
+            # to skills that were available before it evaluated the field.
+            decision.bias[i] = .7*max(-1., min(1., quality))
+
+    room = decision.features[26]
+    if carry[1] > 0:
+        score = carry[0]+.25*room
+        offer("control", 1.8, score)
+        offer("catch" if f.velocity[2] < -200 else "ground_dribble", 1.8, score)
+        offer("bounce_dribble", .5, score)
+    if outlet[1] > 0 and outlet[4] > -.15:
+        offer("pass_play", .9, outlet[0]+.12*room)
+
+
 def choices(frame, *, context=None, previous=None, opening=None, last=None,
-            assignment=None, layout=12):
+            assignment=None, layout=14):
     obs = read(frame, previous, opening, last, context=context, assignment=assignment)
     parts = [obs.state]
     if layout >= 10:
@@ -24,6 +56,8 @@ def choices(frame, *, context=None, previous=None, opening=None, last=None,
     if layout >= 11:
         if match_attack.initiative(frame):
             interval = match_attack.prepare(frame, obs, decision)
+        if layout >= 14:
+            _attacking_options(frame, obs, decision)
         parts.append(decision.features)
     if layout >= 12:
         parts.append(options(frame, obs, decision, assignment))

@@ -16,6 +16,7 @@ from neural_match_training_test import frame
 class Execution(unittest.TestCase):
     def test_motion_migration_preserves_coached_motor_and_optimizer(self):
         old = network()
+        del old.touch
         del old.motion
         opt = torch.optim.AdamW(old.parameters())
         f = frame()
@@ -29,7 +30,7 @@ class Execution(unittest.TestCase):
         fresh = torch.optim.AdamW(m.parameters())
         restore(m, fresh, data)
         self.assertEqual(len(export(data["model"])), 12)
-        self.assertEqual(len(export(frozen(m))), 13)
+        self.assertEqual(len(export(frozen(m))), 14)
         self.assertTrue(torch.equal(old(*inputs)[1], m(*inputs)[1]))
         torch.testing.assert_close(opt.state[old.execution.weight]["exp_avg"],
                                    fresh.state[m.execution.weight]["exp_avg"])
@@ -40,6 +41,7 @@ class Execution(unittest.TestCase):
     def test_lanes_migrate_and_train_from_visible_replay_inputs(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.touch
         del old.motion
         del old.routes
         del old.lanes
@@ -74,6 +76,7 @@ class Execution(unittest.TestCase):
 
     def test_legacy_field_optimizer_migration(self):
         m = network()
+        del m.touch
         del m.motion
         del m.routes
         del m.lanes
@@ -88,7 +91,7 @@ class Execution(unittest.TestCase):
         optimizer = torch.optim.AdamW(new.parameters())
         restore(new, optimizer, saved)
         self.assertEqual(len(export(saved["model"])), 7)
-        self.assertEqual(len(export(frozen(new))), 13)
+        self.assertEqual(len(export(frozen(new))), 14)
         self.assertTrue(torch.equal(new.field.weight, m.field.weight))
         self.assertTrue(torch.equal(opt.state[m.field.weight]["exp_avg"],
                                     optimizer.state[new.field.weight]["exp_avg"]))
@@ -100,6 +103,7 @@ class Execution(unittest.TestCase):
     def test_previous_actor_migrates_without_changing_frozen_choices(self):
         from match_rotation import SIGNALS
         old = network()
+        del old.touch
         del old.motion
         del old.routes
         del old.lanes

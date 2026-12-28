@@ -1064,6 +1064,10 @@ test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstra
   assert.deepEqual(split.current.modes.map(r => r.mode), [1, 3]);
   assert.equal(split.previous.first, 352);
   assert.equal(split.previous.last, 352);
+  const updated = read(rounds, { stageUpdates: 129, demonstrations, motionBaseline: 368, touchBaseline: 384 });
+  assert.equal(updated.previous.last, 384);
+  assert.equal(updated.current.first, 416);
+  assert.equal(read(rounds, { motionBaseline: 416, touchBaseline: 384 }).current, undefined);
   assert.equal(read([row], { demonstrations: { ...demonstrations, startedAt: 416 } }).current, undefined);
   for (const change of [{ stage: 6 }, { stageUpdates: 33 }, { stageUpdates: 450 }, { stageUpdates: undefined }])
     assert.equal(read([row], change), undefined);
@@ -1071,6 +1075,28 @@ test("Stage 7 Nexto screens use distinct four-game rounds and separate demonstra
     { shots: undefined }, { kickoffShots: undefined }, { goalsAgainst: 2 }, { goalsFor: -1 },
     { games: 8, losses: 7 }, { games: 24, draws: 21 }]) assert.equal(read([{ ...row, ...change }]), undefined);
   assert.equal(read([row, { ...row, mode: 1 }]), undefined);
+});
+
+test("first touches separate simulated trials, evaluated contacts and all open-play outcomes", () => {
+  const training = { games: 2, wins: 1, draws: 0, losses: 1, openTouches: 17, giveaways: 3,
+    touchTrials: 120, touchPlans: 16, touchPredictions: 5, touchShots: 2, touchKeeps: 3,
+    followUps: 6, delayedGiveaways: 1 };
+  const read = (change, overrides) => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 92, motionBaseline: 70, touchBaseline: 86,
+    totals: { contactExamples: 123, raw: "private" }, training: { ...training, ...change }, ...overrides }).metrics;
+  const valid = read();
+  assert.deepEqual(valid.training, { ...training, skills: {} });
+  assert.deepEqual(valid.totals, { contactExamples: 123 });
+  assert.equal(valid.touchBaseline, 86);
+  assert.equal(valid.motionBaseline, 70);
+  assert.equal(read({}, { touchBaseline: 93 }).touchBaseline, undefined);
+  assert.deepEqual(read({}, { totals: { contactExamples: -1 } }).totals, {});
+  for (const invalid of [{ touchPlans: 121 }, { touchPredictions: 17 }, { touchKeeps: 4 }, { touchShots: -1 },
+    { touchPlans: 5.5 }, { touchPredictions: undefined }, { touchTrials: 1e9 }])
+    assert.equal(read(invalid).training.touchTrials, undefined);
+  assert.equal(read({ delayedGiveaways: 4 }).training.delayedGiveaways, undefined);
+  assert.equal(read({ followUps: 18 }).training.followUps, undefined);
+  assert.equal(read({ touchShots: 0, touchKeeps: 0, touchPredictions: 0 }).training.touchPredictions, 0);
 });
 
 test("finishing chances require consistent first-touch, shot and goal counts", () => {

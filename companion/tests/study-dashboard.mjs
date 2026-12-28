@@ -1602,6 +1602,26 @@ async function verify(firstVisit, skills) {
     check(observed.textContent.includes("With a touch18") && observed.textContent.includes("With a shot2") &&
       screens.textContent.includes("Since movement update"), "Rehearsals confused with evaluation");
     layout();
+    check(!choices.textContent.includes("First touches"), "Legacy snapshot invented first-touch results");
+    window.matchLesson.touchBaseline = 94;
+    window.matchLesson.history = [91, 94, 95, 96].map(generation => ({ ...scrimmages, stage: 7, generation, mode: 3 }));
+    window.matchLesson.totals.contactExamples = 178;
+    Object.assign(window.matchLesson.training, { plannedDecisions: 100, plansConsidered: 400, executionDecisions: 230,
+      touchTrials: 114, touchPlans: 13, touchPredictions: 8, touchShots: 2, touchKeeps: 4, followUps: 3,
+      delayedGiveaways: 1, giveaways: 3 });
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => choices.textContent.includes("First touches"), "Missing first-touch results");
+    check(["114 virtual approaches", "13 plans", "Real touches evaluated8", "Verified shots2", "Kept control4",
+      "3 controlled follow-ups", "1 of 3 giveaways", "178 touch examples", "including rehearsals"].every(s =>
+        choices.textContent.includes(s)), "Forecasts mixed with real outcomes or cumulative learning");
+    check(observed.textContent.includes("Since G90") && screens.textContent.includes("Since first-touch update") &&
+      screens.textContent.includes("Before first-touch update") && byId("matchTrend").querySelectorAll(".bars i").length === 2,
+      "First-touch baseline lost or changed the rehearsal period");
+    layout();
+    delete window.matchLesson.touchBaseline;
+    delete window.matchLesson.totals.contactExamples;
+    window.matchLesson.training = { ...scrimmages };
     delete window.matchLesson.rehearsal;
     delete window.matchLesson.motionBaseline;
     delete window.matchLesson.demonstrations;
@@ -1609,6 +1629,7 @@ async function verify(firstVisit, skills) {
     window.fastRevision++;
     byId("refresh").click();
     await until(() => !visible("matchLearning"), "Stale Nexto learning metrics survived refresh");
+    check(!choices.textContent.includes("First touches"), "Stale first touches survived refresh");
   }
   async function trainingControls() {
     const start = byId("aiStart"), stop = byId("aiStop"), state = byId("aiTrainingState"), error = byId("aiTrainingError");

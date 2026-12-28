@@ -5,7 +5,7 @@ from math import dist, hypot
 from match_policy import goal_lane
 
 EXTRA_COUNTS = ("kickoffShots", "contestedTouches", "retained", "giveaways", "completedPasses",
-                "createdShots", "pressureWins")
+                "createdShots", "pressureWins", "followUps", "delayedGiveaways")
 
 PRESSURE_BONUS = .04
 
@@ -19,7 +19,18 @@ class Setup:
     linked: bool
     directed: bool
     paid: bool = False
-    pressure_paid: bool = False
+    advance: float = 0.
+    origin: int | None = None
+
+
+@dataclass(slots=True)
+class Recovery:
+    """An opponent touched a loose ball but has not yet secured it."""
+    owner: int
+    release: int
+    receiver: int
+    tick: int
+    settled: int = 0
 
 
 @dataclass(slots=True)
@@ -38,7 +49,8 @@ class Contact:
     setup: Setup | None = None
     last_point: tuple | None = None
     pressured: bool = False
-    pressure_paid: bool = False
+    follow: bool = False
+    advance: float = 0.
 
     @property
     def release_point(self):
@@ -95,8 +107,9 @@ class Outcomes:
         self.prev = None
         self.opening = None
         self.kickoff_flight = False
+        self.recovery = None
 
-    def step(self, before, after, keys, tick, counts, original=None, receive=None):
+    def step(self, before, after, keys, tick, counts, original=None, receive=None, *, feedback=None, seats=None):
         """Return rewards in learner order. With original(slot, tick, bonus),
         delayed rewards go directly to the initiating action instead.
         receive(slot, release_tick) identifies the off-ball decision leading to a verified reception.
@@ -127,6 +140,7 @@ class Outcomes:
             self.kickoff_flight = False
         if kickoff:
             self.prev = None
+            self.recovery = None
             if ours and not theirs:
                 if net > 0 or goal_lane(a, us):
                     counts["kickoffShots"] += 1
@@ -138,7 +152,7 @@ class Outcomes:
         prev = self.prev
         if prev and tick-prev.last >= 90:
             self.prev = prev = None
-        if not (ours or prev):
+        if not (ours or prev or self.recovery):
             return rewards
 
         def pay(slot, when, value):
@@ -152,17 +166,42 @@ class Outcomes:
             else:
                 original(slot, when, value)
 
+        # A defender's first deflection alone is not proof of a turnover.
+        # Allow the same opponent half a second to settle or take a second
+        # touch on target. Never attribute another player's play to this loss.
+        lost = self.recovery
+        if lost is not None:
+            rival = after[lost.receiver]
+            if (ours or tick-lost.tick > 8 or rival.me.demolished or
+                    any(other is not rival for other in theirs)):
+                self.recovery = None
+            else:
+                lost.settled = lost.settled+1 if controlled(rival) else 0
+                counter = rival.touched and on_target(a, them) and not on_target(f, them)
+                if net <= 0 and (counter or lost.settled >= 3):
+                    self.recovery = None
+                    counts["giveaways"] += 1
+                    counts["delayedGiveaways"] += 1
+                    pay(lost.owner, lost.release, -.12 if counter else -.06)
+                if net:
+                    self.recovery = None
+        if not (ours or prev):
+            return rewards
+
         def link(hit):
             setup = hit.setup
             if not setup or setup.paid or tick-setup.release > 42:
                 return
             setup.paid = True
+            if feedback is not None and setup.directed and setup.origin is not None:
+                feedback.confirm(setup.origin)
             if not setup.retained:
                 counts["retained"] += 1
-                pay(setup.slot, setup.release, .055-(PRESSURE_BONUS if setup.pressure_paid else 0.))
+                pay(setup.slot, setup.release, .055-setup.advance)
             if setup.linked:
                 counts["chains"] += 1
-                pay(hit.slot, hit.tick, .045)
+                if setup.slot != hit.slot:
+                    pay(hit.slot, hit.tick, .045)
             if setup.slot != hit.slot:
                 counts["teamPlays"] += 1
                 if setup.directed:
@@ -174,6 +213,8 @@ class Outcomes:
         def confirm_shot(hit):
             counts["shots"] += 1
             hit.resolved = True
+            if feedback is not None:
+                feedback.confirm(hit.tick, shot=True)
             pay(hit.slot, hit.tick, .24)
             link(hit)
             setup = hit.setup
@@ -216,6 +257,8 @@ class Outcomes:
                 if controlled(theirs[0]) or counter:
                     counts["giveaways"] += 1
                     pay(prev.slot, prev.last, -.18 if counter else -.12)
+                elif not net and not on_target(f, them):
+                    self.recovery = Recovery(prev.slot, prev.last, after.index(theirs[0]), tick)
             self.prev = None
             return rewards
 
@@ -234,6 +277,8 @@ class Outcomes:
                 prev.last, prev.last_point, prev.velocity = tick, a.ball, a.velocity
             else:
                 self.prev = Contact(i, keys[i], tick, a.ball, a.velocity, tick, launched, shot, save)
+                if feedback is not None and launched and not on_target(f, us):
+                    feedback.contact(tick, seats[i].proposal)
                 # Only an active challenge that added forward momentum can
                 # earn early credit. Shots and saves have their own checks.
                 if (launched and not (shot or save or net) and d*(a.velocity[1]-f.velocity[1]) >= 180
@@ -251,11 +296,16 @@ class Outcomes:
                     elif 3 <= tick-prev.last <= 42 and dist(prev.release_point, f.ball) >= 350:
                         self.prev.setup = Setup(prev.slot, prev.last, prev.retained,
                                                 i != prev.slot or prev.key != keys[i],
-                                                directed(prev, f.ball), pressure_paid=prev.pressure_paid)
+                                                directed(prev, f.ball), advance=prev.advance,
+                                                origin=prev.tick)
                     # A receiver has to control the ball or produce an
                     # observed shot/save. A hard loose touch proves neither.
                     if controlled(after[us+2*i]):
                         link(self.prev)
+                        if (prev.slot == i and not net and not (shot or save)
+                                and 3 <= tick-prev.last <= 36
+                                and d*(f.ball[1]-prev.release_point[1]) >= 350):
+                            self.prev.follow = True
             if net > 0 and shot:
                 confirm_shot(self.prev)
         if net:
@@ -267,15 +317,27 @@ class Outcomes:
             self.prev = None
             return rewards
 
+        # A skill switch is not itself a useful second touch. Pay the action
+        # that caught the ball once the player has continued to control it.
+        # This shares a .055 budget with pressure and possession credit.
+        if prev and self.prev is prev and prev.follow:
+            if tick-prev.tick > 6 or not controlled(after[2*prev.slot+us]):
+                prev.follow = False
+            elif tick-prev.tick >= 3 and d*(a.ball[1]-prev.point[1]) >= 120:
+                counts["followUps"] += 1
+                pay(prev.slot, prev.tick, .045-prev.advance)
+                prev.advance, prev.follow = .045, False
+
         # Five clear intervals must follow the impact. Another car touching,
         # a repeated dribble contact or a goal invalidates this window.
         if (prev and self.prev is prev and prev.pressured and prev.tick == prev.last
-                and tick-prev.tick == 5 and not prev.pressure_paid
+                and tick-prev.tick == 5
                 and not after[2*prev.slot+us].me.demolished
                 and d*(a.ball[1]-prev.point[1]) > 250 and d*a.velocity[1] > 500):
-            prev.pressure_paid = True
             counts["pressureWins"] += 1
-            pay(prev.slot, prev.tick, PRESSURE_BONUS)
+            if prev.advance < PRESSURE_BONUS:
+                pay(prev.slot, prev.tick, PRESSURE_BONUS-prev.advance)
+                prev.advance = PRESSURE_BONUS
 
         # A sustained carry requires matched speed, proximity and real
         # attacking progress, even if RocketSim keeps reporting touches.
@@ -283,8 +345,10 @@ class Outcomes:
                 and 6 <= tick-prev.tick <= 42 and d*(a.ball[1]-prev.point[1]) >= 250
                 and controlled(after[2*prev.slot+us])):
             prev.retained = True
+            if feedback is not None:
+                feedback.confirm(prev.tick)
             counts["retained"] += 1
             # A pressure win is an advance on possession credit. A later
             # carry or controlled reception only pays the remaining amount.
-            pay(prev.slot, prev.tick, .055-(PRESSURE_BONUS if prev.pressure_paid else 0.))
+            pay(prev.slot, prev.tick, .055-prev.advance)
         return rewards

@@ -32,7 +32,7 @@ def _corrections(row, motor, f, key, context, assignment, decision, action):
     target = match_attack.route(f, key, dest) if initiative else None
     motor.reset()
     base = motor.act(f, key, target=target, observed=context, destination=dest,
-                     attack=initiative, routing=True, precise=True)
+                     attack=initiative, routing=True, precise=True, possession=True)
     if base.jump or base.handbrake:
         return
     # The residual is bounded by tanh(tanh(logit)). A sharp disagreement

@@ -9,6 +9,7 @@ from match_choices import recorded_choice
 from match_routes import ROUTE_WIDTH
 from match_policy import INDEX, N, WIDTH, BASE_WIDTH, HIDDEN, CONTEXT_WIDTH, CONTEXT_SCALE
 from match_rotation import SIGNALS
+from match_touch import WIDTH as TOUCH_WIDTH
 
 
 class Selector(nn.Sequential):
@@ -28,6 +29,7 @@ class Selector(nn.Sequential):
         self.lanes = nn.Linear(PLAN_WIDTH, HIDDEN, bias=False)
         self.routes = nn.Linear(ROUTE_WIDTH, HIDDEN, bias=False)
         self.motion = nn.Linear(MOTION, AXES, bias=False)
+        self.touch = nn.Linear(TOUCH_WIDTH, 1, bias=False)
         with torch.no_grad():
             self[4].weight.mul_(.05)
             self[4].bias.zero_()
@@ -38,6 +40,7 @@ class Selector(nn.Sequential):
             self.lanes.weight.zero_()
             self.routes.weight.zero_()
             self.motion.weight.zero_()
+            self.touch.weight.zero_()
 
     def forward(self, x, ids=None, plans=None):
         base = self[0](x[..., :BASE_WIDTH])
@@ -67,8 +70,8 @@ def network():
 def restore(model, opt, data):
     """Read the original checkpoint without modifying any stored tensors."""
     weights, optimizer = data["model"], data["optimizer"]
-    if data["format"] in (1, 2, 3, 4, 5, 6):
-        missing = {1: 7, 2: 6, 3: 4, 4: 3, 5: 2, 6: 1}[data["format"]]
+    if data["format"] in (1, 2, 3, 4, 5, 6, 7):
+        missing = {1: 8, 2: 7, 3: 5, 4: 4, 5: 3, 6: 2, 7: 1}[data["format"]]
         expected = model.state_dict()
         if list(weights) != list(expected)[:-missing]:
             raise ValueError("Unexpected legacy model layout")
@@ -101,6 +104,8 @@ def export(state):
         names.append("routes.weight")
     if "motion.weight" in state:
         names.append("motion.weight")
+    if "touch.weight" in state:
+        names.append("touch.weight")
     return tuple(state[k].detach().cpu().numpy().copy() for k in names)
 
 
@@ -154,7 +159,7 @@ def actor_targets(advantages, bias, valid=None):
     return centered/scale, weight
 
 
-def update(model, opt, paths, examples, epochs=4, *, demonstrations=None):
+def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contacts=()):
     from match_coach import demonstration_loss
     device = next(model.parameters()).device
 
@@ -183,6 +188,8 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None):
     demo = None
     if demonstrations is not None and len(demonstrations):
         demo = tensor(demonstrations)
+    if contacts:
+        options, outcomes = map(tensor, zip(*contacts))
     for _ in range(epochs):
         if moves:
             out, means = model(x, ids, plans)
@@ -211,6 +218,12 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None):
             # when the observed opponent's tactics differ from Norm's.
             lesson_loss = demonstration_loss(model, demo)
             loss = loss + .045*(len(demo)/64.)*lesson_loss
+        if contacts:
+            # Train only the small ranking layer on this auxiliary task. PPO
+            # still evaluates the sampled tactic by the actual match result.
+            contact_loss = nn.functional.binary_cross_entropy_with_logits(
+                model.touch(options).squeeze(1), outcomes)
+            loss = loss + .04*contact_loss
         opt.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), .75, error_if_nonfinite=True)
@@ -221,6 +234,8 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None):
                     ((means.detach().square()*valid).sum()/valid.sum().clamp_min(1)).sqrt().item()), 6)
                 if moves else 0., clippedFraction=round(float(
                     (((ratio-1.).abs() > .18).float()*actor_weight).sum().item()), 5),
+                contactExamples=len(contacts),
+                contactLoss=round(contact_loss.item(), 5) if contacts else None,
                 demonstrated=len(demo) if demo is not None else 0,
                 demonstrationLoss=round(lesson_loss.item(), 5) if demo is not None else None)
 

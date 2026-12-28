@@ -117,7 +117,7 @@ function nextoTrend(m) {
     }
     return { first: tests[0].generation, last: tests.at(-1).generation, modes };
   }
-  const baseline = Math.max(m.demonstrations?.startedAt ?? entry, m.motionBaseline ?? 0);
+  const baseline = Math.max(m.demonstrations?.startedAt ?? entry, m.motionBaseline ?? 0, m.touchBaseline ?? 0);
   return { current: window(screens.filter(t => t.generation > baseline)),
     previous: window(screens.filter(t => t.generation <= baseline)) };
 }
@@ -129,7 +129,7 @@ export function matchSnapshot(row) {
     updatedAt: new Date(row.updatedAt).toISOString(), device: text(row.device),
     stageName: text(row.stageName), stageGoal: text(row.stageGoal, 300),
     lastEvaluation: text(row.lastEvaluation, 250), history: [], benchmarks: [],
-    totals: counts(row.totals, ["games", "decisions", "fullGames"]) };
+    totals: counts(row.totals, ["games", "decisions", "fullGames", "contactExamples"]) };
   if (count(row.approvedGeneration) && row.approvedGeneration <= m.generation)
     m.approvedGeneration = row.approvedGeneration;
   if (count(row.executionBaseline) && row.executionBaseline <= m.generation)
@@ -138,6 +138,8 @@ export function matchSnapshot(row) {
     m.rotationBaseline = row.rotationBaseline;
   if (count(row.attackBaseline) && row.attackBaseline <= m.generation)
     m.attackBaseline = row.attackBaseline;
+  if (count(row.touchBaseline) && row.touchBaseline <= m.generation)
+    m.touchBaseline = row.touchBaseline;
   if (count(row.motionBaseline) && row.motionBaseline <= m.generation) {
     m.motionBaseline = row.motionBaseline;
     const keys = ["attempts", "touches", "pressureWins", "shots", "retained", "saves"];
@@ -167,6 +169,14 @@ export function matchSnapshot(row) {
         count(plansConsidered) && plansConsidered >= plannedDecisions && !!plansConsidered === !!plannedDecisions) {
       Object.assign(m.training, { plansConsidered, plannedDecisions, executionDecisions });
     }
+    const { touchTrials, touchPlans, touchPredictions, touchShots, touchKeeps, followUps, delayedGiveaways } = row.training;
+    if ([touchTrials, touchPlans, touchPredictions, touchShots, touchKeeps].every(n => count(n) && bounded(n)) &&
+        touchShots + touchKeeps <= touchPredictions && touchPredictions <= touchPlans && touchPlans <= touchTrials) {
+      Object.assign(m.training, { touchTrials, touchPlans, touchPredictions, touchShots, touchKeeps });
+    }
+    // These outcomes cover open play, including touches without a forecast.
+    if (count(followUps) && followUps <= (metrics.openTouches ?? metrics.touches)) m.training.followUps = followUps;
+    if (count(delayedGiveaways) && delayedGiveaways <= metrics.giveaways) m.training.delayedGiveaways = delayedGiveaways;
     const { finishingStarts, finishingShots, finishingGoals, finishingTouches } = row.training;
     if (count(finishingStarts) && finishingStarts <= metrics.games && count(finishingShots) && finishingShots <= metrics.shots) {
       if (count(finishingTouches) && finishingShots <= finishingTouches && finishingTouches <= finishingStarts &&

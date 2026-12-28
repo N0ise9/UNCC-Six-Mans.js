@@ -133,6 +133,7 @@ class Coach(unittest.TestCase):
 
     def test_legacy_optimizer_and_route_gradients(self):
         old = learn.network()
+        del old.touch
         del old.motion
         del old.routes
         opt = torch.optim.AdamW(old.parameters())

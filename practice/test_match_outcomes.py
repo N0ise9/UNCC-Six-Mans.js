@@ -198,6 +198,75 @@ class TouchOutcomes(TestCase):
         self.assertEqual(self.credit, [(2, 5, -.12)])
         self.assertEqual(self.counts, Counter(touches=2, openTouches=2, giveaways=1))
 
+    def test_same_car_follow_up_rewards_sustained_control_not_switching_skill(self):
+        for key in ("ground_dribble", "catch"):
+            for side in (0, 1):
+                self.out, self.counts, self.credit = Outcomes(side), Counter(), []
+                d = 1-2*side
+                self.play(field(-500*d, 0), field(-400*d, 1100*d, touched=(side,)),
+                          keys=("ground_dribble", "drive", "shoot"))
+                end = field(130*d, 850*d, touched=(side,), close=(side,))
+                self.assertEqual(self.play(field(70*d, 1050*d), end, 7, delay=True,
+                                           keys=(key, "drive", "shoot")), [0., 0., 0.])
+                for t in range(8, 14):
+                    prior = end
+                    end = field((130+55*(t-7))*d, 850*d, close=(side,))
+                    self.play(prior, end, t, delay=True)
+                self.assertEqual(self.counts["followUps"], 1)
+                self.assertEqual(self.credit[:2], [(0, 0, .055), (0, 7, .045)])
+                self.assertAlmostEqual(sum(amount for _, _, amount in self.credit), .11)
+
+    def test_loose_interrupted_or_backward_follow_up_cannot_earn_execution_credit(self):
+        for change in (dict(close=()), dict(touched=(1,)), dict(touched=(2,)),
+                       dict(scores=(1, 0)), dict(kickoff=True), dict(y=30)):
+            self.out, self.counts, self.credit = Outcomes(0), Counter(), []
+            self.play(field(-500, 0), field(-400, 1100, touched=(0,)))
+            end = field(130, 850, touched=(0,), close=(0,))
+            self.play(field(70, 1050), end, 7, delay=True)
+            for t in range(8, 15):
+                prior = end
+                values = dict(y=130+(t-7)*55, vy=850, close=(0,))
+                if t == 8 or "y" in change:
+                    values.update(change)
+                end = field(**values)
+                self.play(prior, end, t, delay=True)
+            self.assertEqual(self.counts["followUps"], 0)
+            self.assertNotIn((0, 7, .045), self.credit)
+
+    def test_loose_opponent_touch_needs_control_or_countershot_from_same_car(self):
+        for side in (0, 1):
+            for shot in (False, True):
+                self.out, self.counts, self.credit = Outcomes(side), Counter(), []
+                d = 1-2*side
+                rival = 3-side
+                self.play(field(-500*d, 0), field(-400*d, 1100*d, touched=(4+side,)))
+                last = field(110*d, 50*d, touched=(rival,))
+                self.play(field(70*d, 1000*d), last, 7, delay=True)
+                self.assertFalse(self.credit)
+                for tick in range(8, 14):
+                    end = (field(-30*d, -2800*d, touched=(rival,)) if shot else
+                           field((110-(tick-7)*30)*d, -450*d, close=(rival,)))
+                    self.play(last, end, tick, delay=True)
+                    last = end
+                self.assertEqual(self.credit, [(2, 0, -.12 if shot else -.06)])
+                self.assertEqual(self.counts["delayedGiveaways"], 1)
+                self.assertEqual(self.counts["giveaways"], 1)
+
+    def test_unsettled_or_interrupted_deflection_never_penalizes_old_touch(self):
+        for update in (dict(touched=(0,)), dict(touched=(1, 3)), dict(touched=(3,)),
+                       dict(kickoff=True), dict(scores=(1, 0)), None):
+            self.out, self.counts, self.credit = Outcomes(0), Counter(), []
+            self.play(field(-500, 0), field(-400, 1100, touched=(4,)), 0)
+            loose = field(110, 50, touched=(1,))
+            self.play(field(70, 1000), loose, 32, delay=True)
+            self.play(field(110, 50, kickoff=bool(update and update.get("kickoff"))),
+                      field(120, 50, close=(1,), **(update or {})), 33, delay=True)
+            for tick in range(34, 44):
+                settled = field(150, 50, close=(1,) if update or tick >= 40 else ())
+                self.play(loose, settled, tick, delay=True)
+            self.assertEqual(self.counts["delayedGiveaways"], 0)
+            self.assertNotIn((2, 0, -.06), self.credit)
+
     def test_completed_pass_rewards_both_cars_at_the_correct_time(self):
         self.play(field(-1000, 0), field(-920, 1400, touched=(4,)), 8)
         received = field(-100, 850, touched=(2,), close=(2,))

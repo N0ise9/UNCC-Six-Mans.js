@@ -4630,6 +4630,20 @@ footer{margin:20px 3px;max-width:1030px}
         el('p','Across '+fmt(r.decisions)+' recent decisions, how often did Norm weigh possible plays or adjust how he used a skill?'),grid);
       if(Number.isFinite(r.pressureWins))choices.append(el('p',fmt(r.pressureWins)+
         ' pressure wins in '+fmt(r.games)+' recent practice games. Norm beat a nearby opponent and advanced the ball for a third of a second without another touch.','sub'));
+      if(number(r.touchPredictions)){
+        const touches=el('dl',null,'pair');
+        touches.append(desc('Real touches evaluated',fmt(r.touchPredictions)),
+          desc('Verified shots',fmt(r.touchShots)),desc('Kept control',fmt(r.touchKeeps),'Includes setups and passes'));
+        choices.append(el('h3','First touches','separate'),
+          el('p','Norm tried '+fmt(r.touchTrials)+' virtual approaches and chose '+fmt(r.touchPlans)+
+            ' plans in recent practice. These results count only real contacts with a known outcome.'),touches);
+      }
+      if(number(r.followUps))choices.append(el('p',fmt(r.followUps)+' controlled follow-ups across all open play. '+
+        'Norm advanced the ball and kept control after a second touch.','sub'));
+      if(number(r.delayedGiveaways))choices.append(el('p',fmt(r.delayedGiveaways)+' of '+fmt(r.giveaways)+
+        ' giveaways were confirmed later when an opponent gained control or took a shot.','sub'));
+      if(number(m.totals?.contactExamples))choices.append(el('p',fmt(m.totals.contactExamples)+
+        ' touch examples used for learning to date, including rehearsals.','sub'));
       if(o){
         const details=el('details'),stats=el('dl',null,'pair');
         details.id='matchOptimizer';
@@ -4688,14 +4702,15 @@ footer{margin:20px 3px;max-width:1030px}
       aiTable(box,['Mode','Tests','W / D / L','Goals','Shots'],[
         ...modes.map(r=>row(format(r.mode),[r])),row('Total',modes)]);
     }
-    const motion=m.motionBaseline>0&&m.motionBaseline>=(d?.startedAt??0);
-    if(t.current)results(tests,t.current,motion?'Since movement update':d?'Since collection began':'Recent results');
-    else tests.append(el('p','Waiting for the first four-game check after G'+fmt(motion?m.motionBaseline:d.startedAt)+'.','blue'));
+    const baseline=Math.max(m.touchBaseline??0,m.motionBaseline??0,d?.startedAt??0);
+    const update=baseline>0&&(baseline===m.touchBaseline?'first-touch update':baseline===m.motionBaseline?'movement update':null);
+    if(t.current)results(tests,t.current,update?'Since '+update:d?'Since collection began':'Recent results');
+    else tests.append(el('p','Waiting for the first four-game check after G'+fmt(baseline)+'.','blue'));
     if(t.previous){
       const older=t.current?el('details'):tests;
       if(t.current){
         older.id='matchPriorScreens';
-        older.append(el('summary',motion?'Before movement update':'Before collecting examples'));
+        older.append(el('summary',update?'Before '+update:'Before collecting examples'));
         tests.append(older);
       }
       results(older,t.previous,'Earlier results');
@@ -4704,7 +4719,7 @@ footer{margin:20px 3px;max-width:1030px}
   }
   function matchTrend(m){
     const panel=list('matchTrend'),rows=(m.history??[]).filter(row=>row.stage===m.stage&&row.mode===m.mode&&
-      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1)).slice(-24);
+      row.generation>Math.max(m.executionBaseline??-1,m.rotationBaseline??-1,m.attackBaseline??-1,m.demonstrations?.startedAt??-1,m.motionBaseline??-1,m.touchBaseline??-1)).slice(-24);
     panel.hidden=rows.length<2;
     if(panel.hidden)return;
     const bars=el('div',null,'bars'),values=rows.map(row=>(row.goalsFor-row.goalsAgainst)/row.games);

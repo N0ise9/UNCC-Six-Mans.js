@@ -2,6 +2,7 @@
 from math import cos, hypot, sin
 
 from neural_coordination import clear_lane
+from neural_intercept import intercepts
 
 
 def _bounded(x, y):
@@ -55,7 +56,47 @@ def _exit(me, lane, obstacles, yielding, guard):
     return lane
 
 
-def support_target(frame, rank, leader_id, point, *, yielding=False, danger=False, receiving=False):
+def _doubles_outlet(frame, leader, point, pressure):
+    """Offer a short diagonal return while remaining behind the play."""
+    me = frame.me
+    d = me.direction
+    x, y = d*point[0], d*point[1]
+    by = d*frame.ball[1]
+    if (frame.kickoff or me.demolished or not me.grounded or not leader.grounded or me.pos[2] > 60.
+            or leader.pos[2] > 60. or pressure > .35 or point[2] > 280.
+            or min(by, y) < 450. or d*frame.velocity[1] < -180.
+            or d*me.pos[1] > by-470. or d*leader.pos[1] > y+120.):
+        return
+    hits = intercepts(frame)
+    eta = hits[leader.id].time
+    if eta > 1.1 or any(h.car.team != me.team and h.time < eta+.35 for h in hits.values()):
+        return
+    # Match the pass planner's maximum backwards reach (1,250 units).
+    # Stay central enough to turn back for a counter, even on a wall play.
+    ty = min(2600., by-720., y-950.-480.*pressure)
+    if y-ty > 1220.:
+        return
+    if any(c.team != me.team and not c.demolished and d*(c.pos[1]+.4*c.vel[1]) < ty
+           and abs(c.pos[0]) < 2450. for c in frame.others):
+        return
+    cx, cy = d*(me.pos[0]+.25*me.vel[0]), d*(me.pos[1]+.25*me.vel[1])
+    candidates = []
+    for wing in (-1, 1):
+        tx = max(-1480., min(1480., .31*x+wing*1210.))
+        if abs(tx-x) < 960.:
+            continue
+        flight = hypot(tx-x, ty-y)/1500.
+        distance = hypot(tx-cx, ty-cy)
+        if distance > (eta+flight)*1500.:
+            continue
+        if clear_lane(frame, (d*tx, d*ty), flight, start=point[:2], delay=eta):
+            candidates.append((distance+.25*abs(tx), (tx, ty)))
+    if candidates:
+        return min(candidates)[1]
+
+
+def support_target(frame, rank, leader_id, point, *, yielding=False, danger=False, receiving=False,
+                   outlet=False):
     """Rank 1 offers an outlet, rank 2 covers. In doubles rank 1 does both."""
     me = frame.me
     d = me.direction
@@ -97,6 +138,9 @@ def support_target(frame, rank, leader_id, point, *, yielding=False, danger=Fals
         depth = (2460. if third else 1720.) + 780.*pressure
         offset = 0. if third else -side*630.*(1.-pressure)
         lane = .27*x+offset, min(1450. if third else 2150., y-depth)
+        if (outlet and rank == 1 and receiving and not yielding and leader is not None
+                and len(frame.others) == 3):
+            lane = _doubles_outlet(frame, leader, point, pressure) or lane
     elif danger or y < -2660.:
         # The far post is already assigned. Protect a cutback on the
         # ball side without dragging a second defender through the save.
