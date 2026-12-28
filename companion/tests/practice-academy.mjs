@@ -1088,6 +1088,49 @@ test("independent control trials require a protected generation and complete mat
     assert.equal(read({ benchmark: { ...benchmark, ...change } }), undefined);
 });
 
+test("control exchanges, deterministic button choices and paired Nexto tests stay distinct", () => {
+  const totals = { games: 23, decisions: 9600, changed: 9600, jumps: 17, boosts: 129, handbrakes: 22,
+    goalsFor: 4, goalsAgainst: 3, shots: 4, saves: 2, touches: 32, ownGoalTouches: 1 };
+  const exchange = { variedGames: 8, replayGames: 2, lanGames: 2, retryGames: 1, standardGames: 4,
+    NextoGames: 3, standardExamples: 7, NextoExamples: 4, lessonUses: 24, returnedTactics: 3 };
+  const buttons = { decisions: 2160, jumpChanges: 0, boostChanges: 29, handbrakeChanges: 1 };
+  const record = { games: 6, wins: 1, draws: 3, losses: 2, goalsFor: 2, goalsAgainst: 2, shots: 3,
+    saves: 1, touches: 14, ownGoalTouches: 0 };
+  const benchmark = { generation: 192, seconds: 12, candidate: record, reference: record, buttons };
+  const short = { ...record, games: 2, wins: 0, draws: 1, losses: 1, goalsFor: 0, goalsAgainst: 1 };
+  const nexto = { generation: 191, seconds: 8, modes: [2], reference: short, candidate: short };
+  const data = { version: 1, foundationGeneration: 140, updates: 52, totals, benchmark, nexto, exchange };
+  const read = patch => matchSnapshot({ version: 1, phase: "learning", pid: 72,
+    updatedAt: new Date().toISOString(), generation: 196, freedom: { ...data, ...patch } }).metrics.freedom;
+  assert.deepEqual(read({ exchange: { ...exchange, source: "private" },
+    benchmark: { ...benchmark, buttons: { ...buttons, raw: "private" } },
+    nexto: { ...nexto, extra: "private", reference: { ...short, raw: "private" } } }), data);
+  assert.deepEqual(read({ benchmark: null }).nexto, nexto);
+  const full = { ...nexto, candidate: record, reference: record, modes: [3, 1, 2] };
+  assert.deepEqual(read({ nexto: full }).nexto, full);
+  for (const bad of [undefined, null, { ...exchange, lanGames: -1 }, { ...exchange, retryGames: 1.5 },
+    { ...exchange, variedGames: 24 }, { ...exchange, standardGames: 11 }, { ...exchange, NextoGames: 0 },
+    { ...exchange, standardExamples: 0, NextoExamples: 0 }, { ...exchange, returnedTactics: undefined }]) {
+    const f = read({ exchange: bad });
+    assert.equal(f.exchange, undefined);
+    assert.deepEqual(f.benchmark, benchmark);
+  }
+  for (const bad of [undefined, null, { ...buttons, decisions: 0 }, { ...buttons, handbrakeChanges: 2161 },
+    { ...buttons, jumpChanges: undefined }, { ...buttons, boostChanges: -1 }]) {
+    const f = read({ benchmark: { ...benchmark, buttons: bad } });
+    assert.equal(f.benchmark.buttons, undefined);
+    assert.deepEqual(f.benchmark.candidate, record);
+    assert.deepEqual(f.nexto, nexto);
+  }
+  for (const bad of [{ seconds: 12 }, { modes: [] }, { modes: [0] }, { modes: [2, 2] }, { modes: [1, 2] },
+    { generation: 197 }, { reference: record }, { candidate: { ...short, draws: 2 } },
+    { reference: { ...short, games: 3, draws: 2 }, candidate: { ...short, games: 3, draws: 2 } }]) {
+    const f = read({ nexto: { ...nexto, ...bad } });
+    assert.equal(f.nexto, undefined);
+    assert.deepEqual(f.benchmark.buttons, buttons);
+  }
+});
+
 test("own goals, simulated interventions and large pad counts have independent bounds", () => {
   const training = { games: 2, wins: 0, losses: 1, draws: 1, goalsFor: 0, goalsAgainst: 2,
     touches: 3, ownGoalTouches: 1, actions: 153, ownGoalInterventions: 5, boostPickups: 4, largeBoostPickups: 2 };

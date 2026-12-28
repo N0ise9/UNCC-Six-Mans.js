@@ -699,14 +699,13 @@ footer{margin:20px 3px;max-width:1030px}
   .inline{gap:7px 10px}
 }
 #trainingViews{margin-top:16px}
-#matchPanel{overflow-wrap:anywhere}
-#matchPlay{padding-block:13px;margin-bottom:16px}
+#matchPanel{overflow-wrap:anywhere;margin-top:0}
+#matchPlay{margin-bottom:16px;border-top:0;border-radius:0 0 14px 14px;gap:8px 22px;padding-block:12px}
 #matchPlay>div:first-child{flex:1 1 440px}
 #matchPlayGuide{margin-block:6px 3px;color:var(--text)}
 #matchPlay button{min-height:42px}
 #matchPlayStart:enabled{background:#17314b;border-color:#33618a;color:var(--blue)}
 #matchPlayStop:enabled{background:#322a26;border-color:#75553b;color:var(--amber)}
-#matchPlay #matchTeams{flex:1 0 100%;min-width:0;margin-top:0}
 #matchTeams summary{color:var(--blue)}
 #matchTeams #lan{border:0;padding:0;margin-top:12px}
 #matchPanel .matchGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
@@ -716,10 +715,10 @@ footer{margin:20px 3px;max-width:1030px}
 :is(#matchScreens,#matchFreedom) th:first-child{text-align:left}
 #matchScreens tbody tr:last-child{color:var(--blue);font-weight:650}
 #matchStage{background:linear-gradient(116deg,#153733,#122532 68%);border-color:#2c514f}
-#matchStage h2{font-size:24px;margin:4px 0}
+#matchStage h2{font-size:21px;margin:4px 0 0}
 #matchGoal{color:var(--text);font-size:15px}
-#matchPath{display:flex;gap:5px;margin:14px 0 8px}
-#matchPath i{height:8px;background:#355060;flex:1;border-radius:4px}
+#matchPath{display:flex;width:120px;gap:3px}
+#matchPath i{height:5px;background:#355060;flex:1;border-radius:4px}
 #matchPath .passed{background:#499f88}
 #matchPath .active{background:linear-gradient(to right,var(--mint) var(--portion),#355060 var(--portion));outline:1px solid var(--mint)}
 #matchPanel .metrics>div:first-child{background:var(--panel);border-color:var(--line)}
@@ -746,6 +745,72 @@ footer{margin:20px 3px;max-width:1030px}
   #trainingViews{gap:6px}
   #trainingViews button{font-size:12px;padding:7px}
 }
+#practice:has(>#matchPanel:not([hidden]))>#aiControls{border-radius:14px 14px 0 0}
+#matchPlayTitle{font-size:16px}
+#matchPlayState{white-space:normal}
+#matchPlay>div[role=group]{gap:9px}
+#matchPlay :is(#matchTeams,#matchHelp){margin:0;border:0;padding:0;flex:0 1 auto}
+#matchPlay :is(#matchTeams,#matchHelp)[open]{flex-basis:100%}
+#matchPlay #matchHelp summary{color:var(--muted)}
+#matchPlay :is(#matchTeams,#matchHelp) summary{font-size:13px}
+#matchStage{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;padding-block:16px;column-gap:4%;row-gap:10px}
+#matchStage>.row:first-child{justify-content:flex-start}
+#matchStage :is(#matchStageMeta,#matchRotationCheck,details){grid-column:1/-1;margin:0}
+#matchPanel #matchStage summary{font-size:13px;color:var(--muted)}
+#matchStageMeta{gap:3px 14px}
+#matchPulse{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#matchPulse>div{padding-left:16%;border-left:1px solid #365052}
+#matchPulse dd{font-weight:680;font-size:clamp(18px,1.9vw,25px);letter-spacing:-.02em}
+#matchPulse dt{letter-spacing:.055em}
+#matchResults,#matchBreakdown{margin-top:22px}
+#matchResults>.row{margin-bottom:10px;gap:4px}
+#matchScores section{padding:15px 18px}
+#matchScores p{margin:4px 0 10px}
+#matchScores table{width:100%;border-collapse:collapse;text-align:right;font-size:16px}
+#matchScores thead{color:var(--muted);font-size:12px}
+#matchScores th:first-child{text-align:left}
+#matchScores th,#matchScores td{padding:5px 0 5px 6px}
+#matchScores :is(th,td):first-child{padding-left:0}
+#matchScores thead :is(th:nth-child(2),th:nth-child(3),th:nth-child(4)){width:10%}
+#matchScores tbody th{font-size:14px}
+#matchScores tbody tr{border-top:1px solid var(--line)}
+#matchScores tbody tr:first-child{color:var(--mint);font-weight:650}
+#matchScores tbody tr:last-child{color:var(--muted)}
+#matchPanel .matchFold{background:var(--panel);border-radius:11px;border:1px solid var(--line);margin-top:8px;padding:0 18px}
+#matchPanel .matchFold>summary{display:flex;align-items:center;gap:12px;padding:13px 0;font-size:15px}
+#matchPanel .matchFold>summary::-webkit-details-marker{display:none}
+.matchFold>summary:before{content:"";width:7px;height:7px;border:solid var(--blue);border-width:2px 2px 0 0;transform:rotate(45deg)}
+.matchFold[open]>summary:before{transform:rotate(135deg)}
+.matchFold>summary:hover{color:var(--mint)}
+.matchFold>summary small{font-weight:400;margin-left:auto;text-align:right}
+.matchFold[open]>summary{border-bottom:1px solid var(--line)}
+#matchPanel .matchFold[open]{padding-bottom:16px}
+.matchFold section{padding:0;border-radius:0;border:0}
+#matchPanel .matchFold .metrics>div{background:#0d1620;border-radius:9px}
+@media(min-width:901px){
+  #matchPanel #matchForm>.pair{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #matchPlay>div:first-child{flex-basis:calc(100% - 380px)}
+  #matchPlay>div[role=group]{display:grid;grid-template-columns:173px 172px}
+  #matchPlay{justify-content:flex-start}
+}
+@media(max-width:1040px){
+  #matchStage{grid-template-columns:minmax(0,1fr)}
+  #matchPulse>div{padding-left:12px}
+  #matchPulse>div:first-child{border:0;padding:0}
+}
+@media(max-width:640px){
+  #matchPanel .matchFold{padding-inline:14px}
+  #matchPanel .matchFold>summary{display:grid;grid-template-columns:9px 1fr;gap:2px 12px}
+  .matchFold>summary small{margin:0;grid-column:2;text-align:left}
+  #matchPulse{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  #matchPulse>div:nth-child(odd){padding:0;border:0}
+  #matchPlay>div[role=group]{width:100%}
+  #matchPlay button{flex:1;padding-inline:5px}
+  #matchScores section{padding:12px}
+  #matchScores table{font-size:14px}
+  #matchScores tbody th{font-size:13px}
+  #matchStageMeta small{font-size:12px}
+}
 </style>
 </head>
 <body>
@@ -759,7 +824,7 @@ footer{margin:20px 3px;max-width:1030px}
     </div>
     <div id="matchHeading" hidden>
       <h1>Match training</h1>
-      <p class="intro">Norm learns when to use Academy skills in short simulated scrimmages.</p>
+      <p class="intro" id="matchIntro"></p>
     </div>
     <div id="academyHeading" hidden>
       <div class="inline"><h1 id="academySkill">Ground driving</h1><span id="lessonLevel"></span></div>
@@ -938,8 +1003,6 @@ footer{margin:20px 3px;max-width:1030px}
             <h2 id="matchPlayTitle">Play with Norm</h2>
             <span id="matchPlayState" class="tag" role="status"></span>
           </div>
-          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Pick a team to play with Norm, or spectate with both teams empty for 30 seconds to watch your selected bots play.</p>
-          <p>Play opens the game in offline RLBot mode if needed. Stopping the watcher prevents future joins. Your game and training stay open.</p>
           <p id="matchPlayError" class="amber" role="alert"></p>
         </div>
         <div class="inline" role="group" aria-label="Offline LAN play" aria-describedby="matchPlayGuide">
@@ -947,66 +1010,100 @@ footer{margin:20px 3px;max-width:1030px}
           <button id="matchPlayStop" type="button" disabled>Stop watcher</button>
         </div>
         <details id="matchTeams">
-          <summary>LAN teams · Norm controls and spectator lineups</summary>
+          <summary>LAN teams &amp; driver settings</summary>
+        </details>
+        <details id="matchHelp">
+          <summary>How to play</summary>
+          <p id="matchPlayGuide">Host a LAN Soccar match on this PC with bots off. Pick a team to play with Norm, or spectate with both teams empty for 30 seconds to watch your selected bots play.</p>
+          <p>Play opens the game in offline RLBot mode if needed. Stopping the watcher prevents future joins. Your game and training stay open.</p>
         </details>
       </section>
       <section id="matchStage" aria-labelledby="matchStageName">
         <div class="row">
           <div>
-            <div id="matchStageIndex" class="label mint"></div>
+            <div class="inline">
+              <div id="matchStageIndex" class="label mint"></div>
+              <div id="matchPath" aria-hidden="true"></div>
+            </div>
             <h2 id="matchStageName"></h2>
           </div>
           <span id="matchMode" class="tag blue"></span>
         </div>
-        <p id="matchGoal"></p>
+        <dl id="matchPulse" hidden></dl>
         <div id="matchRotationCheck" class="separate" hidden></div>
+        <div class="row" id="matchStageMeta"><small id="matchProgress"></small><small id="matchDevice"></small></div>
         <details>
-          <summary>How Norm advances</summary>
+          <summary>Stage goals &amp; approval rules</summary>
+          <p id="matchGoal"></p>
           <p>Checks run every 32 generations. Norm must meet the stage goal across 24 tests, pass at least 98% of an Academy recheck and break even or better against frozen Norm in wins and goal difference. At most 1% of motor updates can include a control calculation over 8.33 ms. Two consecutive passes unlock the next stage. Stage 7 keeps rotating modes.</p>
           <p>Approval requires a passing Academy recheck, at least two more wins than losses and a positive goal difference in both the first 12 tests against frozen Norm and 24 fresh confirmation tests. Both versions then face full-strength Nexto on 24 identical starts. Norm must match or improve goal difference and wins minus losses.</p>
           <p>In Stage 7, confirmation and the paired Nexto comparison each include 8 tests per mode. The overall targets still apply. Within each mode, goal difference and net wins can each fall at most one below even in confirmation or one below frozen Norm’s result against Nexto. Net wins are wins minus losses.</p>
         </details>
-        <div id="matchPath" aria-hidden="true"></div>
-        <div class="row"><small id="matchProgress"></small><small id="matchDevice"></small></div>
       </section>
-      <dl id="matchTotals" class="metrics block"></dl>
-      <section id="matchFreedom" class="block" aria-label="Independent control learning" hidden></section>
-      <div id="matchPractice" class="matchGrid block" hidden>
-        <section id="matchLadder" aria-label="Nexto practice" hidden></section>
-        <section id="matchChoices" aria-label="Planning and control" hidden></section>
+      <div id="matchResults" class="block" hidden>
+        <div class="row">
+          <h2>Learner results</h2>
+          <small id="matchResultNote"></small>
+        </div>
+        <div id="matchScores" class="matchGrid"></div>
       </div>
-      <div id="matchLearning" class="matchGrid block" hidden>
-        <section id="matchDemonstrations" aria-label="Learning from Nexto" hidden></section>
-        <section id="matchScreens" aria-label="Full-speed Nexto tests" hidden></section>
-      </div>
-      <section id="matchPressure" class="block" aria-label="Pressure practice" hidden></section>
-      <div class="matchGrid block">
-        <section aria-labelledby="matchRecentHeading">
-          <div class="row"><h2 id="matchRecentHeading">Recent scrimmages</h2><span class="tag mint">Training</span></div>
-          <p id="matchWindow"></p>
-          <div id="matchForm"></div>
-          <div id="matchTrend" class="separate"></div>
-        </section>
-        <section aria-labelledby="matchTestHeading">
-          <div class="row"><h2 id="matchTestHeading">Benchmarks</h2><span class="tag blue">Evaluation</span></div>
-          <p>Tests use frozen Norm, a scripted rival and full-strength Nexto when available. The practice delay never applies here.</p>
-          <p id="matchNexto" class="amber" hidden>Nexto is unavailable. Model approval is on hold.</p>
-          <p id="matchVerdict" class="blue"></p>
-          <div id="matchTests"></div>
-        </section>
-        <section aria-labelledby="matchSkillHeading">
-          <h2 id="matchSkillHeading">Skill choices</h2>
-          <p>How often Norm chose each skill in recent scrimmages. A selection counts even if the play failed.</p>
-          <div id="matchSkills"></div>
-          <div id="matchRetention" class="separate"></div>
-        </section>
-        <section aria-labelledby="matchReplayHeading">
-          <h2 id="matchReplayHeading">Replay learning</h2>
-          <p id="matchSource"></p>
-          <dl id="matchReplays" class="pair"></dl>
-          <p id="matchUsage" class="separate"></p>
-        </section>
-      </div>
+      <h2 id="matchBreakdown">Training details</h2>
+      <details class="matchFold" id="matchDriverFold">
+        <summary><span>Learner controls</span><small id="matchDriverHint">Button timing, practice sources and matched tests</small></summary>
+        <section id="matchFreedom" class="block" aria-label="Independent control learning" hidden></section>
+      </details>
+      <details class="matchFold" id="matchStandardFold">
+        <summary><span>Standard performance</span><small id="matchStandardHint">Approvals and benchmarks</small></summary>
+        <dl id="matchTotals" class="metrics block"></dl>
+          <section class="block" aria-labelledby="matchTestHeading">
+            <div class="row"><h2 id="matchTestHeading">Benchmarks</h2><span class="tag blue">Evaluation</span></div>
+            <p>Tests use frozen Norm, a scripted rival and full-strength Nexto when available. The practice delay never applies here.</p>
+            <p id="matchNexto" class="amber" hidden>Nexto is unavailable. Model approval is on hold.</p>
+            <p id="matchVerdict" class="blue"></p>
+            <div id="matchTests"></div>
+          </section>
+      </details>
+      <details class="matchFold" id="matchGamesFold">
+        <summary><span>Recent scrimmages</span><small id="matchGamesHint">Possession, goals and movement</small></summary>
+          <section class="block" aria-labelledby="matchRecentHeading">
+            <div class="row"><h2 id="matchRecentHeading">Standard in practice</h2><span class="tag mint">Training</span></div>
+            <p id="matchWindow"></p>
+            <div id="matchForm"></div>
+            <div id="matchTrend" class="separate"></div>
+          </section>
+      </details>
+      <details class="matchFold" id="matchStrategyFold">
+        <summary><span>Tactics and pressure</span><small id="matchStrategyHint">Nexto difficulty, planning and attack drills</small></summary>
+        <div id="matchPractice" class="matchGrid block" hidden>
+          <section id="matchLadder" aria-label="Nexto practice" hidden></section>
+          <section id="matchChoices" aria-label="Planning and control" hidden></section>
+        </div>
+        <section id="matchPressure" class="block" aria-label="Pressure practice" hidden></section>
+      </details>
+      <details class="matchFold" id="matchCoachFold">
+        <summary><span>Learning from Nexto</span><small id="matchCoachHint">Successful plays and full-speed tests</small></summary>
+        <div id="matchLearning" class="matchGrid block" hidden>
+          <section id="matchDemonstrations" aria-label="Learning from Nexto" hidden></section>
+          <section id="matchScreens" aria-label="Full-speed Nexto tests" hidden></section>
+        </div>
+      </details>
+      <details class="matchFold" id="matchSourcesFold">
+        <summary><span>Academy skills and replays</span><small id="matchSourcesHint">Skill choices, retention and replay use</small></summary>
+        <div class="matchGrid block">
+          <section aria-labelledby="matchSkillHeading">
+            <h2 id="matchSkillHeading">Skill choices</h2>
+            <p>How often Norm chose each skill in recent scrimmages. A selection counts even if the play failed.</p>
+            <div id="matchSkills"></div>
+            <div id="matchRetention" class="separate"></div>
+          </section>
+          <section aria-labelledby="matchReplayHeading">
+            <h2 id="matchReplayHeading">Replay learning</h2>
+            <p id="matchSource"></p>
+            <dl id="matchReplays" class="pair"></dl>
+            <p id="matchUsage" class="separate"></p>
+          </section>
+        </div>
+      </details>
     </div>
     <div id="academy" class="block" hidden>
       <section id="academyLesson" aria-labelledby="lessonRequirements">
@@ -4533,7 +4630,7 @@ footer{margin:20px 3px;max-width:1030px}
         state==='stopping'?'Saving match checkpoint…':m.phase==='error'?'Match training interrupted':
         state==='idle'?'Match training idle':'Match training paused';
     }
-    $('aiTrainingScope').textContent=m?'These controls run offline matches only. Stopping saves a checkpoint. Academy progress stays intact.':!a?'Start or pause practice, replay learning and local study together.':
+    $('aiTrainingScope').textContent=m?'Offline simulations. Stopping saves a checkpoint and leaves LAN play open.':!a?'Start or pause practice, replay learning and local study together.':
       memoryPause?'Free up system memory before starting training again.':
       passed?'The saved model keeps its progress. The previous Norm and replay learning remain paused.':
       correction?.active?'To restart qualification, Norm needs 294 of 300 fresh starts and at least 98 of 100 in each group. All final limits still apply.':
@@ -4759,32 +4856,54 @@ footer{margin:20px 3px;max-width:1030px}
     if(!f)return;
     const head=el('div',null,'row'),grid=el('div',null,'matchGrid');
     head.append(el('h2','Independent car controls'),el('span','Protected G'+fmt(f.foundationGeneration),'tag blue'));
-    panel.append(head,el('p','A separate learner practices steering, acceleration, braking, aerial control and button timing in simulations. On LAN, Norm uses a saved copy without trying random inputs. Training keeps the protected driver intact.'));
-    const practice=el('div'),stats=el('dl',null,'pair'),t=f.totals;
-    stats.append(desc('Updates',fmt(f.updates),'Control learner','mint'),desc('Games',fmt(t.games),'Simulation only'),
-      desc('Inputs changed',pc(t.changed,t.decisions),fmt(t.changed)+' of '+fmt(t.decisions)+' decisions'));
-    for(const [key,label] of [['jumps','Jump'],['boosts','Boost'],['handbrakes','Powerslide']])
-      stats.append(desc(label,pc(t[key],t.decisions),fmt(t[key])+' intervals'));
-    practice.append(el('h3','Practice totals'),stats,
-      el('p','At 15 decisions per second, each interval counts if the button was down. Changed inputs differ from the original driver. More changes do not imply better play.','sub'),
+    panel.append(head,el('p','The learner practices steering, braking, acceleration, aerial control and button timing in simulations. LAN play uses saved controls. The protected driver stays fixed.'));
+    const practice=el('div'),stats=el('dl',null,'pair'),t=f.totals,e=f.exchange,b=f.benchmark;
+    stats.append(desc('Updates',fmt(f.updates),null,'mint'),desc('Games',fmt(t.games)),desc('Decisions',fmt(t.decisions)));
+    practice.append(el('h3','Simulation totals'),stats,
       el('p',fmt(t.goalsFor)+' scored · '+fmt(t.goalsAgainst)+' conceded · '+fmt(t.ownGoalTouches)+' own goals · '+
         fmt(t.touches)+' touches · '+fmt(t.shots)+' shots · '+fmt(t.saves)+' saves','sub'));
-    const tests=el('div'),b=f.benchmark;
-    tests.append(el('h3','Matched tests against frozen G'+fmt(f.foundationGeneration)));
-    if(!b){
-      empty(tests,'Waiting for both drivers to finish the same unseen starts in 1v1, 2v2 and 3v3.');
-    }else{
-      tests.append(el('p','Tested at G'+fmt(b.generation)+' · '+fmt(b.reference.games)+' starts each · '+
-        fmt(b.seconds)+' seconds per game · Both sides in 1v1, 2v2 and 3v3.','sub'));
-      const metric=(label,value)=>[label,value(b.reference),value(b.candidate)];
+    if(e){
+      const starts=e.variedGames+e.replayGames+e.lanGames+e.retryGames;
+      practice.append(el('h3','Where practice comes from','separate'),
+        el('p',fmt(starts)+' tracked starts · '+fmt(e.variedGames)+' generated · '+fmt(e.replayGames)+' replay · '+
+          fmt(e.lanGames)+' LAN · '+fmt(e.retryGames)+' retries'),
+        el('p','LAN starts recreate anonymous positions from bot-only matches. Opponents in these simulations · '+
+          fmt(starts-e.standardGames-e.NextoGames)+' Protected · '+fmt(e.standardGames)+' Standard · '+fmt(e.NextoGames)+' Nexto.','sub'),
+        el('p','Control examples · '+fmt(e.standardExamples)+' from Standard · '+fmt(e.NextoExamples)+' from Nexto'),
+        el('p',fmt(e.lessonUses)+' example uses, including repeats. The learner sent '+fmt(e.returnedTactics)+
+          ' verified tactical labels back to Standard.','sub'));
+    }
+    if(b?.buttons){
+      const c=b.buttons,buttons=el('dl',null,'pair');
+      for(const [key,label] of [['jumpChanges','Jump'],['boostChanges','Boost'],['handbrakeChanges','Powerslide']])
+        buttons.append(desc(label,fmt(c[key]),pc(c[key],c.decisions)+' of decisions'));
+      practice.append(el('h3','Button choices that differed from Protected','separate'),buttons,
+        el('p','G'+fmt(b.generation)+' · '+fmt(c.decisions)+' test decisions with exploration off. Each count compares the two drivers on the same play at the same instant.','sub'));
+    }
+    const tests=el('div');
+    function comparison(title,trial,modes){
+      const when=trial===f.nexto?'Recent tests through G':'Tested at G';
+      tests.append(el('h3',title,tests.childElementCount?'separate':''),
+        el('p',when+fmt(trial.generation)+' · '+fmt(trial.reference.games)+' starts each · '+
+          fmt(trial.seconds)+' seconds per game · '+modes.map(format).join(' · '),'sub'));
+      const metric=(label,value)=>[label,value(trial.reference),value(trial.candidate)];
       aiTable(tests,['Result','Protected','Learner'],[
         metric('Wins / draws / losses',r=>[r.wins,r.draws,r.losses].map(n=>fmt(n)).join(' / ')),
         metric('Goal difference',r=>signed(r.goalsFor-r.goalsAgainst)),
         metric('Scored / conceded',r=>fmt(r.goalsFor)+' / '+fmt(r.goalsAgainst)),
         metric('Own goals',r=>fmt(r.ownGoalTouches)),metric('Touches',r=>fmt(r.touches)),
         metric('Shots / saves',r=>fmt(r.shots)+' / '+fmt(r.saves))]);
-      tests.append(el('p','Both drivers face the same opponent from identical starts held out of training. Compare wins and goal difference over several tests. One goal can swing a small sample.','sub'));
     }
+    if(f.nexto)comparison('Matched tests against Nexto',f.nexto,f.nexto.modes);
+    const title='Matched tests against frozen G'+fmt(f.foundationGeneration);
+    if(b)comparison(title,b,[1,2,3]);
+    else{
+      tests.append(el('h3',title,f.nexto?'separate':''));
+      empty(tests,'Waiting for both drivers to finish the same unseen starts in 1v1, 2v2 and 3v3.');
+    }
+    if(b||f.nexto)tests.append(el('p','Both drivers play the same unseen starts on both team colors. '+
+      (f.nexto?'Nexto results combine recent generations as modes rotate. ':'')+
+      'Compare wins and goal difference over time. One goal can swing a small sample.','sub'));
     grid.append(practice,tests);
     panel.append(grid);
   }
@@ -5082,6 +5201,53 @@ footer{margin:20px 3px;max-width:1030px}
       ['elite','High-level samples'],['passes','Archive passes']];
     for(const [key,label] of entries)if(number(r[key]))panel.append(desc(label,fmt(r[key])));
   }
+  function matchOverview(m){
+    const f=m.freedom,pulse=list('matchPulse'),scores=list('matchScores');
+    $('matchDriverFold').hidden=!f;
+    $('matchCoachFold').hidden=$('matchLearning').hidden;
+    $('matchStrategyFold').hidden=$('matchPractice').hidden&&$('matchPressure').hidden;
+    $('matchIntro').textContent=f?'Standard learns which play to make. The learner practices how to execute it.':
+      'Norm learns when to use Academy skills in simulated matches.';
+    $('matchCoachHint').textContent=m.demonstrations?fmt(m.demonstrations.accepted)+' verified examples · Full-speed tests':'Full-speed tests';
+    $('matchStrategyHint').textContent=m.ladder?'Nexto tier '+fmt(m.ladder.tier)+' of '+fmt(m.ladder.tiers)+' · Planning and attack drills':'Planning and attack drills';
+    $('matchStandardHint').textContent=m.nexto===false?'Approval on hold · Nexto unavailable':number(m.approvedGeneration)?
+      'Approved G'+fmt(m.approvedGeneration)+' · Benchmarks and approvals':'Benchmarks and approvals';
+    $('matchGamesHint').textContent=m.training?fmt(m.training.games)+' games · Possession, goals and movement':'Waiting for scrimmages';
+    $('matchSourcesHint').textContent=number(m.replays?.used)?fmt(m.replays.used)+' replay samples including repeats':'Skill choices and retention';
+    $('matchResults').hidden=!f;
+    pulse.hidden=!f&&!number(m.generation);
+    if(!f){
+      pulse.append(desc('Generation',fmt(m.generation),null,'mint'),desc('Scrimmages',fmt(m.totals?.games)),
+        desc('Evaluations',fmt(m.evaluations)),desc('Approved',fmt(m.approvedGeneration),null,'blue'));
+      return;
+    }
+    pulse.append(desc('Generation',fmt(m.generation),null,'mint'),desc('Learner updates',fmt(f.updates)),
+      desc('Learner games',fmt(f.totals.games)),desc('Protected base','G'+fmt(f.foundationGeneration),null,'blue'));
+    const x=f.exchange;
+    $('matchDriverHint').textContent=x?fmt(x.NextoExamples+x.standardExamples)+' examples · '+
+      fmt(x.returnedTactics)+' tactics sent to Standard':'Button timing and practice sources';
+    $('matchResultNote').textContent='Both drivers face the same starts. Short tests can swing on one goal.';
+    function card(title,test,rolling){
+      const section=el('section'),row=el('div',null,'row');
+      row.append(el('h3',title));
+      scores.append(section);
+      section.append(row);
+      if(!test){
+        section.append(el('p',rolling&&m.nexto===false?'Nexto unavailable.':'Waiting for the first paired test.'));
+        return;
+      }
+      row.append(el('span',(rolling?'Through G':'G')+fmt(test.generation),'tag blue'));
+      section.append(el('p',(rolling?'Recent tests':'Latest test')+' · '+fmt(test.reference.games)+
+        ' starts each · '+fmt(test.seconds)+'s · '+(test.modes??[1,2,3]).map(format).join(' / ')));
+      const result=(label,r)=>[label,fmt(r.wins),fmt(r.draws),fmt(r.losses),signed(r.goalsFor-r.goalsAgainst),fmt(r.touches)];
+      aiTable(section,['Driver','W','D','L','Goal diff.','Touches'],[result('Learner',test.candidate),result('Protected',test.reference)]);
+      const table=section.lastChild;
+      table.setAttribute('aria-label',title+' · Wins, draws, losses, goal difference and touches');
+      for(const [i,name] of ['Wins','Draws','Losses'].entries())table.tHead.rows[0].cells[i+1].title=name;
+    }
+    card('Against Nexto',f.nexto,true);
+    card('Against protected G'+fmt(f.foundationGeneration),f.benchmark,false);
+  }
   function showMatch(m,lessons){
     showPlay(m);
     $('matchStageIndex').textContent=m.stage?'Stage '+m.stage+' of 7':'Phase 2';
@@ -5115,6 +5281,7 @@ footer{margin:20px 3px;max-width:1030px}
     matchTests(m);
     matchSkills(m,lessons);
     matchReplays(m.replays);
+    matchOverview(m);
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){
     if(!ai?.match)archiveSelected=false;

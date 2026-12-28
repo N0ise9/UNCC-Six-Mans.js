@@ -94,6 +94,20 @@ function demonstrations(row, generation) {
   return { startedAt, games, accepted, used, buffered, capacity, batch, kinds };
 }
 
+function controlExchange(row, games) {
+  const keys = ["variedGames", "replayGames", "lanGames", "retryGames", "standardGames", "NextoGames",
+    "standardExamples", "NextoExamples", "lessonUses", "returnedTactics"];
+  const e = counts(row, keys);
+  if (Object.keys(e).length !== keys.length) return;
+  // Tracking may start after training resumed. Sources and opponents
+  // describe the same games, and an example can be used repeatedly.
+  const starts = e.variedGames + e.replayGames + e.lanGames + e.retryGames;
+  if (starts > games || e.standardGames + e.NextoGames > starts ||
+      (!e.standardGames && e.standardExamples) || (!e.NextoGames && e.NextoExamples) ||
+      (e.lessonUses && !e.standardExamples && !e.NextoExamples) || (!starts && e.returnedTactics)) return;
+  return e;
+}
+
 function independentControls(row, generation) {
   if (row?.version !== 1 || !count(generation)) return;
   const { foundationGeneration, updates, benchmark } = row;
@@ -111,21 +125,37 @@ function independentControls(row, generation) {
   if (!totals || commands.some(k => totals[k] > totals.decisions) ||
       (!totals.games && Object.values(totals).some(Boolean))) return;
   const result = { version: 1, foundationGeneration, updates, totals, benchmark: null };
-  if (benchmark === null) return result;
+  const exchange = controlExchange(row.exchange, totals.games);
+  if (exchange) result.exchange = exchange;
 
-  // A matched result needs both complete sides. Never present a training
-  // total or a partial window as the performance of the protected driver.
-  const { generation: tested, seconds } = benchmark ?? {};
-  if (!count(tested) || tested < foundationGeneration || tested > generation || !count(seconds) || !seconds) return;
-  const scores = ["wins", "draws", "losses"];
-  const reference = outcomes(benchmark.reference, scores);
-  const candidate = outcomes(benchmark.candidate, scores);
-  for (const stats of [reference, candidate]) {
-    if (!stats || stats.games < 6 || stats.wins + stats.draws + stats.losses !== stats.games ||
-        stats.wins > stats.goalsFor || stats.losses > stats.goalsAgainst) return;
+  function matched(test, minimum) {
+    const { generation: tested, seconds } = test ?? {};
+    if (!count(tested) || tested < foundationGeneration || tested > generation || !count(seconds) || !seconds) return;
+    const scores = ["wins", "draws", "losses"];
+    const reference = outcomes(test.reference, scores);
+    const candidate = outcomes(test.candidate, scores);
+    for (const stats of [reference, candidate]) {
+      if (!stats || stats.games < minimum || stats.games % 2 ||
+          stats.wins + stats.draws + stats.losses !== stats.games ||
+          stats.wins > stats.goalsFor || stats.losses > stats.goalsAgainst) return;
+    }
+    if (reference.games !== candidate.games) return;
+    return { generation: tested, seconds, reference, candidate };
   }
-  if (reference.games !== candidate.games) return;
-  result.benchmark = { generation: tested, seconds, reference, candidate };
+  if (benchmark !== null) {
+    result.benchmark = matched(benchmark, 6);
+    if (!result.benchmark) return;
+    const fields = ["decisions", "jumpChanges", "boostChanges", "handbrakeChanges"];
+    const buttons = counts(benchmark.buttons, fields);
+    if (buttons.decisions > 0 && fields.slice(1).every(k => buttons[k] <= buttons.decisions))
+      result.benchmark.buttons = buttons;
+  }
+  const modes = row.nexto?.modes;
+  if (row.nexto?.seconds === 8 && Array.isArray(modes) && modes.length && modes.length <= 3 &&
+      modes.every(mode) && new Set(modes).size === modes.length) {
+    const nexto = matched(row.nexto, 2 * modes.length);
+    if (nexto) result.nexto = { ...nexto, modes: [...modes] };
+  }
   return result;
 }
 

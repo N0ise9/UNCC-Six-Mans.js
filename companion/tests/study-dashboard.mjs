@@ -1470,6 +1470,15 @@ async function verify(firstVisit, skills) {
       byId("matchSkills").textContent.includes("120") && byId("matchRetention").textContent.includes("4 of 5") &&
       byId("matchReplays").textContent.includes("500"), "Match evidence missing");
     layout();
+    // Chrome may return layout rects for content inside a closed disclosure.
+    const shown = id => byId(id).checkVisibility();
+    check(shown("matchPulse") && !shown("matchResults") && !shown("matchForm") &&
+      !shown("matchPractice") && !shown("matchFreedom") && !shown("matchPlayGuide"),
+      "Match dashboard opened diagnostics by default or invented learner scores");
+    for (const id of ["matchStandardFold", "matchGamesFold", "matchStrategyFold", "matchSourcesFold"]) {
+      byId(id).querySelector("summary").click();
+    }
+    check(shown("matchTests") && shown("matchForm") && shown("matchReplays"), "Match details did not open");
     const form = byId("matchForm");
     check(!form.textContent.includes("Attack practice starts") && !form.textContent.includes("Sustained attacks") &&
       !form.textContent.includes("Defenders beaten") && !form.textContent.includes("Shots after two setup touches"),
@@ -1586,6 +1595,8 @@ async function verify(firstVisit, skills) {
     });
     window.fastRevision++;
     byId("refresh").click();
+    await until(() => visible("matchCoachFold"), "Missing Nexto learning disclosure");
+    byId("matchCoachFold").querySelector("summary").click();
     await until(() => visible("matchLearning"), "No learning panel for verified examples");
     const observed = byId("matchDemonstrations"), screens = byId("matchScreens");
     check(observed.textContent.includes("Fresh examples11") && observed.textContent.includes("Samples used25Includes repeats") &&
@@ -1663,6 +1674,39 @@ async function verify(firstVisit, skills) {
     await until(() => !visible("matchLearning"), "Stale Nexto learning metrics survived refresh");
     check(!choices.textContent.includes("First touches"), "Stale first touches survived refresh");
     check(!visible("matchPressure") && !pressure.textContent, "Stale pressure practice survived refresh");
+    const result = { games: 6, wins: 1, draws: 3, losses: 2, goalsFor: 1, goalsAgainst: 2, shots: 4,
+      saves: 1, touches: 11, ownGoalTouches: 0 };
+    const trial = { generation: 96, seconds: 12, candidate: result, reference: { ...result, touches: 15 } };
+    window.matchLesson.freedom = { foundationGeneration: 71, updates: 26, totals: { ...result, decisions: 2250 },
+      benchmark: { ...trial, buttons: { decisions: 1800, jumpChanges: 3, boostChanges: 2, handbrakeChanges: 1 } },
+      nexto: { ...trial, seconds: 8, modes: [1, 2, 3] },
+      exchange: { variedGames: 3, replayGames: 1, retryGames: 1, lanGames: 1, standardGames: 1, NextoGames: 1,
+        standardExamples: 5, NextoExamples: 11, lessonUses: 45, returnedTactics: 3 } };
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => visible("matchResults"), "No learner comparison");
+    const scores = byId("matchScores");
+    check(scores.querySelectorAll("table").length === 2 && scores.textContent.includes("Through G96") &&
+      scores.textContent.includes("Against protected G71") && scores.textContent.includes("6 starts each") &&
+      byId("matchDriverHint").textContent.includes("16 examples") && !shown("matchFreedom"),
+      "Missing paired results or incorrect learner summary");
+    byId("matchDriverFold").querySelector("summary").click();
+    const freedom = byId("matchFreedom");
+    check(shown("matchFreedom") && freedom.textContent.includes("Jump3") && freedom.textContent.includes("Boost2") &&
+      freedom.textContent.includes("45 example uses") && freedom.textContent.includes("3 verified tactical labels"),
+      "Missing learner details");
+    layout();
+    delete window.matchLesson.freedom.nexto;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => scores.querySelectorAll("table").length === 1, "Stale Nexto score");
+    check(shown("matchFreedom") && shown("matchForm") && !byId("matchTeams").open,
+      "Auto-refresh changed the user's disclosures");
+    delete window.matchLesson.freedom;
+    window.fastRevision++;
+    byId("refresh").click();
+    await until(() => !visible("matchResults") && !scores.children.length && !visible("matchDriverFold"),
+      "Stale independent controls survived refresh");
     await playControls();
     await spectatorTeams();
   }
