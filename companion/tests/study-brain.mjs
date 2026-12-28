@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { brainReader } from "../../scripts/study-brain.mjs";
+import { listenForTraining } from "../../scripts/study-controls.mjs";
+
+function trace(source = "training", count = 1) {
+  const lan = source === "lan";
+  const frames = Array.from({ length: count }, (_, tick) => ({
+    tick, clock: lan ? null : 210.5, score: [1, 2],
+    inputs: Array(882).fill(-100), h1: Array(96).fill(0), h2: Array(96).fill(100),
+    action: [1, -.34, -1, 0, .1, 1, 0, 1], policy: [1, -.37, -.9, .01, .3, .6, .8, .1],
+    value: .27, reward: lan ? null : -.15, ball: [51, -122, 93, 525, 1200, -322],
+    cars: [[1, 5, 4800, 17, 1.5, 0], [0, 2250, 910, 17, -1, 0]],
+    path: [[12, -113, 93], [61, -91, 95]], read: [100, 2250, 2.9, 4, 1, 0, 0],
+  }));
+  return { version: 1, source, driver: lan ? "assisted" : "autonomous", generation: 10005,
+    updated: Date.now(), rival: lan ? "LAN" : "Nexto", side: 1, mode: 1, frames };
+}
+
+function home(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "norm-brain-"));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const folder = path.join(root, "match");
+  fs.mkdirSync(folder);
+  function save(row, source = row.source) {
+    const tmp = path.join(folder, "new.json");
+    fs.writeFileSync(tmp, typeof row === "string" ? row : JSON.stringify(row));
+    fs.renameSync(tmp, path.join(folder, "brain-" + source + ".json"));
+  }
+  return { root, folder, save, read: brainReader(root) };
+}
+
+test("each feed exposes only bounded, numerical observations and activations", t => {
+  const { save, read } = home(t);
+  for (const source of ["training", "lan"]) {
+    const expected = trace(source, source === "lan" ? 12 : 180);
+    const dirty = structuredClone(expected);
+    dirty.checkpoint = "private";
+    dirty.frames[0].identity = "private";
+    dirty.frames[0].weights = [1, 2, 3];
+    save(dirty);
+    const result = read(source);
+    assert.deepEqual(result.sample, expected);
+    assert.equal(read(source).sample, result.sample);
+    const next = trace(source);
+    next.generation++;
+    save(next);
+    assert.deepEqual(read(source), { sample: next });
+  }
+});
+
+test("inconsistent traces, malformed files and unsupported sources expose no sample", t => {
+  const { folder, save, read } = home(t);
+  assert.deepEqual(read("training"), { sample: null });
+  for (const change of [
+    t => t.version = 2, t => t.driver = "assisted", t => t.source = "lan", t => t.generation = "private",
+    t => t.updated = -3, t => t.rival = "private", t => t.frames = [], t => t.frames[1].tick = 0,
+    t => t.mode = 3, t => t.frames[0].cars[0][0] = 0, t => t.frames[0].cars[1][0] = 1,
+    t => t.frames[0].inputs.pop(), t => t.frames[0].h1.push(4), t => t.frames[0].h2[5] = -101,
+    t => t.frames[0].value = "private", t => t.frames[0].reward = null,
+    t => t.frames[0].policy[6] = -.1, t => t.frames[0].action[5] = .2,
+    t => t.frames[0].path.push([3, "private", 1]), t => t.frames[0].read[4] = 2,
+  ]) {
+    const sample = trace("training", 2);
+    change(sample);
+    save(sample, "training");
+    assert.equal(read("training").sample, null, String(change));
+  }
+  for (const sample of [trace("training", 181), trace("lan", 13)]) {
+    save(sample);
+    assert.equal(read(sample.source).sample, null);
+  }
+  save(trace("lan"));
+  assert.ok(read("lan").sample);
+  for (const contents of ["not JSON", "", " ".repeat(160_001)]) {
+    save(contents, "lan");
+    assert.equal(read("lan").sample, null);
+  }
+  fs.unlinkSync(path.join(folder, "brain-lan.json"));
+  assert.equal(read("lan").sample, null);
+  assert.equal(read("../lan").sample, null);
+});
+
+test("capture leases pulse independently, only for the requested feed", t => {
+  const { folder, read } = home(t);
+  const training = path.join(folder, "brain-training-watch"), lan = path.join(folder, "brain-watch");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  read("training");
+  assert.deepEqual(fs.readdirSync(folder), ["brain-training-watch"]);
+  fs.utimesSync(training, 1000, 1000);
+  read("lan");
+  assert.ok(fs.existsSync(lan));
+  fs.utimesSync(lan, 1000, 1000);
+  t.mock.timers.tick(2999);
+  read("training");
+  assert.equal(fs.statSync(training).mtimeMs, 1_000_000);
+  t.mock.timers.tick(1);
+  read("training");
+  assert.ok(fs.statSync(training).mtimeMs > 1_000_000);
+  assert.equal(fs.statSync(lan).mtimeMs, 1_000_000);
+  assert.deepEqual(fs.readdirSync(folder).sort(), ["brain-training-watch", "brain-watch"]);
+});
+
+test("only authenticated empty dashboard POSTs can request the two brain feeds", async t => {
+  const requests = [];
+  const host = await listenForTraining(assert.fail, null, null, null, source => {
+    requests.push(source);
+    return { sample: null };
+  });
+  t.after(() => host.close());
+  const { token, port } = host.config;
+  const headers = { Origin: "null", "X-Norm-Token": token };
+  const request = (route, options = {}) => fetch("http://127.0.0.1:" + port + route,
+    { method: "POST", headers, ...options });
+  for (const route of ["/brain", "/brain/", "/brain/train", "/brain/lan/", "/brain/%6can", "/brain/training?name=test"])
+    assert.equal((await request(route)).status, 403);
+  for (const options of [{ method: "GET" }, { body: "{}" }, { headers: { Origin: "null" } },
+    { headers: { ...headers, Origin: "http://localhost" } }, { headers: { ...headers, "X-Norm-Token": "wrong" } }])
+    assert.equal((await request("/brain/lan", options)).status, 403);
+  assert.equal((await request("/brain/training", { method: "OPTIONS", headers: {
+    Origin: "null", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "x-norm-token",
+  } })).status, 204);
+  assert.deepEqual(requests, []);
+  for (const source of ["training", "lan"]) {
+    const response = await request("/brain/" + source);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { sample: null });
+  }
+  assert.deepEqual(requests, ["training", "lan"]);
+  const other = await listenForTraining(assert.fail);
+  t.after(() => other.close());
+  assert.equal((await fetch("http://127.0.0.1:" + other.config.port + "/brain/lan", {
+    method: "POST", headers: { ...headers, "X-Norm-Token": other.config.token },
+  })).status, 403);
+});

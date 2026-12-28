@@ -19,6 +19,7 @@ class Exercise:
     rival: str
     weights: object = None
     bootstrap: bool = False
+    monitor: bool = False
 
 
 def values(cmd):

@@ -1,0 +1,89 @@
+// A single, bounded policy trace. Keep weights, filenames, process and player
+// identities out of the dashboard, even if future writers add more fields.
+import fs from "node:fs";
+import path from "node:path";
+
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const bit = n => n === 0 || n === 1;
+const within = (n, limit) => Number.isFinite(n) && Math.abs(n) <= limit;
+const range = (n, limit) => within(n, limit) && n >= 0;
+const vector = (v, n, valid) => Array.isArray(v) && v.length === n && v.every(valid);
+const unit = n => Number.isInteger(n) && Math.abs(n) <= 100;
+const game = n => within(n, 20_000);
+const car = row => vector(row, 6, game) && bit(row[0]) && within(row[4], 10) && bit(row[5]);
+
+function frame(row, side, mode, lan) {
+  if (!row || !count(row.tick) || !(row.clock === null || range(row.clock, 100_000)) ||
+      !vector(row.score, 2, count) || !vector(row.inputs, 882, unit) ||
+      !vector(row.h1, 96, unit) || !vector(row.h2, 96, unit) ||
+      !vector(row.action, 8, (v, i) => i < 5 ? within(v, 1) : bit(v)) ||
+      !vector(row.policy, 8, (v, i) => i < 5 ? within(v, 1) : range(v, 1)) ||
+      !within(row.value, 1e6) || !(lan ? row.reward === null : within(row.reward, 1e6)) ||
+      !vector(row.ball, 6, game) || !vector(row.cars, 2*mode, car) ||
+      row.cars[0][0] !== side || row.cars.filter(c => c[0] === side).length !== mode ||
+      !Array.isArray(row.path) || row.path.length > 15 || !row.path.every(p => vector(p, 3, game)) ||
+      !vector(row.read, 7, game)) return null;
+  const { tick, clock, score, inputs, h1, h2, action, policy, value, reward, ball, cars, path, read } = row;
+  const [boost, speed, eta, rival, danger, kickoff, role] = read;
+  if (!range(boost, 100) || !range(speed, 3000) || !range(eta, 3) || !range(rival, 4) ||
+      !bit(danger) || !bit(kickoff) || ![0, 1, 2].includes(role)) return null;
+  return { tick, clock, score, inputs, h1, h2, action, policy, value, reward, ball, cars, path, read };
+}
+
+function project(row, source) {
+  const lan = source === "lan";
+  if (row?.version !== 1 || row.source !== source || !count(row.generation) ||
+      !count(row.updated) || row.updated > 8.64e15 || !bit(row.side) || ![1, 2, 3].includes(row.mode) ||
+      !Array.isArray(row.frames) || !row.frames.length || row.frames.length > (lan ? 12 : 180)) return null;
+  const { version, driver, generation, updated, rival, side, mode } = row;
+  if (lan ? rival !== "LAN" || !["autonomous", "assisted"].includes(driver)
+          : driver !== "autonomous" || !["Nexto", "protected", "self", "standard"].includes(rival)) return null;
+  const frames = [];
+  for (const raw of row.frames) {
+    const sample = frame(raw, side, mode, lan);
+    if (!sample || (frames.length && sample.tick <= frames.at(-1).tick)) return null;
+    frames.push(sample);
+  }
+  return { version, source, driver, generation, updated, rival, side, mode, frames };
+}
+
+export function brainReader(home) {
+  const folder = path.join(home, "match");
+  const cache = new Map();
+  const nextPulse = new Map();
+
+  // Only a valid request can opt into its own feed. Stop writing as soon
+  // as the tab stops polling. Never start a match or create a trainer home.
+  function pulse(source) {
+    const now = Date.now();
+    if (now < nextPulse.get(source)) return;
+    nextPulse.set(source, now + 3000);
+    const marker = path.join(folder, source === "lan" ? "brain-watch" : "brain-training-watch");
+    try {
+      const stat = fs.lstatSync(marker, { throwIfNoEntry: false });
+      if (!stat) fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+      else if (stat.isFile()) fs.utimesSync(marker, now/1000, now/1000);
+    } catch { /* Read-only locations can still show the most recent sample. */ }
+  }
+
+  return source => {
+    if (source !== "training" && source !== "lan") return { sample: null };
+    pulse(source);
+    const file = path.join(folder, source === "lan" ? "brain-lan.json" : "brain-training.json");
+    try {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size || stat.size > (source === "lan" ? 160_000 : 2_000_000))
+        return { sample: null };
+      // Training supplies one window per update. Reuse its validated
+      // projection across polls, including when the trainer is paused.
+      const stamp = [stat.ino, stat.mtimeMs, stat.size].join("/");
+      const previous = cache.get(source);
+      if (previous?.stamp === stamp) return { sample: previous.sample };
+      const sample = project(JSON.parse(fs.readFileSync(file, "utf8")), source);
+      cache.set(source, { stamp, sample });
+      return { sample };
+    } catch {
+      return { sample: null };
+    }
+  };
+}

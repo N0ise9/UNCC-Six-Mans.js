@@ -37,6 +37,15 @@ Expand **Learner controls** for sources, example uses, shots, saves and button d
 
 For a read-only comparison of the published learner, Protected and Standard, run `python match_learner_probe.py --sizes 1 2 3 --seconds 10` in the neural environment from the practice directory. Use the same seed and openings for repeat comparisons and fresh seeds for confirmation.
 
+### Watching Norm's brain
+
+Select **Brain** between **Match training** and **Academy**. Choose a source and use **Pause**, the arrow buttons or the timeline to inspect the same instant on the pitch, in the network and on the controller. Point to any square for its group and signed value. Click to pin a value while the play continues. Click the same square again to release it.
+
+- **Training** follows one Autonomous seat from the first full-match simulation. Each completed update supplies a new window, tagged with the generation that made the decisions. It shows every second 15 Hz decision, up to 180 samples. The trainer waits for delayed rewards before publishing a window. Playback speed changes only the display. A new window replaces a playing window, while Pause holds one for inspection.
+- **LAN** follows one actual Assisted or Autonomous learner in a balanced, all-bot LAN game. It samples about five times per second and keeps six recent samples. The LAN driver needs to have started with this code. The view reports commands before individual brake pulses. LAN play has no training reward.
+- Mint values are positive and purple values are negative. The display rounds inputs and hidden activations to hundredths within ±1. The activations come from the same model and observation used for each decision. They don't identify a thought, intent or the importance of an input. Predicted return estimates future discounted reward. The training decision reward includes delayed credit assigned to that action.
+- The authenticated local dashboard requests only the selected feed. Closing or pausing the view allows the request to expire within 12 seconds. The latest local snapshot for each source replaces the previous one. The snapshot contains no names, credentials or weights and is separate from checkpoints, training history and Discord analytics.
+
 ### Stage 7 control learning
 
 #### Assisted

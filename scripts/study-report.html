@@ -818,6 +818,75 @@ footer{margin:20px 3px;max-width:1030px}
   #matchScores tbody th{font-size:13px}
   #matchStageMeta small{font-size:12px}
 }
+/* Brain. One observed decision drives all three panels. */
+#brainPanel{margin-top:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#brainPanel section{padding:clamp(12px,1.55vw,21px)}
+#brainPanel h2{font-size:18px}
+#brainPanel .brainTop{padding-block:12px}
+.brainTop #brainHelp,#brainCommandHint{margin:7px 0 0}
+#brainStatus{font-size:14px}
+#brainStatus::before{content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:currentColor}
+.brainPlayback{display:flex;align-items:center;gap:7px;margin-top:11px}
+.brainPlayback :is(button,select){min-height:31px;font-size:13px;padding:4px 9px}
+#brainPause{min-width:76px}
+#brainPrev,#brainNext{font-size:20px;line-height:1;min-width:32px}
+#brainTime{font-size:13px;min-width:88px;text-align:center}
+#brainScrub{accent-color:var(--mint);min-width:40px;flex:1;cursor:pointer;margin:0}
+.brainGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:14px}
+.brainAside{display:flex;flex-direction:column;gap:14px;min-width:0}
+.brainPitch,.brainOutput{display:flex;flex-direction:column}
+.brainOutput{flex:1;justify-content:space-between;gap:10px}
+.brainScore{margin:7px 0 12px;font-size:14px}
+#brainClock{font-size:16px}
+.brainScore #brainRival{color:var(--muted)}
+#brainField{background:#0a151e;display:block;width:100%;aspect-ratio:1080/814;border:1px solid #294453;border-radius:12px;margin:auto}
+.brainLegend{font-size:12px;gap:4px 13px;color:#d4e5f4}
+.brainPitch .brainLegend{margin-top:10px;justify-content:center}
+.brainRead,.brainEstimates{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:14px;gap:10px;border-top:1px solid var(--line);padding-top:12px}
+.brainRead b,.brainEstimates b{display:block;font-size:19px;font-weight:650}
+.brainRead span,.brainEstimates span,.brainSituation{font-size:13px;color:var(--muted)}
+.brainSituation{border-top:1px solid var(--line);padding-top:9px;margin-top:12px}
+.brainEstimates{grid-template-columns:repeat(2,1fr);margin-top:8px;padding-top:8px}
+.brainScale{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
+.brainScale i{background:linear-gradient(90deg,#b998ff,#263244,#77f4bf);height:7px;width:78px;border-radius:4px}
+.brainLayers{display:grid;grid-template-columns:minmax(0,3fr) repeat(2,minmax(0,1fr));gap:4%;margin-top:12px}
+.brainLayers figure{min-width:0;position:relative}
+.brainLayers figure+figure::before{content:"›";color:#658195;font-size:18px;position:absolute;left:-11%;top:56%;transform:translate(-50%,-50%)}
+.brainLayers figcaption{font-size:12px;display:flex;justify-content:space-between;color:var(--muted);margin-bottom:5px}
+.brainLayers canvas{display:block;width:100%;height:auto;cursor:crosshair;background:#0a121e}
+#brainInspect{min-height:20px;margin-top:8px}
+#brainAxes>div{display:grid;align-items:center;grid-template-columns:86px 1fr 62px;gap:10px;font-size:13px;min-height:26px}
+#brainAxes b{font-weight:600;text-align:right}
+#brainAxes i{display:block;height:7px;position:relative;border-radius:3px;background:#273746}
+#brainAxes i::after,#brainAxes em{position:absolute;content:"";left:50%;width:1px;background:#688097;height:13px;top:-3px}
+#brainAxes em{width:2px;transform:translateX(-50%);z-index:1;background:white}
+#brainAxes span{position:absolute;height:100%;background:var(--mint);border-radius:2px}
+#brainButtons{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#brainButtons div{display:flex;gap:2px 8px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:7px 10px;border-radius:7px;border:1px solid var(--line);background:#0d1620;font-size:13px}
+#brainButtons div.pressed{background:#194139;border-color:#388e76;color:var(--mint)}
+#brainButtons span{font-size:12px}
+#brainNotes{margin:12px 0}
+#brainNotes summary{color:var(--muted);font-size:14px}
+#brainNotes p{max-width:96ch}
+@media(max-width:960px){
+  .brainGrid{grid-template-columns:minmax(0,1fr)}
+  #brainField{width:min(100%,600px)}
+  .brainRead{text-align:center}
+}
+@media(max-width:530px){
+  .brainPlayback{flex-wrap:wrap}
+  #brainScrub{order:-1;flex-basis:100%;width:100%}
+  #brainTime{min-width:56px;flex:1;font-size:11px}
+  #brainPause{min-width:62px}
+  .brainPlayback{gap:4px}
+  .brainPlayback :is(button,select){padding-inline:5px}
+  .brainLayers figcaption{font-size:11px}
+  .brainLayers figcaption b{display:none}
+  .brainRead{grid-template-columns:repeat(2,1fr)}
+  #brainAxes>div{grid-template-columns:73px 1fr 49px;gap:6px}
+  #brainButtons div{flex-direction:column;padding:6px 1px}
+  .brainLegend{gap:3px 8px}
+}
 </style>
 </head>
 <body>
@@ -830,7 +899,7 @@ footer{margin:20px 3px;max-width:1030px}
       <p class="intro">Compare the car’s decisions with what followed and see which patterns held up in other matches.</p>
     </div>
     <div id="matchHeading" hidden>
-      <h1>Match training</h1>
+      <h1 id="matchPageTitle">Match training</h1>
       <p class="intro" id="matchIntro"></p>
     </div>
     <div id="academyHeading" hidden>
@@ -979,6 +1048,7 @@ footer{margin:20px 3px;max-width:1030px}
   <div id="practice" hidden>
     <div id="trainingViews" class="inline" role="group" aria-label="Training phase" hidden>
       <button id="matchView" type="button" aria-controls="matchPanel">Match training</button>
+      <button id="brainView" type="button" aria-controls="brainPanel">Brain</button>
       <button id="academyView" type="button" aria-controls="academy">Academy</button>
     </div>
     <details id="roadmap" hidden>
@@ -1003,6 +1073,87 @@ footer{margin:20px 3px;max-width:1030px}
         <button id="aiStop" type="button" disabled>Stop training</button>
       </div>
     </section>
+    <div id="brainPanel" class="block" hidden>
+      <section class="brainTop" aria-label="Decision playback">
+        <div class="row">
+          <div class="inline" role="group" aria-label="Brain source">
+            <button id="brainTraining" type="button" aria-pressed="true">Training</button>
+            <button id="brainLan" type="button" aria-pressed="false">LAN</button>
+          </div>
+          <div class="inline">
+            <b id="brainStatus" role="status">Waiting for training</b>
+            <small id="brainAge"></small>
+          </div>
+        </div>
+        <p id="brainHelp"></p>
+        <div id="brainPlayback" class="brainPlayback" hidden>
+          <button id="brainPause" type="button">Pause</button>
+          <button id="brainPrev" type="button" aria-label="Previous sample" title="Previous sample">‹</button>
+          <input id="brainScrub" type="range" aria-label="Inspect a sampled decision" min="0" max="0" value="0">
+          <button id="brainNext" type="button" aria-label="Next sample" title="Next sample">›</button>
+          <span id="brainTime"></span>
+          <select id="brainSpeed" aria-label="Training playback speed">
+            <option value="0.5">0.5×</option><option value="1">1×</option>
+            <option value="2" selected>2×</option><option value="4">4×</option>
+          </select>
+        </div>
+      </section>
+      <div id="brainScene" hidden>
+        <div class="brainGrid">
+          <section class="brainPitch">
+            <div class="row">
+              <h2 id="brainDriver"></h2><span id="brainGeneration" class="tag mint"></span>
+            </div>
+            <div class="brainScore row">
+              <span id="brainRival"></span>
+              <div class="inline"><b id="brainUs"></b><b id="brainClock"></b><b id="brainThem"></b></div>
+            </div>
+            <canvas id="brainField" width="1080" height="814" role="img" aria-label="Norm's team attacks right. Ball forecast and car positions."></canvas>
+            <div class="brainLegend inline">
+              <b class="mint">▲ Norm</b><span class="blue">▲ Team</span><span class="amber">▲ Rivals</span><span>● Ball</span><span>┄ Forecast</span>
+            </div>
+            <div id="brainRead" class="brainRead">
+              <div><span>Boost</span><b id="brainFuel"></b></div>
+              <div><span>Speed</span><b id="brainVelocity"></b></div>
+              <div><span>Norm to ball</span><b id="brainEta"></b></div>
+              <div><span>Rival to ball</span><b id="brainRivalEta"></b></div>
+            </div>
+            <div class="row brainSituation"><b id="brainSituation"></b><span id="brainHeight"></span></div>
+          </section>
+          <div class="brainAside">
+            <section class="brainSignal">
+              <div class="row">
+                <h2>Neural activity</h2>
+                <div class="brainScale"><span>−1</span><i></i><span>+1</span></div>
+              </div>
+              <div class="brainLayers">
+                <figure><figcaption>Inputs <b>882</b></figcaption><canvas id="brainInputs" width="504" height="252" aria-label="882 normalized input values"></canvas></figure>
+                <figure><figcaption>Layer 1 <b>96</b></figcaption><canvas id="brainLayer1" width="168" height="252" aria-label="First hidden layer activations"></canvas></figure>
+                <figure><figcaption>Layer 2 <b>96</b></figcaption><canvas id="brainLayer2" width="168" height="252" aria-label="Second hidden layer activations"></canvas></figure>
+              </div>
+              <div id="brainInspect" class="sub"></div>
+              <div class="brainEstimates">
+                <div><span>Predicted return</span><b id="brainValue"></b></div>
+                <div id="brainRewardBox"><span>Decision reward</span><b id="brainReward"></b></div>
+              </div>
+            </section>
+            <section class="brainOutput">
+              <div class="row"><h2>Controller</h2><div class="brainLegend inline"><span class="mint">━ Chosen</span><span>┃ Model</span></div></div>
+              <div id="brainAxes"></div>
+              <div id="brainButtons"></div>
+              <p id="brainCommandHint"></p>
+            </section>
+          </div>
+        </div>
+        <details id="brainNotes">
+          <summary>How to read the brain</summary>
+          <p>Each square shows one neural input or activation. Brighter colors mean a larger magnitude. Purple is negative and mint is positive. The display rounds to hundredths and clips at ±1. Signed values don't measure importance or explain intent.</p>
+          <p>The model predicts a discounted total of future rewards. The decision reward is the credit assigned to that individual action after the simulation checks outcomes. Both can be negative. Neither number is a win probability.</p>
+          <p>The model chooses new commands 15 times a second. White marks show the model's center for each axis before exploration. Button percentages are the model's chances of pressing each button. Assisted predictions include the underlying driver's proposal. Braking pulses can change individual physics ticks after a command.</p>
+          <p>Norm attacks to the right. The dashed path projects up to three seconds without another touch. The time estimates assume the ball stays on this path. A new hit changes the forecast.</p>
+        </details>
+      </div>
+    </div>
     <div id="matchPanel" class="block" hidden>
       <section id="matchPlay" class="row" aria-labelledby="matchPlayTitle">
         <div>
@@ -4783,14 +4934,306 @@ footer{margin:20px 3px;max-width:1030px}
   }
   $('matchPlayStart').onclick=()=>changePlay('start');
   $('matchPlayStop').onclick=()=>changePlay('stop');
-  let archiveSelected=false;
-  function trainingView(archive){
-    archiveSelected=archive;
+  // One clock and frame index for the pitch, neural layers and controller.
+  const brain=(()=>{
+    const panel=$('brainPanel'),scrub=$('brainScrub'),speed=$('brainSpeed');
+    let source='training',sample=null,index=0,paused=false,offline=false,missing=false,focus=null;
+    let open=false,loading=false,session=0,wake,advance,pin=null;
+    const axes=[],buttons=[],layers=[];
+    const colors=['#79e9c4','#83c8ff','#ffb471'];
+    const signed=(n,d=2)=>(n>0?'+':'')+n.toFixed(d);
+    const show=(id,s)=>$(id).textContent=s;
+    const current=()=>sample?.frames[index];
+    const live=()=>open&&!document.hidden;
+    const age=()=>Math.max(0,Math.floor((Date.now()-sample.updated)/1000));
+    const stale=()=>sample&&(missing||age()>(source==='lan'?3:40)||sample.updated>Date.now()+2000);
+    const automatic=()=>$('autoRefresh').checked;
+    function status(){
+      const lan=source==='lan',old=stale();
+      const text=paused?'Paused':offline?'Feed offline':!sample?'Waiting for '+(lan?'LAN':'training'):
+        old||!automatic()?'Last sample':lan?'Live LAN':'Following training';
+      show('brainStatus',text);
+      $('brainStatus').className=offline||old?'amber':paused||!sample||!automatic()?'':'mint';
+      show('brainAge',sample?(age()<60?age()+'s ago':date(sample.updated)):'');
+      show('brainHelp',offline?'The study watcher is unavailable. Reopen the dashboard from the practice launcher.':
+        !sample||old?(lan?'Waiting for a learner in a balanced, bot-only LAN match. A running driver needs the new code at launch.':
+          'Waiting for the next Autonomous update. The first sample can take a full training cycle.'):
+        lan?'One learner seat in the current bot-only match. Pause to review the most recent decisions.':
+          'One Autonomous car in a full simulation. Each new update brings the latest decisions and their rewards.');
+      $('brainPause').textContent=paused?'Resume':'Pause';
+      $('brainSpeed').hidden=lan;
+    }
+    const palette=Array.from({length:201},(_,i)=>{
+      const color=i<100?[191,151,255]:[110,247,192],v=Math.sqrt(Math.abs(i-100)/100);
+      return 'rgb('+[28,42,58].map((base,k)=>Math.round(base+(color[k]-base)*v)).join(',')+')';
+    });
+    function inspect(){
+      if(!(pin||focus)||!current()){
+        show('brainInspect','Point to inspect a cell. Click to pin it, then click again to release.');
+        return;
+      }
+      const [layer,i]=pin||focus;
+      const fields=['Car X','Car Y','Car height','Velocity X','Velocity Y','Vertical speed','Heading X','Heading Y',
+        'Pitch','Roll','Boost','Grounded','Flip available','Kickoff','Touched','Ball offset X','Ball offset Y',
+        'Ball offset Z','Ball velocity X','Ball velocity Y','Ball velocity Z','Time to ball','Intercept X',
+        'Intercept Y','Intercept height','Race margin','Rotation rank','Goal threat','Score difference','Clock',
+        'Ball acceleration cue','Closing distance'];
+      const group=(start,n,titles)=>titles[Math.floor((i-start)/n)];
+      const seats=['Teammate 1','Teammate 2','Rival 1','Rival 2','Rival 3'];
+      const car=['Norm',...seats];
+      const control=['Throttle','Steer','Pitch','Yaw','Roll','Jump','Boost','Powerslide'];
+      function inputLabel(){
+        if(i<32)return fields[i];
+        if(i<97)return group(32,13,seats)+' · '+['Present','Offset X','Offset Y','Height','Velocity X','Velocity Y','Vertical speed','Heading X','Heading Y','Boost','Grounded','Demolished','Time to ball'][(i-32)%13];
+        if(i<113)return 'Nearby boost pad '+(1+Math.floor((i-97)/4));
+        if(i<197)return 'Previous skill indicator';
+        if(i<206)return 'Match state';
+        if(i<216)return 'Ball · '+['Offset X','Offset Y','Offset Z','Velocity X','Velocity Y','Vertical speed','Spin X','Spin Y','Spin Z','Spin available'][i-206];
+        if(i<330)return group(216,19,car)+' · '+['X position','Y position','Height','Velocity X','Velocity Y','Vertical speed','Forward X','Forward Y','Forward Z','Up X','Up Y','Up Z','Rotation X','Rotation Y','Rotation Z','Boost','Grounded','Demolished','Present'][(i-216)%19];
+        if(i<338)return 'Nearest boost pads';
+        if(i<362)return 'Car mechanics';
+        if(i<394)return 'Field awareness';
+        if(i<421)return 'Recent movement';
+        if(i<493)return 'Play history · '+group(421,12,['10–15','6–10','3–6','1.5–3','0.5–1.5','0–0.5'])+'s ago';
+        if(i<533)return group(493,8,seats)+' tendencies';
+        if(i<565)return 'Positioning';
+        if(i===565)return 'Field observations present';
+        if(i<702)return 'Boost pad '+(1+Math.floor((i-566)/4))+' · '+['X','Y','Size','Cooldown'][(i-566)%4];
+        if(i<730)return 'Ball at '+group(702,7,[0.4,0.9,1.6,2.6])+'s · '+['Available','X','Y','Height','Velocity X','Velocity Y','Vertical speed'][(i-702)%7];
+        if(i<778)return group(730,8,car)+' · '+['Present','Time to ball','Reachable','Intercept X','Intercept Y','Height','Closing speed','Alignment'][(i-730)%8];
+        if(i<784)return 'Pressure and cover';
+        if(i<793)return 'Possible ball exit '+(1+Math.floor((i-784)/3));
+        if(i<805)return 'Alternative routes';
+        if(i<821)return 'Team rotation';
+        if(i<845)return group(821,6,['Shot','Carry','Clear','Pass'])+' · '+['Quality','Interception margin','Follow-up','Direction X','Direction Y','Travel time'][(i-821)%6];
+        if(i<853)return 'Play options';
+        if(i<865)return 'Boost route';
+        if(i<873)return 'Last control · '+control[i-865];
+        if(i===873)return 'Flip available';
+        return 'Assisted proposal · '+control[i-874];
+      }
+      const label=layer.key==='inputs'?' · '+inputLabel():'';
+      const value=current()[layer.key][i]/100;
+      show('brainInspect',(pin?'Pinned · ':'')+layer.name+' '+(i+1)+label+'  ·  '+signed(value));
+    }
+    function setup(){
+      for(const [id,key,name,cols] of [['brainInputs','inputs','Input',42],['brainLayer1','h1','Layer 1 · unit',8],['brainLayer2','h2','Layer 2 · unit',8]]){
+        const canvas=$(id),layer={canvas,key,name,cols};
+        layers.push(layer);
+        canvas.onpointermove=canvas.onpointerdown=e=>{
+          const b=canvas.getBoundingClientRect(),row=Math.floor((e.clientY-b.top)/b.height*(cols===42?21:12));
+          const column=Math.floor((e.clientX-b.left)/b.width*cols);
+          if(current()&&column>=0&&column<cols&&row>=0&&row*cols+column<current()[key].length){
+            focus=[layer,row*cols+column];inspect();
+          }
+        };
+        canvas.onclick=()=>{
+          if(!focus)return;
+          pin=pin&&pin[0]===focus[0]&&pin[1]===focus[1]?null:focus;
+          render();
+        };
+        canvas.onpointerleave=()=>{focus=null;inspect();};
+      }
+      for(const name of ['Throttle','Steer','Pitch','Yaw','Roll']){
+        const row=el('div'),track=el('i'),bar=el('span'),mean=el('em'),value=el('b');
+        track.append(bar,mean);row.append(el('div',name),track,value);
+        $('brainAxes').append(row);axes.push({bar,mean,value});
+      }
+      for(const name of ['Jump','Boost','Powerslide']){
+        const box=el('div'),value=el('span');
+        box.append(el('b',name),value);$('brainButtons').append(box);buttons.push({box,value});
+      }
+    }
+    function pitch(r){
+      const c=$('brainField').getContext('2d'),d=sample.side?-1:1;
+      const point=([x,y])=>[540+d*y*.093,407+d*x*.093];
+      function circle(x,y,a,fill,stroke,w=2){
+        c.beginPath();c.arc(x,y,a,0,2*Math.PI);
+        if(fill){c.fillStyle=fill;c.fill();}
+        if(stroke){c.strokeStyle=stroke;c.lineWidth=w;c.stroke();}
+      }
+      function line(path,color,w=2,dash=[]){
+        c.beginPath();c.setLineDash(dash);
+        path.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));
+        c.strokeStyle=color;c.lineWidth=w;c.stroke();c.setLineDash([]);
+      }
+      c.clearRect(0,0,1080,814);
+      c.beginPath();c.roundRect(64,26,952,762,120);
+      const bg=c.createLinearGradient(64,0,1016,0);
+      bg.addColorStop(0,'#163952');bg.addColorStop(.5,'#112531');bg.addColorStop(1,'#392c25');
+      c.fillStyle=bg;c.fill();c.strokeStyle='#547384';c.lineWidth=3;c.stroke();
+      line([[540,26],[540,788]],'#476275');
+      circle(540,407,91,null,'#506c7d');
+      for(const flip of [false,true]){
+        c.save();if(flip){c.translate(1080,0);c.scale(-1,1);}
+        c.fillStyle=flip?'#674631':'#205575';c.fillRect(13,324,54,166);
+        line([[64,324],[13,324],[13,490],[64,490]],flip?colors[2]:colors[1],5);
+        line([[64,207],[210,207],[210,607],[64,607]],'#809db255');
+        for(const [x,y] of [[174,122],[174,692],[540,76],[540,738]])circle(x,y,6,'#8096a46b');
+        c.restore();
+      }
+      const forecast=[r.ball,...r.path].map(point);
+      line(forecast,'#eff7ffcc',4,[10,9]);
+      for(let i=1;i<forecast.length;i++)if(i%5===0||i===forecast.length-1)
+        circle(...forecast[i],i===forecast.length-1?10:5,'#19303c','#f2f9ff',3);
+      for(let i=r.cars.length-1;i>=0;i--){
+        const [team,x,y,z,yaw,demo]=r.cars[i],p=point([x,y]);
+        const color=colors[!i?0:team===sample.side?1:2];
+        c.save();c.translate(...p);c.globalAlpha=demo ? .34 : 1;
+        if(!i)circle(0,0,32,'#7be8c119',color,3);
+        if(z>180)circle(0,0,24,null,color,2);
+        c.rotate(Math.atan2(d*Math.cos(yaw),d*Math.sin(yaw)));
+        c.beginPath();c.moveTo(25,0);c.lineTo(-17,-16);c.lineTo(-9,0);c.lineTo(-17,16);c.closePath();
+        c.fillStyle=color;c.fill();c.strokeStyle='#07131e';c.lineWidth=3;c.stroke();c.restore();
+      }
+      const [x,y]=point(r.ball);
+      circle(x,y,16+r.ball[2]/110,null,'#ffffff55',3);
+      circle(x,y,12,'#fff','#152532',4);
+    }
+    function render(){
+      if(!sample)return;
+      const r=current(),s=sample,first=s.frames[0],last=s.frames.at(-1);
+      const [fuel,velocity,eta,rival,danger,kickoff,role]=r.read;
+      const opponent=({Nexto:'Nexto',self:'Frozen self',protected:'Protected',standard:'Standard',LAN:'LAN'})[s.rival];
+      show('brainDriver',s.driver==='autonomous'?'Autonomous Norm':'Assisted Norm');
+      show('brainGeneration','G'+fmt(s.generation));
+      show('brainRival',format(s.mode)+(s.rival==='LAN'?' on LAN':' vs '+opponent)+' · '+(s.side?'Orange':'Blue'));
+      show('brainUs',r.score[s.side]);show('brainThem',r.score[1-s.side]);
+      $('brainUs').className='mint';$('brainThem').className='amber';
+      show('brainClock',r.clock==null?'∞':elapsed(Math.ceil(r.clock)*1000));
+      show('brainFuel',fmt(fuel)+'%');show('brainVelocity',fmt(velocity)+' uu/s');
+      show('brainEta',eta>=3?'3s+':eta.toFixed(2)+'s');
+      show('brainRivalEta',rival>=3?'3s+':rival.toFixed(2)+'s');
+      show('brainHeight','Ball height '+fmt(r.ball[2])+' uu');
+      show('brainSituation',r.cars[0][5]?'Demolished':(kickoff?'Kickoff':danger?'Goal under threat':'Open play')+
+        (s.mode===1?'':' · '+['1st','2nd','3rd'][role]+' man'));
+      $('brainSituation').className=danger?'amber':'mint';
+      pitch(r);
+      for(const {canvas,key,cols} of layers){
+        const ctx=canvas.getContext('2d'),w=canvas.width/cols,gap=cols===42?2:3;
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        r[key].forEach((n,i)=>{
+          const x=i%cols*w,y=Math.floor(i/cols)*w;
+          ctx.fillStyle=palette[n+100];ctx.fillRect(x,y,w-gap,w-gap);
+          if(pin&&pin[0].key===key&&pin[1]===i){
+            ctx.lineWidth=2;ctx.strokeStyle='#fff';ctx.strokeRect(x+1,y+1,w-gap-1,w-gap-1);
+          }
+        });
+      }
+      inspect();
+      for(const [i,{bar,mean,value}] of axes.entries()){
+        const n=r.action[i];
+        bar.style.left=(50+50*Math.min(n,0))+'%';bar.style.width=(Math.abs(n)*50)+'%';
+        mean.style.left=(50+50*r.policy[i])+'%';value.textContent=signed(n,3);
+        value.title='Model '+signed(r.policy[i],3);
+      }
+      for(const [i,{box,value}] of buttons.entries()){
+        const on=!!r.action[i+5];
+        box.classList.toggle('pressed',on);
+        value.textContent=(on?'On':'Off')+' · '+fmt(100*r.policy[i+5])+'%';
+      }
+      show('brainCommandHint','Button percentages show press probability. Negative throttle brakes or reverses.');
+      show('brainValue',signed(r.value,3));$('brainRewardBox').hidden=r.reward==null;
+      if(r.reward!=null){
+        show('brainReward',signed(r.reward,4));
+        $('brainReward').className=r.reward<0?'amber':r.reward>0?'mint':'';
+      }
+      scrub.max=s.frames.length-1;scrub.value=index;
+      $('brainPrev').disabled=index===0;$('brainNext').disabled=index===s.frames.length-1;
+      const sec=t=>((t-first.tick)/15).toFixed(1);
+      show('brainTime',sec(r.tick)+' / '+sec(last.tick)+'s');
+      scrub.setAttribute('aria-valuetext',sec(r.tick)+' seconds, sample '+(index+1));
+    }
+    function play(){
+      clearTimeout(advance);
+      if(!sample||!live()||paused||source==='lan'||index>=sample.frames.length-1)return;
+      const delay=1000*(sample.frames[index+1].tick-current().tick)/15/Number(speed.value);
+      advance=setTimeout(()=>{index++;render();play();},delay);
+    }
+    function schedulePoll(){
+      clearTimeout(wake);
+      if(live()&&automatic()&&!paused)wake=setTimeout(poll,source==='lan'?240:1000);
+    }
+    async function poll(){
+      if(loading||paused||!live())return;
+      const id=session;
+      loading=true;
+      try{
+        const response=await localPost('brain/'+source,3500);
+        if(!response.ok)throw Error();
+        const next=(await response.json()).sample;
+        if(id!==session||paused||!live())return;
+        offline=false;
+        missing=next?.source!==source||!next.frames?.length;
+        if(!missing&&next.updated!==sample?.updated){
+          sample=next;
+          index=source==='lan'?sample.frames.length-1:0;
+          $('brainScene').hidden=$('brainPlayback').hidden=false;
+          render();play();
+        }
+      }catch{
+        if(id===session)offline=true;
+      }finally{
+        loading=false;
+        if(id===session){status();schedulePoll();}
+        else if(live()&&!paused)poll();
+      }
+    }
+    function pause(to){
+      paused=to;
+      session++;
+      clearTimeout(wake);clearTimeout(advance);
+      if(!paused){
+        if(sample&&index===sample.frames.length-1&&source==='training')index=0;
+        render();play();poll();
+      }
+      status();
+    }
+    function seek(n){
+      if(!sample)return;
+      pause(true);index=Math.max(0,Math.min(n,sample.frames.length-1));render();
+    }
+    function choose(name){
+      if(source===name)return;
+      source=name;sample=focus=pin=null;offline=false;index=0;
+      $('brainScene').hidden=$('brainPlayback').hidden=true;
+      $('brainTraining').setAttribute('aria-pressed',String(name==='training'));
+      $('brainLan').setAttribute('aria-pressed',String(name==='lan'));
+      pause(false);
+    }
+    function visibility(){
+      session++;
+      clearTimeout(wake);clearTimeout(advance);
+      if(live()){status();play();poll();}
+    }
+    $('brainTraining').onclick=()=>choose('training');
+    $('brainLan').onclick=()=>choose('lan');
+    $('brainPause').onclick=()=>pause(!paused);
+    $('brainNext').onclick=()=>seek(index+1);
+    $('brainPrev').onclick=()=>seek(index-1);
+    speed.onchange=play;
+    scrub.oninput=()=>seek(Number(scrub.value));
+    document.addEventListener('visibilitychange',visibility);
+    return {
+      show(on){
+        panel.hidden=!on;
+        if(open===on)return;
+        if(on&&!axes.length)setup();
+        open=on;visibility();
+      },
+      refresh:poll,
+      preference(){if(open){status();schedulePoll();}}
+    };
+  })();
+  let archiveSelected=false,brainSelected=new URLSearchParams(location.search).get('view')==='brain';
+  function trainingView(archive,inspect=false){
+    archiveSelected=archive;brainSelected=inspect;
     switchView();
     showPractice();
   }
   $('matchView').onclick=()=>trainingView(false);
   $('academyView').onclick=()=>trainingView(true);
+  $('brainView').onclick=()=>trainingView(false,true);
 
   function matchRecord(container,row){
     const labels=el('div',null,'row'),bar=el('div',null,'formBar');
@@ -5441,19 +5884,23 @@ footer{margin:20px 3px;max-width:1030px}
     matchOverview(m);
   }
   function showPractice(ai=practiceSnapshot?.practice,previous){
-    if(!ai?.match)archiveSelected=false;
+    if(!ai?.match)archiveSelected=brainSelected=false;
     if(previous&&(!!ai?.academy!==!!previous.academy||!!ai?.match!==!!previous.match))switchView(ai);
     const match=!!ai?.match&&!archiveSelected;
     $('trainingViews').hidden=!ai?.match;
-    $('matchPanel').hidden=!match;
+    $('matchPanel').hidden=!match||brainSelected;
+    $('aiControls').hidden=brainSelected;
+    brain.show(match&&brainSelected);
     $('academy').hidden=!ai?.academy||match;
     if(!ai?.academy||match)$('lessonPath').hidden=$('roadmap').hidden=true;
     if(ai?.match){
       $('academyView').textContent='Academy · '+fmt(ai.academy.suite.completed.length)+'/'+fmt(ai.academy.suite.lessons.length);
-      $('matchView').setAttribute('aria-pressed',String(match));
+      $('matchView').setAttribute('aria-pressed',String(match&&!brainSelected));
+      $('brainView').setAttribute('aria-pressed',String(brainSelected));
       $('academyView').setAttribute('aria-pressed',String(!match));
     }
     $('aiArchive').hidden=!!ai?.academy;
+    if(brainSelected)return;
     showTrainingControls(ai);
     if(match){
       showMatch(ai.match,ai.academy.suite.lessons);
@@ -6037,7 +6484,9 @@ footer{margin:20px 3px;max-width:1030px}
     $('studyTabs').hidden=$('studyFooter').hidden=academy;
     $('brand').textContent=academy?'Norm  /  Training':'Norm  /  Match lab';
     const match=!!ai?.match&&!archiveSelected;
-    document.title=match?'Match training · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
+    $('matchPageTitle').textContent=brainSelected?'Norm’s brain':'Match training';
+    $('matchIntro').hidden=brainSelected;
+    document.title=brainSelected?'Brain · Norm':match?'Match training · Norm':academy?ai.academy.skill+' · Norm':'Gameplay study · Norm';
     if(academy)$('notice').hidden=true;
     $('matchHeading').hidden=!match;
     $('academyHeading').hidden=match||!(practice&&academy);
@@ -6198,9 +6647,11 @@ footer{margin:20px 3px;max-width:1030px}
   auto.onchange=()=>{
     autoChoice=auto.checked?'on':'off';
     try{localStorage.setItem(preference,autoChoice);}catch{/* Keep this tab's choice. */}
+    brain.preference();
     schedule();
   };
   $('refresh').onclick=()=>{
+    if(brainSelected)brain.refresh();
     if(location.hash==='#lan'||(!$('matchPanel').hidden&&$('matchTeams').open))$('lanScan').click();
     refresh();
   };

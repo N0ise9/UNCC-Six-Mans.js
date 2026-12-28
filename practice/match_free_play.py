@@ -1,5 +1,5 @@
 """Shared direct-control inference and independent offline RocketSim matches."""
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import replace
 from math import hypot
 from random import Random
@@ -201,6 +201,7 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
     if window:
         from match_self_review import Review
         review = Review(side, exercise.rival)
+    observed = deque(maxlen=180) if window and direct and exercise.monitor else None
     previous = Counter()
     first_tick = 0
     retry = exercise and exercise.source == "retry" and hasattr(start, "remaining")
@@ -221,7 +222,11 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
         delta = counts.copy()
         delta.subtract(previous)
         previous.update(delta)
-        return dict(paths=paths, counts=delta, complete=complete, source="regulation",
+        trace = {}
+        if observed is not None:
+            trace["observations"] = list(observed)
+            observed.clear()
+        return dict(paths=paths, counts=delta, complete=complete, source="regulation", **trace,
                     mode=size, side=side, rival=exercise.rival, firstTick=first_tick,
                     regulation=clock.report(), remaining=clock.remaining, overtime=clock.overtime,
                     score=tuple(score), touches=counts["touches"],
@@ -341,6 +346,10 @@ def _rollout(home, foundation, weights, size, side, start, seed, seconds, traini
                 driver.weights = weights
             paths = [match_freedom.Path() for _ in slots]
             first_tick = tick
+        if observed is not None and not (tick-first_tick) % 2:
+            # The learner already stores the precise input, action and return.
+            # Only retain the matching field geometry for the first seat.
+            observed.append((tick, replace(first, pads=(), prediction=())))
         if review is not None:
             review.observe(sim, frames, tick, fresh)
         records = []

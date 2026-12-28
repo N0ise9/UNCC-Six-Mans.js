@@ -87,16 +87,22 @@ def _validate_observation(x, direct=False):
         raise ValueError("Direct observations cannot contain reference controls")
 
 
-def output_for(weights, x):
-    """Policy distribution and state value, without consuming a random draw."""
+def layers_for(weights, x):
+    """The two signed hidden layers and output from one deterministic forward pass."""
     direct = isinstance(weights, Direct)
     _validate_observation(x, direct)
     w1, b1, w2, b2, w3, b3 = weights.weights if direct else weights
     hidden = np.tanh(w1 @ x + b1)
-    output = w3 @ np.tanh(w2 @ hidden + b2) + b3
+    second = np.tanh(w2 @ hidden + b2)
+    output = w3 @ second + b3
     if output.shape != (OUTPUTS,) or not np.isfinite(output).all():
         raise ValueError("Invalid raw policy output")
-    return output
+    return hidden, second, output
+
+
+def output_for(weights, x):
+    """Policy distribution and state value, without consuming a random draw."""
+    return layers_for(weights, x)[2]
 
 
 def sample(weights, x, rng):

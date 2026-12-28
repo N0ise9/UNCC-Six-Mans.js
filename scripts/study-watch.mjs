@@ -12,6 +12,7 @@ import { parse as dotenv } from "dotenv";
 import { buildReviewReader, readReview } from "./build-replay-reader.mjs";
 import { compareReplay } from "./compare-replay.mjs";
 import { practiceReader } from "./practice-summary.mjs";
+import { brainReader } from "./study-brain.mjs";
 import { loadHistory } from "./study-history.mjs";
 import { readLive } from "./study-live.mjs";
 import { lanCommands, listenForTraining, matchLanCommands, playCommands, trainingCommands } from "./study-controls.mjs";
@@ -468,7 +469,7 @@ async function main() {
       try {
         controls = await listenForTraining(trainingCommands(folder, scan.readPractice),
           academy ? null : watchCommands(), academy ? matchLanCommands(scan.readPractice) : lanCommands(),
-          academy ? playCommands(scan.readPractice) : null);
+          academy ? playCommands(scan.readPractice) : null, academy ? brainReader(folder) : null);
       } catch {
         console.warn("Training controls unavailable. The study will continue.");
       }

@@ -17,6 +17,7 @@ import numpy as np
 from match_execution import AXES, MOTION
 from match_freedom import Direct
 from match_forecast import forecast
+from match_brain_lan import LanBrain
 from match_lan_experience import Recorder
 from match_plans import PLAN_WIDTH
 from match_policy import BASE_WIDTH, CONTEXT_WIDTH, HIDDEN, N, goal_lane
@@ -121,6 +122,7 @@ class Session:
         self.home = home
         self.writer = writer
         self.experience = Recorder(home, writer) if writer is not None else None
+        self.brain = LanBrain(home, writer) if writer is not None else None
         self.receipt = None
         self.plans = (TeamPlan(), TeamPlan())
         self._select()
@@ -163,6 +165,8 @@ class Session:
                 self.receipt = self.writer.submit(self.report, payload)
 
     def report(self, payload):
+        if self.brain is not None:
+            self.brain.refresh()
         try:
             save_snapshot(self.home/"match/playing.json", payload)
         except OSError:
@@ -202,6 +206,7 @@ class Driver:
         self.remainder = 0.
         self.last = None
         self.direct = None
+        self.trace_play = object()
         if self.actor is not None:
             from match_free_play import Adapter
             self.direct = Adapter(self.actor, None)
@@ -226,15 +231,20 @@ class Driver:
                 frame = forecast(frame)
             if any(c.team == me.team for c in frame.others):
                 assignment = self.session.plans[me.team].assign(frame, window, roster, self.counts)
-            if self.autonomous:
-                action, _ = self.direct.step(frame, assignment, None)
-            else:
-                action = self.seat.drive(frame, self.counts, self.skills, assignment)
-                if self.direct is not None:
-                    action, _ = self.direct.step(frame, assignment, action, key=self.seat.key)
-            if (self.direct is not None and bots_only and self.session.control_mode == "learner"
-                    and self.session.experience is not None):
-                self.session.experience.offer(frame)
+            action = None if self.autonomous else self.seat.drive(frame, self.counts, self.skills, assignment)
+            if self.direct is not None:
+                eligible = bots_only and self.session.control_mode == "learner"
+                brain = getattr(self.session, "brain", None) if eligible else None
+                # Prepare exactly once. The writer receives the original observation
+                # and requested command, before any fractional braking pulses.
+                observe = brain is not None and brain.wants(frame)
+                prepared = self.direct.prepare(frame, assignment, action) if observe else None
+                action, _ = self.direct.step(frame, assignment, action, prepared=prepared,
+                                             key=None if self.autonomous else self.seat.key)
+                if observe:
+                    brain.offer(self.trace_play, self.actor, self.session.generation, frame, prepared, action)
+                if eligible and self.session.experience is not None:
+                    self.session.experience.offer(frame)
         else:
             frame = replace(f, touched=self.touch)
             action = None if self.autonomous else self.seat.motor.refine(frame)

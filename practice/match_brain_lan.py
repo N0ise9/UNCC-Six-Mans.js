@@ -1,0 +1,70 @@
+"""Opt-in telemetry from one learner seat on a balanced, all-bot LAN field."""
+from collections import deque
+from stat import S_ISREG
+from time import monotonic, time_ns
+
+from policy import save_snapshot
+
+
+class LanBrain:
+    """The shared Session lock serializes offers. Its writer owns the history."""
+
+    def __init__(self, home, writer):
+        self.folder = home/"match"
+        self.writer = writer
+        self.until = self.last = 0.
+        self.seat = self.pending = self.play = None
+        self.tick = self.previous = -1
+        self.history = deque(maxlen=6)
+
+    def refresh(self):
+        # Called by the existing background heartbeat, never by the driver.
+        try:
+            marker = (self.folder/"brain-watch").lstat()
+            # Avoid a sub-microsecond negative age when Windows reports the
+            # same freshly written timestamp rounded differently as floats.
+            age = (time_ns()-marker.st_mtime_ns)/1e9
+            self.until = monotonic()+10.-age if S_ISREG(marker.st_mode) and 0. <= age < 10. else 0.
+        except OSError:
+            self.until = 0.
+        if not self.until:
+            self.history.clear()
+
+    def wants(self, frame):
+        now = monotonic()
+        if now >= self.until or self.pending is not None and not self.pending.done():
+            return False
+        # Keep the first responding learner until its packets stop. Never
+        # interleave teammates' decisions as if one car were making them.
+        if self.seat is not None and now-self.last < 1.:
+            if self.seat != frame.me.id or 0 <= round(15*frame.time)-self.tick < 3:
+                return False
+        size = 1+len(frame.others)
+        return size in (2, 4, 6) and sum(c.team != frame.me.team for c in frame.others) == size//2
+
+    def offer(self, play, weights, generation, frame, observation, command):
+        self.seat, self.last, self.tick = frame.me.id, monotonic(), round(15*frame.time)
+        try:
+            self.pending = self.writer.submit(
+                self._publish, self.last, self.tick, play, weights, generation, frame, observation, command)
+        except RuntimeError:
+            pass  # The writer may have shut down between packets.
+
+    def _publish(self, at, tick, play, weights, generation, frame, observation, command):
+        now = monotonic()
+        if now >= self.until or now-at >= 1.:
+            return
+        try:
+            from match_brain import decision, snapshot
+            # Driver resets issue a fresh play token for model, roster and
+            # kickoff changes. The token and game IDs never leave this process.
+            if self.play is not play or not 0 < tick-self.previous <= 15:
+                self.history.clear()
+            row = decision(weights, observation, frame, command, tick)
+            self.play, self.previous = play, tick
+            self.history.append(row)
+            payload = snapshot("lan", weights, generation, "LAN", frame.me.team,
+                               (1+len(frame.others))//2, list(self.history))
+            save_snapshot(self.folder/"brain-lan.json", payload)
+        except (OSError, ValueError, TypeError, IndexError, ArithmeticError):
+            self.history.clear()  # A missing sample must not delay the player.

@@ -1,5 +1,8 @@
 """Continuous regulation lanes with bounded, outcome-triggered personal retries."""
 from concurrent.futures import wait
+from dataclasses import replace
+
+import match_brain
 
 from match_exchange import Exercise
 from match_priorities import METRICS
@@ -84,6 +87,7 @@ class Competition:
 
     def start(self, home, standard, generation, nexto, heartbeat):
         self.generation = generation
+        self.home = home
         self.standard = standard
         self.actors = dict(assisted=self.player.learner.export(),
                            autonomous=self.player.autonomy.learner.export())
@@ -103,6 +107,8 @@ class Competition:
                     if rival == "Nexto" and not nexto:
                         rival = "protected" if index % 8 else "standard"
                     exercise = _exercise("kickoff", "regulation", rival, standard, actor)
+                    if name == "autonomous" and j == 0:
+                        exercise = replace(exercise, monitor=True)
                     # Unique start IDs even after a checkpoint interrupted a field.
                     seed = (1 << 132)+generation*8+j
                     start = home, self.player.reference, mode, side, exercise, seed, WINDOW
@@ -133,6 +139,9 @@ class Competition:
                 _check(game, spec)
                 _record_game(row, game)
                 if name == "autonomous":
+                    if j == 0 and "observations" in game:
+                        # This export produced the actions just collected, before learning.
+                        match_brain.publish(self.home, self.actors[name], self.generation-1, game)
                     for key in METRICS:
                         self.report["priorities"][key] += int(game["counts"].get(key, 0))
                 row["decisions"] += game["counts"]["decisions"]

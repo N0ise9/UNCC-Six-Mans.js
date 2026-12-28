@@ -1,0 +1,89 @@
+"""One anonymous, disposable decision trace. No weights or labels leave the trainer."""
+from math import hypot
+from time import time, time_ns
+
+import numpy as np
+
+from arena import Controls
+from match_forecast import forecast
+from match_freedom import (Direct, PRESSES, TOGGLES, _controls, _opening_action,
+                           _parameters, layers_for)
+from policy import save_snapshot
+
+
+def _activity(row):
+    return np.rint(np.clip(row, -1., 1.)*100).astype(np.int16).tolist()
+
+
+def _axes(command):
+    return [round(float(v), 4) for v in (command.throttle, command.steer, command.pitch,
+                                        command.yaw, command.roll)]
+
+
+def decision(weights, x, frame, command, tick, reward=None, *, expected=None):
+    """Re-run the exact inference without exploration. Never take a new random draw."""
+    direct = isinstance(weights, Direct)
+    h1, h2, out = layers_for(weights, x)
+    if expected is not None and not np.allclose(out, expected, rtol=1e-5, atol=1e-5):
+        raise ValueError("Policy changed before inspection")
+    mean, _, logits = _parameters(out, np.tanh)
+    chance = 1./(1.+np.exp(-((PRESSES if direct else TOGGLES)+logits)))
+    if direct:
+        center = Controls(*np.clip(mean, -1., 1.))
+    else:
+        # Assisted predicts a change to a command, including button toggles.
+        # Show the resulting controller probabilities instead of toggle odds.
+        action = np.concatenate((mean, np.zeros(3)))
+        if x[13] and x[26] == 0.:
+            action = _opening_action(action)
+        center = _controls(x[-8:], action)
+        chance = np.where(x[-3:], 1.-chance, chance)
+
+    def car(c):
+        return [int(c.team), *map(round, c.pos), round(c.yaw, 4), int(c.demolished)]
+
+    path = forecast(frame).prediction
+    # Sample every 200 ms and include early goals even before the first point.
+    route = [list(map(round, p)) for _, p in path[5::6]]
+    if len(path) % 6:
+        route.append(list(map(round, path[-1][1])))
+    return dict(tick=int(tick), clock=None if frame.remaining is None else round(frame.remaining, 2),
+                score=list(map(int, frame.scores)), inputs=_activity(x), h1=_activity(h1), h2=_activity(h2),
+                action=_axes(command)+[int(command.jump), int(command.boost), int(command.handbrake)],
+                policy=_axes(center)+[round(float(v), 4) for v in chance], value=round(float(out[-1]), 4),
+                reward=None if reward is None else round(float(reward), 5),
+                ball=list(map(round, (*frame.ball, *frame.velocity))),
+                cars=[car(c) for c in (frame.me, *frame.others)], path=route,
+                read=[round(frame.me.boost, 1), round(hypot(*frame.me.vel)),
+                      round(float(x[21])*3, 3), round(float(x[21])*3+float(x[25])*4, 3),
+                      int(x[27]), int(x[13]), round(float(x[26])*2)])
+
+
+def snapshot(source, weights, generation, rival, side, mode, frames):
+    return dict(version=1, source=source, driver="autonomous" if isinstance(weights, Direct) else "assisted",
+                updated=round(time()*1000), generation=int(generation), rival=rival,
+                side=int(side), mode=int(mode), frames=list(frames))
+
+
+def publish(home, weights, generation, game):
+    """Use the completed window so all delayed rewards have been attributed."""
+    observed = game.pop("observations", ())
+    if not observed or home is None:
+        return
+    try:
+        folder = home/"match"
+        marker = (folder/"brain-training-watch").stat()
+        if not 0 <= time_ns()-marker.st_mtime_ns < 12_000_000_000:
+            return
+        frames = []
+        for tick, frame in observed:
+            record, reward, _ = game["paths"][0][tick-game["firstTick"]]
+            x, action, out = record
+            command = Controls(*np.clip(action[:5], -1., 1.), *map(bool, action[5:]))
+            frames.append(decision(weights, x, frame, command, tick, reward, expected=out))
+        packet = snapshot("training", weights, generation, game["rival"], game["side"],
+                          game["mode"], frames)
+        save_snapshot(folder/"brain-training.json", packet)
+    except (OSError, ValueError, TypeError, IndexError, ArithmeticError):
+        # A missing viewer, file lock or invalid sample cannot interrupt PPO.
+        return
