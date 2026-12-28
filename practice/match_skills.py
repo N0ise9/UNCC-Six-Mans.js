@@ -20,6 +20,9 @@ from arena import Controls
 from match_context import Context
 import match_contact
 import match_flight
+import match_guard
+import match_kickoff
+from match_support import settle_support
 from match_flight import local as _local
 from match_travel import travel
 from match_attack import STRIKE, diagonal, dodge_time
@@ -243,9 +246,7 @@ def _opening(w, x):
     delta[w["opening.counts"] < 4] = np.inf
     idx = np.unravel_index(delta.argmin(), delta.shape)
     if delta[idx] < .16:
-        action = w["opening.responses"][idx].copy()
-        action[5:] = action[5:] >= .5
-        return commands(action)
+        return match_kickoff.response(w, idx)
 
 
 def _calibrate(w, x, steering):
@@ -442,9 +443,9 @@ class Skills:
             self.history = Context()
         self.base = self.previous = Controls()
         self.tracking = self.second_jump = self.adjustment = None
-        self.support = self.yielding = False
+        self.support = self.yielding = self.danger = False
         self.lag = deque(maxlen=3)
-        self.kickoff = None
+        self.kickoff = self.runup = None
         self.sequence = None
         self.preview = None
         self.possession = False
@@ -458,7 +459,7 @@ class Skills:
         # the motor applies its task flags. Advance exactly once per 15 Hz step.
         return self.history.observe(frame, self.previous)
 
-    def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None,
+    def act(self, frame, key, target=None, *, observed=None, adjustment=None, destination=None, opening=None, danger=False,
             support=False, yielding=False, attack=False, routing=False, precise=False, possession=False):
         self.preview = None
         self.possession = possession
@@ -469,7 +470,7 @@ class Skills:
             return Controls()
         x = self.observe(frame) if observed is None else observed.copy()
         if self.history.fresh:
-            self.kickoff = self.leap = self.sequence = None
+            self.kickoff = self.runup = self.leap = self.sequence = None
             self.lag.clear()
         self.precise = precise
         if self.sequence is not None:
@@ -477,16 +478,17 @@ class Skills:
                 self.previous = self.sequence.command(frame)
                 return self.previous
             self.sequence = None
-        if frame.kickoff and not frame.touched and hypot(*frame.ball[:2]) <= 1 and hypot(*frame.velocity) < 5:
+        starting = self.kickoff is None
+        if match_kickoff.ready(frame):
             if self.kickoff is None:
-                self.kickoff = kickoff_role(frame)
+                self.kickoff = kickoff_role(frame) if opening is None else opening
             key = ("kickoff", "positioning", "defense")[min(2, self.kickoff)]
             target = (0., frame.me.direction * (0., -1450., -3500.)[min(2, self.kickoff)], 0.)
         else:
-            self.kickoff = None
+            self.kickoff = self.runup = None
         race = intercepts(frame)
         role = position_role(frame, race)
-        self.support, self.yielding = support, yielding
+        self.support, self.yielding, self.danger = support, yielding, danger
         self.attack = attack
         self.routing = routing
         objective = key
@@ -499,6 +501,8 @@ class Skills:
         self.key = objective
         self.lag.append(x)
         w = self.rows[_INDEX[key]] if self.rows is not None else _certificate(self.root, key)
+        if starting and self.kickoff == 0 and possession:
+            self.runup = match_kickoff.Runup.begin(frame, w)
         self.tracking = None
         self.adjustment = None if frame.kickoff else adjustment
         self.base = self._act(frame, key, target, x, w, race[frame.me.id], role, destination)
@@ -520,6 +524,8 @@ class Skills:
             if forward > 250. and 0. < ahead < 350.+.55*forward and abs(side) < 430.:
                 pedal = min(pedal, -min(1., forward/1200.))
             return Controls(pedal, action.steer, handbrake=action.handbrake)
+        if self.possession and self.tracking and self.tracking[1] in ('positioning', 'defense', 'pathing', 'joint_pass'):
+            return settle_support(frame, self.tracking[2], action, danger=self.danger)
         return action
 
     def refine(self, frame):
@@ -527,6 +533,21 @@ class Skills:
         if frame.me.demolished:
             self.reset(same_game=True)
             return self.previous
+        if self.possession and self.kickoff is not None:
+            if not match_kickoff.ready(frame):
+                # Release every seat's kickoff controls on the first physics
+                # tick after *any* car moves the ball, even between decisions.
+                self.kickoff = self.runup = self.tracking = None
+                self.previous = Controls()
+                return self.previous
+            if self.runup is not None:
+                action = self.runup.command(frame)
+                if action is not None:
+                    self.previous = action
+                    return action
+                self.runup = None
+                self.previous = Controls()
+                return self.previous
         if self.preview is not None:
             # The preview describes at most this motor interval. Release
             # thrust at the actual contact, even between observations.
@@ -621,17 +642,37 @@ class Skills:
     def _act(self, frame, key, target, x, w, hit, role, destination=None):
         me = frame.me
         if self.kickoff == 0:
+            if self.runup is not None:
+                action = self.runup.command(frame)
+                if action is not None:
+                    return action
+                self.runup = None
             action = _opening(w, x)
             if action is not None:
                 return action
+        if self.precise and self.possession and not self.support and key in ("save", "low_boost_save"):
+            shot = match_guard.incoming(frame)
+            if shot:
+                self.sequence = match_guard.block(frame, shot, self.adjustment)
+                if self.sequence is not None:
+                    return self.sequence.command(frame)
+                # Already airborne or on the wall. Track a point before
+                # the ball scores even if the ordinary race ETA is later.
+                hit = match_guard.intercept(me, shot)[2]
+                target = hit.point
+        if (self.precise and self.possession and self.support and target is not None
+                and self.leap is None and not self.danger and not self.yielding and not frame.kickoff):
+            self.sequence = travel(frame, key, hit, target=target, support=True)
+            if self.sequence is not None:
+                return self.sequence.command(frame)
         a = _decode(_logits(w, np.concatenate((x, self.lag[0])))) if key != "driving" else Controls()
         timing = self.adjustment[TIMING] if self.adjustment is not None else 0.
         rival = None
-        if (self.precise and not self.support and not frame.kickoff and me.grounded
+        if (self.precise and not self.support and not self.danger and not frame.kickoff and me.grounded
                 and self.leap is None and key not in _PAD):
             rival = min((h for h in intercepts(frame).values() if h.car.team != me.team),
                         key=lambda h: h.time, default=None)
-            self.sequence = match_contact.launch(frame, key, hit, rival, timing) or travel(frame, key, hit)
+            self.sequence = match_contact.launch(frame, key, hit, rival, timing) or travel(frame, key, hit, target=target)
             if self.sequence is not None:
                 return self.sequence.command(frame)
             cover = match_contact.contain(frame, hit, rival)

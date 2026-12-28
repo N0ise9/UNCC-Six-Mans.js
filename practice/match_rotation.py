@@ -4,6 +4,7 @@ from math import cos, dist, hypot, sin
 
 from arena import Car
 from neural_intercept import HORIZON, intercepts
+from match_guard import incoming, intercept
 from policy import arrival
 
 SIGNALS = 16
@@ -88,6 +89,8 @@ class Rotation:
             self.clear()
             return {}, ()
         counts["rotationSamples"] += 1
+        shot = incoming(f)
+        danger = danger or bool(shot)
         hits = intercepts(f)
         us = f.me.team
         cars = [_approach(f, h) for h in hits.values() if h.car.team == us]
@@ -102,6 +105,11 @@ class Rotation:
 
         def priority(a):
             continuing = a.car.id == previous and not changed and a.closing > 70
+            if shot:
+                cost, miss, _ = intercept(a.car, shot)
+                # Keep a reachable keeper on the job. Hand off quickly
+                # if momentum, a demolition or a deflection beats them.
+                return cost-14.*(a.car.id == previous and not changed and miss < 160.), a.car.id
             cost = a.eta
             if not danger:
                 cost += min(.36, max(0., -a.closing)/2700.)

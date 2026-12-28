@@ -97,7 +97,7 @@ def _routes(frame, result, anchor, slack):
     return routes
 
 
-def plan(frame, obs, assignment=None):
+def plan(frame, obs, assignment=None, *, play=None):
     """Compare shot, carry, clear, outlet and rotation options without unmasking skills."""
     features = np.zeros(PLAN_WIDTH, np.float32)
     result = Plan(np.zeros(len(ORDER), np.float32), 0, features, {})
@@ -138,6 +138,13 @@ def plan(frame, obs, assignment=None):
     urgency = late*_clip(frame.scores[1-me.team]-frame.scores[me.team])
     exposure = (0. if cover else .25) + .18*max(0., -urgency)
     defensive = _clip(-d*y/3400. + .65*obs.danger - .3*room)
+    # Feed the approaching threat into the existing pressure estimate for
+    # the selector and value network. Only a released shot forces a save.
+    if play and play.team != me.team:
+        if play.shot:
+            defensive = max(defensive, _clip(1.4-.22*play.shot[-1][0]))
+        elif play.receiver is not None:
+            defensive = max(defensive, _clip(-d*play.point[1]/3400.-.12*play.arrival))
 
     ax, ay = x-striker.pos[0], y-striker.pos[1]
     if hypot(ax, ay) < 100:

@@ -10,8 +10,9 @@ from academy_suite import ORDER
 from arena import Controls
 from controller import Controller
 from match_context import measure
-from match_execution import AIM, LEAD, TIMING, _PAD, axes, draw, approach
+from match_execution import AIM, LEAD, STEER, TIMING, _PAD, axes, draw, approach
 import match_attack
+from match_anticipation import next_play, screen
 import match_rehearsal
 import match_touch
 from match_finishing import FinishWindow
@@ -24,7 +25,8 @@ from match_routes import ROUTE_WIDTH, safe_detour
 from match_policy import WIDTH, decide, goal_lane
 from match_rotation import CONFLICT_COST, SIGNALS, Rotation
 from match_support import support_target
-from neural_kickoff import kickoff_role
+from neural_kickoff import spawn_role
+from match_guard import incoming
 from simulation import Simulation
 
 MOTOR_HZ, CONTROL_HZ = 15, 120
@@ -151,7 +153,7 @@ class Seat:
         self.previous = self.key = self.opening = None
         self.adjustment = self.destination = self.assignment = None
         self.left = 0
-        self.danger = self.was_kickoff = False
+        self.danger = self.was_kickoff = self.emergency = self.screening = False
 
     def charge_approach(self):
         # Geometry at this instant was produced by the PREVIOUS command.
@@ -169,9 +171,20 @@ class Seat:
         context = self.motor.observe(f)
         if self.motor.history.fresh:
             self.play_start = f.time
-        if f.kickoff and self.opening is None:
-            self.opening = kickoff_role(f)
-        danger = goal_lane(f, 1-f.me.team)
+        if not f.kickoff:
+            self.opening = None
+        elif self.opening is None:
+            self.opening = spawn_role(f)
+        shot = incoming(f) if self.preview else ()
+        danger = bool(shot) or goal_lane(f, 1-f.me.team)
+        emergency = bool(shot) and (assignment is None or not assignment.rank)
+        if emergency and not self.emergency:
+            self.motor.sequence = self.motor.leap = None
+        play = next_play(f) if self.preview and not danger else None
+        screening = bool(play and play.team != f.me.team and play.shot)
+        switched = self.emergency != emergency or self.screening != screening
+        self.screening = screening
+        self.emergency = emergency
         initiative = self.lanes and match_attack.initiative(f)
         locked = self.motor.leap and 0 <= f.time-self.motor.leap[0] < .28
         if self.precise and self.motor.sequence is not None and self.key is not None:
@@ -184,14 +197,15 @@ class Seat:
         # End a pad run on collection or when another car takes the pad.
         pad_done = (self.routing and self.key in _PAD and self.destination is not None
                     and (f.me.boost > self.previous.me.boost+4 or
-                         any((px, py) == self.destination[:2] and
-                             wait > hypot(px-f.me.pos[0], py-f.me.pos[1])/2300.
-                             for px, py, _, wait in f.pads)))
+                         not any((px, py) == self.destination[:2] and
+                                 wait <= hypot(px-f.me.pos[0], py-f.me.pos[1])/2300.
+                                 for px, py, _, wait in f.pads)))
         # Reopen a held travel or strike when the contact changes before
         # the next scheduled decision. Never interrupt a committed motor.
         opportunity = match_attack.opportunity(f, assignment) if self.preview and not locked and not danger else None
         changed = opportunity is not None and opportunity != self.opportunity
-        if not locked and (handoff or pad_done or changed or self.left <= 0 or self.was_kickoff != f.kickoff or danger and not self.danger
+        if not locked and (handoff or pad_done or changed or switched or self.left <= 0
+                           or self.was_kickoff != f.kickoff or danger and not self.danger
                            or f.touched or (self.previous and dist(f.velocity, self.previous.velocity) > 1250)):
             self.assignment = assignment
             self.opportunity = opportunity
@@ -217,6 +231,11 @@ class Seat:
             if choice is not None:
                 self.destination = choice.target(self.key)
                 valid = axes(f, self.key)
+                if emergency and f.me.grounded and f.me.pos[2] <= 55:
+                    # The keeper motor only consumes steering and jump timing.
+                    # Do not train unused controls against the save outcome.
+                    valid.fill(0.)
+                    valid[STEER] = valid[TIMING] = 1.
                 if supporting:
                     valid[AIM] = valid[LEAD] = 0.
                 if (self.precise and not supporting and f.me.grounded and not f.kickoff
@@ -242,15 +261,18 @@ class Seat:
             target = support_target(f, assignment.rank, assignment.leader, assignment.point,
                                     yielding=assignment.yielding, danger=assignment.danger, outlet=self.preview,
                                     receiving=assignment.advantage > .15 and self.key in ("positioning", "joint_pass"))
+        elif (screening and not off_ball and not locked and self.key not in ("recovery", "avoid_demo")):
+            target = screen(f, play)
         elif initiative and not off_ball and not locked and not danger:
             target = match_attack.route(f, self.key, self.destination)
             if target is not None and self.adjustment is not None:
                 target = approach(f, target, self.adjustment)
         action = self.motor.act(f, self.key, target=target, observed=context, adjustment=self.adjustment,
+                                opening=self.opening, danger=danger or screening,
                                 destination=self.destination, support=off_ball,
                                 attack=initiative, routing=self.routing, precise=self.precise, possession=self.preview,
                                 yielding=off_ball and assignment.yielding)
-        if (self.preview and not off_ball and not danger and not locked and
+        if (self.preview and not off_ball and not danger and not screening and not locked and
                 self.motor.sequence is None and self.motor.leap is None):
             self.proposal = match_touch.choose(f, self.key, action, self.destination,
                                                self.adjustment, self.weights[13], counts)

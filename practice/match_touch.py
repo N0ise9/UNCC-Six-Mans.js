@@ -55,6 +55,9 @@ class Field:
                                  ang_vel=rs.Vec(*(f.spin or (0., 0., 0.))))
 
     def trial(self, command, ticks):
+        return self.sequence(((ticks, command),))
+
+    def sequence(self, steps, *, reject_goal=False):
         if self.uses >= 2048:
             self.refresh()
         self.uses += 1
@@ -64,9 +67,16 @@ class Field:
         try:
             car.set_state(self.car)
             arena.ball.set_state(self.ball)
-            car.set_controls(rs.CarControls(throttle=command.throttle, steer=command.steer, boost=command.boost))
             start = arena.tick_count
-            arena.step(ticks)
+            if reject_goal:
+                goals = arena.blue_score + arena.orange_score
+            for ticks, command in steps:
+                car.set_controls(rs.CarControls(throttle=command.throttle, steer=command.steer,
+                                 pitch=command.pitch, yaw=command.yaw, roll=command.roll,
+                                 boost=command.boost, jump=command.jump, handbrake=command.handbrake))
+                arena.step(ticks)
+                if reject_goal and arena.blue_score + arena.orange_score != goals:
+                    return None
             state = car.get_state()
             info = state.ball_hit_info
             if not info.is_valid or info.tick_count_when_hit < start:

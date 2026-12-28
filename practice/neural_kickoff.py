@@ -33,6 +33,16 @@ def _spawn(car):
     return None
 
 
+def spawn_role(frame):
+    """Use the original mirrored spawns even if a client's first tick is late."""
+    mates = [c for c in frame.others if c.team == frame.me.team and not c.demolished]
+    own = _spawn(frame.me)
+    others = tuple(_spawn(c) for c in mates)
+    if own is None or None in others:
+        return kickoff_role(frame)
+    return kickoff_role(replace(frame, me=own, others=others, ball=(0., 0., frame.ball[2])))
+
+
 class TeamKickoff:
     """One opening assignment per live seat, including human teammates."""
 

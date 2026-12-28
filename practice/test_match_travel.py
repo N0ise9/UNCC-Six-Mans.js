@@ -4,6 +4,7 @@ from math import pi
 import unittest
 
 from arena import Car, Controls, Frame
+from match_support import support_target
 from match_travel import travel
 from neural_intercept import intercepts
 from simulation import Simulation, rs
@@ -52,6 +53,93 @@ class OpenRun(unittest.TestCase):
         f = replace(f, me=me, others=(other,), ball=(0., -2500., 93.))
         self.assertIsNotNone(launch(f))
         self.assertIsNone(launch(replace(f, velocity=(0., -1500., 0.))))
+
+    def test_second_dodge_needs_settled_wheels_a_clear_lane_and_room_to_stop(self):
+        f = scene()
+        me = replace(f.me, pos=(-680., 1550., 17.), vel=(0., -1920., 0.), yaw=-pi/2)
+        mate = Car(2, 0, (2100., -1800., 17.), (0., -800., 0.), -pi/2, 42.)
+        ball = (2450., -3200., 93.)
+        f = replace(f, me=me, others=(mate,), ball=ball)
+        target = support_target(f, 1, mate.id, ball)
+
+        def get(frame, point=target):
+            return travel(frame, "defense", intercepts(frame)[me.id], target=point, support=True)
+
+        self.assertIsNotNone(get(f))
+        self.assertIsNone(get(f, None))
+        self.assertIsNone(get(f, (0., 3500., 0.)))
+        self.assertIsNone(get(f, (-680., -1850., 0.)))  # no braking distance
+        self.assertIsNone(get(f, (1350., -4400., 0.)))
+        for unsafe in (replace(f, others=()), replace(f, me=replace(me, angular=(4., 0., 0.))),
+                       replace(f, me=replace(me, vel=(0., -2220., 0.))),
+                       replace(f, ball=(-600., 320., 93.)),
+                       replace(f, ball=(0., -2500., 93.), velocity=(0., -1800., 0.))):
+            self.assertIsNone(get(unsafe))
+        crossing = Car(3, 1, (-1680., 320., 17.), (1900., 0., 0.), 0., 60.)
+        self.assertIsNone(get(replace(f, others=(mate, crossing))))
+        run = get(f)
+        air = replace(f, me=replace(me, grounded=False), time=f.time+13/120.)
+        self.assertFalse(run.active(replace(air, others=(mate, crossing))))
+        # A skipped release must never turn the intended dodge into a held jump.
+        self.assertTrue(run.command(f).jump)
+        self.assertFalse(run.command(air).jump)
+        self.assertTrue(run.command(replace(air, time=f.time+14/120.)).jump)
+
+    def test_two_fresh_dodges_reach_supersonic_on_open_runs_and_defensive_returns(self):
+        for size in (1, 2, 3):
+            for side in (0, 1):
+                for support in ((False, True) if size > 1 else (False,)):
+                    with self.subTest(size=size, side=side, support=support):
+                        self._run_lane(size, side, support)
+
+    def _run_lane(self, size, side, support):
+        sim = Simulation(146, size)
+        sim.reset("midfield")
+        me = sim._cars[side]
+        d = 1-2*side
+        direction = -d if support else d
+        x = d*(-680 if support else 750)
+        me.set_state(rs.CarState(pos=rs.Vec(x, -3600*direction, 17), vel=rs.Vec(0, direction*1400, 0),
+                                 rot_mat=rs.Angle(yaw=direction*pi/2).as_rot_mat(), boost=0))
+        for i, car in enumerate(sim._cars):
+            if i != side:
+                car.set_state(rs.CarState(pos=rs.Vec(-3350*d, (i-3)*900*d, 17)))
+        if support:
+            leader = sim._cars[side+2]
+            leader.set_state(rs.CarState(pos=rs.Vec(d*2190, -d*1900, 17)))
+        ball = rs.Vec(2450*d, -3200*d, 93) if support else rs.Vec(x, 3850*d, 93)
+        sim._arena.ball.set_state(rs.BallState(pos=ball))
+        sim._observe()
+        commands = [Controls() for _ in sim._cars]
+        run = None
+        launches, landings = [], []
+        # Reconsider the route only at normal motor cadence. Never queue a
+        # second flip in advance or grant boost during a reset.
+        for tick in range(360):
+            f = sim.neural_frame(side)
+            self.assertEqual(f.me.boost, 0.)
+            if run and not run.active(f):
+                self.assertTrue(run.fired and f.me.grounded)
+                landings.append(tick)
+                run = None
+                if len(landings) == 2:
+                    break
+            if not run and tick % 8 == 0:
+                hit = intercepts(f)[f.me.id]
+                target = support_target(f, size-1, leader.id, f.ball) if support else None
+                run = travel(f, "defense" if support else "pathing", hit, target=target, support=support)
+                if run:
+                    launches.append(tick)
+            commands[side] = run.command(f) if run else Controls(throttle=1.)
+            self.assertFalse(commands[side].boost)
+            sim._apply(commands)
+            sim._arena.step(1)
+            sim._observe()
+        self.assertEqual((len(launches), len(landings)), (2, 2))
+        self.assertLess(landings[0], launches[1])
+        self.assertTrue(me.get_state().is_supersonic)
+        self.assertGreaterEqual(f.me.vel[1]*direction, rs.RLConst.SUPERSONIC_START_SPEED)
+        self.assertLess(abs(f.me.pos[0]-x), 10.)
 
     def test_actual_fuel_free_dodge_and_landing(self):
         for speed in (1100., 1400., 1600., 1775.):

@@ -6,6 +6,7 @@ import numpy as np
 
 from academy_suite import ORDER
 from match_context import CONTEXT_WIDTH, encode
+from match_guard import incoming
 from match_rotation import SIGNALS
 from match_plans import PLAN_WIDTH
 from neural_intercept import intercepts
@@ -75,7 +76,7 @@ def read(f, previous=None, opening=None, last=None, *, context=None, assignment=
     if f.kickoff:
         role = kickoff_role(f) if opening is None else opening
     opponent = order(rivals[0])[0] if rivals else 4.
-    danger = goal_lane(f, 1-me.team)
+    danger = bool(incoming(f)) or goal_lane(f, 1-me.team)
     bx, by, bz = f.ball
     x, y, z = me.pos
     vx, vy, vz = f.velocity

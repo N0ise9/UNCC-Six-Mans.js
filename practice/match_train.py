@@ -455,10 +455,11 @@ class Training:
             self.report.pop("training", None)
         # Keep all weights and learning history. Start the short rolling
         # sample anew so stale eligibility rules cannot skew its results.
-        if "skillWindowBaseline" not in self.report:
-            self.report["skillWindowBaseline"] = self.report["generation"]
-            self.recent.clear()
-            self.report.pop("training", None)
+        for baseline in ("skillWindowBaseline", "saveBaseline"):
+            if baseline not in self.report:
+                self.report[baseline] = self.report["generation"]
+                self.recent.clear()
+                self.report.pop("training", None)
         self.report.setdefault("pressurePractice", match_rehearsal.pressure_stats())
         self.pressure_scenes = {mode: deque(maxlen=8) for mode in (1, 2, 3)}
         self.report.setdefault("touchBaseline", 0)

@@ -1,8 +1,62 @@
 """Off-ball routes for the match learner. All distances use game units."""
 from math import cos, hypot, sin
 
+from arena import Controls
+from match_anticipation import shade
 from neural_coordination import clear_lane
 from neural_intercept import intercepts
+
+
+def settle_support(frame, target, action, *, danger=False):
+    """Brake into a useful support area, then wait without chasing tiny target changes.
+
+    Only the off-ball motor calls this, after steering and pedal corrections.
+    No latch survives a handoff, a new destination or a change of play.
+    """
+    me = frame.me
+    if (danger or frame.kickoff or frame.touched or action.jump or not me.grounded
+            or me.demolished or me.pos[2] > 40. or abs(me.pitch)+abs(me.roll) > .2):
+        return action
+    x, y = me.pos[:2]
+    vx, vy = me.vel[:2]
+    dx, dy = target[0]-x, target[1]-y
+    gap = hypot(dx, dy)
+    # Cover the post more tightly than an open midfield passing lane.
+    radius = 90. if y*me.direction < -4000. else 150.
+    if gap > radius:
+        speed = hypot(vx, vy)
+        # Full counter-throttle decelerates at ~3500 uu/s². Start a few
+        # ticks early, aiming to stop inside the area, not on its boundary.
+        stopping = speed*speed/7000. + .025*speed
+        if gap > stopping+radius or speed < 25.:
+            return action
+        along = (dx*vx+dy*vy)/speed
+        across = abs(dx*vy-dy*vx)/speed
+        if along <= 0. or across > radius or along > stopping+.5*(radius-across):
+            return action
+
+    # Leave the motor free to receive a pass, avoid a bump or take over
+    # immediately when the remaining teammate is demolished.
+    def incoming(pos, vel, reach):
+        rx, ry = pos[0]-x, pos[1]-y
+        ux, uy = vel[:2]
+        t = min(.45, max(0., -(rx*ux+ry*uy)/max(1., ux*ux+uy*uy)))
+        return (hypot(rx+t*ux, ry+t*uy) < reach
+                and pos[2]+t*(vel[2]-325.*t) < 260.)
+
+    if incoming(frame.ball, frame.velocity, 340.):
+        return action
+    mate = False
+    for car in frame.others:
+        if not car.demolished:
+            mate |= car.team == me.team
+            if incoming(car.pos, car.vel, 235.):
+                return action
+    if not mate:
+        return action
+    forward = vx*cos(me.yaw)+vy*sin(me.yaw)
+    # Re-evaluate at 120 Hz and release before braking becomes reverse.
+    return Controls(throttle=-1. if forward > 25. else 1. if forward < -25. else 0.)
 
 
 def _bounded(x, y):
@@ -136,6 +190,10 @@ def support_target(frame, rank, leader_id, point, *, yielding=False, danger=Fals
             lane = -side*min(680., .45*abs(x)), max(-4680., -4270.-pressure*410.)
     elif last:
         depth = (2460. if third else 1720.) + 780.*pressure
+        # A ball moving a few units across midfield shouldn't send the
+        # supporting car 1260 units across a passing lane in doubles.
+        if not third and abs(x) < 300. and abs(me.pos[0]) > 250.:
+            side = -1 if d*me.pos[0] > 0 else 1
         offset = 0. if third else -side*630.*(1.-pressure)
         lane = .27*x+offset, min(1450. if third else 2150., y-depth)
         if (outlet and rank == 1 and receiving and not yielding and leader is not None
@@ -175,6 +233,8 @@ def support_target(frame, rank, leader_id, point, *, yielding=False, danger=Fals
                     candidate[1]-y)/1800.), start=(d*x, d*y)):
                 lane = candidate
 
+    if not danger and not yielding:
+        lane = shade(frame, lane, last, leader_id, receiving)
     lane = _bounded(*lane)
     if not (last and danger):
         obstacles = [(bx, by), (x, y)]

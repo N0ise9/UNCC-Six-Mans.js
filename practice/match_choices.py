@@ -6,7 +6,9 @@ from math import dist
 import numpy as np
 
 import match_attack
+from match_anticipation import next_play
 from match_execution import _PAD
+from match_guard import incoming
 from match_plans import plan
 from match_policy import BASE_WIDTH, INDEX, N, goal_lane, read
 from match_rotation import SIGNALS, Rotation
@@ -71,7 +73,8 @@ def choices(frame, *, context=None, previous=None, opening=None, last=None,
     if layout >= 10:
         parts.append(np.asarray(assignment.features, np.float32) if assignment else
                      np.zeros(SIGNALS, np.float32))
-    decision = plan(frame, obs, assignment) if layout >= 9 else None
+    play = next_play(frame) if layout >= 14 and not obs.danger else None
+    decision = plan(frame, obs, assignment, play=play) if layout >= 9 else None
     interval = 5
     if layout >= 11:
         if match_attack.initiative(frame):
@@ -96,6 +99,12 @@ def choices(frame, *, context=None, previous=None, opening=None, last=None,
     if decision is not None:
         available = obs.bias > -100
         obs.bias[available] += decision.bias[available]
+    if layout >= 14 and not obs.role and obs.danger and incoming(frame):
+        # A single keeper owns the deadline. A general defense choice can
+        # otherwise send even a perfectly placed keeper away from the ball.
+        key = "low_boost_save" if frame.me.boost < 18 else "save"
+        obs.bias.fill(-1e4)
+        obs.bias[INDEX[key]] = 0.
     return obs, decision, interval
 
 
