@@ -181,7 +181,8 @@ class MatchBot(Bot):
             self.stamp = stamp
         f = observation(self, packet, scores, touched)
         self.previous, self.roster = f, roster
-        return output(self.driver.step(f, roster))
+        bots_only = not self.match_config.freeplay and all(p.is_bot for p in players)
+        return output(self.driver.step(f, roster, bots_only=bots_only))
 
 
 class NormBot(Bot):

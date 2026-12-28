@@ -1,4 +1,4 @@
-"""CPU-only Phase 2 policy for local RLBot seats. Training never reads live inputs."""
+"""CPU-only Phase 2 policy for local RLBot seats. No live action labels."""
 from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -15,6 +15,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from match_execution import AXES, MOTION
+from match_lan_experience import Recorder
 from match_plans import PLAN_WIDTH
 from match_policy import BASE_WIDTH, CONTEXT_WIDTH, HIDDEN, N, goal_lane
 from match_rotation import Rotation, SIGNALS
@@ -117,6 +118,7 @@ class Session:
     def __init__(self, home, writer=None):
         self.home = home
         self.writer = writer
+        self.experience = Recorder(home, writer) if writer is not None else None
         self.receipt = None
         self.plans = (TeamPlan(), TeamPlan())
         self._select()
@@ -189,7 +191,7 @@ class Driver:
             from match_free_play import Adapter
             self.direct = Adapter(self.actor, None)
 
-    def step(self, f, roster=()):
+    def step(self, f, roster=(), *, bots_only=False):
         if self.actor is not getattr(self.session, "actor", None):
             self._adapter()
         me = f.me
@@ -209,6 +211,8 @@ class Driver:
             action = self.seat.drive(frame, self.counts, self.skills, assignment)
             if self.direct is not None:
                 action, _ = self.direct.step(frame, assignment, action, key=self.seat.key)
+                if bots_only and self.session.control_mode == "learner" and self.session.experience is not None:
+                    self.session.experience.offer(frame)
         else:
             frame = replace(f, touched=self.touch)
             action = self.seat.motor.refine(frame)

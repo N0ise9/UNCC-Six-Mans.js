@@ -5,7 +5,7 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
 
 import argparse
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from datetime import datetime, timezone
 import json
 import multiprocessing
@@ -543,14 +543,21 @@ class Training:
                                                  self.pressure_scenes[r["mode"]])
         scheduled = jobs+extra+pair
         pending = None
+        examples = self.lessons.batch(r["generation"]+1)
         if executor is not None and r["stage"] == len(STAGES):
             if self.independent is None:
                 from match_independent import Independent
                 self.independent = Independent(r, self.model)
 
             def submit(*args):
+                if getattr(args[4], "rival", None) == "Nexto":
+                    from match_free_play import play as direct
+                    ready = Future()
+                    ready.set_result(direct(self.home, *args))
+                    return ready
                 return executor.submit(_simulate, self.home, *args, independent=True)
-            pending = self.independent.practice(submit, r["generation"]+1)
+            pending = self.independent.practice(submit, r["generation"]+1, home=self.home,
+                                                standard=players[-1], examples=examples, nexto=self.nexto)
         played = batch(executor, scheduled)
         pressure_paths = [p for job, game in zip(scheduled, played, strict=True)
                           if match_opponents.is_nexto(job[2]) for p in game["trajectories"]]
@@ -560,7 +567,6 @@ class Training:
         split = len(jobs)+len(extra)
         match_rehearsal.record(r["rehearsal"], played[len(jobs):split])
         match_rehearsal.record_pair(r["pressurePractice"], played[split:])
-        examples = self.lessons.batch(r["generation"]+1)
         for job, game in zip(jobs, games, strict=True):
             if job[2] == "Nexto" and job[8]:
                 self.coach.collect(game.pop("demonstrations"), self.coach_motor)
@@ -571,7 +577,9 @@ class Training:
                     duel = match_rehearsal.select_duel(scenes, Random(job[6]))
                     self.pressure_scenes[job[3]].append(duel)
         sample = self.coach.sample(r["generation"]+1)
+        discoveries = self.independent.learn(pending) if pending else []
         learned = update(self.model, self.opt, paths, examples, demonstrations=sample, contacts=contacts,
+                         discoveries=discoveries,
                          pressure_paths=pressure_paths, full_speed=full_speed)
         r["totals"]["contactExamples"] = r["totals"].get("contactExamples", 0)+len(contacts)
         r["demonstrations"] = self.coach.metrics()
@@ -595,9 +603,12 @@ class Training:
         sample.update({k: r[k] for k in ("generation", "stage", "mode")})
         r["history"] = (r["history"] + [sample])[-100:]
         if pending:
-            self.independent.learn(pending)
-            if self.independent.learner.steps == 1 or self.independent.learner.steps % EVERY == 0:
+            self.independent.report["exchange"]["returnedTactics"] += learned["discoverySamples"]
+            if (self.independent.learner.steps % EVERY == 0 or
+                    "buttons" not in (self.independent.report.get("benchmark") or {})):
                 self.independent.compare(submit, r["generation"])
+                if self.nexto and not self.stopped():
+                    self.independent.compare_nexto(self.home, r["generation"])
         self.save()
         self.publish("learning")
 

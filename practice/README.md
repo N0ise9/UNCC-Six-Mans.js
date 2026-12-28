@@ -19,9 +19,29 @@ Run `npm run practice:setup-neural` once to install the neural trainer. The sepa
 3. For spectator matches, expand **Match training → Play with Norm → LAN teams**. Choose Blue and Orange independently, then select **Save for next match**. Both default to the latest Phase 2 Norm. You can also pick installed RLBot agents or built-in bots, swap sides, or use **Norm vs Nexto**. Choose a size both sides support. Changes apply at the next spectator fill. A human joining takes priority and switches the room back to the single-Norm rules.
 4. The dashboard shows the watcher state and player generation. **Stop watcher** ends automatic joining and leaves the game and trainer alone. The command launcher accepts `--stop` for the same action and `--check` for a read-only readiness check.
 
-The player loads the newest completed training generation, which may be ahead of the approved champion. Each save atomically publishes the small CPU policy in `match/player.npz` alongside the existing certified motor export. A shared snapshot keeps all copies on the same version for the match. Next match they can load a newer one. Each bot observes teammates including humans and controls only its own assigned RLBot car. LAN games do not enter the training updates or approval results. Training can run or pause independently.
+The player loads the newest completed training generation, which may be ahead of the approved champion. Each save atomically publishes the small CPU policy in `match/player.npz` alongside the existing certified motor export. A shared snapshot keeps all copies on the same version for the match. Next match they can load a newer one. Each bot observes teammates including humans and controls only its own assigned RLBot car. Training can run or pause independently. The LAN player never updates weights during play.
+
+**LAN teams & driver settings** selects how each Norm seat drives. **Standard** uses the latest tactical model, **Protected** uses the fixed foundation, and **Learner** uses the independent control policy with that same foundation. The learner is the default when available. The match starts with a consistent pair of exports from `match/player.npz` and `match/controls.npz`. Missing or unusable control exports fall back to Standard.
+
+When the learner is playing in a balanced bot-only LAN match, it can keep up to 24 local starting positions for later practice in `match/lan-experience.json`. It skips free play, human players, kickoffs and positions that cannot be reconstructed reliably. These are anonymous field states with car and ball motion and pad timers. No names, inputs or results are saved there. The simulator plays both sides afresh. LAN results never count toward approval.
 
 Norm teammates share one role decision per team every eight physics ticks, even if their packets arrive at different times. Each car keeps its own motion history. The live player uses the cached training forecast and the same brake pulses as the simulator. Status writes run separately from car control.
+
+### Reading the Match training tab
+
+The top row shows the current LAN player separately from the trainer's newest generation. In Stage 7, **Learner results** compares two drivers on identical unseen starts, each played on both colors with exploration off. The right table shows six 12-second tests against the protected driver. The Nexto table combines up to nine recent pairs of eight-second tests, rotating modes and generations. A tied score counts as a draw even if neither car touched the ball. Check the touches and sample size alongside the goal difference. These short checks never train either model or decide approval.
+
+Expand **Learner controls** for sources, example uses, shots, saves and button differences. Button counts compare the learner to its protected proposal on the very same frame. They exclude analog adjustments. **Standard performance** holds the separate approval tests. The remaining sections cover recent games, planning, full-speed opponents, skill selection and replay samples.
+
+For a read-only, same-generation comparison of all three drivers, run `python match_learner_probe.py --sizes 1 2 3 --seconds 10` in the neural environment from the practice directory. Use the same seed and openings for repeat comparisons and fresh seeds for confirmation.
+
+### Stage 7 control learning
+
+- The learner can change every analog axis and all three buttons. The protected driver supplies a proposed command and remains frozen. Only fresh simulation trajectories update the learner through reinforcement learning.
+- Each update keeps two generated games and can add a restart from the current training replay batch. A separate slot alternates between eligible LAN positions and retries from shortly before a giveaway or concession. A retry cannot queue itself. Every other update adds a full-speed Nexto game when available.
+- Successful plays against the learner can supply additional examples. The learner sees the field, control history and protected proposal as they were at decision time. Later outcomes qualify the example. Unavailable inputs are masked for imitation. Each update can reuse up to 32 examples from Nexto and 16 from Standard.
+- Standard can receive up to eight tactical labels per update from successful learner plays that took a different action. It never copies exploratory steering or treats the learner's trajectory as its own. Several decisions can come from one play. A count of examples measures practice volume, not improvement.
+- The independent weights, optimizer, protected foundation, counters and recent Nexto test history resume with the match checkpoint. Its two banks of 192 examples and queue of 12 mistakes stay in memory and refill after a restart.
 
 ### How Norm learns
 

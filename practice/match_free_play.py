@@ -8,6 +8,7 @@ import numpy as np
 from arena import Controls
 import match_creation
 import match_freedom
+from match_exchange import Exercise, Exchange, values as _values
 from match_choices import choices
 from match_context import Context
 from match_outcomes import Outcomes
@@ -17,10 +18,6 @@ from match_rollout import (FINISHES, MOTOR_HZ, STARTS, MatchTeam, _pickup, _pote
 from match_rotation import CONFLICT_COST, Rotation
 from neural_kickoff import spawn_role
 from simulation import Simulation
-
-
-def _values(c):
-    return c.throttle, c.steer, c.pitch, c.yaw, c.roll, c.jump, c.boost, c.handbrake
 
 
 def _observation(f, context, role, last, key, opening, previous, reference):
@@ -98,12 +95,34 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
     ticks = round(seconds*MOTOR_HZ)
     if side not in (0, 1) or ticks < 1:
         raise ValueError("A match needs a valid team and at least one decision")
-    if start not in STARTS and (not training or start not in FINISHES + match_creation.STARTS):
+    exercise = start if isinstance(start, Exercise) else None
+    restored = False
+    if exercise:
+        if (not training or weights is None or seconds > 12
+                or exercise.rival not in ("protected", "standard", "Nexto")):
+            raise ValueError("Invalid independent training field")
+        start = exercise.start
+        restored = not isinstance(start, str)
+    if not restored and start not in STARTS and (not training or start not in FINISHES + match_creation.STARTS):
         raise ValueError("Invalid opening for direct play")
     sim = Simulation(seed, size, reference=not training, stable_pickups=not training)
     if not training and not sim.stable_pickups:
         raise RuntimeError("Cannot verify boost pickup order for the matched benchmark")
-    teacher, opponent = MatchTeam(home, foundation), MatchTeam(home, foundation)
+    teacher = MatchTeam(home, foundation)
+    native = exercise is not None and exercise.rival == "Nexto"
+    shadow = None
+    if native:
+        import match_opponents
+        opponent = match_opponents.opponent("Nexto", home, sim, range(1-side, 2*size, 2))
+    elif exercise and exercise.rival == "standard":
+        if exercise.weights is None:
+            raise ValueError("Missing Standard policy")
+        opponent = MatchTeam(home, exercise.weights)
+    else:
+        opponent = MatchTeam(home, foundation)
+    if exercise and exercise.rival != "protected":
+        shadow = MatchTeam(home, foundation)
+    exchange = Exchange(side, shadow) if exercise else None
     slots = range(side, 2*size, 2)
     commands = [Controls()]*(2*size)
     rotation = Rotation()
@@ -120,7 +139,10 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
         # Reference controllers see the physical result, not an imagined
         # trajectory. Nothing filters the learner's final eight channels.
         teacher.correct(frames, side, commands)
-        opponent.correct(frames, 1-side, commands)
+        if not native:
+            opponent.correct(frames, 1-side, commands)
+        if exchange:
+            exchange.refine(frames)
         for slot, driver in zip(slots, drivers):
             commands[slot] = driver.refine(frames[slot], commands[slot])
         return commands
@@ -141,13 +163,15 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
     fresh = True
     for tick in range(ticks):
         if fresh:
-            if tick == 0 and start in FINISHES:
+            if tick == 0 and restored:
+                start.restore(sim)
+            elif tick == 0 and start in FINISHES:
                 finishing_start(sim, side, start)
             elif tick == 0 and start in match_creation.STARTS:
                 match_creation.start(sim, side, start)
             else:
                 reset(sim, "kickoff" if tick else start)
-            sim.brake_slots = tuple(range(2*size))
+            sim.brake_slots = slots if native else tuple(range(2*size))
             outcomes, outlets = Outcomes(side), set()
             rotation.clear()
             drivers = [Adapter(weights, rng) for _ in slots]
@@ -157,6 +181,8 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
         ours = frames[side::2]
         first = ours[0]
         references = teacher(ours, fresh)
+        if exchange:
+            exchange.observe(sim, frames, tick, fresh, references)
         commands[1-side::2] = opponent(frames[1-side::2], fresh)
         # The teacher can hold a tactic across several decisions. Read
         # current roles every time and charge the approach *before* this tick.
@@ -175,11 +201,17 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
             records.append(record)
             counts["decisions"] += 1
             counts["changed"] += int(action != ref)
+            counts["jumpChanges"] += int(action.jump != ref.jump)
+            counts["boostChanges"] += int(action.boost != ref.boost)
+            counts["handbrakeChanges"] += int(action.handbrake != ref.handbrake)
             counts["jumps"] += int(action.jump)
             counts["boosts"] += int(action.boost)
             counts["handbrakes"] += int(action.handbrake)
 
         picked.clear()
+        if exchange:
+            issued = tuple(commands)
+            lost = counts["giveaways"]
         goal = sim.step_neural(*commands, refine=refine)
         after = [sim.frame(i) for i in range(2*size)]
         end = after[side]
@@ -187,6 +219,10 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
         score[1] += end.scores[1]
         keys = [s.key for s in teacher.seats]
         bonuses = outcomes.step(frames, after, keys, tick, counts, original=credit, receive=receive)
+        if exchange:
+            executed = tuple(Controls(*_values(car.get_controls())) for car in sim._cars)
+            exchange.step(tick, frames, after, issued, end.scores[1-side] or counts["giveaways"] > lost,
+                          executed=executed)
         release = size > 1 and any(f.touched for f in after[side::2])
         # Mirror match_rollout.play's physical reward. There is no bonus
         # for agreeing with the teacher or for changing an input.
@@ -220,11 +256,14 @@ def play(home, foundation, weights, size, side, start, seed, seconds, training):
                 paths[i].append((records[i], reward, goal or demo or tick == ticks-1))
             counts["reward"] += reward/size
             # Fractional braking can have changed the last physical input.
-            drivers[i].executed(Controls(*_values(car.get_controls())))
+            drivers[i].executed(executed[slot] if exchange else Controls(*_values(car.get_controls())))
         fresh = goal
 
     ours, theirs = score[side], score[1-side]
     counts["goalsFor"], counts["goalsAgainst"] = ours, theirs
     counts["games"] = 1
     counts["wins" if ours > theirs else "losses" if ours < theirs else "draws"] = 1
-    return dict(paths=paths, counts=counts)
+    result = dict(paths=paths, counts=counts)
+    if exchange:
+        result.update(exchange.finish(), source=exercise.source, rival=exercise.rival, mode=size)
+    return result

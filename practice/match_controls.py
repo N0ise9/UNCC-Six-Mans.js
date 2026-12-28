@@ -49,11 +49,14 @@ def publish_controls(folder, report, reference, actor):
         temp.unlink(missing_ok=True)
 
 
-def lineup(home, generation, standard):
+def lineup(home, generation, standard, *, mode=None):
     from match_live import SHAPES as REFERENCE, _validate as check_reference
     folder = home/"match"
     default = generation, standard, None, "standard", 0, generation
-    mode = selection(folder)
+    if mode is None:
+        mode = selection(folder)
+    if mode not in MODES:
+        raise ValueError("Unknown match controller")
     if mode == "standard":
         return default
     try:

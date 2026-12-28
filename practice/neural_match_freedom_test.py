@@ -10,6 +10,7 @@ import unittest
 import numpy as np
 import torch
 
+from arena import Controls
 import match_freedom as freedom
 
 
@@ -89,6 +90,7 @@ assert "torch" not in sys.modules
         metrics = model.update(paths)
         json.dumps(metrics, allow_nan=False)
         self.assertEqual(metrics["decisions"], 256)
+        self.assertEqual((metrics["lessonSamples"], metrics["lessonLoss"]), (0, 0.))
         self.assertTrue(0 <= metrics["clipPct"] <= 100)
         w = model.export()
         a, _ = freedom.sample(w, observation(), None)
@@ -106,6 +108,90 @@ assert "torch" not in sys.modules
         np.testing.assert_allclose(np.exp(log_std), normal.stddev.numpy(), atol=1e-6)
         np.testing.assert_allclose(shift+freedom.TOGGLES, buttons.logits.numpy(), atol=1e-6)
         self.assertNotEqual(raw[-1], 0.)
+
+    def test_lessons_teach_ground_and_air_without_inventing_rewards(self):
+        for ground in (True, False):
+            model = freedom.Learner("cpu")
+            x = observation()
+            x[10], x[11], x[-9] = .5, ground, True
+            target = Controls(-1., 1., -1., 1., -1., False, not ground, False)
+            # Zero advantage isolates the direction of the imitation gradient.
+            paths = [[(record, 0., True) for record, _, _ in episode(model, 24)[0]]]
+            stats = model.update(paths, lessons=[(x, target, .5)]*16)
+            json.dumps(stats, allow_nan=False)
+            self.assertEqual((stats["decisions"], stats["lessonSamples"]), (24, 16))
+            self.assertGreater(stats["lessonLoss"], 0.)
+            self.assertEqual((stats["policyLoss"], stats["valueLoss"]), (0., 0.))
+            command, _ = freedom.sample(model.export(), x, None)
+            if ground:
+                self.assertLess(command.throttle, 1.)
+                self.assertGreater(command.steer, -1.)
+                self.assertEqual(astuple(command)[2:5], tuple(x[-6:-3]))
+            else:
+                self.assertLess(command.pitch, x[-6])
+                self.assertGreater(command.yaw, x[-5])
+                self.assertLess(command.roll, x[-4])
+                self.assertEqual((command.throttle, command.steer), (1., -1.))
+
+    def test_lesson_targets_change_buttons_relative_to_proposal_when_available(self):
+        x = observation()
+        target = Controls(jump=True, boost=True, handbrake=False)
+        _, labels, scale = freedom._lesson_batch([(x, target, 1.)])
+        np.testing.assert_array_equal(labels[0, 5:], [0., 1., 1.])
+        np.testing.assert_array_equal(scale[0, 5:], 0.)  # airborne, no fuel or flip
+        x[-12] = 1.  # previous jump held, release is still meaningful
+        _, labels, scale = freedom._lesson_batch([(x, Controls(), 1.)])
+        self.assertEqual(labels[0, 5], 1.)
+        self.assertGreater(scale[0, 5], 0.)
+        x[10] = x[11] = 1.
+        _, _, scale = freedom._lesson_batch([(x, target, 2.), (x, target, .5)])
+        self.assertTrue((scale[:, 1:] > 0.).all())  # launch includes aerial axes
+        np.testing.assert_allclose(scale[0], 4.*scale[1])
+
+    def test_imitation_can_raise_or_lower_each_toggle_probability(self):
+        x = observation()
+        x[10] = x[11] = 1.
+        for change in (False, True):
+            model = freedom.Learner("cpu")
+            # Start at 50% so entropy regularization favors neither direction.
+            with torch.no_grad():
+                model.model[-1].bias[10:13].copy_(9.*torch.atanh(-model.bias/9.))
+            _, record = freedom.sample(model.export(), x, np.random.default_rng(33))
+            target = Controls(*x[-8:-3], not change, change, not change)
+            model.update([[(record, 0., True)]*16], lessons=[(x, target, 1.)]*16)
+            buttons = model._distribution(model.model(torch.from_numpy(x)))[1]
+            self.assertTrue(((buttons.probs > .5) if change else (buttons.probs < .5)).all())
+
+    def test_bounded_lesson_batch_and_separate_kl_limits(self):
+        model = freedom.Learner("cpu")
+        model.optimizer.param_groups[0]["lr"] = .03
+        paths = episode(model, 32)
+        x = observation()
+        x[:250] = 1.
+        commands = [(x, Controls(0., .5), 1.)]*(freedom.MAX_LESSONS+17)
+        probe = torch.from_numpy(np.stack((observation(), x)))
+        before = model._distribution(model.model(probe).detach())
+        stats = model.update(paths, lessons=commands)
+        self.assertEqual(stats["lessonSamples"], freedom.MAX_LESSONS)
+        after = model._distribution(model.model(probe))
+        kl = sum(torch.distributions.kl_divergence(a, b).sum(1) for a, b in zip(before, after))
+        self.assertTrue((kl <= freedom.MAX_KL + 1e-6).all())
+        self.assertTrue((kl > 0.).all())
+
+    def test_bad_lessons_leave_model_and_adam_unchanged(self):
+        model = freedom.Learner("cpu")
+        model.update(episode(model, 16))
+        paths, saved = episode(model, 16), model.state()
+        x = observation()
+        broken = x.copy()
+        broken[10] = np.nan
+        for bad in ((broken, Controls(), 1.), (x[:-1], Controls(), 1.),
+                    (x.astype(float), Controls(), 1.), (x, Controls(roll=np.inf), 1.),
+                    (x, Controls(steer=1.01), 1.), (x, Controls(boost=.25), 1.),
+                    (x, Controls(), np.nan), (x, Controls(), 0.)):
+            with self.assertRaises(ValueError):
+                model.update(paths, lessons=[(x, Controls(), 1.), bad])
+        torch.testing.assert_close(saved, model.state(), rtol=0, atol=0)
 
     def test_kl_bound_uses_whole_distribution_and_rejects_stale_data(self):
         model = freedom.Learner("cpu")

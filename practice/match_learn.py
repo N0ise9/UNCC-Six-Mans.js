@@ -182,7 +182,7 @@ def actor_targets(advantages, bias, valid=None, *, pressure=None, full_speed=Fal
 
 
 def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contacts=(),
-           pressure_paths=(), full_speed=False):
+           pressure_paths=(), full_speed=False, discoveries=()):
     from match_coach import demonstration_loss
     device = next(model.parameters()).device
 
@@ -212,6 +212,9 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contac
     demo = None
     if demonstrations is not None and len(demonstrations):
         demo = tensor(demonstrations)
+    if len(discoveries) > 8:
+        raise ValueError("Too many independent demonstrations")
+    transfer = tensor(discoveries) if len(discoveries) else None
     if contacts:
         options, outcomes = map(tensor, zip(*contacts))
     for _ in range(epochs):
@@ -242,6 +245,10 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contac
             # when the observed opponent's tactics differ from Norm's.
             lesson_loss = demonstration_loss(model, demo)
             loss = loss + .045*(len(demo)/64.)*lesson_loss
+        if transfer is not None:
+            # Independent play provides verified tactical targets only.
+            # Never reuse its control samples as the selector's own PPO data.
+            loss = loss + .006*(len(transfer)/8.)*demonstration_loss(model, transfer)
         if contacts:
             # Train only the small ranking layer on this auxiliary task. PPO
             # still evaluates the sampled tactic by the actual match result.
@@ -262,7 +269,7 @@ def update(model, opt, paths, examples, epochs=4, *, demonstrations=None, contac
                     ((means.detach().square()*valid).sum()/valid.sum().clamp_min(1)).sqrt().item()), 6)
                 if moves else 0., clippedFraction=round(float(
                     (((ratio-1.).abs() > .18).float()*actor_weight).sum().item()), 5),
-                contactExamples=len(contacts),
+                contactExamples=len(contacts), discoverySamples=len(discoveries),
                 contactLoss=round(contact_loss.item(), 5) if contacts else None,
                 demonstrated=len(demo) if demo is not None else 0,
                 demonstrationLoss=round(lesson_loss.item(), 5) if demo is not None else None)

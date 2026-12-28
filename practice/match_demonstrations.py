@@ -30,6 +30,7 @@ class Demonstrations:
         self.outcomes = Outcomes(self.side)
         self.rotation = Rotation()
         self.history = {}
+        self.executed = {}
         self.rows = {}
         self.releases = {}
         self.pending = None
@@ -112,7 +113,7 @@ class Demonstrations:
                     self._keep(slot, tick-back, "boost", ("boost",) if big else ("small_pads",), (x, y))
             break
 
-    def step(self, tick, frames, after, controls):
+    def step(self, tick, frames, after, controls, executed=None):
         """Observe one completed 15 Hz interval. Indices alternate Blue and Orange."""
         us, them = self.side, 1-self.side
         first, end = frames[us], after[us]
@@ -143,7 +144,8 @@ class Demonstrations:
             prev = self.rows.get((slot, tick-1))
             if slot not in self.history:
                 self.history[slot] = Context()
-            context = self.history[slot].observe(f, prev[2] if prev else None)
+            context = self.history[slot].observe(f, self.executed.get(slot) if prev else None)
+            self.executed[slot] = (controls if executed is None else executed)[i]
             self.rows[slot, tick] = f, context, controls[i], roles.get(f.me.id), prev[0] if prev else None
             self._pickup(slot, tick, f, a)
         self.releases.pop(tick-64, None)
